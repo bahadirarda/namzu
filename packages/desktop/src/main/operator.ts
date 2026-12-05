@@ -6598,9 +6598,17 @@ export class Operator {
 		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const files: AttachmentInput[] = []
 		let refusal: unknown
+		// Everything read here is held in memory until it is added: stop reading at the storage cap.
+		let held = 0
 		for (const path of paths.slice(0, MAX_ATTACHMENT_COUNT)) {
 			try {
-				files.push(await readChosenFile(path))
+				if (held >= MAX_STORED_ATTACHMENT_BYTES)
+					throw new ExpectedHostAnswer(
+						`${basename(path)} wasn’t added. Attachment storage is full. Send the rest in another message.`,
+					)
+				const chosen = await readChosenFile(path)
+				held += chosen.bytes.byteLength
+				files.push(chosen)
 			} catch (error) {
 				if (!(error instanceof ExpectedHostAnswer)) throw error
 				refusal ??= error

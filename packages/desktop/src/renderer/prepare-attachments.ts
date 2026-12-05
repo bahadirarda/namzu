@@ -3,9 +3,11 @@ import {
 	ATTACHMENT_TOTAL_MESSAGE,
 	MAX_ATTACHMENT_BYTES,
 	MAX_ATTACHMENT_COUNT,
+	MAX_TOTAL_DOCUMENT_BYTES,
 	MAX_TOTAL_IMAGE_BYTES,
 	attachmentSizeError,
 	imageMediaType,
+	isHeifPicture,
 } from '../shared/attachment-limits.js'
 import { shortFileName } from '../shared/format-size.js'
 import type { AttachmentInput } from '../shared/protocol.js'
@@ -61,6 +63,7 @@ export async function prepareAttachments(
 	const uploads: AttachmentInput[] = []
 	const notes: string[] = []
 	let total = 0
+	let documents = 0
 	for (const [index, file] of files.entries()) {
 		if (index >= MAX_ATTACHMENT_COUNT) {
 			notes.push(
@@ -77,11 +80,29 @@ export async function prepareAttachments(
 			const size = picked ? file.bytes.byteLength : file.size
 			const header = picked ? file.bytes : new Uint8Array(await file.slice(0, 12).arrayBuffer())
 			const mediaType = imageMediaType(header)
+			if (!size) {
+				notes.push(`“${shortFileName(file.name)}” is empty. Choose another file.`)
+				continue
+			}
+			if (!mediaType && isHeifPicture(header)) {
+				notes.push(
+					`“${shortFileName(file.name)}” is a HEIC picture. Namzu reads PNG, JPEG, GIF and WebP pictures. Save this one as JPEG or PNG.`,
+				)
+				continue
+			}
 			const error = attachmentSizeError(file.name, size, !!mediaType, true)
 			if (error) {
 				notes.push(error)
 				continue
 			}
+			// Files other than pictures are held whole in memory: stop reading once the message cannot take more.
+			if (!mediaType && documents + size > MAX_TOTAL_DOCUMENT_BYTES) {
+				notes.push(
+					`“${shortFileName(file.name)}” wasn’t added. Files can add up to 40 MB per message. Send the rest in another message.`,
+				)
+				continue
+			}
+			if (!mediaType) documents += size
 			const upload =
 				mediaType && size > MAX_ATTACHMENT_BYTES
 					? await resizeImage(
