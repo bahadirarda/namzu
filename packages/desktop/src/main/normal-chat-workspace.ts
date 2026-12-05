@@ -1,6 +1,7 @@
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { isScratchWorkspace } from './scratch-workspace.js'
 
 const MARKER = '{"version":1,"kind":"namzu-desktop-chat"}\n'
 const samePath = (a: string, b: string) =>
@@ -50,9 +51,13 @@ export async function normalChatWorkspace(userData: string): Promise<string> {
 	return directory
 }
 
-/** Restoring a saved path never grants trust to an arbitrary folder or Pal. */
+/**
+ * Restoring a saved path never grants trust to an arbitrary folder or Pal. Two places qualify:
+ * the shared folder older chats keep using, and a chat's own temporary folder with a valid marker.
+ */
 export async function isNormalChatWorkspace(path: string, userData?: string): Promise<boolean> {
 	if (!userData) return false
+	if (await isScratchWorkspace(path, userData)) return true
 	try {
 		const directory = join(await realpath(userData), 'chats')
 		if (!samePath(path, directory)) return false

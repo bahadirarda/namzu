@@ -27,3 +27,13 @@ it('does not reuse an untrusted or unavailable folder for a global new chat', ()
 	expect(normalConversationProject([unavailable, untrusted, chat], untrusted.id)).toBe(chat)
 	expect(normalConversationProject([unavailable, untrusted], unavailable.id)).toBeUndefined()
 })
+
+it('gives each new chat its own folder instead of reusing the last chat folder', () => {
+	const scratch = project('scratch', { isChat: true, scratch: true })
+	const shared = project('shared', { isChat: true })
+	const other = project('other')
+	expect(normalConversationProject([other, scratch], scratch.id, other.id)).toBeUndefined()
+	expect(normalConversationProject([other, scratch], 'none', scratch.id)).toBeUndefined()
+	expect(normalConversationProject([scratch, other], 'none')).toBe(other)
+	expect(normalConversationProject([scratch, shared], shared.id)).toBe(shared)
+})

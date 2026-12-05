@@ -176,6 +176,7 @@ import {
 	desktopRuntimeNodeFlags,
 } from './runtime-node-args.js'
 import { readRuntimeVersions } from './runtime-versions.js'
+import { sweepScratchFolders } from './scratch-cleanup.js'
 import { createSessionEndFlush } from './session-end.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
@@ -1023,6 +1024,8 @@ function saveProjects(): void {
 				operator
 					.projectsForWindow()
 					.filter((project) => !project.palId)
+					// A chat's temporary folder is remembered once something was said in it.
+					.filter((project) => !project.scratch || operator.projectHasConversations(project.id))
 					// A folder that is gone stays listed (Locate or Remove), so it must come back next launch.
 					.map((project) => project.path),
 			),
@@ -2674,6 +2677,17 @@ function register(): void {
 		saveProjects()
 		return project
 	})
+	// Chats without a project keep their files in a folder of their own; the empty ones that
+	// nobody came back to are taken away, once at start and then daily. Nothing with a file in it
+	// is ever deleted.
+	const sweepScratch = () =>
+		void sweepScratchFolders({
+			userData: app.getPath('userData'),
+			now: Date.now(),
+			inUse: (path) => operator.scratchPathsInUse().has(path),
+		}).catch((error) => diagnostics.record('ipc_failed', { operation: 'openChat', error }))
+	sweepScratch()
+	setInterval(sweepScratch, 24 * 60 * 60 * 1000).unref()
 	const folderAccess = new FolderAccess({
 		openProject: (path) => operator.openProject(path),
 		findProject: (id) => operator.listProjects().find((item) => item.id === id),
