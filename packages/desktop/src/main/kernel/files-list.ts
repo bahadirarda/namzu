@@ -204,11 +204,37 @@ export async function verifyFolderFully(
 	const walked = await walk('')
 	if (walked) return walked
 	for (const path of found) if (!expected.has(path)) return `${path} is not listed`
-	for (const file of list.files) {
-		const problem = await checkOne(fs, folder, file)
-		if (problem) return problem
+	return firstProblem(fs, folder, list.files)
+}
+
+/** Files hashed side by side: a cold disk with a scanner answers many reads as fast as one. */
+export const HASH_CONCURRENCY = 24
+
+/**
+ * Checks the files with a bounded number in flight and returns the problem of the earliest file
+ * in list order, so the verdict is the same as checking one at a time. Stops starting new files
+ * once any has failed.
+ */
+async function firstProblem(
+	fs: KernelFs,
+	folder: string,
+	files: readonly ListedFile[],
+): Promise<string | undefined> {
+	const problems: (string | undefined)[] = new Array(files.length)
+	let next = 0
+	let failedAt = Number.POSITIVE_INFINITY
+	async function worker(): Promise<void> {
+		for (;;) {
+			const index = next++
+			if (index >= files.length || index > failedAt) return
+			const file = files[index] as ListedFile
+			const problem = await checkOne(fs, folder, file)
+			problems[index] = problem
+			if (problem && index < failedAt) failedAt = index
+		}
 	}
-	return undefined
+	await Promise.all(Array.from({ length: Math.min(HASH_CONCURRENCY, files.length) }, worker))
+	return problems.find((problem) => problem !== undefined)
 }
 
 /** The files the quick check hashes on every start: the entry, the package file, the facts, natives. */
@@ -227,9 +253,5 @@ export async function verifyQuickFiles(
 ): Promise<string | undefined> {
 	const picked = quickCheckFiles(list)
 	if (typeof picked === 'string') return picked
-	for (const file of picked) {
-		const problem = await checkOne(fs, folder, file)
-		if (problem) return problem
-	}
-	return undefined
+	return firstProblem(fs, folder, picked)
 }

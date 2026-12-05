@@ -90,6 +90,21 @@ export function claudeCredentialSearchPaths(
 	return [...new Set(paths)]
 }
 
+/**
+ * Whether Claude Code left a sign-in file on this computer that holds no usable access token
+ * (a signed-out or blanked file). Discovery drops such a file, so the person would otherwise be
+ * told the provider was never set up when it was set up once and has since expired.
+ */
+export function ownerSignInFileIsBlank(
+	home?: string,
+	env: NodeJS.ProcessEnv = process.env,
+): boolean {
+	return claudeCredentialSearchPaths(home, env).some((path) => {
+		const oauth = record(record(readCredentialJson(path))?.claudeAiOauth)
+		return oauth !== null && oauth !== undefined && !optionalString(oauth.accessToken)
+	})
+}
+
 export function codexCredentialsPath(
 	home: string = homedir(),
 	env: NodeJS.ProcessEnv = process.env,

@@ -6325,3 +6325,9 @@ A conversation that has no project runs in Namzu's own chats folder (`<app data>
 - **Older conversations.** One that already has a log and no scratch folder keeps the shared folder and memory it always had; nothing is moved or deleted. Old engines ignore the new subfolders.
 - **Starting one.** The composer's project picker lists "Don’t work in a project" first; with no trusted project open, New conversation does the same. The sidebar keeps its by-day list and labels such a row "No project".
 - **Code.** `packages/cli/src/commands/desktop-chat-workspace.ts` (`isDesktopChatFolder`, `chatConversationScope`), used in `acp.ts` `ensureSession`; `AgentSessionOptions.memoryDirectory`; `SessionPaths.sessionMemoryDir`.
+
+### Engine check at start and an expired Claude sign-in
+
+The first start of an installed engine version in each app run checks every listed file against its size and hash. The files are now hashed 24 at a time instead of one after another, and the verdict is still the first problem in list order, so a cold disk with a scanner no longer pays for each file in turn.
+
+When the Claude Code sign-in file on the computer exists but holds no access token, the provider read says "The Claude sign-in on this computer has expired" instead of "This provider is not configured", and Desktop shows its own sentence for it (choose Models in Settings and sign in again, or pick another model). A provider with no sign-in at all still reads "not set up". Not changed here: the saved conversation is still shown only after the engine is ready, and the full hash is not remembered between runs.

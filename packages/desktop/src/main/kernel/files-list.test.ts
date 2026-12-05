@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { FactsError, parseKernelFacts } from './facts.js'
 import {
@@ -73,5 +74,33 @@ describe('byte-order mark', () => {
 		expect(() => parseKernelFacts(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), text]))).toThrow(
 			FactsError,
 		)
+	})
+})
+
+describe('hashing a folder', () => {
+	it('reports the earliest bad file in list order while many are in flight', async () => {
+		const { verifyQuickFiles, quickCheckFiles } = await import('./files-list.js')
+		const body = Buffer.from('x')
+		const sha256 = createHash('sha256').update(body).digest('hex')
+		const names = ['dist/bin.js', 'package.json', 'kernel.json']
+		const list = {
+			files: names.map((path) => ({ path, size: 1, sha256 })),
+		} as unknown as Parameters<typeof quickCheckFiles>[0]
+		let inFlight = 0
+		let peak = 0
+		const fs = {
+			stat: async () => ({ type: 'file', size: 1 }),
+			openRead: async function* (path: string) {
+				inFlight++
+				peak = Math.max(peak, inFlight)
+				await Promise.resolve()
+				inFlight--
+				// package.json and kernel.json are corrupt; the earlier of the two is named.
+				yield path.endsWith('bin.js') ? body : Buffer.from('y')
+			},
+		} as unknown as Parameters<typeof verifyQuickFiles>[0]
+		const problem = await verifyQuickFiles(fs, '/k', list)
+		expect(problem).toMatch(/package\.json does not match its hash/)
+		expect(peak).toBeGreaterThan(1)
 	})
 })

@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- **Update** [Desktop](cli/desktop.md#engine-check-at-start-and-an-expired-claude-sign-in): the start-up file check hashes 24 files at a time, and a blanked Claude sign-in file is named as expired rather than "not configured". `.changeset/desktop-start-check-and-expired-sign-in.md`.
 - **Update** [Releasing by hand](cli/releasing.md#how-ci-feeds-a-release): the repository variable `RELEASE_FAST` lets a push to `main` publish after Install and Build without the inline gates, with a warning on the run; deleting the variable brings the gates back.
 
 ## 2026-12-05
