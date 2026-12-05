@@ -2,8 +2,7 @@ name: Desktop e2e
 
 # The Desktop end-to-end suite (real Electron through Playwright under xvfb) in
 # four shards. It is not a pull-request gate any more: ci.yml runs it only on the
-# merge queue (`merge_group`), and this workflow runs it after every merge to
-# `main`, nightly, and on demand. It is NOT part of the validated-tree record
+# merge queue (`merge_group`), and this workflow runs it nightly and on demand. It is NOT part of the validated-tree record
 # or of release.yml's gates (release.yml exempts "Desktop end-to-end flows" by
 # name, see check-workflow-gate-parity.mjs), so a red run here is a signal to
 # fix forward, never a reason a publish stops or goes ahead.
@@ -12,12 +11,8 @@ name: Desktop e2e
 # command and the `shard` list, and the quarantine in
 # packages/desktop/e2e/quarantine.json, which run-suite.mjs reads.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - '.changeset/**'
+  # Not after every merge: on a fast release stretch it held four runners per merge for a
+  # signal nobody waits on. Nightly and on demand.
   schedule:
     - cron: '41 3 * * *'
   workflow_dispatch:
