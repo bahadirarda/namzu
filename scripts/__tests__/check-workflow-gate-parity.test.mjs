@@ -326,6 +326,62 @@ describe('check-workflow-gate-parity', () => {
 		assert.match(out, /The ci\.yml job `check` runs gates under a job-level `if: github\.event_name == 'merge_group'`/)
 	})
 
+	// The plan-tier guard is the one job-level condition a gate job may carry.
+	const PLAN_JOB = "  plan:\n    name: Plan\n    runs-on: ubuntu-latest\n    steps:\n      - name: Run the change plan\n        run: echo plan\n\n"
+	const planned = (needs = '[plan, check]') => PLAN_JOB + RECORD_JOB.replace('needs: [check]', `needs: ${needs}`)
+	const guard = (name = 'gate') => `    needs: plan\n    if: needs.plan.outputs.${name} == 'true'\n`
+
+	it('accepts the plan-tier guard on a gate job when plan exists and the record waits on both', () => {
+		const { status, out } = check({ ciJobKeys: guard(), recordJob: planned() })
+		assert.equal(status, 0, out)
+	})
+
+	it('accepts each named plan output', () => {
+		for (const name of ['gate', 'sdk', 'cli', 'rust', 'full']) {
+			const { status, out } = check({ ciJobKeys: guard(name), recordJob: planned() })
+			assert.equal(status, 0, `${name}: ${out}`)
+		}
+	})
+
+	it('fails on a plan output that is not in the allowed list', () => {
+		const { status, out } = check({ ciJobKeys: guard('anything'), recordJob: planned() })
+		assert.equal(status, 1)
+		assert.match(out, /runs gates under a job-level `if: needs\.plan\.outputs\.anything == 'true'`/)
+	})
+
+	it('fails on a plan guard written any other way', () => {
+		for (const condition of ["needs.plan.outputs.gate != 'false'", "needs.plan.outputs.gate == 'true' || always()", "always() && needs.plan.outputs.gate == 'true'", 'true']) {
+			const { status, out } = check({ ciJobKeys: `    needs: plan\n    if: ${condition}\n`, recordJob: planned() })
+			assert.equal(status, 1, condition)
+			assert.match(out, /job-level `if:/)
+		}
+	})
+
+	it('fails when a guarded job does not list plan in its needs', () => {
+		const { status, out } = check({ ciJobKeys: "    if: needs.plan.outputs.gate == 'true'\n", recordJob: planned() })
+		assert.equal(status, 1)
+		assert.match(out, /does not list `plan` in its `needs`/)
+	})
+
+	it('fails when a guarded job exists and ci.yml has no plan job', () => {
+		const { status, out } = check({ ciJobKeys: guard() })
+		assert.equal(status, 1)
+		assert.match(out, /has no `plan` job/)
+	})
+
+	it('fails when validated-tree does not list plan beside guarded jobs', () => {
+		const { status, out } = check({ ciJobKeys: guard(), recordJob: planned('[check]') })
+		assert.equal(status, 1)
+		assert.match(out, /does not list `plan` in `needs`/)
+	})
+
+	it('still requires validated-tree to run under exactly success() with guarded jobs', () => {
+		const recordJob = planned().replace(RECORD_IF, '${{ always() }}')
+		const { status, out } = check({ ciJobKeys: guard(), recordJob })
+		assert.equal(status, 1)
+		assert.match(out, /`validated-tree` in ci\.yml runs under `if: always\(\)`/)
+	})
+
 	it('fails when validated-tree runs under !failure() rather than success()', () => {
 		const recordJob = RECORD_JOB.replace(RECORD_IF, "${{ !failure() && !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}")
 		const { status, out } = check({ recordJob })

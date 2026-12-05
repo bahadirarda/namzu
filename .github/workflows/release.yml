@@ -6,8 +6,10 @@ name: Release
 # pre-merge ci.yml run.
 #
 # Per PR merge cycle:
-#   - PR opened:   ci.yml runs (pre-merge gate)
-#   - PR merged:   release.yml runs (post-merge validation + publish)
+#   - PR opened:   ci.yml runs its light tier (drafts: nothing); only a
+#                  merge_group run executes the full tier and leaves a record
+#   - PR merged:   release.yml runs (post-merge validation + publish), inline
+#                  unless a full-tier record exists for the exact tree
 #
 # ## When the validation is skipped
 #

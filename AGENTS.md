@@ -68,17 +68,24 @@ entry point is one of those paths runs
 rather than leaving `tsx` to report a bare `ERR_MODULE_NOT_FOUND`.
 
 <ci_gates>
-Those four are a **subset**. `ci.yml` runs the gates below, split across jobs that run side by side, and the branch is not green until every one passes. Where each runs:
+Those four are a **subset**. `ci.yml` runs the gates below, split across jobs that run side by side. How much of it runs depends on the event; a first `plan` job decides, and every gate job carries exactly `needs: plan` and `if: needs.plan.outputs.<gate|sdk|cli|rust|full> == 'true'` (`check-workflow-gate-parity.mjs` allows no other job-level condition):
+
+- **Draft pull request:** nothing runs. `ready_for_review` starts the light tier.
+- **Ready pull request (light tier):** `check`, `docs` and `publish-shape` always; `test-sdk` only if `packages/sdk` or a shared root/workflow file changed; `test-cli` (Node 24 only) if `packages/cli` or `packages/sdk` changed; `rust` and `windows-helper` only if `crates/`, Cargo files, `conformance/` or `rust-toolchain` changed. No SDK coverage, no `publish-install`, no Desktop e2e.
+- **`merge_group` (full tier):** every job below, both Node legs, coverage and Desktop e2e. Only this run can leave the `validated-tree` record: a skipped gate job makes `success()` false, so a draft or light run leaves none and `release.yml` runs its full inline gates for that tree. Until the merge queue is switched on in the `main` ruleset, a merge usually lands without a record and `release.yml` is the publish gate.
+- **After merge and nightly:** `desktop-e2e.yml` runs the Desktop e2e suite (4 shards) on push to `main`, nightly and on demand; `nightly.yml` runs the whole unit suite on Node 22 and 24, SDK coverage with its floor and test-presence gates, `test:proc`, Rust and the Windows helper. Neither writes a record or blocks a publish; a red run is fixed forward.
+
+Where each runs in the full tier:
 
 - `check` (`Build & Test (22)` and `(24)`): everything not named below. Its `Test` step is `pnpm -r --no-sort` with `@namzu/sdk` and `@namzu/cli` filtered out, because those two have jobs of their own.
 - `sdk-coverage`: the three SDK coverage and test-presence gates and the process-level regression tests. The SDK unit suite runs once here on node 24, instrumented; `test-sdk` runs it on node 22.
 - `test-cli` (`Test CLI (<node>, <n>/3)`): the CLI suite in three vitest shards on each of node 22 and 24.
-- `desktop-e2e` (`Desktop e2e (<n>/4)`): the Desktop end-to-end suite (`packages/desktop/e2e`, real Electron through Playwright under `xvfb-run`) in four shards on node 24. A pull-request gate only: `release.yml` exempts it by name (see below).
+- `desktop-e2e` (`Desktop e2e (<n>/4)`): the Desktop end-to-end suite (`packages/desktop/e2e`, real Electron through Playwright under `xvfb-run`) in four shards on node 24. Merge queue (`ci.yml`), then after merge and nightly in `desktop-e2e.yml`; `release.yml` exempts it by name (see below).
 - `publish-shape`: publish-metadata, signature types, publint. `publish-install`: the pre-publish consumer install check.
 - `rust` (`Rust (Linux)`): `cargo fmt`, `clippy`, `cargo test` over the Cargo workspace. `windows-helper` (`Windows helper (<target>)`, `windows-latest`): builds `namzu-native` for `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`, runs the x64 build's tests, uploads the unsigned executables and a SHA-256 as run artifacts. Both are in `Record the validated tree`'s `needs`. The Windows build and test steps are exempt from the direct-push path by name (they need a Windows runner); the Rust format, lint and test steps run on both paths.
 - `docs`: the two docs gates below.
 
-Each of those jobs installs and builds on its own, and `Record the validated tree` lists every one in `needs`. A new job that runs a gate must join that list; `check-workflow-gate-parity.mjs` fails otherwise.
+Each of those jobs installs and builds on its own, and `Record the validated tree` lists every one, and `plan`, in `needs`. A new job that runs a gate must join that list; `check-workflow-gate-parity.mjs` fails otherwise.
 
 | CI step | Run it locally |
 |---|---|
@@ -126,7 +133,7 @@ A **second job**, `Docs`, runs two gates:
 
 The fence gate compiles the ```ts in `docs/` and the package READMEs against the built packages. A fence opts out by declaring itself: ```ts sketch is not compiled and is counted out loud; ```ts verbatim is asserted to appear byte-for-byte in the file its `// from:` marker names.
 
-A **separate workflow**, `desktop-install-smoke.yml` (`Desktop install smoke`), runs when `packages/desktop`, `sdk`, `cli`, `computer-use`, `pnpm-lock.yaml` or `scripts/kernel` change. It builds the unsigned installer the way `desktop-release.yml` does, installs it silently on fresh Windows machines (a plain account and a local account named with a space and Turkish letters) and starts the installed app. It is not in `ci.yml`, so it is outside the gate parity and the validated-tree record; a change to the packed app is not done until it is green.
+A **separate workflow**, `desktop-install-smoke.yml` (`Desktop install smoke`), runs when `packages/desktop`, `sdk`, `cli`, `computer-use`, `pnpm-lock.yaml` or `scripts/kernel` change. It builds the unsigned installer the way `desktop-release.yml` does, installs it silently on fresh Windows machines (a plain account and a local account named with a space and Turkish letters) and starts the installed app. It is not in `ci.yml`, so it is outside the gate parity and the validated-tree record; a change to the packed app is not done until it is green. On a pull request it runs only for `packages/desktop`, `packages/computer-use`, `scripts/kernel`, `pnpm-lock.yaml` or its own workflow file; a change to `sdk` or `cli` alone is smoked on the push that lands it on `main`.
 
 | Install smoke step | Run it locally |
 |---|---|

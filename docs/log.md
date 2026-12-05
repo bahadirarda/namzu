@@ -2,6 +2,7 @@
 
 ## 2026-12-05
 
+- **Update** [Releasing](cli/releasing.md#how-ci-feeds-a-release): CI is a light gate on ready pull requests (drafts run nothing), the full tier runs on the merge queue and is the only run that leaves a validated-tree record, Desktop e2e runs after merge and nightly, and a nightly workflow runs the full suites on `main`; `release.yml` stays the publish gate.
 - **Update** [Scheduled tasks in Desktop](cli/desktop-scheduled.md), [Scheduled tasks](cli/scheduled-tasks.md) and [the scheduler service](cli/scheduler-service.md) describe how Desktop runs tasks while open or in the tray, how it shares ownership and run history with the optional service, and how task review opens without repeating provider discovery. `.changeset/desktop-runs-scheduled-tasks.md`.
 - **Update** [Permission layers](cli/permission-layers.md#software-that-installs-and-downloads-that-run): in `prompt` and `accept-edits`, a command that installs software or downloads and runs a file is asked about every time, whatever an earlier "Allow for this conversation", a remembered rule or a whole-shell allow said; the card shows the whole command. A remembered answer for an interpreter or a launcher (`python`, `node`, `npx`, `start`) is the exact command, never a prefix. `.changeset/ask-first-installs-always-ask.md`.
 - **Update** [Desktop failed replies](cli/desktop.md#trying-a-failed-reply-again) keep their error rows with their original messages when a conversation is restored or a later reply arrives. .changeset/desktop-keep-failed-replies.md.
