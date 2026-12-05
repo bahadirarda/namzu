@@ -34,14 +34,16 @@ const draw = (props: Partial<Parameters<typeof MemoryRows>[0]> = {}) =>
 		}),
 	)
 
-it('draws the instructions box with the saved text and says clearing removes it', () => {
+// Owner decision (2026-12-06): the instructions are a summary row with an Edit button that opens a
+// dialog; no text box is open in the page.
+it('draws the instructions as a summary with Edit, and says emptying the text removes it', () => {
 	const html = draw()
 	expect(html).toContain('id="setting-standingInstructions"')
 	expect(html).toContain('Keep it short.')
-	// The description says clearing removes them; the note under the box says only the cost.
-	expect(html).toContain('Clear the box to remove them.')
+	expect(html).toContain('Empty the text to remove them.')
 	expect(html).toContain('It is sent with every message, so keep it short.')
-	expect(html).toContain('settings-config-prose')
+	expect(html).toContain('aria-label="Edit Instructions"')
+	expect(html).not.toContain('<textarea')
 	expect(html).toContain('Showing what is saved for App.')
 })
 
@@ -57,7 +59,9 @@ it('says a linked instructions file can only be changed by hand', () => {
 		instructions: instructions({ view: { text: '', limit: 32_000, locked: true } }),
 	})
 	expect(html).toContain('can only be changed by hand')
-	expect(html).toMatch(/<textarea[^>]*disabled/)
+	expect(html).toMatch(
+		/<button[^>]*disabled[^>]*aria-label="Edit Instructions"|<button[^>]*aria-label="Edit Instructions"[^>]*disabled/,
+	)
 })
 
 it('draws a row only for what the engine can do', () => {

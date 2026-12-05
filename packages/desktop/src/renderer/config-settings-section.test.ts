@@ -105,7 +105,9 @@ describe('engine settings in the page', () => {
 		expect(out).toContain('type="number"')
 		expect(out).toContain('value="7"')
 		expect(out).toContain('<select')
-		expect(out).toContain('<textarea')
+		// Owner decision (2026-12-06): a long text is a summary with Edit, never an open box.
+		expect(out).not.toContain('<textarea')
+		expect(out).toContain('aria-label="Edit Permission rules"')
 		expect(out).toContain('Check once.')
 		// A switch shows no default line; the page does not repeat it under every row.
 		expect(out).not.toContain('Default: on.')
@@ -692,7 +694,7 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 	)
 
 	it(
-		'draws prose a person writes as a box that wraps under the row, and a short text as one line',
+		'draws prose a person writes as a summary with Edit, and a short text as one line',
 		async () => {
 			const style = row(
 				await drawReal('agent', {}, [
@@ -700,8 +702,11 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 				]),
 				'outputStyle',
 			)
-			expect(style).toContain('<textarea')
-			expect(style).toContain('No headings.')
+			// Owner decision (2026-12-06): no text box stays open in the page; the row shows the text
+			// shortened to one line with an Edit button, and the box opens in a dialog.
+			expect(style).not.toContain('<textarea')
+			expect(style).toContain('aria-label="Edit Output style"')
+			expect(style).toContain('Short, plain sentences. No headings.')
 			const prefix = row(await drawReal('projects', { tools }), 'worktrees.branchPrefix')
 			expect(prefix).not.toContain('<textarea')
 			expect(prefix).toContain('type="text"')
@@ -717,8 +722,9 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 			// The empty list says it is empty; no default line repeats that under it.
 			expect(withPicker).not.toContain('Default · None')
 			const typed = row(await drawReal('projects', { tools: {} }), 'additionalDirectories')
+			// Owner decision (2026-12-06): the add box is a button that opens a dialog.
 			expect(typed).toContain('aria-label="Add folder"')
-			expect(typed).not.toContain('>Add folder<')
+			expect(typed).not.toContain('type="text"')
 		},
 		SLOW_IMPORT_MS,
 	)
@@ -979,8 +985,9 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 			expect(html).toContain('aria-label="Answer for bash &quot;rm *&quot;"')
 			expect(html).toContain('<option value="deny" selected="">Deny</option>')
 			expect(html).toContain('aria-label="Remove read (every call)"')
-			expect(html).toContain('aria-label="Add a rule: tool"')
-			expect(html).toContain('aria-label="Add a rule: pattern"')
+			// Owner decision (2026-12-06): Add a rule opens a dialog; no fields sit in the page.
+			expect(html).toContain('>Add a rule<')
+			expect(html).not.toContain('aria-label="Add a rule: tool"')
 			expect(html).toContain('Use the default for Permission rules')
 			expect(html).not.toContain('<textarea')
 			// The mode keys have rows of their own and are not drawn as rules.
@@ -994,7 +1001,8 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 		async () => {
 			const html = row(await drawSection('projects'), 'permissions')
 			expect(html).not.toContain('aria-label="Permission rules"')
-			expect(html).toContain('aria-label="Add a rule: answer"')
+			expect(html).toContain('>Add a rule<')
+			expect(html).not.toContain('aria-label="Add a rule: answer"')
 			expect(html).not.toContain('Use the default for')
 		},
 		SLOW_IMPORT_MS,
@@ -1013,9 +1021,8 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 			)
 			expect(html).toContain('bash: rm -rf /')
 			expect(html).toContain('read {&quot;path&quot;:&quot;a.txt&quot;}')
-			expect(html).toContain('aria-label="Add a check: tool"')
-			expect(html).toContain('aria-label="Add a check: input"')
-			expect(html).toContain('Input as JSON')
+			expect(html).toContain('>Add a check<')
+			expect(html).not.toContain('aria-label="Add a check: tool"')
 			expect(html).not.toContain('<textarea')
 		},
 		SLOW_IMPORT_MS,
@@ -1036,7 +1043,8 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 			const bare = row(await drawSection('tools'), 'browser.sites')
 			expect(bare).toContain('Every other site')
 			expect(bare).toContain('Default · Ask')
-			expect(bare).toContain('aria-label="Add a site"')
+			expect(bare).toContain('>Add a site<')
+			expect(bare).not.toContain('aria-label="Add a site"')
 		},
 		SLOW_IMPORT_MS,
 	)

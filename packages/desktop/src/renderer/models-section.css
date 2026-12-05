@@ -133,7 +133,7 @@
 	gap: 8px;
 }
 
-.custom-endpoint-fields label {
+.custom-endpoint-fields label:not([class]) {
 	display: block;
 }
 

@@ -14,6 +14,7 @@ import {
 } from './memory-view-model.js'
 import { plainErrorText } from './plain-error.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
+import { TextSummary } from './settings-dialog.js'
 import { Row } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { InstructionsControls, SavedMemoryControls } from './use-memory-controls.js'
@@ -49,54 +50,47 @@ function InstructionsRow({ instructions }: { instructions: InstructionsControls 
 	const saved = instructions.view?.text ?? ''
 	const limit = instructions.view?.limit ?? 32_000
 	const locked = instructions.view?.locked === true
-	const [draft, setDraft] = useState<string>()
 	const [failure, setFailure] = useState<string>()
 	const [status, setStatus] = useState<string>()
-	const text = draft ?? saved
-	const commit = async () => {
-		if (draft === undefined) return
+	const save = async (draft: string): Promise<boolean> => {
 		const next = instructionsToSave(draft, saved)
-		if (next === undefined) return setDraft(undefined)
+		if (next === undefined) return true
 		setFailure(undefined)
 		setStatus(undefined)
 		try {
 			const result = await instructions.save(next)
 			if (result === 'saved') {
-				setDraft(undefined)
 				setStatus('Saved')
-			} else if (result === 'changed') {
-				setDraft(undefined)
-				setFailure(INSTRUCTIONS_CHANGED)
+				return true
 			}
+			if (result === 'changed') {
+				setFailure(INSTRUCTIONS_CHANGED)
+				return true
+			}
+			return false
 		} catch (error) {
 			setFailure(plainErrorText(error, 'save your instructions'))
+			return false
 		}
 	}
 	return (
 		<Row id={entry.id} label={entry.label} description={entry.description} stacked>
 			<div className="settings-config-control">
-				<textarea
-					className="settings-config-input settings-config-area settings-config-prose"
-					aria-label={entry.label}
-					value={text}
-					rows={Math.min(10, Math.max(4, text.split('\n').length))}
+				<TextSummary
+					label={entry.label}
+					text={saved}
+					description="These instructions are read at the start of every conversation. Keep them short and plain."
+					placeholder="For example: keep explanations brief and to the point"
 					maxLength={limit}
 					disabled={locked || instructions.loading}
-					placeholder="For example: keep explanations brief and to the point"
-					onChange={(event) => {
-						setStatus(undefined)
-						setDraft(event.target.value)
-					}}
-					onBlur={() => void commit()}
-					onKeyDown={(event) => {
-						if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) void commit()
-					}}
+					error={failure ?? instructions.error}
+					note={
+						locked
+							? 'Your instructions file is a link or a folder, so it can only be changed by hand.'
+							: instructionsNote(saved.length, limit)
+					}
+					saveText={save}
 				/>
-				<p className="settings-note">
-					{locked
-						? 'Your instructions file is a link or a folder, so it can only be changed by hand.'
-						: instructionsNote(text.length, limit)}
-				</p>
 				<output aria-live="polite" className="settings-note">
 					{status}
 				</output>

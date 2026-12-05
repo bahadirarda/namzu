@@ -1404,6 +1404,24 @@ older app refuse the file. A missing, damaged or hand-edited file never blocks s
 bad entry reads as its default and the next change rewrites the file whole. The typed
 renderer API is `settings()`, `setSettings(patch)`, `desktopInfo()` and `openDataFolder(kind)`.
 
+### Buttons and dialogs in Settings
+
+A button that adds or changes something in Settings never opens a form under itself, and no text box
+stays open in the page. A section's own actions (**Add endpoint** under Providers, **Add server** on the
+Tool servers row) sit at the right of the title on the same line, and wrap under it in a narrow window
+(`SettingsSectionHeader`, `renderer/settings-dialog.tsx`). Pressing one, or **Add key**, **Add a rule**,
+**Add a check**, **Add a site**, an **Add** under a list of entries, or **Edit** on an endpoint or a
+server, opens one dialog (`SettingsDialog`): a title, one plain sentence, the fields, and **Cancel**
+beside the main button. **Esc** and **Cancel** close it, **Enter** in a one-line field saves, focus starts
+on the first field and returns to the button that opened it, and a refusal (a bad address, a key the
+provider rejects) is written inside the dialog above the buttons. Nothing in the page grows or moves
+when it opens.
+
+A long text (custom instructions, the output style, the commit and pull request text, a JSON setting)
+is a row that shows the setting's current text, shortened to one line, or "Not set", with **Edit** at
+the right. **Edit** opens the dialog with the whole text and **Save** and **Cancel** (`TextSummary`);
+**Ctrl+Enter** saves. Emptying the text and saving puts the setting back to its default.
+
 ## Connecting a provider
 
 To connect a local or self-hosted model server, open **Settings → Models →

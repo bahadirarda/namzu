@@ -247,11 +247,10 @@ flow(
 		await shots(w, "models-unconnected");
 
 		await w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true }).click();
-		// An empty field says why Save key is off.
+		// Owner decision (2026-12-06): the key is asked for in a dialog; an empty field leaves Save key off.
 		const save = w.page.getByRole("button", { name: "Save key" });
 		await expect(save).toBeDisabled();
-		await expect(w.page.getByText("Paste your API key to save it.")).toBeVisible();
-		await expect(save).toHaveAttribute("title", "Paste your API key first.");
+		await expect(w.page.getByPlaceholder("Paste your API key")).toBeFocused();
 
 		w.model.answerListing(json(401, "Incorrect API key provided: sk-e2e***."));
 		await w.page.getByLabel("OpenAI API key").fill(KEY);
