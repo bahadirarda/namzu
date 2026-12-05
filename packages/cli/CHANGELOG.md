@@ -1,5 +1,13 @@
 # @namzu/cli
 
+## 66.3.1
+
+### Patch Changes
+
+- 41e137a: A saved default model whose service is no longer on the computer (for example a Claude sign-in that expired) no longer makes every new or restored conversation show "This model is not set up yet". The conversation opens on the first service that is available, the model label shows the model it really uses, and one line says which sign-in is needed with Sign in and Switch model. No action is needed to keep the old behaviour; sign in again to return to the saved model.
+- d42da64: Desktop reaches a usable screen much sooner after a restart: the engine's file check is remembered between runs (the full hash still runs after the first screen), the engine starts earlier, saved messages and the last provider list show at once, and a Claude sign-in that has expired on this computer is named as expired instead of "not set up".
+- 5eceb69: A command such as `npm list -g @namzu/cli --depth=0` is no longer stopped as "its program or subcommand is selected at runtime". Lines that only list, show, install or update the CLI's package run as before; a line that can run `namzu send` is still refused.
+
 ## 66.3.0
 
 ### Minor Changes

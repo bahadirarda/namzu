@@ -1,17 +1,21 @@
 import { join } from 'node:path'
 import { type BundledFacts, FactsError, parseKernelFacts } from './facts.js'
 import {
+	type FilesList,
 	FilesListError,
+	type FolderStat,
 	parseFilesList,
 	sha512Hex,
 	verifyFolderFully,
 	verifyQuickFiles,
+	walkFolder,
 } from './files-list.js'
 import type { KernelPublicKey } from './keys.js'
 import { scrub } from './log.js'
 import { ManifestError, bundleKey, verifyManifest } from './manifest.js'
 import { type KernelState, pairPaths, versionFolder } from './state.js'
 import { type KernelStore, markBadIn, messageOf } from './store.js'
+import { buildRecord, matchesRecord, parseVerified, verifiedPath } from './verified.js'
 import { compareKernelVersions, isKernelVersion } from './version.js'
 
 /**
@@ -53,7 +57,34 @@ export interface ManagerOptions {
 	enabled: () => boolean
 	/** `NAMZU_DESKTOP_CLI`, when set. */
 	override: () => string | undefined
+	/** One line per choice of an engine: how long it took and how the files were checked. */
+	onResolve?: (info: ResolveInfo) => void
+	/** The full check that ran after the first screen found a changed file: the engine is given up. */
+	onBackgroundFailure?: (info: { version: string; reason: string }) => void
+	/** How long the full check may wait for `startBackgroundChecks` before it starts by itself. */
+	backgroundFallbackMs?: number
 }
+
+/**
+ * How the files of a managed engine were checked in a call:
+ * `full` every file was hashed before the host started, `remembered` the folder is as the last full
+ * check left it so only the files that decide what runs were hashed (the full pass follows),
+ * `quick` the same version was already checked in this run, `background` the full pass that
+ * follows a remembered start, `none` no managed engine was in play.
+ */
+export type CheckMode = 'full' | 'remembered' | 'quick' | 'background' | 'none'
+
+export interface ResolveInfo {
+	ms: number
+	mode: CheckMode
+	source: KernelSource
+	files?: number
+	/** `background` only: whether the pass ended well. */
+	ok?: boolean
+}
+
+/** The full pass waits for the first screen; it starts alone after this long so it is never skipped. */
+export const BACKGROUND_FALLBACK_MS = 45_000
 
 export const EARLY_EXIT_MS = 10_000
 const EARLY_EXIT_STARTS = 3
@@ -64,7 +95,7 @@ const EARLY_EXITS_TO_GIVE_UP = 2
  * verdict on the engine: it is never a reason to give an engine up for good.
  */
 export type QuickVerdict =
-	| { ok: true; engine: string }
+	| { ok: true; engine: string; mode: CheckMode; files: number }
 	| { ok: false; reason: string; transient?: true }
 
 /** Error codes of a read that may work a moment later. */
@@ -86,6 +117,16 @@ export class KernelManager {
 	private readonly live = new Map<string, number>()
 	/** Versions whose whole folder was hashed in this run; later starts hash only the entry files. */
 	private readonly fullyChecked = new Set<string>()
+	/** Versions started from a remembered check in this run: later starts hash only the entry files too. */
+	private readonly remembered = new Set<string>()
+	/** Remembered starts whose full pass has not run yet. */
+	private readonly pendingFull = new Map<
+		string,
+		{ folder: string; list: FilesList; filesSha512: string }
+	>()
+	private fallbackTimer: ReturnType<typeof setTimeout> | undefined
+	/** A check in progress, so connections that start together share one pass over the files. */
+	private readonly checking = new Map<string, Promise<QuickVerdict>>()
 	private ownChoices = 0
 
 	constructor(readonly options: ManagerOptions) {}
@@ -154,7 +195,17 @@ export class KernelManager {
 		return trust
 	}
 
-	async quickCheck(version: string, bundled: BundledFacts): Promise<QuickVerdict> {
+	quickCheck(version: string, bundled: BundledFacts): Promise<QuickVerdict> {
+		const running = this.checking.get(version)
+		if (running) return running
+		const run = this.quickCheckOnce(version, bundled).finally(() => {
+			if (this.checking.get(version) === run) this.checking.delete(version)
+		})
+		this.checking.set(version, run)
+		return run
+	}
+
+	private async quickCheckOnce(version: string, bundled: BundledFacts): Promise<QuickVerdict> {
 		try {
 			return await this.quickCheckUnguarded(version, bundled)
 		} catch (error) {
@@ -206,12 +257,30 @@ export class KernelManager {
 			const filesBytes = await store.fs.readFile(join(folder, 'files.json'))
 			if (sha512Hex(filesBytes) !== bundle.filesSha512) return no('files.json changed')
 			const list = parseFilesList(filesBytes)
-			// The first start of a version in a run hashes every file and refuses an unlisted one;
-			// later starts hash only the files that decide what runs.
-			const checked = this.fullyChecked.has(version)
-			const problem = checked
-				? await verifyQuickFiles(store.fs, folder, list)
-				: await verifyFolderFully(store.fs, folder, list)
+			// The first start of a version hashes every file and refuses an unlisted one, unless the folder
+			// is exactly as the last full check left it: then only the files that decide what runs are
+			// hashed now and the full pass follows the first screen. Later starts in a run hash only the
+			// files that decide what runs.
+			let mode: CheckMode = 'quick'
+			let problem: string | undefined
+			if (this.fullyChecked.has(version) || this.remembered.has(version)) {
+				problem = await verifyQuickFiles(store.fs, folder, list)
+			} else if (await this.folderIsRemembered(version, bundle.filesSha512, folder, list)) {
+				mode = 'remembered'
+				problem = await verifyQuickFiles(store.fs, folder, list)
+				if (!problem) {
+					this.remembered.add(version)
+					this.pendingFull.set(version, { folder, list, filesSha512: bundle.filesSha512 })
+					this.armFallback()
+				}
+			} else {
+				mode = 'full'
+				let stats: Map<string, FolderStat> | undefined
+				problem = await verifyFolderFully(store.fs, folder, list, (walked) => {
+					stats = walked
+				})
+				if (!problem && stats) await this.remember(version, bundle.filesSha512, stats)
+			}
 			if (problem) return no(problem)
 			const facts = parseKernelFacts(await store.fs.readFile(join(folder, 'kernel.json')))
 			if (facts.platform !== this.options.platform || facts.arch !== this.options.arch)
@@ -223,8 +292,8 @@ export class KernelManager {
 				facts.desktopContract !== manifest.kernel.desktopContract
 			)
 				return no('kernel.json differs from the manifest')
-			this.fullyChecked.add(version)
-			return { ok: true, engine: manifest.kernel.engine }
+			if (mode !== 'remembered') this.fullyChecked.add(version)
+			return { ok: true, engine: manifest.kernel.engine, mode, files: list.files.length }
 		} catch (error) {
 			if (
 				error instanceof ManifestError ||
@@ -241,6 +310,108 @@ export class KernelManager {
 		}
 	}
 
+	/** True when a record from a full check says this folder, as it is now, is unchanged. */
+	private async folderIsRemembered(
+		version: string,
+		filesSha512: string,
+		folder: string,
+		list: FilesList,
+	): Promise<boolean> {
+		const { store } = this.options
+		try {
+			const record = parseVerified(await store.fs.readFile(verifiedPath(store.paths, version)))
+			if (!record) return false
+			const walked = await walkFolder(store.fs, folder, list)
+			if ('problem' in walked) return false
+			return matchesRecord(record, version, filesSha512, list, walked.stats)
+		} catch {
+			return false
+		}
+	}
+
+	/** Keeps what a full check saw. A record that cannot be written only means the next start checks in full. */
+	private async remember(
+		version: string,
+		filesSha512: string,
+		stats: ReadonlyMap<string, FolderStat>,
+	): Promise<void> {
+		const { store } = this.options
+		try {
+			const record = buildRecord(version, filesSha512, store.now(), stats)
+			if (!record) return
+			const path = verifiedPath(store.paths, version)
+			await store.fs.writeFile(`${path}.tmp`, JSON.stringify(record))
+			await store.fs.rename(`${path}.tmp`, path)
+		} catch (error) {
+			store.log('remember-failed', { version, message: scrub(messageOf(error)) })
+		}
+	}
+
+	private armFallback(): void {
+		if (this.fallbackTimer) return
+		this.fallbackTimer = setTimeout(
+			() => this.startBackgroundChecks(),
+			this.options.backgroundFallbackMs ?? BACKGROUND_FALLBACK_MS,
+		)
+		this.fallbackTimer.unref?.()
+	}
+
+	/**
+	 * The full pass for every start that relied on a remembered check. Call it once the first screen
+	 * is up; it starts by itself after a while if nobody does. Resolves when every pass has ended.
+	 */
+	startBackgroundChecks(): Promise<void> {
+		if (this.fallbackTimer) clearTimeout(this.fallbackTimer)
+		this.fallbackTimer = undefined
+		const versions = [...this.pendingFull.keys()]
+		return Promise.all(versions.map((version) => this.backgroundFull(version))).then(
+			() => undefined,
+		)
+	}
+
+	private async backgroundFull(version: string): Promise<void> {
+		const job = this.pendingFull.get(version)
+		if (!job) return
+		this.pendingFull.delete(version)
+		const { store } = this.options
+		const began = store.now()
+		const report = (ok: boolean) =>
+			this.options.onResolve?.({
+				ms: Math.max(0, store.now() - began),
+				mode: 'background',
+				source: 'managed',
+				files: job.list.files.length,
+				ok,
+			})
+		let problem: string | undefined
+		let stats: Map<string, FolderStat> | undefined
+		try {
+			problem = await verifyFolderFully(store.fs, job.folder, job.list, (walked) => {
+				stats = walked
+			})
+		} catch (error) {
+			// A read that failed is not a verdict; the next start checks again.
+			store.log('background-check-unreadable', { version, message: scrub(messageOf(error)) })
+			report(false)
+			return
+		}
+		if (!problem) {
+			this.fullyChecked.add(version)
+			if (stats) await this.remember(version, job.filesSha512, stats)
+			report(true)
+			return
+		}
+		this.remembered.delete(version)
+		this.fullyChecked.delete(version)
+		store.log('background-check-failed', { version, reason: scrub(problem) })
+		report(false)
+		await store
+			.markBad(version, `a file changed since it was installed (${problem})`)
+			.catch(() => false)
+		await store.fs.rm(verifiedPath(store.paths, version)).catch(() => undefined)
+		this.options.onBackgroundFailure?.({ version, reason: problem })
+	}
+
 	/**
 	 * The engine a host starts from now. Promotes a pending engine; gives up bad ones. With
 	 * `hold`, the folder of a managed engine is kept from this moment (before any clean-up) until
@@ -248,22 +419,40 @@ export class KernelManager {
 	 */
 	async resolve(options: { hold?: boolean } = {}): Promise<ResolvedKernel> {
 		const bundled: ResolvedKernel = { entry: this.options.bundledEntry, source: 'bundled' }
+		const began = this.options.store.now()
+		const done = (kernel: ResolvedKernel, mode: CheckMode, files?: number): ResolvedKernel => {
+			try {
+				this.options.onResolve?.({
+					ms: Math.max(0, this.options.store.now() - began),
+					mode,
+					source: kernel.source,
+					...(files !== undefined ? { files } : {}),
+				})
+			} catch {
+				// A report that fails is not a failed start.
+			}
+			return kernel
+		}
 		try {
 			const override = this.options.override()
-			if (override) return { entry: override, source: 'override' }
-			if (!this.active) return bundled
-			return await this.resolveManaged(bundled, options)
+			if (override) return done({ entry: override, source: 'override' }, 'none')
+			if (!this.active) return done(bundled, 'none')
+			const checks: { mode: CheckMode; files: number }[] = []
+			const resolved = await this.resolveManaged(bundled, options, checks)
+			const last = checks[checks.length - 1]
+			return done(resolved, last?.mode ?? 'none', last?.files)
 		} catch (error) {
 			// Never a failed start: any error while choosing (a file system error of any code, a state of
 			// any shape, an exception in a check) ends in the engine inside the installer and one line.
 			this.options.store.log('resolve-failed', { message: scrub(messageOf(error)) })
-			return bundled
+			return done(bundled, 'none')
 		}
 	}
 
 	private async resolveManaged(
 		bundled: ResolvedKernel,
 		options: { hold?: boolean },
+		checks: { mode: CheckMode; files: number }[],
 	): Promise<ResolvedKernel> {
 		const facts = await this.options.bundledFacts()
 		if (!facts) return bundled
@@ -292,6 +481,7 @@ export class KernelManager {
 			// A read that failed for a moment is tried once more before anything is concluded.
 			if (!verdict.ok && verdict.transient) verdict = await this.quickCheck(candidate, facts)
 			if (verdict.ok) {
+				checks.push({ mode: verdict.mode, files: verdict.files })
 				const updatedAt = candidate === state.current ? state.updatedAt : state.previousUpdatedAt
 				const resolved: ResolvedKernel = {
 					entry: join(versionFolder(store.paths, candidate), 'dist', 'bin.js'),

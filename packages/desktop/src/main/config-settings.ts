@@ -44,6 +44,7 @@ function needsConfirmation(
 	current: unknown,
 ): boolean {
 	if (!entry.confirm) return false
+	if (returnsToShippedDefault(entry, value, current)) return false
 	if (entry.confirmWhen === 'loosens') return loosenAsks(entry.control, current, value)
 	if (value === undefined) return clearReachesRiskyDefault(entry)
 	if (entry.confirmWhen === 'widens') return widensList(current, value)
@@ -57,6 +58,27 @@ function needsConfirmation(
 	if (entry.confirmWhen === 'zero') return value === 0
 	if (typeof value !== 'boolean') return true
 	return value === (entry.confirmWhen === 'on')
+}
+
+/**
+ * A switch that asks for one direction never asks when it goes back to the value Namzu ships with:
+ * that is where the person started, not a step toward the risky side. A default that depends on
+ * other settings (`defaultWhen`) is not a fixed place to return to, so a clear there asks only when
+ * it leaves the safe side for the risky default.
+ */
+function returnsToShippedDefault(
+	entry: ConfigSettingDescriptor,
+	value: unknown,
+	current: unknown,
+): boolean {
+	if (entry.confirmWhen !== 'on' && entry.confirmWhen !== 'off') return false
+	if (typeof entry.default !== 'boolean' || entry.control.kind === 'toggle-list') return false
+	const risky = entry.confirmWhen === 'on'
+	if (entry.defaultWhen?.length) {
+		if (value !== undefined) return false
+		return current === risky || entry.default !== risky
+	}
+	return value === undefined || value === entry.default
 }
 
 /**

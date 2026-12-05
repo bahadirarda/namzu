@@ -962,7 +962,7 @@ finish.", "That conversation is not open.", "Stop this conversation's active wor
 workspace refusals while a tab moves or a window closes; every confirmation that expired; the Pal
 communication refresh prompts; the terminal ones ("That terminal is not open."); a folder that has gone;
 the limits a person reaches in normal use (a message that is too long, a full queue or draft store, more
-than eight attachments, a file that is empty, too big or cannot be attached); what this computer lacks
+than twenty attachments, a file that is empty, too big or cannot be attached); what this computer lacks
 (no editor, browser pane, terminal or program for a file); a Pal computer's setup preconditions; a
 project that is still connecting or has background work when it is removed; the voice and listening
 preconditions (consent, setup, a closed session); and a missing engine capability ("Update Namzu ...").
@@ -1166,7 +1166,7 @@ Every error a person reads goes through one function, `plainError(error, context
 
 Picking a folder that is gone says "That folder no longer exists. Choose another folder." and opens no tab; a folder Namzu cannot read says so with the next step.
 
-Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.txt” is 6 MB. Text files can be up to 128 KB. Choose a smaller file.", "“bin.dat” can’t be attached. Namzu reads images and text files.", "You can attach up to 8 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
+Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.zip” is 30 MB. Files can be up to 20 MB. Choose a smaller file.", "You can attach up to 20 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
 
 A model or engine list read that a newer choice overtook is never an error and never leaves the model button on "Not available": the main process waits for the choice to settle and reads again against the current selection (`readCurrent`, `Operator.rereadCurrent`), a read whose connection was replaced runs once more against the new one, and a choice that a later choice replaced answers with what is selected now. The window has no message matching and no retry loop of its own.
 
@@ -1477,6 +1477,20 @@ for credentials again (`namzu/providers/refresh`) and repeats the read; only a s
 the screen. The banner "This model is not set up yet" is for a provider with no credential. A stored
 sign-in that could not be read says "Your sign-in could not be read right now. Choose Retry setup, or
 sign in again." See [Credentials](credentials.md#after-a-restart).
+
+### When the saved default is not on this computer
+
+A saved default whose service is missing from the live list (a sign-in that expired) is not
+what a conversation opens on. The engine opens a new conversation on the first service that is
+there (best first: a sign-in, a key, a local server, then the free models), and the provider status
+names the one it stands in for (`selected.replaced`). A restored conversation whose saved model
+sits on a missing service is not sent that model; it opens on what the engine runs. The composer's
+model label is always the model the conversation really uses. Above the conversation one line says
+what happened, for example "Anthropic needs signing in again on this computer, so this conversation
+uses GPT-6.1 Terra.", with **Sign in** and **Switch model** (both open Settings, Models) and a close
+button; it is not the red "This model is not set up yet" banner and has no Retry setup. The saved
+default is never overwritten, so signing in again restores it. Only the desktop app does this: any
+other client of the engine has no such line, so it keeps the refusal rather than switch silently.
 
 ## What a failed reply says
 
@@ -6347,3 +6361,36 @@ A conversation that has no project runs in Namzu's own chats folder (`<app data>
 - **Older conversations.** One that already has a log and no scratch folder keeps the shared folder and memory it always had; nothing is moved or deleted. Old engines ignore the new subfolders.
 - **Starting one.** The composer's project picker lists "Don’t work in a project" first; with no trusted project open, New conversation does the same. The sidebar keeps its by-day list and labels such a row "No project".
 - **Code.** `packages/cli/src/commands/desktop-chat-workspace.ts` (`isDesktopChatFolder`, `chatConversationScope`), used in `acp.ts` `ensureSession`; `AgentSessionOptions.memoryDirectory`; `SessionPaths.sessionMemoryDir`.
+
+### Engine check at start and an expired sign-in
+
+The first start of an installed engine version in each app run checks every listed file against its size and hash. The files are now hashed 24 at a time instead of one after another, and the verdict is still the first problem in list order, so a cold disk with a scanner no longer pays for each file in turn.
+
+When the sign-in file another program left on the computer exists but holds no access token, the provider read says the sign-in on this computer has expired instead of "This provider is not configured", and Desktop shows its own sentence for it (choose Models in Settings and sign in again, or pick another model). A provider with no sign-in at all still reads "not set up".
+
+### A faster first screen
+
+The app used to read every file of the installed engine (about 5,000 files, 150 MB) before it started any engine process, on every run. It now reaches a usable screen in these steps.
+
+- **A remembered check.** After a full pass the app writes `versions/<version>.verified.json` beside the version folder: each file's size and modification time, the version, and the digest of `files.json`. At the next start, when the folder holds exactly the listed files, each with the recorded size and time, only the files that decide what runs (`dist/bin.js`, `package.json`, `kernel.json` and the native `.node` modules) are hashed before the engine starts. The record is a memory of a check, not proof: the full hash of every file then runs after the first screen on every start that used the record. When it finds a changed or unlisted file the engine version is given up (Settings shows that it went back), a notice says so, every project that is not answering is restarted at once onto the built-in engine (one that is answering keeps its run until Namzu is restarted), and the next start uses the built-in engine. A file changed in place with its size and time kept is therefore caught within seconds of the first screen, not before the first message. A missing, damaged or non-matching record means the old behaviour: hash everything first.
+- **Earlier and once.** The engine is chosen and checked as soon as the app is ready, while the windows are made, and connections that start together share one pass over the files.
+- **Saved messages first.** The last messages of the conversation in front are kept in `transcript-snapshot.json` (up to 30 messages of up to 6,000 characters, readable by your account only). A restored conversation shows them as "Saved messages" with the composer reading "Connecting…" until the engine has answered; the engine's own history replaces them.
+- **The last provider list.** The providers and models the engine last answered with are kept in `provider-snapshot.json` (ids, labels, default models; never a key or token) and shown at once. Nothing is sent from that list: a send waits for the live answer. A provider the live answer no longer has is named, with the engine's reason when it gives one (for example that the sign-in on this computer has expired), instead of vanishing.
+- **Later work waits.** The engine feed check, the idle watch of the Pal computer, the full hash and the second engine connection (the scheduler host) start after the conversation list arrives, or after 8 seconds if it never does.
+- **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
+
+
+## Attaching several files at once
+
+Each file stands on its own. When you pick, drop or paste several files, the ones that can be attached are added and each one that cannot gets its own plain sentence in one note (too large, empty, a HEIC photo, past the twentieth file, a message already full); one bad file never turns the others away (`renderer/prepare-attachments.ts`, `renderer/use-attachments.ts`, `main/operator.ts` `addAttachments`, `readChosenFiles`). A picked file that cannot be read arrives as an entry with `skipped` set, which carries the reason and no bytes.
+
+| What | Limit |
+|---|---|
+| Files per message | 20 |
+| One picture sent to the engine | 8 MB; a larger picture (up to 50 MB) is scaled down in steps (4000, 2400, 1600, 1000 px on the long edge) and sent as JPEG until it fits |
+| Pictures per message together | 24 MB |
+| Text put into the message | 128 KB a file, 256 KB together; bytes that are not UTF-8 are read as Windows Turkish or Western text, and ANSI colour codes are allowed |
+| Anything else: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, notebooks, archives, long text | 20 MB a file, 40 MB together |
+| All drafts and queued messages held in memory | 96 MB |
+
+A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.

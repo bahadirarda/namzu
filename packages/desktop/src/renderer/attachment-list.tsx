@@ -139,7 +139,12 @@ function AttachmentItem({
 				<span className="attachment-name" title={attachment.name}>
 					<span>{attachment.name}</span>
 					<small>
-						{attachment.kind === 'image' ? 'Image' : 'Text file'} · {formatSize(attachment.size)}
+						{attachment.kind === 'image'
+							? 'Image'
+							: attachment.mediaType === 'text/plain'
+								? 'Text file'
+								: 'File'}{' '}
+						· {formatSize(attachment.size)}
 						{unavailable && ' · Preview unavailable'}
 						{withoutPreview && ' · No preview for this file'}
 					</small>

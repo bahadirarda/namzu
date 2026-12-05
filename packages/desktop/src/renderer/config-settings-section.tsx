@@ -40,6 +40,7 @@ import {
 	textCommitAction,
 	unlessRepeated,
 } from './config-settings-model.js'
+import { DefaultButton } from './default-button.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { Row, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
@@ -228,35 +229,25 @@ function ConfigRow({
 		.filter(Boolean)
 		.join(' ')
 	const lockedByLayer = Boolean(state?.layer && state.layer !== 'user')
+	const resettable = !forbidden && descriptor.control.kind !== 'file-only'
+	const stacked =
+		STACKED_KINDS.includes(descriptor.control.kind) ||
+		(descriptor.control.kind === 'text' && descriptor.control.multiline === true)
+	// Beside a switch or a field the button keeps its place, so the row does not grow when a value
+	// is saved. Under a wide editor it appears only when there is something to put back.
 	const reset =
-		state?.set && !forbidden && descriptor.control.kind !== 'file-only' ? (
-			<Button
-				variant="ghost-muted"
-				size="xs"
-				// The button must not take the focus from a field first: leaving a field saves what is
-				// typed in it, which is the opposite of asking for the default.
-				onMouseDown={(event) => event.preventDefault()}
+		resettable && (state?.set || !stacked) ? (
+			<DefaultButton
+				label={descriptor.label}
+				lockedByLayer={lockedByLayer}
+				defaultText={defaultLabel(descriptor, view)}
+				idle={!state?.set}
 				onClick={() => {
 					config.discard(descriptor.path)
 					void config.change(descriptor.path)
 				}}
-				aria-label={
-					lockedByLayer
-						? `Remove your saved value for ${descriptor.label}`
-						: `Use the default for ${descriptor.label}`
-				}
-				title={
-					!lockedByLayer && defaultLabel(descriptor, view)
-						? `Default · ${defaultLabel(descriptor, view)}`
-						: undefined
-				}
-			>
-				{lockedByLayer ? 'Remove my saved value' : 'Use default'}
-			</Button>
+			/>
 		) : null
-	const stacked =
-		STACKED_KINDS.includes(descriptor.control.kind) ||
-		(descriptor.control.kind === 'text' && descriptor.control.multiline === true)
 	return (
 		<Row
 			id={configSettingId(descriptor.path)}
@@ -266,7 +257,8 @@ function ConfigRow({
 			badge={restartBadge(descriptor)}
 			stacked={stacked}
 		>
-			<div className="settings-config-control">
+			<div className="settings-config-control" data-inline={stacked ? undefined : ''}>
+				{!stacked && reset}
 				{/* A disabled fieldset turns off every field and button inside it, whatever the control. */}
 				<fieldset disabled={locked || forbidden} className="settings-config-locked">
 					<Control
@@ -278,7 +270,7 @@ function ConfigRow({
 						config={config}
 					/>
 				</fieldset>
-				{reset}
+				{stacked && reset}
 				{error && (
 					<p role="alert" className="settings-error settings-config-error">
 						{error}

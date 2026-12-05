@@ -53,6 +53,41 @@ export function resolveAutoRouting({
  * A landing uses today's Pal default; an ordinary conversation owns its pinned route. A Pal's own
  * conversation always shows the Pal's current model: picking another one there changes the Pal.
  */
+/** The saved model sits on a service this computer's list no longer has; an outside engine's own list is separate. */
+export function choiceGone(providers: ProviderView, choice: ModelChoice | undefined): boolean {
+	return Boolean(
+		choice &&
+			providers.available.length > 0 &&
+			!['codex-cli', 'claude-code'].includes(choice.provider) &&
+			!providers.available.some((item) => item.id === choice.provider),
+	)
+}
+
+/**
+ * The one quiet sentence for a conversation that runs on another service than the one saved: the
+ * saved one is gone from the list. Absent when nothing was replaced.
+ */
+export function replacedModelNotice(
+	providers: ProviderView,
+	draftChoice: ModelChoice | undefined,
+	shown: ModelChoice,
+): { text: string; signIn: boolean } | undefined {
+	const goneId =
+		providers.selected?.replaced?.id ??
+		(choiceGone(providers, draftChoice) ? draftChoice?.provider : undefined)
+	if (!goneId) return undefined
+	const name =
+		providers.selected?.replaced?.label ??
+		(goneId === 'anthropic' ? 'Claude' : goneId === 'codex' ? 'ChatGPT' : goneId)
+	const now = shown.label || shown.model
+	return {
+		text: now
+			? `${name} needs signing in again on this computer, so this conversation uses ${now}.`
+			: `${name} needs signing in again on this computer.`,
+		signIn: true,
+	}
+}
+
 export function resolveComposerModelChoice({
 	providers,
 	draftChoice,
@@ -69,7 +104,7 @@ export function resolveComposerModelChoice({
 }): ModelChoice {
 	// A Pal's conversation has one model, the Pal's own; a choice saved before that (Desktop 0.2.4
 	// pinned a hand pick to the conversation) no longer applies.
-	if (draftChoice && !palConversation) return draftChoice
+	if (draftChoice && !palConversation && !choiceGone(providers, draftChoice)) return draftChoice
 	const profile = sessionId && !palConversation ? undefined : palModel
 	const provider = profile?.provider ?? providers.selected?.id ?? providers.available[0]?.id ?? ''
 	return {

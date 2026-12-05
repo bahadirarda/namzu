@@ -126,6 +126,142 @@ const JS_RUNNERS = new Set([
 	'ts-node',
 ])
 
+/** Package-manager subcommands that read or change what is installed and never start a program. */
+const MANAGER_INERT = new Set([
+	'list',
+	'ls',
+	'll',
+	'la',
+	'view',
+	'info',
+	'show',
+	'v',
+	'install',
+	'i',
+	'add',
+	'update',
+	'up',
+	'upgrade',
+	'outdated',
+	'uninstall',
+	'remove',
+	'rm',
+	'un',
+	'why',
+	'explain',
+	'pack',
+	'search',
+	'audit',
+])
+/** Package-manager words that start a program, whatever else the line says. */
+const MANAGER_RUNS = new Set([
+	'exec',
+	'x',
+	'dlx',
+	'run',
+	'run-script',
+	'start',
+	'test',
+	't',
+	'create',
+	'init',
+	'npx',
+	'pnpx',
+	'node',
+	'bunx',
+	'explore',
+	'rebuild',
+	'restart',
+	'stop',
+	'link',
+	'dev',
+	'rb',
+	'rum',
+	'urn',
+	'it',
+	'cit',
+	'tst',
+	'install-test',
+	'install-ci-test',
+	'version',
+	'publish',
+	'prepare',
+	'env',
+	'patch',
+	'self-update',
+	'workspaces',
+	'foreach',
+])
+/** Options that name a program, a shell, a config file or code to preload; a line that sets one is read. */
+const MANAGER_PROGRAM_OPTIONS = new Set([
+	'script-shell',
+	'node-options',
+	'shell',
+	'onload-script',
+	'editor',
+	'browser',
+	'call',
+	'c',
+	'use-node-version',
+	'node-version',
+	'userconfig',
+	'globalconfig',
+	'npmrc',
+	'config',
+	'use-yarnrc',
+	'yarn-path',
+	'yarnrc',
+])
+/** Options that take the next word as their value, so that word is not the subcommand. */
+const MANAGER_VALUE_OPTIONS = new Set([
+	'c',
+	'prefix',
+	'cwd',
+	'dir',
+	'filter',
+	'f',
+	'workspace',
+	'w',
+	'registry',
+	'loglevel',
+	'location',
+	'cache',
+	'tag',
+])
+
+/**
+ * `npm list -g @namzu/cli --depth=0`: a package manager asked about the CLI's package by name, which
+ * lists, shows or installs it and starts no program. Any word that could start one keeps the line read.
+ */
+function managerReadsPackage(words: readonly ShellWord[], runtime: ShellWord | undefined): boolean {
+	if (!runtime || !/^(?:npm|pnpm|yarn)$/.test(commandName(runtime.value))) return false
+	if (
+		words.some((word) => word.expands || (word.value.includes('=') && !word.value.startsWith('-')))
+	)
+		return false
+	const own = words.slice(words.indexOf(runtime) + 1).map((word) => lower(word.value))
+	if (own.some((word) => MANAGER_RUNS.has(word))) return false
+	const yarn = commandName(runtime.value) === 'yarn'
+	let subcommand: string | undefined
+	for (let at = 0; at < own.length; at++) {
+		const word = own[at] as string
+		if (word === '--') return false
+		if (word.startsWith('-')) {
+			// `--script_shell` and pnpm's `--config.script-shell` name the same option as `--script-shell`.
+			const name = (word.replace(/^-+/, '').split('=')[0] as string)
+				.replace(/^config\./, '')
+				.replace(/_/g, '-')
+			if (MANAGER_PROGRAM_OPTIONS.has(name)) return false
+			if (!word.includes('=') && MANAGER_VALUE_OPTIONS.has(name)) at++
+			continue
+		}
+		// The subcommand is the first word that is not an option; a package's own name there would run its program.
+		if (yarn && word === 'global') continue
+		subcommand ??= word
+	}
+	return subcommand !== undefined && MANAGER_INERT.has(subcommand)
+}
+
 const UNREAD_RUNNERS =
 	/^(?:sh|bash|dash|zsh|ksh|ash|mksh|busybox|fish|csh|tcsh|pwsh|powershell|cmd|wsl|python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|perl[0-9.]*|ruby|php[0-9.]*|lua[0-9.]*|osascript|awk|gawk|mawk|nawk|sed|gsed|tclsh|expect|eval|source|\.|xargs|parallel|watch|su|runuser|ssh|script|flock|at|batch|crontab|trap)$/
 
@@ -319,7 +455,10 @@ const ROOT_BOOLEANS = new Set([
 	'--teams',
 	'--strict-mcp-config',
 ])
-export const ROOT_FLAG_SETS = { values: ROOT_VALUES, booleans: ROOT_BOOLEANS } as const
+export const ROOT_FLAG_SETS = {
+	values: ROOT_VALUES,
+	booleans: ROOT_BOOLEANS,
+} as const
 const ROOT_OPTIONAL_VALUES = new Set(['-w', '--worktree', '-r', '--resume', '--from-pr'])
 const DYNAMIC_COMMAND = 'its program or subcommand is selected at runtime'
 
@@ -729,6 +868,7 @@ function runsSend(
 		.find((word) => word && JS_RUNNERS.has(commandName(word.value)))
 	const candidates =
 		direct.length > 0 ? direct : [unknownProgram || runtime ? words.findIndex(named) : -1]
+	if (direct.length === 0 && !unknownProgram && managerReadsPackage(words, runtime)) return null
 	if (candidates[0] === -1) {
 		if (runtime) {
 			const entry = words.findIndex(

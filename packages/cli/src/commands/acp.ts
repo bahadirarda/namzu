@@ -91,6 +91,7 @@ import {
 	discoverProviders,
 	isAnonymousZen,
 } from '../integrations/providers/discover.js'
+import { ownerSignInFileIsBlank } from '../integrations/providers/harness-credentials.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { discoverContextLists, gatherContext } from '../integrations/sessions/context-gather.js'
@@ -1170,6 +1171,14 @@ export function createCliAcpRuntime(
 	}
 	const hasProvider = (probe: Awaited<ReturnType<typeof probeAgentSession>>, provider: string) =>
 		probe.detected.some(({ entry }) => entry.id === provider)
+	/** The saved default's provider, when discovery has other services but not that one. */
+	const savedProviderGone = (
+		probe: Awaited<ReturnType<typeof probeAgentSession>>,
+		saved: Preferences,
+	): string | undefined => {
+		const id = saved.providers[0]?.id
+		return id !== undefined && probe.detected.length > 0 && !hasProvider(probe, id) ? id : undefined
+	}
 	// A provider missing from a finished discovery is not taken as the answer at once: a
 	// credential file read at a bad moment (locked by another process, caught mid-rename) looks
 	// exactly like a sign-in that is not there. The discovery is made again, a bounded number of
@@ -1232,6 +1241,10 @@ export function createCliAcpRuntime(
 				`Your ${name} sign-in could not be read right now. Try again, or sign in again.`,
 			)
 		}
+		if (provider === 'anthropic' && ownerSignInFileIsBlank())
+			return new Error(
+				'The Claude sign-in on this computer has expired. This provider is not configured until you sign in to Claude again.',
+			)
 		return new Error('This provider is not configured. Set it up in Namzu first.')
 	}
 	const openReadScope = async (cwd: string, root: string) => {
@@ -1258,10 +1271,19 @@ export function createCliAcpRuntime(
 		sessionId: string | undefined,
 		probe: Awaited<ReturnType<typeof probeAgentSession>>,
 		cwd = process.cwd(),
+		fallback = false,
 	) => {
 		const selected = sessionId ? selections.get(sessionId) : undefined
 		if (selected) return selected
-		const base = probe.preferences ?? defaultPrefs(probe.detected)
+		const saved = probe.preferences
+		// A saved default that discovery no longer finds (a sign-in that expired) must not be what a
+		// conversation opens on: it opens on the first service that is there, and the status says so.
+		// Only the desktop app shows the notice that says so; any other client keeps the refusal.
+		const gone =
+			fallback && runtimeOptions.computerUse === true && saved
+				? savedProviderGone(probe, saved)
+				: undefined
+		const base = gone ? defaultPrefs(probe.detected) : (saved ?? defaultPrefs(probe.detected))
 		const binding = sessionId ? await deps.palBinding?.(cwd, sessionId) : null
 		if (!binding?.definition.model) return base
 		const profile = binding.definition.model
@@ -1373,7 +1395,7 @@ export function createCliAcpRuntime(
 				if (primary && !hasProvider(probe, primary.id)) {
 					probe = await probeFor(primary.id)
 					signal.throwIfAborted()
-					prefs = await preferencesFor(sessionId, probe, cwd)
+					prefs = await preferencesFor(sessionId, probe, cwd, true)
 					primary = prefs?.providers[0]
 				}
 				if (!prefs || !primary) {
@@ -2849,7 +2871,24 @@ export function createCliAcpRuntime(
 		},
 		providerStatus: async (sessionId) => {
 			const probe = await sharedProbe()
-			const choice = (await preferencesFor(sessionId, probe))?.providers[0]
+			const choice = (await preferencesFor(sessionId, probe, undefined, true))?.providers[0]
+			const replacedId =
+				probe.preferences &&
+				runtimeOptions.computerUse === true &&
+				!(sessionId && selections.has(sessionId))
+					? savedProviderGone(probe, probe.preferences)
+					: undefined
+			const replaced = replacedId
+				? {
+						id: replacedId,
+						label:
+							replacedId === 'anthropic'
+								? 'Claude'
+								: replacedId === 'codex'
+									? 'ChatGPT'
+									: replacedId,
+					}
+				: undefined
 			// Nothing saved and no conversation choice: the first entry is what Namzu found on its
 			// own, best first (a sign-in, a key, a local server, then the free Zen models).
 			const automatic =
@@ -2875,6 +2914,7 @@ export function createCliAcpRuntime(
 							id: choice.id,
 							...(choice.model ? { model: choice.model } : {}),
 							...(automatic ? { automatic: true } : {}),
+							...(replaced ? { replaced } : {}),
 						}
 					: null,
 			}

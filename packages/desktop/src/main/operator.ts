@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, watch } from 'node:fs'
-import { copyFile, lstat, mkdir, open as openFile, readdir, realpath, stat } from 'node:fs/promises'
+import {
+	copyFile,
+	lstat,
+	mkdir,
+	open as openFile,
+	readdir,
+	realpath,
+	stat,
+	writeFile,
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import type {
@@ -8,7 +17,11 @@ import type {
 	AcpSessionPromptResult,
 	AcpSessionUpdateNotification,
 } from '@namzu/sdk'
-import { MAX_ATTACHMENT_COUNT } from '../shared/attachment-limits.js'
+import {
+	ATTACHMENT_COUNT_MESSAGE,
+	MAX_ATTACHMENT_COUNT,
+	MAX_STORED_ATTACHMENT_BYTES,
+} from '../shared/attachment-limits.js'
 import { splitAttachmentWrapper } from '../shared/attachment-wrapper.js'
 import { needsYouIds } from '../shared/attention-state.js'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
@@ -251,6 +264,7 @@ import {
 import type { RelayEvent } from './agent-pane-relay.js'
 import { AttachmentPreviewBudget } from './attachment-preview-budget.js'
 import {
+	type AdmittedAttachment,
 	admitAttachment,
 	admitRecording,
 	readChosenFile,
@@ -1055,7 +1069,14 @@ export class Operator {
 				: {}),
 			attachments: [...this.attachmentFiles.values()]
 				// A screen recording stays in memory: it is never written to the drafts file.
-				.filter((item) => item.draft && !item.recording)
+				.filter(
+					(item) =>
+						item.draft &&
+						!item.recording &&
+						!item.document &&
+						// The drafts file keeps pictures up to 3 MiB; a larger one stays in memory.
+						(!item.image || item.image.data.length <= 4 * 1024 * 1024),
+				)
 				.map((item) => ({ ...item, draft: true as const })),
 		}
 		try {
@@ -5801,7 +5822,7 @@ export class Operator {
 		const selectionRevision = session.selectionRevision ?? 0
 		const engine = requested?.engine ?? session.view.harness
 		const draftChoice = session.draftSettings?.choice
-		const choice =
+		const chosen =
 			requested !== undefined
 				? requested.model
 					? {
@@ -5815,6 +5836,18 @@ export class Operator {
 								!['codex-cli', 'claude-code'].includes(draftChoice.provider)))
 					? draftChoice
 					: session.providerSelection
+		// A saved model on a service the live list no longer has (a sign-in that expired) is not
+		// sent to the engine: it would refuse it. The conversation opens on what the engine runs now.
+		const live = session.providers ?? project.providers
+		const choice =
+			requested === undefined &&
+			chosen &&
+			live &&
+			live.available.length > 0 &&
+			!['codex-cli', 'claude-code'].includes(chosen.provider) &&
+			!live.available.some((item) => item.id === chosen.provider)
+				? undefined
+				: chosen
 		const stillOwned = () => {
 			if ((session.selectionRevision ?? 0) !== selectionRevision)
 				throw new SupersededConversationSettingsError()
@@ -6026,6 +6059,33 @@ export class Operator {
 			: { project: await confirm() }
 	}
 
+	/**
+	 * The engine files were found changed after the first screen: every project that is not in the
+	 * middle of a reply or a question is restarted now (the launcher then picks the built-in engine).
+	 * One that is busy keeps its run and is returned, so the caller can tell the person to restart.
+	 */
+	async restartIdleProjects(): Promise<{ restarted: number; busy: number }> {
+		let restarted = 0
+		let busy = 0
+		for (const [id, project] of [...this.projects]) {
+			if (project.view.status === 'connecting') continue
+			const sessions = [...this.conversations.values()].filter(
+				(session) => session.view.projectId === id,
+			)
+			if (sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0)) {
+				busy++
+				continue
+			}
+			try {
+				await this.restartConnection(project)
+				restarted++
+			} catch {
+				busy++
+			}
+		}
+		return { restarted, busy }
+	}
+
 	private async restartConnection(project: Project): Promise<ProjectView> {
 		const { id } = project.view
 		const pending = this.restartingProjects.get(id)
@@ -6079,6 +6139,8 @@ export class Operator {
 		if (project.view.palId) return (await this.openPal(project.view.palId)).project
 		return this.openProject(project.view.path)
 	}
+	/** The provider list of the last run and where to keep this one; set by the app, absent in tests. */
+	providerObserver?: { last(): ProviderView | undefined; remember(view: ProviderView): void }
 	async providers(id: string, sessionId?: string): Promise<ProviderView> {
 		const session = sessionId ? this.draftSession(sessionId) : undefined
 		if (session && session.view.projectId !== id)
@@ -6094,12 +6156,50 @@ export class Operator {
 			...(session ? { sessionId: session.runtimeSessionId } : {}),
 		})) as ProviderView
 		assertCurrent()
+		const dropped = await this.noteProviderDrops(project, result)
+		if (dropped.length > 0) result.dropped = dropped
 		if (session) {
 			this.captureProviderSelection(session, result)
 			session.providers = result
 		} else project.providers = result
 		this.pruneModelLists(project, session, result)
 		return result
+	}
+	/**
+	 * Compares the engine's live answer with the list kept from the last run, keeps the live one for
+	 * the next run, and names each provider the live answer no longer has (with the engine's own reason
+	 * when it gives one, such as an expired sign-in) instead of letting it vanish without a word.
+	 */
+	private async noteProviderDrops(
+		project: Project,
+		live: ProviderView,
+	): Promise<NonNullable<ProviderView['dropped']>> {
+		const observer = this.providerObserver
+		if (!observer || project.view.palId || !Array.isArray(live?.available)) return []
+		const kept = observer.last()
+		const present = new Set(live.available.map((row) => row.id))
+		const gone = (kept?.available ?? []).filter((row) => !row.anonymous && !present.has(row.id))
+		// A live answer with nothing in it is a failed read as often as a real one: never overwrite
+		// what was kept with it.
+		if (live.available.length > 0) {
+			const { checking: _checking, dropped: _dropped, ...plain } = live
+			observer.remember(plain)
+		}
+		// Side by side: this runs before the list is handed to a send, so it waits one read, not three.
+		return Promise.all(
+			gone.slice(0, 3).map(async (row) => {
+				let reason: string | undefined
+				try {
+					await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)
+				} catch (error) {
+					const text = error instanceof Error ? error.message : String(error)
+					if (/sign-in on this computer has expired/i.test(text))
+						reason = 'The Claude sign-in on this computer has expired'
+					else if (/sign-in could not be read/i.test(text)) reason = 'Its sign-in could not be read'
+				}
+				return { id: row.id, label: row.label, ...(reason ? { reason } : {}) }
+			}),
+		)
 	}
 	/**
 	 * A provider read. An engine that answers "not configured" may have looked at its credential
@@ -6122,7 +6222,17 @@ export class Operator {
 			} catch {
 				throw error
 			}
-			return project.client.request(method, params)
+			try {
+				return await project.client.request(method, params)
+			} catch (second) {
+				// The second answer is the real one: say which provider it was about (an id, never a key).
+				this.diagnostics?.record('cli_request_failed', {
+					operation: 'providers',
+					...(typeof params.provider === 'string' ? { provider: params.provider } : {}),
+					error: second,
+				})
+				throw second
+			}
 		}
 	}
 	/** A provider row that left the status (signed out) or changed takes its stored list along. */
@@ -6158,11 +6268,11 @@ export class Operator {
 				void this.readModels(project, session, provider, stored.key).then(
 					(read) => {
 						// The stored rows stay; the failure is only a diagnostics line.
-						if (!read.entry) this.modelReadFailed(stored.key)
+						if (!read.entry) this.modelReadFailed(stored.key, undefined, provider)
 					},
 					(error: unknown) => {
 						if (error instanceof SupersededConversationSettingsError) return
-						this.modelReadFailed(stored.key, error)
+						this.modelReadFailed(stored.key, error, provider)
 					},
 				)
 			return this.storedView(stored.entry, session, provider)
@@ -6188,11 +6298,12 @@ export class Operator {
 				timings: report?.timings,
 			})
 	}
-	private modelReadFailed(key: string, error?: unknown): void {
+	private modelReadFailed(key: string, error?: unknown, provider?: string): void {
 		// A source that keeps failing is tried again after a minute, not on every picker open.
 		this.modelsRetryAt.set(key, Date.now() + MODEL_RETRY_AFTER_MS)
 		this.diagnostics?.record('cli_request_failed', {
 			operation: 'models',
+			...(provider ? { provider } : {}),
 			...(error === undefined ? {} : { error }),
 		})
 	}
@@ -6443,6 +6554,11 @@ export class Operator {
 				})
 			} catch (error) {
 				// The CLI refused this choice, so the list that offered it may be out of date.
+				this.diagnostics?.record('cli_request_failed', {
+					operation: 'selectProvider',
+					provider,
+					error,
+				})
 				if (model?.trim()) this.markModelsStale(session, provider)
 				throw error
 			}
@@ -6516,25 +6632,37 @@ export class Operator {
 		const projectId = this.attachmentProject(ownerId)
 		if (!this.project(projectId).view.trusted)
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
-		if (!Array.isArray(input) || input.length > MAX_ATTACHMENT_COUNT)
-			throw new ExpectedHostAnswer('Attach at most eight files.')
-		const incoming = input.map(admitAttachment)
+		if (!Array.isArray(input)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const existing = [...this.attachmentFiles.values()].filter(
 			(file) => file.ownerId === ownerId && file.draft,
 		)
-		validateAttachmentBatch([...existing, ...incoming])
-		const retainedBytes = [...this.attachmentFiles.values()].reduce(
+		// Each file stands on its own: one that cannot be added leaves the others in.
+		const accepted: AdmittedAttachment[] = []
+		let refusal: unknown
+		// Drafts and messages waiting in a queue all count: they all stay in memory.
+		let storedBytes = [...this.attachmentFiles.values()].reduce(
 			(total, file) => total + (file.retained ?? file.view.size),
 			0,
 		)
-		if (
-			retainedBytes + incoming.reduce((total, file) => total + file.view.size, 0) >
-			24 * 1024 * 1024
-		)
-			throw new ExpectedHostAnswer(
-				'Attachment storage is full. Remove pending attachments before adding more.',
-			)
-		for (const file of incoming)
+		for (const file of input) {
+			try {
+				if (file?.skipped !== undefined) continue
+				const admitted = admitAttachment(file)
+				validateAttachmentBatch([...existing, ...accepted, admitted])
+				const held = admitted.retained ?? admitted.view.size
+				if (storedBytes + held > MAX_STORED_ATTACHMENT_BYTES)
+					throw new ExpectedHostAnswer(
+						'Attachment storage is full. Remove pending attachments before adding more.',
+					)
+				storedBytes += held
+				accepted.push(admitted)
+			} catch (error) {
+				if (!(error instanceof ExpectedHostAnswer)) throw error
+				refusal ??= error
+			}
+		}
+		if (!accepted.length && refusal) throw refusal
+		for (const file of accepted)
 			this.attachmentFiles.set(file.view.id, { ...file, ownerId, draft: true })
 		this.persistDesktop()
 		return this.attachments(ownerId)
@@ -6562,10 +6690,33 @@ export class Operator {
 		const projectId = this.attachmentProject(ownerId)
 		if (!this.project(projectId).view.trusted)
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
-		if (!Array.isArray(paths) || paths.length > MAX_ATTACHMENT_COUNT)
-			throw new ExpectedHostAnswer('Attach at most eight files.')
+		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const files: AttachmentInput[] = []
-		for (const path of paths) files.push(await readChosenFile(path))
+		let refusal: unknown
+		// Everything read here is held in memory until it is added: stop reading at the storage cap.
+		let held = 0
+		for (const path of paths.slice(0, MAX_ATTACHMENT_COUNT)) {
+			try {
+				if (held >= MAX_STORED_ATTACHMENT_BYTES)
+					throw new ExpectedHostAnswer(
+						`${basename(path)} wasn’t added. Attachment storage is full. Send the rest in another message.`,
+					)
+				const chosen = await readChosenFile(path)
+				held += chosen.bytes.byteLength
+				files.push(chosen)
+			} catch (error) {
+				if (!(error instanceof ExpectedHostAnswer)) throw error
+				refusal ??= error
+				files.push({ name: basename(path), bytes: new Uint8Array(0), skipped: error.message })
+			}
+		}
+		if (paths.length > MAX_ATTACHMENT_COUNT)
+			files.push({
+				name: 'More files',
+				bytes: new Uint8Array(0),
+				skipped: `${paths.length - MAX_ATTACHMENT_COUNT} files weren’t added. ${ATTACHMENT_COUNT_MESSAGE}`,
+			})
+		if (refusal && files.every((file) => file.skipped !== undefined)) throw refusal
 		return files
 	}
 	removeAttachment(ownerId: string, id: string): void {
@@ -7357,6 +7508,29 @@ export class Operator {
 	 * show, so the preview budget counts small strings and holds many pictures. The engine keeps
 	 * the whole picture, and the app reads it from there when the person opens it.
 	 */
+	/**
+	 * A file the model reads from disk: it is saved in the project's `.namzu/attachments` folder and
+	 * the message names where. If it cannot be saved, the message says so instead of failing.
+	 */
+	private async saveDocument(session: Conversation, file: OwnedAttachment): Promise<string> {
+		const label = `Attached file: ${JSON.stringify(file.view.name)}`
+		try {
+			const root = this.project(session.view.projectId).view.path
+			const folder = resolve(root, '.namzu', 'attachments')
+			await mkdir(folder, { recursive: true })
+			const safe = Array.from(file.view.name, (char) =>
+				char.charCodeAt(0) < 32 || '\\/:*?"<>|'.includes(char) ? '_' : char,
+			)
+				.join('')
+				.slice(0, 120)
+			const path = resolve(folder, `${file.view.id.slice(0, 8)}-${safe}`)
+			await writeFile(path, file.document as Buffer)
+			return `${label} (${file.view.mediaType}), saved at ${path}. Read it with the read tool.`
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'saveDocument', error })
+			return `${label} could not be saved, so its content is not available.`
+		}
+	}
 	private sentView(view: AttachmentView): AttachmentView {
 		const copy = { ...view }
 		const match = /^data:(image\/[a-z]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(view.preview ?? '')
@@ -8234,11 +8408,15 @@ export class Operator {
 			}
 			const content = [
 				prompt,
-				...files.map((file) =>
-					file.text !== undefined
-						? `Attached text file: ${JSON.stringify(file.view.name)}\n${file.text}`
-						: `Attached image: ${JSON.stringify(file.view.name)}`,
-				),
+				...(await Promise.all(
+					files.map(async (file) =>
+						file.document
+							? await this.saveDocument(session, file)
+							: file.text !== undefined
+								? `Attached text file: ${JSON.stringify(file.view.name)}\n${file.text}`
+								: `Attached image: ${JSON.stringify(file.view.name)}`,
+					),
+				)),
 			]
 				.filter(Boolean)
 				.join('\n\n')

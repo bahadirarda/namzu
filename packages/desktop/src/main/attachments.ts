@@ -5,10 +5,13 @@ import type { ImageAttachment } from '@namzu/sdk'
 import {
 	ATTACHMENT_COUNT_MESSAGE,
 	ATTACHMENT_TOTAL_MESSAGE,
-	MAX_ATTACHMENT_BYTES,
 	MAX_ATTACHMENT_COUNT,
+	MAX_TEXT_BYTES,
+	MAX_TOTAL_DOCUMENT_BYTES,
+	MAX_TOTAL_IMAGE_BYTES,
 	MAX_TOTAL_TEXT_BYTES,
 	attachmentSizeError,
+	documentMediaType,
 	imageMediaType,
 	isHeifPicture,
 } from '../shared/attachment-limits.js'
@@ -22,6 +25,8 @@ export interface AdmittedAttachment {
 	/** A screen recording carries its pictures here, in order; it has no `image`. */
 	images?: ImageAttachment[]
 	text?: string
+	/** A file the model reads from disk (PDF, Office, long or odd text): kept in memory, saved into the project when the message is sent. */
+	document?: Buffer
 	/** A screen recording: held in memory only, never written to the drafts file. */
 	recording?: true
 	/** What the file holds in memory when that is more than `view.size`. */
@@ -30,8 +35,6 @@ export interface AdmittedAttachment {
 const quoted = (name: string) => `“${shortFileName(name)}”`
 const NOT_A_SUPPORTED_PICTURE = (name: string) =>
 	`${quoted(name)} is a HEIC picture. Namzu reads PNG, JPEG, GIF and WebP pictures. Save this one as JPEG or PNG.`
-const NOT_ATTACHABLE = (name: string) =>
-	`${quoted(name)} can’t be attached. Namzu reads images and text files.`
 export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 	if (!file || typeof file.name !== 'string' || !(file.bytes instanceof Uint8Array))
 		throw new ExpectedHostAnswer('Choose an image or a text file.')
@@ -63,19 +66,39 @@ export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 			image: { type: 'image', data, mediaType },
 		}
 	}
+	const asDocument = (): AdmittedAttachment => ({
+		view: {
+			id: randomUUID(),
+			name,
+			kind: 'text',
+			size: bytes.byteLength,
+			mediaType: documentMediaType(name, bytes),
+		},
+		document: bytes,
+		retained: bytes.byteLength,
+	})
+	// A file with bytes no text uses (a PDF, an Office file, a program) is read by the model from disk.
+	if (
+		bytes.some((byte) => byte < 32 && ![9, 10, 12, 13, 27].includes(byte)) ||
+		bytes.subarray(0, 5).toString('ascii') === '%PDF-' ||
+		bytes.byteLength > MAX_TEXT_BYTES
+	)
+		return asDocument()
 	let text: string
+	let size = bytes.byteLength
 	try {
 		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
 	} catch {
-		throw new ExpectedHostAnswer(NOT_ATTACHABLE(name))
+		// Older Windows text (Turkish or Western European) is read in its own code page.
+		try {
+			text = new TextDecoder('windows-1254').decode(bytes)
+			size = Buffer.byteLength(text, 'utf8')
+		} catch {
+			return asDocument()
+		}
 	}
-	if (
-		bytes.some((byte) => byte < 32 && ![9, 10, 13].includes(byte)) ||
-		bytes.subarray(0, 5).toString('ascii') === '%PDF-'
-	)
-		throw new ExpectedHostAnswer(NOT_ATTACHABLE(name))
 	return {
-		view: { id: randomUUID(), name, kind: 'text', size: bytes.byteLength, mediaType: 'text/plain' },
+		view: { id: randomUUID(), name, kind: 'text', size, mediaType: 'text/plain' },
 		text,
 	}
 }
@@ -136,11 +159,23 @@ export function validateAttachmentBatch(all: readonly AdmittedAttachment[]): voi
 		throw new ExpectedHostAnswer('A message can carry one screen recording.')
 	const files = all.filter((file) => !file.recording)
 	if (files.length > MAX_ATTACHMENT_COUNT) throw new ExpectedHostAnswer(ATTACHMENT_COUNT_MESSAGE)
-	if (files.reduce((total, file) => total + file.view.size, 0) > MAX_ATTACHMENT_BYTES)
+	if (
+		files.reduce((total, file) => total + (file.view.kind === 'image' ? file.view.size : 0), 0) >
+		MAX_TOTAL_IMAGE_BYTES
+	)
 		throw new ExpectedHostAnswer(ATTACHMENT_TOTAL_MESSAGE)
 	if (
-		files.reduce((total, file) => total + (file.view.kind === 'text' ? file.view.size : 0), 0) >
-		MAX_TOTAL_TEXT_BYTES
+		files.reduce((total, file) => total + (file.document ? file.view.size : 0), 0) >
+		MAX_TOTAL_DOCUMENT_BYTES
+	)
+		throw new ExpectedHostAnswer(
+			`Files to read can add up to ${formatSize(MAX_TOTAL_DOCUMENT_BYTES)} per message. Send the rest in another message.`,
+		)
+	if (
+		files.reduce(
+			(total, file) => total + (file.view.kind === 'text' && !file.document ? file.view.size : 0),
+			0,
+		) > MAX_TOTAL_TEXT_BYTES
 	)
 		throw new ExpectedHostAnswer(
 			`Attached text can add up to ${formatSize(MAX_TOTAL_TEXT_BYTES)} per message. Remove a file or choose a smaller one.`,
@@ -181,7 +216,6 @@ export async function readChosenFile(path: string): Promise<AttachmentInput> {
 		if (changedSizeError) throw new ExpectedHostAnswer(changedSizeError)
 		if (size > info.size)
 			throw new ExpectedHostAnswer(`${quoted(name)} changed while reading. Choose it again.`)
-		if (!image) admitAttachment({ name, bytes })
 		return { name, bytes }
 	} finally {
 		await file.close()
