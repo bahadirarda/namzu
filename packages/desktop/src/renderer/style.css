@@ -647,6 +647,17 @@ pre {
 	box-shadow: inset 0 -1px 0 var(--border);
 	pointer-events: none;
 }
+/* These pages have no top bar of their own, so the band above is only this line. Their scroller starts
+   below the band instead of under it: a title that scrolls stops at the line and is never drawn over the
+   window's own caption. --page-title-space is the gap from the line to the title, 56px from the pane's top
+   as before. */
+.workspace:is([data-page="customize"], [data-page="scheduled"]) {
+	--page-title-space: calc(56px - var(--frame-header-height));
+}
+.workspace:is([data-page="customize"], [data-page="scheduled"])
+	> :is(.customize-page, .schedule-page) {
+	margin-top: var(--frame-header-height);
+}
 .breadcrumb {
 	overflow: clip;
 	overflow-clip-margin: 2px;
