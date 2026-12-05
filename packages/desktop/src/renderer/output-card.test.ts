@@ -184,6 +184,10 @@ describe('a file the reply names', () => {
 		const file = { name: 'notes.docx', path: '/p/notes.docx' }
 		expect(textNamesFile('Done: [Notes](notes.docx) is ready.', file)).toBe(true)
 		expect(textNamesFile('I made the notes for you.', file)).toBe(false)
+		// A name in plain words opens nothing, so the card stays.
+		expect(textNamesFile('I saved notes.docx for you.', file)).toBe(false)
+		expect(textNamesFile('Open `notes.docx` now.', file)).toBe(true)
+		expect(textNamesFile('See [other](other.docx).', file)).toBe(false)
 		expect(textNamesFile('', file)).toBe(false)
 	})
 })

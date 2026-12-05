@@ -13,6 +13,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import type { ThreadState } from '../shared/projection.js'
 import type { DesktopApi, SessionOutputDetail } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
+import { pathCandidates } from './file-panel/project-refs.js'
 import {
 	type OutputCard,
 	type OutputGroupView,
@@ -323,12 +324,21 @@ export function OutputGroup({
 	)
 }
 
-/** True when the reply's own words already name the file, so a link in the text is its way in. */
+/**
+ * True when the reply's text carries a link (or a code span) that the Files pane opens for this file.
+ * A name written in plain words is no way in, so it does not count.
+ */
 export function textNamesFile(text: string, card: Pick<OutputCard, 'name' | 'path'>): boolean {
 	if (!text) return false
-	const lower = text.toLowerCase()
-	const base = card.path.replace(/\\/g, '/').split('/').pop() ?? card.name
-	return lower.includes(base.toLowerCase()) || lower.includes(card.name.toLowerCase())
+	const base = (value: string) =>
+		value
+			.replace(/\\/g, '/')
+			.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '')
+			.split('/')
+			.pop()
+			?.toLowerCase()
+	const want = base(card.path) ?? card.name.toLowerCase()
+	return pathCandidates(text).some((ref) => base(ref) === want)
 }
 
 /**
