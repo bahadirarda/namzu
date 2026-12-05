@@ -214,6 +214,46 @@ it.each(['Fail turn with fixture', 'Reject turn with fixture'])(
 	},
 )
 
+it.each(['Stop by itself with fixture', 'Stop by itself streamed with fixture'])(
+	'a reply the engine ends as stopped with nobody asking is a failure the window explains, not "Stopped." (%s)',
+	async (prompt) => {
+		const { owner, wait, recorded } = harness()
+		const project = await owner.openProject(process.cwd())
+		const session = await owner.newConversation(project.id)
+		const settled = wait(
+			(event) => event.kind === 'state' && event.sessionId === session.id && !event.running,
+		)
+		owner.send(session.id, prompt)
+		await settled
+		const endings = turnEndings(recorded, session.id)
+		expect(endings).toHaveLength(1)
+		expect(endings[0]).toMatchObject({
+			update: { kind: 'turn_ended', stopReason: 'error', reason: 'stopped_by_engine' },
+		})
+		const thread = (await owner.openConversation(project.id, session.id)).thread
+		expect(thread).toMatchObject({ running: false, stopReason: 'error' })
+		expect(thread?.error).toContain('stopped this reply by itself')
+	},
+)
+
+it('a stop the person asked for stays "Stopped.", even when the engine answers it before the request returns', async () => {
+	const { owner, permission, wait, recorded } = harness()
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	const review = permission()
+	owner.send(session.id, 'Stop me')
+	await review
+	const settled = wait(
+		(event) => event.kind === 'state' && event.sessionId === session.id && !event.running,
+	)
+	await owner.cancel(session.id)
+	await settled
+	expect(turnEndings(recorded, session.id)).toEqual([
+		expect.objectContaining({ update: { kind: 'turn_ended', stopReason: 'cancelled' } }),
+	])
+	expect((await owner.openConversation(project.id, session.id)).thread?.error).toBeUndefined()
+})
+
 it('retains the exact paused reason from a response without misreporting a completed or cancelled turn', async () => {
 	const clock = 1_700_000_002_000
 	vi.spyOn(Date, 'now').mockReturnValue(clock)

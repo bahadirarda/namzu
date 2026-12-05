@@ -71,6 +71,7 @@ type QueueRow = PendingMessage & { state: 'waiting' | 'parked' | 'unverified' }
 export class TurnLedger {
 	private lifecycle: Lifecycle = 'idle'
 	private lostRunUnsettled = false
+	private stopAsked = false
 	private admission?: symbol
 	private releaseQueue = false
 	private steerAttempt?: SteerAttempt & { id: string }
@@ -127,9 +128,20 @@ export class TurnLedger {
 		return true
 	}
 
+	/** True once the app asked the engine to stop this run (the person, the pill, the voice, a send-now). */
+	get stopRequested(): boolean {
+		return this.stopAsked
+	}
+
+	/** Written before the stop is sent, so an answer that overtakes the request still counts as asked. */
+	noteStopRequest(): void {
+		if (this.running) this.stopAsked = true
+	}
+
 	submit(): boolean {
 		if (this.running || this.lifecycle === 'settling') return false
 		this.lifecycle = 'running'
+		this.stopAsked = false
 		this.lostRunUnsettled = false
 		this.changed()
 		return true
@@ -151,6 +163,7 @@ export class TurnLedger {
 	/** Stop acknowledgement leaves the run busy until its existing settlement completes. */
 	stop(): SettledPrompt[] {
 		if (!this.running || (this.lifecycle === 'stopping' && !this.prompts.size)) return []
+		this.stopAsked = true
 		this.lifecycle = 'stopping'
 		this.markRows('parked')
 		const settled = this.closePrompts('stop')

@@ -3978,6 +3978,18 @@ turn.
 you stop before any reply text arrives, the transcript shows only “Stopped.”
 for the reply.
 
+**“Stopped.” means somebody asked for it.** The window shows it only for a
+stop that went out through Stop reply, Escape, the working pill, a spoken
+“stop” or Send now. If the engine ends a reply as cancelled or aborted while no
+such request was made (a failed approval round trip is one way it can happen),
+Desktop does not show “Stopped.”: it ends the turn as a failure (stop category
+`error`, reason `stopped_by_engine`), says “Namzu stopped this reply by itself;
+nothing you did caused it. Your conversation is saved. Try sending it again.”,
+and writes a `cli_turn_failed` diagnostic with `unasked-stop`. A pause, an
+abandoned reply and another engine's own words keep their usual endings. A newer
+engine arriving while a reply runs changes nothing for that reply: a running host
+is never swapped.
+
 A successful configured `stop_condition` does not produce an incomplete-work
 notice. Execution policy refusal is separate from an operator decision;
 unmeasurable cost, answer review and plan review have their own explanations.

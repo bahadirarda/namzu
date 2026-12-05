@@ -780,6 +780,38 @@ function countFiles(dir) {
 	return n;
 }
 
+test("11: a newer engine becoming ready while a reply runs, and a second project opening on it, never stop that reply", { timeout: 900000 }, async () => {
+	const feed = await startFeed("MB");
+	const w = await realWorld(feed, {
+		rules: [{ match: /keep going/i, steps: [{ hold: "first", text: "The first reply finished by itself." }] }],
+	});
+	let failed = true;
+	try {
+		holdUntilHost(feed, w, release.v.A);
+		await launch(w);
+		await openProject(w);
+		// A reply is running on A and stays running while the update is fetched, checked and made ready.
+		await send(w, "keep going please");
+		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
+		await openSettings(w, "Updates");
+		await expect(settingsPage(w).getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: 240000 });
+		await goHome(w);
+		// A second project opens on the newer engine while the first reply still runs.
+		await openAnotherProject(w, secondProject(w));
+		await expect.poll(() => hostsOn(w, release.v.B).length, { timeout: T }).toBeGreaterThan(0);
+		// Back on the first conversation, the reply is still running: nothing stopped it.
+		await w.page.getByText("keep going please").first().click();
+		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
+		w.model.release("first");
+		await expect(w.page.getByText("The first reply finished by itself.").last()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Stopped.", { exact: true })).toHaveCount(0);
+		assert.deepEqual(w.faults, []);
+		failed = false;
+	} finally {
+		await finish(w, feed, failed);
+	}
+});
+
 test("10: with no test key and no stand-in engine the feed is never asked", { timeout: 900000 }, async () => {
 	const feed = await startFeed("MB");
 	const w = await realWorld(feed, { noKey: true });
