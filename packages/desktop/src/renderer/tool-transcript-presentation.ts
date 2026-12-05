@@ -417,6 +417,9 @@ function commandShell(facts: CommandFacts): ShellCellData {
 	return {
 		failed: status !== undefined,
 		command: facts.command,
+		...(facts.exitCode !== undefined && facts.exitCode !== 0 && !facts.exitNote
+			? { exitCode: facts.exitCode }
+			: {}),
 		clipped: clippedStream(facts.stdout) || clippedStream(facts.stderr),
 		...(stdout ? { stdout } : {}),
 		...(stderr ? { stderr } : {}),
@@ -503,18 +506,22 @@ function commandRow(
 	state: ToolTranscriptState,
 	command: string | undefined,
 	facts: CommandFacts | undefined,
+	/** What the model said the command is for; a finished step is titled with it, as a person would name it. */
+	description?: string,
 ): FactsRow {
 	const shown = command ? shortCommand(command) : ''
-	const main = shown ? `${commandVerb(state)} ${shown}` : commandLabel(state)
+	const finished = state === 'completed' || state === 'failed'
+	const named = finished ? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120) : ''
+	const main = named || (shown ? `${commandVerb(state)} ${shown}` : commandLabel(state))
 	// A command that ran and failed says so beside its name; a refused or stopped one is its own state.
 	// With typed facts the cell under the row says how it ended, once; the headline does not repeat it.
 	const tail = state === 'failed' && !facts ? ' · failed' : ''
-	const finished = state === 'completed' || state === 'failed'
 	const body =
 		facts && state !== 'running' && state !== 'waiting'
 			? commandBody(facts, command, shown)
 			: undefined
-	const shell = facts && finished ? commandShell(facts) : undefined
+	const shell =
+		facts && finished ? { ...commandShell(facts), command: facts.command ?? command } : undefined
 	return {
 		label: `${main}${tail}`,
 		main,
@@ -639,7 +646,13 @@ function factsRow(
 				nonBlank(facts.command) ||
 				(call?.kind === 'command' ? nonBlank(call.command) : undefined) ||
 				(view.kind === 'terminal' ? nonBlank(view.command) : undefined)
-			return commandRow(state, command, facts)
+			return commandRow(
+				state,
+				command,
+				facts,
+				nonBlank(facts.description) ||
+					(call?.kind === 'command' ? nonBlank(call.description) : undefined),
+			)
 		}
 		case 'read': {
 			const lead = readLead(state)

@@ -243,8 +243,11 @@ export function ToolTranscriptRow({
 		)
 	// A failed command already says how it ended after its headline ("· failed (exit 3)"): the
 	// separate badge would say it twice, so it stays for screen readers only.
+	// A finished command opens as input and output, and its row says "Failed" itself.
+	const step = Boolean(shell && !shell.background && !shell.notice && !liveOutput)
 	const quietStatus =
-		quietCompleted || (state === 'failed' && kind === 'command' && Boolean(tail || shell))
+		quietCompleted ||
+		(state === 'failed' && kind === 'command' && Boolean(tail || (shell && !step)))
 	const trailing = (
 		<>
 			<span className={quietStatus ? 'tool-status transcript-visually-hidden' : 'tool-status'}>
@@ -327,6 +330,31 @@ export function ToolTranscriptRow({
 				</button>
 				{thumb}
 			</div>
+		)
+	if (step && shell)
+		return (
+			<Collapsible {...props} defaultOpen={shell.failed} onOpenChange={onOpenChange}>
+				<CollapsibleTrigger className="tool-trigger" {...focusProps}>
+					<Icon className="tool-icon" aria-hidden="true" />
+					{text}
+					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+					{trailing}
+				</CollapsibleTrigger>
+				{thumb}
+				<CollapsiblePanel>
+					<ShellCell
+						structured
+						cell={{ ...shell, clipped: shell.clipped || clipped }}
+						turnId={turnId}
+						callId={tool.toolCallId}
+					/>
+				</CollapsiblePanel>
+				{reason && (
+					<p className="tool-reason" title={reasonDetail}>
+						{reason}
+					</p>
+				)}
+			</Collapsible>
 		)
 	if (shell || liveOutput || !expandable)
 		return (

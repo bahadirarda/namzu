@@ -340,6 +340,12 @@ describe('admitToolFacts', () => {
 		).toEqual({ kind: 'command', command: 'npm test', exitCode: 1 })
 	})
 
+	it('keeps what the model said a command is for', () => {
+		expect(
+			admitToolFacts({ kind: 'command', command: 'npm test', description: 'Run the tests' }),
+		).toEqual({ kind: 'command', command: 'npm test', description: 'Run the tests' })
+	})
+
 	it('keeps a command that was handed to the background while it ran', () => {
 		expect(
 			admitToolFacts({ kind: 'command', command: 'make', background: true, continued: true }),

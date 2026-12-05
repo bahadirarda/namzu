@@ -57,3 +57,91 @@
 .tool-copy-action:focus-within {
 	opacity: 1;
 }
+
+/* A command step opened as input and output: the command box, the exit code line, the output. */
+.shell-cell[data-structured] {
+	display: grid;
+	gap: 6px;
+	margin-top: 4px;
+}
+.command-input {
+	position: relative;
+	min-width: 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--code-background);
+	color: var(--code-foreground);
+}
+.command-input-text {
+	margin: 0;
+	padding: 8px 40px 8px 12px;
+	max-height: calc(var(--leading-code) * 10.5 + 16px);
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-family: var(--font-mono);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+	color: inherit;
+}
+.command-input-text code {
+	font: inherit;
+}
+.command-input-prompt {
+	color: var(--muted-foreground);
+	user-select: none;
+}
+.command-input-copy {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	opacity: 0;
+}
+.command-input:hover .command-input-copy,
+.command-input:focus-within .command-input-copy {
+	opacity: 1;
+}
+.command-exit {
+	margin: 0;
+	font-family: var(--font-mono);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+	color: var(--muted-foreground);
+}
+.command-exit[data-exit-code] {
+	color: var(--destructive-foreground, var(--ansi-red));
+}
+.shell-cell[data-structured] .shell-cell-output {
+	margin: 0;
+	max-height: 400px;
+}
+.tool.failed > .tool-trigger .tool-status {
+	color: var(--destructive-foreground, var(--ansi-red));
+}
+/* The output's copy button floats over its top right corner, so the output has no row of its own under it. */
+.shell-cell[data-structured] {
+	position: relative;
+}
+.shell-cell-plain {
+	display: contents;
+}
+.command-output {
+	position: relative;
+	min-width: 0;
+}
+.command-output > .message-copy-action {
+	position: absolute;
+	top: 0;
+	right: 4px;
+	z-index: 1;
+}
+.command-output-copy {
+	opacity: 0;
+}
+.command-output:hover .command-output-copy,
+.command-output-copy:focus-within {
+	opacity: 1;
+}
+.shell-cell-foot[data-empty] {
+	display: none;
+}

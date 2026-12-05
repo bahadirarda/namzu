@@ -3996,6 +3996,16 @@ file, and the card says **Created** when every file is new, **Edited** when none
 both. A conversation saved before tools reported facts keeps the older reading of the call's label for reads and
 searches.
 
+A finished command is a step that opens as an input and an output. The row is its plain title (what the model said the
+command is for, from the `description` the `bash` tool takes and reports on the call's `facts`; the command's first line
+when it gave none) with its status; a failed step says **Failed** in red and is open when it first appears, a step that
+succeeded is closed. Opened, the input comes first: a dark box with a `$ ` prompt (never part of a copy) and the command
+as written, coloured as shell, with its own scroll past about ten lines and a **Copy command** button. Next, only when
+the exit code is not 0, one line **Exit code N** in red. Then the output in monospace, stdout and stderr in the one
+colour (the code says it failed; a traceback is just text), with its own scroll at 400 px, a note where lines were
+left out and **Open saved output** when the full text was saved. A command that ran in the background, and one whose
+output was not text, keep their one-line form (`shell-cell-view.tsx`, `tool-transcript-row.tsx`).
+
 What a command row opens to is also drawn from fields. Colour is drawn with `anser` (maintained, no
 dependencies) as classes on text nodes, so no output is ever parsed as markup; the sixteen colours are tuned
 for both themes in `tool-output.css`, 256-colour and true-colour entries ride inline, and other escapes
