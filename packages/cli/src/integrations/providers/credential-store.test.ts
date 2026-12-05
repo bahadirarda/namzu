@@ -567,6 +567,18 @@ describe('assertSoleOwnerSddl', () => {
 					.administratorsAccepted,
 			).toBe(true)
 		})
+		it.each([
+			'DA',
+			'EA',
+			'S-1-5-21-9-9-9-512',
+			'S-1-5-21-9-9-9-519',
+			'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+		])('accepts the trusted administrative group %s beside us on a file', (group) => {
+			expect(
+				assertSoleOwnerSddl(`D:PAI(A;;FA;;;${group})(A;;FA;;;${US})`, US, 'p', file)
+					.administratorsAccepted,
+			).toBe(true)
+		})
 		it('reports nothing when the group is absent', () => {
 			expect(assertSoleOwnerSddl(`D:P(A;;FA;;;${US})`, US, 'p', file).administratorsAccepted).toBe(
 				false,
@@ -625,7 +637,6 @@ describe('assertSoleOwnerSddl', () => {
 			)
 		})
 		it.each([
-			['DA', /Domain Admins/],
 			['LA', /local Administrator/],
 			['DU', /Domain Users/],
 		])('names %s in words', (other, name) => {

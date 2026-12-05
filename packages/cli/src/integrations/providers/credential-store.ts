@@ -1292,6 +1292,18 @@ function describeTrustee(trustee: string): string {
 	return `${trustee}`
 }
 
+/**
+ * Accounts every Windows profile already trusts with its files: the built-in Administrators
+ * group, the machine's and the domain's administrator groups, and TrustedInstaller. Their members
+ * can take ownership of any file, so refusing them protects nothing and made a company machine
+ * whose default list names them unusable.
+ */
+function isAdministratorGroup(normalized: string): boolean {
+	if (normalized === 'S-1-5-32-544' || normalized === 'DA' || normalized === 'EA') return true
+	if (normalized === 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') return true
+	return isRelativeId(normalized, 512) || isRelativeId(normalized, 519)
+}
+
 /** True when `sid` is a machine or domain account identifier ending in the relative id `rid`. */
 function isRelativeId(sid: string, rid: number): boolean {
 	return new RegExp(`^S-1-5-21(?:-\\d+){3}-${rid}$`, 'iu').test(sid.trim())
@@ -1368,7 +1380,7 @@ export function assertSoleOwnerSddl(
 		const currentAccount = normalized === normalizeSid(sid)
 		const administrators =
 			options.file === true &&
-			normalized === 'S-1-5-32-544' &&
+			isAdministratorGroup(normalized) &&
 			Boolean(ace[2]) &&
 			!/OI|CI|IO|ID/iu.test(ace[1] ?? '')
 		if (administrators) {

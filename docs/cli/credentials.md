@@ -391,7 +391,18 @@ Administrators group is still present on a file after that removal (a policy put
 accepted only as a plain, non-inheriting entry with rights, on a protected list, and namzu prints one
 line naming the path, once per path per run. Members of that group can take ownership of any file,
 so refusing it protected nothing. The directory keeps refusing it. The file's owner is not
-examined. The refusal message names the account in words, such as `Everyone (WD)`, and the remedy
+examined. The same plain entry is accepted for the domain and enterprise administrator groups
+(`DA`, `EA`, or a `-512` or `-519` identifier) and for TrustedInstaller, which every company profile
+already trusts.
+
+The settings file `config.yaml` is not a credential file. On Windows Namzu narrows its folder and
+the new file to your account and proves it, but a folder that lists other accounts Namzu cannot
+remove (a backup agent, a policy, a deny rule on changing permissions) no longer stops a setting
+from saving: the setting is written and the narrowing is skipped. When the file holds a literal key
+(a setting named like `apiKey`, `token`, `secret` or `password`, not a `${VAR}` reference) and the
+narrowing failed, Namzu prints one line per path per run saying so and pointing at the credential
+store. Keys belong in the credential store, whose strict proof above is unchanged.
+The refusal message names the account in words, such as `Everyone (WD)`, and the remedy
 refers to the file or folder. The folder that holds the installation identity is secured before the
 identity file is created.
 Unsupported or malformed ACL entries cause refusal.

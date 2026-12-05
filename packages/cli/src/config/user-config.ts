@@ -249,16 +249,18 @@ function writeSentence(
 	}
 }
 
-function restrictWithRetry(
-	io: UserConfigWriteIo,
-	path: string,
-	file: string,
-	problem: 'private-folder' | 'private-file',
-): void {
+/**
+ * Make `path` private to the current account as far as the machine allows, and carry on when it
+ * does not. Settings are preferences; a company machine whose folder lists other accounts that
+ * Namzu cannot remove (a backup agent, an administrators group, a deny rule) must still save them.
+ * Returns whether the path was proved private. Secrets never live in this file's own protection:
+ * the credential files keep their strict proof in `credential-store`.
+ */
+function restrictBestEffort(io: UserConfigWriteIo, path: string): boolean {
 	for (let attempt = 1; ; attempt += 1) {
 		try {
 			io.restrict(path)
-			return
+			return true
 		} catch (error) {
 			if (!(error instanceof CredentialStoreError)) throw error
 			// Windows that did not answer is asked again, briefly; one that answered "other accounts
@@ -267,9 +269,36 @@ function restrictWithRetry(
 				io.pause(100 * attempt)
 				continue
 			}
-			throw new UserConfigWriteError(file, problem, error.transient, { cause: error })
+			return false
 		}
 	}
+}
+
+const secretKeyName = /(?:api[-_]?key|token|secret|password|passwd|authorization|bearer)/iu
+const noted = new Set<string>()
+
+/** True when a setting named like a secret holds a literal value (a `${VAR}` reference is not one). */
+export function holdsInlineSecret(value: unknown, key = ''): boolean {
+	if (typeof value === 'string') {
+		return (
+			secretKeyName.test(key) &&
+			value.trim() !== '' &&
+			!/^\$\{?[A-Za-z_][\w]*\}?$/u.test(value.trim())
+		)
+	}
+	if (Array.isArray(value)) return value.some((item) => holdsInlineSecret(item, key))
+	if (value && typeof value === 'object') {
+		return Object.entries(value).some(([name, item]) => holdsInlineSecret(item, name))
+	}
+	return false
+}
+
+function noteUnprotected(file: string, doc: Document): void {
+	if (noted.has(file) || !holdsInlineSecret(doc.toJS())) return
+	noted.add(file)
+	process.stderr.write(
+		`namzu: ${file} holds a key and Windows would not let Namzu limit it to your account, so other accounts that already have access to this folder can read it. Keep keys in the credential store (/login, or "namzu login") rather than in config.yaml.\n`,
+	)
 }
 
 function renameIntoPlace(io: UserConfigWriteIo, temp: string, file: string): void {
@@ -323,25 +352,26 @@ export function writePrivateUserConfigWith(
 		if (entry.isSymbolicLink() || !entry.isDirectory()) {
 			throw new Error(`User config directory must be a real directory: ${parent}`)
 		}
-		// POSIX 0600 has no ACL meaning on Windows. Secure the parent before
-		// opening a temp file and prove that file private while it is still empty.
-		restrictWithRetry(io, parent, file, 'private-folder')
 	}
+	// POSIX 0600 has no ACL meaning on Windows. Narrow the folder and the file where the machine
+	// lets us; where it does not, the setting is still saved (see restrictBestEffort).
+	let narrowed = windows ? restrictBestEffort(io, parent) : true
 	// The settings as they were, kept in backups/ before they are replaced.
 	backupStateFile(file, { home: parent })
 	const temp = temporaryNameFor(file)
 	let fd: number | undefined
 	try {
 		fd = openSync(temp, 'wx', 0o600)
-		if (windows) restrictWithRetry(io, temp, file, 'private-file')
+		if (windows) narrowed = restrictBestEffort(io, temp) && narrowed
 		else io.restrict(temp)
 		writeFileSync(fd, doc.toString())
 		fsyncSync(fd)
 		closeSync(fd)
 		fd = undefined
-		if (windows) restrictWithRetry(io, temp, file, 'private-file')
+		if (windows) narrowed = restrictBestEffort(io, temp) && narrowed
 		else io.restrict(temp)
 		renameIntoPlace(io, temp, file)
+		if (!narrowed) noteUnprotected(file, doc)
 	} catch (error) {
 		if (fd !== undefined) {
 			try {

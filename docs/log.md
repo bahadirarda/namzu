@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-06
+
+- **Update** [Credentials](cli/credentials.md): a settings save on Windows (Desktop Settings, `namzu config set`) is no longer refused when the folder lists accounts Namzu cannot remove; narrowing to your account is best effort and a one-line note is printed once when the file holds a literal key. The credential files also accept the domain and enterprise administrator groups and TrustedInstaller as plain entries. `.changeset/settings-save-on-company-windows.md`.
+
 ## 2026-12-05
 
 - **Update** [Desktop](cli/desktop.md): Reconnect and Try again after a failed project open keep the failure text when the reconnect ends in the same failure, the failed tab's project is selected so its page with Try again shows, and a repeated failure says "Still couldn’t connect" with the next step. `.changeset/desktop-reconnect-keeps-the-error.md`.
