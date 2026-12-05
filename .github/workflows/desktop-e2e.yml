@@ -1,0 +1,68 @@
+name: Desktop e2e
+
+# The Desktop end-to-end suite (real Electron through Playwright under xvfb) in
+# four shards. It is not a pull-request gate any more: ci.yml runs it only on the
+# merge queue (`merge_group`), and this workflow runs it nightly and on demand. It is NOT part of the validated-tree record
+# or of release.yml's gates (release.yml exempts "Desktop end-to-end flows" by
+# name, see check-workflow-gate-parity.mjs), so a red run here is a signal to
+# fix forward, never a reason a publish stops or goes ahead.
+#
+# Keep the steps equal to ci.yml's `desktop-e2e` job, including the `/4` in the
+# command and the `shard` list, and the quarantine in
+# packages/desktop/e2e/quarantine.json, which run-suite.mjs reads.
+on:
+  # Not after every merge: on a fast release stretch it held four runners per merge for a
+  # signal nobody waits on. Nightly and on demand.
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-e2e:
+    name: Desktop e2e (${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v5
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the packages
+        run: pnpm -r build
+
+      - name: Run the install of the display and the libraries Electron loads
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libatk-bridge2.0-0t64 libcups2t64
+
+      - name: Desktop end-to-end flows
+        run: pnpm --filter @namzu/desktop test:e2e --test-shard=${{ matrix.shard }}/4
+
+      - name: Upload the pictures and logs of a failed flow
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e-failure-${{ matrix.shard }}
+          path: /tmp/namzu-e2e-*
+          if-no-files-found: ignore
+          retention-days: 7

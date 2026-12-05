@@ -1,5 +1,27 @@
 # Changelog
 
+## 7.3.2
+
+### Patch Changes
+
+- ef4d812: A working event stream sent under a media type other than `text/event-stream`, or with none, was refused with "the endpoint did not return an event stream", so every message through such a gateway or subscription route failed. These drivers now read the stream when the media type is anything else and the body opens like an event stream (after any blank space or byte-order mark, a field or a comment line). A sign-in page or a JSON error is still refused before anything is parsed, the message now names the media type it came with, and the body is never echoed. A response labelled `text/event-stream` is read as before. Nothing to change on your side.
+
+## 7.3.1
+
+### Patch Changes
+
+- 8092d49: Sum cache-write counts by lifetime across requests that continue a paused turn.
+- 537ddbc: Report an opt-in stream idle timeout promptly and cancel the stalled request, even when the pending event read delays iterator cleanup.
+- daf0a0a: Streaming drivers preserve caller cancellation and report unexpected response media types without retrying. Rate-limit frames are classified as throttling, and malformed JSON fails without exposing frame contents. The OpenAI and DeepSeek timeout covers response start, and callers can pass an abort signal to stop an open stream.
+
+  The Google driver accepts the documented thinking levels for Gemini 3.1 Pro and the newer Flash models. The LM Studio driver reports listing connection failures and its setup example registers the local driver. The Zen install command uses Zod 4.
+
+## 7.3.0
+
+### Minor Changes
+
+- a8d0d37: The Anthropic and Bedrock drivers and the HTTP driver’s Anthropic dialect include cache reads and writes in prompt and total tokens. Cache counts remain available separately. Token totals and `--token-budget` on these routes are therefore larger than before and comparable with the Codex subscription's; a budget set against the old totals trips sooner, so raise it to keep the old headroom. Closes #1367. Anthropic and OpenAI usage identifies subscription or API-key billing when the request route is known.
+
 ## 7.2.2
 
 ### Patch Changes

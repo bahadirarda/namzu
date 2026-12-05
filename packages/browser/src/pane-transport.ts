@@ -66,6 +66,8 @@ export interface PaneTransportOptions {
 export interface PaneTransport extends ConnectOverCDPTransport {
 	/** The tabs the shim knows now, for tests and diagnostics. */
 	targets(): readonly { tabId: string; targetId: string }[]
+	/** The original channel refusal, before it was converted to a protocol error. */
+	openError(): unknown
 }
 
 /**
@@ -116,15 +118,19 @@ export function createPaneTransport(
 	const targets = new Map<string, Target>() // by tabId
 	const registering = new Map<string, Promise<Target | undefined>>()
 	const owner = new Map<string, Target>() // session id -> tab
+	/** Why a tab could not be taken up, by tab id, so the agent is told the real reason. */
+	const failures = new Map<string, string>()
 	const aliases = new Set<string>()
 	let autoAttach = false
 	let counter = 0
 	let closed = false
 	let initial: Promise<void> | undefined
+	let openError: unknown
 
 	const transport: PaneTransport = {
 		send: (message) => void dispatch(message as Message),
 		close: () => shutdown(),
+		openError: () => openError,
 		targets: () => [...targets.values()].map((t) => ({ tabId: t.tabId, targetId: t.targetId })),
 	}
 
@@ -182,10 +188,13 @@ export function createPaneTransport(
 				}
 				targets.set(tabId, t)
 				owner.set(t.sid, t)
+				failures.delete(tabId)
 				if (autoAttach) announce(t)
 				return t
-			} catch {
-				// The tab closed, or its debugger is held by someone else. It is not the agent's.
+			} catch (error) {
+				// The tab closed, its debugger is held by someone else, or the person has taken it
+				// over. It is not the agent's for now; the reason is kept and a later call tries again.
+				failures.set(tabId, error instanceof Error ? error.message : String(error))
 				return undefined
 			} finally {
 				registering.delete(tabId)
@@ -196,6 +205,7 @@ export function createPaneTransport(
 	}
 
 	const forget = (tabId: string): void => {
+		failures.delete(tabId)
 		const t = targets.get(tabId)
 		if (!t) return
 		targets.delete(tabId)
@@ -216,11 +226,18 @@ export function createPaneTransport(
 	const onEvent = (event: PaneEvent): void => {
 		const t = targets.get(event.tabId)
 		if (!t?.announced) return
-		if (event.method === 'Target.detachedFromTarget') {
-			// A child that detached is gone: a command naming it fails at once as unknown.
-			const child = (event.params as { sessionId?: string } | undefined)?.sessionId
-			if (child !== undefined && child !== t.sid) owner.delete(child)
-		} else if (event.sessionId) owner.set(event.sessionId, t)
+		if (event.sessionId) owner.set(event.sessionId, t)
+		if (
+			event.method === 'Target.attachedToTarget' ||
+			event.method === 'Target.detachedFromTarget'
+		) {
+			const child = (event.params as { sessionId?: unknown } | undefined)?.sessionId
+			if (typeof child === 'string' && child !== t.sid) {
+				// The driver enables domains on a child as soon as it learns about the attachment.
+				if (event.method === 'Target.attachedToTarget') owner.set(child, t)
+				else owner.delete(child)
+			}
+		}
 		emit({
 			method: event.method,
 			params: event.params as Record<string, unknown>,
@@ -257,8 +274,13 @@ export function createPaneTransport(
 	async function startup(): Promise<void> {
 		initial ??= (async () => {
 			const tabs = await channel.listTabs()
-			await Promise.all(tabs.map((tab) => register(tab.tabId)))
-		})()
+			openError = undefined
+			await Promise.all(tabs.map((tab) => register(tab.tabId, tab.paused === true)))
+		})().catch((error: unknown) => {
+			openError = error
+			initial = undefined
+			throw error
+		})
 		await initial
 	}
 
@@ -330,12 +352,25 @@ export function createPaneTransport(
 			case 'Target.detachFromTarget':
 				return answer(m, {})
 			case 'Target.createTarget': {
-				if (!channel.openTab) {
+				// A closed primary tab can be opened again, and a tab the person handed
+				// back can be taken up again before creating an additional tab.
+				if (targets.size === 0) {
+					const tabs = await channel.listTabs()
+					await Promise.all(tabs.map((tab) => register(tab.tabId, tab.paused === true)))
+					const first = firstTarget()
+					if (first) {
+						if (!first.announced) announce(first)
+						return answer(m, { targetId: first.targetId })
+					}
+					const why = tabs.map((tab) => failures.get(tab.tabId)).find((w) => w !== undefined)
+					if (why !== undefined)
+						return fail(m, `The browser pane tab cannot be used right now: ${why}`)
+				}
+				if (!channel.openTab)
 					return fail(
 						m,
 						'The browser pane does not let the agent open tabs. Use the tab that is already open.',
 					)
-				}
 				const url =
 					typeof m.params?.url === 'string' && m.params.url !== 'about:blank'
 						? m.params.url

@@ -53,6 +53,13 @@ that the field may be left out, a missing field says how to send it, a wrong typ
 field is named with the fix to remove it. An issue of another kind keeps its own message. A tool's own refinement may
 write its message to name the next call to send (`edit` does, for a call with both shapes).
 
+The fourth identical schema validation failure for a tool ends the turn after
+the current batch settles. The limit counts matching errors even when the
+arguments change or other calls occur between failures. Namzu reports the
+tool and the validation error in the turn failure. Each new turn starts with
+a fresh count. Structured output
+uses its own correction allowance.
+
 ## Observing background output
 
 `BackgroundJobRegistry.waitForOutput(id, options)` observes a literal condition
@@ -311,6 +318,11 @@ are carried and each is cut at 500 characters; `hunksTruncated` says rows were l
 cover all of the change. The model-facing receipts use the same counts: `Updated a (+2 -2) · 120 bytes` for `write`,
 `Edited a: 4 replacement(s) (+4 -4)` for `edit`, each followed by one sentence saying the file on disk is now exactly this.
 
+The `search` and `list` facts may include a `sample` of up to 20 project-relative
+matches. Each entry has a path, with an optional one-based line number and up
+to 160 characters of matching text. The sample is limited to 2 KiB in JSON.
+The counts still describe the search, and the model receives its regular result.
+
 A saved conversation keeps `facts` in the `tool_completed` record. `admitToolFacts(value)` reads one back into the
 closed shape (any other field is dropped, and the text of a command's streams is not kept), which is what the
 Desktop host does when it restores history. `execHostShell` also returns `stdoutBytes` and `stderrBytes`.
@@ -549,6 +561,8 @@ empty one a resume starts from — every path it does not restore behaves exactl
 as it does with no seeding at all. A path the conversation only ever READ
 establishes nothing either, because a window proves nothing about the rest of
 the file.
+
+Hosts can call `replayFileComparisonBodies(messages, context)` to get bounded comparison baselines from visible full writes, complete numbered reads and edits that can be replayed over them. A body recovered from a numbered read has an ambiguous final newline. Use these bodies to decide whether to request a fresh read. The helper reads no file content and leaves the mutation ledger untouched.
 
 Three things seed nothing at all, each leaving the conversation the empty ledger
 it has always had. A history naming more than 1,024 distinct path spellings —

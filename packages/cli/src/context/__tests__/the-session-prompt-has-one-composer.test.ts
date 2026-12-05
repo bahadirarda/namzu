@@ -68,17 +68,18 @@ describe('the session system prompt', () => {
 		expect(fromFacts()).not.toContain('agent_task_list')
 	})
 
+	it('omits both delegation doctrine and identity guidance when Agent is withheld', () => {
+		const restricted = fromFacts({ withheldTools: [AGENT_LAUNCH_TOOL] })
+		expect(restricted).not.toContain(NAMZU_DELEGATION_DOCTRINE)
+		expect(restricted).not.toContain(`\`${AGENT_LAUNCH_TOOL}\``)
+	})
+
 	// A section that names a tool a deferring session does not send ends with
 	// one line saying how to load it; that line goes with the deferral.
 	const withoutLoadNotes = (text: string) =>
 		text.replace(/\n[^\n]*are deferred: load [^\n]*before the first call\./g, '')
 
 	it.each([
-		[
-			'the Agent tool is withheld',
-			{ withheldTools: [AGENT_LAUNCH_TOOL] },
-			NAMZU_DELEGATION_DOCTRINE,
-		],
 		['nothing is deferred', { anyToolDeferred: false }, DEFERRED_TOOL_GUIDANCE],
 		[
 			'there are no conversation sessions',
@@ -112,6 +113,8 @@ describe('the session system prompt', () => {
 		for (const part of [
 			"site's own search",
 			'one action',
+			'Say a page is open only when the browser result for this step confirms the requested page loaded',
+			'If the call failed or the page is unconfirmed, report that, give the error if available, and do not ask the person to sign in',
 			'changed nothing twice',
 			'use web_fetch first',
 			'If web_fetch returns 403, an empty page or only script, use the browser instead',
@@ -217,6 +220,11 @@ describe('the session system prompt', () => {
 		expect(compose({ permissionMode: 'plan' })).toContain(NAMZU_PLAN_MODE_DOCTRINE)
 	})
 
+	it('names the conversation host in the identity', () => {
+		expect(fromFacts({ hostName: 'Namzu Desktop' })).toContain('assistant in Namzu Desktop.')
+		expect(compose()).toContain('assistant in the Namzu CLI.')
+	})
+
 	it('offers delegation only with the Agent tool', () => {
 		expect(compose()).toContain(NAMZU_DELEGATION_DOCTRINE)
 		expect(compose({ delegationAvailable: false })).not.toContain(NAMZU_DELEGATION_DOCTRINE)
@@ -290,4 +298,12 @@ describe('the question guidance', () => {
 		expect(ASK_USER_QUESTION_GUIDANCE).toContain('the shell has no keyboard')
 		expect(ASK_USER_QUESTION_GUIDANCE).toContain('never ask for a password')
 	})
+})
+
+it('teaches the package runner and leaves project approval to the person', () => {
+	const prompt = compose({ delegationAvailable: false, toolsDeferred: false })
+	expect(prompt).toContain('namzu mcp add <name> -- npx -y <package> <args>')
+	expect(prompt).toContain('Prefer `-s local`')
+	expect(prompt).toContain('Use `-s project` only when they want to share it')
+	expect(prompt).toContain('The person answers project server approvals')
 })

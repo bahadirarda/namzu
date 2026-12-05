@@ -157,6 +157,11 @@ trusted reads no local rule.
 External settings-file edits are not watched by this editor. Other configuration
 settings and non-local rule edits still require a new session.
 
+Desktop's approval card can open a prefilled user rule through **Always allow this kind of action**.
+The editor confirms the change and names the user settings file. This shortcut refuses to add an allow
+when that file already has a deny for the affected tool. New conversations read the saved rule, and
+denials from other settings layers still win.
+
 ## "Don't ask again"
 
 A prompt for a plain shell command, a fetch or an MCP tool offers `Yes, and don't ask again for <what> in <folder>`. The answer approves the call, holds for the rest of the session at once, and is written to the folder's `.namzu/settings.local.json` as `permissions.<tool>.<pattern> = "allow"`, so the next session starts with it. A line that adds only a read-only filter or a harmless redirection to one command (`npm test 2>&1 | tail -20`) is offered as that command (`npm test *`), and the saved rule covers the same line later: every other command of the line must only read (`tail`, `head`, `grep`, `wc`), and a line that writes a file through a redirection, pipes into a shell or runs another program is asked about as before. The write merges into what the file already says; a file that is not valid JSON is left alone, and the session is told the answer holds for this session only.
@@ -178,7 +183,20 @@ What the answer remembers:
 - **One rule per command** for a compound line (`a && b | c`), up to five; the line must be made of plain commands, so one with a glob, a substitution, a redirection or several lines gets no such answer.
 - **The host** of a fetched URL (`http://host/*` and `https://host/*`) and **one MCP tool** by name.
 
-An answer never covers a call that is asked every time: a sandbox escape, a path outside the roots, a protected path, a catastrophic removal, a rule's `ask`, a destructive call. A `deny` in any layer still beats it.
+An answer never covers a call that is asked every time: a sandbox escape, a path outside the roots, a protected path, a catastrophic removal, a rule's `ask`, a destructive call, and a command that installs software or runs a download (below). A `deny` in any layer still beats it.
+
+A command whose first word runs what follows it (an interpreter such as `python`, `node`, `perl`, a launcher such as `npx`, `uvx`, `start`, `msiexec`) and a program named by a path other than a project wrapper in the folder (`./gradlew`) is remembered as the exact command, never as a prefix, so `python build` cannot become a rule for `python <anything>`.
+
+## Software that installs and downloads that run
+
+In `prompt` and `accept-edits`, a command that brings software onto the machine and runs it is asked about every time, and the card shows the whole command. No answer covers it: not "Allow for this conversation", not a remembered rule (`pip install *`, `npm install *`, `powershell ...`), not a whole-shell allow such as the sandbox's, not a skill's `allowed-tools`. The question belongs to the dangerous-command floor, which is read before every rule, so a rule cannot allow it. It is asked about as:
+
+- a package install or an installer: `pip install` and `python -m pip install`, `pipx`, `uv pip install`, `npm`, `pnpm`, `yarn` and `bun` install, add, update and `dlx`, `npx --yes`, `cargo install`, `go install`, `gem install`, `dotnet tool install`, `winget`, `choco`, `scoop`, `brew`, `apt`, `dnf`, `snap`, `msiexec`, `dpkg -i`, `make install`, an installer program or script run with silent-install options (`/quiet`, `/S`, `InstallAllUsers=0`) or named for what it does (`setup.exe`, `install.sh`);
+- a download that is run in the same line (`curl -o x && chmod +x x && ./x`, `wget -O s.py && python s.py`, `Invoke-WebRequest ... ; Start-Process`, a download piped into a shell, `sh -c "$(curl ...)"`), and a download of a file that is not plainly data (`curl -o tools/jq`, `curl -O .../setup.exe`; `.json`, `.zip`, `.tar.gz` and similar are data);
+- the next call that runs a file an earlier call of the same conversation downloaded (`./tools/jq --version`, `chmod +x`, `bash file`, `Start-Process file`);
+- PowerShell, `cmd` and inline Python or Node scripts that do any of the above, a here-document handed to a shell, and a PowerShell `-EncodedCommand` (decoded and read, or asked about when it cannot be read).
+
+`bypass`, `auto` and the unattended modes lift this question like every other question of the floor: they are what a person chose to stop asking in. `plan` and `strict` refuse it as they refuse any call that would prompt. The line is read from the commands it runs, not from its words, so `echo "pip install x"` and `grep "winget install" README.md` are not asked about. This is not a sandbox: a command assembled at run time (a name built from pieces, a script written to a file by an earlier call and run later) is read as far as the lexer can see.
 
 ## Shell commands that run without a prompt
 
@@ -201,7 +219,9 @@ A rule that names a script, a package, a host or a read-only subcommand is left 
 
 ## A command line that sends as the person
 
-One refusal is built in and cannot be turned off, loosened or overridden: a command line a model starts may not run `namzu send`. `namzu send` puts words in front of another session's model as the person's, so a session's agent (or a sub-agent, or a poisoned tool result steering one) must not be able to run it. The rule is a deny-only predicate placed first in every session's gate (`packages/cli/src/permissions/send-floor.ts`, wired in `cliGate`), so it holds in every permission mode, `bypass` and `auto` included, and a deny from any layer wins, so no allow rule, remembered answer or hook reopens it. The call does not run; the model is told, in plain words, that a message to another session must come from a person at their own terminal and that rewording will not help. The same rule refuses `namzu mcp approve` and `namzu acp --desktop` (they answer a consent for whoever starts them) with its own reason; those two commands also check the session marker and process ancestry themselves, and a process that detaches and clears its environment gets past those, so the command-line reading is the layer that still sees it. Process ancestry is read on Linux only: on Windows and macOS the two commands check the session marker alone, so clearing the variable is enough to pass them there. A line that hides the command (a program that reads its arguments from a file, a script) passes the command-line reading on every system. What is left is the account boundary: a model already allowed to write files can change the same settings with a plain write, so the lasting answer is to run each tool call in its own contained process group, which is a design item, not this guard. It is a guard, not a sandbox.
+One refusal is built in and cannot be turned off, loosened or overridden: a command line a model starts may not run `namzu send`. `namzu send` puts words in front of another session's model as the person's, so a session's agent (or a sub-agent, or a poisoned tool result steering one) must not be able to run it. The rule is a deny-only predicate placed first in every session's gate (`packages/cli/src/permissions/send-floor.ts`, wired in `cliGate`), so it holds in every permission mode except `bypass` (where the rule decides nothing and the session marker and process ancestry below are the boundary), `auto` included, and a deny from any layer wins, so no allow rule, remembered answer or hook reopens it outside bypass. The call does not run; the model is told, in plain words, that a message to another session must come from a person at their own terminal and that rewording will not help. The same rule refuses `namzu mcp approve` and `namzu acp --desktop` (they answer a consent for whoever starts them) with its own reason; those two commands also check the session marker and process ancestry themselves, and a process that detaches and clears its environment gets past those, so the command-line reading is the layer that still sees it. Process ancestry is read on Linux only: on Windows and macOS the two commands check the session marker alone, so clearing the variable is enough to pass them there. A line that hides the command (a program that reads its arguments from a file, a script) passes the command-line reading on every system. What is left is the account boundary: a model already allowed to write files can change the same settings with a plain write, so the lasting answer is to run each tool call in its own contained process group, which is a design item, not this guard. It is a guard, not a sandbox.
+
+The command-line gate reads shell words and follows shell command payloads. Once a literal ordinary subcommand selects the action, its arguments may expand. For example, the working directory can expand in the arguments passed to a server after `namzu mcp add -s local files -- npx -y some-files-server "$PWD"`. A runtime-selected subcommand requires the gate to account for the possible person-only actions.
 
 It reads the line with the SDK's shell reader ([How command lines are read](../sdk/command-lines.md)) in both dialects, so these all refuse, and the same words are refused when the line is a `sh -c` or `bash -c` payload, a `$(…)` body, a subshell or a background command:
 
@@ -211,9 +231,26 @@ It reads the line with the SDK's shell reader ([How command lines are read](../s
 - a program name that expands (`$(command -v namzu) send …`, `$A $B …`) followed by a literal `send` or by another expanding word, and a subcommand that expands (`namzu $SUB …`);
 - a line the reader cannot account for (an opaque construct, `eval`, a shell reading a script or standard input, an interpreter given the text, `xargs`) whose text holds the CLI and then `send`.
 
+It leaves `node packages/cli/dist/bin.js peers send` to the same rules as the direct peer command. When it refuses because a shell or runner receives text it cannot verify, the error names that limitation.
+
 It does not refuse `namzu peers send` (the agent-to-agent channel, which says what it is on the receiving side), other `namzu` subcommands, or a command that only prints or searches for the words (`echo`, `printf`, `grep`, `rg`, `cat`, `git`, `ls` …).
 
 **What the reader cannot see through**, said exactly: a script or program whose contents the line only runs (`sh ./run.sh` when the file says `namzu send`); a name assembled from pieces that never stand together in the line (`eval "n=nam; ${n}zu se''nd"`); a copy or a link of the CLI under another name (`ln -s "$(command -v namzu)" ./x && ./x send …`); text a program builds and runs by itself; and any tool whose argument is not a command line (the rule reads the command argument of tools that declare one). The kernel's other two layers cover those: the environment marker `NAMZU_STARTED_BY_SESSION` that `namzu send` refuses on, and process ancestry. What is left after all three is written on [Watching a session](watching-a-session.md#not-from-a-tool-or-an-agent).
+
+## What bypass lifts
+
+`bypass` is the person's yes to every layer above that exists to ask a question, and it keeps the layers that carry their own words or cannot be undone. Each layer reads the mode the turn is decided under right now (the approval policy's name), so a switch with Shift+Tab reaches the next call.
+
+| Layer | In `bypass` |
+| --- | --- |
+| A `deny` rule, a `deny` from `browser.sites`, a hook that denies | Refuses, as in every mode |
+| An `ask` rule or a hook's `ask` that you wrote | Asks; refused when nobody can be asked |
+| A site nobody listed under `browser.sites` (the default `*: ask`) | Answered by the mode; a `*: ask` you wrote is an ask rule |
+| The dangerous-command floor | Refuses only an irreversible removal (the file system root, the home folder, a top-level directory); `sudo`, installs, a file system on a device, a raw device write, a fork bomb and a world-writable root are lifted |
+| A catastrophic removal, a check that did not finish, a tool's own `requiresApproval` | Asks; refused when nobody can be asked |
+| A write to a protected path, a top-level entry of the home folder or the root, a sandbox escape, the first look at the screen | Lifted |
+| The send floor (`namzu send`, `namzu mcp approve`, `namzu acp --desktop`) | Decides nothing; the session marker and process ancestry check the same send at runtime in every mode |
+| `permissions.outsideRoot: refuse`, `sandbox.allowEscape: false`, `disableBypassMode` | Hold: they are settings you wrote |
 
 ## Upgrading
 

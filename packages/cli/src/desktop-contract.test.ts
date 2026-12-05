@@ -22,7 +22,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { enumMembers } from './__fixtures__/enum-members.js'
 import { removeTempDir } from './__fixtures__/temp-dir.js'
 import { runCli } from './cli.js'
-import { BROWSER_PANE_CAPABILITY, BROWSER_PANE_METHODS } from './commands/acp-browser-pane.js'
+import {
+	BROWSER_PANE_CAPABILITY,
+	BROWSER_PANE_METHODS,
+	BROWSER_PANE_NEW_TAB_CAPABILITY,
+} from './commands/acp-browser-pane.js'
 import {
 	QUESTION_CLOSED_NOTIFICATION,
 	QUESTION_NOTIFICATION,
@@ -33,7 +37,10 @@ import {
 	desktopServerExtensions,
 	parseAcpArgs,
 } from './commands/acp.js'
-import { COMPUTER_FRAME_NOTIFICATION } from './commands/desktop-computer-feed.js'
+import {
+	ACTIVITY_NOTIFICATION,
+	COMPUTER_FRAME_NOTIFICATION,
+} from './commands/desktop-computer-feed.js'
 import { EXTENSIONS_METHODS, EXTENSIONS_STATE_NOTIFICATION } from './commands/desktop-extensions.js'
 import { LIMITS_NOTIFICATION } from './commands/desktop-limits-feed.js'
 import { OUTCOME_NOTIFICATION } from './commands/desktop-outcome-feed.js'
@@ -192,6 +199,7 @@ beforeAll(async () => {
 							cwd,
 							{
 								getSessionCwd: (id) => server.getSessionCwd(id),
+								runHostPrompt: (id, options, run) => server.runHostPrompt(id, options, run),
 								retrySession: (id, turnId, checkpointId, options) =>
 									server.retrySession(id, turnId, checkpointId, options),
 							},
@@ -292,6 +300,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			'sdk ACP_CLIENT_NOTIFICATIONS.CANCEL_REQUEST': ACP_CLIENT_NOTIFICATIONS.CANCEL_REQUEST,
 			'cli USAGE_NOTIFICATION': USAGE_NOTIFICATION,
 			'cli COMPUTER_FRAME_NOTIFICATION': COMPUTER_FRAME_NOTIFICATION,
+			'cli ACTIVITY_NOTIFICATION': ACTIVITY_NOTIFICATION,
 			'cli OUTCOME_NOTIFICATION': OUTCOME_NOTIFICATION,
 			'cli TITLE_NOTIFICATION': TITLE_NOTIFICATION,
 			'cli QUESTION_NOTIFICATION': QUESTION_NOTIFICATION,
@@ -302,6 +311,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli EXTENSIONS_STATE_NOTIFICATION': EXTENSIONS_STATE_NOTIFICATION,
 			'sdk ACP_CLIENT_REQUESTS.REQUEST_PERMISSION': ACP_CLIENT_REQUESTS.REQUEST_PERMISSION,
 			'cli BROWSER_PANE_METHODS.open': BROWSER_PANE_METHODS.open,
+			'cli BROWSER_PANE_METHODS.newTab': BROWSER_PANE_METHODS.newTab,
 			'cli BROWSER_PANE_METHODS.cdp': BROWSER_PANE_METHODS.cdp,
 			'cli BROWSER_PANE_METHODS.close': BROWSER_PANE_METHODS.close,
 		}
@@ -318,6 +328,7 @@ describe('every recorded name still exists in what the host offers', () => {
 	it('serves the Browser pane group whole, and names the capability the app announces for it', () => {
 		expect(inventory.initialize.client.optionalCapabilities).toEqual([
 			BROWSER_PANE_CAPABILITY,
+			BROWSER_PANE_NEW_TAB_CAPABILITY,
 			SCHEDULE_CARD_CAPABILITY,
 		])
 		expect(inventory.optionalGroups.agentBrowserPane?.sort()).toEqual(

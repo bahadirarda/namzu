@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { PermissionView } from '../shared/protocol.js'
 import { ComposerApproval } from './composer-approval.js'
 
@@ -28,7 +28,13 @@ const draw = (
 		}),
 	)
 
-it('makes Accept the one filled answer and keeps what the edit button does behind the menu', () => {
+afterEach(() => vi.unstubAllGlobals())
+
+it.each([
+	['Linux x86_64', 'Ctrl+Enter'],
+	['MacIntel', '⌘↵'],
+])('shows the approval buttons and shortcuts on %s', (platform, shortcut) => {
+	vi.stubGlobal('navigator', { platform })
 	const html = draw(bash('ls'), '/work/site')
 	expect(html).toMatch(/data-tone="accept"[^>]*>Accept</)
 	expect(html).toMatch(/data-tone="reject"[^>]*>Reject</)
@@ -36,9 +42,7 @@ it('makes Accept the one filled answer and keeps what the edit button does behin
 	expect(html).toMatch(
 		/data-tone="reject"[^>]*>Reject<span class="approval-key" aria-hidden="true">Esc</,
 	)
-	expect(html).toMatch(
-		/data-tone="accept"[\s\S]*?<span class="approval-key" aria-hidden="true">Ctrl\+Enter</,
-	)
+	expect(html).toContain(`Accept<span class="approval-key" aria-hidden="true">${shortcut}</span>`)
 	// The note field and the other choices are one click away, on the box's "..." menu.
 	expect(html).toContain('aria-label="More about this request"')
 	expect(html).not.toMatch(/>Edit</)
@@ -116,20 +120,27 @@ it('tells the person which keys answer the card from the buttons, not from a lin
 	expect(html).not.toContain('stops this reply')
 })
 
-it('does not leave Enter on yes for a command or a file that deletes', () => {
-	const risky = draw(bash('rm -rf build'))
-	expect(risky).toMatch(/title="Reject · Enter or Esc"/)
-	expect(risky).toMatch(
-		/title="Accept · Ctrl\+Enter\. This one looks risky, so Enter rejects it\."/,
-	)
-	const removal = draw({
-		id: 'r3',
-		sessionId: 's',
-		projectId: 'p',
-		calls: [{ id: 'c3', name: 'delete_file', input: { path: 'a.ts' }, isDestructive: true }],
-	})
-	expect(removal).toMatch(/title="Reject · Enter or Esc"/)
-})
+it.each([
+	['Linux x86_64', 'Ctrl+Enter'],
+	['MacIntel', 'Cmd+Enter'],
+])(
+	'does not leave Enter on yes for a command or a file that deletes on %s',
+	(platform, shortcut) => {
+		vi.stubGlobal('navigator', { platform })
+		const risky = draw(bash('rm -rf build'))
+		expect(risky).toMatch(/title="Reject · Enter or Esc"/)
+		expect(risky).toContain(
+			`title="Accept · ${shortcut}. This one looks risky, so Enter rejects it."`,
+		)
+		const removal = draw({
+			id: 'r3',
+			sessionId: 's',
+			projectId: 'p',
+			calls: [{ id: 'c3', name: 'delete_file', input: { path: 'a.ts' }, isDestructive: true }],
+		})
+		expect(removal).toMatch(/title="Reject · Enter or Esc"/)
+	},
+)
 
 it('offers the quiet conversation-wide yes only when the engine keeps it and the call is safe', () => {
 	expect(draw(bash('ls'), undefined, undefined, true)).toMatch(
@@ -182,7 +193,7 @@ it('starts with Accept announced as unavailable while the click guard runs', () 
 	)
 })
 
-it('explains the added-lines badge to a screen reader and on hover', () => {
+it('identifies a new file and shows its proposed contents and added line count', () => {
 	const html = draw({
 		id: 'r2',
 		sessionId: 's',
@@ -193,10 +204,13 @@ it('explains the added-lines badge to a screen reader and on hover', () => {
 				name: 'write',
 				input: { path: 'index.html' },
 				isDestructive: false,
-				preview: { path: '/work/index.html', before: null, after: 'a\nb\n' },
+				preview: { path: '/work/index.html', before: null, after: 'Hello 🌿\nMerhaba 東京\n' },
 			},
 		],
 	})
+	expect(html).toContain('This creates a new file.')
+	expect(html).toContain('Hello 🌿')
+	expect(html).toContain('Merhaba 東京')
 	expect(html).toContain('aria-label="2 lines added"')
 	expect(html).toContain('title="2 lines added"')
 })
@@ -286,10 +300,14 @@ it('draws a browser application request as one card: allow for this conversation
 	expect(html).not.toContain('Use of an app')
 })
 
-it('keeps a stray Enter from allowing the keyboard to be taken', () => {
+it.each([
+	['Linux x86_64', 'Ctrl+Enter'],
+	['MacIntel', 'Cmd+Enter'],
+])('keeps a stray Enter from allowing the keyboard to be taken on %s', (platform, shortcut) => {
+	vi.stubGlobal('navigator', { platform })
 	const html = draw(screenMoment())
 	expect(html).toMatch(/title="Not now · Enter or Esc"/)
-	expect(html).toMatch(/title="Allow this app · Ctrl\+Enter\. Enter says not now\."/)
+	expect(html).toContain(`title="Allow this app · ${shortcut}. Enter says not now."`)
 	expect(html).not.toContain('Enter accepts')
 })
 

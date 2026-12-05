@@ -79,6 +79,16 @@ export const CREDENTIALS_FILE_VERSION = 1 as const
 /** Thrown when a credential could not be stored *privately*. Never carries a secret. */
 export class CredentialStoreError extends Error {
 	override readonly name = 'CredentialStoreError'
+	/**
+	 * True when Windows did not answer (a helper timed out, an answer could not be read back) as
+	 * opposed to answering that another account has access. The first is worth asking again; the
+	 * second is not.
+	 */
+	readonly transient: boolean
+	constructor(message: string, options: { readonly transient?: boolean } = {}) {
+		super(message)
+		this.transient = options.transient === true
+	}
 }
 
 export type ConditionalCredentialWrite =
@@ -207,7 +217,11 @@ function readApiKeyDocument(home?: string): Record<string, string> {
 		const entry = lstatSync(path)
 		if (!entry.isFile() || entry.isSymbolicLink()) return {}
 		restrictToOwner(path)
-		const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+		// A read that fails for a moment (a lock, a rename in flight) is tried again, not taken
+		// for a missing key.
+		const read = readCredentialFile(path)
+		if (read.kind !== 'parsed') return {}
+		const parsed = read.value
 		if (typeof parsed !== 'object' || parsed === null) return {}
 		const record = parsed as { version?: unknown; keys?: unknown }
 		if (record.version !== 1 || typeof record.keys !== 'object' || record.keys === null) return {}
@@ -436,19 +450,93 @@ function readCredentialDocument(home?: string): CredentialDocument | null {
 	return readCredentialDocumentAt(credentialsPath(home))
 }
 
-function readCredentialDocumentAt(path: string): CredentialDocument | null {
+/**
+ * One read of a credential file. `absent`: there is no such file. `unreadable`: the file is
+ * there but could not be read or parsed right now (a lock held by another process or a scan,
+ * a rename in flight, a half-written file). A caller that treats `unreadable` as `absent`
+ * reports a sign-in that exists as missing.
+ */
+type CredentialFileRead =
+	| { readonly kind: 'absent' }
+	| { readonly kind: 'unreadable' }
+	| { readonly kind: 'parsed'; readonly value: unknown }
+
+/** Waits between the reads of a file that failed for a reason that may pass. */
+export const CREDENTIAL_READ_RETRY_MS: readonly number[] = [15, 40, 100]
+
+function pauseSync(ms: number): void {
+	try {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+	} catch {
+		// A thread that may not block simply reads again at once.
+	}
+}
+
+function readCredentialFileOnce(path: string): CredentialFileRead {
 	let raw: string
 	try {
 		raw = readFileSync(path, 'utf8')
-	} catch {
-		return null
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code
+		return code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'absent' } : { kind: 'unreadable' }
 	}
-	let parsed: unknown
 	try {
-		parsed = JSON.parse(raw)
+		return { kind: 'parsed', value: JSON.parse(raw) }
 	} catch {
-		return null
+		// An empty file is a store with nothing in it; any other text that does not parse is a
+		// write caught half way.
+		return raw.trim() === '' ? { kind: 'absent' } : { kind: 'unreadable' }
 	}
+}
+
+function readCredentialFile(path: string): CredentialFileRead {
+	let result = readCredentialFileOnce(path)
+	for (const wait of CREDENTIAL_READ_RETRY_MS) {
+		if (result.kind !== 'unreadable') break
+		pauseSync(wait)
+		result = readCredentialFileOnce(path)
+	}
+	return result
+}
+
+/**
+ * Whether the sign-in `key` is usable, absent, or may exist but cannot be read right now. Only
+ * `absent` may be reported as "not set up".
+ */
+function inspectCredential(key: CredentialKey, home?: string): 'usable' | 'unreadable' | 'absent' {
+	const paths = [credentialsPath(home)]
+	if (home === undefined) {
+		const paired = desktopCredentialsPath()
+		if (paired !== null) paths.push(paired)
+	}
+	let state: 'usable' | 'unreadable' | 'absent' = 'absent'
+	for (const path of paths) {
+		const read = readCredentialFile(path)
+		if (read.kind === 'unreadable') state = 'unreadable'
+		else if (read.kind === 'parsed') {
+			const document = readCredentialDocumentAt(path)
+			if (document?.[key]) return 'usable'
+			const record = (read.value as Record<string, unknown> | null)?.[key]
+			if (typeof record === 'object' && record !== null && state === 'absent') state = 'unreadable'
+		}
+	}
+	return state
+}
+
+/** The state of the stored Claude sign-in: usable, absent, or present but unreadable now. */
+export function inspectStoredSubscriptionCredential(home?: string) {
+	return inspectCredential('subscription', home)
+}
+
+/** The state of the stored Codex sign-in. */
+export function inspectStoredCodexCredential(home?: string) {
+	return inspectCredential('codexSubscription', home)
+}
+
+function readCredentialDocumentAt(path: string): CredentialDocument | null {
+	const read = readCredentialFile(path)
+	if (read.kind !== 'parsed') return null
+	const parsed = read.value
 	if (typeof parsed !== 'object' || parsed === null) return null
 	const root = parsed as {
 		subscription?: unknown
@@ -760,7 +848,7 @@ function sameCredential(left: AgentOAuthCredential | null, right: AgentOAuthCred
 	)
 }
 
-function sameCodexCredential(
+export function sameCodexCredential(
 	left: StoredCodexCredential | null,
 	right: StoredCodexCredential,
 ): boolean {
@@ -956,6 +1044,7 @@ function restrictToOwnerWindows(path: string, once: boolean): void {
 	if (!sid) {
 		throw new CredentialStoreError(
 			`could not determine the current account’s security identifier, so the protection of ${path} cannot be established.`,
+			{ transient: true },
 		)
 	}
 	const stat = statSync(path, { bigint: true })
@@ -975,6 +1064,7 @@ function restrictToOwnerWindows(path: string, once: boolean): void {
 			} catch (err) {
 				throw new CredentialStoreError(
 					`icacls.exe could not secure ${path} (${err instanceof Error ? err.message : String(err)}). namzu will not keep a credential in a file it cannot prove is private.`,
+					{ transient: true },
 				)
 			}
 		},
@@ -1024,6 +1114,7 @@ export function restrictToOwnerWindowsWith(path: string, once: boolean, io: Wind
 	if (saved === null) {
 		throw new CredentialStoreError(
 			`could not read back the access-control list of ${path}, so its privacy is unestablished.`,
+			{ transient: true },
 		)
 	}
 	if (!directory) {
@@ -1036,6 +1127,7 @@ export function restrictToOwnerWindowsWith(path: string, once: boolean, io: Wind
 			if (saved === null) {
 				throw new CredentialStoreError(
 					`could not read back the access-control list of ${path}, so its privacy is unestablished.`,
+					{ transient: true },
 				)
 			}
 		}
@@ -1048,7 +1140,7 @@ export function restrictToOwnerWindowsWith(path: string, once: boolean, io: Wind
 		// protection from every other account; say so once per path instead of failing every start.
 		// A plain stderr line (rare, once per path) rather than a channel the screen could redraw over.
 		process.stderr.write(
-			`namzu: ${path} also grants BUILTIN\\Administrators (BA); other accounts have no access. Administrators can take ownership of a file regardless.\n`,
+			`namzu: ${path} also grants ${proof.administratorName ?? 'BUILTIN\\Administrators (BA)'}; other accounts have no access. Administrators can take ownership of a file regardless.\n`,
 		)
 	}
 	if (once && directory) provenPrivateDirectories.remember(path, identity)
@@ -1200,6 +1292,18 @@ function describeTrustee(trustee: string): string {
 	return `${trustee}`
 }
 
+/**
+ * Accounts every Windows profile already trusts with its files: the built-in Administrators
+ * group, the machine's and the domain's administrator groups, and TrustedInstaller. Their members
+ * can take ownership of any file, so refusing them protects nothing and made a company machine
+ * whose default list names them unusable.
+ */
+function isAdministratorGroup(normalized: string): boolean {
+	if (normalized === 'S-1-5-32-544' || normalized === 'DA' || normalized === 'EA') return true
+	if (normalized === 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') return true
+	return isRelativeId(normalized, 512) || isRelativeId(normalized, 519)
+}
+
 /** True when `sid` is a machine or domain account identifier ending in the relative id `rid`. */
 function isRelativeId(sid: string, rid: number): boolean {
 	return new RegExp(`^S-1-5-21(?:-\\d+){3}-${rid}$`, 'iu').test(sid.trim())
@@ -1227,7 +1331,7 @@ export function assertSoleOwnerSddl(
 	sid: string,
 	path: string,
 	options: { readonly file?: boolean } = {},
-): { administratorsAccepted: boolean } {
+): { administratorsAccepted: boolean; administratorName?: string | undefined } {
 	const dacl = sddl.match(/D:([A-Z]*)(.*?)(?=[OGS]:|[\r\n]|$)/u)
 	const flags = dacl?.[1] ?? ''
 	const body = dacl?.[2] ?? ''
@@ -1249,6 +1353,7 @@ export function assertSoleOwnerSddl(
 	}
 	let grantsCurrentAccount = false
 	let administratorsAccepted = false
+	let administratorName: string | undefined
 	const normalizeSid = (value: string): string => {
 		const upper = value.toUpperCase()
 		if (upper === 'SY') return 'S-1-5-18'
@@ -1276,11 +1381,12 @@ export function assertSoleOwnerSddl(
 		const currentAccount = normalized === normalizeSid(sid)
 		const administrators =
 			options.file === true &&
-			normalized === 'S-1-5-32-544' &&
+			isAdministratorGroup(normalized) &&
 			Boolean(ace[2]) &&
 			!/OI|CI|IO|ID/iu.test(ace[1] ?? '')
 		if (administrators) {
 			administratorsAccepted = true
+			administratorName ??= describeTrustee(trustee)
 			continue
 		}
 		if (!currentAccount && normalized !== 'S-1-5-18') {
@@ -1299,5 +1405,5 @@ export function assertSoleOwnerSddl(
 			`${path} ended with no access granted to your account, which is not a credential store — refusing.`,
 		)
 	}
-	return { administratorsAccepted }
+	return { administratorsAccepted, administratorName }
 }

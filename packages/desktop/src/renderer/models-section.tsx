@@ -1,6 +1,7 @@
 import { LoaderCircle } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import type { ProviderConnectionView } from '../shared/protocol.js'
+import { CustomEndpoints } from './custom-endpoints.js'
 import {
 	REJECTED_KEY_STATUS,
 	ZEN_KEY_URL,
@@ -12,6 +13,7 @@ import {
 	testOutcome,
 	unconnectedHint,
 } from './provider-connections-model.js'
+import { ProviderSignIn } from './provider-sign-in.js'
 import { Button } from './ui/button.js'
 import type { ProviderConnectionsControls } from './use-provider-connections.js'
 import './models-section.css'
@@ -36,15 +38,21 @@ export function ModelsSection({ connections }: { connections: ProviderConnection
 				{connectedCount(rows) > 0
 					? 'Namzu answers with the providers marked connected.'
 					: rows.some((row) => row.state === 'free')
-						? 'Namzu is using the free Zen models for now. Paste an API key below, or sign in with Claude Code or Codex and Namzu will find that sign-in.'
-						: 'Namzu needs one connected provider before it can answer. Paste an API key below, or sign in with Claude Code or Codex and Namzu will find that sign-in.'}{' '}
+						? 'Namzu is using the free Zen models for now. To connect a provider, sign in or add a key where available.'
+						: 'Namzu needs one connected provider before it can answer. Sign in or add a key where available.'}{' '}
 				Keys stay on this computer, in Namzu’s private folder.
 			</p>
+			{rows.some((row) => row.canSignIn) && (
+				<p className="settings-help">
+					New conversations can use a new sign-in at once, and a running reply keeps its provider.
+				</p>
+			)}
 			{error && (
 				<p role="alert" className="settings-error">
 					{error}
 				</p>
 			)}
+			<CustomEndpoints />
 			{loading && rows.length === 0 ? (
 				<p className="settings-empty">Looking for your providers…</p>
 			) : (
@@ -76,6 +84,8 @@ function ProviderRow({
 	const busy = connections.busy === row.id
 	const anyBusy = connections.busy !== undefined
 	const connected = row.state === 'connected'
+	const signedIn = connected && row.canSignIn && row.how?.endsWith('-sign-in')
+	const api = typeof window === 'undefined' ? undefined : window.namzu
 
 	const close = () => {
 		setEditing(false)
@@ -126,9 +136,15 @@ function ProviderRow({
 						data-state={rejected ? 'rejected' : row.state}
 						title={connectionSource(row)}
 					>
-						{rejected ? REJECTED_KEY_STATUS : connectionStatus(row)}
+						{rejected
+							? REJECTED_KEY_STATUS
+							: signedIn
+								? 'Connected via sign-in'
+								: connectionStatus(row)}
 					</p>
-					{unconnectedHint(row) && <p className="models-row-help">{unconnectedHint(row)}</p>}
+					{!row.canSignIn && unconnectedHint(row) && (
+						<p className="models-row-help">{unconnectedHint(row)}</p>
+					)}
 					{savedKeyIgnoredNote(row) && (
 						<p className="models-row-help">{savedKeyIgnoredNote(row)}</p>
 					)}
@@ -201,6 +217,25 @@ function ProviderRow({
 					)}
 				</div>
 			</div>
+			{row.canSignIn &&
+				api?.startProviderSignIn &&
+				api.providerSignInStatus &&
+				api.cancelProviderSignIn &&
+				api.completeProviderSignIn && (
+					<ProviderSignIn
+						api={{
+							startProviderSignIn: api.startProviderSignIn,
+							providerSignInStatus: api.providerSignInStatus,
+							cancelProviderSignIn: api.cancelProviderSignIn,
+							completeProviderSignIn: api.completeProviderSignIn,
+						}}
+						provider={row.id}
+						label={row.label}
+						reload={connections.reload}
+						disabled={anyBusy}
+						connected={Boolean(signedIn)}
+					/>
+				)}
 			{editing && (
 				<form
 					className="models-key-form"

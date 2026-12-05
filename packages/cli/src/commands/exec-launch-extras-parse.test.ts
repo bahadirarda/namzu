@@ -69,4 +69,12 @@ describe('tool servers for a run', () => {
 		expect(none.servers).toEqual({})
 		expect(launchMcpServers(configured, ['{nope'])).toHaveProperty('error')
 	})
+
+	it('keeps an id prefix or a title for the store to answer, and checks a full id here', () => {
+		expect(parseExecFlags(['-r', '11de68ce', 'p']).resume).toBe('11de68ce')
+		expect(parseExecFlags(['-r', 'billing fix', 'p']).resume).toBe('billing fix')
+		expect(parseExecFlags(['-r', '11DE68CE-02F2-49E4-A7E4-7F29355D7AAF', 'p']).resume).toBe(
+			'11de68ce-02f2-49e4-a7e4-7f29355d7aaf',
+		)
+	})
 })

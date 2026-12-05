@@ -49,6 +49,8 @@ export function createWorkspacePaneApi(
 		reopenLastMessage,
 		undoStatus,
 		undoPreview,
+		turnRestoreSupport,
+		rewindCode,
 		undoTurn,
 		deletePal,
 		removeConversation,
@@ -60,8 +62,14 @@ export function createWorkspacePaneApi(
 		renameConversation,
 		setConversationPinned,
 		forkConversation,
+		askSideChat,
+		cancelSideChat,
 		conversationMarkdown,
 		projectGit,
+		startMcpSignIn,
+		mcpSignInStatus,
+		cancelMcpSignIn,
+		mcpServerAction,
 		mcpServers,
 		hooksView,
 		approveMcpServers,
@@ -73,6 +81,8 @@ export function createWorkspacePaneApi(
 		listProjectDirectory,
 		projectFileIndex,
 		readProjectFile,
+		readProjectDocument,
+		writeProjectFile,
 		readSessionOutput,
 		openSessionOutput,
 		describeSessionOutputs,
@@ -82,6 +92,8 @@ export function createWorkspacePaneApi(
 		openProjectPath,
 		projectEditors,
 		archivedConversations,
+		openArchivedConversation,
+		deleteConversation,
 		restoreConversation,
 		sendCurrent,
 		localSpeechConfigure,
@@ -414,6 +426,19 @@ export function createWorkspacePaneApi(
 						),
 				}
 			: {}),
+		listAgents: (owner) =>
+			invoke(() => base.listAgents?.(owner) ?? Promise.resolve({ live: [] }), [owner]),
+		agentSupport: (owner) =>
+			invoke(() => base.agentSupport?.(owner) ?? Promise.resolve(false), [owner]),
+		readAgent: (owner, child, cursor) =>
+			invoke(
+				() =>
+					base.readAgent?.(owner, child, cursor) ??
+					Promise.reject(new Error('Delegated work is unavailable.')),
+				[owner],
+			),
+		stopAgent: (owner, child) =>
+			invoke(() => base.stopAgent?.(owner, child) ?? Promise.resolve({ stopped: false }), [owner]),
 		stopJob: (owner, jobId) => invoke(() => base.stopJob(owner, jobId), [owner]),
 		createPal: (input) => invoke(() => base.createPal(input), [], { global: true }),
 		updatePal: (id, revision, changes) =>
@@ -456,10 +481,16 @@ export function createWorkspacePaneApi(
 						}),
 				}
 			: {}),
+		...(askSideChat
+			? { askSideChat: (id, request) => invoke(() => askSideChat(id, request), [id]) }
+			: {}),
+		...(cancelSideChat
+			? { cancelSideChat: (id, requestId) => invoke(() => cancelSideChat(id, requestId), [id]) }
+			: {}),
 		...(forkConversation
 			? {
-					forkConversation: (id) =>
-						invoke(() => forkConversation(id), [], {
+					forkConversation: (id, before) =>
+						invoke(() => forkConversation(id, before), [], {
 							global: true,
 							serializeOwner: id,
 						}),
@@ -471,6 +502,17 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(projectGit ? { projectGit: (id) => invoke(() => projectGit(id), []) } : {}),
+		...(startMcpSignIn
+			? { startMcpSignIn: (id, name) => invoke(() => startMcpSignIn(id, name), []) }
+			: {}),
+		...(mcpSignInStatus ? { mcpSignInStatus: (id) => invoke(() => mcpSignInStatus(id), []) } : {}),
+		...(cancelMcpSignIn ? { cancelMcpSignIn: (id) => invoke(() => cancelMcpSignIn(id), []) } : {}),
+		...(mcpServerAction
+			? {
+					mcpServerAction: (id, name, action) =>
+						invoke(() => mcpServerAction(id, name, action), []),
+				}
+			: {}),
 		...(mcpServers ? { mcpServers: (id) => invoke(() => mcpServers(id), []) } : {}),
 		...(hooksView ? { hooksView: (id) => invoke(() => hooksView(id), []) } : {}),
 		...(approveMcpServers
@@ -496,6 +538,17 @@ export function createWorkspacePaneApi(
 		...(readProjectFile
 			? {
 					readProjectFile: (id, path) => invoke(() => readProjectFile(id, path), []),
+				}
+			: {}),
+		...(readProjectDocument
+			? {
+					readProjectDocument: (id, path) => invoke(() => readProjectDocument(id, path), []),
+				}
+			: {}),
+		...(writeProjectFile
+			? {
+					writeProjectFile: (id, path, contents, revision) =>
+						invoke(() => writeProjectFile(id, path, contents, revision), []),
 				}
 			: {}),
 		...(readSessionOutput
@@ -537,8 +590,15 @@ export function createWorkspacePaneApi(
 		...(projectEditors ? { projectEditors: () => invoke(() => projectEditors(), []) } : {}),
 		...(archivedConversations
 			? {
-					archivedConversations: (id) => invoke(() => archivedConversations(id), []),
+					archivedConversations: (id, offset) =>
+						invoke(() => archivedConversations(id, offset), []),
 				}
+			: {}),
+		...(openArchivedConversation
+			? { openArchivedConversation: (id) => invoke(() => openArchivedConversation(id), []) }
+			: {}),
+		...(deleteConversation
+			? { deleteConversation: (id) => invoke(() => deleteConversation(id), [], { global: true }) }
 			: {}),
 		...(restoreConversation
 			? {
@@ -564,6 +624,7 @@ export function createWorkspacePaneApi(
 		stopPalComputer: (id) => invoke(() => base.stopPalComputer(id), [], { global: true }),
 		openProject: () => invoke(() => base.openProject(), [], { global: true }),
 		reconnectProject: (id) => invoke(() => base.reconnectProject(id), [], { global: true }),
+		restartProject: (id) => invoke(() => base.restartProject(id), [], { global: true }),
 		trustProject: (id, token) => invoke(() => base.trustProject(id, token), [], { global: true }),
 		...(selectHarness
 			? {
@@ -587,6 +648,12 @@ export function createWorkspacePaneApi(
 			: {}),
 		...(undoStatus
 			? { undoStatus: (owner, turnIds) => invoke(() => undoStatus(owner, turnIds), [owner]) }
+			: {}),
+		...(turnRestoreSupport
+			? { turnRestoreSupport: (owner) => invoke(() => turnRestoreSupport(owner), [owner]) }
+			: {}),
+		...(rewindCode
+			? { rewindCode: (owner, before) => invoke(() => rewindCode(owner, before), [owner]) }
 			: {}),
 		...(undoPreview
 			? {

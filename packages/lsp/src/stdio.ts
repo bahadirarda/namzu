@@ -1,4 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
+import { constants, type BigIntStats } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type {
@@ -53,6 +56,55 @@ export interface StdioCodeNavigationOptions {
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000
+
+const FIRST_PROGRESS_GRACE_MS = 1_000
+const FIRST_PROGRESS_TIMEOUT_MS = 5_000
+
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
+
+const LANGUAGE_IDS = new Map([
+	['ts', 'typescript'],
+	['mts', 'typescript'],
+	['cts', 'typescript'],
+	['tsx', 'typescriptreact'],
+	['js', 'javascript'],
+	['mjs', 'javascript'],
+	['cjs', 'javascript'],
+	['jsx', 'javascriptreact'],
+	['h', 'c'],
+	['cc', 'cpp'],
+	['cpp', 'cpp'],
+	['cxx', 'cpp'],
+	['hh', 'cpp'],
+	['hpp', 'cpp'],
+	['hxx', 'cpp'],
+	['cs', 'csharp'],
+	['py', 'python'],
+	['pyi', 'python'],
+	['rb', 'ruby'],
+	['rs', 'rust'],
+	['sh', 'shellscript'],
+	['bash', 'shellscript'],
+	['yml', 'yaml'],
+	['md', 'markdown'],
+])
+
+function languageId(file: URL): string {
+	const extension = extname(file.pathname).slice(1).toLowerCase()
+	return LANGUAGE_IDS.get(extension) ?? (extension || 'plaintext')
+}
+
+function sameFileSnapshot(a: BigIntStats, b: BigIntStats): boolean {
+	return (
+		a.dev === b.dev &&
+		a.ino === b.ino &&
+		a.size === b.size &&
+		a.mtimeNs === b.mtimeNs &&
+		a.ctimeNs === b.ctimeNs
+	)
+}
+
+class DocumentSyncError extends Error {}
 
 interface Pending {
 	resolve: (value: unknown) => void
@@ -113,6 +165,12 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 	private seq = 0
 	private readonly pending = new Map<number, Pending>()
 	private starting: Promise<void> | undefined
+	private firstNavigation: Promise<void> | undefined
+	private finishFirstNavigation: (() => void) | undefined
+	private readonly progressTokens = new Set<string | number>()
+	private startupProgressFinished = false
+	private readonly documents = new Map<string, { stats: BigIntStats; version: number }>()
+	private readonly syncing = new Map<string, Promise<void>>()
 	/**
 	 * What the server said it can do, read from the initialize RESULT.
 	 *
@@ -180,10 +238,12 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 			return { kind: 'unsupported', reason: `${this.options.command} declares no hoverProvider.` }
 		}
 		try {
+			const textDocument = await this.syncDocument(file, options?.signal)
+			await this.waitForFirstNavigation(options?.signal)
 			const result = await this.request(
 				'textDocument/hover',
 				{
-					textDocument: { uri: pathToFileURL(file).href },
+					textDocument,
 					position: { line, character },
 				},
 				options?.signal,
@@ -199,7 +259,7 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 
 	async symbols(
 		query: string,
-		_scope?: string,
+		scope?: string,
 		options?: CodeNavigationRequestOptions,
 	): Promise<SymbolSearchResult> {
 		try {
@@ -214,6 +274,7 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 		// told so rather than asked and silently mishandled.
 		if (this.capabilities.workspaceSymbolProvider) {
 			try {
+				if (scope) await this.syncDocument(scope, options?.signal)
 				const result = await this.request('workspace/symbol', { query }, options?.signal)
 				return { kind: 'symbols', symbols: toSymbols(result) }
 			} catch (err) {
@@ -221,21 +282,22 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 			}
 		}
 		if (this.capabilities.documentSymbolProvider) {
-			if (!_scope) {
+			if (!scope) {
 				return {
 					kind: 'unsupported',
 					reason: `${this.options.command} has no workspace symbol index, so a symbol search needs a file to look in. Pass a scope.`,
 				}
 			}
 			try {
+				const textDocument = await this.syncDocument(scope, options?.signal)
 				const result = await this.request(
 					'textDocument/documentSymbol',
-					{ textDocument: { uri: pathToFileURL(_scope).href } },
+					{ textDocument },
 					options?.signal,
 				)
 				return {
 					kind: 'symbols',
-					symbols: toSymbols(result, _scope).filter((s) => s.name.includes(query)),
+					symbols: toSymbols(result, scope).filter((s) => s.name.includes(query)),
 				}
 			} catch (err) {
 				return toFailure(err, this.options.command, 'textDocument/documentSymbol')
@@ -262,10 +324,12 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 		}
 
 		try {
+			const textDocument = await this.syncDocument(file, options?.signal)
+			await this.waitForFirstNavigation(options?.signal)
 			const result = await this.request(
 				method,
 				{
-					textDocument: { uri: pathToFileURL(file).href },
+					textDocument,
 					position: { line, character },
 					...extra,
 				},
@@ -289,6 +353,72 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 		}
 	}
 
+	private async syncDocument(file: string, signal?: AbortSignal): Promise<{ uri: string }> {
+		if (signal?.aborted)
+			throw interrupted('The call was cancelled before synchronizing the document.')
+		const url = pathToFileURL(file)
+		const uri = url.href
+		let syncing = this.syncing.get(uri)
+		if (!syncing) {
+			syncing = this.readAndPublishDocument(url).finally(() => this.syncing.delete(uri))
+			this.syncing.set(uri, syncing)
+		}
+		try {
+			await syncing
+		} catch (err) {
+			if (signal?.aborted)
+				throw interrupted('The call was cancelled while synchronizing the document.')
+			throw new DocumentSyncError(`Could not synchronize "${file}": ${toError(err).message}`)
+		}
+		return { uri }
+	}
+
+	private async readAndPublishDocument(url: URL): Promise<void> {
+		// Nonblocking open lets us reject special files such as named pipes.
+		const handle = await open(url, constants.O_RDONLY | constants.O_NONBLOCK)
+		const uri = url.href
+		const previous = this.documents.get(uri)
+		let stats: BigIntStats
+		let text: string
+		try {
+			stats = await handle.stat({ bigint: true })
+			if (!stats.isFile()) throw new Error('Expected a regular file.')
+			if (stats.size > MAX_DOCUMENT_BYTES) {
+				throw new Error(`Document exceeds the ${MAX_DOCUMENT_BYTES} byte limit.`)
+			}
+			if (previous && sameFileSnapshot(previous.stats, stats)) return
+
+			// Read at most the observed size and reject a snapshot modified in place.
+			const bytes = Buffer.alloc(Number(stats.size))
+			let offset = 0
+			while (offset < bytes.length) {
+				const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+				if (bytesRead === 0) break
+				offset += bytesRead
+			}
+			if (
+				offset !== bytes.length ||
+				!sameFileSnapshot(stats, await handle.stat({ bigint: true }))
+			) {
+				throw new Error('Document changed while it was being read.')
+			}
+			text = bytes.toString('utf8')
+		} finally {
+			await handle.close()
+		}
+
+		// Reopening works with servers that expect either full or incremental changes.
+		if (previous) {
+			this.notify('textDocument/didClose', { textDocument: { uri } })
+			this.documents.delete(uri)
+		}
+		const version = (previous?.version ?? 0) + 1
+		this.notify('textDocument/didOpen', {
+			textDocument: { uri, languageId: languageId(url), version, text },
+		})
+		this.documents.set(uri, { stats, version })
+	}
+
 	/**
 	 * Wait for the handshake, but never past the caller's signal.
 	 *
@@ -307,29 +437,58 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 				`The call was cancelled before the language server "${this.options.command}" was asked.`,
 			)
 		}
-		const starting = this.start()
-		if (!signal) return await starting
+		await this.waitUnlessAborted(this.start(), signal, 'starting')
+	}
 
-		starting.catch(() => {})
-		await new Promise<void>((resolve, reject) => {
-			const onAbort = () =>
-				reject(
-					interrupted(
-						`The call was cancelled while the language server "${this.options.command}" was starting.`,
-					),
-				)
-			signal.addEventListener('abort', onAbort, { once: true })
-			starting.then(
-				() => {
-					signal.removeEventListener('abort', onAbort)
-					resolve()
-				},
-				(err: unknown) => {
-					signal.removeEventListener('abort', onAbort)
-					reject(err)
-				},
-			)
+	private waitForFirstNavigation(signal?: AbortSignal): Promise<void> {
+		this.firstNavigation ??= new Promise<void>((resolve) => {
+			// Some servers only start loading when the first document opens.
+			// Give them time to announce work, then wait for active tokens to end.
+			if (this.startupProgressFinished || this.terminalError || this.disposed) {
+				resolve()
+				return
+			}
+			const grace = setTimeout(() => {
+				if (this.progressTokens.size === 0) finish()
+			}, FIRST_PROGRESS_GRACE_MS)
+			const deadline = setTimeout(() => finish(), FIRST_PROGRESS_TIMEOUT_MS)
+			grace.unref?.()
+			deadline.unref?.()
+			const finish = () => {
+				clearTimeout(grace)
+				clearTimeout(deadline)
+				this.progressTokens.clear()
+				this.finishFirstNavigation = undefined
+				resolve()
+			}
+			this.finishFirstNavigation = finish
 		})
+		return this.waitUnlessAborted(this.firstNavigation, signal, 'loading the project')
+	}
+
+	private async waitUnlessAborted(
+		waiting: Promise<void>,
+		signal: AbortSignal | undefined,
+		phase: string,
+	): Promise<void> {
+		if (!signal) return await waiting
+		const cancelled = () =>
+			interrupted(
+				`The call was cancelled while the language server "${this.options.command}" was ${phase}.`,
+			)
+		if (signal.aborted) throw cancelled()
+		let onAbort: (() => void) | undefined
+		try {
+			await Promise.race([
+				waiting,
+				new Promise<never>((_resolve, reject) => {
+					onAbort = () => reject(cancelled())
+					signal.addEventListener('abort', onAbort, { once: true })
+				}),
+			])
+		} finally {
+			if (onAbort) signal.removeEventListener('abort', onAbort)
+		}
 	}
 
 	/** Spawn and handshake, once, and remember a failure so it is not retried per call. */
@@ -375,7 +534,7 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 					processId: process.pid,
 					rootUri: pathToFileURL(this.options.rootDir).href,
 					workspaceFolders: [{ uri: pathToFileURL(this.options.rootDir).href, name: 'workspace' }],
-					capabilities: {},
+					capabilities: { window: { workDoneProgress: true } },
 				}),
 				timeout,
 			])
@@ -554,6 +713,7 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 	private retireTransport(error: Error): void {
 		if (this.disposed) return
 		this.terminalError ??= error.message
+		this.finishFirstNavigation?.()
 		for (const id of [...this.pending.keys()]) {
 			this.forget(id)?.reject(new Error(this.terminalError))
 		}
@@ -591,7 +751,13 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 	}
 
 	private deliver(body: string): void {
-		let message: { id?: number; result?: unknown; error?: { message?: string; code?: number } }
+		let message: {
+			id?: number | string
+			method?: string
+			params?: { token?: unknown; value?: { kind?: string } }
+			result?: unknown
+			error?: { message?: string; code?: number }
+		}
 		try {
 			message = JSON.parse(body) as typeof message
 		} catch {
@@ -600,7 +766,38 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 			// step and the next frame is readable.
 			return
 		}
-		if (message.id === undefined) return
+		if (!message || this.disposed || this.terminalError) return
+		if (message.method === 'window/workDoneProgress/create' && message.id !== undefined) {
+			const token = message.params?.token
+			if (
+				(!this.firstNavigation || this.finishFirstNavigation) &&
+				(typeof token === 'string' || typeof token === 'number')
+			) {
+				this.progressTokens.add(token)
+				this.startupProgressFinished = false
+			}
+			try {
+				this.write({ jsonrpc: '2.0', id: message.id, result: null })
+			} catch (err) {
+				this.retireTransport(toError(err))
+			}
+			return
+		}
+		if (message.method === '$/progress' && message.params?.value?.kind === 'end') {
+			const token = message.params.token
+			if (
+				(typeof token === 'string' || typeof token === 'number') &&
+				this.progressTokens.delete(token) &&
+				this.progressTokens.size === 0
+			) {
+				this.startupProgressFinished = true
+				this.finishFirstNavigation?.()
+			}
+			return
+		}
+		// Server requests have their own ID space, independent of client requests.
+		if (message.method !== undefined || typeof message.id !== 'number') return
+		if (!('result' in message || 'error' in message)) return
 		const waiting = this.forget(message.id)
 		if (!waiting) return
 		if (message.error) {
@@ -613,6 +810,7 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 	async dispose(): Promise<void> {
 		if (this.disposed) return
 		this.disposed = true
+		this.finishFirstNavigation?.()
 		const child = this.child
 		this.child = undefined
 		for (const id of [...this.pending.keys()]) {
@@ -628,6 +826,13 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 			else child.once('exit', () => resolve())
 		})
 		try {
+			for (const uri of this.documents.keys()) {
+				this.writeTo(child, {
+					jsonrpc: '2.0',
+					method: 'textDocument/didClose',
+					params: { textDocument: { uri } },
+				})
+			}
 			this.writeTo(child, {
 				jsonrpc: '2.0',
 				id: ++this.seq,
@@ -638,6 +843,7 @@ export class StdioCodeNavigationProvider implements CodeNavigationProvider {
 		} catch {
 			// The pipe is already gone. Falling through to the kill is right.
 		}
+		this.documents.clear()
 		child.stdin?.end()
 
 		// Bounded, because a server that ignores `exit` must not keep the run
@@ -689,7 +895,7 @@ function toFailure(
 	// A method the server does not implement is `unsupported`, not `failed`:
 	// a caller can fall back and say why the answer is approximate, where a
 	// failure means the answer is unknown.
-	if (/method not found|-32601/i.test(message)) {
+	if (!(err instanceof DocumentSyncError) && /method not found|-32601/i.test(message)) {
 		return { kind: 'unsupported', reason: `${command} does not implement ${method}.` }
 	}
 	return { kind: 'failed', error: message }

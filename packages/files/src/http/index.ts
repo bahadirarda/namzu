@@ -111,6 +111,45 @@ export function isPathWithinRoots(path: string, roots: readonly string[]): boole
 	return false
 }
 
+function findDownloadRecord(
+	files: readonly FileRecord[],
+	path: string,
+	roots: readonly string[],
+): FileRecord | undefined {
+	const byKey = new Map<string, FileRecord>()
+	for (const file of files) {
+		const key = file.storage.key
+		if (!byKey.has(key)) byKey.set(key, file)
+	}
+
+	const relativePath = path.slice(1)
+	const direct = byKey.get(path) ?? byKey.get(relativePath)
+	if (direct) return direct
+
+	const suffixes = [`/${relativePath}`]
+	for (const root of roots) {
+		const prefix = root.endsWith('/') ? root : `${root}/`
+		if (!path.startsWith(prefix) || path === prefix) continue
+
+		const remainder = path.slice(prefix.length)
+		const directoryStart = prefix.lastIndexOf('/', prefix.length - 2) + 1
+		const fromDirectory = path.slice(directoryStart)
+		const record = byKey.get(fromDirectory) ?? byKey.get(remainder)
+		if (record) return record
+		suffixes.push(`/${fromDirectory}`, `/${remainder}`)
+	}
+
+	// Stores can prepend a directory to the supplied key. A suffix must
+	// start at a slash boundary and identify a single eligible record.
+	let match: FileRecord | undefined
+	for (const file of files) {
+		if (!suffixes.some((suffix) => file.storage.key.endsWith(suffix))) continue
+		if (match) return undefined
+		match = file
+	}
+	return match
+}
+
 interface ResolvedScope {
 	readonly type: FileScopeType
 	readonly id: string
@@ -334,7 +373,7 @@ export function createFilesRouter(options: FilesRouterOptions): FilesRouter {
 			scope: resolved.scope,
 			roles: DOWNLOAD_BY_PATH_ROLES,
 		})
-		const record = files.find((f) => f.storage.key === rawPath)
+		const record = findDownloadRecord(files, rawPath, roots)
 		if (!record) return jsonResponse(404, { error: 'not_found' })
 		return streamRecord(record, options)
 	}

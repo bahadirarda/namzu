@@ -31,14 +31,32 @@ name rather than ignored. With `--output-schema <file>` the settled answer in
 `error` event and exit 0, because the caller can fix it. See
 [Exit codes of `namzu exec`](exec-exit-codes.md#a-structured-answer---output-schema).
 
+An empty or whitespace-only value for `--permission-mode`, `--output-schema`,
+`--resume` (`-r`), `--model`, `--provider`, or `--cwd` emits an `error`
+event followed by `done` and exits 64 before starting a model session.
+
+## Settings for unattended runs
+
+`namzu exec` and `namzu -p` accept two settings flags in every output mode.
+
+- `--strict-config` stops with exit status 78 when a loaded settings file contains an unknown key or an invalid value. The diagnostic goes to stderr and names the file, the setting, and how to fix it.
+- `--ignore-user-config` skips `$NAMZU_HOME/config.yaml`. Project and local project settings, managed settings, credentials, and saved sign-ins still apply.
+
+Combine the flags to validate the settings used by a run without loading your personal settings. Folder trust still comes from `$NAMZU_HOME/trust.json`. Pass `--trust` to accept the target folder for one run.
+
 ## Explicit input and output formats
 
 `namzu exec --print` (or `-p`) explicitly selects headless execution; `exec`
 is already headless. `--output-format text` prints the final text,
 `--output-format json` prints the native final-result JSON value (the same
-formatter as `namzu --format json exec`), and `--output-format stream-json`
+formatter as `namzu --format json exec` and `namzu --format json -p`), and `--output-format stream-json`
 is an alias for the existing `--json` event stream. Conflicting `--json` and
 non-streaming output formats are refused.
+
+If `preferences.json` cannot be loaded, `exec` exits 78 before starting a
+turn. Streaming output writes an `error` event naming the file and the
+problem, followed by `done`. With `--output-format json`, the diagnostic
+is written as JSON to stderr and stdout stays empty.
 
 `--format yaml` prints that same result object as YAML (the way `--format yaml`
 prints the object of any other command), also for a partial result after a
@@ -54,8 +72,17 @@ ended (`success`, `max_turns`, `budget`, `timeout`, `refused`, `rejected`,
 `cancelled`, `paused`, `provider_error`, `error`, or `stopped` for a stop reason
 not listed); `numTurns`, the model calls its turns made, summed (absent when the
 kernel reported none); and `durationMs`, wall-clock milliseconds of the run.
+If a turn fails or pauses before producing any answer text, these formats
+still write a result to stdout with `text: ""`, `sessionId` and `subtype`.
+The diagnostic goes to stderr. The exit status is 1 for a failure and 75
+for a pause.
+
 The `done` line of the stream carries `iterations` and `durationMs` for its turn. Without these flags, existing
 formatting and stdin behavior are unchanged.
+
+When a model refusal ends the run, its explanation, if supplied, is printed in
+text output and included as `text` in the final result. The result has
+`subtype: "refused"` and the command exits with code 1.
 
 `--input-format text` treats stdin as prompt text, even with streaming
 output. Alongside a prompt argument it is appended inside `<stdin>` tags;
@@ -102,13 +129,18 @@ stream and a host can parse every stderr line as JSON.
 | `reasoning` | A reasoning block, when the model exposes one. |
 | `tool-start`, `tool-progress`, `tool-end` | Around each tool call, keyed by `toolUseId`. |
 | `tool-input-unreadable` | A tool call whose streamed arguments could not be read, before its `tool-start`: `toolUseId`, `turnId`, `inputError` (`reason` is `truncated`, cut off, or `malformed`, not valid JSON; with the other `ToolInputError` fields, see [Unreadable tool input](../sdk/unreadable-tool-input.md#what-a-host-sees)) and `partialArguments`, the first 16 384 characters of what arrived. The call is not run, and its `tool-end` is an error. |
-| `usage` | Token and cost totals, and the budget snapshot. Carries `sessionId` and `turnId`. `totalTokens` is the turn's spend so far, input plus output; `outputTokens`, `inputTokens`, `cacheReadTokens` and `cacheWriteTokens` split it, all cumulative for the turn. On a driver that reports cache tokens apart from input (Anthropic, Bedrock) `inputTokens` is only the uncached remainder, a handful on a warm cache, and what the model was sent is `inputTokens + cacheReadTokens + cacheWriteTokens`. `contextTokens` is the size of the context now, cache included, and not a spend. |
+| `usage` | Token and cost totals, and the budget snapshot. Carries `sessionId` and `turnId`. `totalTokens` is the turn's spend so far, input plus output; `outputTokens`, `inputTokens`, `cacheReadTokens` and `cacheWriteTokens` split it, all cumulative for the turn. `inputTokens` is the whole prompt on every driver, fresh input plus cache reads and cache writes, so the same prompt reads the same on Anthropic, Bedrock and Codex; `cacheReadTokens` and `cacheWriteTokens` are the parts of it served from, or written to, the cache and are not added on top. `contextTokens` is the size of the context now, cache included, and not a spend. |
 | `task`, `job`, `context` | Task-list changes, background jobs, and compaction. |
 | `provider-fallback`, `capability-warning`, `history-repair` | Notices about how the request was served. |
 | `notice` | Something the host should show but that is not a failure: a config notice, an MCP policy refusal or discovery change (including a changed definition held at its earlier version), or a turn that ran but could not be saved. MCP refusals are reported before the turn; changes discovered during it are reported before `done`. |
 | `paused` | The turn parked with a checkpoint (a provider wait or a decision): `turnId`, `checkpointId`, `reason`, and any retry guidance. |
 | `error` | A failure, in band. A refusal to start a turn in a busy session has `code: "turn_in_progress"` and names the active turn. An invocation stopped by SIGTERM, SIGHUP or SIGINT writes one with `code: "terminated"` just before its last `done` (see below). |
 | `done` | Always last. `text` is the settled answer — use it, not the concatenated deltas. Carries `sessionId`, `turnId` and `stopReason`, and `outcome` when the turn kept a [record of what it changed and what checked it](../sdk/turn-outcome.md), and `claimMismatch` when the answer says a check passed and that record says otherwise ([the answer against the record](../sdk/turn-outcome.md#the-answer-against-the-record)): `claim`, `said`, `quote`, `record` and `recordSays`. It is absent in every other case, and shadow only. `backgroundWait` (`finished`, `ceiling` or `interrupted`) when the run stayed open for [background work still running after the last turn](background-jobs.md#learning-that-it-ended) (absent when it did not wait; at `ceiling` a `notice` event carries the line saying the work was stopped). `handedBack` (`kind`, `blocker`, `tried`, `needed`) when the model [handed the task back to a person](../sdk/hand-back.md) (only with `--hand-back` or `handBack.enabled`; the process still exits 0 here, and `namzu exec` exits 3). `goalEnding` (`goalId`, `ending`, `sentence`, `refusals`, and `handedBack` when the goal ended because the model handed the round back) when a goal confirmed by the record [ended in the command](goals.md#what-you-see-and-scripts); `exec` sets no goals today, so it is not yet present. |
+
+If a started turn ends with an `error` and supplies no settled answer event,
+its final `done` carries `stopReason: "error"` and the error message in `text`.
+With `--output-schema`, a failed turn leaves `text` absent. The `error` event
+carries the failure details in either case.
 
 ## History: `--session`
 
@@ -126,6 +158,9 @@ conversation, so `--session <id>` carries on the very session `namzu exec
 another folder is refused with a message naming `--resume` and `--cwd`, rather
 than keying a new, empty conversation under the same text. Any other string,
 including a UUID with no conversation behind it, is a host key and starts one.
+
+To read a text prompt from stdin, pass `--input-format text` and omit the
+prompt argument. A lone `-` is refused in streaming output mode with exit 64.
 
 Without `--session`, prior history may be supplied on stdin as one JSON
 `Message[]`, and no conversation journal is persisted: the call uses an
@@ -175,6 +210,10 @@ closed the turn, records the turn as abandoned in the session log, and starts
 the new turn; it does not exit 75. A turn that did reach a checkpoint is left
 alone and refused as above.
 
+If the stdout pipe closes and a write detects it, the command cancels any
+active turn, releases the session lease, and exits 0. A follow-up invocation
+can use the same session immediately.
+
 ## Exit codes
 
 Every failure is reported in band first. The exit code then says whether the
@@ -184,9 +223,11 @@ caller can reach the turn it asked for by changing what it sends.
 |---|---|
 | 0 | A turn started (whatever its outcome — render it), or the caller can fix the request: an unknown option, no prompt, a bad `--cwd`, an unknown permission mode or provider. |
 | 1 | Nothing the caller sends changes it: no provider available, a missing credential or driver, a declared tool server that is not there, a conversation that cannot be opened, a command file that will not parse. |
+| 64 | A skill named by `--skills` is unknown, disabled, or unreadable (the stream emits an `error` event for each and ends with `done` before the turn starts); or a flag value is missing, the gate retry count is invalid, or a lone `-` was supplied as the prompt. |
 | 75 | The session already has an active turn. Try again later, or resume or abandon that turn first. |
 | 77 | The folder has not been trusted; only a person can change that. |
+| 78 | `preferences.json` could not be loaded. Repair the file named in the `error` event. |
 | killed by the signal | Stopped by SIGTERM, SIGHUP or SIGINT. The last two lines are `{"kind":"error","code":"terminated",…}` and the stream's only `done` (when stdout is still there to write to); no event after those two is written. The session's lease was given back first. Mid-turn, the `done` is `{"kind":"done","sessionId":…}` and the turn is left interrupted, so the next call on the session closes it (when it never reached a checkpoint), or `namzu drain` continues it (when it did), at once. After the turn settled, while the session is still closing (a slow `session_end` hook, say), the error's message says the turn ended and is recorded, and the `done` is the turn's own, with its `turnId`, `text` and `stopReason`. |
 
-The default mode of `namzu exec` shares 1, 75 and 77 with the same meanings;
-see [Exit codes of `namzu exec`](exec-exit-codes.md).
+See [Exit codes of `namzu exec`](exec-exit-codes.md) for the default mode,
+which also uses 64 for other argument errors.

@@ -23,22 +23,12 @@
 name: Desktop install smoke
 
 on:
+  # On a pull request only for what Desktop owns, and on demand. Every installer is smoked
+  # by desktop-release.yml before it is published, so a push to main does not run it again.
   pull_request:
     branches: [main]
     paths:
       - 'packages/desktop/**'
-      - 'packages/sdk/**'
-      - 'packages/cli/**'
-      - 'packages/computer-use/**'
-      - 'pnpm-lock.yaml'
-      - 'scripts/kernel/**'
-      - '.github/workflows/desktop-install-smoke.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'packages/desktop/**'
-      - 'packages/sdk/**'
-      - 'packages/cli/**'
       - 'packages/computer-use/**'
       - 'pnpm-lock.yaml'
       - 'scripts/kernel/**'

@@ -38,10 +38,12 @@ import { type PermissionEffect, isPermissionEffect } from '../permissions/rules.
 import { type SessionAllow, permissionsForAllows } from '../permissions/session-allow.js'
 import type { AttachedSkillHook } from '../skills/skill-hooks.js'
 import { CLI_VERSION } from '../version.js'
+import { widthOf } from './fullscreen/cells.js'
 import { displayPath, homePath, plural } from './person-terms.js'
 import { statusCard } from './status-card.js'
-import { terminalDisplayText } from './terminal-display.js'
+import { scriptText, terminalDisplayText } from './terminal-display.js'
 import { isToolServerTimeout } from './tool-server-rows.js'
+import { foldForSearch } from './triggers/fold.js'
 import {
 	TURN_LIMIT_FIELDS,
 	type TurnLimitsAction,
@@ -119,7 +121,7 @@ import { isCompletionArgument } from './login-prompt.js'
 import { type ModelRunDeclaration, byForm, declarationOf } from './model-run.js'
 import { terminalSetupText, tuiCommandText } from './screen-command.js'
 import type { SlashArgumentSpec } from './slash-argument-completion.js'
-import { KEYWORD_COMMANDS, type ParsedSlash, parseSlash } from './slash-parse.js'
+import { KEYWORD_COMMANDS, type ParsedSlash, findSlashCommand, parseSlash } from './slash-parse.js'
 import { THEME_USAGE, parseThemeArgument } from './theme-command.js'
 import { THEME_NAMES, type ThemeSetting } from './theme-palettes.js'
 
@@ -180,7 +182,7 @@ export type SlashAction =
 	| { kind: 'repick' }
 	/** Select how the next TUI turn resolves otherwise-undecided tool calls. */
 	| { kind: 'permission-mode'; mode: PermissionMode; thenPrompt?: string }
-	/** Answer a quick side question without writing it into the conversation. */
+	/** Open a temporary side chat. */
 	| { kind: 'side-question'; question: string }
 	/** Open the finite permission-mode chooser. */
 	| { kind: 'permission-mode-picker' }
@@ -497,6 +499,8 @@ export interface SlashContext {
 			readonly name: string
 			readonly reason: string
 		}[]
+		/** Shared servers awaiting the person's approval. */
+		readonly waiting?: readonly string[]
 		/** Tool servers still being reached. */
 		readonly pending?: readonly string[]
 	} | null
@@ -689,9 +693,10 @@ export function matchSlashCommands(
 	/** The session state `listedWhen` reads; without it every command is listed. */
 	listing?: SlashContext,
 ): SlashCommand[] {
-	const m = /^\/([\w:-]*(?: [\w-]*)?)$/.exec(value)
+	const m = /^\/([\p{L}\p{M}\w:-]*(?: [\p{L}\p{M}\w-]*)?)$/u.exec(value)
 	if (!m) return []
-	const prefix = (m[1] ?? '').toLowerCase()
+	const typed = m[1] ?? ''
+	const prefix = foldForSearch(typed)
 
 	// A command the dropdown does not offer is one nobody discovers. Refused
 	// ones are offered too, carrying their reason as the description — running
@@ -709,12 +714,12 @@ export function matchSlashCommands(
 	const matches = [
 		...listedCommands(builtins, listing).filter((command) => command.discoverable !== false),
 		...own,
-	].filter((command) => command.name.startsWith(prefix))
+	].filter((command) => foldForSearch(command.name).startsWith(prefix))
 	if (prefix.length === 0) return matches
-	const exact = matches.findIndex((command) => command.name === prefix)
-	if (exact <= 0) return matches
-	const exactMatch = matches[exact]
+	const exactMatch = findSlashCommand(matches, typed)
 	if (!exactMatch) return matches
+	const exact = matches.indexOf(exactMatch)
+	if (exact === 0) return matches
 	return [exactMatch, ...matches.slice(0, exact), ...matches.slice(exact + 1)]
 }
 
@@ -849,6 +854,23 @@ export function kernelCommandDescriptors(): readonly SerializableHostCommand[] {
 	return kernelHostCommands({}).map(({ handler: _handler, ...rest }) => rest)
 }
 
+/** Exact spellings take precedence over case and accent folding. */
+export function resolveSlashCommand(
+	name: string,
+	builtins: readonly SlashCommand[],
+	userCommands: readonly UserCommand[],
+): { builtin?: SlashCommand; user?: UserCommand } {
+	const exactBuiltin = builtins.find((command) => command.name === name)
+	if (exactBuiltin) return { builtin: exactBuiltin }
+	const exactUser = findUserCommand(userCommands, name)
+	if (exactUser) return { user: exactUser }
+
+	const builtin = findSlashCommand(builtins, name)
+	if (builtin) return { builtin }
+	const user = findSlashCommand(userCommands, name)
+	return user ? { user } : {}
+}
+
 /**
  * When a submitted line runs if a reply is in progress.
  *
@@ -865,13 +887,13 @@ export function slashTiming(
 ): 'now' | 'queue' | null {
 	const parsed = parseSlash(line)
 	if (!parsed) return null
-	const command = builtins.find((c) => c.name === parsed.name)
+	const { builtin: command, user } = resolveSlashCommand(parsed.name, builtins, userCommands)
 	if (command) {
 		const { immediate } = command
 		const now = typeof immediate === 'function' ? immediate(parsed.args) : immediate === true
 		return now ? 'now' : 'queue'
 	}
-	return userCommands.some((c) => c.name === parsed.name) ? 'queue' : 'now'
+	return user ? 'queue' : 'now'
 }
 
 /** Old hyphenated spellings. They run nothing; each names the one new spelling. */
@@ -907,7 +929,11 @@ function commandHelp(ctx: SlashContext, args: readonly string[]): SlashAction {
 			content: 'Usage: /help [command]. For example: /help permissions.',
 		}
 	}
-	const command = (ctx.builtins ?? CLI_LOCAL_COMMANDS).find((entry) => entry.name === name)
+	const { builtin: command, user } = resolveSlashCommand(
+		name,
+		ctx.builtins ?? CLI_LOCAL_COMMANDS,
+		ctx.userCommands,
+	)
 	if (command) {
 		const reason = command.unavailable?.(ctx)
 		return {
@@ -924,7 +950,6 @@ function commandHelp(ctx: SlashContext, args: readonly string[]): SlashAction {
 			].join('\n'),
 		}
 	}
-	const user = findUserCommand(ctx.userCommands, name)
 	if (user) {
 		// Any command takes text after its name; the usage line shows a slot for it when the
 		// template names where it goes or the author wrote a hint.
@@ -1127,16 +1152,13 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		modelRun: 'confirm',
 		immediate: true,
 		help: {
-			usage: ['/btw <question>'],
+			usage: ['/btw [question]'],
 			details: [
-				'Asks a quick side question while the main work goes on. The small model answers from the conversation so far and cannot read files or run commands; the question and the answer are shown once and are not added to the conversation.',
+				'Opens a temporary chat with the small model while the main work goes on. Ask follow-up questions in the panel. Esc closes it and discards its messages.',
 			],
 		},
-		description: 'Ask a quick side question; the work carries on.',
-		action: (_ctx, args) =>
-			args.length === 0
-				? { kind: 'message', role: 'system', content: 'Usage: /btw <question>' }
-				: { kind: 'side-question', question: args.join(' ') },
+		description: 'Open a temporary side chat.',
+		action: (_ctx, args) => ({ kind: 'side-question', question: args.join(' ') }),
 	},
 	{
 		name: 'plan',
@@ -2131,7 +2153,12 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		action: (ctx, args) =>
 			['prompts', 'prompt', 'resources', 'resource'].includes(args[0] ?? '')
 				? { kind: 'mcp-person', args }
-				: reportCommand('mcp', args, (details) => renderMcp(ctx.mcp(), details), 'tools'),
+				: reportCommand(
+						'mcp',
+						args,
+						(details) => renderMcp(ctx.mcp(), details, ctx.columns),
+						'tools',
+					),
 	},
 	{
 		name: 'diff',
@@ -3046,6 +3073,13 @@ export function contextCleanupLines(
 
 /** Keep unknown prices distinct from measured zero, in status and cost alike. */
 function costAmount(cost: CostInfo): string {
+	if (cost.includedTokens !== undefined) {
+		const { includedTokens, ...metered } = cost
+		const plan = `included in your plan (${includedTokens.toLocaleString('en-US')} tokens)`
+		return metered.totalCost === 0 && metered.unpricedTokens === 0
+			? plan
+			: `${costAmount(metered)} + ${plan}`
+	}
 	if (cost.unpricedTokens > 0) {
 		return cost.totalCost > 0 ? `at least $${cost.totalCost.toFixed(4)}` : 'not known'
 	}
@@ -3058,6 +3092,19 @@ export interface SessionSpend {
 	readonly tokens: number
 	readonly totalCost: number
 	readonly unpricedTokens: number
+	readonly includedTokens?: number
+	/**
+	 * Set when the figures began from the conversation's saved log (a resumed
+	 * conversation): `replies` then counts only the replies finished since.
+	 */
+	readonly resumed?: boolean
+	/** What the sub-agents this conversation started cost, from their logs; already part of the figures above. */
+	readonly agents?: {
+		readonly tokens: number
+		readonly totalCost: number
+		readonly unpricedTokens: number
+		readonly includedTokens?: number
+	}
 }
 
 /** Add one finished reply's own usage to a conversation's running total. */
@@ -3070,6 +3117,8 @@ export function addSessionSpend(
 		tokens: (total?.tokens ?? 0) + reply.totalTokens,
 		totalCost: (total?.totalCost ?? 0) + reply.cost.totalCost,
 		unpricedTokens: (total?.unpricedTokens ?? 0) + reply.cost.unpricedTokens,
+		...(total?.resumed ? { resumed: true } : {}),
+		...(total?.agents ? { agents: total.agents } : {}),
 	}
 }
 
@@ -3079,18 +3128,21 @@ export function renderCost(
 	details = false,
 	sessionSpend: SessionSpend | null = null,
 ): string {
-	if (usage === null) return 'No usage reported yet. Send a message to begin.'
-	const lines = [
-		'Latest reply',
-		`Tokens: ${usage.totalTokens.toLocaleString('en-US')}`,
-		`Cost: ${costAmount(usage.cost)}`,
-	]
-	if (usage.cost.unpricedTokens > 0) {
+	if (usage === null && sessionSpend === null) return 'No usage reported yet.'
+	const lines =
+		usage === null
+			? []
+			: [
+					'Latest reply',
+					`Tokens: ${usage.totalTokens.toLocaleString('en-US')}`,
+					`Cost: ${costAmount(usage.cost)}`,
+				]
+	if (usage && usage.cost.unpricedTokens > 0) {
 		lines.push(
 			`${usage.cost.unpricedTokens.toLocaleString('en-US')} tokens have no known price and are left out of the cost.`,
 		)
 	}
-	if (usage.budget) {
+	if (usage?.budget) {
 		lines.push(
 			`With the agents it started: ${usage.budget.treeTokens.toLocaleString('en-US')} tokens`,
 		)
@@ -3103,27 +3155,38 @@ export function renderCost(
 		if (usage.budget.poisoned)
 			lines.push('Further spending is blocked until usage for those requests is confirmed.')
 	}
-	if (sessionSpend !== null && sessionSpend.replies > 0) {
-		const total = { totalCost: sessionSpend.totalCost, unpricedTokens: sessionSpend.unpricedTokens }
+	if (sessionSpend !== null && (sessionSpend.replies > 0 || sessionSpend.tokens > 0)) {
+		const total = {
+			totalCost: sessionSpend.totalCost,
+			unpricedTokens: sessionSpend.unpricedTokens,
+			includedTokens: sessionSpend.includedTokens,
+		}
 		lines.push(
 			'',
-			`This conversation (${plural(sessionSpend.replies, 'finished reply', 'finished replies')})`,
+			sessionSpend.resumed
+				? 'This conversation'
+				: `This conversation (${plural(sessionSpend.replies, 'finished reply', 'finished replies')})`,
 			`Tokens: ${sessionSpend.tokens.toLocaleString('en-US')}`,
 			`Cost: ${costAmount({ ...total, cacheDiscount: 0 })}`,
 		)
+		if (sessionSpend.agents && sessionSpend.agents.tokens > 0) {
+			lines.push(
+				`With the agents it started: ${costAmount({ ...sessionSpend.agents, cacheDiscount: 0 })}, already counted above.`,
+			)
+		}
 	}
 	if (details) {
 		lines.push(
-			'Latest-reply figures cover that reply’s own model calls, excluding delegated work and earlier replies. The conversation figures add up the replies finished since it was opened here.',
+			'The conversation figures cover saved calls and include sub-agents. Calls awaiting a log write may still be missing.',
 		)
-		if (usage.cost.unpricedTokens > 0) {
+		if (usage && usage.cost.unpricedTokens > 0) {
 			lines.push('Missing prices do not mean those tokens were free.')
-		} else {
+		} else if (usage && usage.cost.includedTokens === undefined) {
 			lines.push('All reported tokens have a known rate.')
 		}
-		if (usage.cost.cacheDiscount > 0)
+		if (usage && usage.cost.cacheDiscount > 0)
 			lines.push(`Cache discount: $${usage.cost.cacheDiscount.toFixed(4)}`)
-		if (usage.context && usage.context.windowTokens > 0) {
+		if (usage?.context && usage.context.windowTokens > 0) {
 			lines.push('', ...contextMeasurement(usage, true), '/context details for automatic cleanup.')
 		}
 		if (compaction) lines.push(`Cleanup passes in this conversation: ${compaction.passes}.`)
@@ -3232,22 +3295,54 @@ function reviewTargetPrompt(target: readonly string[]): string {
 	].join('\n')
 }
 
-export function renderMcp(mcp: ReturnType<SlashContext['mcp']>, details = false): string {
+export function renderMcp(
+	mcp: ReturnType<SlashContext['mcp']>,
+	details = false,
+	columns?: number,
+): string {
 	if (mcp === null) return 'Not connected yet. Tool servers have not been checked.'
 	const pending = mcp.pending ?? []
-	if (mcp.connected.length === 0 && mcp.failed.length === 0 && pending.length === 0) {
-		return 'No tool servers configured. Add mcpServers to namzu.config.json.'
+	const waiting = mcp.waiting ?? []
+	if (
+		mcp.connected.length === 0 &&
+		mcp.failed.length === 0 &&
+		pending.length === 0 &&
+		waiting.length === 0
+	) {
+		return 'No tool servers configured. Try `namzu mcp add -s local filesystem -- npx -y @modelcontextprotocol/server-filesystem .`, or share a server in .mcp.json.'
+	}
+	const names = [...mcp.connected, ...mcp.failed]
+		.map((server) => server.name)
+		.concat(pending, waiting)
+	const nameWidth =
+		columns === undefined
+			? 0
+			: Math.max(
+					1,
+					Math.min(
+						Math.floor(columns / 3),
+						Math.max(...names.map((name) => widthOf(scriptText(name)))),
+					),
+				)
+	const row = (name: string, status: string): string => {
+		const label = scriptText(name, nameWidth ? { maxCells: nameWidth } : {})
+		const padding = ' '.repeat(Math.max(0, nameWidth - widthOf(label)))
+		return `${label}:${padding} ${status}`
 	}
 	const lines = [
 		`Tool servers: ${[
 			`${mcp.connected.length} connected`,
 			...(mcp.failed.length > 0 ? [`${mcp.failed.length} unavailable`] : []),
 			...(pending.length > 0 ? [`${pending.length} connecting`] : []),
+			...(waiting.length > 0 ? [`${waiting.length} waiting for approval`] : []),
 		].join(', ')}.`,
 	]
 	for (const server of mcp.connected) {
 		lines.push(
-			`${server.name}: connected, ${server.tools.length} ${server.tools.length === 1 ? 'tool' : 'tools'}`,
+			row(
+				server.name,
+				`connected, ${server.tools.length} ${server.tools.length === 1 ? 'tool' : 'tools'}`,
+			),
 		)
 		const drift = server.drift
 		if (drift) {
@@ -3269,9 +3364,10 @@ export function renderMcp(mcp: ReturnType<SlashContext['mcp']>, details = false)
 	}
 	for (const server of mcp.failed) {
 		const reason = isToolServerTimeout(server.reason) ? 'did not answer in time' : server.reason
-		lines.push(`${server.name}: unavailable — ${reason}`)
+		lines.push(row(server.name, `unavailable — ${reason}`))
 	}
-	for (const name of pending) lines.push(`${name}: connecting…`)
+	for (const name of pending) lines.push(row(name, 'connecting…'))
+	for (const name of waiting) lines.push(row(name, 'waiting for your approval'))
 	if (!details && mcp.connected.length > 0) lines.push('/mcp tools to list available tools.')
 	return lines.join('\n')
 }
@@ -3667,14 +3763,14 @@ function editDistance(a: string, b: string): number {
  * or fewer); a tie between two names suggests nothing.
  */
 export function didYouMean(name: string, known: readonly string[]): string {
-	const typed = name.toLowerCase()
+	const typed = foldForSearch(name)
 	if (typed.length === 0) return ''
 	const limit = typed.length <= 4 ? 1 : 2
 	let best: string | undefined
 	let bestDistance = Number.POSITIVE_INFINITY
 	let tied = false
 	for (const candidate of new Set(known)) {
-		const distance = editDistance(typed, candidate.toLowerCase())
+		const distance = editDistance(typed, foldForSearch(candidate))
 		if (distance > limit) continue
 		if (distance < bestDistance) {
 			best = candidate
@@ -3693,11 +3789,7 @@ export function runSlash(
 	const parsed = parseSlash(line)
 	if (!parsed) return null
 
-	// Builtins first, always. A file appearing on disk must not take over a name
-	// the TUI already answers to — `discoverUserCommands` marks those files with
-	// a `problem` so their author is told, rather than leaving them to wonder
-	// why the file never ran.
-	const cmd = builtins.find((c) => c.name === parsed.name)
+	const { builtin: cmd, user } = resolveSlashCommand(parsed.name, builtins, ctx.userCommands)
 	if (cmd) {
 		const commandContext = { ...ctx, builtins }
 		const reason = cmd.unavailable?.(commandContext)
@@ -3706,7 +3798,6 @@ export function runSlash(
 			: cmd.action(commandContext, parsed.args)
 	}
 
-	const user = findUserCommand(ctx.userCommands, parsed.name)
 	if (!user) {
 		const renamed = RENAMED_SLASH[parsed.name]
 		if (renamed) {

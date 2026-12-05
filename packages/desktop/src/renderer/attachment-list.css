@@ -75,12 +75,17 @@
 	align-items: flex-start;
 	justify-content: flex-end;
 }
-.attachment-card:not([data-attachment-state="unavailable"]) {
+.attachment-card:not([data-attachment-state="unavailable"]):not(
+		[data-attachment-state="no-preview"]
+	) {
 	padding: 0;
 	border-radius: var(--radius-card);
 	overflow: hidden;
 }
-.attachment-card:not([data-attachment-state="unavailable"]) .attachment-name {
+.attachment-card:not([data-attachment-state="unavailable"]):not(
+		[data-attachment-state="no-preview"]
+	)
+	.attachment-name {
 	display: none;
 }
 .attachment-card-box {

@@ -8,6 +8,7 @@ import {
 	WAITING_FOR_YOU,
 	livePhaseLabel,
 	liveRecentSteps,
+	liveStep,
 	liveStepMs,
 	turnActiveMs,
 } from './transcript-motion.js'
@@ -53,8 +54,10 @@ afterEach(() => {
 	vi.useRealTimers()
 })
 
+// Owner decision (2026-12-06): the line shows the turn's total only; the step's own time is
+// still measured (liveStepMs) but not drawn.
 describe('the step clock', () => {
-	it('counts the running action from its own start, beside the turn total', () => {
+	it('measures the running action from its own start, and the line shows only the turn total', () => {
 		let thread = command(started(), 'a', 'completed', START + 2_000)
 		thread = command(thread, 'b', 'pending', START + 20_000)
 		expect(liveStepMs(thread, START + 32_000)).toBe(12_000)
@@ -62,7 +65,7 @@ describe('the step clock', () => {
 		vi.setSystemTime(START + 32_000)
 		const html = render(thread)
 		expect(plain(html)).toContain('Running run b')
-		expect(html).toContain('data-live-step-clock="">12s<')
+		expect(html).not.toContain('data-live-step-clock')
 		expect(html).toContain('class="turn-activity-elapsed">· 32s<')
 	})
 
@@ -83,6 +86,82 @@ describe('the step clock', () => {
 		)
 		expect(livePhaseLabel(thread)).toBe('Thinking')
 		expect(liveStepMs(thread, START + 12_000)).toBe(8_000)
+	})
+})
+
+describe('engine activity', () => {
+	it('moves from deferred lookup to the model, then to the next desktop action', () => {
+		const lookup = {
+			kind: 'tool_call',
+			toolCallId: 'load',
+			title: 'search_tools',
+		} as const
+		let thread = update(
+			started(),
+			{
+				...lookup,
+				status: 'pending',
+				view: { kind: 'generic', label: 'Loading tools', presentation: 'activity' },
+			},
+			START + 1_000,
+		)
+		expect(liveStep(thread, thread.timeline)?.label).toBe('Loading tools')
+		thread = update(
+			thread,
+			{
+				...lookup,
+				status: 'completed',
+				view: { kind: 'generic', label: 'Loaded tools: computer_use' },
+			},
+			START + 2_000,
+		)
+		expect(liveStep(thread, thread.timeline)).toBeUndefined()
+		thread = applyEvent(thread, {
+			kind: 'activity',
+			sessionId: 's',
+			phase: 'model',
+			at: START + 3_000,
+		})
+		expect(livePhaseLabel(thread)).toBe('Waiting for the model reply')
+		vi.setSystemTime(START + 63_000)
+		const waiting = render(thread)
+		expect(plain(waiting)).toContain('Still waiting for the model reply')
+		expect(waiting).not.toContain('data-live-step-clock')
+		expect(waiting).not.toContain('Loading tools')
+		vi.setSystemTime(START + 64_000)
+		thread = update(
+			thread,
+			{
+				kind: 'tool_call',
+				toolCallId: 'list',
+				title: 'computer_use',
+				status: 'pending',
+				view: { kind: 'generic', label: 'List windows' },
+			},
+			START + 64_000,
+		)
+		expect(liveStep(thread, thread.timeline)?.label).toBe('List windows')
+		expect(plain(render(thread))).not.toContain('Still waiting for the model reply')
+	})
+
+	it('uses the helper startup clock and ends the wait when startup settles', () => {
+		let thread = applyEvent(started(), {
+			kind: 'activity',
+			sessionId: 's',
+			phase: 'computer-start',
+			at: START + 2_000,
+		})
+		vi.setSystemTime(START + 61_999)
+		expect(plain(render(thread))).toContain('Starting the computer helper')
+		vi.advanceTimersByTime(1)
+		expect(plain(render(thread))).toContain('Still waiting for the computer helper to start')
+		thread = applyEvent(thread, {
+			kind: 'activity',
+			sessionId: 's',
+			phase: 'preparing',
+			at: START + 62_000,
+		})
+		expect(plain(render(thread))).toContain('Preparing the next step')
 	})
 })
 

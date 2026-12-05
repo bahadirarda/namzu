@@ -86,7 +86,13 @@ it('restores ordered receipts and actual steering ownership without fabricating 
 	])
 	expect(restored.turns).toEqual({
 		1: { turnId: 't1', recordedDurationMs: 4321, reason: 'end_turn', stopReason: 'end_turn' },
-		2: { turnId: 't2', recordedDurationMs: 500, reason: 'error', stopReason: 'error' },
+		2: {
+			turnId: 't2',
+			recordedDurationMs: 500,
+			reason: 'error',
+			stopReason: 'error',
+			error: 'This reply could not finish.',
+		},
 	})
 	expect(restored.tools['1:same']?.view.kind).toBe('diff')
 	expect(restored.tools['2:same']?.view.kind).toBe('terminal')
@@ -513,4 +519,41 @@ describe('the figure read back from the log', () => {
 		})
 		expect(readStoredUsage({ ...stored, measuredBy: 'who' })).not.toHaveProperty('measuredBy')
 	})
+})
+
+it('restores a retried answer as a new turn sharing the original user row', () => {
+	const work: HistoryWorkSnapshot = {
+		v: 1,
+		partial: false,
+		messages: [
+			{ index: 0, messageId: 'u1', turnId: 'failed', order: 2 },
+			{ index: 1, messageId: 'a1', turnId: 'retried', order: 5 },
+		],
+		turns: [
+			{ turnId: 'failed', userMessageId: 'u1', order: 1, status: 'failed' },
+			{
+				turnId: 'retried',
+				userMessageId: 'u1',
+				order: 4,
+				status: 'completed',
+				repeated: true,
+				reason: 'end_turn',
+			},
+		],
+		tools: [],
+	}
+	const restored = restoreHistoryWork(
+		emptyThread(),
+		[
+			{ role: 'user', text: 'Retry İstanbul 🐈 東京' },
+			{ role: 'assistant', text: 'Finished.' },
+		],
+		work,
+	)
+	expect(restored.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+	expect(restored.timeline).toEqual([
+		{ kind: 'message', index: 0, turn: 1 },
+		{ kind: 'message', index: 1, turn: 2 },
+	])
+	expect(restored.stopReason).toBe('end_turn')
 })

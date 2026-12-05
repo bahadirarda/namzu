@@ -82,6 +82,14 @@ For a confirmed no-project script job, a separate private working directory
 is created beside `NAMZU_HOME`, under `<NAMZU_HOME>-schedule-workspaces/<job-id>/`.
 It is not a session or a filesystem sandbox.
 
+### Invalid application home
+
+An explicit `NAMZU_HOME` must name an existing real directory. If the path is missing,
+unreadable, a file, or a symbolic link, commands that resolve it print the reason and
+exit 78. `namzu doctor` reports a failed `runtime.home` check and exits 1, including
+with `--json` or a category filter. The read-only `namzu state` report can still
+inspect the path.
+
 ### Where scratch files go
 
 Everything Namzu writes to a temporary place (the shell's directory marker, rendered PDF pages, a
@@ -359,8 +367,15 @@ the desktop app. Deleting old conversations is a separate setting, [`cleanupPeri
 
 When the app asks for it (`idleArchivedRows: true` in the request), the listing names each conversation it
 archived (an extra row `{ id, idleArchived: true }`); an app that does not ask gets no such rows. The desktop
-app asks, and drops its row for it the way it drops one a person archived, including a row the window still held open;
-the conversation is then in the archive list and can be restored.
+app asks and removes those rows from its active list. It also sends `protect`, a list of pinned
+conversation IDs, IDs open in any window's tabs, and IDs with unsent text or attachments.
+The sweep skips these IDs without recording a refusal. The conversations it does archive remain
+available in the Archived view.
+
+Desktop can send `archivedDraftIds` with a listing to check drafts it holds for archived conversations.
+For each requested ID whose journal is confirmed missing from the project's storage, the host appends
+`{ id, archivedDraftMissing: true }`. Desktop uses these rows to clear drafts after permanent removal,
+including retention. A conversation missing from the bounded archive list alone keeps its draft.
 
 ## Archived conversations
 
@@ -377,6 +392,17 @@ running or unresolved background work. A durable success returns
 `{ sessionId, archived: true }`; retrying an already archived conversation
 still checks its writer lease. This removes the conversation from the active
 list without deleting its history, files, or child sessions.
+
+The desktop host pages archived conversations with `offset` and `limit`.
+It can search their titles and indexed replies and tool output. An archived
+history read can verify the archive flag before showing a read-only transcript.
+
+From the Archived view, confirmed permanent deletion removes the archived
+journal, its per-session files (including attachments, file history, and saved
+job records), subagent journals, and the derived index entries. The host
+requires project and identity ownership and refuses live conversations, open
+turns, active background work, and Pal conversations. Project files and Git
+worktrees stay in place.
 
 An owned native engine can retain its writer after a turn finishes. The desktop
 host closes only that exact idle connection before strict archival, checking
@@ -397,13 +423,22 @@ Older Namzu versions could archive a conversation whose turn was still open.
 Restoring that conversation is permitted; its turn remains paused or
 interrupted until you explicitly resume or abandon it.
 
+From a shell, `namzu archive active` lists the current project's active
+conversations, including empty conversations, newest first with their full IDs
+and titles. Use `--page 2` for the next 100 or
+`namzu --format json archive active` for a JSON object with `page`,
+`conversations` (each with `id` and `title`), and `text`.
+Run `namzu archive add <conversation-id>` to archive a conversation with the
+same writer-lease and open-turn checks as `/archive`.
+
 Use `/unarchive` to choose one of this project's most recent 100 archived
 conversations, restore it and open it. From a shell, `namzu archive list` shows
 the first 100, `namzu archive list --page 2` shows the next 100, and
-`namzu archive restore <conversation-id>` restores an exact id. Then run
+`namzu archive restore <conversation-id>` restores a full UUID, including
+uppercase spelling. Invalid arguments exit 64 with a one-line usage hint. Then run
 `namzu resume <conversation-id>` in the same project. An empty archived
 conversation still appears in the archive list, but has no messages to resume.
-Neither command looks in another project's logs.
+These commands use the current project.
 On runtimes using the in-memory session index, opening the archived list checks
 this project's root logs for changes made by another Namzu process. A TUI
 opened before that process archived the conversation still finds it.

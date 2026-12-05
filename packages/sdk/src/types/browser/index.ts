@@ -258,6 +258,12 @@ export interface BrowserScreenshot {
  * untrusted envelope.
  */
 export interface BrowserEffect {
+	/** Input was dispatched to the page. */
+	readonly dispatched?: true
+	/** A main-frame navigation committed during the action. */
+	readonly navigationCommitted?: boolean
+	/** A dialog paused the page before it could settle. */
+	readonly dialogPending?: true
 	/** The page's address before and after, when it changed. Page-controlled. */
 	readonly urlChanged?: { readonly from: string; readonly to: string }
 	/** How many lines of the page's tree appeared and disappeared. */
@@ -302,6 +308,8 @@ export interface BrowserValue {
  * the tool renders whichever are present.
  */
 export interface BrowserResult {
+	/** The preferred pane failed to open and this result came from the host's own browser. */
+	readonly paneFallback?: { readonly reason: string }
 	/** The page after the action. */
 	readonly page?: BrowserPageInfo
 	/**
@@ -313,6 +321,8 @@ export interface BrowserResult {
 	readonly snapshot?: BrowserSnapshot
 	readonly screenshot?: BrowserScreenshot
 	readonly tabs?: readonly BrowserTabInfo[]
+	/** A held page dialog. Its message is page-controlled. */
+	readonly dialog?: { readonly type: 'alert' | 'confirm' | 'prompt'; readonly message: string }
 	/** `browser_act`: what the action did to the page. */
 	readonly effect?: BrowserEffect
 	/** `value`: the element's value and state. */

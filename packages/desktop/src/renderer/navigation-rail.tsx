@@ -1,6 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type CommandShortcuts, commandHint } from '../shared/commands.js'
 import type { EngineUpdatesState } from '../shared/engine-update-protocol.js'
 import type { UpdateState } from '../shared/update-protocol.js'
+import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { engineAnnouncement, engineBadge } from './engine-updates-model.js'
 import { pageEntries } from './extensions-model.js'
 import { openExtensionPage, openExtensionsPage, useExtensionsSnapshot } from './extensions-store.js'
@@ -8,17 +10,18 @@ import {
 	ClockIcon,
 	CustomizeIcon,
 	DownloadIcon,
-	HomeFilledIcon,
 	HomeIcon,
 	PuzzleIcon,
 	SearchIcon,
 	SettingsIcon,
+	SquarePenIcon,
 } from './icons.js'
 import { scheduleMark, useSchedule } from './schedule-store.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { updateAnnouncement, updateBadge } from './update-model.js'
 import { useEngineUpdates } from './use-engine-updates.js'
+import { acceleratorLabel } from './window-menu-labels.js'
 import './extension-page-pane.css'
 import './navigation-rail.css'
 import './schedule-mark.css'
@@ -48,11 +51,12 @@ export function NavigationRail({
 	onOpenUpdates?: () => void
 }) {
 	const engines = useEngineUpdates()
+	const shortcuts = useCommandShortcuts()
 	return (
 		<nav className="navigation-rail" aria-label="Main navigation">
 			<div className="rail-band">
-				<RailButton control="home" label="Home" active={section === 'home'} onClick={onHome}>
-					{section === 'home' ? <HomeFilledIcon /> : <HomeIcon />}
+				<RailButton control="home" label="New conversation" onClick={onHome}>
+					<SquarePenIcon />
 				</RailButton>
 			</div>
 			{onSearch && (
@@ -97,7 +101,7 @@ export function NavigationRail({
 				<RailButton
 					control="settings"
 					label="Settings"
-					tooltip={settingsTooltip()}
+					tooltip={settingsTooltip(shortcuts)}
 					active={section === 'settings'}
 					onClick={onSettings}
 				>
@@ -196,8 +200,10 @@ export function ScheduledSidebarRow({ active, onClick }: { active: boolean; onCl
 	)
 }
 
-function settingsTooltip(): string {
-	return `Settings (${typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? '⌘,' : 'Ctrl+,'})`
+function settingsTooltip(shortcuts?: CommandShortcuts): string {
+	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
+	const hint = commandHint('open-settings', mac, shortcuts)
+	return hint ? `Settings (${acceleratorLabel(hint, mac)})` : 'Settings'
 }
 
 /**
@@ -222,6 +228,7 @@ export function SidebarFoot({
 	onOpenUpdates?: () => void
 }) {
 	const engines = useEngineUpdates()
+	const shortcuts = useCommandShortcuts()
 	return (
 		<nav className="sidebar-foot" aria-label="Main navigation">
 			{onHome && (
@@ -244,7 +251,7 @@ export function SidebarFoot({
 			<RailButton
 				control="settings"
 				label="Settings"
-				tooltip={settingsTooltip()}
+				tooltip={settingsTooltip(shortcuts)}
 				side="top"
 				active={section === 'settings'}
 				onClick={onSettings}

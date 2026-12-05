@@ -135,7 +135,11 @@ const ACT: Record<BrowserSiteLevel, Decision> = {
 	act: 'allow',
 }
 
-function rulesFor(origin: string | undefined, level: BrowserSiteLevel): AuthorizationRule[] {
+function rulesFor(
+	origin: string | undefined,
+	level: BrowserSiteLevel,
+	fallback = false,
+): AuthorizationRule[] {
 	// `*`: any value. `^` alone matches every string the argument can hold.
 	const url = origin === undefined ? '^' : `^${origin}(?:[/?#]|$)`
 	const act = origin === undefined ? '^' : `^${origin}$`
@@ -146,6 +150,7 @@ function rulesFor(origin: string | undefined, level: BrowserSiteLevel): Authoriz
 			argument: 'url',
 			pattern: url,
 			decision: NAVIGATE[level],
+			...(fallback ? { fallback: true } : {}),
 		},
 		{
 			type: 'argument_pattern',
@@ -153,6 +158,7 @@ function rulesFor(origin: string | undefined, level: BrowserSiteLevel): Authoriz
 			argument: 'origin',
 			pattern: act,
 			decision: ACT[level],
+			...(fallback ? { fallback: true } : {}),
 		},
 	]
 }
@@ -175,6 +181,16 @@ const LOOKING: readonly AuthorizationRule[] = [
 		toolNames: [BROWSER_TOOL_NAME],
 		argument: 'op',
 		pattern: '^(?:list|select|close)$',
+		decision: 'allow',
+	},
+	// An allow rule reads a value that is not a declared URL as a command line, and `select` is a
+	// shell keyword, so the `op` rule above never matches it: `tabs select` was asked about every
+	// time. A tab id is no keyword in any shell, and only `select` and `close` carry one.
+	{
+		type: 'argument_pattern',
+		toolNames: [BROWSER_TOOL_NAME],
+		argument: 'tab',
+		pattern: '^t[0-9]+$',
 		decision: 'allow',
 	},
 ]
@@ -245,7 +261,13 @@ export function compileBrowserSites(sites: BrowserSitesConfig | undefined): Comp
 		},
 		...denies.flatMap((site) => rulesFor(originSource(site), 'deny')),
 		...others.flatMap((site) => rulesFor(originSource(site), site.level)),
-		...rulesFor(undefined, normalized.sites['*'] ?? DEFAULT_BROWSER_SITE_LEVEL),
+		// When the person wrote no `*`, the question for an unlisted site is the host's default, not
+		// something they asked to be kept: bypass answers it, every other mode asks it as before.
+		...rulesFor(
+			undefined,
+			normalized.sites['*'] ?? DEFAULT_BROWSER_SITE_LEVEL,
+			!Object.keys(sites ?? {}).some((raw) => raw.trim() === '*'),
+		),
 		...LOOKING,
 	]
 	return { rules, sites: normalized.sites, diagnostics }

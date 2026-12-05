@@ -1,8 +1,9 @@
 import type { ActionFlag, ActionHelp } from '../action-help.js'
 
 const SCOPE: ActionFlag = {
-	flag: '-s, --scope <user|project>',
-	description: 'Where to write (default user); a project server waits for namzu mcp approve.',
+	flag: '-s, --scope <user|local|project>',
+	description:
+		'User applies everywhere (default), local is private to this folder, and project is shared and requires your approval.',
 }
 
 export const MCP_ACTIONS: readonly ActionHelp[] = [
@@ -30,7 +31,7 @@ export const MCP_ACTIONS: readonly ActionHelp[] = [
 			'Add a tool server: an HTTP address, or a command after --. "add json <name> <json>" takes one .mcp.json entry; "add json <name> -" reads that object from standard input, and a server called json takes its command as usual (namzu mcp add json node server.js). An explicit -- starts the command, and is needed only when the words after json would otherwise be read as the JSON form or as an option: namzu mcp add json node - reads the object from standard input, so a server called json running node with a literal - is namzu mcp add json -- node - (and namzu mcp add json -- - runs the command -).',
 		flags: [
 			SCOPE,
-			{ flag: '-t, --transport <stdio|http>', description: 'What kind of server (default stdio).' },
+			{ flag: '-t, --transport <stdio|http>', description: 'Select the transport explicitly.' },
 			{ flag: '--url <http-url>', description: 'The address of an HTTP server.' },
 			{
 				flag: '-e, --env <NAME=value>',
@@ -43,7 +44,7 @@ export const MCP_ACTIONS: readonly ActionHelp[] = [
 					'Header for an HTTP server; repeat. The value must be ${ENV_VAR} or Bearer ${ENV_VAR}.',
 			},
 		],
-		example: 'namzu mcp add files -e ROOT=/tmp -- npx -y some-files-server',
+		example: 'namzu mcp add -s local files -- npx -y some-files-server',
 	},
 	{
 		path: ['remove'],

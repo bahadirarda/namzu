@@ -31,10 +31,12 @@ import type {
 	BrowserRefDescription,
 	BrowserResult,
 	BrowserSessionInfo,
+	ComputerUseToolOptions,
 } from '@namzu/sdk'
 
 import { closeBrowserLocalPages } from '@namzu/sdk'
 
+import { cliLogger } from '../logging.js'
 import type { BrowserSitesConfig } from '../permissions/browser-sites.js'
 
 /** `@namzu/browser` profile names, restated so this file needs no runtime import to check one. */
@@ -69,6 +71,8 @@ export interface BrowserSessionOptions {
 	 * host falls back with a one-line note.
 	 */
 	readonly pane?: () => PaneChannel | undefined
+	/** A host-provided check that the browser tools can address a specific external window. */
+	readonly browserAttachedToWindow?: ComputerUseToolOptions['browserAttachedToWindow']
 }
 
 /** What `/browser` shows, and what the handoff notice needs. */
@@ -142,7 +146,16 @@ export function createBrowserControl(
 			paneProvider && profile === (options.profile ?? 'default') ? options.pane?.() : undefined
 		const pane = channel && paneProvider ? paneProvider(channel) : undefined
 		return new Host({
-			...(pane ? { preferredProvider: pane } : {}),
+			...(pane
+				? {
+						preferredProvider: pane,
+						onPaneFallback: ({ stage, category }) =>
+							cliLogger().warn('Browser pane fallback', {
+								'namzu.browser.stage': stage,
+								'namzu.browser.category': category,
+							}),
+					}
+				: {}),
 			profile,
 			mode: options.mode ?? 'interactive',
 			sites,

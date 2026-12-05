@@ -22,11 +22,20 @@ import {
 } from '../../tools/builtins/bash-cwd.js'
 import { BashTool } from '../../tools/builtins/bash.js'
 import { fingerprintContent } from '../../tools/builtins/content-fingerprint.js'
+import { EditTool } from '../../tools/builtins/edit.js'
+import { ReadFileTool } from '../../tools/builtins/read-file.js'
+import { WriteFileTool } from '../../tools/builtins/write-file.js'
 import { sandboxShellSpawn, withoutBashStartup } from '../../tools/command-shell.js'
 import { isAlwaysDestructive } from '../../tools/defineTool.js'
 import { createFileReadTracker } from '../../tools/file-read-tracker.js'
-import { pathOutsideRoots, resolveWithinAnyReal, toolRoots } from '../../tools/paths.js'
+import {
+	isAllowedFile,
+	pathOutsideRoots,
+	resolveWithinAnyReal,
+	toolRoots,
+} from '../../tools/paths.js'
 import { resolveRetainedOutput } from '../../tools/retained-output.js'
+import { toolImageReferences, toolShowsImages } from '../../tools/tool-images.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
 import type { ToolManager } from '../../toolsets/manager.js'
 import type { ToolSourceRef } from '../../toolsets/types.js'
@@ -292,7 +301,7 @@ function boundedToolProgress(message: string): string {
  */
 class ToolProgressPublisher {
 	private pending:
-		| { readonly message: string; readonly fraction?: number; readonly outputLines?: number }
+		| (ToolProgressDetails & { readonly message: string; readonly fraction?: number })
 		| undefined
 	private draining: Promise<void> | null = null
 	private accepting = true
@@ -301,7 +310,7 @@ class ToolProgressPublisher {
 		private readonly emitEvent: EmitEvent,
 		private readonly base: Omit<
 			Extract<SessionEventDraft, { type: 'tool_progress' }>,
-			'message' | 'fraction' | 'outputLines'
+			'message' | 'fraction' | 'outputLines' | 'output'
 		>,
 	) {}
 
@@ -309,6 +318,9 @@ class ToolProgressPublisher {
 		if (!this.accepting) return
 		this.pending = {
 			message,
+			childSessionId: details?.childSessionId,
+			childStatus: details?.childStatus,
+			...(details?.output ? { output: details.output } : {}),
 			...(fraction !== undefined ? { fraction: Math.min(1, Math.max(0, fraction)) } : {}),
 			...(details?.outputLines !== undefined && Number.isFinite(details.outputLines)
 				? { outputLines: Math.max(0, Math.floor(details.outputLines)) }
@@ -346,6 +358,9 @@ class ToolProgressPublisher {
 			await this.emitEvent({
 				...this.base,
 				message: boundedToolProgress(update.message),
+				...(update.childSessionId ? { childSessionId: update.childSessionId } : {}),
+				...(update.childStatus ? { childStatus: update.childStatus } : {}),
+				...(update.output ? { output: update.output } : {}),
 				...(update.fraction !== undefined ? { fraction: update.fraction } : {}),
 				...(update.outputLines !== undefined ? { outputLines: update.outputLines } : {}),
 			}).catch(() => {})
@@ -402,6 +417,8 @@ export interface ToolExecutorConfig {
 	workingDirectory: string
 	/** See `ToolContext.additionalDirectories`. */
 	additionalDirectories?: readonly string[]
+	/** Host-owned absolute file paths available to read, write and edit, including in a sandbox. */
+	allowedFiles?: readonly string[]
 	/**
 	 * Where this session's own scratch folder is. It becomes a root of the file
 	 * tools once it has been made and checked, a write inside it needs no review,
@@ -1404,6 +1421,12 @@ export class ToolExecutor {
 		)
 	}
 
+	/** The review mode the turn is decided under, for the gate to read; empty when the turn names none. */
+	private reviewModeFor(): { readonly reviewMode?: string } {
+		const mode = this.config.reviewMode?.()
+		return mode === undefined ? {} : { reviewMode: mode }
+	}
+
 	/** Evaluate the turn's operator policy against one already-prepared value. */
 	private evaluatePreparedAuthorizationIn(toolName: string, input: unknown) {
 		return this.config.authorizationGate?.evaluate({
@@ -1412,6 +1435,7 @@ export class ToolExecutor {
 			toolDef: this.config.tools.get(toolName),
 			commandDialect: this.commandDialect(toolName),
 			toolSource: this.toolSource(toolName),
+			...this.reviewModeFor(),
 		})
 	}
 
@@ -1475,6 +1499,18 @@ export class ToolExecutor {
 		return this.publishPreparedBatch(calls, escalations, scratchpadWrites)
 	}
 
+	private isAllowedToolFile(tool: ToolDefinition, path: string): boolean {
+		return (
+			(tool.execute === ReadFileTool.execute ||
+				tool.execute === WriteFileTool.execute ||
+				tool.execute === EditTool.execute) &&
+			isAllowedFile(
+				{ workingDirectory: this.config.workingDirectory, allowedFiles: this.config.allowedFiles },
+				path,
+			)
+		)
+	}
+
 	/**
 	 * A file tool's path outside the roots, refused with the host's own words
 	 * (`QueryParams.outsideRootRefusal`) instead of the tool's generic one.
@@ -1498,7 +1534,7 @@ export class ToolExecutor {
 		try {
 			const retained =
 				tool.name === 'read' && (await resolveRetainedOutput(this.outputDirectory(), value))
-			if (retained) return call
+			if (retained || this.isAllowedToolFile(tool, value)) return call
 			const outside = await pathOutsideRoots(this.rootsNow(), value)
 			if (outside === undefined) return call
 			return {
@@ -1624,7 +1660,10 @@ export class ToolExecutor {
 				// result that was cut told the model to look.
 				const retained =
 					tool.name === 'read' && (await resolveRetainedOutput(this.outputDirectory(), value))
-				const outside = retained ? undefined : await pathOutsideRoots(this.rootsNow(), value)
+				const outside =
+					retained || this.isAllowedToolFile(tool, value)
+						? undefined
+						: await pathOutsideRoots(this.rootsNow(), value)
 				if (outside !== undefined) outsidePaths = [outside]
 			}
 		}
@@ -2423,6 +2462,7 @@ export class ToolExecutor {
 			toolDef: this.config.tools.get(name),
 			commandDialect: this.commandDialect(name),
 			toolSource: this.toolSource(name),
+			...this.reviewModeFor(),
 		})
 		// A tool that declares `requiresApproval` for this input needs a person's
 		// yes for every call, and no rule outranks that. An operator review cannot
@@ -2762,7 +2802,10 @@ export class ToolExecutor {
 				)
 				return saved ? { savedPresentation: saved } : {}
 			}
-			if (savedOnly || view?.kind !== 'diff') {
+			// A terminal view that carries a pane fallback is drawn live too: the host shows a
+			// notice beside the call, and the generic result view has no field for it.
+			const liveView = view?.kind === 'diff' || (view?.kind === 'terminal' && view.paneFallback)
+			if (savedOnly || !liveView) {
 				// Journal-only: the live event keeps drawing the real result.
 				const tool = this.config.tools.get(name)
 				const saved = savedPresentation(input, tool?.presentCall?.(input), view)
@@ -2791,6 +2834,7 @@ export class ToolExecutor {
 			...(this.additionalDirectoriesNow()?.length
 				? { additionalDirectories: this.additionalDirectoriesNow() }
 				: {}),
+			...(this.config.allowedFiles?.length ? { allowedFiles: this.config.allowedFiles } : {}),
 			...(this.config.authorizationGate
 				? {
 						readDenied: (absolutePath: string) =>
@@ -3330,12 +3374,14 @@ export class ToolExecutor {
 		// ignored because close() also revokes the publisher.
 		await settleProgress()
 		if (this.config.abortSignal.aborted) structuredResultJson = undefined
+		const attachments = toolShowsImages(toolName) ? toolImageReferences(modelContent) : []
 		await this.emitEvent({
 			type: 'tool_completed',
 			turnId: this.config.turnId,
 			toolUseId: toolCall.id,
 			toolName,
 			result: output,
+			...(attachments.length ? { attachments } : {}),
 			// The result view only describes an output the host will show as is; the
 			// saved label never depended on the output, so it is kept regardless.
 			...this.resultPresentation(

@@ -12,6 +12,7 @@ import { createImageAccess } from '../integrations/images/image-access.js'
 import { type LimitsKind, rememberLimitsSource } from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
+import { endpointDriverConfig } from '../integrations/providers/custom-endpoints.js'
 import { TextOnlyModels } from '../integrations/providers/image-input.js'
 import { promptCacheTtl, setPromptCacheTtl } from '../integrations/providers/prompt-cache-ttl.js'
 import { createOpenUrlTool } from '../integrations/web/open-url.js'
@@ -44,6 +45,7 @@ import { homePath } from './person-terms.js'
 import { explainFailure, workingDirectoryProblem } from './plain-failure.js'
 import { withoutCdToCwd } from './shell-display.js'
 import { shortenPathMiddle } from './shorten-path.js'
+import { scriptText } from './terminal-display.js'
 import {
 	factsHeadline,
 	shortToolFailure,
@@ -148,6 +150,7 @@ import {
 	type ReviewAnswer,
 	SCHEDULE_TOOL_NAME,
 	SESSION_GOAL_TOOL_NAMES,
+	SKILL_TOOL_NAME,
 	type SandboxProvider,
 	type ScreenConsentRecord,
 	SearchToolsTool,
@@ -231,6 +234,7 @@ import {
 	query,
 	readyWhen,
 	releasePreparedSummary,
+	replayFileComparisonBodies,
 	resolveContextWindow,
 	resumeSession,
 	screenshotLimitsForModel,
@@ -252,10 +256,10 @@ import {
 	type ResolvedAccountCredential,
 } from '@namzu/sdk'
 
-import { SubprocessComputerUseHost } from '@namzu/computer-use'
+import { type ComputerUseBackendNotice, SubprocessComputerUseHost } from '@namzu/computer-use'
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
-import { realpath, stat } from 'node:fs/promises'
+import { appendFile, mkdir, realpath, stat } from 'node:fs/promises'
 import { join, parse, resolve, sep } from 'node:path'
 import {
 	type BrowserControl,
@@ -268,7 +272,7 @@ import {
 	CHECKPOINTED_TOOLS,
 	SHELL_TOOLS,
 	withCheckpoints,
-	withShellNote,
+	withWorkspaceCheckpoints,
 } from '../checkpoints/wrap.js'
 import { createAgentSettingsTools } from '../config/agent-settings-tools.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
@@ -374,6 +378,7 @@ import {
 	type ConnectedMcpServer,
 	type FailedMcpServer,
 	type McpResourceListing,
+	type McpServerSpec,
 	type McpServersConfig,
 	connectMcpServers,
 	startMcpServers,
@@ -440,7 +445,7 @@ import {
 	describeAcceptedMismatch,
 	describeCapabilityRefusal,
 	discoverProviders,
-	ensureFreshAnthropicToken,
+	ensureFreshAnthropicCredential,
 	ensureFreshStoredCodexCredential,
 	ensureRegistered,
 	findDetected,
@@ -460,6 +465,12 @@ import {
 	retireDuplicateStartupKeys,
 	retirementNotice,
 } from '../integrations/providers/key-migration.js'
+import {
+	type CachedModelListing,
+	type ModelListingCache,
+	defaultModelListingCache,
+	modelListingCacheKey,
+} from '../integrations/providers/model-listing-cache.js'
 import {
 	PickerProviderTimeoutError,
 	runPickerProviderOperation,
@@ -489,7 +500,7 @@ import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { closeTurnWithoutCheckpoint } from '../integrations/sessions/uncheckpointed-turn.js'
 import { parseSmallModel } from '../integrations/small-model/route.js'
 import { type SideModel, createSideModel } from '../integrations/small-model/side-model.js'
-import { buildSessionCostTool, fileLogBytes } from '../integrations/spend/session-cost.js'
+import { buildSessionCostTool } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { readIdentity } from '../integrations/state/identity.js'
 import { ensurePrivateStateDirectory } from '../integrations/state/private-directory.js'
@@ -630,7 +641,6 @@ import {
 	type ProgressNudgeSettings,
 	QuietStretch,
 	createCliReminderSource,
-	hypermodeExitOwed,
 } from '../reminders/index.js'
 import { goalJudgeWiring } from '../rounds/goal-judge.js'
 import { createSessionSkillCatalog } from '../skills/catalog.js'
@@ -656,21 +666,28 @@ import { admitToolView, createCliToolPresenter, hasOwnedView } from './tool-pres
 /**
  * The kernel's own tools (the task tools, the hand-back tool, the tool search)
  * at the given availability, each `disabled` when `--tools` leaves it out. The
- * tool search stays unless the list is empty, because a listed tool may be one
- * that is only found through it.
+ * tool search stays when a listed tool needs discovery.
  */
 function runtimeToolOverridesFor(
 	only: readonly string[] | undefined,
 	availability: 'active' | 'deferred',
+	toolsets: readonly Toolset[],
 ): Record<string, 'active' | 'deferred' | 'disabled'> {
 	const pick = (name: string): 'active' | 'deferred' | 'disabled' =>
 		toolOnOffer(only, name) ? availability : 'disabled'
-	return {
+	const tasks = {
 		task_create: pick('task_create'),
 		task_update: pick('task_update'),
 		task_list: pick('task_list'),
+	}
+	// The SDK counts empty live toolsets so unrestricted turns can discover tools
+	// that arrive later. With an explicit list, use the filtered turn roster.
+	const needsDiscovery =
+		only === undefined || Object.values(tasks).includes('deferred') || anyDeferred(toolsets)
+	return {
+		...tasks,
 		...(only === undefined ? {} : { hand_back_task: pick('hand_back_task') }),
-		...(only !== undefined && only.length === 0 ? { search_tools: 'disabled' as const } : {}),
+		...(needsDiscovery ? {} : { search_tools: 'disabled' as const }),
 	}
 }
 
@@ -854,10 +871,9 @@ export type AgentEvent =
 			/** The output share of `totalTokens`: what the model has written this turn. */
 			readonly outputTokens?: number
 			/**
-			 * The input share of `totalTokens`, cumulative for the turn. For a
-			 * driver that keeps cache tokens apart this is
-			 * only the uncached remainder: add the two cache figures below for
-			 * what the model was sent.
+			 * The input share of `totalTokens`, cumulative for the turn: the whole
+			 * prompt on every driver, cache reads and writes included. The two cache
+			 * figures below are parts of it, not additions.
 			 */
 			readonly inputTokens?: number
 			/** Input tokens served from the prompt cache, cumulative for the turn. */
@@ -982,6 +998,7 @@ export type AgentEvent =
 	 * on the live status line until the next event arrives; never a transcript row.
 	 */
 	| { readonly kind: 'hook-status'; readonly text: string }
+	| { readonly kind: 'computer-backend-notice'; readonly text: string }
 	/** A hook stopped the turn or warned the operator; a permanent line in the transcript. */
 	| {
 			readonly kind: 'hook-notice'
@@ -1133,7 +1150,11 @@ export interface PermissionToolCall {
 	/** What the call reaches past the turn's boundary; see `ToolCallSummary.escalation`. */
 	readonly escalation?: ToolCallEscalation
 	/** Present when a rule asked for this call; no remembered answer may skip it. */
-	readonly authorization?: { readonly explicitReview?: true; readonly askRule?: true }
+	readonly authorization?: {
+		readonly explicitReview?: true
+		readonly askRule?: true
+		readonly defaultAsk?: true
+	}
 	/** A hook asked for this call; no mode or remembered answer may skip it. */
 	readonly hookPermission?: { readonly decision?: string }
 	/** The tool needs a person's yes on every call. */
@@ -1504,6 +1525,8 @@ export interface ResumePausedParams {
 	 * does for a new one. Absent: the answerer the last send left, as before.
 	 */
 	readonly onQuestion?: QuestionFn
+	readonly onPlanExit?: PlanApprovalFn
+	readonly bypassAvailable?: () => boolean
 	/**
 	 * The rules the resumed turn is gated by, in place of the session's own.
 	 * A host resuming a turn another policy started (a scheduled job's) passes
@@ -1960,6 +1983,7 @@ export interface AgentSession {
 	 */
 	readonly mcpFailed: readonly FailedMcpServer[]
 	/** One coherent present-tense view for operator surfaces such as `/mcp`. */
+	readonly startApprovedProjectServer?: (name: string, spec: McpServerSpec) => void
 	readonly mcpStatus?: () => {
 		readonly connected: readonly ConnectedMcpServer[]
 		readonly failed: readonly FailedMcpServer[]
@@ -1974,6 +1998,9 @@ export interface AgentSession {
 	readonly pluginRemoteStatus?: () => PluginRemoteLive
 	/** Start or close the plugin remote servers to match what is on and approved now. */
 	readonly syncPluginServers?: () => void
+	readonly retryPluginMcpServer?: (name: string) => Promise<void>
+	/** Connect a tool server that failed when the session started, so its tools join the next turn. */
+	readonly retryMcpServer?: (name: string, spec: McpServerSpec) => Promise<void>
 	/**
 	 * The skills tool servers offer, for the `/` menu: each as `server:skill`
 	 * with its description. Empty until a server that was opted in answers.
@@ -2572,7 +2599,6 @@ async function probeAgentSessionSteps(
 		readonly env?: NodeJS.ProcessEnv
 	} = {},
 ): Promise<AgentSessionContext> {
-	const read = readPreferences()
 	// Bracketed in the log because this is where a boot has stalled without
 	// a record on either side: it reads credential files, and on WSL it asks
 	// Windows for the paired home. A hang that shows the last line before it
@@ -2597,6 +2623,7 @@ async function probeAgentSessionSteps(
 		'namzu.boot.discovery_ms': Date.now() - discoveryStartedAt,
 		'namzu.boot.detected_count': detected.length,
 	})
+	const read = readPreferences()
 	switch (read.status) {
 		case 'ok':
 			return {
@@ -2830,16 +2857,23 @@ export function deferExceptToolset(ts: Toolset, eager: readonly string[]): reado
 	]
 }
 
-const NAMZU_BROWSER_DESKTOP_ROUTING_HEAD =
-	'When the user means a desktop browser window that is already open (their own, not the Namzu-managed profile), look at it with computer_use list_windows and screenshot {window_id}. The browser tool controls a separate Namzu-managed browser profile, where the person has not signed in yet.'
-
 /** What the model is told about a browser window the person already has open, by the setting. */
-export function browserWindowRouting(setting: 'look' | 'ask' | 'act'): string {
-	if (setting === 'look')
-		return `${NAMZU_BROWSER_DESKTOP_ROUTING_HEAD} Look at it only. Act on pages through the browser tool. If the task needs acting in their own window, say you can only look at it and offer three ways forward in plain words: they can change Browser windows in Settings so Namzu may click and type there; continue in the Namzu browser profile, where they sign in once; or they click while you guide them from screenshots.`
-	if (setting === 'act')
-		return `${NAMZU_BROWSER_DESKTOP_ROUTING_HEAD} The person allowed computer_use to click and type in their own browser windows, so you can work in the open window directly. Ask them before you type into a password field, submit payment or personal data, send or post, delete, accept terms, or change organisation-wide admin settings.`
-	return `${NAMZU_BROWSER_DESKTOP_ROUTING_HEAD} Clicking and typing in their own window needs their yes: the first action aimed at it asks whether Namzu may click and type in that browser for this conversation, and only their answer allows it. If the answer is not now, or nobody can be asked, offer three ways forward in plain words: allow it for this conversation; continue in the Namzu browser profile, where they sign in once; or they click while you guide them from screenshots. Even once allowed, ask them before you type into a password field, submit payment or personal data, send or post, delete, accept terms, or change organisation-wide admin settings.`
+export function browserWindowRouting(
+	setting: 'look' | 'ask' | 'act',
+	browserConnectionAvailable = false,
+): string {
+	const target =
+		'Keep the desktop browser window that is already open as the target. Identify it with computer_use list_windows, then take a window screenshot or read its controls. Keep that window ID and its screenshot or control refs if you load browser tools.'
+	const connection = browserConnectionAvailable
+		? 'Check the configured browser connection for that exact window. Prefer the browser tool when the connection is confirmed for that window. A tab list alone does not establish a match.'
+		: 'This session has no browser-tool connection configured for external desktop windows. The managed profile and the Desktop Browser pane are separate targets.'
+	const access =
+		setting === 'look'
+			? 'Computer use can observe the window under the current permission.'
+			: setting === 'act'
+				? 'With no confirmed connection, work in the open window directly when computer_use permits it.'
+				: 'With no confirmed connection, attempt the requested action in the same window using computer_use. Its first action asks once for window access. Ask the person to select Allow for this conversation if the approval card needs their attention. A message in chat does not grant access. Continue in the same window after approval.'
+	return `${target} ${connection} ${access} Say which route you use. Report the permission or connection you actually checked. Ask before sign-in, payment, submitting personal data, sending or posting, deletion, accepting terms, or changing organisation-wide admin settings. The person types passwords themselves.`
 }
 
 /**
@@ -2856,8 +2890,8 @@ export function browserWindowRouting(setting: 'look' | 'ask' | 'act'): string {
  *
  * `builtin` never carries the checkpoint wrap: the session composes its own
  * checkpointed view over it with `mapTools` (see the caller), and a
- * sub-agent's roster takes `builtin` itself, unwrapped, unchanged from
- * before — sub-agent writes are still never checkpointed.
+ * sub-agent's roster takes `builtin` itself. The parent can record
+ * a blocking child's workspace changes around its delegation call.
  */
 interface BaseToolsets {
 	readonly builtin: Toolset
@@ -2912,19 +2946,16 @@ function builtinTools(backgroundJobs: boolean): ToolDefinition[] {
 	})
 }
 
-/**
- * Wrap the file-editing tools named in {@link CHECKPOINTED_TOOLS} with
- * {@link withCheckpoints}, leaving every other tool untouched — a pure
- * `mapTools` over the `builtin` toolset (plan.md v3 §8), replacing the old
- * unregister-then-re-register pair. Only the top-level session's own
- * toolsets array gets this wrap; a sub-agent's roster takes `builtin`
- * itself, so its writes are still never checkpointed.
- */
-function withCheckpointsWrap(builtin: Toolset, checkpoints: FileCheckpointStore): Toolset {
+/** Record parent tool writes. Child rosters keep their original tools. */
+function withCheckpointsWrap(
+	builtin: Toolset,
+	checkpoints: FileCheckpointStore,
+	hasActiveChild: () => boolean,
+): Toolset {
 	return mapTools(builtin, (tool) => {
 		if (CHECKPOINTED_TOOLS.includes(tool.name)) return withCheckpoints(tool, checkpoints)
-		// A shell call changes files the history cannot see; the turn says so.
-		if (SHELL_TOOLS.includes(tool.name)) return withShellNote(tool, checkpoints)
+		if (SHELL_TOOLS.includes(tool.name))
+			return withWorkspaceCheckpoints(tool, checkpoints, 'shell', hasActiveChild)
 		return tool
 	})
 }
@@ -3052,6 +3083,7 @@ export interface AgentSessionOptions {
 	readonly ephemeral?: boolean
 	/** The session runs inside the desktop application, which shows written files in its Browser and Files panes. */
 	readonly desktop?: boolean
+	readonly hostName?: string
 	/**
 	 * Keep this conversation's failures and unrecovered stops as learning
 	 * observations in the project's own state directory. Default `false`; the
@@ -3346,6 +3378,9 @@ export interface AgentSessionOptions {
 	 * made small. The desktop shows it beside the call; it never changes what the
 	 * model is given.
 	 */
+	readonly readComputerUseTimings?: () => boolean
+	readonly onComputerStartup?: (sessionId: string, starting: boolean) => void
+	readonly onComputerBackend?: (sessionId: string, notice: ComputerUseBackendNotice) => void
 	readonly onComputerObservation?: (observation: ComputerUseObservation) => void
 	/**
 	 * See `NamzuCliConfig.decision`. When set, the optional, advisory
@@ -3519,7 +3554,13 @@ export async function createAgentSession(
 	// The operator's rules and the remembered answers; the in-sandbox shell
 	// allowance is added behind them once the sandbox below is resolved.
 	let sessionRules: readonly AuthorizationRule[] = [...(options.rules ?? []), sessionAllows.rule]
-	const fileObservations = new Map<SessionId, Promise<ReturnType<typeof createFileReadTracker>>>()
+	const fileObservations = new Map<
+		SessionId,
+		Promise<{
+			tracker: ReturnType<typeof createFileReadTracker>
+			restoredBodies: ReadonlyMap<string, string>
+		}>
+	>()
 	/**
 	 * This process's observation ledger for one conversation, seeded from that
 	 * conversation's own history the first time it is asked for.
@@ -3542,12 +3583,17 @@ export async function createAgentSession(
 		if (!seeded) {
 			seeded = (async () => {
 				const tracker = createFileReadTracker()
+				let restoredBodies: ReadonlyMap<string, string> = new Map()
 				try {
-					const report = await seedObservationLedger(prior, tracker, {
+					const context = {
 						workingDirectory: cwd,
 						...(directories.length > 0 ? { additionalDirectories: [...directories] } : {}),
 						sandboxed: sandbox.provider !== undefined,
-					})
+					}
+					const report = await seedObservationLedger(prior, tracker, context)
+					if (!sandbox.provider || sandboxWorkspace === 'working-directory') {
+						restoredBodies = await replayFileComparisonBodies(prior, context)
+					}
 					cliLogger().debug('file observation ledger rebuilt', {
 						'namzu.files.witnessed': report.pathsWitnessed,
 						'namzu.files.seen': report.pathsSeen,
@@ -3562,7 +3608,7 @@ export async function createAgentSession(
 						'namzu.files.error': error instanceof Error ? error.message : String(error),
 					})
 				}
-				return tracker
+				return { tracker, restoredBodies }
 			})()
 			fileObservations.set(id, seeded)
 		}
@@ -3830,7 +3876,8 @@ export async function createAgentSession(
 	const credentialOrigin = det?.oauth?.origin ?? 'keychain'
 	const credentialPath = det?.oauth?.sourcePath
 	let currentToken = det?.apiKey
-	let currentCodexAccount = det?.codex?.accountId
+	let currentOAuth = det?.oauth
+	let currentCodex = det?.codex
 	let credentialTail: Promise<void> = Promise.resolve()
 	let rejectedRefresh:
 		| {
@@ -3854,46 +3901,38 @@ export async function createAgentSession(
 		// A different non-null credential is an external winner (usually a fresh
 		// login). The old grant's refusal says nothing about this one.
 		rejectedRefresh = undefined
-		let fresh: string
-		try {
-			fresh = await ensureFreshAnthropicToken(
-				cred.accessToken,
-				{
-					refreshToken: cred.refreshToken,
-					expiresAt: cred.expiresAt,
-					scopes: cred.scopes,
-					origin: credentialOrigin,
-					sourcePath: credentialPath,
-				},
-				signal,
-			)
-		} catch (error) {
-			if (error instanceof CredentialRefreshRejectedError) {
-				// Cache only if the same credential is still authoritative after the
-				// network wait. A concurrent login must not inherit the old grant's
-				// permanent classification.
-				signal?.throwIfAborted()
-				const current = readSubscriptionCredential(credentialOrigin, credentialPath)
-				if (!current) throw new CredentialWithdrawnError()
-				if (sameOAuthCredential(current, cred)) {
-					rejectedRefresh = { credential: cred, error }
-				}
-			}
-			throw error
-		}
+		const fresh = await ensureFreshAnthropicCredential(
+			cred.accessToken,
+			{ ...cred, origin: credentialOrigin, sourcePath: credentialPath },
+			signal,
+			(credential, error) => {
+				rejectedRefresh = { credential, error }
+			},
+		)
 		signal?.throwIfAborted()
-		if (fresh === currentToken) return
+		const oauth = {
+			refreshToken: fresh.refreshToken,
+			expiresAt: fresh.expiresAt,
+			scopes: fresh.scopes,
+			origin: credentialOrigin,
+			sourcePath: credentialPath,
+		}
+		if (fresh.accessToken === currentToken) {
+			currentOAuth = oauth
+			return
+		}
 		try {
 			const refreshedProvider = constructProvider(
 				'anthropic',
-				{ ...(det as DetectedProvider), apiKey: fresh },
+				{ ...(det as DetectedProvider), apiKey: fresh.accessToken, oauth },
 				model,
 				{ sessionId: scope.sessionId },
 			)
 			// Publish the pair together. If construction fails, both old values
 			// remain live and the next operation can retry against the stored token.
 			provider = refreshedProvider
-			currentToken = fresh
+			currentToken = fresh.accessToken
+			currentOAuth = oauth
 		} catch (err) {
 			// Keep the previous client; the turn may still 401 but won't crash.
 			// Silent until now — a client rebuild failing after a token refresh
@@ -3905,6 +3944,21 @@ export async function createAgentSession(
 				exceptionAttributes(err),
 			)
 		}
+	}
+	const adoptCodexCredential = (
+		accessToken: string,
+		codex: NonNullable<DetectedProvider['codex']>,
+	): void => {
+		if (accessToken !== currentToken || codex.accountId !== currentCodex?.accountId) {
+			provider = constructProvider(
+				'codex',
+				{ ...(det as DetectedProvider), apiKey: accessToken, codex },
+				model,
+				{ sessionId: scope.sessionId },
+			)
+			currentToken = accessToken
+		}
+		currentCodex = codex
 	}
 	const rereadBorrowedCodex = (signal?: AbortSignal): void => {
 		signal?.throwIfAborted()
@@ -3920,26 +3974,11 @@ export async function createAgentSession(
 				'The Codex sign-in on this computer has expired. Run `codex login` to refresh it, then retry in Namzu.',
 			)
 		}
-		if (credential.accessToken === currentToken && credential.accountId === currentCodexAccount) {
-			return
-		}
-		const refreshedProvider = constructProvider(
-			'codex',
-			{
-				...(det as DetectedProvider),
-				apiKey: credential.accessToken,
-				codex: {
-					accountId: credential.accountId,
-					expiresAt: credential.expiresAt,
-					origin: 'codex-file',
-				},
-			},
-			model,
-			{ sessionId: scope.sessionId },
-		)
-		provider = refreshedProvider
-		currentToken = credential.accessToken
-		currentCodexAccount = credential.accountId
+		adoptCodexCredential(credential.accessToken, {
+			accountId: credential.accountId,
+			expiresAt: credential.expiresAt,
+			origin: 'codex-file',
+		})
 	}
 	const rereadBorrowedAnthropic = (signal?: AbortSignal): void => {
 		signal?.throwIfAborted()
@@ -3955,37 +3994,31 @@ export async function createAgentSession(
 				'The Claude sign-in on this computer has expired. Run `claude login` to refresh it, then retry in Namzu.',
 			)
 		}
-		if (credential.accessToken === currentToken) return
-		provider = constructProvider(
-			'anthropic',
-			{ ...(det as DetectedProvider), apiKey: credential.accessToken },
-			model,
-			{ sessionId: scope.sessionId },
-		)
-		currentToken = credential.accessToken
+		const oauth = {
+			refreshToken: credential.refreshToken,
+			expiresAt: credential.expiresAt,
+			scopes: credential.scopes,
+			origin: credentialOrigin,
+			sourcePath: credentialPath,
+		}
+		if (credential.accessToken !== currentToken) {
+			provider = constructProvider(
+				'anthropic',
+				{ ...(det as DetectedProvider), apiKey: credential.accessToken, oauth },
+				model,
+				{ sessionId: scope.sessionId },
+			)
+			currentToken = credential.accessToken
+		}
+		currentOAuth = oauth
 	}
 	const refreshStoredCodex = async (signal?: AbortSignal): Promise<void> => {
 		const credential = await ensureFreshStoredCodexCredential(signal)
-		if (credential.accessToken === currentToken && credential.accountId === currentCodexAccount) {
-			return
-		}
-		const refreshedProvider = constructProvider(
-			'codex',
-			{
-				...(det as DetectedProvider),
-				apiKey: credential.accessToken,
-				codex: {
-					accountId: credential.accountId,
-					expiresAt: credential.expiresAt,
-					origin: 'stored',
-				},
-			},
-			model,
-			{ sessionId: scope.sessionId },
-		)
-		provider = refreshedProvider
-		currentToken = credential.accessToken
-		currentCodexAccount = credential.accountId
+		adoptCodexCredential(credential.accessToken, {
+			accountId: credential.accountId,
+			expiresAt: credential.expiresAt,
+			origin: 'stored',
+		})
 	}
 	// A Codex account that owns a private home is read, and refreshed when due,
 	// before every turn: the registry holds the refresh lock across it, so two
@@ -4007,26 +4040,12 @@ export async function createAgentSession(
 			}
 			throw error
 		}
-		if (credential.accessToken === currentToken && credential.accountId === currentCodexAccount) {
-			return
-		}
 		if (credential.accountId === undefined) return
-		provider = constructProvider(
-			'codex',
-			{
-				...(det as DetectedProvider),
-				apiKey: credential.accessToken,
-				codex: {
-					accountId: credential.accountId,
-					...(credential.expiresAt !== undefined ? { expiresAt: credential.expiresAt } : {}),
-					origin: 'stored',
-				},
-			},
-			model,
-			{ sessionId: scope.sessionId },
-		)
-		currentToken = credential.accessToken
-		currentCodexAccount = credential.accountId
+		adoptCodexCredential(credential.accessToken, {
+			accountId: credential.accountId,
+			expiresAt: credential.expiresAt,
+			origin: 'stored',
+		})
 	}
 	const prepareProviderCredential = (signal?: AbortSignal): Promise<void> => {
 		if (helperProvider) {
@@ -4065,7 +4084,14 @@ export async function createAgentSession(
 		const found = findDetected(detected, id)
 		if (id === primary.id) {
 			await prepareProviderCredential(signal)
-			return found ? { ...found, apiKey: currentToken ?? found.apiKey } : found
+			return found
+				? {
+						...found,
+						apiKey: currentToken ?? found.apiKey,
+						oauth: currentOAuth,
+						codex: currentCodex,
+					}
+				: found
 		}
 		return readCurrentAuxiliaryCredential(found, signal)
 	}
@@ -4301,7 +4327,14 @@ export async function createAgentSession(
 	void Promise.resolve()
 		.then(() => checkpoints.open())
 		.catch(() => undefined)
-	const toolsets: Toolset[] = [withCheckpointsWrap(builtin, checkpoints), memory]
+	let subagentRuntime: SubagentRuntime | undefined
+	const hasActiveChild = () =>
+		subagentRuntime?.activity
+			.getSnapshot()
+			.some(
+				(child) => !child.replayed && ['starting', 'queued', 'working'].includes(child.status),
+			) === true
+	const toolsets: Toolset[] = [withCheckpointsWrap(builtin, checkpoints, hasActiveChild), memory]
 	// A trusted checkout whose `.namzu` still holds state an earlier Namzu kept
 	// there: git is told to leave it out of this clone, and the person hears
 	// it once, when that is first written. Git runs only when such a name is
@@ -4449,6 +4482,7 @@ export async function createAgentSession(
 	let computerUseLive: ComputerUseLive | undefined
 	// Said once at the start: the helper is being downloaded the first time it is needed.
 	const computerUseNotices: string[] = []
+	const computerBackendNotices: string[] = []
 	// What this conversation has learned about which models read images, and
 	// whether the model answering the turn in flight does. A tool that exists to
 	// show the model a picture is suspended while it does not: `/model` and Auto
@@ -4512,7 +4546,24 @@ export async function createAgentSession(
 		let current: ReturnType<typeof createComputerUseTool> | undefined
 		const changeListeners = new Set<() => void>()
 		const startHost = async (): Promise<void> => {
+			let backend: ComputerUseBackendNotice | undefined
+			const publishedSessions = new Set<string>()
 			const candidate = new SubprocessComputerUseHost({
+				onBackend: (notice) => {
+					backend = notice
+					cliLogger().info('Computer use backend started', {
+						'namzu.computer_use.backend': notice.backend,
+						'namzu.computer_use.version': notice.version ?? 'unknown',
+						'namzu.computer_use.fallback_reason': notice.fallbackReason ?? '',
+						'namzu.computer_use.window_input': notice.capabilities.windowInput,
+						'namzu.computer_use.ui_tree': notice.capabilities.uiTree,
+						'namzu.computer_use.region_capture': notice.capabilities.regionCapture,
+					})
+					if (notice.fallbackReason && !options.onComputerBackend)
+						computerBackendNotices.push(
+							`Computer use is using ${notice.backend}. ${scriptText(notice.fallbackReason)}`,
+						)
+				},
 				foreground: {
 					approve: screenApprover(
 						() => elicitationHost.ask,
@@ -4521,17 +4572,42 @@ export async function createAgentSession(
 				},
 				windows: { onNotice: (notice) => computerUseNotices.push(notice) },
 			})
+			options.onComputerStartup?.(scope.sessionId, true)
 			try {
 				await candidate.initialize()
 				const advisor = createPickAdvisor(decisionPoints)
 				computerUseTool = createComputerUseTool(candidate, {
 					screenshotLimits: () => screenshotLimitsForModel(turnModel),
+					timings: () => options.readComputerUseTimings?.() !== false,
+					onTiming: async (record, context) => {
+						if (backend && !publishedSessions.has(context.sessionId) && options.onComputerBackend) {
+							publishedSessions.add(context.sessionId)
+							options.onComputerBackend(context.sessionId, backend)
+						}
+						if (options.ephemeral) return
+						const directory = paths.sessionDir({ sessionId: context.sessionId })
+						await mkdir(directory, { recursive: true, mode: 0o700 })
+						await appendFile(
+							join(directory, 'computer-use.jsonl'),
+							`${JSON.stringify({
+								type: 'computer_use',
+								...(backend
+									? { backend: backend.backend, fallback: !!backend.fallbackReason }
+									: {}),
+								...record,
+							})}\n`,
+							{ mode: 0o600 },
+						)
+					},
 					...(advisor ? { advisor } : {}),
 					...(options.deniedComputerApps?.length ? { deniedApps: options.deniedComputerApps } : {}),
 					// Asked of the person only: no permission mode and no remembered yes answers it,
 					// and a run with nobody to ask (`elicitationHost.ask` unset) stays look-only.
 					// Without anyone to ask at the start (no question channel) there is nothing to
 					// grant it, so the tool is told `look` and says so honestly.
+					...(options.browser?.browserAttachedToWindow
+						? { browserAttachedToWindow: options.browser.browserAttachedToWindow }
+						: {}),
 					browserWindows: () =>
 						elicitationHost.ask === undefined
 							? 'look'
@@ -4575,6 +4651,7 @@ export async function createAgentSession(
 				})
 				throw failed
 			} finally {
+				options.onComputerStartup?.(scope.sessionId, false)
 				for (const listener of changeListeners) listener()
 			}
 		}
@@ -5048,7 +5125,7 @@ export async function createAgentSession(
 			toolset('session-cost', [
 				buildSessionCostTool((context) => {
 					const owner = owned(context.turnId)
-					if (sessions) return fileLogBytes(conversationLogPath(sessions, owner.sessionId))
+					if (sessions) return conversationLogPath(sessions, owner.sessionId)
 					const log = ephemeralLogs.get(ephemeralScopeKey(owner))
 					if (!log) throw new Error('No transient log exists for this conversation.')
 					return log.medium.stream(0)
@@ -5133,7 +5210,6 @@ export async function createAgentSession(
 		readPluginFileSources({ config: options.plugins, cwd }),
 	)
 	for (const problem of pluginFiles.problems) cliLogger().warn(problem)
-	let subagentRuntime: SubagentRuntime | undefined
 	// Teammates: a session with a person at it, or a headless host that decides their asks by the
 	// run's permission set (`unattended`).
 	const teamsHost =
@@ -5211,6 +5287,9 @@ export async function createAgentSession(
 				onNotice: (line) => pluginRuntime?.hookActivity.notify(line),
 			},
 			...(options.ephemeral ? { ephemeral: true } : {}),
+			// The session's job registry: a delegated child's long command can be
+			// handed to the background, and a message to that child moves it.
+			...(jobRegistry ? { backgroundJobs: jobRegistry } : {}),
 			...(teamsHost ? { teams: teamsHost } : {}),
 			...(teamsHost && !options.askUser && options.teams?.unattended
 				? { unattendedTeams: true }
@@ -5220,6 +5299,7 @@ export async function createAgentSession(
 			...(options.askUser ? { backgroundByDefault: true } : {}),
 			worktreeStateRoot: paths.home,
 			model,
+			sessionProvider: primary.id,
 			tokenBudget: options.limits?.tokenBudget,
 			...(modelEnvironment.subagentModel
 				? {
@@ -5318,9 +5398,10 @@ export async function createAgentSession(
 			// Same argument as the instructions, one step further: a sub-agent that
 			// does not know what day it is dates a changelog entry from a training
 			// cut-off, and the parent reports the delegation as successful.
-			readEnvironment: async (childCwd) =>
+			readEnvironment: async (childCwd, tools) =>
 				composeEnvironmentPrompt({
 					...(await readEnvironmentFacts(childCwd)),
+					tools,
 					// A sub-agent writes into the parent's scratch folder; an ephemeral
 					// session's children are not given one, and a sandbox does not
 					// have the host folder.
@@ -5519,7 +5600,12 @@ export async function createAgentSession(
 		// `exec --json`, `drain` — has no rail for a line
 		// to appear above, so a tool whose entire result is "the operator saw
 		// this" would be answering with something that did not happen.
-		const agentToolsets: Toolset[] = [toolset('agents', [sub.agentTool, sub.waitForTaskTool])]
+		const agentToolsets: Toolset[] = [
+			toolset('agents', [
+				withWorkspaceCheckpoints(sub.agentTool, checkpoints, 'child', hasActiveChild),
+				sub.waitForTaskTool,
+			]),
+		]
 		if (sub.modelCatalogueTool)
 			agentToolsets.push(toolset('agents:model-catalogue', [sub.modelCatalogueTool]))
 		if (sub.agentTaskListTool)
@@ -5834,21 +5920,22 @@ export async function createAgentSession(
 		// decides. Deferred, because most turns never need it; the question it
 		// asks goes through this turn's answerer, and the switch through the
 		// host's own mode change.
-		toolsets.push(
-			deferred(
-				toolset('plan-mode-entry', [
-					buildEnterPlanModeTool({
-						mode: () => currentPlanHost?.mode() ?? 'prompt',
-						planPath: () =>
-							currentPlanHost?.planPath ?? paths.planFile({ sessionId: scope.sessionId }),
-						ask: () => currentOnQuestion,
-						enter: async () => {
-							await currentPlanHost?.enter?.()
-						},
-					}),
-				]),
-			),
-		)
+		if (!options.desktop)
+			toolsets.push(
+				deferred(
+					toolset('plan-mode-entry', [
+						buildEnterPlanModeTool({
+							mode: () => currentPlanHost?.mode() ?? 'prompt',
+							planPath: () =>
+								currentPlanHost?.planPath ?? paths.planFile({ sessionId: scope.sessionId }),
+							ask: () => currentOnQuestion,
+							enter: async () => {
+								await currentPlanHost?.enter?.()
+							},
+						}),
+					]),
+				),
+			)
 	}
 	// The host's own additions, to this session only: `buildTools` above
 	// builds a child's roster separately, so none of these reach a sub-agent.
@@ -5902,8 +5989,8 @@ export async function createAgentSession(
 			primaryId: primary.id,
 			prepare: async (signal) => {
 				await prepareProviderCredential(signal)
-				return currentToken !== undefined && currentCodexAccount !== undefined
-					? { accessToken: currentToken, accountId: currentCodexAccount }
+				return currentToken !== undefined && currentCodex !== undefined
+					? { accessToken: currentToken, accountId: currentCodex.accountId }
 					: undefined
 			},
 		})
@@ -6211,6 +6298,17 @@ export async function createAgentSession(
 	const hasSaveSkillTool = (options.extraTools ?? []).some(
 		(tool) => tool.name === SAVE_SKILL_TOOL_NAME,
 	)
+	const skillEnvironmentFacts = (skillOffered: boolean) =>
+		options.onlyTools === undefined || skillOffered
+			? {
+					skills: {
+						save: hasSaveSkillTool && toolOnOffer(options.onlyTools, SAVE_SKILL_TOOL_NAME),
+					},
+				}
+			: {}
+	const waitForJobOnOffer = toolOnOffer(options.onlyTools, 'wait_for_job')
+	const monitorOnOffer = toolOnOffer(options.onlyTools, 'monitor')
+
 	// What a hook's stdin says about the session: the newest turn's live mode,
 	// and the transcript of a durable session.
 	let readHookMode: (() => PermissionMode) | undefined
@@ -6359,12 +6457,14 @@ export async function createAgentSession(
 	const delegationOffered =
 		(workflowHost !== undefined && options.workflow?.enabled !== false) ||
 		toolsets.some((ts) => ts.tools().some((tool) => tool.name === 'agent'))
-	const sessionToolsets: readonly Toolset[] = sessionToolsetsWith(
+	let sessionToolsets = sessionToolsetsWith(
 		eagerToolsWithDelegation(eagerToolNames, delegationOffered),
 	)
 	// The same toolsets with the agent and workflow tools loaded, for a turn that
 	// is running or about to run delegated work. Built only when first needed.
 	let busySessionToolsets: readonly Toolset[] | undefined
+	// The environment describes session capabilities, including deferred tools.
+	const environmentTools = sessionToolsets.flatMap((ts) => ts.tools().map((tool) => tool.name))
 	// The memory section is written only for a session that holds the tool
 	// it teaches: a run that withholds `save_memory` would be told to use it.
 	// The answer is fixed at boot, so the prompt prefix stays byte-stable.
@@ -6387,11 +6487,13 @@ export async function createAgentSession(
 	// `toolResultScreens`) — never for execution, which `query()` does with
 	// its own manager built fresh per turn from the same toolsets. `messages`
 	// is a constant empty window: nothing here reads derived availability.
-	const manager = new ToolManager({
-		toolsets: sessionToolsets,
-		...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),
-		messages: () => [],
-	})
+	const makeManager = () =>
+		new ToolManager({
+			toolsets: sessionToolsets,
+			...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),
+			messages: () => [],
+		})
+	let manager = makeManager()
 	// Read per turn: computer use can be switched on after the session starts, and the host is
 	// only there from then.
 	const browserDesktopRouting = (): string | undefined =>
@@ -6409,6 +6511,7 @@ export async function createAgentSession(
 					elicitationHost.ask === undefined
 						? 'look'
 						: (options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask'),
+					options.browser?.browserAttachedToWindow !== undefined,
 				)
 			: undefined
 	// How to go about a web task, said only where the browser tools are
@@ -6925,6 +7028,7 @@ export async function createAgentSession(
 			const route = await pinnedResumeRoute(pinned, entry.sessionId, ownedSignal)
 			const resumeWebSearch = route ? routedWebSearch(route) : nativeWebSearch
 			const turnSkills = await turnSkillsFor(route?.model ?? model)
+			const skillOffered = liveManager().has(SKILL_TOOL_NAME)
 			// A turn parked on a question and resumed here belongs to a conversation
 			// whose skills had hooks: they are back before the parked call goes on.
 			await putSkillHooksBack(entry.sessionId, true)
@@ -6935,13 +7039,15 @@ export async function createAgentSession(
 			const curatedMemoryPrompt = composeMemoryPrompt(curatedMemory)
 			const environmentPrompt = composeEnvironmentPrompt({
 				...(await readEnvironmentFacts(cwd)),
+				tools: environmentTools,
 				additionalDirectories: [...directories],
 				...scratchpadFact(paths, entry.sessionId),
 				boundary: boundaryFor(false),
 				...(wsl ? { wsl } : {}),
-				skills: { save: hasSaveSkillTool },
-				monitorOff: options.monitorTool === false,
-				singleShot: options.monitorTimeoutCapMs !== undefined,
+				...skillEnvironmentFacts(skillOffered),
+				monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
+				singleShot:
+					waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
 				...(computerUseOffered() ? { computerUseOffer: true, ...computerUseFailureFact() } : {}),
 			})
 			const resumePlanPath =
@@ -6951,6 +7057,7 @@ export async function createAgentSession(
 			const systemPrompt = composeSessionSystemPrompt(
 				sessionPromptInput(
 					{
+						hostName: options.hostName,
 						browserDesktopRouting: browserDesktopRouting(),
 						browserWebTask,
 						palBlock: palPromptBlock(),
@@ -6969,7 +7076,7 @@ export async function createAgentSession(
 						outputStyle: options.outputStyle,
 						attribution: options.attribution,
 						planPath: resumePlanPath,
-						skillsOverflowNote: turnSkills.overflowNote,
+						skillsOverflowNote: skillOffered ? turnSkills.overflowNote : undefined,
 					},
 					{
 						permissionMode: permissionMode ?? options.permissionMode ?? 'auto',
@@ -7031,9 +7138,7 @@ export async function createAgentSession(
 								),
 								{ unattendedSandboxEscape },
 								screenPolicyFor(() => liveManager()),
-								options.planApproval && !options.ephemeral
-									? isPlanFileWrite(paths.planFile({ sessionId: entry.sessionId }), cwd)
-									: undefined,
+								resumePlanPath ? isPlanFileWrite(resumePlanPath, cwd) : undefined,
 								reviewExtras(
 									onAutoModeLimit ? { onClassifierLimit: onAutoModeLimit } : undefined,
 									liveManager(),
@@ -7068,7 +7173,7 @@ export async function createAgentSession(
 					...(screensConfig !== undefined ? { toolResultGuardrails: screensConfig } : {}),
 					pluginManager: pluginRuntime?.manager,
 					...(turnSkills.registry ? { skillRegistry: turnSkills.registry } : {}),
-					...(turnSkills.manifest ? { skills: turnSkills.manifest } : {}),
+					...(skillOffered && turnSkills.manifest ? { skills: turnSkills.manifest } : {}),
 					taskStore: turnTaskStore,
 					...(isClaimableTaskStore(turnTaskStore) ? { taskMember: TEAM_LEAD_NAME } : {}),
 					...(webCapability ? { web: webCapability } : {}),
@@ -7076,7 +7181,11 @@ export async function createAgentSession(
 					// A resumed turn re-registers the task tools; leaving them at
 					// the kernel's `deferred` default would hand the model a plan
 					// it started with active tools and can no longer update.
-					runtimeToolOverrides: runtimeToolOverridesFor(options.onlyTools, 'active'),
+					runtimeToolOverrides: runtimeToolOverridesFor(
+						options.onlyTools,
+						'active',
+						sessionToolsets,
+					),
 					...(subagentRuntime
 						? {
 								taskScheduler: await subagentRuntime.gatewayForTurn(entry.turnId),
@@ -7160,6 +7269,7 @@ export async function createAgentSession(
 					announceApprovalPolicyChange: false,
 					workingDirectory: cwd,
 					...(directories.length > 0 ? { additionalDirectories: [...directories] } : {}),
+					...(resumePlanPath ? { allowedFiles: [resumePlanPath] } : {}),
 					...escalation,
 					// No `onPermission`: there is nobody at a drainer's terminal, so a
 					// prompt would block the pass forever on a turn nobody is watching.
@@ -7245,12 +7355,23 @@ export async function createAgentSession(
 		systemNote,
 		extraSystem,
 		onQuestion,
+		onPlanExit,
+		bypassAvailable,
 	}: ResumePausedParams): AsyncIterable<AgentEvent> => {
 		// The resumed turn is asked by this call's person, not the one a finished send left
 		// in the holder; absent, the holder is untouched (the terminal's way).
 		if (onQuestion) {
 			currentOnQuestion = onQuestion
 			elicitationHost.ask = onQuestion
+		}
+		if (onPlanExit && options.planApproval && !options.ephemeral) {
+			currentPlanHost = {
+				mode: currentPermissionMode ?? (() => permissionMode ?? 'prompt'),
+				planPath: paths.planFile({ sessionId: scope.sessionId }),
+				approval: onPlanExit,
+				enter: undefined,
+				bypassAvailable: bypassAvailable ?? (() => false),
+			}
 		}
 		const queue: SessionEvent[] = []
 		let wake: (() => void) | undefined
@@ -7672,7 +7793,7 @@ export async function createAgentSession(
 		markFilesChanged: async (changed) => {
 			const seeded = fileObservations.get(scope.sessionId)
 			if (!seeded) return
-			const tracker = await seeded
+			const { tracker } = await seeded
 			for (const path of new Set(changed)) tracker.recordDriftObserved?.(path)
 		},
 		directories: sessionDirectories,
@@ -7991,10 +8112,47 @@ export async function createAgentSession(
 			return mcp.failed
 		},
 		mcpStatus: () => mcp.current(),
+		startApprovedProjectServer: (name, spec) => {
+			const additions = mcp.addServer?.(name, spec)
+			if (!additions?.length) return
+			toolsets.push(...additions)
+			sessionToolsets = sessionToolsetsWith(
+				eagerToolsWithDelegation(eagerToolNames, delegationOffered),
+			)
+			busySessionToolsets = undefined
+			const previous = manager
+			manager = makeManager()
+			previous.dispose()
+		},
+		retryMcpServer: async (name, spec) => {
+			let settled!: () => void
+			const done = new Promise<void>((resolve) => {
+				settled = resolve
+			})
+			const stop = mcp.onSettled((settledName) => {
+				if (settledName === name) settled()
+			})
+			try {
+				const additions = mcp.retryServer?.(name, spec)
+				if (!additions?.length) return
+				toolsets.push(...additions)
+				sessionToolsets = sessionToolsetsWith(
+					eagerToolsWithDelegation(eagerToolNames, delegationOffered),
+				)
+				busySessionToolsets = undefined
+				const previous = manager
+				manager = makeManager()
+				previous.dispose()
+				await done
+			} finally {
+				stop()
+			}
+		},
 		...(pluginRemote
 			? {
 					pluginRemoteStatus: () => pluginRemote.status(),
 					syncPluginServers: () => pluginRemote.sync(),
+					retryPluginMcpServer: (name: string) => pluginRemote.retryFailed(name),
 				}
 			: {}),
 		mcpActions: (review) =>
@@ -8078,6 +8236,7 @@ export async function createAgentSession(
 			...localSettingsIgnoreNotices,
 			...(legacyStateNotice ? [legacyStateNotice] : []),
 			...computerUseNotices,
+			...computerBackendNotices.splice(0),
 		],
 		rememberNote: (text, type) => saveTypedNote(memoryStore, text, type),
 		importCuratedNotes: async () =>
@@ -8170,16 +8329,11 @@ export async function createAgentSession(
 			const apps = await computerUseTool.appsOf(input)
 			const app = apps[0]
 			const consequence = computerUseTool.consequence(input)
-			// Browsers this call acts in that the engine will put its own question about: a host that
-			// draws an application card asks once, in the browser's words, instead of twice.
-			// Only a call that acts is asked about: looking is free (the tool decides).
-			const browserAsk = computerUseTool.browserAsk(input, apps)
 			return app || consequence
 				? {
 						...(app ? { app } : {}),
 						...(apps.length > 1 ? { apps } : {}),
 						...(consequence ? { consequence } : {}),
-						...(browserAsk.length > 0 ? { browserAsk } : {}),
 					}
 				: undefined
 		},
@@ -8213,6 +8367,8 @@ export async function createAgentSession(
 					// below builds a request, and let the session's tool list adopt a tool that
 					// has just been started.
 					await computerUseLive?.refresh()
+					for (const text of computerBackendNotices.splice(0))
+						yield { kind: 'computer-backend-notice', text }
 					liveManager()
 					let runToolsets: readonly Toolset[] = sessionToolsets
 					let runManager: ToolManager = manager
@@ -8368,6 +8524,7 @@ export async function createAgentSession(
 							autoRoute?.model ?? model,
 							workflowOffer ? [WORKFLOW_TOOL_NAME] : [],
 						)
+						const skillOffered = liveManager().has(SKILL_TOOL_NAME)
 						const turnProvider = autoRoute?.provider ?? providerForSession(turnScope.sessionId)
 						turnReadsImages = textOnlyModels.reads(turnProvider, autoRoute?.model ?? model)
 						turnModel = autoRoute?.model ?? model
@@ -8416,14 +8573,16 @@ export async function createAgentSession(
 						const environmentPrompt = composeEnvironmentPrompt(
 							{
 								...environmentFacts,
+								tools: environmentTools,
 								additionalDirectories: [...directories],
 								...scratchpadFact(paths, turnScope.sessionId),
 								boundary: boundaryFor(opts?.onPermission !== undefined, undefined),
 								...(wsl ? { wsl } : {}),
 								...(options.desktop ? { host: 'desktop' as const } : {}),
-								skills: { save: hasSaveSkillTool },
-								monitorOff: options.monitorTool === false,
-								singleShot: options.monitorTimeoutCapMs !== undefined,
+								...skillEnvironmentFacts(skillOffered),
+								monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
+								singleShot:
+									waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
 								...(computerUseOffered()
 									? { computerUseOffer: true, ...computerUseFailureFact() }
 									: {}),
@@ -8484,9 +8643,7 @@ export async function createAgentSession(
 							? await turnSkills.registry.load(WORKFLOW_AUTHORING_SKILL)
 							: undefined
 						const workflowGuidance =
-							workflowOffer && toolOnOffer(options.onlyTools, 'skill')
-								? workflowSkill?.skill.body
-								: undefined
+							workflowOffer && skillOffered ? workflowSkill?.skill.body : undefined
 						if (workflowOffer && workflowHost) {
 							const workflowToolset = toolset('workflow', [
 								workflowGuidance !== undefined
@@ -8511,6 +8668,7 @@ export async function createAgentSession(
 						const systemPrompt = composeSessionSystemPrompt(
 							sessionPromptInput(
 								{
+									hostName: options.hostName,
 									browserDesktopRouting: browserDesktopRouting(),
 									browserWebTask,
 									palBlock: palPromptBlock(),
@@ -8617,13 +8775,6 @@ export async function createAgentSession(
 						}
 						claimTurn(turnId)
 						const turnTaskStore = selectTaskStore(turnScope)
-						// The standing hypermode is told to the model through the same
-						// channel, so what was said is read back from the conversation.
-						// A host without the other reminders still gets this one while the
-						// mode is on.
-						// A conversation that was told "on" is still owed the exit text
-						// when the mode is off now, whatever the host feeds otherwise.
-						const turnHypermode = opts?.hypermode === true || hypermodeExitOwed(messages)
 						// Plan mode's instructions are the plan-mode reminder, sent
 						// whenever this turn has a plan file, so the cached system prompt
 						// does not change when the mode is toggled.
@@ -8656,6 +8807,7 @@ export async function createAgentSession(
 							...{
 								environment: () => ({
 									...environmentFacts,
+									tools: environmentTools,
 									// The sandbox does not have the folder (see the environment block).
 									...(sandbox.provider && sandbox.environment
 										? {}
@@ -8666,10 +8818,14 @@ export async function createAgentSession(
 									model: autoRoute?.model ?? model,
 								}),
 								interactive: opts?.onPermission !== undefined,
-								skills: () => ({
-									described: turnSkills.manifest ?? [],
-									nameOnly: turnSkills.overflow,
-								}),
+								...(skillOffered
+									? {
+											skills: () => ({
+												described: turnSkills.manifest ?? [],
+												nameOnly: turnSkills.overflow,
+											}),
+										}
+									: {}),
 								mcpInstructions: () => ({
 									servers: mcpInstructionServers(),
 									frame: frameMcpInstructions,
@@ -8695,10 +8851,15 @@ export async function createAgentSession(
 											: {}),
 									}
 								: {}),
-							changedFiles: async () => ({
-								tracker: await observationsFor(turnScope.sessionId, messages),
-								cwd,
-							}),
+							...(!sandbox.provider || sandboxWorkspace === 'working-directory'
+								? {
+										changedFiles: async () => ({
+											...(await observationsFor(turnScope.sessionId, messages)),
+											cwd,
+											...(sandbox.provider ? { roots: [cwd, ...directories], summary: true } : {}),
+										}),
+									}
+								: {}),
 							...(options.reminders
 								? { tasks: () => turnTaskStore.list({ sessionId: turnScope.sessionId }) }
 								: {}),
@@ -8794,7 +8955,7 @@ export async function createAgentSession(
 							}
 							for await (const event of runTurn({
 								provider: textOnlyModels.informing(turnProvider),
-								fileReadTracker: await observationsFor(turnScope.sessionId, messages),
+								fileReadTracker: (await observationsFor(turnScope.sessionId, messages)).tracker,
 								compactionConfig: {
 									...compactionConfigFor(options.compaction),
 									...(opts?.clearStaleToolResults
@@ -8852,6 +9013,7 @@ export async function createAgentSession(
 								...(options.handBack === true ? { handBack: true } : {}),
 								workingDirectory: cwd,
 								...(roots.length > 0 ? { additionalDirectories: roots } : {}),
+								...(planPath ? { allowedFiles: [planPath] } : {}),
 								escalation,
 								limits: turnLimits,
 								sandboxWorkspace,
@@ -8926,6 +9088,7 @@ export async function createAgentSession(
 								runtimeToolOverrides: runtimeToolOverridesFor(
 									options.onlyTools,
 									toolLoadingDeferred ? 'deferred' : 'active',
+									runToolsets,
 								),
 								onSessionEvent: (event) => {
 									// A model that refused an image: remember it, so the next turn
@@ -9222,6 +9385,7 @@ export function constructProvider(
 
 /** How the credential behind a provider was obtained, or undefined where nothing about limits can be said. */
 function limitsKindOf(id: ProviderId, det: DetectedProvider | null): LimitsKind | undefined {
+	if (det?.customEndpoint) return undefined
 	if (id === 'ollama' || id === 'lmstudio') return 'local'
 	if (id === 'codex') return 'sign-in'
 	if (id === 'anthropic') {
@@ -9239,6 +9403,13 @@ function constructBareProvider(
 	model: string,
 	context: { readonly sessionId?: string } = {},
 ): LLMProvider {
+	if (det?.customEndpoint) {
+		return ProviderRegistry.create({
+			type: 'http',
+			...endpointDriverConfig(det.customEndpoint, det.apiKey),
+			model,
+		}).provider
+	}
 	switch (id) {
 		case 'anthropic': {
 			const { endpoint } = resolveAnthropicEndpoint()
@@ -9376,7 +9547,7 @@ function constructBareProvider(
  * `publishedPrices` below is where value becomes presence.
  */
 export type ListedModel = Pick<ModelInfo, 'id' | 'name' | 'inputModalities'> &
-	Partial<Pick<ModelInfo, 'inputPrice' | 'outputPrice'>> & {
+	Partial<Pick<ModelInfo, 'inputPrice' | 'outputPrice' | 'speedTiers'>> & {
 		/** `false` when the driver carries the model with placeholder limits (Zen, until models.dev publishes them). */
 		readonly limitsVerified?: false
 		/** Zen only: the catalogue states a non-zero price, so the model needs an API key. */
@@ -9530,39 +9701,76 @@ export async function describeProviderReasoning(
 
 const readCatalogueCredential = createCurrentCredentialReader()
 
+/** Seams of `describeProviderModels`: how long it waits, where the last good list is kept, the clock. */
+export interface DescribeModelsOptions {
+	/** How long the live request may take; the side-call deadline when absent. */
+	readonly deadlineMs?: number
+	/** Where a good list is kept; the application home's file when absent, `null` for nowhere. */
+	readonly cache?: ModelListingCache | null | undefined
+	/** Let a one-shot caller finish saving before it exits. */
+	readonly awaitCacheWrite?: boolean
+	readonly now?: () => number
+}
+
+/** The last good list of a provider and account, if one was kept. Never throws. */
+export async function readCachedModelListing(
+	id: ProviderId,
+	det: DetectedProvider,
+	cache: ModelListingCache | undefined = defaultModelListingCache(),
+): Promise<CachedModelListing | undefined> {
+	try {
+		const found = await cache?.read(modelListingCacheKey(id, det))
+		if (!found) return undefined
+		return {
+			at: found.at,
+			models: found.models.filter((m) => isOfferableModel(id, m.id)),
+		}
+	} catch {
+		return undefined
+	}
+}
+
 /**
  * Ask a detected provider what models it has.
  *
- * Instantiates the provider and calls its optional `listModels()`, inside a 3s
- * race so a wedged local server or a slow catalog cannot stall the UI.
+ * Instantiates the provider and calls its optional `listModels()`, inside a bounded
+ * race (3s unless `deadlineMs` says otherwise) so a wedged local server cannot stall the UI.
+ * A good answer is kept in the application home for the next slow one.
  */
 export async function describeProviderModels(
 	id: ProviderId,
 	det: DetectedProvider,
 	signal?: AbortSignal,
+	options: DescribeModelsOptions = {},
 ): Promise<ModelListing> {
 	try {
 		signal?.throwIfAborted()
+		if (det.customEndpoint)
+			return { kind: 'ok', models: det.customEndpoint.models.map((id) => ({ id, name: id })) }
 		// constructProvider calls ProviderRegistry.create, which throws
 		// "Unsupported provider type" until the vendor package has registered
 		// itself. The turn path registers lazily via ensureRegistered; the
 		// listing path must do the same or every provider returns nothing.
 		await ensureRegistered(id)
 		signal?.throwIfAborted()
-		const models = await runPickerProviderOperation(signal, async (operationSignal) => {
-			// Renewal belongs to the same bounded operation as its catalogue.
-			const current = await readCatalogueCredential(det, operationSignal)
-			const provider = constructProvider(id, current, det.entry.defaultModel) as LLMProvider & {
-				listModelsStrict?(signal?: AbortSignal): Promise<ModelInfo[]>
-			}
-			if (typeof provider.listModelsStrict === 'function')
-				return provider.listModelsStrict(operationSignal)
-			if (typeof provider.listModels === 'function') return provider.listModels(operationSignal)
-			return undefined
-		})
+		const models = await runPickerProviderOperation(
+			signal,
+			async (operationSignal) => {
+				// Renewal belongs to the same bounded operation as its catalogue.
+				const current = await readCatalogueCredential(det, operationSignal)
+				const provider = constructProvider(id, current, det.entry.defaultModel) as LLMProvider & {
+					listModelsStrict?(signal?: AbortSignal): Promise<ModelInfo[]>
+				}
+				if (typeof provider.listModelsStrict === 'function')
+					return provider.listModelsStrict(operationSignal)
+				if (typeof provider.listModels === 'function') return provider.listModels(operationSignal)
+				return undefined
+			},
+			options.deadlineMs,
+		)
 		if (models === undefined) return { kind: 'unsupported' }
 
-		return {
+		const listing: ModelListing = {
 			kind: 'ok',
 			// A Zen id served with no known wire is listed by the driver for hosts
 			// that can name a protocol. This one cannot, so it is not offered.
@@ -9586,6 +9794,7 @@ export async function describeProviderModels(
 							// entitled to print that as a fact. Collapsing the two at this
 							// projection would put the lie back one layer up.
 							...publishedPrices(m),
+							...(m.speedTiers !== undefined ? { speedTiers: m.speedTiers } : {}),
 							// A model carried with placeholder limits publishes no window.
 							...((m as { limitsVerified?: unknown }).limitsVerified !== false &&
 							Number.isFinite(m.contextWindow) &&
@@ -9596,6 +9805,15 @@ export async function describeProviderModels(
 					),
 			),
 		}
+		// The picker can show the live list while it is being saved.
+		if (listing.models.length > 0) {
+			const cache = options.cache === undefined ? defaultModelListingCache() : options.cache
+			const saved = cache
+				?.write(modelListingCacheKey(id, det), listing.models, (options.now ?? Date.now)())
+				.catch(() => undefined)
+			if (options.awaitCacheWrite) await saved
+		}
+		return listing
 	} catch (err) {
 		if (signal?.aborted) throw signal.reason
 		if (err instanceof PickerProviderTimeoutError) return { kind: 'timeout' }
@@ -9978,6 +10196,8 @@ interface TurnParams {
 	readonly workingDirectory: string
 	/** See `QueryParams.additionalDirectories`. */
 	readonly additionalDirectories?: readonly string[]
+	/** See `QueryParams.allowedFiles`. */
+	readonly allowedFiles?: readonly string[]
 	/** See `QueryParams.outsideRootAccess` and `QueryParams.sandboxEscape`. */
 	readonly escalation?: {
 		readonly outsideRootAccess: 'refuse' | 'review'
@@ -10083,6 +10303,7 @@ async function* runTurn({
 	workingDirectory,
 	limits,
 	additionalDirectories,
+	allowedFiles,
 	escalation,
 	sandboxWorkspace,
 	rules,
@@ -10257,6 +10478,7 @@ async function* runTurn({
 			...(completionInbox ? { completionInbox } : {}),
 			workingDirectory,
 			...(additionalDirectories?.length ? { additionalDirectories } : {}),
+			...(allowedFiles?.length ? { allowedFiles } : {}),
 			...(escalation ?? {}),
 			// The exemption reads `tools` at decision time, so it sees the task
 			// tools `query()` registers deferred below and any tool server that

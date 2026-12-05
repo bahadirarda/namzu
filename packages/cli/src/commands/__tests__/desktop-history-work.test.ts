@@ -43,12 +43,13 @@ afterEach(() => {
 	vi.unstubAllEnvs()
 	removeTempDir(root)
 })
-async function fixture() {
+async function fixture(deps: Partial<AcpRuntimeDependencies> = {}) {
 	const runtime = createCliAcpRuntime(
 		{ config: {}, formatter: { name: 'text', print() {}, info() {}, error() {} } },
 		{
 			decideTrust: decideHeadlessTrust,
 			resolveSession: async (sessionId: string) => ({ sessionId }),
+			...deps,
 		} as unknown as AcpRuntimeDependencies,
 	)
 	const host = createDesktopHostExtensions(runtime, cwd)
@@ -60,6 +61,7 @@ async function fixture() {
 	if (!lease) throw new Error('Expected fixture writer')
 	return {
 		state,
+		runtime,
 		sessionId,
 		log,
 		lease,
@@ -428,7 +430,7 @@ it('keeps folded replacements and compaction authoritative without resurrecting 
 	}
 })
 
-it('projects paused, resumed incomplete and failed boundaries without returning the private reason or checkpoint', async () => {
+it('projects paused, resumed incomplete and failed boundaries with the failure message and without the private pause reason or checkpoint', async () => {
 	const f = await fixture()
 	try {
 		const { turnId } = await begin(f.log, f.lease)
@@ -449,11 +451,32 @@ it('projects paused, resumed incomplete and failed boundaries without returning 
 		await finish(f.log, f.lease, turnId, 'failed')
 		const failed = await f.history()
 		expect(failed.work?.turns).toMatchObject([
-			{ status: 'failed', reason: 'error', durationMs: 4321 },
+			{ status: 'failed', reason: 'error', error: 'PRIVATE_PROVIDER_ERROR', durationMs: 4321 },
 		])
 		expect(JSON.stringify(paused)).not.toContain(checkpointId)
 		expect(JSON.stringify(paused)).not.toContain('PRIVATE_')
-		expect(JSON.stringify(failed)).not.toContain('PRIVATE_')
+		expect(JSON.stringify(failed)).not.toContain('PRIVATE_DECISION')
+	} finally {
+		await f.close()
+	}
+})
+
+it('keeps a provider error when going on closes the paused turn as abandoned', async () => {
+	const f = await fixture()
+	try {
+		const { turnId } = await begin(f.log, f.lease)
+		const error = 'The subscription refresh token is no longer usable. Sign in again with /login.'
+		await f.log.append(f.lease, {
+			type: 'turn_paused',
+			turnId,
+			reason: error,
+			checkpointId: generateCheckpointId(),
+			failure: { code: 'credentials', message: error, retryable: false },
+		})
+		await f.log.abandonTurn(f.lease, turnId, 'Closed so a new message can start.')
+		expect((await f.history()).work?.turns).toMatchObject([
+			{ turnId, status: 'failed', reason: 'abandoned', error },
+		])
 	} finally {
 		await f.close()
 	}
@@ -850,6 +873,92 @@ it('hands back what the turn changed and what checked it, in the terminal wordin
 			{ verdict: 'failing', line: 'Changed 1 file this turn · npm test failed', changed: 1 },
 			undefined,
 		])
+	} finally {
+		await f.close()
+	}
+})
+
+it('starts a fresh turn from the journal without appending another user message', async () => {
+	const send = vi.fn(async function* () {
+		yield { kind: 'done', stopReason: 'end_turn' } as const
+	})
+	const model = {
+		hasProvider: true,
+		errorHint: null,
+		mcpFailed: [],
+		imageAttachmentsSupported: false,
+		send,
+		close: async () => {},
+	}
+	const f = await fixture({
+		probe: async () => ({
+			preferences: { version: 3, providers: [{ id: 'openai' }], subagents: { active: [] } },
+			needsRepickReason: null,
+			credentialGap: null,
+			detected: [],
+		}),
+		resolveProjectContext: (ctx) => ctx,
+		createSession: (async () => model) as unknown as AcpRuntimeDependencies['createSession'],
+	})
+	try {
+		const turnId = generateTurnId()
+		const userMessageId = generateMessageId()
+		const prompt = 'Retry İstanbul 🐈 東京'
+		await f.log.beginTurn(f.lease, {
+			turnId,
+			userMessageId,
+			config: { model: 'fixture', timeoutMs: 0, tokenBudget: 0 },
+		})
+		await f.log.append(f.lease, {
+			type: 'message',
+			turnId,
+			messageId: userMessageId,
+			role: 'user',
+			content: createUserMessage(prompt, [
+				{ type: 'image', mediaType: 'image/png', data: 'aW1hZ2U=' },
+			]),
+		})
+		await finish(f.log, f.lease, turnId, 'failed')
+
+		const retry = () =>
+			f.runtime.repeatFailedPrompt?.({
+				sessionId: f.sessionId,
+				cwd,
+				prompt: '',
+				onEvent: () => {},
+				signal: new AbortController().signal,
+				ask: async () => ({ kind: 'approve' }),
+				filesystem: undefined,
+				history: [],
+			})
+		await expect(retry()).rejects.toThrow('This model cannot receive images.')
+		expect(send).not.toHaveBeenCalled()
+		model.imageAttachmentsSupported = true
+		await expect(retry()).resolves.toMatchObject({ stopReason: 'end_turn' })
+		expect(send).toHaveBeenCalledWith(
+			[],
+			expect.objectContaining({
+				typedInput: prompt,
+				origin: { protocol: 'desktop', externalTurnId: `retry:${userMessageId}` },
+			}),
+		)
+		const retriedTurnId = generateTurnId()
+		await f.log.beginTurn(f.lease, {
+			turnId: retriedTurnId,
+			userMessageId: generateMessageId(),
+			origin: { protocol: 'desktop', externalTurnId: `retry:${userMessageId}` },
+			config: { model: 'fixture', timeoutMs: 0, tokenBudget: 0 },
+		})
+		await answer(f.log, f.lease, retriedTurnId)
+		await finish(f.log, f.lease, retriedTurnId)
+		const history = await f.history()
+		expect(history.messages.filter((row) => row.role === 'user')).toHaveLength(1)
+		expect(history.work?.turns.at(-1)).toMatchObject({
+			turnId: retriedTurnId,
+			userMessageId,
+			repeated: true,
+			status: 'completed',
+		})
 	} finally {
 		await f.close()
 	}

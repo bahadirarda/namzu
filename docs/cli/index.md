@@ -93,6 +93,7 @@ The operator application.
 * [namzu drain](drain.md) - One bounded pass that continues parked turns another process left behind, through the session index and each session's lease.
 * [Session task context](task-context.md) - Bounded reminders of a session's open tasks and those closed in the current turn, scope and research boundaries.
 * [Google accounts and model access](google.md) - Existing Gemini CLI Google sign-in, explicit API-key routing and read-only credential refresh.
+* [A slow model list](model-listing.md) - What the model picker and providers list do when a provider's live model list is slow or fails: the saved list, the refresh marker, the Ctrl+R retry.
 * [The model catalogue refresh](model-catalogue.md) - How every launch refreshes the Zen and Zen Go model catalogue in the background, the last-good copy, what a failure keeps, and the modelCatalogueRefresh key that turns it off.
 * [When a model declines to answer](model-refusal.md) - What the terminal and namzu exec say when a model declines a message, the one automatic retry on another model and that model kept for the conversation, and the refusalFallback key that turns the swap off.
 * [The small model for side jobs](small-model.md) - The smallModel key and how a side job picks its model, conversation titles written by it, the answer web_fetch extracts, and why it never blocks or fails a turn and is counted on the turn's ledger.
@@ -123,4 +124,5 @@ The operator application.
 * [Record your screen in Desktop](desktop-record-your-screen.md) - Windows only: a recording of pictures, the controls you use, ordinary text and optional voice kept in memory, the chooser and pill, the limits, the review sheet, how it becomes a message and a skill through the save card, the Privacy settings and the antivirus note.
 * [Extensions in Desktop](desktop-extensions.md) - Settings, Extensions: one row for each extension and its own screen, the notice screen, What is collected, the pages an extension draws in the main pane, where its tray mark belongs and the namzu/extensions methods.
 * [Releasing by hand](releasing.md) - `pnpm release local` and `pnpm release desktop`: the checks, the gate record, signing in to npm, dry runs, the Windows packaging step and the feed upload.
+* [macOS test coverage](macos-ci.md) - When the advisory workflow runs and how it isolates test state.
 * [Keyboard shortcuts file](keybindings.md) - Rebind or unbind terminal shortcuts in keybindings.json, with chords, reload on save, reserved keys, `/keybindings` and every action id.

@@ -8,6 +8,7 @@ import {
 	availableEngineUpdates,
 	engineAnnouncement,
 	engineBadge,
+	engineCheckNote,
 	engineRowView,
 	engineToastText,
 	engineUpdateNote,
@@ -90,6 +91,67 @@ describe('a row of Settings ▸ Updates', () => {
 		expect(silent.status).toBe('Version unknown')
 		expect(silent.note).toBe('Codex CLI didn\u2019t answer when asked for its version.')
 		expect(JSON.stringify([engineRowView(unknown), silent])).not.toContain('offline')
+	})
+	it('words a failed check by what went wrong and flags only a network failure as unreachable', () => {
+		const unknown: EngineUpdateItem = { ...codex, status: 'unknown', latest: undefined }
+		const now = 10_000_000
+		const network = engineRowView(unknown, {
+			failure: { kind: 'network', at: now },
+			checkedAt: now - 2 * 3_600_000,
+			now,
+		})
+		expect(network).toMatchObject({
+			status: 'Could not check',
+			note: 'Last checked 2 hours ago.',
+			unreachable: true,
+		})
+		expect(network.serverError).toBeUndefined()
+		for (const kind of ['http', 'invalid'] as const) {
+			const view = engineRowView(unknown, { failure: { kind, at: now }, now })
+			expect(view).toMatchObject({ status: 'Could not check', serverError: true })
+			expect(view.unreachable).toBeUndefined()
+		}
+	})
+	it('shows an answer older than a week with its date instead of Could not check', () => {
+		const now = 20 * 86_400_000
+		const view = engineRowView(
+			{
+				...codex,
+				status: 'unknown',
+				latest: undefined,
+				lastKnown: { version: '0.162.0', checkedAt: now - 9 * 86_400_000 },
+			},
+			{ failure: { kind: 'network', at: now }, now },
+		)
+		expect(view).toMatchObject({
+			status: 'Newest known: 0.162.0',
+			note: 'Last checked 9 days ago.',
+		})
+		expect(view.unreachable).toBeUndefined()
+	})
+	it('words the note above the rows by kind and adds the last good time', () => {
+		const now = 10_000_000
+		const state = (over: Partial<EngineUpdatesState>): EngineUpdatesState => ({
+			items: [codex],
+			checking: false,
+			...over,
+		})
+		expect(engineCheckNote(state({}), now)).toBeUndefined()
+		expect(engineCheckNote(state({ checkFailure: { kind: 'network', at: now } }), now)).toBe(
+			'Namzu can\u2019t reach the update server. Check your connection and choose Check for updates.',
+		)
+		expect(
+			engineCheckNote(
+				state({
+					checkFailure: { kind: 'http', at: now, status: 500 },
+					checkedAt: now - 3 * 3_600_000,
+				}),
+				now,
+			),
+		).toBe('The update server answered with an error. Try again later. Last checked 3 hours ago.')
+		expect(engineCheckNote(state({ checkFailure: { kind: 'invalid', at: now } }), now)).toContain(
+			'answered with an error',
+		)
 	})
 	it('shows a signed-out engine as signed out, not offline, and offers a terminal', () => {
 		const unknown: EngineUpdateItem = { ...codex, status: 'unknown', latest: undefined }

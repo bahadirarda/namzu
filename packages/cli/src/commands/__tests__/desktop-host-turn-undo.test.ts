@@ -1,8 +1,17 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { asSessionId, generateSessionId, generateTurnId } from '@namzu/sdk'
+import {
+	MockLLMProvider,
+	ProviderRegistry,
+	asSessionId,
+	createUserMessage,
+	generateSessionId,
+	generateTurnId,
+} from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { git } from '../../__fixtures__/git-repo.js'
+import { recordTurn } from '../../__fixtures__/session-log.js'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { FileCheckpointStore } from '../../checkpoints/store.js'
 import {
@@ -11,6 +20,7 @@ import {
 	startConversation,
 } from '../../integrations/sessions/store.js'
 import { decideHeadlessTrust } from '../../permissions/headless-trust.js'
+import { createAgentSession } from '../../tui/agent.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
 
@@ -48,7 +58,10 @@ function fakeSession(extra: Record<string, unknown> = {}) {
 	}
 }
 
-function runtime(createSession = vi.fn(async () => fakeSession())) {
+function runtime(
+	createSession = vi.fn(async () => fakeSession()),
+	realSession?: AcpRuntimeDependencies['createSession'],
+) {
 	const owner = createCliAcpRuntime(
 		{ config: {}, formatter: { name: 'text', print: () => {}, info: () => {}, error: () => {} } },
 		{
@@ -61,7 +74,7 @@ function runtime(createSession = vi.fn(async () => fakeSession())) {
 				detected: [{ entry: { id: 'zen', label: 'Zen', defaultModel: 'm' }, apiKey: 'synthetic' }],
 				needsRepickReason: null,
 			}),
-			createSession,
+			createSession: realSession ?? createSession,
 			decideTrust: decideHeadlessTrust,
 			resolveProjectContext: (ctx: unknown) => ctx,
 			resolveSession: async (sessionId: string) => ({ sessionId: asSessionId(sessionId) }),
@@ -95,6 +108,66 @@ async function editedConversation() {
 }
 
 describe('namzu/turns/undo-*', () => {
+	it('previews and undoes a shell edit produced by a model turn', async () => {
+		git(cwd, 'init', '-q')
+		const file = join(cwd, 'command.txt')
+		writeFileSync(file, 'before')
+		git(cwd, 'add', '--', 'command.txt')
+		const provider = new MockLLMProvider({
+			nextTurn: (request) => {
+				if (request.tools?.some((tool) => tool.function.name === 'bash')) {
+					const called = request.messages.some((message) => message.role === 'tool')
+					if (!called)
+						return {
+							toolCalls: [
+								{
+									id: 'shell-edit',
+									name: 'bash',
+									args: { command: 'printf after > command.txt' },
+								},
+							],
+						}
+				}
+				return { text: 'Finished.' }
+			},
+		})
+		vi.spyOn(ProviderRegistry, 'create').mockReturnValue({ provider } as never)
+		const { owner, host } = runtime(undefined, (prefs, providers, options) =>
+			createAgentSession(prefs, providers, { ...options, sandbox: { enabled: false } }),
+		)
+		const state = await openSessions(cwd)
+		const sessionId = await startConversation(state)
+		try {
+			await owner.gateway.prompt({
+				sessionId,
+				cwd,
+				prompt: 'Update command.txt',
+				signal: new AbortController().signal,
+				onEvent: () => {},
+				ask: async () => ({ kind: 'approve' }),
+				history: [],
+				filesystem: undefined,
+			})
+			expect(readFileSync(file, 'utf8')).toBe('after')
+			const status = await host['namzu/turns/undo-status']!({ sessionId })
+			expect(status).toMatchObject({ turns: [{ files: 1, uncoveredShell: false }] })
+			const { turnId } = (status as { turns: { turnId: string }[] }).turns[0]!
+			const preview = await host['namzu/turns/undo-preview']!({ sessionId, turnId })
+			expect(preview).toMatchObject({
+				files: [{ path: file, action: 'restore', source: 'shell' }],
+			})
+			const { planToken } = preview as { planToken: string }
+			expect(await host['namzu/turns/undo']!({ sessionId, turnId, planToken })).toMatchObject({
+				status: 'undone',
+				files: { [file]: 'restored' },
+			})
+			expect(readFileSync(file, 'utf8')).toBe('before')
+		} finally {
+			await owner.close()
+			closeSessions(state)
+		}
+	})
+
 	it('reads status of a reopened conversation without building a runtime session', async () => {
 		const { owner, host, createSession } = runtime()
 		const f = await editedConversation()
@@ -500,6 +573,105 @@ describe('undo beside a live conversation', () => {
 		} finally {
 			closeSessions(f.state)
 			await f.owner.close()
+		}
+	})
+})
+
+describe('turn redo and rewind methods', () => {
+	it('validates requests and project ownership before planning or restoring', async () => {
+		const f = await editedConversation()
+		const { host, owner } = runtime()
+		const base = { sessionId: f.sessionId, turnId: f.turnId }
+		try {
+			await expect(host['namzu/turns/redo-preview']!({ ...base, force: true })).rejects.toThrow(
+				'only',
+			)
+			await expect(
+				host['namzu/turns/redo-preview']!({ ...base, turnId: '../escape' }),
+			).rejects.toThrow()
+			await expect(host['namzu/turns/redo']!({ ...base, planToken: 1 })).rejects.toThrow(
+				'planToken',
+			)
+			await expect(
+				host['namzu/turns/redo']!({ ...base, planToken: 'token', resolutions: {} }),
+			).rejects.toThrow('only')
+			await expect(
+				host['namzu/turns/redo-preview']!({ ...base, sessionId: generateSessionId() }),
+			).rejects.toThrow()
+			await expect(
+				host['namzu/turns/rewind']!({ sessionId: f.sessionId, userOrdinal: -1, expectedText: '' }),
+			).rejects.toThrow('Invalid')
+			await expect(
+				host['namzu/turns/rewind']!({
+					sessionId: f.sessionId,
+					userOrdinal: 0,
+					expectedText: 'stale',
+				}),
+			).rejects.toThrow('selected prompt')
+			expect(readFileSync(f.file, 'utf8')).toBe('v1')
+		} finally {
+			await owner.close()
+			closeSessions(f.state)
+		}
+	})
+
+	it('restores changed files from the selected durable prompt onward', async () => {
+		const f = await editedConversation()
+		const { host, owner, createSession } = runtime()
+		const laterTurn = generateTurnId()
+		const prompt = 'Change the file again'
+		const store = new FileCheckpointStore(
+			f.state.paths.fileHistory({ sessionId: f.sessionId }),
+			cwd,
+		)
+		try {
+			await recordTurn(f.state, f.sessionId, [createUserMessage('change a')], { turnId: f.turnId })
+			await recordTurn(f.state, f.sessionId, [createUserMessage(prompt)], { turnId: laterTurn })
+			await store.open()
+			store.beginTurn(prompt, laterTurn, { promptOrdinal: 1 })
+			await edit(store, laterTurn, f.file, 'v2')
+			await store.release()
+
+			expect(
+				await host['namzu/turns/rewind']!({
+					sessionId: f.sessionId,
+					userOrdinal: 1,
+					expectedText: prompt,
+				}),
+			).toEqual({ changed: 1, kept: 0, uncovered: false })
+			expect(readFileSync(f.file, 'utf8')).toBe('v1')
+			expect(createSession).not.toHaveBeenCalled()
+		} finally {
+			await store.release()
+			await owner.close()
+			closeSessions(f.state)
+		}
+	})
+
+	it('replays a cold reply only with its redo token', async () => {
+		const f = await editedConversation()
+		const { host, owner, createSession } = runtime()
+		const base = { sessionId: f.sessionId, turnId: f.turnId }
+		try {
+			const undo = (await host['namzu/turns/undo-preview']!(base)) as { planToken: string }
+			await host['namzu/turns/undo']!({ ...base, planToken: undo.planToken })
+			expect(await host['namzu/turns/redo']!({ ...base, planToken: undo.planToken })).toMatchObject(
+				{
+					status: 'plan-changed',
+					files: {},
+				},
+			)
+			const redo = (await host['namzu/turns/redo-preview']!(base)) as { planToken: string }
+			expect(await host['namzu/turns/redo']!({ ...base, planToken: redo.planToken })).toMatchObject(
+				{
+					status: 'applied',
+				},
+			)
+			expect(readFileSync(f.file, 'utf8')).toBe('v1')
+			expect(createSession).not.toHaveBeenCalled()
+		} finally {
+			await owner.close()
+			closeSessions(f.state)
 		}
 	})
 })

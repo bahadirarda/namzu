@@ -30,6 +30,11 @@ export interface EngineUpdateItem {
 	status: EngineUpdateStatus
 	/** When the registry was last asked, in milliseconds since the epoch. */
 	checkedAt?: number
+	/**
+	 * The last answer the registry gave when it is older than a week: shown with its date, never
+	 * announced as news, and never the reason for a badge. Absent while `latest` is set.
+	 */
+	lastKnown?: { version: string; checkedAt: number }
 	/** True when no program was found at all. */
 	missing?: boolean
 	/** Where the program was found. */
@@ -66,8 +71,27 @@ export interface KernelNewer {
 	engine?: string
 }
 
+/** Why a registry question got no version: the network, an error answer, or an answer that is not a release. */
+export type RegistryFailureKind = 'network' | 'http' | 'invalid'
+
+/** What one registry question came back with. */
+export type RegistryAnswer =
+	| { ok: true; version: string }
+	| { ok: false; kind: RegistryFailureKind; status?: number }
+
+/** The last check that got no answer for some program; cleared by a check that answered for all. */
+export interface EngineCheckFailure {
+	kind: RegistryFailureKind
+	/** When the check ended, in milliseconds since the epoch. */
+	at: number
+	/** The HTTP status, for `http`. */
+	status?: number
+}
+
 export interface EngineUpdatesState {
 	items: EngineUpdateItem[]
+	/** Set while the latest check could not get an answer; the previous good answers stay. */
+	checkFailure?: EngineCheckFailure
 	/** A check is running now. */
 	checking: boolean
 	/** When the last check finished (any item), for "Last checked". */

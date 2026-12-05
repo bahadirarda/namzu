@@ -84,6 +84,7 @@ import {
 	removeNote,
 } from '../../schedule/store/notes.js'
 import { nextFireOf, readState, restartFailureStreak } from '../../schedule/store/state.js'
+import { storedScheduleTimeZone } from '../../schedule/time-zone.js'
 import type { ScheduleJob, SourceConversationDelivery } from '../../schedule/types.js'
 import { visibleScheduleMessage } from '../../schedule/visible-source.js'
 import { CLI_VERSION } from '../../version.js'
@@ -141,7 +142,7 @@ function jobPermissionLayers(job: ScheduleJob, home: string) {
 
 /** A job as the tool reports it; `here` when it runs in the session's folder, which alone shows its prompt. */
 function summary(job: ScheduleJob, here: boolean, home: string): ScheduleJobSummary {
-	const tz = job.schedule.kind === 'cron' ? job.schedule.tz : hostTimeZone()
+	const tz = storedScheduleTimeZone(job.schedule) ?? hostTimeZone()
 	const paths = schedulePaths(home)
 	const state = readState(paths, job.id)
 	// A run's words belong to its folder: another folder's output stays out of this session's context.
@@ -309,7 +310,7 @@ export function updateRequest(
 				`a time zone changes only a cron schedule, and "${current.name}" is not one; give when as well.`,
 			)
 	}
-	const tz = changes.tz ?? cron?.tz
+	const tz = changes.tz ?? storedScheduleTimeZone(current.schedule)
 	const dirs = current.permissions.additionalDirectories
 	const kept = dirs && dirs.length > 0 ? { additionalDirectories: [...dirs] } : {}
 	const proposed = changes.permissions
@@ -562,7 +563,7 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			...(job.script ? { script: job.script } : {}),
 			...(job.gate ? { gate: job.gate } : {}),
 			schedule: describeSchedule(job.schedule, {
-				tz: job.schedule.kind === 'cron' ? job.schedule.tz : hostTimeZone(),
+				tz: storedScheduleTimeZone(job.schedule) ?? hostTimeZone(),
 			}),
 			...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
 			nextFireTimes: upcomingFireTimes(job.schedule, now, 3).map((t) => t.toISOString()),
@@ -591,12 +592,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 				? {}
 				: {
 						model: `${job.model.provider}${job.model.model ? `/${job.model.model}` : ''}`,
-						credentialSource: await credentialText(job.model.provider),
+						credentialSource:
+							ui.surface === 'desktop'
+								? 'The scheduler looks up the credential when the task runs.'
+								: await credentialText(job.model.provider),
 					}),
 			warnings,
 		}
 		return { preview, policy }
 	}
+	const DESKTOP_NOTE =
+		'Tasks run while Namzu is open, including in the tray. The optional schedule service can run them when Namzu is closed.'
 	const NOT_INSTALLED_NOTE =
 		'No scheduler is installed on this machine, so the job does not run until the operator runs `namzu schedule service install`. Tell them; do not say it will run.'
 	const paths = () => schedulePaths(ui.home())
@@ -760,13 +766,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 			history(job, 'created')
 			// A job with no scheduler to run it does nothing, and the model's
 			// "done" said nothing about that.
-			const installed = readManifest(paths()) !== undefined
+			const schedulerAvailable = ui.surface === 'desktop' || readManifest(paths()) !== undefined
 			ui.say(
-				`Scheduled job ${job.name} created${options.paused ? ' (paused)' : ''}. /schedule lists it.${installed ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
+				`Scheduled job ${job.name} created${options.paused ? ' (paused)' : ''}. /schedule lists it.${schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
 			)
 			return {
 				name: job.name,
-				...(installed ? {} : { note: NOT_INSTALLED_NOTE }),
+				...(ui.surface === 'desktop'
+					? { note: DESKTOP_NOTE }
+					: schedulerAvailable
+						? {}
+						: { note: NOT_INSTALLED_NOTE }),
 			}
 		},
 
@@ -887,13 +897,17 @@ export function createScheduleToolHost(ui: ScheduleUi): ScheduleToolHost {
 				by: 'tool',
 				changes: entry.changes,
 			})
-			const installed = readManifest(paths()) !== undefined
+			const schedulerAvailable = ui.surface === 'desktop' || readManifest(paths()) !== undefined
 			ui.say(
-				`Scheduled job ${next.name} changed (${next.state}); it keeps its history. /schedule shows it.${installed ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
+				`Scheduled job ${next.name} changed (${next.state}); it keeps its history. /schedule shows it.${schedulerAvailable ? '' : ' The scheduler is not installed, so it does not run until you install it: namzu schedule service install.'}`,
 			)
 			return {
 				name: next.name,
-				...(installed ? {} : { note: NOT_INSTALLED_NOTE }),
+				...(ui.surface === 'desktop'
+					? { note: DESKTOP_NOTE }
+					: schedulerAvailable
+						? {}
+						: { note: NOT_INSTALLED_NOTE }),
 			}
 		},
 

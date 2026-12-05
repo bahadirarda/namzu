@@ -8,11 +8,17 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { unfinishedReply } from '../shared/history-work.js'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
-import { type ActivityActions, ActivityActionsContext } from './activity-actions.js'
+import {
+	type ActivityActions,
+	ActivityActionsContext,
+	type DelegationActions,
+} from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
-import { providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
+import { AttachmentSessionContext } from './attachment-picture.js'
+import { describeFailure, providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs } from './output-card.js'
@@ -23,6 +29,7 @@ import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
 import { isTaskEntry, latestPlanTurn, planSummary } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
+import { useSavedToolOutput } from './saved-tool-output.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
@@ -52,6 +59,7 @@ import {
 	liveStep,
 	liveStepMs,
 	narrationBeingWritten,
+	slowStepLabel,
 	transcriptEntryKey,
 	turnActiveMs,
 	turnActivityLabel,
@@ -61,6 +69,7 @@ import {
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { type TurnChanges, turnChanges, turnUndo } from './turn-changes.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
+import { TurnRecovery } from './turn-recovery.js'
 import { TurnResultLine } from './turn-result-line.js'
 import { turnResultModel } from './turn-result-model.js'
 import { Button } from './ui/button.js'
@@ -171,7 +180,7 @@ function Entry({
 				direction={timeRoleOf(message.role)}
 				focusable
 			>
-				{message.role === 'assistant' && message.text.trim() && settled && action}
+				{(message.role === 'user' || (message.text.trim() && settled)) && action}
 			</MessageFooter>
 		</Message>
 	) : null
@@ -474,7 +483,7 @@ function TurnActivity({
 	const step = liveLine ? liveStep(thread, entries) : undefined
 	// A finished turn's line says what the work was, then the time apart from it.
 	const fold = ownsTurnSummary && !live && !liveLine ? foldParts(thread, turn) : undefined
-	const label = liveLine
+	const baseLabel = liveLine
 		? (step?.label ?? stage?.text ?? 'Working')
 		: ownsTurnSummary
 			? live
@@ -497,6 +506,7 @@ function TurnActivity({
 	const elapsed = activeMs === undefined ? undefined : elapsedLabel(activeMs)
 	// The step on its own clock, beside the total; a wait for the person has none.
 	const stepMs = liveLine && step?.state !== 'waiting' ? liveStepMs(thread, now) : undefined
+	const label = slowStepLabel(baseLabel, stepMs, step?.state === 'running')
 	const savedTime = ownsTurnSummary
 		? (thread.turns[turn]?.startedTime ??
 			(thread.turns[turn]?.startedAt === undefined
@@ -508,9 +518,14 @@ function TurnActivity({
 		!live &&
 		thread.turns[turn]?.recordedDurationMs !== undefined &&
 		thread.turns[turn]?.startedAt === undefined
+	const delegatedWork =
+		live &&
+		entries.some(
+			(entry) => entry.kind === 'tool' && thread.tools[entry.id]?.childStatus === 'running',
+		)
 	const blockOpen = workBlockOpen(
 		controlled ? savedOpen : chosenOpen,
-		live && !answered && (attentionNow.length > 0 || badStep),
+		live && !answered && (attentionNow.length > 0 || badStep || delegatedWork),
 	)
 	const setBlockOpen = (open: boolean) => {
 		if (disclosureKey && onWorkDisclosureChange) onWorkDisclosureChange(disclosureKey, open)
@@ -558,11 +573,8 @@ function TurnActivity({
 							/>
 						)}
 						<PhaseLabel label={label} animate={animate} />
-						{stepMs !== undefined && elapsedLabel(stepMs) !== elapsed && (
-							<span className="turn-activity-step" data-live-step-clock="">
-								{elapsedLabel(stepMs)}
-							</span>
-						)}
+						{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
+						    step has no clock of its own. */}
 						{elapsed && (
 							<span className="turn-activity-elapsed">
 								{liveLine ? `· ${elapsed}` : `for ${elapsed}`}
@@ -690,13 +702,16 @@ function LiveStatus({
 }) {
 	const phase = threadPhase(thread)
 	// With no work header above it, a running action is named in the status itself.
-	const label =
+	const step =
 		phase === 'tools' && !visuallyHidden
-			? (liveStep(
+			? liveStep(
 					thread,
 					thread.timeline.filter((entry) => entry.turn === thread.turn),
-				)?.label ?? livePhaseLabel(thread))
-			: livePhaseLabel(thread)
+				)
+			: undefined
+	const stepMs = liveStepMs(thread, now)
+	const baseLabel = step?.label ?? livePhaseLabel(thread)
+	const label = baseLabel && slowStepLabel(baseLabel, stepMs, step?.state === 'running')
 	const provider = useContext(ProviderNameContext)
 	const wait = thread.running && thread.stopReason === undefined ? thread.providerWait : undefined
 	const retained = useRef(label)
@@ -706,12 +721,6 @@ function LiveStatus({
 		if (label) retained.current = label
 	}, [label])
 	const total = turnActiveMs(thread, thread.turn, now)
-	const stepMs = liveStepMs(thread, now)
-	// While the first step is the whole turn so far, its clock is the total's twin: show one.
-	const stepClock =
-		stepMs === undefined || (total !== undefined && elapsedLabel(stepMs) === elapsedLabel(total))
-			? undefined
-			: elapsedLabel(stepMs)
 	if (wait)
 		return (
 			<output className="working working-wait" aria-live="polite" data-transcript-phase="working">
@@ -739,11 +748,6 @@ function LiveStatus({
 			<span className="working-label transcript-phase-label" aria-hidden="true">
 				<span className="transcript-phase-text">{label ?? retained.current}</span>
 			</span>
-			{stepClock !== undefined && !visuallyHidden && (
-				<span className="working-step" aria-hidden="true" data-live-step-clock="">
-					{stepClock}
-				</span>
-			)}
 			{total !== undefined && showElapsed && !visuallyHidden && (
 				<span className="working-elapsed" aria-hidden="true">
 					{elapsedLabel(total)}
@@ -754,7 +758,10 @@ function LiveStatus({
 }
 
 interface TurnGroupProps {
+	sessionId?: string
+	readSavedOutput?: ActivityActions['readSavedOutput']
 	thread: ThreadState
+	delegation?: DelegationActions
 	group: ReturnType<typeof transcriptTurns>[number]
 	/** Entry key to the time of the date separator drawn above that entry. */
 	separators: Record<string, number>
@@ -774,11 +781,12 @@ interface TurnGroupProps {
 	undoKept?: Record<string, number>
 	/** Absent when the caller offers nothing to do; the same function for the life of the transcript. */
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
-	onOpenTurnChanges?: (path?: string) => void
+	onOpenTurnChanges?: (path: string | undefined, turn: number) => void
 	onOpenChangedFile?: (path: string) => void
 	/** Leads from a "sent to a Pal" line to that Pal's messages; the same function for the life of the transcript. */
 	onOpenPalInbox?: (palName: string) => void
 	onUndoTurn?: (turnId: string) => void
+	onRedoTurn?: (turnId: string) => void
 	/** Copies the result line's summary; the same function for the life of the transcript. */
 	onCopySummary?: (text: string) => void
 	projectRoot?: string
@@ -815,6 +823,7 @@ function TurnFoot({
 	onCopy,
 	undo,
 	onUndo,
+	onRedo,
 }: {
 	thread: ThreadState
 	turn: number
@@ -824,6 +833,7 @@ function TurnFoot({
 	onCopy?: (text: string) => void
 	undo?: UndoCardView
 	onUndo?: () => void
+	onRedo?: () => void
 }) {
 	const outcome = visibleOutcome(thread, turn)
 	const timing = thread.turns[turn]
@@ -847,6 +857,7 @@ function TurnFoot({
 			onOpenFile={onOpenFile}
 			undo={undo}
 			onUndo={onUndo}
+			onRedo={onRedo}
 			onCopy={onCopy}
 		/>
 	)
@@ -858,6 +869,9 @@ function TurnFoot({
  */
 const TurnGroupView = memo(function TurnGroupView({
 	thread,
+	delegation,
+	sessionId,
+	readSavedOutput,
 	group,
 	separators,
 	actions,
@@ -874,6 +888,7 @@ const TurnGroupView = memo(function TurnGroupView({
 	onOpenChangedFile,
 	onOpenPalInbox,
 	onUndoTurn,
+	onRedoTurn,
 	onCopySummary,
 	projectRoot,
 	planTurn,
@@ -881,101 +896,155 @@ const TurnGroupView = memo(function TurnGroupView({
 	clockShownBelow,
 }: TurnGroupProps) {
 	const actionsValue = useMemo<ActivityActions>(
-		() => ({ changes, projectRoot, onOpenTurnChanges, onOpenChangedFile }),
-		[changes, projectRoot, onOpenTurnChanges, onOpenChangedFile],
+		() => ({
+			changes,
+			projectRoot,
+			onOpenTurnChanges: onOpenTurnChanges && ((path) => onOpenTurnChanges(path, group.turn)),
+			onOpenChangedFile,
+			delegation,
+			readSavedOutput,
+			sessionId,
+		}),
+		[
+			changes,
+			projectRoot,
+			onOpenTurnChanges,
+			onOpenChangedFile,
+			readSavedOutput,
+			sessionId,
+			group.turn,
+			delegation,
+		],
 	)
+	const turn = thread.turns[group.turn]
+	const failure =
+		!live && !clockShownBelow && (turn?.error || turn?.stopReason === 'error')
+			? describeFailure(turn.error || unfinishedReply)
+			: undefined
+	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
 	return (
 		<ActivityActionsContext.Provider value={actionsValue}>
-			<div
-				className="transcript-turn"
-				data-transcript-turn={group.turn}
-				data-transcript-live={live ? '' : undefined}
-				data-transcript-deferred={deferred && !live ? '' : undefined}
-			>
-				{group.segments.map((segment, index) => (
-					<Fragment
-						key={
-							segment.user[0]
-								? entryKey(segment.user[0])
-								: segment.activity[0]
-									? entryKey(segment.activity[0])
-									: segment.answer[0]
-										? entryKey(segment.answer[0])
-										: `${group.turn}:${index}`
-						}
-					>
-						{segment.user.map((entry) => (
-							<Fragment key={entryKey(entry)}>
-								{entryKey(entry) in separators && (
-									<DateSeparator at={separators[entryKey(entry)] as number} />
-								)}
-								<Entry entry={entry} thread={thread} />
-							</Fragment>
-						))}
-						{hasPublicActivity(segment.activity, thread) && (
-							<TurnActivity
-								thread={thread}
-								turn={group.turn}
-								entries={segment.activity}
-								disclosureKey={
-									segment.activity[0]
-										? workDisclosureKey(group.turn, entryKey(segment.activity[0]))
-										: undefined
-								}
-								workDisclosures={workDisclosures}
-								onWorkDisclosureChange={onWorkDisclosureChange}
-								ownsTurnSummary={
-									!group.segments
-										.slice(index + 1)
-										.some((later) => hasPublicActivity(later.activity, thread))
-								}
-								answered={hasPublicActivity(segment.answer, thread)}
-								animate={animate}
-								now={now}
-								planTurn={planTurn}
-								onOpenTasks={onOpenTasks}
-							/>
-						)}
-						<PalMessageReceipts
-							entries={segment.activity}
-							thread={thread}
-							onOpen={onOpenPalInbox}
-						/>
-						{segment.answer.map((entry) => (
-							<Fragment key={entryKey(entry)}>
-								{entryKey(entry) in separators && (
-									<DateSeparator at={separators[entryKey(entry)] as number} />
-								)}
-								<Entry
-									entry={entry}
+			<AttachmentSessionContext.Provider value={sessionId}>
+				<div
+					className="transcript-turn"
+					data-transcript-turn={group.turn}
+					data-transcript-live={live ? '' : undefined}
+					data-transcript-deferred={deferred && !live ? '' : undefined}
+				>
+					{group.segments.map((segment, index) => (
+						<Fragment
+							key={
+								segment.user[0]
+									? entryKey(segment.user[0])
+									: segment.activity[0]
+										? entryKey(segment.activity[0])
+										: segment.answer[0]
+											? entryKey(segment.answer[0])
+											: `${group.turn}:${index}`
+							}
+						>
+							{segment.user.map((entry) => (
+								<Fragment key={entryKey(entry)}>
+									{entryKey(entry) in separators && (
+										<DateSeparator at={separators[entryKey(entry)] as number} />
+									)}
+									<Entry entry={entry} thread={thread} action={actions[entryKey(entry)]} />
+								</Fragment>
+							))}
+							{hasPublicActivity(segment.activity, thread) && (
+								<TurnActivity
 									thread={thread}
-									action={actions[entryKey(entry)]}
-									showTime={clock?.at === 'answer' && clock.entry === entry}
+									turn={group.turn}
+									entries={segment.activity}
+									disclosureKey={
+										segment.activity[0]
+											? workDisclosureKey(group.turn, entryKey(segment.activity[0]))
+											: undefined
+									}
+									workDisclosures={workDisclosures}
+									onWorkDisclosureChange={onWorkDisclosureChange}
+									ownsTurnSummary={
+										!group.segments
+											.slice(index + 1)
+											.some((later) => hasPublicActivity(later.activity, thread))
+									}
+									answered={hasPublicActivity(segment.answer, thread)}
+									animate={animate}
+									now={now}
+									planTurn={planTurn}
+									onOpenTasks={onOpenTasks}
 								/>
-							</Fragment>
-						))}
-					</Fragment>
-				))}
-				{clock?.at === 'turn' && !clockShownBelow && (
-					<Message from="assistant" className="message assistant turn-clock">
-						<MessageFooter time={clock.time} focusable />
-					</Message>
-				)}
-				<TurnOutputs thread={thread} turn={group.turn} changes={changes} />
-				{!live && (
-					<TurnFoot
-						thread={thread}
-						turn={group.turn}
-						changes={onOpenTurnChanges ? changes : undefined}
-						onOpen={onOpenTurnChanges}
-						onOpenFile={onOpenChangedFile}
-						onCopy={onCopySummary}
-						{...turnUndo(thread, group.turn, onUndoTurn, undoKept)}
-					/>
-				)}
-				{abandoned && <p className="notice">{terminalNotice('abandoned')}</p>}
-			</div>
+							)}
+							{segment.activity.map((entry) => {
+								if (entry.kind !== 'tool') return null
+								const view = thread.tools[entry.id]?.view
+								if (view?.kind !== 'terminal' || !view.paneFallback) return null
+								return (
+									<p
+										key={entry.id}
+										className="notice"
+										data-pane-fallback={view.paneFallback.reason}
+									>
+										The Browser pane couldn’t open. Namzu opened its own browser.
+									</p>
+								)
+							})}
+							<PalMessageReceipts
+								entries={segment.activity}
+								thread={thread}
+								onOpen={onOpenPalInbox}
+							/>
+							{segment.answer.map((entry) => (
+								<Fragment key={entryKey(entry)}>
+									{entryKey(entry) in separators && (
+										<DateSeparator at={separators[entryKey(entry)] as number} />
+									)}
+									<Entry
+										entry={entry}
+										thread={thread}
+										action={actions[entryKey(entry)]}
+										showTime={clock?.at === 'answer' && clock.entry === entry}
+									/>
+								</Fragment>
+							))}
+						</Fragment>
+					))}
+					{clock?.at === 'turn' &&
+						!clockShownBelow &&
+						!failure &&
+						!abandoned &&
+						(hasPublicActivity(group.activity, thread) ||
+							hasPublicActivity(group.answer, thread)) && (
+							<Message from="assistant" className="message assistant turn-clock">
+								<MessageFooter time={clock.time} focusable />
+							</Message>
+						)}
+					<TurnOutputs thread={thread} turn={group.turn} changes={changes} />
+					{!live && (
+						<TurnFoot
+							thread={thread}
+							turn={group.turn}
+							changes={onOpenTurnChanges ? changes : undefined}
+							onOpen={actionsValue.onOpenTurnChanges}
+							onOpenFile={onOpenChangedFile}
+							onCopy={onCopySummary}
+							{...turnUndo(thread, group.turn, onUndoTurn, undoKept, onRedoTurn)}
+						/>
+					)}
+					{failure && (
+						<TurnRecovery
+							failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
+							time={clock?.at === 'turn' ? clock.time : undefined}
+							retrySavedMessage={retry}
+							retryUnavailable={
+								retry ? 'Only the latest failed reply can be tried again.' : undefined
+							}
+						/>
+					)}
+					{abandoned && <p className="notice">{terminalNotice('abandoned')}</p>}
+				</div>
+			</AttachmentSessionContext.Provider>
 		</ActivityActionsContext.Provider>
 	)
 }, turnGroupPropsEqual)
@@ -983,12 +1052,15 @@ const TurnGroupView = memo(function TurnGroupView({
 function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): boolean {
 	if (
 		previous.live !== next.live ||
+		previous.delegation !== next.delegation ||
 		previous.abandoned !== next.abandoned ||
 		previous.deferred !== next.deferred ||
 		previous.animate !== next.animate ||
 		previous.now !== next.now ||
 		previous.changes !== next.changes ||
 		previous.projectRoot !== next.projectRoot ||
+		previous.readSavedOutput !== next.readSavedOutput ||
+		previous.sessionId !== next.sessionId ||
 		previous.workDisclosures !== next.workDisclosures ||
 		// The caller builds this record anew on every render.
 		!shallowEqual(previous.undoKept, next.undoKept) ||
@@ -997,6 +1069,7 @@ function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): bo
 		previous.onOpenChangedFile !== next.onOpenChangedFile ||
 		previous.onOpenPalInbox !== next.onOpenPalInbox ||
 		previous.onUndoTurn !== next.onUndoTurn ||
+		previous.onRedoTurn !== next.onRedoTurn ||
 		previous.onCopySummary !== next.onCopySummary ||
 		previous.planTurn !== next.planTurn ||
 		previous.onOpenTasks !== next.onOpenTasks ||
@@ -1015,14 +1088,18 @@ function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): bo
 
 export function Transcript({
 	thread,
+	delegation,
+	sessionId,
 	animate = false,
 	renderMessageAction,
+	renderPromptAction,
 	workDisclosures,
 	onWorkDisclosureChange,
 	onOpenTurnChanges,
 	onOpenChangedFile,
 	onOpenPalInbox,
 	onUndoTurn,
+	onRedoTurn,
 	onCopySummary,
 	onOpenTasks,
 	undoKept,
@@ -1037,18 +1114,22 @@ export function Transcript({
 	onPendingEditingChange,
 }: {
 	thread: ThreadState
+	delegation?: DelegationActions
+	sessionId?: string
 	animate?: boolean
 	renderMessageAction?: (message: ChatMessage, key: string) => ReactNode
+	renderPromptAction?: (message: ChatMessage, userOrdinal: number) => ReactNode
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 	/** Receipt ids of the edits one reply made; without it no per-reply edit card shows. */
-	onOpenTurnChanges?: (path?: string) => void
+	onOpenTurnChanges?: (path: string | undefined, turn: number) => void
 	/** Shows an edited file in the side panel; absent when the project's files are not available. */
 	onOpenChangedFile?: (path: string) => void
 	/** Opens a Pal's messages by its name, from the line that says a message was sent to it. */
 	onOpenPalInbox?: (palName: string) => void
 	/** Opens the undo dialog for a reply by its journal turn id; absent where the CLI cannot undo. */
 	onUndoTurn?: (turnId: string) => void
+	onRedoTurn?: (turnId: string) => void
 	/** Copies a reply's result summary to the clipboard; absent hides "Copy summary". */
 	onCopySummary?: (text: string) => void
 	/** Opens the full task list, for the plan row's "+N more". */
@@ -1080,6 +1161,7 @@ export function Transcript({
 	pendingEditing?: string | null
 	onPendingEditingChange?: (id: string | null) => void
 }) {
+	const readSavedOutput = useSavedToolOutput(sessionId)
 	const ref = useRef<HTMLDivElement>(null)
 	useTranscriptEntryMotion(ref, thread, animate)
 	// The caller builds these handlers anew on every render. A settled turn must not redraw for
@@ -1090,6 +1172,7 @@ export function Transcript({
 		onOpenChangedFile,
 		onOpenPalInbox,
 		onUndoTurn,
+		onRedoTurn,
 		onCopySummary,
 		onOpenTasks,
 	})
@@ -1099,6 +1182,7 @@ export function Transcript({
 		onOpenChangedFile,
 		onOpenPalInbox,
 		onUndoTurn,
+		onRedoTurn,
 		onCopySummary,
 		onOpenTasks,
 	}
@@ -1106,16 +1190,21 @@ export function Transcript({
 		() => ({
 			onWorkDisclosureChange: (key: string, open: boolean) =>
 				handlers.current.onWorkDisclosureChange?.(key, open),
-			onOpenTurnChanges: (path?: string) => handlers.current.onOpenTurnChanges?.(path),
+			onOpenTurnChanges: (path: string | undefined, turn: number) =>
+				handlers.current.onOpenTurnChanges?.(path, turn),
 			onOpenChangedFile: (path: string) => handlers.current.onOpenChangedFile?.(path),
 			onOpenPalInbox: (palName: string) => handlers.current.onOpenPalInbox?.(palName),
 			onUndoTurn: (turnId: string) => handlers.current.onUndoTurn?.(turnId),
+			onRedoTurn: (turnId: string) => handlers.current.onRedoTurn?.(turnId),
 			onCopySummary: (text: string) => handlers.current.onCopySummary?.(text),
 			onOpenTasks: () => handlers.current.onOpenTasks?.(),
 		}),
 		[],
 	)
-	const notice = !thread.running ? turnNotice(thread, closedWhileRunning) : undefined
+	const notice =
+		!thread.running && thread.stopReason !== 'abandoned'
+			? turnNotice(thread, closedWhileRunning)
+			: undefined
 	const groups = transcriptTurns(thread)
 	const { timeline, tools } = thread
 	const planTurn = useMemo(() => latestPlanTurn({ timeline, tools }), [timeline, tools])
@@ -1155,6 +1244,10 @@ export function Transcript({
 		const timer = window.setInterval(() => setNow(Date.now()), 1000)
 		return () => window.clearInterval(timer)
 	}, [thread.running, thread.stopReason, start])
+	const promptOrdinals = new Map<ChatMessage, number>()
+	if (renderPromptAction)
+		for (const message of thread.messages)
+			if (message.role === 'user') promptOrdinals.set(message, promptOrdinals.size)
 	return (
 		<div className="normal-transcript" ref={ref}>
 			{thread.historyWorkPartial && (
@@ -1170,6 +1263,12 @@ export function Transcript({
 				])) {
 					const at = separators.get(entryKey(entry))
 					if (at !== undefined) groupSeparators[entryKey(entry)] = at
+					if (renderPromptAction && entry.kind === 'message') {
+						const message = thread.messages[entry.index]
+						const ordinal = message && promptOrdinals.get(message)
+						if (ordinal !== undefined)
+							actions[entryKey(entry)] = renderPromptAction(message, ordinal)
+					}
 				}
 				if (renderMessageAction)
 					for (const entry of group.answer) {
@@ -1185,7 +1284,10 @@ export function Transcript({
 				return (
 					<TurnGroupView
 						key={group.turn}
+						readSavedOutput={readSavedOutput}
+						sessionId={sessionId}
 						thread={thread}
+						delegation={delegation}
 						group={group}
 						separators={groupSeparators}
 						actions={actions}
@@ -1208,6 +1310,7 @@ export function Transcript({
 						onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
 						onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
 						onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
+						onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
 						onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
 						planTurn={planTurn}
 						onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}

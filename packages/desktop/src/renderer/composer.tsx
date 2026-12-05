@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import type {
 	AttachmentView,
 	ComposerModelSettings,
@@ -23,6 +24,7 @@ import type { DesktopTurnHandoff } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import type { QuestionResponse } from '../shared/question-protocol.js'
 import { AttachmentList } from './attachment-list.js'
+import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
 import { caretPoint, copyBoxText } from './composer-caret.js'
@@ -62,6 +64,7 @@ import {
 	slashQuery,
 } from './composer-menu-model.js'
 import { defaultPermissionModes } from './composer-permissions.js'
+import { ComposerPlanApproval } from './composer-plan-approval.js'
 import {
 	type ComposerPlugin,
 	type ComposerPluginInventory,
@@ -93,6 +96,13 @@ import {
 	SearchIcon,
 	TerminalIcon,
 } from './icons.js'
+import {
+	type LineReference,
+	formatReferenceDraft,
+	readReferenceDraft,
+	referenceKey,
+	referenceLabel,
+} from './line-reference.js'
 import { effortLabel } from './model-choice.js'
 import { HYPERMODE_BLOCKED, type ModelChoice, ModelPicker } from './model-picker.js'
 import { isMaterialPaste } from './paste-ranges.js'
@@ -138,8 +148,9 @@ export function Composer({
 	blockedNotice,
 	inputRef,
 	variant = 'default',
-	draft,
-	onDraftChange,
+	draft: storedDraft,
+	onDraftChange: saveDraft,
+	onOpenReference,
 	onMaterialPaste,
 	providers,
 	connected,
@@ -156,6 +167,8 @@ export function Composer({
 	onChoiceChange,
 	auto,
 	choiceUnchosen,
+	allowRunningModelPick,
+	deferredModel,
 	running,
 	stopping = false,
 	history = [],
@@ -241,6 +254,7 @@ export function Composer({
 	variant?: 'default' | 'pal'
 	draft: string
 	onDraftChange: (draft: string) => void
+	onOpenReference?: (reference: LineReference) => void
 	/** Text the person pasted that is long enough to be material, and where it went. */
 	onMaterialPaste?: (paste: { start: number; text: string }) => void
 	providers: ProviderView
@@ -266,6 +280,8 @@ export function Composer({
 	choice: ModelChoice
 	/** Nothing was ever chosen for this pane; the picker settles on the recommended model. */
 	choiceUnchosen?: boolean
+	allowRunningModelPick?: boolean
+	deferredModel?: boolean
 	onChoiceChange: (choice: ModelChoice, source?: 'person') => void
 	/** Auto (the model side decides per task) is offered for this conversation. */
 	auto?: { active: boolean; onSelect: () => void }
@@ -358,6 +374,7 @@ export function Composer({
 	const centered = empty && !compact
 	// The tray only helps before the first message. It stays mounted for its short exit.
 	const trayWanted = centered
+	const commandShortcuts = useCommandShortcuts()
 	const [trayPresent, trayDone] = usePresence(trayWanted, sessionId)
 	const approvalDisabled = !connected || !toolsAvailable || draftDisabled || harnessBusy
 	const [dragging, setDragging] = useState(false)
@@ -367,9 +384,12 @@ export function Composer({
 	// Removal stays possible on engines that cannot take attachments, so a draft is never stranded.
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
-	const hasDraft = draft.length > 0 || attachments.length > 0
+	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
+	const onDraftChange = (text: string) => saveDraft(formatReferenceDraft(text, references))
+	const hasPrompt = storedDraft.trim().length > 0
+	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Only then does the box show its send control.
-	const hasContent = draft.trim().length > 0 || attachments.length > 0
+	const hasContent = hasPrompt || attachments.length > 0
 	const [pasteNotice, setPasteNotice] = useState<string>()
 	// A notice written by a paste outlives the change event that paste causes, and nothing else.
 	const keepPasteNotice = useRef(false)
@@ -420,7 +440,13 @@ export function Composer({
 		if (!commandsEnabled) return {}
 		const own: SlashHandlers = { ...slashHandlers }
 		const settingsReady = !sending && connected && toolsAvailable
-		if (modelSelectionReady && !running && !sending && !harnessBusy && !noProvider)
+		if (
+			modelSelectionReady &&
+			(!running || allowRunningModelPick) &&
+			!sending &&
+			!harnessBusy &&
+			!noProvider
+		)
 			own.model = () => setModelRequest((count) => count + 1)
 		const levels = capabilities?.effortLevels
 		if (hypermodeOffered && !running && !sending && connected) {
@@ -506,6 +532,7 @@ export function Composer({
 		running,
 		harnessBusy,
 		noProvider,
+		allowRunningModelPick,
 		capabilities?.effortLevels,
 		capabilities?.workflowsOff,
 		hypermodeOffered,
@@ -694,12 +721,25 @@ export function Composer({
 				// counts tab restore and loading, which must not hold the read back.
 				catalogueReady ?? (modelSelectionReady && !harnessBusy)
 			}
+			personalModels
 			openRequest={modelRequest}
 			pending={modelPending}
 			startingEngine={startingEngine}
 			startFailed={startFailed}
 			unconnected={noProvider}
-			disabled={running || sending || !modelSelectionReady || harnessBusy}
+			disabled={
+				(running && !allowRunningModelPick) || sending || !modelSelectionReady || harnessBusy
+			}
+			running={running}
+			speed={settings.speed}
+			onSpeedChange={
+				!compact && !auto?.active && permissionEngine === 'namzu'
+					? (speed) => onSettingsChange({ ...settings, speed })
+					: undefined
+			}
+			browseWhileDisabled={
+				running && modelSelectionReady && !harnessBusy && Boolean(surface && !surface.disabled)
+			}
 			settings={capabilities}
 			effort={settings.effort}
 			onEffortChange={(effort) => onSettingsChange({ ...settings, effort })}
@@ -712,13 +752,13 @@ export function Composer({
 					}
 				: {})}
 			engineControl={
-				compact
+				compact && !surface
 					? undefined
 					: {
 							view: harnessView,
 							selected: permissionEngine,
 							busy: harnessBusy,
-							disabled: !connected || running || sending,
+							disabled: compact || !connected || running || sending,
 							onSelect: onHarnessChange ?? (() => {}),
 							onRecheck: onRecheckEngines
 								? async () => {
@@ -788,6 +828,7 @@ export function Composer({
 					variant="ghost"
 					size="sm"
 					className="pal-composer-attach"
+					title={ATTACHMENT_PICKER_HINT}
 					aria-label="Attach files"
 					disabled={importDisabled}
 					onClick={() => {
@@ -912,7 +953,7 @@ export function Composer({
 	}, [])
 	const startersShown = empty && !compact && !noProvider && providers.available.length > 0
 	// Once something is typed the starters step out of sight but keep their room, so the heading stays put.
-	const startersQuiet = draft.length > 0 || attachments.length > 0
+	const startersQuiet = storedDraft.length > 0 || attachments.length > 0
 	return (
 		<div
 			ref={overlay}
@@ -981,7 +1022,15 @@ export function Composer({
 							disabled={approvalDisabled}
 							aria-label="Action approval controls"
 						>
-							{permissions[0].scheduleReview && onAnswerQuestion ? (
+							{permissions[0].planApproval && onAnswerQuestion ? (
+								<ComposerPlanApproval
+									key={permissions[0].id}
+									card={permissions[0].planApproval}
+									onAnswer={(response) =>
+										approvalDisabled ? false : onAnswerQuestion(permissions[0], response)
+									}
+								/>
+							) : permissions[0].scheduleReview && onAnswerQuestion ? (
 								<ComposerScheduleReview
 									key={permissions[0].id}
 									permission={permissions[0]}
@@ -1021,6 +1070,11 @@ export function Composer({
 									conversationAllowance={
 										(permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
 									}
+									ruleSaving={
+										!compact &&
+										!approvalDisabled &&
+										(permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+									}
 									onRespond={(permission, response) =>
 										approvalDisabled ? false : onApproval(permission, response)
 									}
@@ -1040,6 +1094,9 @@ export function Composer({
 					)}
 					{!permissions[0] && topSlot}
 					{/* A note about the conversation itself sits above the box, never inside what you type in. */}
+					{deferredModel && (
+						<output className="text-xs text-muted-foreground">Applies to your next message</output>
+					)}
 					{notice && (
 						<output data-composer-note className="block px-3 pb-1.5 text-xs text-muted-foreground">
 							{notice}
@@ -1079,6 +1136,33 @@ export function Composer({
 									data-approval={permissions.length > 0}
 									className="relative"
 								>
+									{references.length > 0 && onOpenReference && (
+										<div className="pb-3">
+											<AttachmentList
+												attachments={references.map((reference) => ({
+													id: referenceKey(reference),
+													name: referenceLabel(reference),
+													kind: 'text',
+													mediaType: 'text/plain',
+													size: 0,
+												}))}
+												disabled={sending || draftDisabled}
+												fallbackFocus={inputRef}
+												onOpen={(id) => {
+													const reference = references.find((item) => referenceKey(item) === id)
+													if (reference) onOpenReference(reference)
+												}}
+												onRemove={(id) =>
+													saveDraft(
+														formatReferenceDraft(
+															draft,
+															references.filter((reference) => referenceKey(reference) !== id),
+														),
+													)
+												}
+											/>
+										</div>
+									)}
 									{attachments.length > 0 && (
 										<div className="pb-3">
 											<AttachmentList
@@ -1217,6 +1301,9 @@ export function Composer({
 												keepPasteNotice.current = false
 												const target = event.currentTarget
 												const key = decideComposerKey({
+													overrides: commandShortcuts,
+													code: event.code,
+													getModifierState: (modifier) => event.getModifierState(modifier),
 													key: event.key,
 													shiftKey: event.shiftKey,
 													altKey: event.altKey,
@@ -1235,7 +1322,7 @@ export function Composer({
 														running &&
 														liveInputSupported &&
 														Boolean(onQueue) &&
-														draft.trim().length > 0 &&
+														hasPrompt &&
 														attachments.length === 0 &&
 														!sending &&
 														!attachmentsStranded,
@@ -1354,7 +1441,7 @@ export function Composer({
 										{running &&
 											liveInputSupported &&
 											onQueue &&
-											!(waiting && !draft.trim() && attachments.length === 0) && (
+											!(waiting && !hasPrompt && attachments.length === 0) && (
 												<Tooltip>
 													<TooltipTrigger
 														render={
@@ -1366,7 +1453,7 @@ export function Composer({
 																	sending ||
 																	draftDisabled ||
 																	attachmentsStranded ||
-																	(!draft.trim() && attachments.length === 0)
+																	(!hasPrompt && attachments.length === 0)
 																}
 																onClick={onQueue}
 															/>
@@ -1412,7 +1499,7 @@ export function Composer({
 																waitingOnPerson,
 																liveInputSupported,
 																queueDisabled:
-																	(!draft.trim() && attachments.length === 0) ||
+																	(!hasPrompt && attachments.length === 0) ||
 																	sending ||
 																	draftDisabled ||
 																	attachmentsStranded,
@@ -1444,7 +1531,7 @@ export function Composer({
 															disabled={
 																cliMode
 																	? !choice.provider || sending || !connected
-																	: (!draft.trim() && attachments.length === 0) ||
+																	: (!hasPrompt && attachments.length === 0) ||
 																		!choice.provider ||
 																		sending ||
 																		attachmentsBusy ||

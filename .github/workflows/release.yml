@@ -6,8 +6,10 @@ name: Release
 # pre-merge ci.yml run.
 #
 # Per PR merge cycle:
-#   - PR opened:   ci.yml runs (pre-merge gate)
-#   - PR merged:   release.yml runs (post-merge validation + publish)
+#   - PR opened:   ci.yml runs its light tier (drafts: nothing); only a
+#                  merge_group run executes the full tier and leaves a record
+#   - PR merged:   release.yml runs (post-merge validation + publish), inline
+#                  unless a full-tier record exists for the exact tree
 #
 # ## When the validation is skipped
 #
@@ -105,6 +107,10 @@ jobs:
         id: revalidation
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Repository variable the owner sets to `true` while releases must go out fast: the
+          # gates are run on the merging machine before the merge, and this run only installs,
+          # builds, checks the consumer install and publishes. Unset it to bring the gates back.
+          RELEASE_FAST: ${{ vars.RELEASE_FAST }}
         run: |
           tree=$(git rev-parse 'HEAD^{tree}')
           ci_blob=$(git rev-parse 'HEAD:.github/workflows/ci.yml' 2>/dev/null || true)
@@ -115,6 +121,13 @@ jobs:
           # through to the validated-tree lookup and then to every gate.
           if node .github/scripts/pending-changesets.mjs --tree "$tree"; then
             echo "path: no publish possible from this tree"
+          elif [ "${RELEASE_FAST:-}" = "true" ]; then
+            echo "path: fast release (RELEASE_FAST is on)"
+            {
+              echo "skip=true"
+              echo "path=fast"
+              echo "reason=RELEASE_FAST is on: the gates ran before the merge, not here"
+            } >> "$GITHUB_OUTPUT"
           else
             node .github/scripts/find-validated-tree.mjs --repo "$GITHUB_REPOSITORY" --tree "$tree" --ci-blob "$ci_blob"
           fi
@@ -128,6 +141,8 @@ jobs:
         run: |
           if [ "$SKIP" = "true" ] && [ "$PATH_TAKEN" = "no-publish" ]; then
             echo "::notice title=Validation skipped::this push cannot publish ($REASON)"
+          elif [ "$SKIP" = "true" ] && [ "$PATH_TAKEN" = "fast" ]; then
+            echo "::warning title=Validation skipped::$REASON"
           elif [ "$SKIP" = "true" ]; then
             echo "::notice title=Validation skipped::this tree already passed ci.yml ($REASON) — $RUN_URL"
           else

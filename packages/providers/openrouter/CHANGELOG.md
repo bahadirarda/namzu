@@ -1,5 +1,34 @@
 # Changelog
 
+## 4.0.2
+
+### Patch Changes
+
+- 5f76bfe: Record trailing token usage when a streaming endpoint sends an empty or omitted `choices` field. This allows a run to finish with the reported token totals.
+
+## 4.0.1
+
+### Patch Changes
+
+- ef4d812: A working event stream sent under a media type other than `text/event-stream`, or with none, was refused with "the endpoint did not return an event stream", so every message through such a gateway or subscription route failed. These drivers now read the stream when the media type is anything else and the body opens like an event stream (after any blank space or byte-order mark, a field or a comment line). A sign-in page or a JSON error is still refused before anything is parsed, the message now names the media type it came with, and the body is never echoed. A response labelled `text/event-stream` is read as before. Nothing to change on your side.
+
+## 4.0.0
+
+### Major Changes
+
+- fc8ce98: Streaming requests can run beyond the configured timeout while response bytes keep arriving. The same timeout value now bounds setup and each wait for the next body bytes. Caller cancellation still aborts the request.
+
+  Upgrade to `@namzu/sdk` 74.1.0 or later before upgrading these drivers. They share the new `createStreamRequestTimeout` SDK helper.
+
+### Patch Changes
+
+- e182943: Accept standard SSE framing, including data fields without a space after the colon, multiline payloads, and CRLF or CR line endings split across network chunks.
+- daf0a0a: Streaming drivers preserve caller cancellation and report unexpected response media types without retrying. Rate-limit frames are classified as throttling, and malformed JSON fails without exposing frame contents. The OpenAI and DeepSeek timeout covers response start, and callers can pass an abort signal to stop an open stream.
+
+  The Google driver accepts the documented thinking levels for Gemini 3.1 Pro and the newer Flash models. The LM Studio driver reports listing connection failures and its setup example registers the local driver. The Zen install command uses Zod 4.
+
+- ce26c36: Cancel unfinished response bodies when callers stop iterating over `chatStream` in either HTTP dialect or in the routing provider.
+
 ## 3.3.1
 
 ### Patch Changes

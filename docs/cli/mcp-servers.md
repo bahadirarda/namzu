@@ -10,23 +10,39 @@ generated: { by: process:claude-code, at: 2026-09-16T00:00:00Z }
 
 # Tool servers
 
-An external tool server is declared under `mcpServers` in `namzu.config.json`, one entry per server, keyed by the name its tools will carry (`mcp__<name>__<tool>`). Every server is connected before the first turn. Its tools, prompts and resources enter live toolsets that update after a supported `list_changed` notification or reconnect. A server that does not work is named with a reason rather than silently absent.
+Add a tool server with `namzu mcp add`. A shared server can also be declared under `mcpServers` in the project’s `.mcp.json`. Each entry is keyed by the name its tools will carry (`mcp__<name>__<tool>`). Its tools, prompts and resources enter live toolsets that update after a supported `list_changed` notification or reconnect. A server that does not work is named with a reason rather than silently absent.
 
 ## Manage your own servers from the CLI
 
-`namzu mcp list` and `namzu mcp get <name>` show servers saved in `~/.namzu/config.yaml`. `namzu mcp add` saves a server, `namzu mcp remove <name>` removes only that entry, and both take `-s, --scope user|project` (default `user`). The command preserves unrelated YAML settings and refuses to replace an existing server. New names start with a letter and use letters, digits, underscores or hyphens, up to 64 characters. `get` and `remove` also accept an exact existing name outside that rule, such as `github.com`.
+`namzu mcp list` and `namzu mcp get <name>` show servers saved in `~/.namzu/config.yaml`. `namzu mcp add` saves a server, `namzu mcp remove <name>` removes only that entry, and both take `-s, --scope user|local|project` (default `user`). The command preserves unrelated YAML settings and refuses to replace an existing server. New names start with a letter and use letters, digits, underscores or hyphens, up to 64 characters. `get` and `remove` also accept an exact existing name outside that rule, such as `github.com`.
 
 | Form | Saves |
 |---|---|
-| `namzu mcp add <name> --url <url>` | an HTTP server |
+| `namzu mcp add <name> <url>` | an HTTP server when the address is an HTTP or HTTPS URL |
+| `namzu mcp add <name> --url <url>` | an HTTP server with an explicit URL flag |
 | `namzu mcp add -t http <name> <url>` | the same, with the address after the name |
-| `namzu mcp add <name> -- <command> [arguments...]` | a local command (`-t stdio` is the default) |
+| `namzu mcp add <name> -- <command> [arguments...]` | a local command |
 | `namzu mcp add json <name> '<json>'` | whatever one `mcpServers` entry says |
 | `namzu mcp add json <name> -` | the same, with that object read from standard input |
 
-Flags: `-s, --scope user|project`; `-t, --transport stdio|http` (`sse` is refused: servers that need Server-Sent Events are not supported); `-e, --env NAME=value` for a command server, repeated (`NAME=${OTHER}` reads the value from your environment when the server starts, and a value written literally is saved in the file as written); `-H, --header 'NAME: value'` for an HTTP server, repeated.
+Bare commands such as `namzu mcp add files node server.js` also use stdio. Use `--` before the command or `-t stdio` before the command to treat a URL-shaped operand as a command.
 
-**Scope.** `user` writes `~/.namzu/config.yaml`. `project` writes `.mcp.json` in the current folder, keeping every other key in that file. A server written there does not start until you run `namzu mcp approve <name>`, exactly like one a teammate committed, and the command says so. `remove -s project` takes an entry out of `.mcp.json`.
+Flags: `-s, --scope user|local|project`; `-t, --transport stdio|http` (`sse` is refused: servers that need Server-Sent Events are not supported); `-e, --env NAME=value` for a command server, repeated (`NAME=${OTHER}` reads the value from your environment when the server starts, and a value written literally is saved in the file as written); `-H, --header 'NAME: value'` for an HTTP server, repeated.
+
+Choose the scope when you add or remove a server.
+
+| Scope | Where it applies |
+|---|---|
+| `user` (default) | Your user configuration across projects. |
+| `local` | Your configuration for this project. Namzu stores the entry in `~/.namzu/config.yaml` under `localMcpServers`, keyed by the canonical project folder. It can connect without a project approval. |
+| `project` | The shared `.mcp.json` in the current folder. Each person approves the entry before it starts for them. |
+
+For a packaged server, use the package runner as the server command. Keep the server private to this project with `-s local`. Choose `-s project` when everyone who uses the project should see the server.
+
+```sh
+namzu mcp add -s local filesystem -- npx -y @modelcontextprotocol/server-filesystem "$PWD"
+namzu mcp remove -s local filesystem
+```
 
 **`add json`.** The JSON is one object with the shape of one entry in the config file: `command`, `args`, `env`, `inheritEnv`, `cwd` for a local command, or `url` and `headers` for an HTTP server, plus the optional timeouts and `allow`/`deny` lists. A `type` key of `stdio` or `http` is read and not saved. The entry is checked with the checks a session applies when it starts the server (one of command and url, field types, timeout ranges), and with the same rules as the flags: no credentials in the address, header values only as `${ENV_VAR}` or `Bearer ${ENV_VAR}`, credentials and URL queries only over HTTPS or to this computer. Nothing is saved when a check fails. `json` is the JSON form only when exactly two arguments follow it and the second is a JSON object or `-`; otherwise it is an ordinary server name, so `namzu mcp add json node server.js` saves a server called `json`. A second argument of `-` selects that same JSON form and reads the object from standard input, so `namzu mcp add json node -` saves a server called `node` from what is piped in. An explicit `--` always starts the command and so turns the JSON form off: a server called `json` whose command ends in a literal `-` needs its command after `--`, as `namzu mcp add json -- node -`, and `namzu mcp add json -- -` saves a server called `json` running the command `-`.
 
@@ -36,6 +52,8 @@ The object may instead be piped in: `namzu mcp add json <name> -` reads exactly 
 
 ### Sign in to an HTTP server
 
+In Desktop, open **Settings ▸ Tools** in the trusted project. A server that needs authorization offers **Sign in** and opens its authorization page in your browser. Complete the browser flow to see the row turn **Connected** and use its tools on the next turn. For a failed row, **Test** checks the server and discovers its tools now, and **Retry** checks whether the connection can be used again. **Sign out** removes saved authorization for that server URL immediately. Approve a waiting project or plugin entry before taking any of these actions.
+
 Run `namzu mcp login <name>` to authorize a configured HTTP server. This command resolves the active server entry, including project, profile, and managed overrides. It opens the authorization page in a browser and waits for a callback on a temporary loopback port. Use `--no-browser` to print the page URL without opening it; after authorization, paste the complete callback URL into the terminal if the browser cannot reach that loopback port. `--timeout <seconds>` changes the five-minute wait, up to one hour. The page URL is shown even when a browser launch was attempted, so a headless or remote terminal can complete the same flow.
 
 Namzu checks the callback's one-time state before exchanging its code, and the MCP client checks the authorization server's issuer and uses PKCE. Bearer and refresh tokens, client registration, and pending callback state are stored in private files under `~/.namzu/mcp-oauth/`, keyed by the **complete configured server URL**. A token for one path or query is not reused for another URL on the same host. `namzu mcp logout <name>` removes the saved credential for the server URL currently selected by config. These two commands do not edit the server declaration. An HTTP server with a configured `Authorization` header already has an explicit credential; remove that header before OAuth login. Stdio servers do not use this flow.
@@ -44,7 +62,7 @@ Ordinary tool calls attach or refresh a previously saved credential without open
 
 A stdio server is always started with `NAMZU_STARTED_BY_SESSION=1` in its environment, whatever `env` says, so a program it runs cannot pass for a person at a terminal (`namzu send` refuses it). For a local command, repeat `--env NAME='${NAME}'` before `--` to hand the server that variable under its own name (or write `inheritEnv` through `add json`). For HTTP, repeat `--header 'Authorization: Bearer ${VARIABLE}'` or `--header 'X-API-Key: ${VARIABLE}'` to read a header value from the operator's environment when the server connects; quote it so the shell passes the reference to Namzu. Literal header values are refused by this command so secrets do not get written into the config file. Credentialed headers and URL queries require HTTPS, except for a loopback endpoint. URL queries are still saved as written in `config.yaml`; every user-config write replaces that file with owner-only permissions, including when it previously had broader permissions. `list` and `get` show only an HTTP server's origin, omitting its path, query and fragment because tokenized endpoint paths may contain secrets. They also hide header values, environment values and command arguments; `--format json` gives the same redacted fields as structured output.
 
-`list` and `get` read the **user** file; `add` and `remove` change the user file or, with `--scope project`, `.mcp.json`. A project's `namzu.config.json`, selected profile or managed config can override that file under the normal config precedence. `login` and `logout` use the effective entry but do not edit any config file.
+`list` and `get` read the **user** file; `add` and `remove` change the user file for `user` and `local`, and `.mcp.json` for `project`. A local entry takes precedence over an ambient server of the same name. Selected profiles and managed settings keep their usual precedence. Use `namzu mcp servers` to see the project’s effective entries and those waiting for approval. `login` and `logout` use the effective entry but do not edit any config file.
 
 Tool names used to start `mcp_<name>_<tool>`. At startup the CLI logs one warning for each configured permission rule still using that form, with the old rule in `namzu.permission.tool_name`. Headless JSON mode emits this warning as a structured stderr log record. Update it to the corresponding `mcp__<name>__<tool>` name; the old rule will not match the new tool.
 
@@ -78,16 +96,30 @@ trusted; `--trust` accepts it for this test only, without recording permanent
 trust.
 
 The result reports `connected` or `unavailable`, transport (`stdio` or `http`),
-and `toolCount`: the number of admitted server tools and prompts. It reports
+and `toolCount`, the number of admitted server tools and prompts. For a connected
+server, `toolNames` lists their session names with the `mcp__` prefix. It reports
 deferred resource helper definitions separately as `resourceHelperCount`; two
 helpers do not establish that the server published any resources. A connected
-server with zero server tools or prompts succeeds and carries a warning. A
-connection, discovery or configuration failure
+server with zero server tools or prompts succeeds and carries a warning.
+The test also reports any tool name changes in `warning`, using the same
+validation as session startup. Characters outside `[a-zA-Z0-9_-]` in the
+provider-facing `mcp__<server>__<tool>` name become underscores. A numeric
+suffix distinguishes names that would collide. Startup notices identify
+the server, the original name and the alias. Use the alias in session
+tool-name rules and the server-reported tool name in that server's
+`allow` and `deny` lists. Calls use the original tool name on the wire.
+A connection, discovery or configuration failure
 returns a nonzero exit code with a named, bounded reason. `--format json` and
 `--format yaml` expose the same fields. Neither output includes the endpoint URL,
 command arguments, header values, environment values or untrusted server error
 body. A failure that cannot be classified safely asks you to inspect the server
 logs instead of printing its raw error.
+When a named server is waiting for approval, the test identifies where it is defined and gives the approval command. For a shared server, the person can also approve it in the open conversation.
+A shared server waiting for approval is reported separately from a user server
+hidden by the project's approved `.mcp.json` table. A server's malformed tool
+entries and later duplicate names are skipped, with the reason recorded in the
+client log.
+
 The HTTP 401 hint uses the literal `<name>` placeholder; supply the server
 name as an argument rather than copying a configured name into a shell command.
 
@@ -104,7 +136,7 @@ A `.mcp.json` at the root of a project declares servers for everyone who works i
 { "mcpServers": { "tickets": { "command": "node", "args": ["tickets.js"] } } }
 ```
 
-It is read exactly when `namzu.config.json` is, which is after you have trusted the folder, and trusting a folder is not approving what a file in it launches. A server from `.mcp.json` starts only after you approve that server in that folder. The trust screen lists the servers the file declares, each with the command it runs or the address it reaches (never its environment values or headers), and accepting it approves exactly the entries shown: a file rewritten while the screen was open leaves the changed entry waiting; for a folder you already trust, or a server added or changed later, Namzu says at start that servers are waiting and does not start them until `namzu mcp approve [name...]` (all waiting servers when no name is given) records your answer. `namzu mcp approve` refuses to run when a session started it (the session marker in its environment, or in a process above it, and nothing the process says about itself clears it; a tmux server first started from a session keeps the marker, so start it again from a fresh terminal), whatever flags it is given, and a session's shell command that runs it is refused before it starts (`packages/cli/src/permissions/send-floor.ts`): approval is a person's answer. This is a guard, not a sandbox: a process that detaches from the session and clears its environment, or a script the command line does not hold, is not seen, so a hard boundary also needs the session's shell sandboxed from writing `.mcp.json`. An approval is tied to the whole entry, so a changed command, argument, environment variable or URL asks again. Answers are kept in `mcp-approvals.json` in the Namzu home directory; a file there that cannot be read approves nothing and is never replaced, until `namzu mcp approve --new-list` starts a new list, keeping the old file in `backups/mcp-approvals.json.corrupted.<epoch ms>` (see [Session storage](session-storage.md#state-files-several-processes-change)). `namzu mcp remove` also cuts the removed server, and the headers and environment it held, out of every recovery copy of `config.yaml`. `namzu exec` starts only approved servers too, and prints one line on stderr naming the servers that are waiting (a `notice` event with `--json`); `--trust` trusts the folder for one run but does not approve its servers, so approve them first or name the file with `--mcp-config`, which you choose yourself and needs no approval. A server that `namzu.config.json` also names keeps the config entry; the rest are added. A `type` key (`stdio`, `http`) is accepted and ignored, because the entry's `command` or `url` already says which it is; servers that need Server-Sent Events are not supported. A file that is not valid JSON stops the start with its name. `${VAR:-default}` and variables outside `env` and `headers` are not expanded, as in the config.
+It is read exactly when `namzu.config.json` is, which is after you have trusted the folder, and trusting a folder is not approving what a file in it launches. A server from `.mcp.json` starts only after you approve that server in that folder. The trust screen lists the servers the file declares, each with the command it runs or the address it reaches (never its environment values or headers), and accepting it approves exactly the entries shown: a file rewritten while the screen was open leaves the changed entry waiting; for a folder you already trust, the terminal and Desktop show a **Tool server approval** card when an open conversation is idle. **Approve** saves the answer and connects a newly added server in the open conversation. **Not now** leaves it waiting and dismisses the card for this session. **Never** suppresses future cards for the same entry. Editing the entry makes it eligible for review again. The person can also run `namzu mcp approve <name>` in their own terminal. If the command is too long for the card to show in full, run `namzu mcp approve` in your own terminal to review it. `namzu mcp approve` refuses to run when a session started it (the session marker in its environment, or in a process above it, and nothing the process says about itself clears it; a tmux server first started from a session keeps the marker, so start it again from a fresh terminal), whatever flags it is given, and a session's shell command that runs it is refused before it starts (`packages/cli/src/permissions/send-floor.ts`): approval is a person's answer. This is a guard, not a sandbox: a process that detaches from the session and clears its environment, or a script the command line does not hold, is not seen, so a hard boundary also needs the session's shell sandboxed from writing `.mcp.json`. An approval is tied to the whole entry, so a changed command, argument, environment variable or URL asks again. Answers are kept in `mcp-approvals.json` in the Namzu home directory; a file there that cannot be read approves nothing and is never replaced, until `namzu mcp approve --new-list` starts a new list, keeping the old file in `backups/mcp-approvals.json.corrupted.<epoch ms>` (see [Session storage](session-storage.md#state-files-several-processes-change)). `namzu mcp remove` also cuts the removed server, and the headers and environment it held, out of every recovery copy of `config.yaml`. `namzu exec` starts only approved servers too, and prints one line on stderr naming the servers that are waiting (a `notice` event with `--json`); `--trust` trusts the folder for one run but does not approve its servers, so approve them first or name the file with `--mcp-config`, which you choose yourself and needs no approval. A server that `namzu.config.json` also names keeps the config entry; the rest are added. A `type` key (`stdio`, `http`) is accepted and ignored, because the entry's `command` or `url` already says which it is; servers that need Server-Sent Events are not supported. A file that is not valid JSON stops the start with its name. `${VAR:-default}` and variables outside `env` and `headers` are not expanded, as in the config.
 
 `mcpServers` is replaced as a whole by the highest layer that sets it, not merged by name: a project's `.mcp.json` (or `namzu.config.json`) table hides servers you declared in `~/.namzu/config.yaml`. Repeat a server in the project file if you want it there too.
 
@@ -280,6 +312,11 @@ Two ways to keep the older behaviour. Per server, `"tasks": "inline"` in its ent
 What does not change: a task is only possible on a 2026-07-28 connection whose `server/discover` lists the `io.modelcontextprotocol/tasks` extension, and only when this client declared it. A task that asks for input this client cannot supply, fails, or is cancelled by the server ends the job with that answer — a non-zero code and the server's message in the job's output.
 
 ## The connect deadline
+
+A stdio server that exits or closes its pipes before completing the handshake
+fails as soon as the transport detects the closure. If `namzu mcp test` reports
+that the server did not start or closed before the handshake, check the command,
+its working directory, and the server logs.
 
 The default of ten seconds exists for a wedged server: a process that spawns, opens its pipe and never speaks would otherwise hold the whole session open before the first turn, with no error and no failure, just a namzu that does not start. The client's own per-request timeout cannot cover that case. The deadline covers connection and tool discovery together. If an in-flight handshake or discovery settles after the deadline, the CLI closes its late connection and toolsets instead of leaving an unreported server running.
 

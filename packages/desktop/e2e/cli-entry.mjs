@@ -1,7 +1,7 @@
 // NAMZU_DESKTOP_CLI for the e2e world: patch fetch so the chat-completions driver talks to
 // the scripted local server, then hand over to the real CLI. Electron strips
 // NODE_OPTIONS from its own environment, so a --require preload cannot be used.
-import { appendFileSync, existsSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { createRequire, register } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -57,6 +57,10 @@ if (process.env.NAMZU_E2E_HANDOFF_WINDOW === "pane") {
 
 // A flow about time (an idle conversation, an expiry) moves the engine's clock with a preload of its
 // own, named here, instead of waiting. Nothing else changes; without the variable the clock is real.
+// A flow about a restart whose first read of a stored credential fails: the file is read at a bad
+// moment (a lock, a scan) and the sign-in looks missing. Named here, it fails the first reads of
+// that file in this process and then lets them through.
+if (process.env.NAMZU_E2E_FS_PRELOAD) createRequire(import.meta.url)(process.env.NAMZU_E2E_FS_PRELOAD);
 if (process.env.NAMZU_E2E_CLOCK_PRELOAD) createRequire(import.meta.url)(process.env.NAMZU_E2E_CLOCK_PRELOAD);
 // A flow that needs a Pal computer on a machine with no container engine asks for a stand-in:
 // the optional sandbox package is answered by a small module whose guest is a recorder. Nothing
@@ -111,6 +115,38 @@ if (gateDir) {
 			writeFileSync(join(gateDir, `${folder}.${kind}.held`), "");
 			release();
 			return true;
+		}
+		return emit(event, ...args);
+	};
+}
+// The restart flow makes one project host ignore requests from the next model selection onward.
+const hang = process.env.NAMZU_E2E_HANG_HOST_FILE;
+if (hang) {
+	let hung = false;
+	const emit = process.stdin.emit.bind(process.stdin);
+	process.stdin.emit = (event, ...args) => {
+		if (event !== "data") return emit(event, ...args);
+		if (hung) return true;
+		if (String(args[0]).includes("namzu/providers/select") && existsSync(hang)) {
+			hung = true;
+			unlinkSync(hang);
+			return true;
+		}
+		return emit(event, ...args);
+	};
+}
+// A flow can withdraw the chosen route between a catalogue read and model selection.
+const withdrawRoute = process.env.NAMZU_E2E_WITHDRAW_ROUTE_FILE;
+if (withdrawRoute) {
+	const emit = process.stdin.emit.bind(process.stdin);
+	process.stdin.emit = (event, ...args) => {
+		if (event === "data" && existsSync(withdrawRoute)) {
+			const text = String(args[0]);
+			const refused = text.replace(
+				/("method":"namzu\/providers\/select","params":\{[^\n]*?"provider":)"[^"]*"/g,
+				'$1"withdrawn-provider"',
+			);
+			if (refused !== text) args[0] = Buffer.isBuffer(args[0]) ? Buffer.from(refused) : refused;
 		}
 		return emit(event, ...args);
 	};

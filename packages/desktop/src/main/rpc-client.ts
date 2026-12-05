@@ -16,6 +16,7 @@ import {
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { OPTIONAL_EXTENSION_GROUPS, type OptionalExtensionGroup } from './extension-groups.js'
 import type { HostLauncher, HostRun } from './host-launcher.js'
+import { scrub } from './kernel/log.js'
 import { REQUIRED_EXTENSIONS, desktopInitializeParams } from './required-extensions.js'
 
 const MAX_FRAME = 8 * 1024 * 1024
@@ -67,8 +68,22 @@ export class RuntimeClient extends EventEmitter {
 	private promptAttachments = false
 	private promptOptions = false
 	private promptPasted = false
+	private retryLastTurn = false
+	supportsRetryLastTurn(): boolean {
+		return this.retryLastTurn
+	}
 	private turnRetry = false
 	private turnUndo = false
+	turnRedo = false
+	turnRewind = false
+	private agents = false
+	supportsAgents(): boolean {
+		return this.agents
+	}
+	toolOutput = false
+	toolImage = false
+	/** The engine can hand back a picture a person sent, after a restart. */
+	attachmentImage = false
 	private abandonPaused = false
 	/** An older runtime cannot close a paused turn without repeating it. */
 	supportsAbandonPaused(): boolean {
@@ -93,9 +108,17 @@ export class RuntimeClient extends EventEmitter {
 	supportsBrowserRevoke(): boolean {
 		return this.browserRevoke
 	}
+	private sideChat = false
+	supportsSideChat(): boolean {
+		return this.sideChat
+	}
 	private conversationActions = false
 	supportsConversationActions(): boolean {
 		return this.conversationActions
+	}
+	private archiveManagement = false
+	supportsArchiveManagement(): boolean {
+		return this.archiveManagement
 	}
 	private archivedConversations = false
 	supportsArchivedConversations(): boolean {
@@ -124,6 +147,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectGit(): boolean {
 		return this.projectGit
 	}
+	private mcpActions = false
+	supportsMcpActions(): boolean {
+		return this.mcpActions
+	}
 	private mcpServers = false
 	/** A host that predates the tool server list answers neither of its methods. */
 	supportsMcpServers(): boolean {
@@ -148,6 +175,10 @@ export class RuntimeClient extends EventEmitter {
 	/** A host that predates adding skills does not list stage, install, create and remove. */
 	supportsSkillsManage(): boolean {
 		return this.skillsManage
+	}
+	private skillsChange = false
+	supportsSkillsChange(): boolean {
+		return this.skillsChange
 	}
 	private pluginsManage = false
 	/** A host that predates installing plugins does not list the marketplace and plugin methods. */
@@ -202,6 +233,14 @@ export class RuntimeClient extends EventEmitter {
 		return this.conversationSearch
 	}
 	private projectChanges = false
+	private customEndpoints = false
+	supportsCustomEndpoints(): boolean {
+		return this.customEndpoints
+	}
+	private providerSignIn = false
+	supportsProviderSignIn(): boolean {
+		return this.providerSignIn
+	}
 	private providerSetup = false
 	supportsProviderSetup(): boolean {
 		return this.providerSetup
@@ -305,6 +344,26 @@ export class RuntimeClient extends EventEmitter {
 			})
 			this.stderrBuffer = ''
 		}
+	}
+	/** The last of what the host wrote to stderr, with paths taken out. */
+	private stderrTail(): string {
+		const lines = this.diagnostic
+			.slice(-1_200)
+			.split(/\r?\n/)
+			.map((line) => scrub(line.trim(), [], 300))
+			.filter(Boolean)
+		let tail = ''
+		for (let i = lines.length - 1; i >= 0; i--) {
+			const next = tail ? `${lines[i]} | ${tail}` : lines[i]
+			if (next.length > 300) break
+			tail = next
+		}
+		return tail || (lines.at(-1) ?? '').slice(-300)
+	}
+	/** Which program ran with which arguments, and what it said last; paths are scrubbed. */
+	private closeDetail(command: RuntimeCommand, tail: string): string {
+		const run = scrub([command.program, ...command.args].join(' '), [], 250)
+		return `${run}${tail ? ` :: ${tail}` : ''}`
 	}
 	private flushStderr(): void {
 		const line = this.stderrBuffer.trim()
@@ -423,8 +482,18 @@ export class RuntimeClient extends EventEmitter {
 			if (generation !== this.generation) return
 			finishStderr()
 			this.processClosed = true
-			this.report('cli_closed', { exitCode })
-			this.fail(new Error('The Namzu connection closed.'))
+			const tail = exitCode === 0 ? '' : this.stderrTail()
+			this.report('cli_closed', {
+				exitCode,
+				...(exitCode === 0 ? {} : { detail: this.closeDetail(command, tail) }),
+			})
+			this.fail(
+				new Error(
+					exitCode === null || exitCode === 0
+						? 'The Namzu connection closed.'
+						: `The Namzu connection closed: the host exited with code ${exitCode}${tail ? `: ${tail}` : ''}`,
+				),
+			)
 			this.reportExit()
 		})
 		const result = (await this.request(
@@ -442,19 +511,25 @@ export class RuntimeClient extends EventEmitter {
 			OPTIONAL_EXTENSION_GROUPS[group].every((method) => result.extensions?.includes(method))
 		this.tasks = offers('tasks')
 		this.palCommunication = offers('palCommunication')
+		this.sideChat = offers('sideChat')
 		this.conversationActions = offers('conversationActions')
 		this.archivedConversations = offers('archivedConversations')
+		this.archiveManagement = offers('archiveManagement')
 		this.terminals = offers('terminals')
 		this.providerSetup = offers('providerSetup')
+		this.customEndpoints = offers('customEndpoints')
+		this.providerSignIn = offers('providerSignIn')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')
 		this.projectCommit = offers('projectCommit')
 		this.projectPr = offers('projectPr')
+		this.mcpActions = offers('mcpActions')
 		this.mcpServers = offers('mcpServers')
 		this.userMcpServers = offers('userMcpServers')
 		this.skillsList = offers('skillsList')
 		this.skillsCatalog = offers('skillsCatalog')
 		this.skillsManage = offers('skillsManage')
+		this.skillsChange = offers('skillsChange')
 		this.pluginsManage = offers('pluginsManage')
 		this.marketplaceReview = offers('marketplaceReview')
 		this.browserStatus = offers('browserStatus')
@@ -469,8 +544,15 @@ export class RuntimeClient extends EventEmitter {
 		this.projectUntrust = offers('projectUntrust')
 		this.projectChanges = offers('projectChanges')
 		this.turnRetry = offers('turnRetry')
+		this.retryLastTurn = offers('retryLastTurn')
 		this.abandonPaused = offers('abandonPaused')
 		this.turnUndo = offers('turnUndo')
+		this.turnRedo = offers('turnRedo')
+		this.turnRewind = offers('turnRewind')
+		this.agents = offers('agents')
+		this.toolOutput = offers('toolOutput')
+		this.toolImage = offers('toolImage')
+		this.attachmentImage = offers('attachmentImage')
 		this.liveInput = offers('liveInput')
 		this.livePermissionMode = offers('livePermissionMode')
 		this.questionAnswer = offers('questionAnswer')
@@ -521,6 +603,7 @@ export class RuntimeClient extends EventEmitter {
 								error,
 							})
 							reject(error)
+							this.emit('request-timeout')
 						}, timeoutMs)
 					: undefined
 			this.pending.set(id, { method, resolve, reject, timer })

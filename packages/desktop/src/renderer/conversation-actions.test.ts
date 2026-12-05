@@ -22,6 +22,7 @@ const can = {
 	rename: true,
 	pin: true,
 	fork: true,
+	sideChat: true,
 	markdown: true,
 	copy: true,
 	archive: true,
@@ -82,13 +83,13 @@ describe('the actions matrix', () => {
 		expect(ids(input({ can: withMarkers, hasReply: false, unread: true }))).toContain('mark-unread')
 		expect(ids(input({ can: withMarkers, isPal: true }))).not.toContain('mark-unread')
 	})
-	it('hides rename, fork and Markdown for the Codex and Claude Code engines', () => {
+	it('offers local rename and hides host-only actions for external engines', () => {
 		for (const harness of ['codex-cli', 'claude-code'] as const) {
 			const result = ids(input({ view: { ...view, harness } }))
 			expect(result).toEqual(
-				expect.arrayContaining(['pin', 'copy-reply', 'copy-id', 'move-right', 'archive']),
+				expect.arrayContaining(['rename', 'pin', 'copy-reply', 'copy-id', 'move-right', 'archive']),
 			)
-			for (const hidden of ['rename', 'side-chat', 'fork', 'copy-markdown'])
+			for (const hidden of ['side-chat', 'fork', 'copy-markdown'])
 				expect(result).not.toContain(hidden)
 		}
 	})
@@ -100,7 +101,9 @@ describe('the actions matrix', () => {
 	})
 	it('hides what the host cannot do', () => {
 		const result = ids(
-			input({ can: { ...can, rename: false, fork: false, markdown: false, copy: false } }),
+			input({
+				can: { ...can, rename: false, fork: false, sideChat: false, markdown: false, copy: false },
+			}),
 		)
 		for (const hidden of ['rename', 'fork', 'side-chat', 'copy', 'copy-markdown'])
 			expect(result).not.toContain(hidden)
@@ -110,9 +113,8 @@ describe('the actions matrix', () => {
 		expect(find(input({ view: { ...view, pinned: true } }), 'pin')?.label).toBe('Unpin')
 	})
 	it('says why a fork is refused', () => {
-		expect(find(input({ running: true }), 'side-chat')?.reason).toBe(
-			'Wait for the reply to finish.',
-		)
+		expect(find(input({ running: true }), 'fork')?.reason).toBe('Wait for the reply to finish.')
+		expect(find(input({ running: true }), 'side-chat')?.reason).toBeUndefined()
 		expect(find(input({ hasMessages: false }), 'fork')?.reason).toBe(
 			'There is nothing to fork yet.',
 		)
@@ -172,6 +174,20 @@ function key(
 }
 
 describe('shortcuts', () => {
+	it('keeps the default chords while typing and ignores a remapped one there', () => {
+		const rename = key('KeyR', { altKey: true })
+		expect(conversationShortcut(rename, false, undefined, true)).toBe('rename')
+		expect(
+			conversationShortcut(rename, false, { 'rename-conversation': 'Ctrl+F10' }, true),
+		).toBeNull()
+		const remapped = {
+			...key('F10', { altKey: false }),
+			key: 'F10',
+		}
+		const overrides = { 'rename-conversation': 'Ctrl+F10' } as const
+		expect(conversationShortcut(remapped, false, overrides, true)).toBeNull()
+		expect(conversationShortcut(remapped, false, overrides, false)).toBe('rename')
+	})
 	it('opens a side chat on Ctrl+; as well, and on no other modifier mix', () => {
 		expect(conversationShortcut(key('Semicolon', { altKey: false }), false)).toBe('side-chat')
 		expect(

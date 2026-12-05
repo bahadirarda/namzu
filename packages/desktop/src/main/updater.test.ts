@@ -10,6 +10,7 @@ import {
 	feedHasNoRelease,
 	firstCheckDelayMs,
 	idleRetryMs,
+	installerLeftOldFiles,
 	uiBlockers,
 	updateFeedFromEnv,
 } from './updater.js'
@@ -46,6 +47,8 @@ function build(
 		blockers?: () => UpdateBlocker[]
 		autoDownload?: () => boolean
 		now?: () => number
+		beforeHandover?: (version: string) => Promise<void>
+		failedAttempt?: { to: string }
 	} = {},
 ) {
 	const updater = new FakeUpdater()
@@ -60,6 +63,8 @@ function build(
 		enabled: overrides.enabled ?? true,
 		...(overrides.autoDownload ? { autoDownload: overrides.autoDownload } : {}),
 		...(overrides.now ? { now: overrides.now } : {}),
+		...(overrides.beforeHandover ? { beforeHandover: overrides.beforeHandover } : {}),
+		...(overrides.failedAttempt ? { failedAttempt: overrides.failedAttempt } : {}),
 		currentVersion: '1.2.3',
 		feed: { provider: 'generic', url: 'http://127.0.0.1:9/feed/' },
 		mainBlockers: overrides.blockers ?? (() => []),
@@ -517,6 +522,80 @@ describe('install gate', () => {
 			version: '2.0.0',
 			waiting: ['permission-pending'],
 		})
+	})
+})
+
+describe('the hand-over to the installer', () => {
+	it('writes its marker after the shutdown and before quitAndInstall', async () => {
+		const handover: string[] = []
+		const { updater, controller, log } = build({
+			beforeHandover: async (version) => {
+				log.push(`handover:${version}`)
+				handover.push(version)
+			},
+		})
+		controller.start()
+		updater.emit('update-downloaded', { version: '2.0.0' })
+		await controller.install()
+		expect(handover).toEqual(['2.0.0'])
+		expect(log).toEqual([
+			'shutdown:start',
+			'shutdown:end',
+			'handover:2.0.0',
+			'quitAndInstall:true:true',
+		])
+	})
+
+	it('still installs when the marker step fails, and records it', async () => {
+		const { updater, controller, log, records } = build({
+			beforeHandover: async () => {
+				throw new Error('disk full')
+			},
+		})
+		controller.start()
+		updater.emit('update-downloaded', { version: '2.0.0' })
+		expect(await controller.install()).toEqual({ ok: true })
+		expect(log).toContain('quitAndInstall:true:true')
+		expect(records).toContain('update_failed')
+	})
+
+	it('starts ready with a plain error when the last installer left the old version running', () => {
+		const { controller, records } = build({ failedAttempt: { to: '2.0.0' } })
+		expect(controller.state).toEqual({
+			status: 'ready',
+			version: '2.0.0',
+			error: installerLeftOldFiles,
+		})
+		expect(records).toEqual(['update_failed'])
+	})
+
+	it('shows no error when the last attempt reached its version', () => {
+		const { controller } = build()
+		expect(controller.state).toEqual({ status: 'idle' })
+	})
+
+	it('fetches the update again on retry because this process never downloaded it', async () => {
+		const { updater, controller, log } = build({ failedAttempt: { to: '2.0.0' } })
+		controller.start()
+		expect(await controller.install()).toEqual({ ok: true })
+		expect(updater.checks).toBe(1)
+		expect(updater.downloads).toBe(1)
+		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:true:true'])
+	})
+
+	it('keeps the error and the installer when fetching again fails', async () => {
+		const { updater, controller, log } = build({ failedAttempt: { to: '2.0.0' } })
+		updater.checkResult = async () => {
+			throw new Error('offline')
+		}
+		controller.start()
+		expect(await controller.install()).toMatchObject({ ok: false })
+		expect(controller.state).toEqual({
+			status: 'ready',
+			version: '2.0.0',
+			error: installerLeftOldFiles,
+		})
+		expect(log).toEqual([])
 	})
 })
 

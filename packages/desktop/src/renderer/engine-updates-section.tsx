@@ -4,7 +4,7 @@ import type { EngineUpdateId } from '../shared/engine-update-protocol.js'
 import { copyPlainText } from './copy-button.js'
 import { engineSetup, setupPlatform } from './engine-setup.js'
 import { useSignedOutEngines } from './engine-sign-in.js'
-import { engineRowView } from './engine-updates-model.js'
+import { type EngineRowContext, engineCheckNote, engineRowView } from './engine-updates-model.js'
 import { CopyableCommand } from './harness-picker.js'
 import { DownloadIcon } from './icons.js'
 import { Button } from './ui/button.js'
@@ -41,9 +41,16 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 	const [copied, setCopied] = useState<EngineUpdateId>()
 	const platform = setupPlatform(typeof navigator === 'undefined' ? '' : navigator.userAgent)
 	if (!engines || engines.state.items.length === 0) return null
-	const unreachable = engines.state.items.some(
-		(item) => engineRowView(item, { signedOut: signedOut.has(item.id) }).unreachable,
-	)
+	const now = Date.now()
+	const rowContext = (id: EngineUpdateId): EngineRowContext => ({
+		signedOut: signedOut.has(id),
+		...(engines.state.checkFailure ? { failure: engines.state.checkFailure } : {}),
+		...(engines.state.checkedAt === undefined ? {} : { checkedAt: engines.state.checkedAt }),
+		now,
+	})
+	const checkNote = engineCheckNote(engines.state, now)
+	const serverSide =
+		engines.state.checkFailure !== undefined && engines.state.checkFailure.kind !== 'network'
 	const run = async (id: EngineUpdateId) => {
 		if (!target) return
 		setRefused((all) => ({ ...all, [id]: undefined }))
@@ -67,15 +74,17 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 			<h3 id={heading} className="settings-subtitle">
 				Programs Namzu works with
 			</h3>
-			{unreachable && (
-				<p className="engine-update-note" data-unreachable>
-					Namzu can’t reach the update server. Check your internet connection, then choose Check for
-					updates.
+			{checkNote && (
+				<p
+					className="engine-update-note"
+					{...(serverSide ? { 'data-server-error': '' } : { 'data-unreachable': '' })}
+				>
+					{checkNote}
 				</p>
 			)}
 			<ul>
 				{engines.state.items.map((item) => {
-					const view = engineRowView(item, { signedOut: signedOut.has(item.id) })
+					const view = engineRowView(item, rowContext(item.id))
 					const refusal = refused[item.id]
 					const command = refusal?.command ?? view.command
 					return (

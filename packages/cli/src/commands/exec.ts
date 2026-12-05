@@ -31,6 +31,7 @@ import {
 	turnOptionsFromConfig,
 } from '../config/session-options.js'
 import { unattendedTeams } from '../integrations/teams/unattended.js'
+import { renderHelpRows } from './action-help.js'
 
 import {
 	BOOT_EVENT_NAMES,
@@ -46,9 +47,10 @@ import { execResultSubtype } from './exec-result-subtype.js'
 
 import { pendingProjectMcpServers, takeConfigWarnings } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
-import { EXIT_HANDED_BACK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
+import { EXIT_BAD_CONFIG, EXIT_HANDED_BACK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
+import { PreferencesError } from '../integrations/providers/preferences.js'
 import {
 	closeSessions,
 	forkConversation,
@@ -97,11 +99,13 @@ import { expandHeadlessCommand } from '../user-commands/store.js'
 import { CLI_VERSION } from '../version.js'
 import { headlessBrowser } from './exec-browser.js'
 import {
+	ExecFlagUsageError,
 	type ExecFlags,
 	applyLaunchFlags,
 	buildGate,
 	launchMcpServers,
 	loadSkillsContext,
+	missingSkillMessage,
 	parseExecFlags,
 	resolveAddDirs,
 	resolveWorkingDirectory,
@@ -114,6 +118,7 @@ import {
 	monitorReportMessage,
 	watchMonitors,
 } from './exec-monitors.js'
+import { markExecTurnStarted } from './exec-turn.js'
 import { MAX_REPORT_TURNS, commandSpend, reportMessage, watchWorkflows } from './exec-workflows.js'
 import { duration, pauseWait } from './provider-wait.js'
 import { resolveResume } from './resume.js'
@@ -184,13 +189,14 @@ function stoppedBy(
 
 /**
  * `--output-schema <file>`, loaded, or the reason it could not be. Resolved
- * against the process's directory, like every other path on the command line.
+ * against the directory the command was started in.
  */
 function loadExecOutputSchema(
 	path: string | null,
+	launchCwd = process.cwd(),
 ): StructuredOutputConfig | { readonly error: string } | undefined {
 	if (path === null) return undefined
-	const absolute = resolve(process.cwd(), path)
+	const absolute = resolve(launchCwd, path)
 	try {
 		return loadOutputSchema(absolute)
 	} catch (error) {
@@ -206,6 +212,7 @@ async function execPrint(
 	termination: TerminationHandling,
 	flags: ExecFlags,
 	structuredOutput: StructuredOutputConfig | { readonly error: string } | undefined,
+	onTurnStart: () => void,
 ): Promise<number> {
 	let ctx = bootstrapCtx
 	// The turn's leash: the config file's limits, with a flag overriding each.
@@ -290,7 +297,7 @@ async function execPrint(
 		return EXIT_UNTRUSTED
 	}
 	const cwd = trust.cwd
-	const addDirs = resolveAddDirs(flags.addDirs, cwd)
+	const addDirs = resolveAddDirs(flags.addDirs, cwd, bootstrapCtx.launchCwd)
 	if ('error' in addDirs) {
 		ctx.formatter.error({ message: addDirs.error })
 		return EXIT_USAGE
@@ -301,6 +308,8 @@ async function execPrint(
 		flags.mcpConfigs,
 		flags.strictMcpConfig,
 		ctx.config.plugins?.disableLaunchSources === true,
+		flags.strictConfig,
+		bootstrapCtx.launchCwd,
 	)
 	if ('error' in mcpServers) {
 		ctx.formatter.error({ message: mcpServers.error })
@@ -327,6 +336,15 @@ async function execPrint(
 		ctx.formatter.error({ message: expansion.reason })
 		return EXIT_USAGE
 	}
+	const { prompt: extraSystem, missing } = await loadSkillsContext(
+		cwd,
+		flags.skills,
+		ctx.config.skills,
+	)
+	if (missing.length > 0) {
+		for (const skill of missing) ctx.formatter.error({ message: missingSkillMessage(skill) })
+		return EXIT_USAGE
+	}
 	const promptUntilPiped = expansion.kind === 'expanded' ? expansion.prompt : prompt
 
 	// The CLI owns stderr, not the kernel it drives (LOG-05) — a live sink
@@ -344,7 +362,14 @@ async function execPrint(
 		'exec_setup.agent_import',
 		() => import('../tui/agent.js'),
 	)
-	const probe = await probeAgentSession()
+	let probe: Awaited<ReturnType<typeof probeAgentSession>>
+	try {
+		probe = await probeAgentSession()
+	} catch (error) {
+		if (!(error instanceof PreferencesError)) throw error
+		ctx.formatter.error({ message: error.message })
+		return EXIT_BAD_CONFIG
+	}
 	let prefs = probe.preferences ?? defaultPrefs(probe.detected)
 	if (!prefs) {
 		ctx.formatter.error({
@@ -361,7 +386,7 @@ async function execPrint(
 	prefs = launched
 	// The appended instructions, the tool lists and the fallback chain: read
 	// before anything is opened, so a typo costs nothing.
-	const run = resolveRunFlags(flags, prefs)
+	const run = resolveRunFlags(flags, prefs, bootstrapCtx.launchCwd)
 	if ('error' in run) {
 		ctx.formatter.error({ message: run.error })
 		return EXIT_USAGE
@@ -630,6 +655,7 @@ async function execPrint(
 	}
 	for (const s of session.mcpConnected) {
 		ctx.formatter.info(`tool server ${s.name} · ${s.toolCount} tools`)
+		for (const warning of s.nameWarnings ?? []) ctx.formatter.info(warning)
 	}
 	ctx.formatter.info(
 		`namzu · ${session.providerSummary}${session.modelSummary ? ` · ${session.modelSummary}` : ''}`,
@@ -669,8 +695,6 @@ async function execPrint(
 		[...flags.skills, ...(expansion.kind === 'expanded' ? [expansion.name] : [])],
 		(line) => ctx.formatter.info(line),
 	)
-
-	const extraSystem = await loadSkillsContext(cwd, flags.skills, ctx.config.skills)
 
 	if (resume.kind === 'resumed') {
 		const copied =
@@ -788,7 +812,10 @@ async function execPrint(
 	const consume = async (stream: AsyncIterable<AgentEvent>): Promise<void> => {
 		stop.failed = null
 		stop.paused = null
+		let refusalExplanation: string | undefined
 		for await (const event of stream) {
+			const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
+			if (treeCost) openTurnUsd = treeCost.totalCost
 			if (event.kind === 'delta') text += event.text
 			else if (event.kind === 'tool-start')
 				ctx.formatter.info(`Tool: ${event.toolName} ${event.summary}`)
@@ -804,6 +831,8 @@ async function execPrint(
 				pendingFallbackLine = describeModelRefusal(event)
 			else if (event.kind === 'model-refusal' && event.outcome === 'retry')
 				ctx.formatter.info(describeModelRefusal(event))
+			else if (event.kind === 'model-refusal' && event.outcome === 'declined')
+				refusalExplanation = event.explanation
 			else if (event.kind === 'error' || event.kind === 'paused') {
 				if (event.budget) measured.budget = event.budget
 				measured.providerFailure = event.providerError !== undefined
@@ -816,13 +845,14 @@ async function execPrint(
 				if (event.kind === 'paused') stop.paused = event
 			} else if (event.kind === 'usage') {
 				measured.usage = event
-				openTurnUsd = event.cost.totalCost
+				openTurnUsd = (treeCost ?? event.cost).totalCost
 				if (event.budget) measured.budget = event.budget
 			} else if (event.kind === 'done') {
 				// Deltas include preliminary and rejected answers. Settlement
 				// supplies the final result after review and output guardrails;
 				// an explicit empty result must also replace earlier text.
 				if (event.text !== undefined) text = event.text
+				if (event.stopReason === 'refused' && refusalExplanation?.trim()) text = refusalExplanation
 				stopReason = event.stopReason
 				if (event.iterations !== undefined)
 					measured.iterations = (measured.iterations ?? 0) + event.iterations
@@ -908,6 +938,7 @@ async function execPrint(
 				typedInput: expansion.kind === 'expanded' ? prompt : finalPrompt,
 			}),
 		)
+	onTurnStart()
 	await startFirstTurn()
 	// The conversation's last turn was interrupted before its first checkpoint
 	// (a Ctrl+C in the first seconds, a crash): nothing can continue it and nobody
@@ -1057,12 +1088,13 @@ async function execPrint(
 	}
 
 	if (failed) {
-		// A provider can pause or fail after producing useful text. The TUI
-		// keeps that partial answer and a shell caller deserves the same bytes;
-		// the non-zero verdict is what prevents it being mistaken for complete.
+		// Keep any partial answer. Structured callers also need the session ID
+		// and subtype when the turn produced no text.
 		const partial = text.trim()
-		if (partial) {
-			ctx.formatter.print(ctx.formatter.name === 'text' ? partial : jsonResult(partial))
+		if (ctx.formatter.name !== 'text') {
+			ctx.formatter.print(jsonResult(partial))
+		} else if (partial) {
+			ctx.formatter.print(partial)
 		}
 		ctx.formatter.error({
 			message: `${failed}${partial ? ' — the output above is partial' : ''}`,
@@ -1116,11 +1148,40 @@ async function execPrint(
 export const AUTO_MODE_STOPPED_HEADLESS_NOTICE =
 	'auto mode could not get a safety decision three times in a row, so nothing more was run and the turn stopped'
 
-export const execCommand: CommandDef = {
-	name: 'exec',
-	description: 'Run a single prompt headlessly: print the reply, or stream events with --json',
-	passThrough: true,
-	help: [
+function withExecStdout(
+	run: (
+		args: CommandHandlerArgs,
+		termination: TerminationHandling,
+		turnAbort: AbortController,
+	) => Promise<number>,
+): CommandDef['handler'] {
+	return withTerminationHandling<CommandHandlerArgs>(async (args, termination) => {
+		const stdout = process.stdout
+		const turnAbort = new AbortController()
+		let readerClosed = false
+		const onError = (error: NodeJS.ErrnoException): void => {
+			if (error.code !== 'EPIPE') throw error
+			readerClosed = true
+			turnAbort.abort(new TurnCancelled('user'))
+		}
+		stdout.on('error', onError)
+		try {
+			const code = await run(args, termination, turnAbort)
+			// A final write may still be queued, especially the buffered text reply.
+			// Keep the listener until pending writes and their error events settle.
+			if (stdout.writable && stdout.writableLength > 0) {
+				await new Promise<void>((resolve) => stdout.write('', () => resolve()))
+			}
+			await new Promise<void>((resolve) => process.nextTick(resolve))
+			return readerClosed ? 0 : code
+		} finally {
+			stdout.off('error', onError)
+		}
+	})
+}
+
+function renderExecHelp(): string {
+	return [
 		'Usage: namzu exec [options] <prompt...>',
 		'       echo "<prompt>" | namzu exec',
 		'       cat file.txt | namzu exec "summarise this"',
@@ -1132,85 +1193,110 @@ export const execCommand: CommandDef = {
 		'By default the reply is printed on stdout and status lines go to stderr.',
 		'Piped input is used too, not discarded: with no prompt argument it IS',
 		'the prompt, and alongside one it is appended as material the question',
-		'is about. `namzu exec -` reads the prompt from stdin explicitly.',
+		'is about. In text and final-result modes, `namzu exec -` reads the prompt',
+		'from stdin explicitly. For --json, use --input-format text without a prompt.',
 		'',
 		'Options:',
-		'  --json                Stream one JSON event per line instead of the reply',
-		'  --print, -p           Explicit headless print mode (exec is already headless);',
-		'                        `namzu -p "<prompt>"` runs this command',
-		'  --output-format <f>   text | json (final result) | stream-json (same as --json)',
-		'  --input-format <f>    text | stream-json; explicit text stdin is prompt material.',
-		'                        stream-json requires streaming output; one native user',
-		'                        message per line: {"role":"user","content":"..."}.',
-		'                        Each line starts a turn as it arrives, before stdin EOF.',
-		'                        No prompt arguments; each turn ends with done.',
-		'  --output-schema <f>   Bind the final answer to the JSON Schema in file f,',
-		'                        using the provider’s native structured output',
-		'  --mcp-config <f>      Add the tool servers in file f (or inline JSON) for this run;',
-		'                        repeatable',
-		'  --strict-mcp-config   Use only the servers from --mcp-config, none configured',
-		'  --name, -n <name>     Name the conversation this run is kept in',
-		'  --system-prompt <text|@file>',
-		'                        Replace Namzu’s own system prompt text for this run',
-		'  --tools <list>        Offer only these tools to the model: "" none, "default" all,',
-		'                        else names such as "read edit bash"',
-		'  --bare                Minimal run: no hooks, plugins, project instruction files,',
-		'                        saved memory notes, learning, code index or update check',
-		'  --settings <f|json>   One more settings layer for this run, above your files',
-		'  --debug-file <path>   Write every log record, debug level included, to this file',
-		'  --cwd <path>          Directory the agent works in (default: this one)',
-		'  --add-dir <path>      Another folder the file tools may reach this run; repeatable.',
-		'                        It must exist and be a folder; permissions still apply in it',
-		'  --provider <id>       Provider to answer with',
-		'  --model <id>          Model to answer with',
-		'  --account <label>     Account to run under: a label from /auth, or provider:label',
-		'  --skills <a,b,c>      Load these skills as context for the turn',
-		'  --continue, -c        Resume the most recent conversation here',
-		'  --resume, -r <id>     Resume that conversation, and no other',
-		'  --fork-session        With --continue or --resume: carry on in a copy, leaving',
-		'                        the original as it was',
-		'  --hand-back           Let the model hand the task back to a person when it cannot be',
-		'                        done as specified (config: handBack.enabled). The command then',
-		'                        exits 3, and the result carries a handedBack key with --output-format json',
-		'  --browser             Offer the browser tools in this run (off otherwise: the saved browser',
-		'                        setting is for the terminal app and Desktop). Nobody is at the window:',
-		'                        it runs headless where it can, a sign-in page is not put to anyone, and a',
-		'                        site the rules would ask about is refused',
-		'  --no-session-persistence',
-		'                        Keep no record of this run; a resumed conversation is',
-		'                        worked on in memory and the original is not written to.',
-		'                        With --json: explicit stateless mode; refuses --session',
-		'  --session <id>        With --json: bind the turn to the host conversation',
-		'                        keyed by this id',
-		'  --gate <command>      Verify proposed answers with this command; repeatable',
-		'  --gate-retries <n>    Fix attempts a failing gate allows (default 3)',
-		'  --max-iterations <n>  Main-loop iteration limit (default 50; 0 unlimited)',
-		'  --token-budget <n>    Tree token limit (default unlimited; 0 removes a configured cap)',
-		'  --max-output-tokens <n> Per-call output allowance, including reasoning; overrides',
-		'                        NAMZU_MAX_OUTPUT_TOKENS and limits.maxResponseTokens',
-		'  --append-system-prompt <text|@file>',
-		'                        Add standing instructions for this run; @file reads them',
-		'                        from a file. They go after the cached part of the prompt.',
-		'  --max-budget-usd <n>  Stop when the priced spend reaches n dollars (checked between',
-		'                        model calls; each delegated agent is held to n on its own,',
-		'                        so total spend can be higher; config: limits.costLimitUsd)',
-		'  --allowed-tools <list>',
-		'                        Allow these tools without asking, e.g. "edit bash(git status*)";',
-		'                        repeatable. A deny rule still wins.',
-		'  --disallowed-tools <list>',
-		'                        Refuse these tools, e.g. "bash(rm *)"; repeatable',
-		'  --fallback-model <provider/model[,…]>',
-		'                        Models to fall over to, in order, when the first cannot',
-		'                        answer; replaces the saved fallbacks for this run',
-		'  --effort <level>      Explicit reasoning effort (supported levels depend on the model)',
-		'  --wait-for-provider <d>  Wait out provider pauses (a rate limit, an outage)',
-		'                        for up to this long in total — 90s, 30m, 2h — resuming',
-		'                        from the checkpoint each time (default: none; exit 75)',
-		'  --permission-mode <m> prompt | accept-edits | auto | strict | plan —',
-		'                        what happens to a call no [permissions] rule',
-		'                        decided (default: auto)',
-		'  --trust               Accept this folder for THIS turn',
-		'  --                    End of options; the rest is the prompt verbatim',
+		...renderHelpRows([
+			['-w, --worktree [name]', 'Run in a managed Git worktree (name generated if omitted)'],
+			['--json', 'Stream one JSON event per line instead of the reply'],
+			[
+				'--print, -p',
+				'Explicit headless print mode (exec is already headless);\n`namzu -p "<prompt>"` runs this command',
+			],
+			['--output-format <f>', 'text | json (final result) | stream-json (same as --json)'],
+			[
+				'--input-format <f>',
+				'text | stream-json; explicit text stdin is prompt material.\nstream-json requires streaming output; one native user\nmessage per line: {"role":"user","content":"..."}.\nEach line starts a turn as it arrives, before stdin EOF.\nNo prompt arguments; each turn ends with done.',
+			],
+			[
+				'--output-schema <f>',
+				'Bind the final answer to the JSON Schema in file f,\nusing the provider’s native structured output',
+			],
+			[
+				'--mcp-config <f>',
+				'Add the tool servers in file f (or inline JSON) for this run;\nrepeatable',
+			],
+			['--strict-config', 'Fail on unknown or invalid settings in the files read'],
+			['--ignore-user-config', 'Skip the user config.yaml and keep project settings'],
+			['--strict-mcp-config', 'Use only the servers from --mcp-config, none configured'],
+			['--name, -n <name>', 'Name the conversation this run is kept in'],
+			['--system-prompt <text|@file>', 'Replace Namzu’s own system prompt text for this run'],
+			[
+				'--tools <list>',
+				'Offer only these tools to the model: "" none, "default" all,\nelse names such as "read edit bash"',
+			],
+			[
+				'--bare',
+				'Minimal run: no hooks, plugins, project instruction files,\nsaved memory notes, learning, code index or update check',
+			],
+			['--settings <f|json>', 'Add a settings layer above your files (repeatable)'],
+			['--debug-file <path>', 'Write every log record, debug level included, to this file'],
+			['--cwd <path>', 'Directory the agent works in (default: this one)'],
+			[
+				'--add-dir <path>',
+				'Another folder the file tools may reach this run; repeatable.\nIt must exist and be a folder; permissions still apply in it',
+			],
+			['--provider <id>', 'Provider to answer with'],
+			['--model <id>', 'Model to answer with'],
+			['--account <label>', 'Account to run under: a label from /auth, or provider:label'],
+			['--skills <a,b,c>', 'Load these skills as context for the turn'],
+			['--continue, -c', 'Resume the most recent conversation here'],
+			['--resume, -r <id>', 'Resume that conversation, and no other'],
+			[
+				'--fork-session',
+				'With --continue or --resume: carry on in a copy, leaving\nthe original as it was',
+			],
+			[
+				'--hand-back',
+				'Let the model hand the task back to a person when it cannot be\ndone as specified (config: handBack.enabled). The command then\nexits 3, and the result carries a handedBack key with --output-format json',
+			],
+			[
+				'--browser',
+				'Offer the browser tools in this run (off otherwise: the saved browser\nsetting is for the terminal app and Desktop). Nobody is at the window:\nit runs headless where it can, a sign-in page is not put to anyone, and a\nsite the rules would ask about is refused',
+			],
+			[
+				'--no-session-persistence',
+				'Keep no record of this run; a resumed conversation is\nworked on in memory and the original is not written to.\nWith --json: explicit stateless mode; refuses --session',
+			],
+			['--session <id>', 'With --json: bind the turn to the host conversation\nkeyed by this id'],
+			['--gate <command>', 'Verify proposed answers with this command; repeatable'],
+			['--gate-retries <n>', 'Retries after a failed gate (default 3, 0 disables retries)'],
+			['--max-iterations <n>', 'Main-loop iteration limit (default 50; 0 unlimited)'],
+			['--token-budget <n>', 'Tree token limit (default unlimited; 0 removes a configured cap)'],
+			[
+				'--max-output-tokens <n> Per-call output allowance, including reasoning; overrides',
+				'NAMZU_MAX_OUTPUT_TOKENS and limits.maxResponseTokens',
+			],
+			[
+				'--append-system-prompt <text|@file>',
+				'Add standing instructions for this run; @file reads them\nfrom a file. They go after the cached part of the prompt.',
+			],
+			[
+				'--max-budget-usd <n>',
+				'Stop when the priced spend reaches n dollars (checked between\nmodel calls; each delegated agent is held to n on its own,\nso total spend can be higher; config: limits.costLimitUsd)',
+			],
+			[
+				'--allowed-tools <list>',
+				'Allow these tools without asking, e.g. "edit bash(git status*)";\nrepeatable. A deny rule still wins.',
+			],
+			['--disallowed-tools <list>', 'Refuse these tools, e.g. "bash(rm *)"; repeatable'],
+			[
+				'--fallback-model <provider/model[,…]>',
+				'Models to fall over to, in order, when the first cannot\nanswer; replaces the saved fallbacks for this run',
+			],
+			['--effort <level>', 'Explicit reasoning effort (supported levels depend on the model)'],
+			[
+				'--wait-for-provider <d>',
+				'Wait out provider pauses (a rate limit, an outage)\nfor up to this long in total — 90s, 30m, 2h — resuming\nfrom the checkpoint each time (default: none; exit 75)',
+			],
+			[
+				'--permission-mode <m> prompt | accept-edits | auto | strict | plan —',
+				'what happens to a call no [permissions] rule\ndecided (default: auto)',
+			],
+			['--trust', 'Accept this folder for THIS turn'],
+			['--', 'End of options; the rest is the prompt verbatim'],
+		]),
 		'',
 		'A folder has to be trusted before namzu will work in it, because namzu',
 		'reads its files, runs commands in it and executes its code. Run `namzu`',
@@ -1286,8 +1372,18 @@ export const execCommand: CommandDef = {
 		'--session <id>`; one interrupted before its first checkpoint is closed for',
 		'you and the new turn starts), and the error event carries code "turn_in_progress"; 77',
 		'when the folder has not been trusted, which only a person can change.',
-	].join('\n'),
-	handler: withTerminationHandling(async (args, termination) => {
+		'Missing flag values, invalid --gate-retries and a lone - exit 64.',
+	].join('\n')
+}
+
+export const execCommand: CommandDef = {
+	name: 'exec',
+	description: 'Run a single prompt headlessly: print the reply, or stream events with --json',
+	passThrough: true,
+	get help() {
+		return renderExecHelp()
+	},
+	handler: withExecStdout(async (args, termination, turnAbort) => {
 		let flags: ExecFlags
 		try {
 			flags = withModelLaunchEnvironment(parseExecFlags(args.rawArgs))
@@ -1305,12 +1401,21 @@ export const execCommand: CommandDef = {
 			) {
 				writeJsonLine({ kind: 'error', message })
 				writeJsonLine({ kind: 'done' })
-				return 0
+				return error instanceof ExecFlagUsageError ? EXIT_USAGE : 0
 			}
 			args.ctx.formatter.error({ message })
 			return EXIT_USAGE
 		}
-		const structuredOutput = loadExecOutputSchema(flags.outputSchema)
+		if (flags.json && flags.rest.length === 1 && flags.rest[0] === '-') {
+			writeJsonLine({
+				kind: 'error',
+				message:
+					'exec --json does not take a lone -; use --input-format text without a prompt to read stdin.',
+			})
+			writeJsonLine({ kind: 'done' })
+			return EXIT_USAGE
+		}
+		const structuredOutput = loadExecOutputSchema(flags.outputSchema, args.ctx.launchCwd)
 		const formatted =
 			flags.outputFormat === 'text' || flags.outputFormat === 'json'
 				? {
@@ -1349,9 +1454,10 @@ export const execCommand: CommandDef = {
 		// dropped again at the run's first await, which is the opposite of holding
 		// it for as long as the run lasts.
 		try {
+			const onTurnStart = () => markExecTurnStarted(args.ctx)
 			return flags.json
-				? await execJson(formatted, termination, flags, structuredOutput)
-				: await execPrint(formatted, termination, flags, structuredOutput)
+				? await execJson(formatted, termination, flags, structuredOutput, turnAbort, onTurnStart)
+				: await execPrint(formatted, termination, flags, structuredOutput, onTurnStart)
 		} finally {
 			if (heldCheckout) await heldCheckout().catch(() => undefined)
 		}

@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createWorld, dispose, expect, launch, openEngineView, openProject, picture, repoRoot } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openEngineView, openProject, picture, relaunch, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "research/engines-20261009");
@@ -163,6 +163,26 @@ flow("an engine that answers at once shows no starting state, and no process out
 	assert.ok(pids.some(alive), "the waiting server is running");
 	await w.app.close().catch(() => undefined);
 	await expect.poll(() => pids.some(alive), { timeout: T }).toBe(false);
+});
+
+flow("an external conversation keeps its Desktop title after restart", false, async (w) => {
+	await openProject(w);
+	await chooseCodex(w);
+	await expect(trigger(w)).toHaveAccessibleName(/Fake Sol/, { timeout: T });
+	await w.page.getByRole("textbox", { name: "Message Namzu" }).fill("external conversation");
+	await w.page.getByRole("button", { name: "Send message" }).click();
+	await expect(w.page.getByText("The stand-in engine answered.")).toBeVisible({ timeout: T });
+	const sidebar = () => w.page.locator("nav.conversations");
+	await sidebar().getByRole("button", { name: "external conversation", exact: true }).first().click({ button: "right" });
+	await w.page.getByRole("menuitem", { name: /^Rename/ }).click();
+	await w.page.getByRole("textbox", { name: "Conversation name" }).fill("Local conversation title");
+	await w.page.getByRole("button", { name: "Save", exact: true }).click();
+	const renamed = () => sidebar().getByRole("button", { name: "Local conversation title", exact: true }).first();
+	await expect(renamed()).toBeVisible({ timeout: T });
+	const requests = () => events(w).map((entry) => entry.event);
+	assert.ok(!requests().some((method) => /rename|set.?title/i.test(method)));
+	await relaunch(w);
+	await expect(renamed()).toBeVisible({ timeout: T });
 });
 
 /* ------------------------------------------------------------------------------------------------
@@ -340,8 +360,8 @@ updateFlow(
 		await openUpdates(w);
 		await expect(row(w, "codex-cli")).toContainText("0.154.0");
 		await expect(row(w, "codex-cli")).toContainText("Could not check");
-		// The server being down is said once above the list, not on every row.
-		await expect(w.page.locator("[data-unreachable]")).toContainText("can’t reach the update server");
+		// The stand-in answers 503 (after the retries): that is the server's, said once above the list, not on every row.
+		await expect(w.page.locator("[data-server-error]")).toContainText("The update server answered with an error", { timeout: T });
 		await expect(railBadge(w)).toHaveCount(0);
 		await shot(w, "updates-registry-down");
 		// The registry answers; the person asks to check.

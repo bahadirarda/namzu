@@ -14,7 +14,8 @@ import {
 	resolveWithinReal,
 	toolRoots,
 } from '../paths.js'
-import { relativePosix, resolveWithinPosix } from '../posix-path.js'
+import { refuseSandboxHomePath, relativePosix, resolveWithinPosix } from '../posix-path.js'
+import { searchSample } from '../search-sample.js'
 import {
 	CAN_REFUSE_LINKS,
 	REFUSE_LINK_FLAG,
@@ -30,6 +31,7 @@ import {
 	ignoredHint,
 	isEntryLimit,
 	isReadDenied,
+	missingSearchRoot,
 	openSearchBudget,
 	plural,
 	readAhead,
@@ -388,10 +390,14 @@ export const GrepTool = defineTool({
 		}
 
 		const sandbox = context.sandbox
+		if (sandbox) refuseSandboxHomePath(input.path)
 		const lexicalRoot = sandbox
 			? resolveWithinPosix(sandbox.rootDir, input.path)
 			: resolveWithinAny(toolRoots(context), input.path)
 		const root = sandbox ? lexicalRoot : await resolveWithinAnyReal(toolRoots(context), input.path)
+		if (!sandbox && (await missingSearchRoot(root))) {
+			return { success: false, output: '', error: `search path does not exist: ${lexicalRoot}` }
+		}
 		const filePattern = relativeInclude(input.include ?? '**/*', lexicalRoot, sandbox !== undefined)
 		const walkSandbox = sandbox?.walkFiles?.bind(sandbox)
 		if (sandbox && !walkSandbox) {
@@ -433,6 +439,7 @@ export const GrepTool = defineTool({
 		let results: string[] = []
 		const contentFiles: { relPath: string; lines: string[] }[] = []
 		const matchedFiles: { relPath: string; host?: string; count: number }[] = []
+		const sample = searchSample()
 		let totalMatches = 0
 		let filesSearched = 0
 		let filesMatched = 0
@@ -523,6 +530,7 @@ export const GrepTool = defineTool({
 						signal?.throwIfAborted()
 						if (fileMatches++ === 0) filesMatched++
 						totalMatches++
+						if (!sandbox) sample.add(relPath, fragment.line, fragment.text)
 						results.push(`${relPath}:${fragment.line}:${clipLine(fragment.text, 'matching')}`)
 						if (headLimit > 0 && results.length >= offset + headLimit) {
 							pageHasMore = true
@@ -546,6 +554,7 @@ export const GrepTool = defineTool({
 					if (fileMatches === 0) filesMatched++
 					fileMatches++
 					totalMatches++
+					if (!sandbox) sample.add(relPath, first + 1, lines[first]?.replace(/\r$/, ''))
 					// A file list only needs to know that the file matches.
 					if (mode === 'files_with_matches') break
 					if (mode === 'count') {
@@ -704,6 +713,7 @@ export const GrepTool = defineTool({
 				pattern: input.pattern,
 				...(input.path !== undefined ? { path: input.path } : {}),
 				matches: totalMatches,
+				...(sample.entries.length ? { sample: sample.entries } : {}),
 				filesMatched,
 				filesSearched,
 				truncated,
@@ -830,10 +840,7 @@ function multilineHits(content: string, regex: RegExp): [number, number][] {
 	regex.lastIndex = 0
 	for (let m = regex.exec(content); m !== null; m = regex.exec(content)) {
 		const text = m[0]
-		if (text.length === 0) {
-			regex.lastIndex++
-			continue
-		}
+		if (text.length === 0) regex.lastIndex++
 		// A match that ends on a newline covers the lines before it, not the next one.
 		const end = m.index + text.length - (text.endsWith('\n') ? 1 : 0)
 		hits.push([lineOf(m.index), lineOf(Math.max(m.index, end))])

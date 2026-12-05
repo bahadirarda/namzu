@@ -1,6 +1,7 @@
 import type { ToolCallView, ToolFacts } from '@namzu/sdk'
 import { type TurnOutcomeSummary, readOutcomeSummary } from './outcome-protocol.js'
 import {
+	type ProjectedToolCall,
 	type ThreadState,
 	type ThreadUsage,
 	type TimelineEntry,
@@ -20,10 +21,14 @@ export interface HistoryMessageAnchor {
 export interface HistoryTurn {
 	turnId: string
 	userMessageId: string
+	/** A fresh attempt anchored to an earlier user message. */
+	repeated?: true
 	order: number
 	status: 'completed' | 'failed' | 'cancelled' | 'paused' | 'interrupted'
 	/** A symbolic runtime classification, never provider/error/guardrail prose. */
 	reason?: string
+	/** Display text from the saved failure. */
+	error?: string
 	/** Recorded runtime duration; not the desktop host's admission clock. */
 	durationMs?: number
 	startedAt?: number
@@ -32,6 +37,7 @@ export interface HistoryTurn {
 	outcome?: TurnOutcomeSummary
 }
 export interface HistoryTool {
+	outputClipped?: true
 	turnId: string
 	toolUseId: string
 	name: string
@@ -40,6 +46,7 @@ export interface HistoryTool {
 	presentation?: ToolCallView
 	/** What the call did, as fields; a command's output text is not kept. */
 	facts?: ToolFacts
+	attachments?: ProjectedToolCall['attachments']
 	durationMs?: number
 	detailUnavailable?: true
 	hosted?: true
@@ -210,6 +217,8 @@ function publicView(value: unknown): ToolCallView | undefined {
 	return bytes(JSON.stringify(view)) <= 32 * 1024 ? view : undefined
 }
 
+export const unfinishedReply = 'This reply could not finish.'
+
 /**
  * Restore display receipts only. Live projections win; no permission, retry,
  * reasoning body or execution authority is recovered from this snapshot.
@@ -246,6 +255,7 @@ export function restoreHistoryWork(
 			!record(turn) ||
 			!id(turn.turnId) ||
 			!id(turn.userMessageId) ||
+			(turn.repeated !== undefined && turn.repeated !== true) ||
 			!count(turn.order) ||
 			!['completed', 'failed', 'cancelled', 'paused', 'interrupted'].includes(turn.status) ||
 			turns.has(turn.turnId)
@@ -278,9 +288,13 @@ export function restoreHistoryWork(
 			.sort((a, b) => a.index - b.index)
 		if (
 			!prompt ||
-			prompt.turnId !== turn.turnId ||
 			messages[prompt.index]?.role !== 'user' ||
-			own[0] !== prompt ||
+			(turn.repeated
+				? prompt.turnId === turn.turnId ||
+					prompt.order >= turn.order ||
+					!own[0] ||
+					prompt.index >= own[0].index
+				: prompt.turnId !== turn.turnId || own[0] !== prompt) ||
 			own.some(
 				(anchor, index) =>
 					anchor.order <= turn.order ||
@@ -396,6 +410,10 @@ export function restoreHistoryWork(
 						: 'completed',
 			view,
 			...(facts ? { facts } : {}),
+			...(Array.isArray(tool.attachments) && tool.attachments.length
+				? { attachments: tool.attachments.slice(0, 4) }
+				: {}),
+			...(tool.outputClipped === true ? { outputClipped: true as const } : {}),
 			...(unsaved ? { detailUnavailable: true as const } : {}),
 			...(count(tool.durationMs) ? { durationMs: tool.durationMs } : {}),
 			...(journalTime(tool.startedAt) ? { startedTime: journalTime(tool.startedAt) } : {}),
@@ -422,7 +440,9 @@ export function restoreHistoryWork(
 		if (!saved) continue
 		const reason =
 			saved.status === 'failed'
-				? 'error'
+				? saved.reason === 'abandoned'
+					? 'abandoned'
+					: 'error'
 				: saved.status === 'cancelled'
 					? 'cancelled'
 					: saved.status === 'paused'
@@ -433,9 +453,14 @@ export function restoreHistoryWork(
 								? saved.reason
 								: undefined
 		const outcome = readOutcomeSummary(saved.outcome)
+		const error =
+			(saved.status === 'failed' || saved.status === 'paused') && typeof saved.error === 'string'
+				? saved.error.slice(0, 4000).trim()
+				: undefined
 		turnStates[turn] = {
 			turnId,
 			...(reason ? { stopReason: reason, reason } : {}),
+			...(error || saved.status === 'failed' ? { error: error || unfinishedReply } : {}),
 			...(outcome ? { outcome } : {}),
 			...(count(saved.durationMs) ? { recordedDurationMs: saved.durationMs } : {}),
 			...(journalTime(saved.startedAt) ? { startedTime: journalTime(saved.startedAt) } : {}),
@@ -452,6 +477,7 @@ export function restoreHistoryWork(
 		permissions: [],
 		stopReason: last?.stopReason,
 		reason: last?.reason,
+		error: last?.reason === 'abandoned' ? undefined : last?.error,
 		partial: restored.partial,
 		historyWorkPartial: work.partial,
 	}
@@ -463,7 +489,8 @@ export function restoreHistoryWork(
  */
 export function readStoredUsage(value: unknown): ThreadUsage | undefined {
 	if (!record(value)) return undefined
-	const { contextTokens, contextWindowTokens, measuredBy, sizeOutOfDate } = value
+	const { contextTokens, contextWindowTokens, measuredBy, sizeOutOfDate, cost, costDescription } =
+		value
 	if (
 		typeof contextTokens !== 'number' ||
 		typeof contextWindowTokens !== 'number' ||
@@ -478,6 +505,10 @@ export function readStoredUsage(value: unknown): ThreadUsage | undefined {
 		contextWindowTokens,
 		...(measuredBy === 'provider' || measuredBy === 'estimate' ? { measuredBy } : {}),
 		...(sizeOutOfDate === true ? { sizeOutOfDate: true } : {}),
+		...(typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? { cost } : {}),
+		...(typeof costDescription === 'string' && costDescription.length <= 200
+			? { costDescription }
+			: {}),
 	}
 }
 

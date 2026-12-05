@@ -487,6 +487,9 @@ type CoreSessionEvent =
 			fraction?: number
 			/** Lines of output the call has produced so far, when the tool counts them (a shell command). Cumulative: the newest report wins. */
 			outputLines?: number
+			readonly childSessionId?: string
+			readonly childStatus?: import('../agent/task.js').AgentTaskState
+			output?: import('../tool/index.js').ToolOutputWindow
 	  }
 	/** Provider-executed activity, retained as evidence rather than a local tool request. */
 	| {
@@ -609,6 +612,8 @@ type CoreSessionEvent =
 	  }
 	| {
 			type: 'tool_completed'
+			/** Bounded references to images in the committed tool message. */
+			attachments?: readonly import('../../tools/tool-images.js').ToolImageReference[]
 			/** Bounded result view; omitted when output was overridden or truncated. */
 			presentation?: ToolResultView
 			/**
@@ -987,6 +992,7 @@ type CoreSessionEvent =
 	  }
 	| {
 			type: 'token_usage_updated'
+			billingRoute?: TokenUsage['billingRoute']
 			/** Aggregate tree spend, distinct from this turn's own usage. */
 			budget?: SessionTokenBudgetSummary
 			sessionId: SessionId

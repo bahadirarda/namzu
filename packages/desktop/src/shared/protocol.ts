@@ -10,7 +10,11 @@ import type {
 import type { BackgroundWorkStatus, BackgroundWorkStatusEvent } from './background-work-protocol.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
 import type { CommitOutcomeView, CommitPreviewView, CommitRequestView } from './commit-protocol.js'
-import type { ComputerAppsView, ComputerFrameView } from './computer-protocol.js'
+import type {
+	ComputerAppsView,
+	ComputerBackendView,
+	ComputerFrameView,
+} from './computer-protocol.js'
 import type {
 	EngineBrowserView,
 	InstalledSkillsView,
@@ -25,6 +29,11 @@ import type {
 	ConfigSettingsView,
 } from './config-settings-protocol.js'
 import type { ContextReport } from './context-protocol.js'
+import type {
+	CustomEndpointAction,
+	CustomEndpointCheck,
+	CustomEndpointsView,
+} from './custom-endpoint-protocol.js'
 import type {
 	MarketplaceAddView,
 	MarketplaceAvailableView,
@@ -43,6 +52,8 @@ import type {
 	PluginUpdateCheckView,
 	PluginUpdateView,
 	SkillCatalogView,
+	SkillChange,
+	SkillChangeView,
 	SkillCreateView,
 	SkillFileTextView,
 	SkillFilesView,
@@ -52,6 +63,7 @@ import type {
 	SkillScope,
 	SkillStageView,
 } from './customize-protocol.js'
+import type { ProjectDocument } from './document-preview-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
 	EngineUpdateAnnouncement,
@@ -70,6 +82,7 @@ import type {
 	SavedMemoryOutcome,
 	StandingInstructionsView,
 } from './memory-protocol.js'
+import type { ModelMemory, RememberedModel } from './model-memory.js'
 import type { OutcomeNotice } from './outcome-protocol.js'
 import type {
 	PalCommunicationView,
@@ -80,6 +93,7 @@ import type {
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
 import type {
+	PlanApprovalCard,
 	QuestionItem,
 	QuestionResponse,
 	ScheduleReviewCard,
@@ -100,8 +114,9 @@ import type {
 	SettingsChangeResult,
 	SettingsSection,
 } from './settings-protocol.js'
-import type { SidebarSectionId } from './sidebar-sections.js'
+import type { SidebarFilter, SidebarSectionId } from './sidebar-sections.js'
 import type { SidebarSnapshot } from './sidebar-snapshot.js'
+import type { SignInStart, SignInStatus } from './sign-in-protocol.js'
 import type { TerminalTabView } from './terminal-tabs.js'
 import type {
 	TerminalAttachOptions,
@@ -156,7 +171,9 @@ export type WorkspaceAction =
 	| { kind: 'cancel-transfer'; transferId: string }
 	| { kind: 'cancel-close'; closeId: string }
 	| { kind: 'focus'; groupId: string }
-	| { kind: 'close' | 'activate'; groupId: string; tabId: string }
+	| { kind: 'close'; groupId: string; tabId: string; remember?: true }
+	| { kind: 'activate'; groupId: string; tabId: string }
+	| { kind: 'reopen' }
 	| {
 			kind: 'move'
 			tabId: string
@@ -183,6 +200,11 @@ export interface AttachmentView {
 	size: number
 	mediaType: string
 	preview?: string
+	/**
+	 * Where the engine keeps this picture, when it does: the message that carried it and its place
+	 * among that message's attachments. A picture with a source can be shown again after a restart.
+	 */
+	source?: { messageId: string; index: number }
 }
 export interface AttachmentInput {
 	name: string
@@ -196,6 +218,7 @@ export interface DesktopSendOptions {
 	 */
 	pasted?: { start: number; end: number }[]
 	effort?: ReasoningEffort
+	speed?: 'fast' | 'ultrafast'
 	permissionMode?: ReviewMode
 	/**
 	 * Hypermode for this conversation, from the effort panel: `true`/`false` is the person's choice,
@@ -214,6 +237,8 @@ export interface DraftSaveResult {
 export type DraftSaveAnswer = DraftSaveResult | void
 
 export interface DraftSettings {
+	/** The selected route still needs to be applied at the next idle send. */
+	modelPending?: true
 	/** `preset: 'default'` follows the engine's own default model as its catalogue changes. */
 	choice?: {
 		provider: string
@@ -232,6 +257,7 @@ export interface DraftSettings {
 	autoRouting?: boolean
 }
 export interface ComposerModelSettings {
+	speedTiers?: readonly { tier: 'fast' | 'ultrafast'; cost: string }[]
 	effortLevels?: readonly ReasoningEffort[]
 	effortDefault?: ReasoningEffort
 	/** Dynamic workflows are off in Settings, so the effort panel cannot turn hypermode on. */
@@ -360,6 +386,7 @@ export interface ConversationUnreadView {
 	sequence: number
 }
 export interface ConversationView {
+	canDeleteArchived?: boolean
 	id: string
 	projectId: string
 	title: string
@@ -394,6 +421,8 @@ export type McpServerOrigin = 'your-config' | 'this-project' | 'project-file' | 
  */
 export type McpServerState = 'connected' | 'waiting' | 'failed' | 'idle' | 'needs-setup'
 export interface McpServerView {
+	needsAuthorization?: boolean
+	hasSignIn?: boolean
 	name: string
 	origin: McpServerOrigin
 	state: McpServerState
@@ -409,6 +438,7 @@ export interface McpServerView {
 	sends?: string[]
 }
 export interface McpServersView {
+	actionsSupported?: boolean
 	servers: McpServerView[]
 	/** Set when the project's settings could not be read. */
 	error?: string
@@ -423,6 +453,8 @@ export interface HooksView {
 }
 /** A conversation whose replies or tool output contain the search text. */
 export interface ConversationSearchHit {
+	projectId?: string
+	archived?: boolean
 	conversationId: string
 	excerpt: string
 }
@@ -454,6 +486,20 @@ export interface EngineTimingReport {
 		reused?: boolean
 	}
 }
+export interface SideChatRequest {
+	requestId: string
+	question: string
+	turns: readonly Pick<ChatMessage, 'role' | 'text'>[]
+	history: readonly Pick<ChatMessage, 'role' | 'text'>[]
+}
+export interface ForkPrompt {
+	/** Position among displayed user messages. */
+	userOrdinal: number
+	messageId: string
+}
+
+export type ForkedConversation = ConversationView & { composerText?: string }
+
 export interface ChatMessage {
 	/** First host observation or durable journal time; absent when timing is unknown. */
 	time?: { at: number; source: 'host' | 'journal' }
@@ -465,6 +511,8 @@ export interface ChatMessage {
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
 	attachments?: AttachmentView[]
+	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
+	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 }
 export interface ProviderView {
 	available: {
@@ -489,6 +537,7 @@ export interface ProviderView {
 }
 /** One provider in Settings ▸ Models. Never carries a key. */
 export interface ProviderConnectionView {
+	canSignIn?: boolean
 	id: string
 	label: string
 	/** `free` is the keyless free tier: offered, not a connection. */
@@ -704,6 +753,7 @@ export interface PermissionView {
 	 * `save`, or `cancel`). Nothing is saved until the person presses Confirm.
 	 */
 	scheduleReview?: ScheduleReviewCard
+	planApproval?: PlanApprovalCard
 }
 /**
  * Reject carries the person's note to the model (`feedback`) and, apart from any wrapper, as they wrote it (`note`) for the record; approve carries nothing.
@@ -778,6 +828,7 @@ export interface DesktopUndoSkipped {
 	reason: DesktopUndoSkipReason
 }
 export interface DesktopTurnUndo {
+	redoAvailable?: true
 	turnId: string
 	status: DesktopUndoState
 	files: number
@@ -785,7 +836,7 @@ export interface DesktopTurnUndo {
 	created: number
 	/** Of those files, how many the reply deleted (files, never lines). */
 	deleted: number
-	/** A shell command ran in the reply; undo cannot reverse what it changed. */
+	/** Some command or delegated work could not be tracked. */
 	uncoveredShell: boolean
 	skipped: DesktopUndoSkipped[]
 	/** Host clock of an undo this window observed; absent after a cold reopen. */
@@ -803,6 +854,7 @@ export interface DesktopUndoFile {
 	path: string
 	rel: string
 	action: DesktopUndoAction
+	source?: 'shell' | 'child'
 	reason?: DesktopUndoConflictReason
 	blockedBy?: string[]
 }
@@ -818,6 +870,7 @@ export interface DesktopUndoPreview {
 }
 export type DesktopUndoFileResult = 'restored' | 'removed' | 'skipped' | 'failed' | 'noop'
 export interface DesktopUndoOptions {
+	redo?: boolean
 	/** Per path: skip (the default) or keep a copy of the file as it is now, then restore. */
 	resolutions?: Record<string, 'skip' | 'keep_copy'>
 	alsoUndoLater?: boolean
@@ -831,12 +884,37 @@ export interface DesktopUndoResult {
 	copies?: { path: string; sha256: string }[]
 	replan?: DesktopUndoPreview
 }
+/** Empty paths mean the filesystem did not identify a file, or watching is unavailable. */
+export type ProjectFilesChanged = {
+	kind: 'project-files-changed'
+	projectId: string
+	paths: string[]
+}
+export type TurnPromptKind = 'approval' | 'question' | 'plan' | 'consent'
+
+export interface TurnLedgerView {
+	phase: 'idle' | 'running' | 'waiting' | 'settling' | 'stopping' | 'lost'
+	rows: {
+		id: string
+		text: string
+		files: Omit<AttachmentView, 'preview'>[]
+		options?: Omit<DesktopSendOptions, 'attachmentIds'>
+		createdAt: number
+		delivery: 'steer' | 'queue'
+		state: 'waiting' | 'delivering' | 'delivered' | 'parked' | 'unverified'
+	}[]
+	prompts: { promptId: string; kind: TurnPromptKind; state: 'open' | 'sending' }[]
+}
+
 export type DesktopEvent = (
+	| ProjectFilesChanged
 	| BackgroundWorkStatusEvent
 	| {
 			kind: 'prompt'
 			sessionId: string
 			prompt: string
+			repeatFailed?: true
+			messageId?: string
 			attachments?: AttachmentView[]
 	  }
 	| {
@@ -855,7 +933,15 @@ export type DesktopEvent = (
 	| ({ kind: 'op-progress' } & OpProgressView)
 	/** What a finished turn changed and what checked it; see `OutcomeNotice`. */
 	| ({ kind: 'outcome' } & OutcomeNotice)
+	/** What the engine is waiting on between steps. */
+	| {
+			kind: 'activity'
+			sessionId: string
+			phase: 'model' | 'computer-start' | 'preparing'
+			at: number
+	  }
 	/** What the model saw after a computer action, small, with where a click landed. */
+	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }
 	/** The applications this conversation has allowed and the ones it has used. */
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
@@ -869,6 +955,7 @@ export type DesktopEvent = (
 	  }
 	| ({ kind: 'retry-status'; sessionId: string } & DesktopRetryStatus)
 	| { kind: 'retry'; sessionId: string; turnId: string }
+	| { kind: 'turn-state'; sessionId: string; ledger: TurnLedgerView }
 	/**
 	 * The paused turn was closed without being repeated; the conversation takes new messages.
 	 * `withdrawn` means its message went back to the message box, so nothing of the turn stays in
@@ -881,6 +968,7 @@ export type DesktopEvent = (
 			sessionId: string
 			running: boolean
 			liveInputSupported?: boolean
+			retryLastTurnUnavailable?: string
 			queued: string[]
 			queuedItems?: QueuedMessageView[]
 			error?: string
@@ -897,6 +985,7 @@ export type DesktopEvent = (
 			status: 'pending' | 'delivered' | 'unknown' | 'queued'
 	  }
 	| { kind: 'connection'; project: ProjectView }
+	| { kind: 'project-request-timeout'; projectId: string; projectName: string }
 	| { kind: 'workspace'; view: WorkspaceView }
 	/** The terminal tabs changed (one added, ended, renamed, closed or its badge moved). */
 	| { kind: 'terminals'; terminals: TerminalTabView[] }
@@ -977,6 +1066,7 @@ export type ProjectCompareBase =
 export type ProjectCompareRequest =
 	| { op: 'branches' }
 	| { op: 'commits' }
+	| { op: 'resolve'; base: ProjectCompareBase }
 	| { op: 'changes'; base: ProjectCompareBase; hideWhitespace?: boolean }
 	| { op: 'diff'; base: ProjectCompareBase; path: string }
 
@@ -993,6 +1083,7 @@ export type ProjectCompareReply =
 			/** All commits behind HEAD, for "n older commits not shown". */
 			total: number
 	  }
+	| { op: 'resolve'; exists: boolean; parent?: string | null }
 	| ({ op: 'changes' } & ProjectChangesView)
 	| ({ op: 'diff' } & ProjectDiffView)
 	/** A git read ran past its bound: an expected answer for a big repository or a busy machine. */
@@ -1011,6 +1102,8 @@ export interface ProjectFileContent {
 	kind: 'text' | 'image' | 'binary' | 'too-large'
 	/** Text up to 2 MiB, strict UTF-8. */
 	text?: string
+	/** Revision of editable project text. */
+	revision?: string
 	/** Sniffed raster image up to 4 MiB as a data: URL. */
 	image?: string
 	/** Markdown only, parsed with yaml in main. */
@@ -1018,6 +1111,8 @@ export interface ProjectFileContent {
 	/** Markdown body without the frontmatter block. */
 	markdown?: string
 }
+export type ProjectFileWriteResult = { kind: 'saved' } | { kind: 'conflict'; revision: string }
+
 export interface ProjectLinkResolution {
 	ref: string
 	path?: string
@@ -1041,6 +1136,7 @@ export interface DesktopBoot {
 	sidebar?: SidebarSnapshot
 	/** The sections the person folded, so the first frame already shows them folded. */
 	collapsedSections?: SidebarSectionId[]
+	sidebarFilter?: SidebarFilter
 	/**
 	 * One plain sentence about files this start set aside because they were damaged. It is handed
 	 * to every window, including one reloaded after a crash, until a window acknowledges it.
@@ -1083,12 +1179,23 @@ export interface DesktopApi {
 	openExternal?(url: string): Promise<void>
 	/** Explicit plain-text copy; bounded to 4 MiB UTF-8 and never truncated. */
 	copyText?(text: string): Promise<void>
+	/** The visible project's folders to watch in this window. An absent project clears the watch. */
+	watchProjectFiles?(projectId?: string, folders?: readonly string[]): Promise<void>
+	pasteTerminal?(): Promise<void>
 	/** One directory of a project, ignored paths hidden; `dir` '' is the root. */
 	listProjectDirectory?(projectId: string, dir: string): Promise<ProjectFileEntry[]>
 	/** Every project path for quick open; `truncated` when a cap was hit. */
 	projectFileIndex?(projectId: string): Promise<{ paths: string[]; truncated: boolean }>
 	/** A project file as text, image or a size/binary verdict. */
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
+	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
+	readProjectDocument?(projectId: string, path: string): Promise<ProjectDocument>
+	writeProjectFile?(
+		projectId: string,
+		path: string,
+		contents: string,
+		expectedRevision: string,
+	): Promise<ProjectFileWriteResult>
 	/**
 	 * A file this conversation's turns wrote, or one inside its work folder, for the preview pane.
 	 * The host decides what may be read; any other path is refused in plain words.
@@ -1139,7 +1246,12 @@ export interface DesktopApi {
 	/** Editors found on this machine. */
 	projectEditors?(): Promise<{ id: 'vscode' | 'cursor'; label: string }[]>
 	/** Archived conversations of a project. */
-	archivedConversations?(projectId: string): Promise<ConversationView[]>
+	archivedConversations?(projectId: string, offset?: number): Promise<ConversationView[]>
+	openArchivedConversation?(sessionId: string): Promise<{
+		title: string
+		thread: import('./projection.js').ThreadState
+	}>
+	deleteConversation?(sessionId: string): Promise<void>
 	/** Bring an archived conversation back into the catalogue. */
 	restoreConversation?(sessionId: string): Promise<ConversationView>
 	/**
@@ -1272,6 +1384,7 @@ export interface DesktopApi {
 		},
 		projectId?: string,
 	): Promise<SkillCreateView | null>
+	changeSkill?(change: SkillChange, projectId?: string): Promise<SkillChangeView | null>
 	/** Moves a skill the person added into the backups folder. */
 	removeSkill?(name: string, tier: SkillScope, projectId?: string): Promise<SkillRemoveView | null>
 	/** The file dialog for a plugin archive (.zip, .plugin); what was chosen, registered for staging. Empty when cancelled. */
@@ -1389,6 +1502,8 @@ export interface DesktopApi {
 	runWindowMenuItem(id: string): Promise<void>
 	projects(): Promise<ProjectView[]>
 	pals(): Promise<PalView[]>
+	/** The Recents filter the person chose; kept by main across restarts. */
+	setSidebarFilter?(filter: SidebarFilter): Promise<void>
 	/** Sidebar sections the person folded away; kept by main across restarts. */
 	sidebarCollapsed?(): Promise<SidebarSectionId[]>
 	setSidebarSectionCollapsed?(id: SidebarSectionId, collapsed: boolean): Promise<SidebarSectionId[]>
@@ -1405,6 +1520,14 @@ export interface DesktopApi {
 	setConversationUnread?(id: string, unread: boolean): Promise<ConversationUnreadView>
 	palProviders(): Promise<ProviderView>
 	/** Settings ▸ Models: every provider Namzu can use and how each is connected. */
+	startProviderSignIn?(provider: string): Promise<SignInStart>
+	providerSignInStatus?(attemptId: string): Promise<SignInStatus>
+	cancelProviderSignIn?(attemptId: string): Promise<SignInStatus>
+	completeProviderSignIn?(attemptId: string, code: string): Promise<void>
+	customEndpoints?(): Promise<CustomEndpointsView | undefined>
+	customEndpointAction?(
+		input: CustomEndpointAction,
+	): Promise<CustomEndpointsView | { status: CustomEndpointCheck }>
 	providerConnections?(): Promise<ProviderConnectionView[]>
 	/** Saves a pasted key in the CLI's private store. The key is never returned or logged. */
 	saveProviderKey?(provider: string, apiKey: string): Promise<ProviderConnectionView[]>
@@ -1491,6 +1614,7 @@ export interface DesktopApi {
 	/** Adds a pending picked folder after the in-app trust dialog; `token` came from the pick. */
 	trustFolder?(token: string): Promise<ProjectView>
 	reconnectProject(projectId: string): Promise<ProjectView>
+	restartProject(projectId: string): Promise<ProjectView>
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
 	newConversation(projectId: string): Promise<ConversationView>
@@ -1511,7 +1635,9 @@ export interface DesktopApi {
 	/** Desktop-local pin; pinned conversations lead their project list and Recents. */
 	setConversationPinned?(sessionId: string, pinned: boolean): Promise<ConversationView>
 	/** Copies a Namzu conversation's history into a new conversation in the same project. */
-	forkConversation?(sessionId: string): Promise<ConversationView>
+	askSideChat?(sessionId: string, request: SideChatRequest): Promise<string | null>
+	cancelSideChat?(sessionId: string, requestId: string): Promise<void>
+	forkConversation?(sessionId: string, before?: ForkPrompt): Promise<ForkedConversation>
 	/** The conversation as Markdown, bounded to 4 MiB UTF-8. */
 	conversationMarkdown?(sessionId: string): Promise<{ markdown: string; truncated: boolean }>
 	/** Branch and last commit subject, or null when not a repository, untrusted or unavailable. */
@@ -1529,6 +1655,17 @@ export interface DesktopApi {
 	/** Commits the confirmed files of one conversation. Never pushes; a refusal carries git's own words. */
 	commit?(sessionId: string, request: CommitRequestView): Promise<CommitOutcomeView>
 	/** The project's tool servers and where each stands; null where the engine cannot say. */
+	startMcpSignIn?(
+		projectId: string,
+		name: string,
+	): Promise<Pick<SignInStart, 'attemptId' | 'expiresAt'>>
+	mcpSignInStatus?(attemptId: string): Promise<SignInStatus>
+	cancelMcpSignIn?(attemptId: string): Promise<SignInStatus>
+	mcpServerAction?(
+		projectId: string,
+		name: string,
+		action: 'test' | 'logout',
+	): Promise<McpServersView | null>
 	mcpServers?(projectId: string): Promise<McpServersView | null>
 	/**
 	 * What runs by itself in the project's folder (or, with no project, in the person's own settings);
@@ -1581,6 +1718,12 @@ export interface DesktopApi {
 		sessionId: string,
 	): Promise<{ sessionId: string; removed: true; archived: boolean }>
 	providers(projectId: string, sessionId?: string): Promise<ProviderView>
+	modelMemory?(): Promise<ModelMemory>
+	setModelMemory?(
+		kind: 'favourites' | 'hidden',
+		model: RememberedModel,
+		enabled: boolean,
+	): Promise<ModelMemory>
 	models(projectId: string, provider: string, sessionId?: string): Promise<ModelCatalogueView>
 	modelSettings(
 		projectId: string,
@@ -1593,7 +1736,7 @@ export interface DesktopApi {
 	selectProvider(sessionId: string, provider: string, model?: string): Promise<void>
 	/** Make Auto (per-task model routing) what the conversation runs on; picking a model ends it. */
 	selectAuto?(sessionId: string): Promise<void>
-	pickAttachments(ownerId: string): Promise<AttachmentView[]>
+	pickAttachments(ownerId: string): Promise<AttachmentInput[]>
 	addAttachments(ownerId: string, files: AttachmentInput[]): Promise<AttachmentView[]>
 	attachments(ownerId: string): Promise<AttachmentView[]>
 	/** Whether a tab this window is closing holds anything unsent; `gone` when the window no longer has it. */
@@ -1607,6 +1750,7 @@ export interface DesktopApi {
 		prompt: string,
 		options?: DesktopSendOptions,
 	): Promise<'accepted' | 'queued'>
+	retryLastTurn?(id: string): Promise<void>
 	retryTurn?(
 		sessionId: string,
 		turnId: string,
@@ -1627,10 +1771,37 @@ export interface DesktopApi {
 	reopenLastMessage?(sessionId: string): Promise<{ text: string; attachments: AttachmentView[] }>
 	/** Per-reply file undo; absent when the CLI keeps no file history. State arrives as `undo-status` events. */
 	undoStatus?(sessionId: string, turnIds?: string[]): Promise<void>
+	readToolImage?(sessionId: string, toolCallId: string, index: number): Promise<string>
+	/**
+	 * A picture the person sent, read again from the conversation: a small copy by default, the
+	 * whole picture with `full`. Rejects when the engine no longer holds it.
+	 */
+	readAttachmentImage?(
+		sessionId: string,
+		messageId: string,
+		index: number,
+		full?: boolean,
+	): Promise<string>
+	toolOutputSupported?(sessionId: string): Promise<boolean>
+	toolOutput?(
+		sessionId: string,
+		turnId: string,
+		toolCallId: string,
+		byteOffset?: number,
+	): Promise<SavedToolOutput>
+	turnRestoreSupport?(sessionId: string): Promise<{ redo: boolean; rewind: boolean }>
+	rewindCode?(
+		sessionId: string,
+		before: ForkPrompt,
+	): Promise<{
+		changed: number
+		kept: number
+		uncovered: boolean
+	}>
 	undoPreview?(
 		sessionId: string,
 		turnId: string,
-		options?: { alsoUndoLater?: boolean },
+		options?: { alsoUndoLater?: boolean; redo?: boolean },
 	): Promise<DesktopUndoPreview>
 	undoTurn?(
 		sessionId: string,
@@ -1669,6 +1840,14 @@ export interface DesktopApi {
 	 */
 	contextUsage?(sessionId: string, detail?: 'summary' | 'full'): Promise<ContextReport | null>
 	/** The last 64 KB of the job's output; `size` is what the engine holds, so a large output is read less often. */
+	listAgents?(sessionId: string): Promise<{ live: LiveAgentActivity[] }>
+	agentSupport?(sessionId: string): Promise<boolean>
+	readAgent?(
+		sessionId: string,
+		childSessionId: string,
+		cursor?: number,
+	): Promise<AgentTranscriptPage>
+	stopAgent?(sessionId: string, childSessionId: string): Promise<{ stopped: boolean }>
 	readJob(
 		sessionId: string,
 		jobId: string,
@@ -1747,4 +1926,26 @@ declare global {
 	interface Window {
 		namzu: DesktopApi
 	}
+}
+
+export interface AgentTranscriptPage {
+	messages: ChatMessage[]
+	work?: import('./history-work.js').HistoryWorkSnapshot
+	running: boolean
+	nextCursor?: number
+}
+
+export interface LiveAgentActivity {
+	sessionId?: string
+	toolUseId?: string
+	status: string
+	running: boolean
+	activity?: string
+}
+
+export interface SavedToolOutput {
+	text: string
+	totalBytes: number
+	nextByteOffset: number | null
+	completeness: 'full' | 'partial' | 'expired'
 }

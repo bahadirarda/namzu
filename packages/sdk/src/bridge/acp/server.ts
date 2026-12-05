@@ -310,13 +310,22 @@ export class ACPServer {
 		const retry = this.options.gateway.retry
 		if (!retry)
 			throw new AcpError(ACP_ERROR_CODES.INVALID_REQUEST, 'This agent cannot retry paused turns.')
-		return this.onSessionPrompt(
-			{ sessionId, prompt: '', ...(options ? { options } : {}) },
-			(request) => {
-				const { prompt: _prompt, attachments: _attachments, ...context } = request
-				return retry.call(this.options.gateway, { ...context, turnId, checkpointId })
-			},
-		)
+		return this.runHostPrompt(sessionId, options, (request) => {
+			const { prompt: _prompt, attachments: _attachments, ...context } = request
+			return retry.call(this.options.gateway, { ...context, turnId, checkpointId })
+		})
+	}
+
+	/** Run a host-owned turn with the session's normal prompt admission and cancellation. */
+	async runHostPrompt(
+		sessionId: string,
+		options: AcpSessionPromptParams['options'],
+		run: AcpAgentGateway['prompt'],
+	): Promise<AcpSessionPromptResult> {
+		this.requireInitialized()
+		this.requirePermissionCapability()
+		if (this.stopped) throw new Error('The ACP server is stopped.')
+		return this.onSessionPrompt({ sessionId, prompt: '', options }, run)
 	}
 
 	/**
@@ -436,7 +445,12 @@ export class ACPServer {
 			if (message.id !== undefined && this.pending.has(message.id)) {
 				const waiting = this.pending.get(message.id)
 				if (message.error) {
-					waiting?.reject(new Error(message.error.message))
+					const error = new Error(message.error.message)
+					waiting?.reject(
+						message.error.data === undefined
+							? error
+							: Object.assign(error, { data: message.error.data }),
+					)
 				} else {
 					waiting?.resolve(message.result)
 				}
@@ -977,12 +991,13 @@ export class ACPServer {
 			)
 		if (!value || typeof value !== 'object' || Array.isArray(value))
 			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Invalid prompt settings.')
-		const { effort, permissionMode, hypermode } = value as Record<string, unknown>
+		const { effort, permissionMode, hypermode, speed } = value as Record<string, unknown>
 		if (
 			Object.keys(value).some(
-				(key) => key !== 'effort' && key !== 'permissionMode' && key !== 'hypermode',
+				(key) => !['effort', 'permissionMode', 'hypermode', 'speed'].includes(key),
 			) ||
 			(hypermode !== undefined && typeof hypermode !== 'boolean') ||
+			(speed !== undefined && speed !== 'fast' && speed !== 'ultrafast') ||
 			(effort !== undefined &&
 				(typeof effort !== 'string' ||
 					!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(
@@ -1012,6 +1027,7 @@ export class ACPServer {
 					}
 				: {}),
 			...(typeof hypermode === 'boolean' ? { hypermode } : {}),
+			...(speed !== undefined ? { speed } : {}),
 		}
 	}
 	private readPromptAttachments(

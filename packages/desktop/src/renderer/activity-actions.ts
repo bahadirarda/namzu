@@ -1,6 +1,12 @@
 import { createContext } from 'react'
-import type { JobView } from '../shared/protocol.js'
+import type { JobView, LiveAgentActivity, SavedToolOutput } from '../shared/protocol.js'
 import type { TurnChanges } from './turn-changes.js'
+
+export interface DelegationActions {
+	live?: ReadonlyMap<string, LiveAgentActivity>
+	open: (child: string, label: string) => void
+	stop: (child: string) => Promise<void>
+}
 
 /**
  * What an action row may do for its turn: show an edit in the Changes panel, or a file in a tab.
@@ -8,12 +14,19 @@ import type { TurnChanges } from './turn-changes.js'
  * built per turn from inputs the turn already compares, so a settled turn still skips.
  */
 export interface ActivityActions {
+	delegation?: DelegationActions
+	sessionId?: string
 	/** The turn's completed edits; absent while it has none yet. */
 	changes?: TurnChanges
 	/** The folder the conversation works in, to turn a relative path into the full one. */
 	projectRoot?: string
 	onOpenTurnChanges?: (path?: string) => void
 	onOpenChangedFile?: (path: string) => void
+	readSavedOutput?: (
+		turnId: string,
+		toolCallId: string,
+		offset?: number,
+	) => Promise<SavedToolOutput>
 }
 
 /** What to open in the Background tasks pane: one task by its id, or the Finished section. */
@@ -71,4 +84,19 @@ export function openTarget(actions: ActivityActions | null, path: string): OpenT
 export function openAction(actions: ActivityActions, path: string): void {
 	if (openTarget(actions, path) === 'changes' && actions.changes) actions.onOpenTurnChanges?.(path)
 	else actions.onOpenChangedFile?.(path)
+}
+
+/** Send a project-relative search hit through the same resolver as a read row. */
+export function searchMatchTarget(path: string, line?: number): string | undefined {
+	if (
+		typeof path !== 'string' ||
+		!path ||
+		path.trim() !== path ||
+		/[:\\\p{Cc}]/u.test(path) ||
+		path.split('/').some((part) => !part || part === '.' || part === '..')
+	)
+		return undefined
+	return typeof line === 'number' && Number.isSafeInteger(line) && line > 0
+		? `${path}:${line}`
+		: path
 }

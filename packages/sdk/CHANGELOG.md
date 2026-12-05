@@ -1,5 +1,180 @@
 # Changelog
 
+## 77.2.0
+
+### Minor Changes
+
+- 7006cbd: `read` now opens more kinds of file. A PDF returns the text of the requested pages (when `pdftotext` is installed) before their page pictures, so a model that cannot see images, or a wire that cannot carry them, can still read it; a PDF with no text layer is announced as scanned. Word, Excel, PowerPoint and OpenDocument files (`.docx`, `.xlsx`, `.pptx`, `.odt` and their macro-enabled forms) come back as text, one sheet or slide at a time, with no Python needed. A JPEG or WebP larger than the standard vision size is passed on as it is when it is under 3.75 MB and 8000 pixels (it used to be refused), and a GIF is read as its first frame. An archive, executable or HEIC file is named with the command that lists or converts it.
+
+  Fixed: a picture of about 3 MB or more failed with "Maximum call stack size exceeded" in `read` and `view_image`. Nothing for a caller to change; a caller that matched the old "JPEG/WebP decoding and resizing are unavailable" or Python-extractor messages should match the new text.
+
+- 241ddc7: `web_fetch` of a PDF, image, Office file or archive now saves the file, byte for byte and up to 100 MiB, in the session's tool-results folder and returns its path, so the `read` tool can open it; before, it refused with no file. A sign-in or error page served with a file's content type is shown as a page and nothing is saved. `WebFetchRequest` gains an optional `binary: { maxBytes }` and `WebFetchResult` gains optional `bytes` and `tooLarge`; a custom fetch provider that ignores them keeps the old refusal. Nothing changes for text pages.
+
+## 77.1.1
+
+### Patch Changes
+
+- 1eb8fcd: `web_fetch` is safer and quieter on pages that do not cooperate. A corrupt compressed body can no longer end the process through an unhandled decoder error; a site that refuses with a 4xx or an out-of-range status (such as 999) is not asked again for five minutes, and the model is told so; an image or other non-text type is named as such instead of shown as garbled text; and when no model is wired to read the page, or it fails, the page text is cut to 48,000 characters with a line saying no answer was made and the `offset` to read on from. Requests now carry a user agent (`Namzu-User/<version>`), so sites that refuse a request without one, Wikipedia among them, answer the page instead of 403. Nothing for a caller to change.
+- 7bcc938: `web_fetch` no longer ends the whole process when a site answers with a status outside 200 to 599 (a social network answers bots with 999). Before, the host died, the turn showed "Work incomplete" and every tool of the same batch showed "Interrupted". Now the tool says the site refused the request and that the page needs a signed-in browser. Nothing for a caller to change.
+
+## 77.1.0
+
+### Minor Changes
+
+- d123dd0: `bypass` (`--dangerously-skip-permissions`, Full access in Desktop) now runs what the other modes ask about or refuse, and keeps only what you wrote and what cannot be undone. Before, it still asked about a write to a protected path, leaving the sandbox and a top-level folder of your home, and still refused a file system made on a device, a raw device write, a fork bomb, a world-writable root and a command line that runs `namzu send`.
+
+  What `bypass` now lets through without a question and without a refusal: a write to a protected path (a git hook, a shell rc file, editor or tool configuration, the project's `.namzu` folder); creating or deleting a top-level entry of the home folder or the filesystem root; leaving the sandbox (`dangerously_disable_sandbox`, confirmed by the mode, also when nobody can be asked); the first look at the screen in a session; a site you did not list under `browser.sites` (the default `*: ask`); `mkfs`, `dd` onto a device, a fork bomb, `chmod 777 /`; and a command line that runs `namzu send`, `namzu mcp approve` or `namzu acp --desktop`. A send from inside a session is still refused when `namzu send` runs, by the session marker and process ancestry, in every mode.
+
+  What still stops in `bypass`: a `deny` rule (including a `deny` under `browser.sites`) and a hook that denies; an `ask` rule or a hook's `ask` you wrote, and a `*: ask` you wrote under `browser.sites`; the irreversible removals of the file system root, the home folder and a top-level directory; a catastrophic removal (asked; refused when nobody can be asked); a call whose safety checks did not finish; a tool's own `requiresApproval` (a plan for you to approve, a command marked confirm, a change of the engine's own settings, a message to a Pal); and the settings you wrote to keep something shut (`permissions.outsideRoot: refuse`, `sandbox.allowEscape: false`, `permissions.disableBypassMode`). `prompt`, `accept-edits`, `plan`, `strict` and `auto` are unchanged.
+
+  For SDK hosts: the authorization gate now reads the review mode a turn is decided under (`ToolCallContext.reviewMode`, `AuthorizationPredicateCall.reviewMode`; the approval policy's name, so name yours `bypass` for the mode that runs without asking). A turn whose approval policy is not named `bypass` behaves as before. New fields: `ToolCallSummary.authorization.defaultAsk` (a question the host supplied as a default), the `argument_pattern` rule's `fallback` (set it on a default review rule so `bypass` can answer it), `DangerousFinding.kind: 'removal'`, and `mustAskPerson(call, mode)`. To keep the old strictness in a host, do not name its policy `bypass`.
+
+## 77.0.0
+
+### Major Changes
+
+- 5f76bfe: A `tools/call` that a 2026-07-28 tool server answers with a task no longer holds the turn open. The task is registered in the background job registry before the call returns, so nothing waits inside the call and the call's deadline no longer cancels the server's work. The model is told the task's result through the job's exit notice (or reads it with `job`), and stopping the job sends `tasks/cancel`.
+
+  **Breaking.** The MCP adapter and the CLI change what a task-answering call returns: the completed tool result becomes the id of a background job whose result arrives later. A host that reads the result from the call itself must set `tasks: "inline"` on that server entry, or `NAMZU_MCP_TASKS=inline` for every server, to keep the previous behaviour. A caller of `MCPClient.callTool` that passes no `onTask` is unaffected: it still waits inside the call.
+
+  - `BackgroundJobRegistry.registerExternal`, and `startExternal` on an owner-bound `BackgroundJobRegistryRef`, hold work the host runs itself with the same id, output, exit notice and owner teardown as a process job.
+  - `MCPRequestOptions.onTask` and `MCPIssuedTask` let a host take a task the server issued, follow it under its own signal, and cancel it.
+  - To keep the in-call wait, set `tasks: "inline"` on a server entry, `MCPClientConfig.tasks: "inline"` for one client, or `NAMZU_MCP_TASKS=inline` for every server. `tasks: false` still declares no tasks extension, so a server never returns a task.
+
+### Minor Changes
+
+- 5f76bfe: Browser actions return the type and message of a pending page dialog so the model can answer it directly. Action effects report input dispatch, navigation commits and whether the page is paused, quiet or still changing.
+- 036a558: After you allow clicking and typing in an open browser window, Namzu now acts in that window by computer use when its browser tool is not attached to it, instead of refusing and sending you to Settings. Loading the browser tools no longer loses which window you meant. The grant is now per window (the approval card names it) rather than per browser. `createComputerUseTool` gains an optional `browserAttachedToWindow` check; when a host reports the browser tool is attached to that window, the tool points to the browser tool. No action is required to upgrade.
+- 5f76bfe: Window-input verdicts can include a tree observation sequence. When the final
+  batch step verifies an effect through its window tree, the tool can reuse that
+  tree for the diff and still report newly opened windows.
+- 5f76bfe: Pick a model in Desktop while a reply runs. The pick is saved for the next message and stays visible if the engine cannot apply it. The model settings response now advertises supported speed tiers and their cost, so Desktop can offer them before you send.
+- 5f76bfe: Expand completed searches to open a sample of matching files. Tool result images can be opened, copied and retried from their rows. SDK hosts can use the optional search sample and image descriptors on completed tool calls when they want to show these result views.
+- 5f76bfe: `BaseAgentConfig` gains optional `backgroundJobs` and `backgroundJobOwner`, and `QueryAgent` forwards both to the turn, so a delegated run can be given the host's job registry under the owner the host names.
+
+  A message sent to a running sub-agent now hands that agent's open foreground command to the background first: the command keeps running as a job instead of holding the message until it returns, and the agent reads the message at its next turn. The `send_message` reply says the command was moved, not stopped; a message to an agent with no command open behaves as before.
+
+  A command a sub-agent hands to the background belongs to that agent: it is stopped when the agent's run ends or the session closes, and the agent's own turn hears when it exits. Sub-agent commands that run past their time limit can now continue as jobs the same way, instead of being killed.
+
+### Patch Changes
+
+- 717f6bf: In `prompt` and `accept-edits`, a command that installs software or downloads a file and runs it is now asked about every time. Before, one "Allow for this conversation" (Desktop) or "approve all" (terminal) on any earlier command let a later web search, download, `chmod +x` and run, or a `pip install`, `npm install` or `winget install`, go through with no question; a saved `pip install *` rule did the same for any package. The dangerous-command floor, which is read before every rule, now marks these calls (`DangerousFinding.kind: 'install'`, `ToolCallSummary.authorization.installs`), and `mustAskPerson` treats the mark like a rule's ask, so no remembered answer, rule, whole-shell allow or skill `allowed-tools` covers it and the card carries `alwaysAsk`. Covered: package-manager installs and installers (pip, npm, pnpm, yarn, cargo, go, winget, choco, scoop, brew, apt, msiexec and the rest), a download that is run in the same line, a download of a file that is not plainly data, the next call that runs a file an earlier call downloaded, PowerShell and `cmd` lines, `-EncodedCommand`, here-documents and inline Python or Node scripts. `bypass`, `auto` and unattended runs lift it like any other question of the floor; `plan` and `strict` refuse it as they refuse any call that would prompt.
+
+  What changes for you: an allow rule you wrote for an install (`pip install *`, `npm install *`) no longer silences the question in `prompt` and `accept-edits`; to run installs unasked, use `bypass`, `auto` or an unattended run. A remembered "don't ask again" for a command that starts with an interpreter or launcher (`python`, `node`, `npx`, `uvx`, `start`) or a program named by a path is now the exact command, not a `<word> <word> *` prefix.
+
+- 5f76bfe: Browser-window approval now distinguishes a question Desktop could not show from a person's refusal. The assistant points to the browser-window approval card and can retry the request on a later turn.
+- 5f76bfe: Skip the decision model when `ui_do` finds a unique exact control name, and resolve the chosen ref through the usual delivery checks. The CLI can rank a lone exact match locally. Pal guidance asks for a fresh control tree when available and a screenshot when the task needs pixels.
+- e8bcc00: A reply that Namzu's engine ends as stopped while nobody pressed Stop no longer reads "Stopped." with no answer. Desktop shows "Namzu stopped this reply by itself; nothing you did caused it", keeps the conversation, and records an `unasked-stop` diagnostic; "Stopped." stays for a stop you, the working pill, your voice or Send now asked for. The SDK writes an error line to the log when an approval request fails and so stops a turn, so such a stop has a named cause. Nothing a caller does has to change.
+- 5f76bfe: Show how to supply missing insert text in `edit` and recover unambiguous insert calls with a misplaced text field so read-only targets report a permission error. Include the failure reason in the final `exec --json` result when a turn stops without an answer and no output schema was requested.
+- 5f76bfe: Send WebSocket close code 1009 when a monitor receives an oversized frame. Make SDK and CLI test fixtures portable across macOS and Linux.
+- 5f76bfe: Preserve line endings when `edit` deletes a line suffix. Whole-line deletions remove their trailing line ending, `replace_all` deletes every match, and single deletions reject ambiguous text.
+- 5f76bfe: When `edit` or `notebook_edit` refuses a file because it is not UTF-8 (a UTF-16 or UTF-32 body, or an invalid byte sequence), the message now names the file and points at `bash` for a conversion such as `iconv -f UTF-16 -t UTF-8`, and the file is left untouched. No file that could be edited before is refused now, so nothing needs changing on upgrade; code that matched the old "not readable as text" wording for these two tools should match `is not UTF-8 text` instead.
+- 5f76bfe: Report stdio MCP startup failures as soon as the transport detects a closed pipe, even if the process can still accept input.
+- 5f76bfe: Fix native macOS `mktemp`, `mktemp -d` and `mktemp -t` under Seatbelt. The sandbox policy allows generated names in the current user's system temporary directory without changing the SDK API. Commands own cleanup for results placed there. Use a template under the default `TMPDIR` for automatic cleanup.
+
+## 76.0.0
+
+### Major Changes
+
+- ef4d812: Creating a worktree refuses a checkout whose Git directory is not its own:
+  `.git` is a symbolic link, a state entry under `.git` (`objects`, `refs`,
+  `HEAD`, `config`) is a symbolic link, or a file directly under `.git` is one
+  of several hard links. A `git-new-workdir` layout and a `cp -al` copy both
+  look like ordinary checkouts, and `git worktree add` run in one writes the new
+  worktree registration, the branch and the checkout's files into the repository
+  on the other end — refs and object store included.
+
+  `GitWorktreeDriver.create` checks the checkout before it runs Git and throws
+  the new exported `LinkedCheckoutError`, which names what was found and asks
+  for a plain clone. A checkout with no `.git` at all is left to Git, which
+  reports it better, and the object store is not judged: `git clone --local`
+  hard-links object files by design. A `.git` file is Git's own indirection — a
+  linked worktree and a submodule both use one — and is not refused.
+
+  **Breaking:** `GitWorktreeDriver.create` previously accepted a checkout whose
+  Git directory is a link or a hard-linked copy and now refuses it, with no
+  opt-out. An operator working in such a checkout moves to a plain clone; a
+  linked worktree, whose `.git` is a file, keeps working.
+
+### Minor Changes
+
+- ef4d812: The Desktop Browser pane can recover from a failed open and supports additional agent tabs within the conversation's cap. When a pane open fails and the engine opens its own browser, the first result carries a typed reason and Desktop shows a notice.
+- ef4d812: See which computer-use backend started, why it fell back and how long it spent on each stage. Set `computerUse.timings` to false to hide the timing summary in tool reports.
+- ef4d812: Show delegated work in Desktop with live activity, a read-only child transcript, and a child-specific stop action. ACP hosts can use the optional child identity and status on delegation updates and the conversation-scoped `namzu/agents/*` methods.
+- ef4d812: Desktop can follow a running shell command, open saved output in pages, and copy the command, visible output or error. Hosts can read the optional ACP progress window and opt into the `namzu/tools/output` method when the CLI advertises it.
+- ef4d812: A message written while an approval, a question or a plan is waiting for the person now settles it, so the reply no longer runs beside a request nobody will answer. In the Desktop app and the terminal, the approval card comes down, the call is answered to the model as not run ("Nobody refused it, so this is not the user's decision") and the message follows it; a question is answered "talk it over" and a plan is kept open for approval again. New in `@namzu/sdk`: `ResumeContext.waitForOperator`, `ToolReviewRequest.signal` on every review request when a host supplies it (it was only set for per-call review), and `AcpPermissionRequest.signal`; the ACP server sends `$/cancel_request` when it takes a request back, which a client that does not know the notice ignores. Nothing a caller does has to change; a host that supplies `waitForOperator` gets the new behaviour. The "Turn on computer use?" question closed by a message is no longer remembered as a no, and no longer expires after five minutes. In Desktop, a message that cannot reach the running reply (an engine that takes no new message, a Pal, an attachment) is queued behind it, the request stays open, and the empty bar and the queued row say so; a request that cannot be shown is answered to the model as not shown instead of as a refusal.
+
+### Patch Changes
+
+- ef4d812: A browser result that says the engine fell back from the Browser pane now reaches the app while the turn runs, so Desktop shows its notice beside the call, not only after a restore. `tabs select` and `tabs close` no longer ask a person on every call under the default site rules: the rule that was meant to allow them never matched `select`, a shell keyword, and a tab id now allows both.
+- ef4d812: Browser actions now refuse an origin mismatch even when both sites allow actions. After a redirect, take a fresh snapshot and use its origin and refs before acting. An action also refuses a ref if the current tab or page differs from the snapshot, or the ref's role or accessible name has changed.
+- e2d4a4b: A turn that ran a hosted web search, or whose provider reported a cost, could not save its checkpoint or its closing `turn_completed` / `turn_failed` record: its usage total carried `webSearchRequests` and `reportedCostUsd`, which the strictly read checkpoint and settlement shapes do not name, so Desktop showed "Work incomplete" and the turn could not be resumed. Those two summed fields are now left out of what is written (the turn's cost keeps its own field), so the records are written and stay readable to older releases sharing the session folder. Records already written as abandoned stay as they are.
+
+## 75.0.0
+
+### Major Changes
+
+- d99996a: `parseScheduleSpec` now refuses an `at` instant with an explicit offset when its date or clock is not real. `at 2027-02-29T09:00:00Z` used to become 1 March and `at 2027-04-30T24:00Z` used to become the next midnight; both now throw `ScheduleValidationError`, as the local spelling already did. If you relied on the roll-over, write the intended date and `00:00` explicitly.
+
+### Minor Changes
+
+- ff92f23: Desktop offers **Try again** when a saved reply fails. The engine starts a new turn from the conversation’s saved message and attachments, so the message appears once in the transcript. The ACP server also exposes `runHostPrompt` for scoped host extensions that need the normal prompt admission, updates, and cancellation.
+- 6c8820c: The CLI now asks the model to re-read files that changed outside the conversation before relying on their remembered contents, including when reopening a session with `exec --resume`. The SDK adds `replayFileComparisonBodies` for hosts that want to compare earlier observations with the current workspace.
+- be84688: Several operator commands now exit with different codes and refuse input they used to accept. A failed foreground `schedule run` script exits 1 and reports the script's own status in the output, so a caller that read the script's code from the exit status must read it from the output instead. `eval --out` onto a missing or unwritable destination exits 64 before any suite runs (it was 70 after all suites ran). `providers list` with an unreadable `preferences.json` names the problem and exits 1 (it exited 0). `schedule` refuses `--approval-ttl 0d` and intervals outside the supported date range; use a positive lifetime. Pal commands print readable text by default; use `--json` for the structured form.
+
+  Command definitions can require a declared action to use the standard usage diagnostics. One-time schedules accept an optional display time zone on the SDK schedule spec; existing specs work without it. Local computer startup describes an unreachable engine, and the Zen catalogue refresh falls back to the saved or bundled catalogue when upstream data cannot be read.
+
+- 7abb30f: Let hosts supply exact file paths through the SDK's `allowedFiles` query option. The CLI uses it so sandboxed plan mode can save the current session's plan and open the approval dialog without granting access to its folder.
+- fc8ce98: Streaming requests can run beyond the configured timeout while response bytes keep arriving. The same timeout value now bounds setup and each wait for the next body bytes. Caller cancellation still aborts the request.
+
+  Upgrade to `@namzu/sdk` 74.1.0 or later before upgrading these drivers. They share the new `createStreamRequestTimeout` SDK helper.
+
+### Patch Changes
+
+- 6de24f0: List the admitted tool and prompt names in `namzu mcp test`, including the new
+  `toolNames` field in structured output. Report project servers that are waiting
+  for approval and user servers hidden by the project's shared configuration.
+  Skip MCP tools with a bad name or input schema, and duplicate definitions, while keeping usable tools.
+
+  Refuse unknown or malformed extension IDs during removal. Warn about invalid
+  plugin hook matchers.
+
+  `namzu skills list --json --cwd <path>` now exits 64 with no output when the
+  directory does not exist; it used to print `[]` and exit 0. A host that polls it
+  should pass a directory that exists.
+
+- 84116ec: Treat a model's usage-credit requirement as a non-retryable usage limit. Desktop explains that the model requires usage credits and opens model settings so you can choose another model.
+- df3df00: Omit shell, file, delegation, hand-back, and skill instructions when their tools are excluded. The skill listing appears only when the model can load skills.
+- 018cdf8: Fix cron weekday steps that start at or reach `7` so they match Sunday. For example, `0 0 * * 7/1` now runs every Sunday at midnight in the schedule's time zone.
+- 76833db: Document reads suggest how to check for a Python extractor on the host or in the sandbox and identify the package that may need installing. DOCM, XLSM, and ODT reads now give format-specific extraction guidance.
+- 958c932: Use CRLF for line inserts when the file contains CRLF, including files with mixed line endings. Inserting into an empty file starts on the first line.
+- 4bb1a0c: Fix three file-tool defects. `write` and `edit` now refuse a named pipe or other special file on the host instead of blocking the run forever. `grep` and `glob` report a missing host search path as an error instead of "no matches". On the host, `~` and `~/…` now expand to the home directory and pass the usual outside-folder check, where they used to create a literal `~` folder in the project; if you relied on that folder, name it `./~`. In a sandbox, `~` paths are now refused with a message; give an explicit path inside the sandbox.
+- d9685d9: Count zero-width matches in multiline grep. Report disk append conflicts when a writer misses its expected offset, accept a verified cursor that also names the expected head, and refresh child session metadata when listing children on demand.
+- 72d47cd: An MCP server that lists a tool without an `inputSchema` no longer fails the whole connection when the tool is mounted; the tool is exposed as taking no declared arguments. Nothing to change on your side.
+- cf2aeba: Reject invalid UTF-8 before editing text files or notebooks so untouched bytes are preserved. UTF-8 files with a byte-order mark remain editable.
+- 06f714e: Sandboxed commands on macOS can use `mktemp` and other tools that rely on `TMPDIR`. Seatbelt gives each sandbox a writable temporary directory and removes it at teardown. Linux bwrap commands default to their private `/tmp`.
+- 3ed8cbc: Keep session logs readable and appendable after a degraded write buffer overflows. Recovery records the dropped range in a `log_gap` entry and rebuilds the hash chain for the surviving records.
+- 1d7d382: Fix session log edits and replacements of spilled tool results. Each revision stores its own body, so the append succeeds and the original spill stays readable.
+- bb8a28b: Find Unicode case variants such as `Şifresi` when searching for `şifresi` with case sensitivity disabled. Case-insensitive literal searches scan the stored literals using Unicode simple case folding without locale tailoring.
+
+## 74.1.0
+
+### Minor Changes
+
+- a8d0d37: Hosts can cap framed guest replies, combined command output, and file reads. Limit failures expose the cap and byte counts through `SandboxLimitError`.
+- a8d0d37: Pricing adds one-hour cache-write rates, including on long-context tiers. Haiku 5.5 uses the cache-write rate for each lifetime and prompt length, and its US-only inference carries the 1.1x surcharge. Long GPT 5.4, GPT 5.5 and GPT 5.6 requests (above 272,000 prompt tokens) use their long-context rates, so a long prompt on those models now reports a higher price than before. Fast long-context calls on GPT 5.4 and GPT 5.5, and fast calls on Opus 4.8, now report an unknown price where a standard price was shown before; a dollar limit refuses those calls rather than under-counting. The US-only surcharge applies to first-party API calls only.
+
+  Subscription tokens are recorded separately from API charges. A turn's dollar limit counts its descendants' spend, so a delegating run that used to stay under `costLimitUsd` can now stop earlier. Token budgets count cache reads and writes in a prompt: a budget tuned against the old totals on Anthropic trips sooner, and raising it restores the old headroom.
+
+- a8d0d37: A folder now counts as a repository checkout only when its `.git` holds valid Git metadata: a repository directory with `HEAD`, `objects` and `refs`, or a linked-worktree file whose `gitdir:` line points at an existing directory. An empty or malformed `.git` entry no longer ends the search for project instructions, skills and ignore files, and no longer makes a temporary folder look like it sits inside a repository. If you create a bare `.git` directory by hand in a fixture or script to mark a project root, run `git init` there instead. The SDK also exports `hasGitCheckoutMarker(directory)` for hosts that need the same check. The SDK test runner now fails a run when a fixture leaves files outside its own temporary directory.
+
+### Patch Changes
+
+- a8d0d37: On macOS with the sandbox on, `/usr/bin/python3`, `git`, `clang` and the other Apple command line tool shims now start. They load `libxcrun` from the active developer directory, which the profile did not let them read, so the command failed with `unable to load libxcrun`. The profile now allows read-only access to `/Library/Developer/CommandLineTools`, `/Applications/Xcode.app/Contents/Developer` and xcrun's lookup cache file; nothing is writable there and the network stays denied. Nothing a caller does has to change.
+- a8d0d37: Stop a turn after four identical tool schema validation failures and report the error. Changing unrelated arguments no longer prolongs the loop.
+- a8d0d37: Reject updates to read-only files from `edit`, `write`, and `notebook_edit` on the host and in local sandboxes. Successful updates preserve the file's existing mode.
+- a8d0d37: Omit missing-path and binary-read recovery hints when the current step cannot call `glob` or `bash` respectively. The underlying error remains visible in read-only runs.
+
 ## 74.0.0
 
 ### Major Changes

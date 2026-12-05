@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { restoreHistoryWork } from '../shared/history-work.js'
 import { applyEvent, emptyThread } from '../shared/projection.js'
 import type { DesktopTurnUndo, DesktopUndoFile, DesktopUndoPreview } from '../shared/protocol.js'
@@ -70,7 +70,7 @@ describe('undo card state', () => {
 		expect(undoCardView(row('none'), { busy: false })).toBeUndefined()
 	})
 	it('maps every status to one state', () => {
-		expect(undoCardView(row('applied'), { busy: false })).toEqual({ kind: 'enabled' })
+		expect(undoCardView(row('applied'), { busy: false })).toMatchObject({ kind: 'enabled' })
 		expect(undoCardView(row('applied'), { busy: true })).toEqual({
 			kind: 'disabled',
 			reason: 'Wait for the current reply',
@@ -83,7 +83,7 @@ describe('undo card state', () => {
 			kind: 'undone',
 			at: 5,
 		})
-		expect(undoCardView(row('partially_undone'), { busy: false, kept: 2 })).toEqual({
+		expect(undoCardView(row('partially_undone'), { busy: false, kept: 2 })).toMatchObject({
 			kind: 'partial',
 			kept: 2,
 		})
@@ -143,6 +143,21 @@ describe('undo card join', () => {
 		const thread = { ...emptyThread(), turns: { 1: {} }, undo: { x: row('applied') } }
 		expect(turnUndo(thread, 1, () => undefined)).toEqual({})
 	})
+	it('offers Redo only when the host and saved reply both support it', () => {
+		const onRedo = vi.fn()
+		const state = {
+			...emptyThread(),
+			turns: { 1: { turnId: 'turn-9' } },
+			undo: { 'turn-9': row('undone', { redoAvailable: true }) },
+		}
+		expect(turnUndo(state, 1, () => undefined).onRedo).toBeUndefined()
+		expect(
+			turnUndo({ ...state, running: true }, 1, () => undefined, undefined, onRedo).onRedo,
+		).toBeUndefined()
+		turnUndo(state, 1, () => undefined, undefined, onRedo).onRedo?.()
+		expect(onRedo).toHaveBeenCalledWith('turn-9')
+	})
+
 	it('says the undo state in the result line from that state, and offers Undo only in its menu', () => {
 		const cold = restoreHistoryWork(emptyThread(), rows, work)
 		const changes = turnChanges(cold).get(1)
@@ -203,12 +218,28 @@ describe('undo dialog body', () => {
 	it('states the shell warning, the not-covered list and the later-replies box', () => {
 		const html = body(plan())
 		expect(html).toContain(SHELL_WARNING)
-		expect(html).toContain('Not covered')
+		expect(html).toContain('Not restorable')
 		expect(html).toContain('Larger than 8 MB')
 		expect(html).toContain('Also undo later replies')
 		expect(
 			body(plan({ uncoveredShell: false, laterTurnsOnSameFiles: [], skipped: [] })),
-		).not.toContain('Not covered')
+		).not.toContain('Not restorable')
+	})
+	it('labels captured command and delegated changes and offers a preview for coverage only', () => {
+		const files = plan().files
+		expect(
+			body(
+				plan({
+					files: [
+						{ ...files[0]!, source: 'shell' },
+						{ ...files[1]!, source: 'child' },
+					],
+				}),
+			),
+		).toMatch(/Command.*Delegated work/)
+		expect(undoCardView(row('none', { uncoveredShell: true }), { busy: false })).toMatchObject({
+			kind: 'enabled',
+		})
 	})
 	it('separates later replies once they are included, and warns about queued messages', () => {
 		const html = body(
@@ -241,5 +272,23 @@ describe('undo dialog body', () => {
 		expect(html).toContain('Restored')
 		expect(html).toContain('Skipped')
 		expect(html).toContain('Copies kept')
+	})
+})
+
+describe('a reply only commands changed', () => {
+	it('shows the result line and its Undo from the undo row alone', () => {
+		const row: DesktopTurnUndo = {
+			turnId: 't1',
+			status: 'applied',
+			files: 2,
+			created: 0,
+			deleted: 0,
+			uncoveredShell: false,
+			skipped: [],
+		}
+		const undo = undoCardView(row, { busy: false })
+		expect(undo).toEqual({ kind: 'enabled', files: 2 })
+		const model = turnResultModel({ reason: 'end_turn', undo })
+		expect(model?.files).toBe(2)
 	})
 })

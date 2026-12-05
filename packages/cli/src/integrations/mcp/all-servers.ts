@@ -1,4 +1,4 @@
-import { loadConfig } from '../../config/load.js'
+import { type LoadConfigOptions, loadConfig } from '../../config/load.js'
 import type { PluginConfig } from '../../config/schema.js'
 import { resolveNamzuHome } from '../state/home.js'
 import {
@@ -21,9 +21,11 @@ import {
 export async function listAllMcpServers(options: {
 	readonly cwd: string
 	readonly live: LiveMcpStatus
+	readonly configOptions?: LoadConfigOptions
 	readonly plugins: PluginConfig | undefined
+	readonly decorate?: Parameters<typeof listMcpServers>[0]['decorate']
 }): Promise<McpServerListing> {
-	const base = listMcpServers({ cwd: options.cwd, live: options.live })
+	const base = listMcpServers(options)
 	const remote = await readFolderRemoteServers({ cwd: options.cwd, plugins: options.plugins })
 	if (remote.servers.length === 0) return base
 	const live: PluginRemoteLive = {
@@ -35,7 +37,17 @@ export async function listAllMcpServers(options: {
 	const rows = pluginRemoteRows(resolveNamzuHome(), remote.servers, live).filter(
 		(row) => !taken.has(row.name),
 	)
-	return { ...base, servers: [...base.servers, ...rows] }
+	const specs = new Map(remote.servers.map((server) => [server.runtimeName, server.spec]))
+	return {
+		...base,
+		servers: [
+			...base.servers,
+			...rows.map((row) => {
+				const spec = specs.get(row.name)
+				return spec ? (options.decorate?.(row, spec) ?? row) : row
+			}),
+		],
+	}
 }
 
 /**

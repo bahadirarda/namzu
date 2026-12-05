@@ -140,7 +140,23 @@ it('writes a project server to .mcp.json, waiting for approval, and removes it',
 		other: 1,
 		mcpServers: { kept: { command: 'x' } },
 	})
-	expect((await invoke('add', '-s', 'local', 'x', '--', 'node')).code).toBe(64)
+})
+
+it('saves positional HTTP URLs and keeps bare and delimited commands as stdio', async () => {
+	const { home, invoke } = setup()
+	const url = 'http://127.0.0.1:1/mcp'
+	expect((await invoke('add', 'h2', url)).code).toBe(0)
+	expect((await invoke('add', 'delimited', '--', 'node', 'server.js')).code).toBe(0)
+	expect((await invoke('add', 'bare', 'node', 'server.js')).code).toBe(0)
+	expect((await invoke('add', 'explicit', '-t', 'stdio', url)).code).toBe(0)
+	expect((await invoke('add', 'afterDelimiter', '--', url)).code).toBe(0)
+	expect(loadConfig({ cwd: tmpdir(), env: { NAMZU_HOME: home } }).mcpServers).toEqual({
+		h2: { url },
+		delimited: { command: 'node', args: ['server.js'] },
+		bare: { command: 'node', args: ['server.js'] },
+		explicit: { command: url },
+		afterDelimiter: { command: url },
+	})
 })
 
 it('takes the transport, scope, env and header flags in either place', async () => {
@@ -165,6 +181,23 @@ it('takes the transport, scope, env and header flags in either place', async () 
 	expect(loadConfig({ cwd: tmpdir(), env: { NAMZU_HOME: home } }).mcpServers).toMatchObject({
 		remote: { url: 'https://example.test/mcp', headers: { 'X-Api-Key': '${KEY}' } },
 		local: { command: 'node', args: ['run.js'], env: { MODE: 'fast' } },
+	})
+})
+
+it('applies HTTP validation and header options to a positional URL', async () => {
+	const { home, invoke } = setup()
+	const credential = await invoke('add', 'bad', 'https://user:pass@example.test/mcp')
+	expect(credential.code).toBe(64)
+	expect(credential.stderr).toContain('without embedded credentials')
+	const insecure = await invoke('add', 'bad', 'http://example.test/mcp', '-H', 'X-Key: ${KEY}')
+	expect(insecure.code).toBe(64)
+	expect(insecure.stderr).toContain('Credential headers require HTTPS or a loopback endpoint')
+	expect(existsSync(join(home, 'config.yaml'))).toBe(false)
+
+	const url = 'https://example.test/mcp'
+	expect((await invoke('add', 'secure', url, '-H', 'X-Key: ${KEY}')).code).toBe(0)
+	expect(loadConfig({ cwd: tmpdir(), env: { NAMZU_HOME: home } }).mcpServers).toEqual({
+		secure: { url, headers: { 'X-Key': '${KEY}' } },
 	})
 })
 
@@ -263,4 +296,37 @@ it('treats an explicit -- as the delimiter before the stdin marker', async () =>
 	expect(loadConfig({ cwd: tmpdir(), env: { NAMZU_HOME: home } }).mcpServers).toMatchObject({
 		json: { command: '-' },
 	})
+})
+
+it('keeps a local server private to this project and uses it without approval', async () => {
+	const { home, project, invoke } = setup()
+	expect((await invoke('add', 'files', '--', 'node', 'global.js')).code).toBe(0)
+	expect(
+		(await invoke('add', '-s', 'local', 'files', '--', 'npx', '-y', 'files-server', project)).code,
+	).toBe(0)
+	expect((await invoke('add', '-s', 'local', 'files', '--', 'node')).code).toBe(64)
+	expect(existsSync(join(project, '.mcp.json'))).toBe(false)
+	expect(existsSync(join(home, 'mcp-approvals.json'))).toBe(false)
+	expect(readFileSync(join(home, 'config.yaml'), 'utf8')).toContain('localMcpServers:')
+	expect(loadConfig({ cwd: project }).mcpServers?.files).toEqual({
+		command: 'npx',
+		args: ['-y', 'files-server', project],
+	})
+	expect(loadConfig({ cwd: tmpdir() }).mcpServers?.files).toEqual({
+		command: 'node',
+		args: ['global.js'],
+	})
+	writeFileSync(
+		join(project, 'namzu.config.json'),
+		JSON.stringify({
+			mcpServers: { other: { command: 'node' } },
+			localMcpServers: { [project]: { injected: { command: 'node' } } },
+		}),
+	)
+	expect(Object.keys(loadConfig({ cwd: project }).mcpServers ?? {}).sort()).toEqual([
+		'files',
+		'other',
+	])
+	expect((await invoke('remove', '-s', 'local', 'files')).code).toBe(0)
+	expect(loadConfig({ cwd: project }).mcpServers).toEqual({ other: { command: 'node' } })
 })

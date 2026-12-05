@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { DesktopApi } from '../../shared/protocol.js'
+import { hasTableView } from '../document-preview/preview-kind.js'
 import { FileTextIcon } from '../icons.js'
+import { LineFeedback } from '../line-feedback.js'
+import { isHtmlPage } from '../outputs-model.js'
 import { Button } from '../ui/button.js'
+import type { FileEdits } from './file-editor.js'
 import { FolderTreeIcon } from './file-icons.js'
-import { FileTree, type TreeReveal } from './file-tree.js'
+import { type FileMark, FileTree, type TreeReveal } from './file-tree.js'
 import { FileBreadcrumb, FileView } from './file-view.js'
 import { type Editor, OpenInButton, type OpenTarget } from './open-in.js'
 import { isMarkdownPath } from './project-refs.js'
@@ -22,11 +26,19 @@ export function FilePanelBody({
 	wide,
 	browsing,
 	onOpenPath,
+	onOpenInBrowser,
 	onNotice,
 	refreshToken,
+	previewRefreshToken,
+	edits,
+	onExpandedFolders,
+	marks,
 }: {
-	/** Changes when a turn settles, so the open file and the tree read the disk again. */
 	refreshToken?: number
+	previewRefreshToken?: number
+	edits: FileEdits
+	onExpandedFolders?: (folders: readonly string[]) => void
+	marks?: ReadonlyMap<string, FileMark>
 	api: DesktopApi
 	projectId: string
 	projectName: string
@@ -39,18 +51,27 @@ export function FilePanelBody({
 	wide: boolean
 	browsing: boolean
 	onOpenPath: (path: string, line?: number) => void
+	onOpenInBrowser?: (path: string) => void
 	onNotice: (text: string) => void
 }) {
 	const path = browsing ? undefined : activePath
 	// Until the person chooses, the tree is open when there is room beside the document.
 	const [treeChoice, setTreeChoice] = useState<boolean>()
 	const treeOpen = treeChoice ?? wide
-	const [showSource, setShowSource] = useState(false)
+	const jump = useContext(LineFeedback)?.jump
+	const reference = jump && !jump.reference.side && jump.reference.path === path ? jump : undefined
+	const [sourceChoice, setSourceChoice] = useState<{ sequence?: number; source: boolean }>()
+	const showSource =
+		sourceChoice?.sequence === reference?.sequence
+			? (sourceChoice?.source ?? false)
+			: Boolean(reference)
+	const setShowSource = (source: boolean) =>
+		setSourceChoice({ sequence: reference?.sequence, source })
 	const [reveal, setReveal] = useState<TreeReveal>()
 	const [focusFilter, setFocusFilter] = useState(0)
 	// A file's own source toggle never carries to the next file.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on every new file.
-	useEffect(() => setShowSource(false), [path])
+	useEffect(() => setSourceChoice(undefined), [path])
 	// Opening a file shows where it lives; "+" opens the tree with the filter ready.
 	const revealTick = useRef(0)
 	useEffect(() => {
@@ -77,6 +98,7 @@ export function FilePanelBody({
 		})
 	}
 	const markdown = path ? isMarkdownPath(path) : false
+	const table = path ? hasTableView(path) : false
 	const [editor] = editors
 	return (
 		<div className="file-panel" data-tree={treeOpen || undefined} data-wide={wide || undefined}>
@@ -94,7 +116,7 @@ export function FilePanelBody({
 					<span className="file-toolbar-hint">Choose a file</span>
 				)}
 				<div className="file-toolbar-actions">
-					{markdown && (
+					{(markdown || table) && (
 						<div className="file-view-toggle">
 							<Button
 								type="button"
@@ -103,7 +125,7 @@ export function FilePanelBody({
 								aria-pressed={!showSource}
 								onClick={() => setShowSource(false)}
 							>
-								Rendered
+								{table ? 'Table' : 'Rendered'}
 							</Button>
 							<Button
 								type="button"
@@ -127,13 +149,23 @@ export function FilePanelBody({
 					>
 						<FolderTreeIcon className="size-4" />
 					</Button>
-					{path && <OpenInButton editors={editors} onOpen={openIn} />}
+					{path && (
+						<OpenInButton
+							editors={editors}
+							onOpen={openIn}
+							onOpenInBrowser={
+								onOpenInBrowser && isHtmlPage(path) ? () => onOpenInBrowser(path) : undefined
+							}
+						/>
+					)}
 				</div>
 			</div>
 			<div className="file-panel-body">
 				<div className="file-panel-main">
 					{path ? (
 						<FileView
+							key={reference ? `${path}:${reference.sequence}` : path}
+							edits={edits}
 							api={api}
 							projectId={projectId}
 							path={path}
@@ -143,7 +175,8 @@ export function FilePanelBody({
 							editorLabel={editor?.label}
 							onOpenPath={open}
 							onOpenInEditor={() => openIn('editor')}
-							refreshToken={refreshToken}
+							onShowInFolder={() => openIn('file-manager')}
+							refreshToken={previewRefreshToken ?? refreshToken}
 						/>
 					) : (
 						<div className="file-view-note">
@@ -161,6 +194,8 @@ export function FilePanelBody({
 						focusFilter={focusFilter}
 						onOpen={open}
 						refreshToken={refreshToken}
+						onExpandedFolders={onExpandedFolders}
+						marks={marks}
 					/>
 				)}
 			</div>

@@ -13,6 +13,8 @@ import {
 	updateDialogModel,
 } from './update-model.js'
 
+const leftOldFiles =
+	'The installer could not replace the old files. Close other Namzu windows and retry.'
 const ready: UpdateState = { status: 'ready', version: '0.2.0' }
 
 describe('badge', () => {
@@ -98,7 +100,7 @@ describe('dialog model', () => {
 		})
 		expect(preparing).toMatchObject({
 			title: 'Installing update',
-			body: 'Namzu will restart when installation finishes.',
+			body: 'Namzu closes while the update installs. Namzu will restart when installation finishes.',
 			progress: { value: null, text: 'Preparing…' },
 			actions: [],
 			dismissible: false,
@@ -112,6 +114,20 @@ describe('dialog model', () => {
 		const model = updateDialogModel({ status: 'ready', version: '0.2.0', error: 'It stopped.' })
 		expect(model?.body).toBe('It stopped. Namzu is still running.')
 		expect(model?.actions).toEqual(['retry', 'close'])
+	})
+
+	it('offers a retry after the installer could not replace the old files', () => {
+		const model = updateDialogModel({
+			status: 'ready',
+			version: '0.2.0',
+			error: leftOldFiles,
+		})
+		expect(model?.title).toBe('Update not installed')
+		expect(model?.body).toContain('Close other Namzu windows and retry.')
+		expect(model?.actions).toEqual(['retry', 'close'])
+		expect(updateBadge({ status: 'ready', version: '0.2.0', error: leftOldFiles })).toMatchObject({
+			visible: true,
+		})
 	})
 })
 
@@ -131,6 +147,7 @@ describe('rendered dialog', () => {
 	it('renders a labelled, announced progress bar and the installing copy while installing', () => {
 		const markup = html({ status: 'installing', version: '0.2.0', phase: 'preparing' })
 		expect(markup).toContain('Installing update')
+		expect(markup).toContain('Namzu closes while the update installs.')
 		expect(markup).toContain('Namzu will restart when installation finishes.')
 		expect(markup).toContain('<progress')
 		expect(markup).toContain('aria-label="Update progress"')

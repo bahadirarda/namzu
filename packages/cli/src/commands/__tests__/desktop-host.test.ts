@@ -5,6 +5,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readdirSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -200,6 +201,61 @@ function runtime(overrides: Partial<AcpRuntimeDependencies> = {}) {
 	)
 }
 
+it('keeps side-chat requests scoped to the published conversation and cancels them independently', async () => {
+	const owner = runtime()
+	const sessionId = generateSessionId()
+	const foreign = generateSessionId()
+	const host = createDesktopHostExtensions(owner, cwd, (id) => (id === sessionId ? cwd : undefined))
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const messages = [{ role: 'assistant', text: 'The server is on port 3000.' }] as const
+	const request = {
+		sessionId,
+		requestId: 'side-question',
+		question: 'Is it local?',
+		turns: [],
+		history: messages,
+	}
+	let entered = () => {}
+	const started = new Promise<void>((resolve) => {
+		entered = resolve
+	})
+	const ask = vi
+		.spyOn(owner, 'askSideChat')
+		.mockImplementation(async (_id, _question, _turns, _history, signal) => {
+			entered()
+			await new Promise<void>((resolve) =>
+				signal.addEventListener('abort', () => resolve(), { once: true }),
+			)
+			return undefined
+		})
+	try {
+		const send = host['namzu/side-chat/ask']
+		const cancel = host['namzu/side-chat/cancel']
+		if (!send || !cancel) throw new Error('Missing side-chat methods')
+		await expect(send({ ...request, sessionId: foreign })).rejects.toThrow('does not belong')
+		await expect(
+			send({ ...request, history: [{ role: 'tool', text: 'tool data' }] }),
+		).rejects.toThrow('Invalid side-chat message.')
+		const pending = send(request)
+		await started
+		expect(ask).toHaveBeenCalledExactlyOnceWith(
+			sessionId,
+			'Is it local?',
+			[],
+			messages,
+			expect.any(AbortSignal),
+		)
+		const signal = ask.mock.calls[0]?.[4]
+		cancel({ sessionId: foreign, requestId: request.requestId })
+		expect(signal?.aborted).toBe(false)
+		cancel(request)
+		await expect(pending).resolves.toBeNull()
+		expect(signal?.aborted).toBe(true)
+	} finally {
+		await owner.close()
+	}
+})
+
 it('admits live input only for the current published ordinary slot after fresh scoped ownership', async () => {
 	const owner = runtime()
 	const sessionId = generateSessionId()
@@ -306,12 +362,16 @@ it.each(['slot', 'home'] as const)(
 		}
 	},
 )
-async function seeded(prompt = 'Stored request', id?: ReturnType<typeof generateSessionId>) {
+async function seeded(
+	prompt = 'Stored request',
+	id?: ReturnType<typeof generateSessionId>,
+	attachments?: Parameters<typeof createUserMessage>[1],
+) {
 	const state = await openSessions(cwd)
 	const sessionId = await startConversation(state, id)
 	await drainQuery({
 		provider: new MockLLMProvider({ responseText: 'Stored answer' }),
-		messages: [createUserMessage(prompt)],
+		messages: [createUserMessage(prompt, attachments)],
 		toolsets: [],
 		agentId: 'fixture',
 		agentName: 'Fixture',
@@ -653,11 +713,55 @@ it('archives an idle conversation when it lists, and names it so the app drops i
 		)
 		// Eight days on: archived, and listed only as a name with the mark for an app that asks.
 		clock.mockReturnValue(now + 8 * 24 * 60 * 60 * 1000)
+		expect(await host['namzu/conversations/list']({ protect: [sessionId] })).toContainEqual(
+			expect.objectContaining({ id: sessionId, title: expect.any(String) }),
+		)
 		const rows = await host['namzu/conversations/list']({ idleArchivedRows: true })
 		expect(rows).toEqual([{ id: sessionId, idleArchived: true }])
 		expect(
 			(await host['namzu/conversations/archived']()).map((row: { id: string }) => row.id),
 		).toContain(sessionId)
+		expect(await host['namzu/conversations/list']({ archivedDraftIds: [sessionId] })).toEqual([])
+		rmSync(state.paths.sessionLog({ sessionId }))
+		expect(await host['namzu/conversations/list']({ archivedDraftIds: [sessionId] })).toEqual([
+			{ id: sessionId, archivedDraftMissing: true },
+		])
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('renames a conversation at once, and keeps the name for the end of a running reply instead of refusing it', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		// No reply is running: the name is written.
+		expect(await host['namzu/conversations/rename']({ sessionId, title: ' Written now ' })).toEqual(
+			{
+				title: 'Written now',
+			},
+		)
+		expect(await sessionStorage.titlesOf(state, sessionId)).toMatchObject({ named: 'Written now' })
+		// A reply is running: the log belongs to it, so the runtime keeps the name and nothing is written.
+		const held: [string, string][] = []
+		owner.holdName = (id, title) => {
+			held.push([id, title])
+			return true
+		}
+		expect(await host['namzu/conversations/rename']({ sessionId, title: 'Held name' })).toEqual({
+			title: 'Held name',
+		})
+		expect(held).toEqual([[sessionId, 'Held name']])
+		expect(await sessionStorage.titlesOf(state, sessionId)).toMatchObject({
+			named: 'Written now',
+		})
+		// Clearing the name while a reply runs answers the name shown now.
+		expect(await host['namzu/conversations/rename']({ sessionId, title: '' })).toEqual({
+			title: 'Written now',
+		})
 	} finally {
 		closeSessions(state)
 		await owner.close()
@@ -1174,6 +1278,61 @@ it("refuses durable Pal history without that Pal's claim", async () => {
 			'This conversation is not claimed by this Pal.',
 		)
 		expect(opened).toHaveBeenCalledTimes(1)
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('forks before the selected prompt and refuses stale or malformed requests before creating a log', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded('First prompt')
+	const fork = host['namzu/conversations/fork']
+	try {
+		for (const prompt of ['Second prompt', 'Third prompt']) {
+			await recordTurn(state, sessionId, [
+				createUserMessage(prompt),
+				createAssistantMessage(`Reply to ${prompt}`),
+			])
+		}
+		const source = await loadConversation(state, sessionId)
+		const empty = await fork({ sessionId, userOrdinal: 0, expectedText: 'First prompt' })
+		expect(await loadConversation(state, asSessionId(empty.id))).toEqual([])
+		const prefix = await fork({ sessionId, userOrdinal: 2, expectedText: 'Third prompt' })
+		const messages = await loadConversation(state, asSessionId(prefix.id))
+		expect(messages.map((message) => [message.role, message.content])).toEqual(
+			source.slice(0, 4).map((message) => [message.role, message.content]),
+		)
+
+		const forkHistory = await host['namzu/conversations/history']({
+			sessionId: prefix.id,
+			includeForkPositions: true,
+		})
+		expect(forkHistory.messages[2]).toMatchObject({
+			messageId: expect.stringMatching(/^summary:1:/),
+			text: 'Second prompt',
+			userOrdinal: 1,
+		})
+
+		const directory = dirname(state.paths.sessionLog({ sessionId }))
+		const before = readdirSync(directory).sort()
+		await expect(fork({ sessionId, userOrdinal: 2, expectedText: 'Old prompt' })).rejects.toThrow(
+			'The conversation changed after the prompt was selected.',
+		)
+		for (const params of [
+			{ userOrdinal: 0 },
+			{ expectedText: 'First prompt' },
+			{ userOrdinal: -1, expectedText: 'First prompt' },
+			{ userOrdinal: 0, expectedText: 'First prompt', extra: true },
+		]) {
+			await expect(fork({ sessionId, ...params })).rejects.toThrow(
+				'Invalid conversation fork request.',
+			)
+		}
+		expect(readdirSync(directory).sort()).toEqual(before)
+		expect(await loadConversation(state, sessionId)).toEqual(source)
 	} finally {
 		closeSessions(state)
 		await owner.close()
@@ -1797,6 +1956,150 @@ it('archives owned settled history idempotently while preserving strict messages
 	}
 })
 
+it('searches beyond recents by evidence and title, and pages only owned matching rows', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const state = await openSessions(cwd)
+	try {
+		const oldest = await startConversation(state)
+		await recordTurn(
+			state,
+			oldest,
+			[createUserMessage('Remembered prompt'), createAssistantMessage('Oldest cobalt answer')],
+			{
+				records: [
+					{
+						type: 'message_completed',
+						iteration: 1,
+						messageId: generateMessageId(),
+						content: 'Oldest cobalt answer',
+						stopReason: 'end_turn',
+					},
+				],
+			},
+		)
+		await sessionStorage.setTitle(state, oldest, 'Remembered lighthouse')
+		for (let i = 0; i < 149; i++) {
+			const id = await startConversation(state)
+			await recordTurn(state, id, [createUserMessage('A filler prompt')])
+		}
+		expect(await host['namzu/conversations/list']()).toHaveLength(100)
+		expect(await host['namzu/conversations/search']({ query: 'cobalt' })).toMatchObject({
+			hits: [{ sessionId: oldest, archived: false, excerpt: expect.stringContaining('cobalt') }],
+		})
+		expect(await host['namzu/conversations/search']({ query: 'lighthouse' })).toEqual({
+			hits: [{ sessionId: oldest, archived: false, excerpt: 'Remembered lighthouse' }],
+		})
+		const other = await startConversation({ ...state, projectId: generateProjectId() })
+		await recordTurn(state, other, [], {
+			records: [
+				{
+					type: 'message_completed',
+					iteration: 1,
+					messageId: generateMessageId(),
+					content: 'Foreign cobalt answer',
+					stopReason: 'end_turn',
+				},
+			],
+		})
+		await archiveConversation(state, oldest)
+		expect(await host['namzu/conversations/search']({ query: 'cobalt' })).toEqual({ hits: [] })
+		const archived = (await host['namzu/conversations/search']({ query: 'cobalt', archived: true }))
+			.hits
+		expect(archived.map(({ sessionId, archived }) => ({ sessionId, archived }))).toEqual([
+			{ sessionId: oldest, archived: true },
+		])
+		expect(
+			await host['namzu/conversations/search']({ query: 'cobalt', archived: 'both', offset: 1 }),
+		).toEqual({ hits: [] })
+		expect(await host['namzu/conversations/archived']({ limit: 1, offset: 0 })).toMatchObject([
+			{ id: oldest },
+		])
+		expect(await host['namzu/conversations/archived']({ limit: 1, offset: 1 })).toEqual([])
+		expect(
+			(await host['namzu/conversations/history']({ sessionId: oldest, archived: true })).messages,
+		).toContainEqual(expect.objectContaining({ text: 'Oldest cobalt answer' }))
+		await expect(
+			host['namzu/conversations/search']({ query: 'cobalt', offset: -1 }),
+		).rejects.toThrow('offset')
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+}, 30_000) // Writes and indexes 150 real journals.
+
+it('permanently deletes only an idle archived conversation and its private files', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		const log = state.paths.sessionLog({ sessionId })
+		const dir = state.paths.sessionDir({ sessionId })
+		const attachment = join(dir, 'attachments', 'proof.txt')
+		mkdirSync(dirname(attachment), { recursive: true })
+		writeFileSync(attachment, 'private attachment')
+		const childId = generateSessionId()
+		const child = DiskSessionLog.at(state.paths, { sessionId: childId, ancestors: [sessionId] })
+		const childLease = await child.claim({ holder: 'fixture child', ttlMs: 60_000 })
+		if (!childLease) throw new Error('Could not open the fixture child journal.')
+		await child.append(childLease, {
+			type: 'session_started',
+			projectId: state.projectId,
+			tenantId: state.tenantId,
+			cwd,
+			agent: { id: 'fixture-child', name: 'Fixture child' },
+			parent: {
+				sessionId,
+				turnId: generateTurnId(),
+				toolCallId: 'fixture tool call',
+				rootSessionId: sessionId,
+				depth: 1,
+				kind: 'agent_spawn',
+			},
+		})
+		const childLog = state.paths.subagentLog({ sessionId }, childId)
+		await state.index.sync(state.root)
+		expect(await state.index.getSession(childId)).toBeDefined()
+		const workspaceFile = join(cwd, 'proof.txt')
+		writeFileSync(workspaceFile, 'workspace file')
+		const remove = (id: string, confirmed = true) =>
+			host['namzu/conversations/delete']({ sessionId: id, confirmed })
+		await expect(remove(sessionId)).rejects.toThrow('archived')
+		const foreign = await startConversation({ ...state, tenantId: generateTenantId() })
+		await expect(remove(foreign)).rejects.toThrow('does not belong')
+		await archiveConversation(state, sessionId)
+		await expect(remove(sessionId, false)).rejects.toThrow('Confirm')
+		await expect(remove(sessionId)).rejects.toThrow('child conversation still has a writer')
+		await child.release(childLease)
+		const jobs = vi.spyOn(owner, 'jobs').mockReturnValue([{ status: 'running' }] as never)
+		await expect(remove(sessionId)).rejects.toThrow('background work')
+		jobs.mockRestore()
+		expect(
+			await host['namzu/conversations/search']({ query: 'Stored answer', archived: true }),
+		).toMatchObject({
+			hits: [{ sessionId, archived: true }],
+		})
+		expect(await remove(sessionId)).toEqual({ sessionId, deleted: true })
+		expect(readdirSync(dirname(log))).not.toContain(sessionId)
+		expect(existsSync(log)).toBe(false)
+		expect(existsSync(attachment)).toBe(false)
+		expect(existsSync(childLog)).toBe(false)
+		expect(await state.index.getSession(childId)).toBeUndefined()
+		expect(existsSync(state.paths.sessionLog({ sessionId: foreign }))).toBe(true)
+		expect(readFileSync(workspaceFile, 'utf8')).toBe('workspace file')
+		expect(await state.index.searchEvidence({ sessionId, query: 'Stored answer' })).toEqual([])
+		expect(
+			await host['namzu/conversations/search']({ query: 'Stored answer', archived: 'both' }),
+		).toEqual({ hits: [] })
+		expect(await host['namzu/conversations/archived']()).toEqual([])
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('lists archived conversations and restores one back into the ordinary list', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
@@ -2223,6 +2526,269 @@ it('keeps idempotent archive retries behind an existing writer lease', async () 
 	} finally {
 		vi.useRealTimers()
 		await log.release(held!)
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('validates delegated work requests and checks project and child ownership', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	const list = host['namzu/agents/list']
+	const read = host['namzu/agents/read']
+	const stop = host['namzu/agents/stop']
+	const unknown = generateSessionId()
+	await expect(list({ sessionId: unknown })).rejects.toThrow('Trust this folder')
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		expect(() => list({ sessionId, extra: true })).toThrow('Invalid delegated work request')
+		expect(() => read({ sessionId, childSessionId: '../child' })).toThrow(
+			'Invalid delegated work request',
+		)
+		expect(() => read({ sessionId, childSessionId: unknown, cursor: -1 })).toThrow(
+			'Invalid delegated work request',
+		)
+		expect(() => stop({ sessionId, childSessionId: unknown, cursor: 0 })).toThrow(
+			'Invalid delegated work request',
+		)
+		await expect(list({ sessionId: unknown })).rejects.toThrow('does not belong')
+		await expect(read({ sessionId, childSessionId: unknown })).rejects.toThrow('No saved agent')
+		await expect(stop({ sessionId, childSessionId: unknown })).resolves.toEqual({ stopped: false })
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('pages a cold shell result by owned turn and UTF-8 byte offset', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	const read = host['namzu/tools/output']!
+	const state = await openSessions(cwd)
+	const sessionId = await startConversation(state)
+	const partial = '[stdout was truncated by the sandbox output cap.]'
+	const output = '😀 İstanbul 東京\n'.repeat(6000)
+	try {
+		await recordTurn(
+			state,
+			sessionId,
+			Array.from({ length: 70 }, (_, index) => createUserMessage(`Earlier record ${index}`)),
+		)
+		const bash = getBuiltinTools().find((tool) => tool.name === 'bash')!
+		await drainQuery({
+			provider: new MockLLMProvider({
+				turns: [
+					{
+						toolCalls: [
+							{ name: 'bash', args: { command: 'printf full' } },
+							{ name: 'bash', args: { command: 'printf partial' } },
+						],
+					},
+					{ text: 'Done.' },
+				],
+			}),
+			messages: [createUserMessage('Print the fixture')],
+			toolsets: [
+				toolset('fixture', [
+					{
+						...bash,
+						execute: async (input) => ({
+							success: true,
+							output: (input as { command: string }).command === 'printf full' ? output : partial,
+						}),
+					},
+				]),
+			],
+			agentId: 'fixture',
+			agentName: 'Fixture',
+			sessionLog: DiskSessionLog.at(state.paths, { sessionId }),
+			sessionId,
+			tenantId: state.tenantId,
+			projectId: state.projectId,
+			topicId: state.topicId,
+			workingDirectory: cwd,
+			turnConfig: { model: 'mock', maxIterations: 3, tokenBudget: 100_000, timeoutMs: 30_000 },
+		})
+		const journal = await sessionStorage.readConversationRecords(state, sessionId)
+		const result = journal?.records.find(
+			(record) =>
+				record.type === 'tool_completed' &&
+				record.toolName === 'bash' &&
+				Boolean(record.outputSpillPath),
+		)
+		if (result?.type !== 'tool_completed' || !result.outputSpillPath)
+			throw new Error('Expected retained shell output')
+		const params = { sessionId, turnId: result.turnId, toolCallId: result.toolUseId }
+		await expect(read(params)).rejects.toThrow(/trust/i)
+		host['namzu/project/trust']({ confirmed: true, cwd })
+		await expect(read({ ...params, sessionId: generateSessionId() })).rejects.toThrow(
+			/does not belong/,
+		)
+		await expect(read({ ...params, byteOffset: -1 })).rejects.toThrow(/Invalid byte offset/)
+		await expect(read({ ...params, byteOffset: 1 })).rejects.toThrow(/UTF-8 character/)
+		let recovered = ''
+		let offset: number | null = 0
+		while (offset !== null) {
+			const page = (await read({ ...params, byteOffset: offset })) as {
+				text: string
+				totalBytes: number
+				nextByteOffset: number | null
+				completeness: string
+			}
+			expect(page.completeness).toBe('full')
+			expect(page.totalBytes).toBe(Buffer.byteLength(output))
+			expect(Buffer.byteLength(page.text)).toBeLessThanOrEqual(65536)
+			if (page.nextByteOffset !== null) expect(page.nextByteOffset).toBeGreaterThan(offset)
+			recovered += page.text
+			offset = page.nextByteOffset
+		}
+		expect(recovered).toBe(output)
+		const clipped = journal?.records.find(
+			(record) => record.type === 'tool_completed' && record.result === partial,
+		)
+		if (clipped?.type !== 'tool_completed') throw new Error('Expected partial shell output')
+		await expect(
+			read({ sessionId, turnId: clipped.turnId, toolCallId: clipped.toolUseId }),
+		).resolves.toMatchObject({
+			text: partial,
+			completeness: 'partial',
+			nextByteOffset: null,
+		})
+		rmSync(result.outputSpillPath)
+		await expect(read(params)).resolves.toMatchObject({
+			completeness: 'expired',
+			nextByteOffset: null,
+		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('reads a committed tool image from its own project session only', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	const read = host['namzu/tools/image']
+	if (!read) throw new Error('Expected image handler')
+	const state = await openSessions(cwd)
+	const sessionId = await startConversation(state)
+	const png =
+		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+	const tool = getBuiltinTools().find((tool) => tool.name === 'grep')
+	if (!tool) throw new Error('Expected fixture tool')
+	try {
+		await drainQuery({
+			provider: new MockLLMProvider({
+				turns: [{ toolCalls: [{ name: 'grep', args: { pattern: 'fixture' } }] }, { text: 'Done.' }],
+			}),
+			messages: [createUserMessage('Show the picture')],
+			toolsets: [
+				toolset('fixture', [
+					{
+						...tool,
+						execute: async () => ({
+							success: true,
+							output: 'Picture',
+							content: [
+								{ type: 'image', mediaType: 'image/png', data: png },
+								{ type: 'image', mediaType: 'image/svg+xml', data: 'AA==' },
+							],
+						}),
+					},
+				]),
+			],
+			agentId: 'fixture',
+			agentName: 'Fixture',
+			sessionLog: DiskSessionLog.at(state.paths, { sessionId }),
+			sessionId,
+			tenantId: state.tenantId,
+			projectId: state.projectId,
+			topicId: state.topicId,
+			workingDirectory: cwd,
+			turnConfig: {
+				model: 'mock',
+				maxIterations: 3,
+				tokenBudget: 100_000,
+				timeoutMs: 30_000,
+			},
+		})
+		const journal = await sessionStorage.readConversationRecords(state, sessionId)
+		const completion = journal?.records.find((record) => record.type === 'tool_completed')
+		if (completion?.type !== 'tool_completed') throw new Error('Expected tool completion')
+		expect(completion.attachments).toEqual([
+			{
+				index: 0,
+				mediaType: 'image/png',
+				size: Buffer.from(png, 'base64').length,
+			},
+		])
+		const params = { sessionId, toolCallId: completion.toolUseId, index: 0 }
+		await expect(read(params)).rejects.toThrow(/trust/i)
+		host['namzu/project/trust']({ confirmed: true, cwd })
+		const foreignRoot = join(root, 'foreign-image-project')
+		mkdirSync(foreignRoot)
+		const foreign = await openSessions(foreignRoot)
+		try {
+			const foreignSession = await startConversation(foreign)
+			await expect(read({ ...params, sessionId: foreignSession })).rejects.toThrow(
+				/does not belong|different project/,
+			)
+		} finally {
+			closeSessions(foreign)
+		}
+		await expect(read({ ...params, index: -1 })).rejects.toThrow(/Invalid tool image/)
+		await expect(read({ ...params, index: 1 })).rejects.toThrow(/unavailable/)
+		await expect(read({ ...params, index: 4 })).rejects.toThrow(/unavailable/)
+		await expect(read(params)).resolves.toEqual({
+			mediaType: 'image/png',
+			data: png,
+		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('lists the pictures a saved message holds and reads one back from its own conversation only', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const png =
+		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+	const { state, sessionId } = await seeded(
+		'Look at this\n\nAttached image: "dot.png"',
+		undefined,
+		[{ type: 'image', data: png, mediaType: 'image/png' }],
+	)
+	const plain = await seeded('No pictures here')
+	try {
+		const { messages } = await host['namzu/conversations/history']({ sessionId })
+		const user = messages.find((row: { role: string }) => row.role === 'user')
+		expect(user).toMatchObject({
+			attachmentRefs: [
+				{ index: 0, mediaType: 'image/png', bytes: Buffer.from(png, 'base64').length },
+			],
+		})
+		// A message without pictures carries no new field at all.
+		const quiet = (await host['namzu/conversations/history']({ sessionId: plain.sessionId }))
+			.messages
+		expect(quiet.every((row: object) => !('attachmentRefs' in row))).toBe(true)
+		const read = host['namzu/conversations/attachment']
+		if (!read) throw new Error('Expected attachment handler')
+		const params = { sessionId, messageId: user?.messageId, index: 0 }
+		await expect(read(params)).resolves.toEqual({
+			mediaType: 'image/png',
+			data: png,
+			bytes: Buffer.from(png, 'base64').length,
+		})
+		await expect(read({ ...params, index: 1 })).rejects.toThrow('unavailable')
+		await expect(read({ ...params, messageId: 'no-such-message' })).rejects.toThrow('unavailable')
+		// Another conversation's message id is not readable through this one.
+		await expect(read({ ...params, sessionId: plain.sessionId })).rejects.toThrow('unavailable')
+		await expect(read({ ...params, extra: true })).rejects.toThrow('Invalid')
+		await expect(read({ ...params, index: -1 })).rejects.toThrow('Invalid')
+	} finally {
 		closeSessions(state)
 		await owner.close()
 	}

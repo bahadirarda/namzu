@@ -549,3 +549,52 @@ describe('starting through a launcher that chooses the engine', () => {
 		expect(asked.record.exits).toEqual([false])
 	})
 })
+
+describe('a host that exits at once', () => {
+	function exiting(diagnostics?: DesktopDiagnosticSink) {
+		const runtime = new RuntimeClient(
+			process.cwd(),
+			{
+				program: process.execPath,
+				args: [
+					'-e',
+					"process.stderr.write('boom while loading C:\\\\Users\\\\secret-person\\\\app\\\\x.js\\n');process.exit(1)",
+				],
+			},
+			diagnostics,
+		)
+		clients.push(runtime)
+		return runtime
+	}
+
+	it('names the exit code and the last thing it wrote in the closed error and the failed initialize', async () => {
+		const runtime = exiting()
+		const closed = new Promise<Error>((resolve) => runtime.once('closed', resolve))
+		const failure = await runtime.start().catch((error: unknown) => error)
+		const error = await closed
+		for (const message of [(failure as Error).message, error.message]) {
+			expect(message).toContain('exited with code 1')
+			expect(message).toContain('boom')
+			expect(message).not.toContain('secret-person')
+			// Still the one phrase the failure classifier reads as a dropped connection.
+			expect(message).toMatch(/connection.*closed/i)
+		}
+	})
+
+	it('records the exit code and a scrubbed tail on cli_closed', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'namzu-desktop-rpc-exit-'))
+		diagnosticRoots.push(root)
+		const sink = new DesktopDiagnostics(root)
+		const runtime = exiting(sink)
+		await runtime.start().catch(() => undefined)
+		const closed = readFileSync(sink.path, 'utf8')
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line))
+			.find((record) => record.eventName === 'namzu.desktop.cli_closed')
+		expect(closed.attributes['namzu.desktop.exitCode']).toBe(1)
+		const detail = closed.attributes['namzu.desktop.detail'] as string
+		expect(detail).toContain('boom')
+		expect(detail).not.toContain('secret-person')
+	})
+})

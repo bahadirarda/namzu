@@ -16,6 +16,12 @@ user config file (`$NAMZU_HOME/config.yaml`). It does not list settings itself: 
 [setting description](setting-description.md), so a setting added there appears in Desktop, in
 `namzu config list` and in `/config <key>` with no second edit.
 
+For unattended runs, `namzu exec --strict-config` validates each loaded settings file, including
+unselected profiles, before starting a session. `--ignore-user-config` skips the user file even
+when it exists or contains invalid YAML. Project settings, managed settings, credentials, saved
+sign-ins, and folder trust remain available. Both flags also work with `namzu -p`.
+See [Settings for unattended runs](exec-json.md#settings-for-unattended-runs).
+
 ```
 namzu config list [--section <name>] [--json]
 namzu config get <key> [--json]
@@ -23,8 +29,13 @@ namzu config set <key> <value> [--yes]
 namzu config unset <key> [--yes]
 ```
 
-- `list` prints every setting on one line: key, plain label, the value in the user file (or `default`),
-  the default in words and when a change applies. Settings are listed by section, and inside a section
+With [a named profile](launch-flags.md#named-configuration-profiles), `list`
+shows effective values in its value column and `get` shows the effective value
+alongside the saved user value. `set` and `unset` refuse `--profile`. Edit
+`profiles.<name>` in the file that declares it to change that profile.
+
+- `list` prints columns for the key, plain label, the value in the user file (or `default`),
+  the default in words and when a change applies. Rows wrap on narrow terminals. Settings are listed by section, and inside a section
   a heading names each group (`Choosing models`, `Limits`, `Terminal app: look`, `Command line` and the like) over its rows; `--json` carries the same
   as `group` and `groupLabel` on a row that has one (the Command line heading appears in two sections: under `terminal` over `format`, `quiet` and
   `profiles`, and under `updates` over the three `updates.*` settings). `--json` gives the same as data (`default` and `control`
@@ -42,6 +53,9 @@ namzu config unset <key> [--yes]
 - `unset` is Desktop's Use default: it removes the key from the user file.
 
 Only the user file is written, never a project file.
+
+Use `--` to end option parsing before a value that begins with `--`, as in
+`namzu config set attribution -- '-- Alice'`. Put options such as `--yes` before the terminator.
 
 ## Lists and maps
 
@@ -147,3 +161,11 @@ map controls choose the value to save with two copies of one set of functions
 (`desktop/src/shared/config-settings-values.ts` and `cli/src/config/setting-values.ts`), because neither
 package can import the other. `config-settings-terminal-parity.test.ts` in Desktop feeds one table of
 inputs to both (the number parsers and the list and map functions) and fails when they differ.
+
+## The global `--format`
+
+`namzu --format json config list` and `config get` print the same data as their own `--json`; `--format yaml` prints it as YAML. `config set` and `config unset` answer `{"message": …}` (or its YAML) in those formats. `namzu --format json doctor` prints the report `doctor --json` prints, and `--format yaml` the same report as YAML.
+
+`agents`, `resume`, `watch`, and `workspaces` refuse the global `--format json` and `--format yaml` with a usage error (exit 64). Omit the flag or use `--format text` for their terminal output.
+
+`namzu --format json exec` and `namzu --format json -p` still print the [final result as JSON](exec-json.md#explicit-input-and-output-formats). `eval` accepts the global formatter for its reports.

@@ -26,6 +26,7 @@ files:
   - '!**/*.d.cts'
   - '!**/*.test.*'
   - '!dist/dev/**'
+  - '!dist/viewer/**'
 # node_modules cannot travel through extraResources; this hook adds the CLI's and the pinned npm's (toolchain/npm/node_modules).
 afterPack: installer-after-pack.cjs
 extraResources:
@@ -61,6 +62,8 @@ nsis:
   shortcutName: Namzu
   uninstallDisplayName: Namzu
   runAfterFinish: true
+  # Ends helpers of the old copy before files are replaced and words a failed removal plainly.
+  include: build/installer.nsh
 # The update feed baked into resources/app-update.yml: a rolling GitHub release named
 # desktop-latest, read through the generic provider because the repository's own "latest"
 # release belongs to the npm packages. Always build with --publish never (the generic provider

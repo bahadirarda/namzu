@@ -20,12 +20,15 @@ import {
 	nativeTheme,
 	powerMonitor,
 	powerSaveBlocker,
+	protocol,
 	screen,
 	session,
 	shell,
 } from 'electron'
+import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
+import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
 import { readEngineUpdateRequest } from '../shared/engine-update-protocol.js'
 import { ExpectedHostAnswer, answerExpected } from '../shared/expected-host-answer.js'
@@ -51,6 +54,7 @@ import type {
 	WindowAppearance,
 	WorkspaceAction,
 } from '../shared/protocol.js'
+import { PLAN_APPROVAL_CAPABILITY } from '../shared/question-protocol.js'
 import type { DataFolderKind, DesktopInfo, DesktopSettings } from '../shared/settings-protocol.js'
 import { defineOf } from '../shared/state-registry.js'
 import { SHELL_CHOICE_LABELS, availableShells, isTerminalTabId } from '../shared/terminal-tabs.js'
@@ -69,6 +73,7 @@ import {
 import { hasDisplay, offersAgentPane } from './agent-pane-acp.js'
 import { AgentPaneRelay } from './agent-pane-relay.js'
 import { shrinkImage } from './agent-pane-shrink.js'
+import { shrinkPicture } from './attachment-thumbnail.js'
 import { OVERLAY_SIZE, overlayBitmap } from './attention-overlay.js'
 import { AttentionSignals } from './attention-signals.js'
 import { BringBack } from './bring-back.js'
@@ -115,10 +120,11 @@ import {
 import { LocalSpeechRouting } from './local-speech-routing.js'
 import { LocalSpeechService } from './local-speech.js'
 import { applyLoginItem, loginItemAvailable, readLoginItem } from './login-item.js'
+import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
-import { createNewProject } from './new-project.js'
+import { createNewProject, discardNewProject } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -142,6 +148,7 @@ import { PendingQueue } from './pending-entries.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
 import { ProjectNameStore } from './project-names.js'
+import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
 	QUICK_ENTRY_SIZE,
@@ -155,6 +162,7 @@ import { recoveryCardPage, recoveryCardUrl } from './recovery-card.js'
 import { selectRendererPage } from './renderer-page.js'
 import {
 	DESKTOP_BROWSER_PANE_CAPABILITY,
+	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
 } from './required-extensions.js'
 import { restoreProjects } from './restore-projects.js'
@@ -166,6 +174,7 @@ import {
 	desktopRuntimeNodeFlags,
 } from './runtime-node-args.js'
 import { readRuntimeVersions } from './runtime-versions.js'
+import { createSessionEndFlush } from './session-end.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
@@ -184,7 +193,7 @@ import { type StorageLayout, clearStorage, measureStorage } from './storage-usag
 import { installStreamRendererPolicy, withStreamRendererPort } from './stream-renderer-policy.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
 import { SystemNotices } from './system-notices.js'
-import { SHOW_TABS_MENU_ID, showTabsMenuItem, tabMenuItems } from './tab-menu.js'
+import { SHOW_TABS_MENU_ID, commandMenuKeys, showTabsMenuItem, tabMenuItems } from './tab-menu.js'
 import { TerminalHostClient } from './terminal-client.js'
 import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
 import { TerminalHub } from './terminal-hub.js'
@@ -196,6 +205,17 @@ import { paintTestMark } from './tray-mark.js'
 import { EngineTrustList } from './trust-list.js'
 import { TrustedFolderStore, createFolderTrustGuard } from './trusted-folders.js'
 import { unsentOfTab } from './unsent-tab.js'
+import {
+	clearUpdateAttempt,
+	countSessions,
+	judgeUpdateAttempt,
+	readUpdateAttempt,
+	snapshotStateFiles,
+	sweepSurvivors,
+	windowsKill,
+	windowsSurvivorList,
+	writeUpdateAttempt,
+} from './update-attempt.js'
 import { clearInstalledPending } from './updater-cache.js'
 import {
 	type AutoUpdaterLike,
@@ -205,6 +225,7 @@ import {
 } from './updater.js'
 import { UserMcpServers } from './user-mcp-servers.js'
 import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
+import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceInputManager } from './voice-input.js'
 import {
 	WINDOW_CAPTION_FILL,
@@ -225,10 +246,18 @@ import {
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
 if (!app.requestSingleInstanceLock()) app.exit(0)
+// Windows shows a notification only under the identity the installer registered for the app; without
+// this, a toast is dropped or credited to the runtime instead of Namzu.
+if (process.platform === 'win32') app.setAppUserModelId('com.cogitave.namzu')
 
 const here = dirname(fileURLToPath(import.meta.url))
 // The scheme an extension's page is served from has to be known before the app is ready.
-registerExtensionScheme()
+registerExtensionScheme([
+	{
+		scheme: VIEWER_SCHEME,
+		privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+	},
+])
 let extensionUi: ExtensionUiService | undefined
 // The Pal computer's engine and image are decided before anything reads the environment, so the
 // runtime, the setup commands and the diagnostics all see the same ones.
@@ -291,6 +320,7 @@ const streamProxy = new PalStreamProxy(() =>
 	diagnostics.record('computer_stream_failed', { severity: 'error' }),
 )
 const windows = new WorkspaceWindowRegistry<BrowserWindow>()
+const projectWatches = new Map<string, ProjectWatch>()
 /** Each window's Browser pane pages; see browser-pane.ts for how a page is kept apart from the app. */
 const browserPanes = new Map<string, BrowserPaneHost>()
 /**
@@ -475,7 +505,6 @@ function finishWindowClose(id: string, window: BrowserWindow): void {
 		)
 	if (target || staysRunningWithoutWindows()) {
 		workspace.closeWindow(id, target?.[0])
-		windows.remove(id)
 		discardAbortedWindows()
 		allowNativeClose.add(id)
 		window.close()
@@ -497,17 +526,18 @@ function watchTransfer(id: string): void {
 	timer.unref()
 	transferTimers.set(id, timer)
 }
-app.on('second-instance', (_event, argv) => {
-	if (argv.includes(CONTINUE_SETUP_FLAG)) void palComputerSetup.continueAfterRestart()
-	const pending = new Set(workspace.pendingNativeWindows())
-	const target = windows
-		.entries()
-		.find(([id, window]) => !pending.has(id) && !window.isDestroyed())?.[1]
-	if (!target) return
-	if (target.isMinimized()) target.restore()
-	target.show()
-	target.focus()
-})
+app.on('second-instance', (_event, argv) =>
+	secondInstance(
+		argv,
+		CONTINUE_SETUP_FLAG,
+		() => void palComputerSetup.continueAfterRestart(),
+		showMainWindow,
+	),
+)
+const SAFE_START_FLAG = '--safe-start'
+const safeStart = process.argv.includes(SAFE_START_FLAG)
+const normalLaunchArgs = process.argv.slice(1).filter((arg) => arg !== SAFE_START_FLAG)
+let safeStartNoticePending = safeStart
 const cliEntry =
 	process.env.NAMZU_DESKTOP_CLI ??
 	bundledCliEntry({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
@@ -580,7 +610,10 @@ const command: RuntimeCommand = {
 	transformEnv: (env) => toolchain.env(env),
 	// Where the engine can read the app's own preferences, for the settings tools. Read only: a
 	// change is asked of the app by notification.
-	extraEnv: { NAMZU_DESKTOP_SETTINGS_FILE: join(app.getPath('userData'), 'desktop-settings.json') },
+	extraEnv: {
+		NAMZU_DESKTOP_SETTINGS_FILE: join(app.getPath('userData'), 'desktop-settings.json'),
+		NAMZU_DESKTOP_SAFE_START: safeStart ? '1' : '0',
+	},
 	clientVersion: app.getVersion(),
 	// Told to each engine as it starts: it may ask for a tab of the Browser pane to work in.
 	capabilities: () => [
@@ -589,10 +622,11 @@ const command: RuntimeCommand = {
 			windows: browserPanes.size,
 			display: hasDisplay(process.platform, process.env),
 		})
-			? [DESKTOP_BROWSER_PANE_CAPABILITY]
+			? [DESKTOP_BROWSER_PANE_CAPABILITY, DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY]
 			: []),
 		// This app draws the card for a job the model proposes.
 		DESKTOP_SCHEDULE_CARD_CAPABILITY,
+		PLAN_APPROVAL_CAPABILITY,
 	],
 	...(engineDelivery ? { launcher: engineDelivery.launcher() } : {}),
 }
@@ -828,6 +862,15 @@ const operator = new Operator(
 				diagnostics.record('ipc_failed', { operation: 'workspaceAction', error })
 			}
 		}
+		const unavailableProject =
+			event.kind === 'project-removed'
+				? event.projectId
+				: event.kind === 'connection' &&
+						(!event.project.trusted || event.project.status !== 'ready' || event.project.missing)
+					? event.project.id
+					: undefined
+		if (unavailableProject)
+			for (const watcher of projectWatches.values()) watcher.stopProject(unavailableProject)
 		// A folder that is no longer trusted keeps no running terminal.
 		const untrusted =
 			event.kind === 'connection' && !event.project.trusted ? event.project.id : undefined
@@ -869,14 +912,22 @@ const operator = new Operator(
 	// A host that drops under an open conversation is reopened once, without a click.
 	{
 		autoReconnect: true,
+		newConversationModel: () => settingsStore.get().newConversationModel,
 		projectNames: new ProjectNameStore(join(app.getPath('userData'), 'project-names.json')),
 		viewedConversations,
+		openConversationTabs: () =>
+			new Set(
+				workspace
+					.snapshot()
+					.windows.flatMap((window) => workspaceGroups(window.root).flatMap((group) => group.tabs)),
+			),
 		attentionChanged: (_ids, byKind) => {
 			waitingByKind = byKind
 			attention.update(countedForAttention())
 		},
 		notices,
 		// The agent is never allowed into Namzu's own windows: it could answer its own questions.
+		shrinkPicture,
 		ownAppNames: () => [app.getName(), 'Namzu', basename(process.execPath), 'Electron'],
 		applyPreferences: (patch) => {
 			settingsStore.set(patch)
@@ -954,6 +1005,7 @@ const viewState = new StateStore({
 let viewStateOrigin: string | undefined
 /** Windows created by this app start that have not read their pre-paint snapshot yet. */
 const launchWindows = new Set<string>()
+let refreshCommandMenu: (() => void) | undefined
 const settingsStore = new DesktopSettingsStore({
 	file: join(app.getPath('userData'), 'desktop-settings.json'),
 	onChange: (settings, previous) => {
@@ -986,6 +1038,7 @@ const settingsStore = new DesktopSettingsStore({
 					.catch((error) =>
 						diagnostics.record('ipc_failed', { operation: 'clearBrowserSignIns', error }),
 					)
+		if (settings.commandShortcuts !== previous.commandShortcuts) refreshCommandMenu?.()
 		osRowsChanged(settings, previous)
 		if (settings.retrustOnConfigChange && !previous.retrustOnConfigChange)
 			void operator
@@ -1009,6 +1062,7 @@ const loginItemApi = {
 const canStartAtLogin = loginItemAvailable(process.platform, app.isPackaged)
 let loginItemProblem: string | undefined
 const trayController = new TrayController({
+	platform: process.platform,
 	// The installed app has no loose icon file; the system can hand back the executable's own.
 	loadIcon: async () => {
 		// Namzu's own mark in the tile that reads against the system's bar; never any extension state.
@@ -1203,11 +1257,7 @@ function openQuickEntry(): void {
 }
 /** Bring an app window forward and tell it something is waiting; a window not open yet asks on its own. */
 function deliverPending(): void {
-	const target = windows
-		.entries()
-		.map(([, window]) => window)
-		.find((window) => !window.isDestroyed())
-	showMainWindow()
+	const target = showMainWindow()
 	if (!target) return
 	try {
 		target.webContents.send('namzu:event', { kind: 'pending-entry' })
@@ -1232,22 +1282,24 @@ function syncShortcuts(): void {
 	const settings = settingsStore.get()
 	shortcuts.sync({ quickEntry: settings.quickEntryShortcut, voice: settings.voiceShortcut })
 }
-/** A window to the front: the first open one, or a new one from the saved layout when none is open. */
-function showMainWindow(): void {
-	const target = windows
-		.entries()
-		.map(([, window]) => window)
-		.find((window) => !window.isDestroyed())
-	if (target) {
-		if (target.isMinimized()) target.restore()
-		target.show()
-		target.focus()
-		return
-	}
-	const saved = workspace.snapshot().windows[0]
-	void createWindow(saved?.id, saved?.bounds).catch((error) =>
-		diagnostics.record('startup_failed', { error }),
-	)
+let canOpenMainWindow = false
+const windowFocusOrder = new Map<string, number>()
+let windowFocusSequence = 0
+
+/** Bring the last focused workspace forward, or reopen the saved workspace after close. */
+function showMainWindow(): BrowserWindow | undefined {
+	if (!canOpenMainWindow || quitting || stopped) return
+	return openMainWindow({
+		windows: windows.entries(),
+		pending: workspace.pendingNativeWindows(),
+		focusOrder: windowFocusOrder,
+		create: () => {
+			const saved = workspace.persisted().windows[0]
+			void createWindow(saved?.id, saved?.bounds).catch((error) =>
+				diagnostics.record('startup_failed', { error }),
+			)
+		},
+	})
 }
 async function osState(): Promise<OsState> {
 	await trayController.settled()
@@ -1442,6 +1494,10 @@ function register(): void {
 		['jobs', 0],
 		['browserPane', 0],
 		['readJob', 0],
+		['agentSupport', 0],
+		['listAgents', 0],
+		['readAgent', 0],
+		['stopAgent', 0],
 		['contextUsage', 0],
 		['harnesses', 1],
 		['providers', 1],
@@ -1449,6 +1505,11 @@ function register(): void {
 		['conversationMarkdown', 0],
 		['undoStatus', 0],
 		['undoPreview', 0],
+		['turnRestoreSupport', 0],
+		['toolOutput', 0],
+		['readToolImage', 0],
+		['readAttachmentImage', 0],
+		['toolOutputSupported', 0],
 		['models', 2],
 		['modelSettings', 3],
 		['plugins', 1],
@@ -1469,10 +1530,12 @@ function register(): void {
 		['send', 0],
 		['sendCurrent', 0],
 		['retryTurn', 0],
+		['retryLastTurn', 0],
 		['stopHandoff', 0],
 		['continueWithoutReply', 0],
 		['reopenLastMessage', 0],
 		['undoTurn', 0],
+		['rewindCode', 0],
 		['saveDraft', 0],
 		['saveDraftSettings', 0],
 		['voiceInputStart', 0],
@@ -1490,6 +1553,8 @@ function register(): void {
 		['renameConversation', 0],
 		['setConversationPinned', 0],
 		['forkConversation', 0],
+		['askSideChat', 0],
+		['cancelSideChat', 0],
 		['writeTerminal', 0],
 	])
 	const catalogueActions = new Set([
@@ -1499,6 +1564,10 @@ function register(): void {
 		'conversationMarkdown',
 	])
 	const globalWrites = new Set([
+		'customEndpointAction',
+		'startProviderSignIn',
+		'cancelProviderSignIn',
+		'completeProviderSignIn',
 		'setSettings',
 		'scheduleAction',
 		'removeProject',
@@ -1525,10 +1594,12 @@ function register(): void {
 		'createProject',
 		'trustFolder',
 		'reconnectProject',
+		'restartProject',
 		'trustProject',
 		'newConversation',
 		'forkConversation',
 		'restoreConversation',
+		'deleteConversation',
 		'startPalInbox',
 	])
 	const registerHandler = (
@@ -1587,6 +1658,7 @@ function register(): void {
 			),
 		)
 	}
+	const openExternal = (url: unknown) => shell.openExternal(externalSourceUrl(url))
 	const handle = (name: string, action: (...args: never[]) => unknown) =>
 		registerHandler(name, (_context, args) => action(...(args as never[])))
 	const handleWindow = (
@@ -1608,6 +1680,18 @@ function register(): void {
 	})
 	handleWindow('workspaceAction', async ({ id, window }, action: WorkspaceAction) => {
 		if (!action || typeof action !== 'object') throw new Error('Invalid workspace action.')
+		if (action.kind === 'reopen') {
+			const owner = await workspace.reopen(id, (tabId, alreadyOpen) =>
+				operator.admitClosedConversation(tabId, alreadyOpen),
+			)
+			const target = windows.entries().find(([windowId]) => windowId === owner)?.[1]
+			if (target && !target.isDestroyed()) {
+				if (target.isMinimized()) target.restore()
+				if (!target.isVisible()) target.show()
+				target.focus()
+			}
+			return workspace.view(id)
+		}
 		if (action.kind === 'detach') {
 			const bounds = clampWorkspaceBounds(
 				action.bounds ?? {
@@ -1662,6 +1746,13 @@ function register(): void {
 			const view = workspace.view(context.id)
 			const layout = view.layout.windows.find((item) => item.id === context.id)
 			const tabs = workspaceGroups(layout?.root ?? null).flatMap((group) => group.tabs)
+			const damaged = damagedNotices.current()
+			const notice = safeStartNoticePending
+				? {
+						id: damaged?.id ?? 'safe-start',
+						text: ['Namzu started without extensions.', damaged?.text].filter(Boolean).join(' '),
+					}
+				: damaged
 			event.returnValue = {
 				settings: settingsStore.get(),
 				workspace: view,
@@ -1670,7 +1761,8 @@ function register(): void {
 				launch,
 				sidebar: sidebarSnapshot.get(),
 				collapsedSections: operator.sidebarCollapsed(),
-				notice: damagedNotices.current(),
+				sidebarFilter: operator.sidebarFilter(),
+				notice,
 			} satisfies DesktopBoot
 		} catch (error) {
 			diagnostics.record('ipc_failed', { operation: 'boot', error })
@@ -1707,8 +1799,9 @@ function register(): void {
 	ipcMain.on('namzu:viewStateSet', (event, key: unknown, value: unknown) => {
 		const id = viewStateOwner(event)
 		if (!id || typeof key !== 'string' || typeof value !== 'string') return
-		// The window's own mode is written by the main process alone.
-		if (defineOf(key)?.id === 'window.mode') return
+		// These keys are written by the main process alone.
+		const idOfKey = defineOf(key)?.id
+		if (idOfKey === 'window.mode' || idOfKey === 'browser.tabs') return
 		viewStateOrigin = id
 		try {
 			viewState.set(key, value)
@@ -1718,7 +1811,7 @@ function register(): void {
 	})
 	ipcMain.on('namzu:viewStateRemove', (event, key: unknown) => {
 		const id = viewStateOwner(event)
-		if (!id || typeof key !== 'string') return
+		if (!id || typeof key !== 'string' || defineOf(key)?.id === 'browser.tabs') return
 		viewStateOrigin = id
 		try {
 			viewState.remove(key)
@@ -1892,6 +1985,9 @@ function register(): void {
 	handle('createSkill', (change: unknown, projectId?: string) =>
 		operator.createSkill(change, projectId),
 	)
+	handle('changeSkill', (change: unknown, projectId?: string) =>
+		operator.changeSkill(change, projectId),
+	)
 	handle('removeSkill', (name: unknown, tier: unknown, projectId?: string) =>
 		operator.removeSkill(name, tier, projectId),
 	)
@@ -2022,10 +2118,13 @@ function register(): void {
 		})
 	})
 	handle('diagnostics', () => diagnostics.view())
-	handle('openExternal', (url: unknown) => shell.openExternal(externalSourceUrl(url)))
+	handle('openExternal', openExternal)
 	// registerHandler authenticates the exact owned main frame before this
 	// narrow write-only capability; no browser permission or read API is added.
 	handle('copyText', (text: unknown) => clipboardWriter.copy(text))
+	handleWindow('pasteTerminal', ({ window }) => {
+		if (window.isFocused()) window.webContents.paste()
+	})
 	// Both resolve null for every refusal or failure, so nothing reaches diagnostics.
 	handle('linkPreview', (url: unknown) => linkPreview.page(url))
 	handle('linkPreviewImage', (url: unknown, kind: unknown) => linkPreview.image(url, kind))
@@ -2132,9 +2231,11 @@ function register(): void {
 	})
 	handle('projects', () => operator.projectsForWindow())
 	handle('pals', () => operator.listPals())
+	handle('setSidebarFilter', (value: unknown) => operator.setSidebarFilter(value))
 	handle('sidebarCollapsed', () => operator.sidebarCollapsed())
 	handle('acknowledgeNotice', (id: unknown) => {
-		damagedNotices.acknowledge(id)
+		const damagedAcknowledged = damagedNotices.acknowledge(id)
+		if (id === 'safe-start' || damagedAcknowledged) safeStartNoticePending = false
 	})
 	handle('setSidebarSnapshot', (value: unknown) => {
 		if (!sidebarSnapshot.set(value)) throw new Error('Invalid sidebar snapshot.')
@@ -2166,6 +2267,18 @@ function register(): void {
 			operator.disablePalSubscription(sessionId, palId, input),
 	)
 	handle('palProviders', () => operator.palProviders())
+	handle('startProviderSignIn', (provider: unknown) =>
+		operator.startProviderSignIn(provider, openExternal),
+	)
+	handle('providerSignInStatus', (attemptId: unknown) => operator.providerSignInStatus(attemptId))
+	handle('cancelProviderSignIn', (attemptId: unknown) => operator.cancelProviderSignIn(attemptId))
+	handle('completeProviderSignIn', (attemptId: unknown, code: unknown) =>
+		operator.completeProviderSignIn(attemptId, code),
+	)
+	handle('customEndpoints', () => operator.customEndpoints())
+	handle('customEndpointAction', (input: Parameters<typeof operator.customEndpointAction>[0]) =>
+		operator.customEndpointAction(input),
+	)
 	handle('providerConnections', () => operator.providerConnections())
 	handle('saveProviderKey', (provider: unknown, apiKey: unknown) =>
 		operator.saveProviderKey(provider, apiKey),
@@ -2182,7 +2295,10 @@ function register(): void {
 		releaseAwake((sessionId) => sessionId === id)
 		const result = await operator.removeConversation(id)
 		// What the window kept about it (panel tabs, presentation) goes with it.
-		if (typeof id === 'string') viewState.forgetConversation(id)
+		if (typeof id === 'string') {
+			for (const pane of browserPanes.values()) pane.forgetConversation(id)
+			viewState.forgetConversation(id)
+		}
 		return result
 	})
 	// A removal can be taken back for a few minutes. The proof is main's own, bound to this
@@ -2218,12 +2334,28 @@ function register(): void {
 	handle('setConversationPinned', (id: string, pinned: boolean) =>
 		operator.setConversationPinned(id, pinned),
 	)
-	handle('forkConversation', (id: string) => operator.forkConversation(id))
+	handle('askSideChat', (id: string, request: import('../shared/protocol.js').SideChatRequest) =>
+		operator.askSideChat(id, request),
+	)
+	handle('cancelSideChat', (id: string, requestId: string) =>
+		operator.cancelSideChat(id, requestId),
+	)
+	handle('forkConversation', (...args: Parameters<Operator['forkConversation']>) =>
+		operator.forkConversation(...args),
+	)
 	handle('conversationMarkdown', (id: string) => operator.conversationMarkdown(id))
 	handle('projectGit', (id: string) => operator.projectGit(id))
 	handle('refreshLimits', (id: string) => operator.refreshLimits(id))
 	handle('commitPreview', (id: string, paths: string[]) => operator.commitPreview(id, paths))
 	handle('commit', (id: string, request: CommitRequestView) => operator.commit(id, request))
+	handle('startMcpSignIn', (projectId: string, name: unknown) =>
+		operator.startMcpSignIn(projectId, name, openExternal),
+	)
+	handle('mcpSignInStatus', (attemptId: unknown) => operator.providerSignInStatus(attemptId))
+	handle('cancelMcpSignIn', (attemptId: unknown) => operator.cancelProviderSignIn(attemptId))
+	handle('mcpServerAction', (projectId: string, name: unknown, action: unknown) =>
+		operator.mcpServerAction(projectId, name, action),
+	)
 	handle('mcpServers', (id: string) => operator.mcpServers(id))
 	handle('hooksView', (id?: string) => operator.hooksView(id))
 	// Scheduled jobs, read only: the renderer names a job by id and never a path.
@@ -2247,20 +2379,21 @@ function register(): void {
 	})
 	// Extension pages: the renderer reports a rectangle and the main process draws the page there, in its own
 	// view and its own session. Every value from the renderer is read defensively before it is used.
-	extensionUi ??= new ExtensionUiService({
-		preloadPath: join(here, '../extension-page-preload.cjs'),
-		engine: (method, params) => operator.extensionsForPages(method, params),
-		locale: () => app.getLocale(),
-		emit: (event) =>
-			windows.fanout({ kind: 'extension-page', ...event }, (error) =>
-				diagnostics.record('renderer_failed', { error }),
-			),
-		audit: (id, event, detail) =>
-			diagnostics.record('ipc_failed', {
-				operation: `extension-page ${event}`,
-				error: `${id}: ${detail}`,
-			}),
-	})
+	if (!safeStart)
+		extensionUi ??= new ExtensionUiService({
+			preloadPath: join(here, '../extension-page-preload.cjs'),
+			engine: (method, params) => operator.extensionsForPages(method, params),
+			locale: () => app.getLocale(),
+			emit: (event) =>
+				windows.fanout({ kind: 'extension-page', ...event }, (error) =>
+					diagnostics.record('renderer_failed', { error }),
+				),
+			audit: (id, event, detail) =>
+				diagnostics.record('ipc_failed', {
+					operation: `extension-page ${event}`,
+					error: `${id}: ${detail}`,
+				}),
+		})
 	handleWindow(
 		'extensionPageShow',
 		async ({ window }, extensionId: unknown, pageId: unknown, bounds: unknown) => {
@@ -2307,11 +2440,37 @@ function register(): void {
 	handle('projectChanges', (id: string) => operator.projectChanges(id))
 	handle('projectDiff', (id: string, path: string) => operator.projectDiff(id, path))
 	handle('projectCompare', (id: string, request: unknown) => operator.projectCompare(id, request))
+	handleWindow('watchProjectFiles', ({ id, window }, projectId?: unknown, folders?: unknown) => {
+		if (projectId !== undefined && (typeof projectId !== 'string' || !Array.isArray(folders)))
+			return
+		let watcher = projectWatches.get(id)
+		if (!watcher) {
+			if (!projectId) return
+			watcher = new ProjectWatch(
+				(project) => operator.projectWatchRoot(project),
+				(event, root) => {
+					if (root) operator.invalidateProjectFiles(root)
+					if (!window.isDestroyed()) window.webContents.send('namzu:event', event)
+				},
+			)
+			projectWatches.set(id, watcher)
+		}
+		return watcher.setScope(
+			typeof projectId === 'string' ? projectId : undefined,
+			Array.isArray(folders) ? folders : undefined,
+		)
+	})
 	handle('listProjectDirectory', (id: string, dir: string) =>
 		operator.listProjectDirectory(id, dir),
 	)
 	handle('projectFileIndex', (id: string) => operator.projectFileIndex(id))
 	handle('readProjectFile', (id: string, path: string) => operator.readProjectFile(id, path))
+	handle('writeProjectFile', (id: string, path: string, contents: string, revision: string) =>
+		operator.writeProjectFile(id, path, contents, revision),
+	)
+	handle('readProjectDocument', (id: string, path: string) =>
+		operator.readProjectDocument(id, path),
+	)
 	handle('readSessionOutput', (id: string, path: string) => operator.readSessionOutput(id, path))
 	handleWindow('browserPane', ({ id }, sessionId: string, request: BrowserPaneRequest) => {
 		const host = browserPanes.get(id)
@@ -2363,7 +2522,11 @@ function register(): void {
 			operator.openProjectPath(id, path, target, line),
 	)
 	handle('projectEditors', () => operator.projectEditors())
-	handle('archivedConversations', (id: string) => operator.archivedConversations(id))
+	handle('archivedConversations', (id: string, offset?: number) =>
+		operator.archivedConversations(id, offset),
+	)
+	handle('openArchivedConversation', (id: string) => operator.openArchivedConversation(id))
+	handle('deleteConversation', (id: string) => operator.deleteConversation(id))
 	handle('restoreConversation', (sessionId: string) => operator.restoreConversation(sessionId))
 	handle('openPal', (id: string) => operator.openPal(id))
 	handle('palComputer', async (id: string) => {
@@ -2465,9 +2628,15 @@ function register(): void {
 	})
 	handle('createProject', async () => {
 		const path = await createNewProject({ documents: documentsFolder() })
-		const project = await folderAccess.created(path)
-		saveProjects()
-		return project
+		try {
+			const project = await folderAccess.created(path)
+			saveProjects()
+			return project
+		} catch (failure) {
+			// The project never got registered (the host is away, say): do not leave its folder behind.
+			await discardNewProject(path)
+			throw failure
+		}
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
 		const project = await folderAccess.admit(windowId, token)
@@ -2475,6 +2644,26 @@ function register(): void {
 		return project
 	})
 	handle('reconnectProject', (id: string) => operator.reconnect(id))
+	handleWindow('restartProject', async ({ window }, id: string) => {
+		const result = await operator.restart(id)
+		if (!('confirm' in result)) return result.project
+		const detail = [
+			result.replies ? 'Any replies in progress will stop.' : '',
+			result.permissions ? 'Any unanswered permission requests will close.' : '',
+			'Your saved conversation history will still be available.',
+		]
+			.filter(Boolean)
+			.join(' ')
+		const { response } = await dialog.showMessageBox(window, {
+			type: 'warning',
+			message: 'Restart the project engine?',
+			detail,
+			buttons: ['Keep working', 'Restart engine'],
+			defaultId: 0,
+			cancelId: 0,
+		})
+		return response === 1 ? result.confirm() : result.project
+	})
 	handleWindow('trustProject', ({ id: windowId }, id: string, token?: string) =>
 		folderAccess.confirm(windowId, id, token),
 	)
@@ -2587,7 +2776,8 @@ function register(): void {
 		choosingFiles.add(windowId)
 		try {
 			const picked = await dialog.showOpenDialog(window, {
-				title: 'Attach files',
+				title: `Attach files (${ATTACHMENT_PICKER_HINT})`,
+				message: ATTACHMENT_PICKER_HINT,
 				properties: ['openFile', 'multiSelections'],
 				filters: [
 					{
@@ -2623,9 +2813,7 @@ function register(): void {
 			const projectOwner = projectDraftOwner(owner)
 			if (projectOwner?.workspace)
 				workspace.assertProjectDraft(windowId, projectOwner.workspace.groupId, true)
-			return picked.canceled
-				? operator.attachments(owner)
-				: await operator.addChosenFiles(owner, picked.filePaths)
+			return picked.canceled ? [] : await operator.readChosenFiles(owner, picked.filePaths)
 		} finally {
 			choosingFiles.delete(windowId)
 		}
@@ -2653,14 +2841,31 @@ function register(): void {
 			options?: Omit<DesktopSendOptions, 'attachmentIds'>,
 		) => operator.retryTurn(id, turnId, checkpointId, options),
 	)
+	handle('retryLastTurn', (id: string) => operator.retryLastTurn(id))
 	handle('stopHandoff', (id: string) => operator.stopHandoff(id))
 	handle('continueWithoutReply', (id: string) => operator.continueWithoutReply(id))
 	handle('reopenLastMessage', (id: string) => operator.reopenLastMessage(id))
 	handle('undoStatus', (id: string, turnIds?: string[]) =>
 		operator.rereadCurrent(id, () => operator.undoStatus(id, turnIds)),
 	)
-	handle('undoPreview', (id: string, turnId: string, options?: { alsoUndoLater?: boolean }) =>
-		operator.undoPreview(id, turnId, options),
+	handle('readToolImage', (id: string, call: string, index: number) =>
+		operator.readToolImage(id, call, index),
+	)
+	handle('readAttachmentImage', (id: string, messageId: string, index: number, full?: boolean) =>
+		operator.readAttachmentImage(id, messageId, index, full === true),
+	)
+	handle('toolOutputSupported', (id: string) => operator.toolOutputSupported(id))
+	handle('toolOutput', (id: string, turn: string, call: string, offset?: number) =>
+		operator.toolOutput(id, turn, call, offset),
+	)
+	handle('turnRestoreSupport', (id: string) => operator.turnRestoreSupport(id))
+	handle('rewindCode', (id: string, before: Parameters<typeof operator.rewindCode>[1]) =>
+		operator.rewindCode(id, before),
+	)
+	handle(
+		'undoPreview',
+		(id: string, turnId: string, options?: { alsoUndoLater?: boolean; redo?: boolean }) =>
+			operator.undoPreview(id, turnId, options),
 	)
 	handle(
 		'undoTurn',
@@ -2684,7 +2889,9 @@ function register(): void {
 		}),
 	)
 	handle('saveDraft', (id: string, draft: string) => operator.saveDraft(id, draft))
-	handle('draftSettings', (owner: string) => operator.draftSettings(owner))
+	handle('modelMemory', () => operator.modelMemory.get())
+	handle('setModelMemory', (kind, model, enabled) => operator.modelMemory.set(kind, model, enabled))
+	handle('draftSettings', (owner: string) => operator.readDraftSettings(owner))
 	handle('saveDraftSettings', (owner: string, value: DraftSettings) =>
 		operator.saveDraftSettings(owner, value),
 	)
@@ -2705,6 +2912,12 @@ function register(): void {
 	handle('jobs', (id: string) => operator.jobs(id))
 	handle('backgroundWorkStatuses', () => operator.backgroundWorkStatuses())
 	handle('refreshTasks', (id: string) => operator.refreshTasks(id))
+	handle('listAgents', (id: string) => operator.listAgents(id))
+	handle('agentSupport', (id: string) => operator.agentSupport(id))
+	handle('readAgent', (id: string, child: string, cursor?: number) =>
+		operator.readAgent(id, child, cursor),
+	)
+	handle('stopAgent', (id: string, child: string) => operator.stopAgent(id, child))
 	handle('readJob', (id: string, job: string) => operator.readJob(id, job))
 	handle('contextUsage', (id: string, detail?: 'summary' | 'full') =>
 		operator.contextUsage(id, detail),
@@ -2771,6 +2984,7 @@ async function createWindow(
 		workFolder: (sessionId) => operator.browserWorkFolder(sessionId),
 		caseless: process.platform === 'win32',
 		cookieScope: () => settingsStore.get().browserCookies,
+		tabState: viewState,
 		send: (state) => {
 			if (!window.isDestroyed()) window.webContents.send('namzu:browser-event', state)
 		},
@@ -2797,6 +3011,9 @@ async function createWindow(
 				// A failed load reaches did-fail-load, which shows the card; nothing more to do here.
 			})
 		},
+		safeRestart: () => {
+			if (window.webContents.getURL().startsWith('data:text/html')) restartWithoutExtensions()
+		},
 		showCard: (cause) => {
 			if (window.isDestroyed()) return
 			const html = recoveryCardPage(cause, {
@@ -2814,7 +3031,7 @@ async function createWindow(
 		closed: () => window.isDestroyed() || window.webContents.isDestroyed(),
 	})
 	window.webContents.on('will-navigate', (event, url) => {
-		// The card's Reload link is the one address a page may ask for that is not the app's page.
+		// Recovery links are consumed here and only act while the card is showing.
 		if (recovery.navigation(url)) {
 			event.preventDefault()
 			return
@@ -2883,6 +3100,8 @@ async function createWindow(
 	window.on('restore', reconcileViewed)
 	// A focused window is the person looking; losing focus with something waiting signals again.
 	window.on('focus', () => {
+		windowFocusOrder.set(windowId, ++windowFocusSequence)
+		projectWatches.get(windowId)?.focused()
 		attention.refresh()
 		notices.focused()
 		bringBack.focused()
@@ -2907,17 +3126,15 @@ async function createWindow(
 		if (stopped || quitting || allowNativeClose.delete(windowId)) return
 		event.preventDefault()
 		// The last window ends the app on Windows and Linux unless the tray keeps it running; ask first
-		// when a reply would be cut off.
-		if (
-			!staysRunningWithoutWindows() &&
-			windows.entries().length <= 1 &&
-			!replyGuard.approved &&
-			operator.runningReplies() > 0
-		) {
-			void replyGuard.confirm().then((quit) => {
-				if (quit && !window.isDestroyed()) window.close()
-			})
-			return
+		// when work would be cut off.
+		if (!staysRunningWithoutWindows() && windows.entries().length <= 1) {
+			const confirmation = confirmStoppingWork()
+			if (confirmation) {
+				void confirmation.then((quit) => {
+					if (quit && !window.isDestroyed()) window.close()
+				})
+				return
+			}
 		}
 		saveBounds()
 		viewState.flush()
@@ -2947,7 +3164,11 @@ async function createWindow(
 		timer.unref()
 		closeTimers.set(windowId, timer)
 	})
+	if (process.platform === 'win32') window.on('session-end', flushForSessionEnd)
 	window.on('closed', () => {
+		windowFocusOrder.delete(windowId)
+		projectWatches.get(windowId)?.close()
+		projectWatches.delete(windowId)
 		recovery.dispose()
 		localSpeechRouting.cancelWindow(windowId)
 		voiceInput.stopWindow(windowId)
@@ -2966,17 +3187,10 @@ async function createWindow(
 	try {
 		await window.loadURL(page)
 	} catch {
-		// The window stays: did-fail-load has put the card in it, and Reload loads the page again.
-		// A load that failed without that event (the window was destroyed under it) has nothing to keep.
-		if (window.isDestroyed()) {
-			windows.remove(windowId)
-			workspace.closeWindow(windowId, windows.entries()[0]?.[0])
-		}
+		// The recovery card handles load failures. The closed event handles destroyed windows.
 	}
 }
-app.on('activate', () => {
-	if (!windows.entries().length) showMainWindow()
-})
+app.on('activate', showMainWindow)
 app.on('window-all-closed', () => {
 	if (!staysRunningWithoutWindows()) app.quit()
 })
@@ -2988,6 +3202,10 @@ function bakedUpdateConfig(): string | undefined {
 		return undefined
 	}
 }
+/** The last hand-over to the installer, judged now: did the new version actually start? */
+const updateAttemptDir = app.getPath('userData')
+const lastUpdateAttempt = readUpdateAttempt(updateAttemptDir)
+const lastUpdateOutcome = judgeUpdateAttempt(lastUpdateAttempt, app.getVersion())
 const appCanUpdate =
 	updateFeed !== undefined || (app.isPackaged && bakedFeedDeclared(bakedUpdateConfig()))
 const updates = new UpdateController({
@@ -3015,8 +3233,36 @@ const updates = new UpdateController({
 		return operator.updateBlockers()
 	},
 	shutdown,
+	failedAttempt:
+		lastUpdateOutcome === 'failed' && lastUpdateAttempt ? { to: lastUpdateAttempt.to } : undefined,
+	beforeHandover: async (to) => {
+		const sessions = countSessions(namzuHome())
+		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), sessions })
+		snapshotStateFiles(
+			[
+				join(updateAttemptDir, 'desktop-settings.json'),
+				join(updateAttemptDir, 'trusted-folders.json'),
+				join(updateAttemptDir, 'terminal-tabs.json'),
+			],
+			join(updateAttemptDir, 'update-snapshot'),
+		)
+		// The installer replaces files under the install folder; a helper holding one open fails it.
+		const sweep =
+			process.platform === 'win32'
+				? await sweepSurvivors({
+						list: windowsSurvivorList(process.resourcesPath, process.pid),
+						kill: windowsKill,
+						sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+					})
+				: { survivors: [], killed: [] }
+		diagnostics.record('update_handover', {
+			sessionsBefore: sessions,
+			survivors: sweep.survivors.length,
+			killed: sweep.killed.length,
+		})
+	},
 	relaunch: () => {
-		app.relaunch()
+		app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
 		app.exit(0)
 	},
 	broadcast: (state) => {
@@ -3028,12 +3274,39 @@ const updates = new UpdateController({
 			severity: 'warn',
 			// Which half failed: finding or fetching the update, or handing over to the installer.
 			operation:
-				details?.stage === 'shutdown' || details?.stage === 'install'
+				details?.stage === 'shutdown' ||
+				details?.stage === 'install' ||
+				details?.stage === 'handover' ||
+				details?.stage === 'install-after-quit'
 					? 'installUpdate'
 					: 'checkForUpdate',
 			error: details?.error,
 		}),
 })
+/**
+ * After a restart that followed a hand-over: a version that reached the target ends the record, and
+ * a conversation count that dropped is said out loud (the data is never touched by the updater).
+ */
+function settleUpdateAttempt(): void {
+	if (lastUpdateOutcome !== 'done' || !lastUpdateAttempt) return
+	clearUpdateAttempt(updateAttemptDir)
+	if (lastUpdateAttempt.sessions === undefined) return
+	const sessionsAfter = countSessions(namzuHome())
+	const dropped = sessionsAfter < lastUpdateAttempt.sessions
+	diagnostics.record('update_sessions_checked', {
+		sessionsBefore: lastUpdateAttempt.sessions,
+		sessionsAfter,
+		...(dropped ? { severity: 'warn' as const } : {}),
+	})
+	if (!dropped) return
+	void dialog.showMessageBox({
+		type: 'warning',
+		title: 'Namzu',
+		message: 'Some conversations are not listed after the update.',
+		detail: `Your conversations are kept in ${namzuHome()}. Nothing was removed by the update; if they are missing, open that folder or contact support with it.`,
+		buttons: ['OK'],
+	})
+}
 /** The project an update's terminal tab starts in: the one asked for if it can run one, else any that can. */
 function updateTerminalProject(preferred: string | undefined): string {
 	const usable = operator
@@ -3156,8 +3429,25 @@ const engineUpdates = new EngineUpdates({
 })
 let quitting = false
 let stopped = false
-const replyGuard = new RunningReplyGuard(dialog, () => operator.runningReplies())
+const replyGuard = new RunningReplyGuard(dialog)
+function confirmStoppingWork() {
+	const { replies, backgroundJobs } = operator.shutdownActivity()
+	return replyGuard.confirm({ replies, jobs: backgroundJobs })
+}
 const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecording)
+const flushForSessionEnd = createSessionEndFlush({
+	flushSidebar: () => sidebarSnapshot.flush(true),
+	flushViewState: () => viewState.flush(true),
+	saveWindowBounds: () => {
+		const pending = workspace.pendingNativeWindows()
+		for (const [id, window] of windows.entries()) {
+			if (!window.isDestroyed() && !pending.includes(id))
+				workspace.setBounds(id, window.getNormalBounds())
+		}
+	},
+	markCleanShutdown: () => viewState.markCleanShutdown(true),
+	onError: (error) => diagnostics.record('shutdown_failed', { error }),
+})
 let shutdownRun: Promise<void> | undefined
 /** Our graceful stop, shared by every way out: a normal quit and an app update. */
 function shutdown(): Promise<void> {
@@ -3212,11 +3502,25 @@ function shutdown(): Promise<void> {
 		})
 	return shutdownRun
 }
+function restartWithoutExtensions(): void {
+	if (quitting || stopped) return
+	void shutdown()
+		.then(() => {
+			app.relaunch({ args: [...normalLaunchArgs, SAFE_START_FLAG] })
+			recording.dispose()
+			app.exit(0)
+		})
+		.catch((error: unknown) => {
+			diagnostics.record('shutdown_failed', { error })
+			dialog.showErrorBox('Namzu couldn’t restart', nativeFailureBody(error, 'stop'))
+		})
+}
 app.on('before-quit', (event) => {
 	if (stopped) return
 	event.preventDefault()
-	if (!replyGuard.approved && operator.runningReplies() > 0) {
-		void replyGuard.confirm().then((quit) => {
+	const confirmation = confirmStoppingWork()
+	if (confirmation) {
+		void confirmation.then((quit) => {
 			if (quit) app.quit()
 		})
 		return
@@ -3243,6 +3547,15 @@ void app
 	.whenReady()
 	.then(async () => {
 		setFileSortLocale(app.getLocale())
+		// The page that draws documents, from the folder the build put it in and nowhere else.
+		const viewerFolder = join(here, '..', 'viewer-app')
+		protocol.handle(VIEWER_SCHEME, async (request) => {
+			const answer = await answerViewerRequest(viewerFolder, request.url)
+			return new Response(answer.body as BodyInit, {
+				status: answer.status,
+				headers: answer.headers,
+			})
+		})
 		const streamPort = await streamProxy.start()
 		page = withStreamRendererPort(page, streamPort)
 		streamProxy.allowRenderer(page)
@@ -3265,6 +3578,8 @@ void app
 		sleepGuard.start()
 		meteredWatch.start()
 		syncShortcuts()
+		if (process.platform === 'linux' || process.platform === 'darwin')
+			powerMonitor.on('shutdown', flushForSessionEnd)
 		// Listening never survives the computer going to sleep or being locked.
 		powerMonitor.on('suspend', () => void voiceInput.stopAll('sleep'))
 		powerMonitor.on('lock-screen', () => void voiceInput.stopAll('sleep'))
@@ -3298,103 +3613,116 @@ void app
 			}
 		}
 		const openSettingsFromMenu = () => sendToFocusedWindow({ kind: 'open-settings' })
-		const tabItems = tabMenuItems(process.platform, (command) =>
-			sendToFocusedWindow({ kind: 'tab-command', command }),
-		)
-		const settingsItem = {
-			label: 'Settings…',
-			accelerator: 'CmdOrCtrl+,',
-			click: openSettingsFromMenu,
-		}
-		Menu.setApplicationMenu(
-			Menu.buildFromTemplate([
-				...(process.platform === 'darwin'
-					? [
+		refreshCommandMenu = () => {
+			const shortcuts = settingsStore.get().commandShortcuts
+			const tabItems = tabMenuItems(
+				process.platform,
+				(command) => sendToFocusedWindow({ kind: 'tab-command', command }),
+				shortcuts,
+			)
+			const settingsItem = {
+				...commandMenuKeys(process.platform, 'open-settings', 'Settings…', shortcuts),
+				click: openSettingsFromMenu,
+			}
+			Menu.setApplicationMenu(
+				Menu.buildFromTemplate([
+					...(process.platform === 'darwin'
+						? [
+								{
+									label: app.name,
+									submenu: [
+										{ role: 'about' as const },
+										{ type: 'separator' as const },
+										settingsItem,
+										{ type: 'separator' as const },
+										{ role: 'services' as const },
+										{ type: 'separator' as const },
+										{ role: 'hide' as const },
+										{ role: 'hideOthers' as const },
+										{ role: 'unhide' as const },
+										{ type: 'separator' as const },
+										{ role: 'quit' as const },
+									],
+								},
+							]
+						: []),
+					{
+						label: 'File',
+						submenu:
+							process.platform === 'darwin'
+								? tabItems
+								: [...tabItems, { type: 'separator' as const }, settingsItem],
+					},
+					{ id: 'edit', role: 'editMenu' },
+					{
+						id: 'view',
+						label: 'View',
+						// Namzu is an app, not a browser: no Reload / Force Reload, and the
+						// developer tools only in a development build.
+						submenu: [
+							{ role: 'resetZoom' as const },
+							{ role: 'zoomIn' as const },
+							{ role: 'zoomOut' as const },
+							{ type: 'separator' as const },
+							showTabsMenuItem(settingsStore.get().showConversationTabs, (show) => {
+								try {
+									settingsStore.set({ showConversationTabs: show })
+								} catch (error) {
+									diagnostics.record('ipc_failed', { operation: 'setSettings', error })
+									const item = Menu.getApplicationMenu()?.getMenuItemById(SHOW_TABS_MENU_ID)
+									if (item) item.checked = settingsStore.get().showConversationTabs
+								}
+							}),
+							{ type: 'separator' as const },
+							{ role: 'togglefullscreen' as const },
+							...(app.isPackaged
+								? []
+								: [{ type: 'separator' as const }, { role: 'toggleDevTools' as const }]),
+						],
+					},
+					{ id: 'window', role: 'windowMenu' },
+					{
+						label: 'Help',
+						submenu: [
 							{
-								label: app.name,
-								submenu: [
-									{ role: 'about' as const },
-									{ type: 'separator' as const },
-									settingsItem,
-									{ type: 'separator' as const },
-									{ role: 'services' as const },
-									{ type: 'separator' as const },
-									{ role: 'hide' as const },
-									{ role: 'hideOthers' as const },
-									{ role: 'unhide' as const },
-									{ type: 'separator' as const },
-									{ role: 'quit' as const },
-								],
+								...commandMenuKeys(
+									process.platform,
+									'open-support-logs',
+									'Open support logs',
+									shortcuts,
+								),
+								click: () => {
+									void observeDesktopIpc(
+										diagnostics,
+										'openLogs',
+										async () => {
+											const error = await shell.openPath(diagnostics.directory)
+											if (error) throw new Error('Diagnostic storage is unavailable.')
+										},
+										0,
+									).catch(() =>
+										dialog.showErrorBox(
+											'Couldn’t open the support folder',
+											'Try again. If it keeps failing, restart Namzu.',
+										),
+									)
+								},
 							},
-						]
-					: []),
-				{
-					label: 'File',
-					submenu:
-						process.platform === 'darwin'
-							? tabItems
-							: [...tabItems, { type: 'separator' as const }, settingsItem],
-				},
-				{ id: 'edit', role: 'editMenu' },
-				{
-					id: 'view',
-					label: 'View',
-					// Namzu is an app, not a browser: no Reload / Force Reload, and the
-					// developer tools only in a development build.
-					submenu: [
-						{ role: 'resetZoom' as const },
-						{ role: 'zoomIn' as const },
-						{ role: 'zoomOut' as const },
-						{ type: 'separator' as const },
-						showTabsMenuItem(settingsStore.get().showConversationTabs, (show) => {
-							try {
-								settingsStore.set({ showConversationTabs: show })
-							} catch (error) {
-								diagnostics.record('ipc_failed', { operation: 'setSettings', error })
-								const item = Menu.getApplicationMenu()?.getMenuItemById(SHOW_TABS_MENU_ID)
-								if (item) item.checked = settingsStore.get().showConversationTabs
-							}
-						}),
-						{ type: 'separator' as const },
-						{ role: 'togglefullscreen' as const },
-						...(app.isPackaged
-							? []
-							: [{ type: 'separator' as const }, { role: 'toggleDevTools' as const }]),
-					],
-				},
-				{ id: 'window', role: 'windowMenu' },
-				{
-					label: 'Help',
-					submenu: [
-						{
-							label: 'Open support logs',
-							accelerator: 'CmdOrCtrl+Shift+L',
-							click: () => {
-								void observeDesktopIpc(
-									diagnostics,
-									'openLogs',
-									async () => {
-										const error = await shell.openPath(diagnostics.directory)
-										if (error) throw new Error('Diagnostic storage is unavailable.')
-									},
-									0,
-								).catch(() =>
-									dialog.showErrorBox(
-										'Couldn’t open the support folder',
-										'Try again. If it keeps failing, restart Namzu.',
-									),
-								)
-							},
-						},
-					],
-				},
-			]),
-		)
+						],
+					},
+				]),
+			)
+		}
+		refreshCommandMenu()
 		register()
 		palComputerIdle.start()
 		updates.start()
+		settleUpdateAttempt()
 		engineUpdates.start()
 		engineDelivery?.start()
+		void operator.startSchedulerHost().catch((error: unknown) => {
+			diagnostics.record('ipc_failed', { operation: 'startSchedulerHost', error })
+		})
 		const layoutTabs = (): string[] =>
 			workspace
 				.snapshot()
@@ -3426,7 +3754,10 @@ void app
 		const restorePaths = [
 			...new Set([
 				...operator.restoredProjectPaths(
-					tabs,
+					[
+						...tabs,
+						...saved.flatMap((item) => item.closedTabs?.map((tab) => tab.conversationId) ?? []),
+					],
 					terminals.list().map((tab) => tab.projectId),
 				),
 				...priorPaths,
@@ -3448,6 +3779,7 @@ void app
 			settle: (path) => operator.settleExpectedProject(path),
 			failed: (error) => diagnostics.record('project_restore_failed', { error }),
 		})
+		canOpenMainWindow = true
 		// Every window is made first and they load side by side; each is shown as soon as it paints.
 		if (saved.length)
 			await Promise.all(saved.map((layout) => createWindow(layout.id, layout.bounds)))

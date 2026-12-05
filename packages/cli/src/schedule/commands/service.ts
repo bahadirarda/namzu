@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import stringWidth from 'string-width'
 import type { CommandContext } from '../../commands/types.js'
 import { loadBootstrapConfigWithProvenance } from '../../config/load.js'
 import { EXIT_NO_CONFIG, EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE } from '../../exit-codes.js'
@@ -74,12 +75,12 @@ import {
 } from '../service/registry.js'
 import { runCommand } from '../service/runner.js'
 import { systemdUnit, systemdUserAvailable } from '../service/systemd.js'
-import { taskXml } from '../service/windows-task.js'
+import { taskXml, windowsTaskAction } from '../service/windows-task.js'
 import { wslTaskDefinition } from '../service/wsl.js'
 import { listJobs } from '../store/jobs.js'
 import { readState } from '../store/state.js'
 import { mcpWatchConnector } from '../watch/connector.js'
-import { flag, has, parseArgs, parseMs, pathsFor } from './args.js'
+import { flag, has, parseArgs, parseMs, pathsFor, rejectExtraArguments } from './args.js'
 
 const PLATFORMS: readonly string[] = [
 	'auto',
@@ -117,8 +118,9 @@ export async function installCommand(
 		return EXIT_USAGE
 	}
 	const args = parseArgs(argv, ['home', 'platform', 'at-boot!', 'dry-run!'])
+	if (rejectExtraArguments(ctx, args, 1)) return EXIT_USAGE
 	const platformFlag = flag(args, 'platform') ?? 'auto'
-	if (args.unknown.length > 0 || args.positionals.length > 1 || !PLATFORMS.includes(platformFlag)) {
+	if (args.unknown.length > 0 || !PLATFORMS.includes(platformFlag)) {
 		ctx.formatter.error({
 			message: `usage: namzu schedule service install [<name>] [--platform ${PLATFORMS.join('|')}] [--home <dir>] [--at-boot] [--dry-run]`,
 		})
@@ -165,17 +167,11 @@ export async function installCommand(
 				text = taskXml({
 					userId: 'DOMAIN\\user',
 					description: 'namzu scheduler',
-					command: 'C:\\Windows\\System32\\conhost.exe',
-					args: [
-						'--headless',
-						prog.node,
-						prog.bin,
-						'schedule',
-						'service',
-						'daemon',
-						'--home',
-						prog.namzuHome,
-					],
+					...windowsTaskAction(
+						process.env.SystemRoot ?? 'C:\\Windows',
+						prog,
+						process.env.ELECTRON_RUN_AS_NODE === '1',
+					),
 				})
 				break
 			case 'wsl-windows-task':
@@ -282,15 +278,21 @@ export async function uninstallCommand(
 		})
 		return EXIT_USAGE
 	}
+	const waitMs = has(args, 'interrupt-runs')
+		? undefined
+		: (parseMs('--wait', flag(args, 'wait')) ?? 10 * 60_000)
 	const paths = pathsFor(args)
 	const manifest = readManifest(paths)
 	const endpoint = readEndpoint(paths.endpoint)
+	if (has(args, 'purge-data') && endpoint?.desktop && (await callEndpoint(endpoint, 'status'))) {
+		ctx.formatter.error({ message: 'Quit Namzu Desktop before deleting its schedule data.' })
+		return 1
+	}
 	requestStop(paths, true)
-	if (endpoint) await callEndpoint(endpoint, 'stop')
+	if (endpoint && !endpoint.desktop) await callEndpoint(endpoint, 'stop')
 	if (manifest)
 		await stopService({ paths, run: runCommand, env: process.env, version: CLI_VERSION }, manifest)
-	if (!has(args, 'interrupt-runs')) {
-		const waitMs = parseMs('--wait', flag(args, 'wait')) ?? 10 * 60_000
+	if (waitMs !== undefined) {
 		const deadline = Date.now() + waitMs
 		while (runsInFlight(paths) > 0 && Date.now() < deadline) {
 			ctx.formatter.info(`waiting for ${runsInFlight(paths)} run(s) in progress to finish…`)
@@ -334,6 +336,7 @@ interface Heartbeat {
 	readonly version: string
 	readonly standby: boolean
 	readonly runsInFlight: number
+	readonly desktop?: boolean
 	readonly notifications: string
 }
 
@@ -361,9 +364,10 @@ function daemonNotifications(
 
 /** Is this home's daemon answering, or recently seen? The one rule `status` and `list` share. */
 async function probeHealth(paths: SchedulePaths) {
-	const heartbeat = readHeartbeat(paths)
+	const beat = readHeartbeat(paths)
+	const heartbeat = beat?.desktop ? undefined : beat
 	const endpoint = readEndpoint(paths.endpoint)
-	const live = endpoint ? await callEndpoint(endpoint, 'status') : undefined
+	const live = endpoint && !endpoint.desktop ? await callEndpoint(endpoint, 'status') : undefined
 	const age = heartbeat ? Date.now() - Date.parse(heartbeat.at) : undefined
 	const healthy = Boolean(live) || (age !== undefined && age < 90_000)
 	return { heartbeat, live, age, healthy }
@@ -486,7 +490,8 @@ export async function statusCommand(ctx: CommandContext, argv: readonly string[]
 /** `schedule service list`: every indexed service with its live state; a gone home is `missing`. */
 export async function listCommand(ctx: CommandContext, argv: readonly string[]): Promise<number> {
 	const args = parseArgs(argv, ['json!'])
-	if (args.unknown.length > 0 || args.positionals.length > 0) {
+	if (rejectExtraArguments(ctx, args, 0)) return EXIT_USAGE
+	if (args.unknown.length > 0) {
 		ctx.formatter.error({ message: 'usage: namzu schedule service list [--json]' })
 		return EXIT_USAGE
 	}
@@ -513,10 +518,16 @@ export async function listCommand(ctx: CommandContext, argv: readonly string[]):
 	} else if (rows.length === 0) {
 		ctx.formatter.print('No scheduler service is installed; namzu schedule service install')
 	} else {
-		const width = Math.max(...rows.map((r) => r.name.length))
+		const nameWidth = Math.max(...rows.map((row) => stringWidth(row.name)))
+		const platformWidth = Math.max(...rows.map((row) => stringWidth(row.platform)))
+		const pad = (value: string, width: number) => value + ' '.repeat(width - stringWidth(value))
 		ctx.formatter.print(
 			rows
-				.map((r) => `${r.name.padEnd(width)}  ${r.state.padEnd(13)}  ${r.platform}  ${r.home}`)
+				.map((r) =>
+					[pad(r.name, nameWidth), pad(r.state, 13), pad(r.platform, platformWidth), r.home].join(
+						'  ',
+					),
+				)
 				.join('\n'),
 		)
 	}
@@ -555,7 +566,7 @@ export async function startStopCommand(
 		verb === 'start' ? await startService(context, manifest) : await stopService(context, manifest)
 	if (verb === 'stop') {
 		const endpoint = readEndpoint(paths.endpoint)
-		if (endpoint) await callEndpoint(endpoint, 'stop')
+		if (endpoint && !endpoint.desktop) await callEndpoint(endpoint, 'stop')
 	}
 	if (problems.length > 0) {
 		ctx.formatter.error({ message: problems.join('\n') })
@@ -573,6 +584,7 @@ export async function startStopCommand(
 /** `schedule service daemon`: run the scheduler in this process until stopped. */
 export async function daemonCommand(ctx: CommandContext, argv: readonly string[]): Promise<number> {
 	const args = parseArgs(argv, ['home', 'foreground!', 'once-or-exit!'])
+	if (rejectExtraArguments(ctx, args, 0)) return EXIT_USAGE
 	if (args.unknown.length > 0) {
 		ctx.formatter.error({ message: `unknown option: ${args.unknown.join(', ')}` })
 		return EXIT_USAGE
@@ -670,6 +682,7 @@ export async function fireCommand(
 		'scheduled-for',
 		'epoch',
 	])
+	if (rejectExtraArguments(ctx, args, 0)) return EXIT_USAGE
 	const parsed = parseFireArgs(argv)
 	if ('error' in parsed || args.unknown.length > 0) {
 		ctx.formatter.error({
@@ -706,12 +719,14 @@ export async function moveCommand(
 	named: string | undefined,
 ): Promise<number> {
 	const args = parseArgs(argv, ['wait', 'dry-run!'])
-	if (args.unknown.length > 0 || args.positionals.length > 0 || named === undefined) {
+	if (rejectExtraArguments(ctx, args, 0)) return EXIT_USAGE
+	if (args.unknown.length > 0 || named === undefined) {
 		ctx.formatter.error({
 			message: 'usage: namzu schedule service move <name> [--dry-run] [--wait 10m]',
 		})
 		return EXIT_USAGE
 	}
+	const waitMs = has(args, 'dry-run') ? 0 : (parseMs('--wait', flag(args, 'wait')) ?? 0)
 	const index = readServiceIndexChecked()
 	const entry = matchService(index.services, named)
 	if (!entry) {
@@ -804,6 +819,9 @@ export async function moveCommand(
 		})
 		return EXIT_OK
 	}
+	const endpoint = readEndpoint(paths.endpoint)
+	if (endpoint?.desktop && (await callEndpoint(endpoint, 'status')))
+		return refuse('Quit Namzu Desktop before moving its schedule data.')
 	const context = { paths, run: runCommand, env: process.env, version: CLI_VERSION }
 	const wasRunning = (await probeHealth(paths)).healthy
 	const restart = async (): Promise<void> => {
@@ -813,10 +831,9 @@ export async function moveCommand(
 	// Stop the daemon first; a run already started finishes on its own (the
 	// unit leaves runs alone), and a move waits for it or refuses.
 	requestStop(paths, true)
-	const endpoint = readEndpoint(paths.endpoint)
-	if (endpoint) await callEndpoint(endpoint, 'stop')
+	const owner = readEndpoint(paths.endpoint)
+	if (owner && !owner.desktop) await callEndpoint(owner, 'stop')
 	await stopService(context, manifest)
-	const waitMs = parseMs('--wait', flag(args, 'wait')) ?? 0
 	const deadline = Date.now() + waitMs
 	while (runsInFlight(paths) > 0 && Date.now() < deadline) {
 		ctx.formatter.info(`waiting for ${runsInFlight(paths)} run(s) in progress to finish…`)

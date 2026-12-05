@@ -18,7 +18,19 @@ Add this line to your Bash startup file, or run it to enable completion in
 the current session.
 
 ```bash
-source <(namzu completion bash)
+eval "$(namzu completion bash)"
+```
+
+This also works with Bash 3.2. For faster startup, generate the script once
+and source it from your Bash startup file. Refresh the saved script after
+updating Namzu.
+
+```bash
+namzu completion bash > ~/.namzu-completion.bash
+```
+
+```bash
+source ~/.namzu-completion.bash
 ```
 
 ## Zsh
@@ -29,6 +41,10 @@ add just the `source` command after that call.
 ```zsh
 autoload -Uz compinit && compinit && source <(namzu completion zsh)
 ```
+
+Zsh completes file and directory names in positional arguments and option
+values, such as `namzu exec --cwd <path>` and `namzu exec --output-schema <file>`.
+Type `-` to see flags when entering a new argument.
 
 ## Fish
 

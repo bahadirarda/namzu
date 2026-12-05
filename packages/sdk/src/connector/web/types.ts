@@ -34,6 +34,15 @@ export interface WebFetchRequest {
 	readonly signal?: AbortSignal
 	/** Defaults to `follow`. A provider that does not know `same-host` follows. */
 	readonly redirects?: WebFetchRedirectPolicy
+	/**
+	 * Ask for the bytes of a response that is not text (an image, a PDF, an
+	 * Office file, an archive) instead of a mangled string. `maxBytes` is the
+	 * most that is read; a longer body is cancelled and reported as
+	 * {@link WebFetchResult.tooLarge}. A text response is unaffected and still
+	 * comes back in `body`, cut at the provider's own text cap. A provider that
+	 * does not know this option ignores it.
+	 */
+	readonly binary?: { readonly maxBytes: number }
 }
 
 export interface WebFetchResult {
@@ -52,6 +61,16 @@ export interface WebFetchResult {
 	readonly truncated: boolean
 	/** Every URL in the redirect chain, in order, including the final one. */
 	readonly redirects: readonly string[]
+	/**
+	 * The response bytes, set only when the request asked for `binary` and the
+	 * response was not text. `body` is then empty.
+	 */
+	readonly bytes?: Uint8Array
+	/**
+	 * Set when a `binary` read stopped at its `maxBytes` because the body was
+	 * longer. `bytes` is then absent: a prefix of a file is not the file.
+	 */
+	readonly tooLarge?: boolean
 	/**
 	 * A redirect that was not followed (see {@link WebFetchRedirectPolicy}).
 	 * `url` is where the server pointed, already checked against the same

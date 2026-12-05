@@ -19,11 +19,13 @@
 
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { FULL_CONVERSATION_ID, parseConversationId } from './conversation-id.js'
 
 import { DEFAULT_GATE_MAX_RETRIES, createCommandGate } from '@namzu/sdk'
 import type { AccountRegistry, ReasoningEffort, ReviewAnswer } from '@namzu/sdk'
 
 import { customisationLocked } from '../config/customisation-lock.js'
+import { ConfigLoadError } from '../config/load.js'
 import { positiveTokenCount } from '../config/model-environment.js'
 import type { SkillsConfig } from '../config/schema.js'
 import {
@@ -144,6 +146,8 @@ export interface ExecFlags {
 	name: string | null
 	/** `--strict-mcp-config`: use only the tool servers named by `--mcp-config`. */
 	strictMcpConfig: boolean
+	strictConfig: boolean
+	ignoreUserConfig: boolean
 	/**
 	 * `--max-budget-usd <amount>`: the turn stops when its priced spend reaches
 	 * this many dollars. Null means the flag was not given and the config decides.
@@ -209,6 +213,8 @@ export interface ExecFlags {
 	rest: string[]
 }
 
+export class ExecFlagUsageError extends Error {}
+
 export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 	const out: ExecFlags = {
 		session: null,
@@ -236,6 +242,8 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 		tools: null,
 		name: null,
 		strictMcpConfig: false,
+		strictConfig: false,
+		ignoreUserConfig: false,
 		maxBudgetUsd: null,
 		allowedTools: [],
 		disallowedTools: [],
@@ -253,8 +261,11 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 	}
 	const take = (a: string, name: string, set: (v: string) => void, i: { v: number }): boolean => {
 		if (a === `--${name}`) {
-			if (i.v + 1 >= rawArgs.length) throw new Error(`--${name} takes a value`)
-			set(rawArgs[++i.v])
+			const value = rawArgs[i.v + 1]
+			if (value === undefined || value.startsWith('--'))
+				throw new ExecFlagUsageError(`--${name} takes a value`)
+			i.v++
+			set(value)
 			return true
 		}
 		if (a.startsWith(`--${name}=`)) {
@@ -263,6 +274,22 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 		}
 		return false
 	}
+	const takeNonBlank = (
+		a: string,
+		name: string,
+		set: (v: string) => void,
+		i: { v: number },
+	): boolean =>
+		take(
+			a,
+			name,
+			(value) => {
+				const trimmedValue = value.trim()
+				if (!trimmedValue) throw new ExecFlagUsageError(`--${name} takes a non-empty value`)
+				set(trimmedValue)
+			},
+			i,
+		)
 	const trimmed = (assign: (v: string | null) => void) => (v: string) => assign(v.trim() || null)
 	for (const idx = { v: 0 }; idx.v < rawArgs.length; idx.v++) {
 		const a = rawArgs[idx.v]
@@ -323,23 +350,23 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			break
 		}
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'cwd',
-				trimmed((v) => {
+				(v) => {
 					out.cwd = v
-				}),
+				},
 				idx,
 			)
 		)
 			continue
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'permission-mode',
-				trimmed((v) => {
+				(v) => {
 					out.permissionMode = v
-				}),
+				},
 				idx,
 			)
 		)
@@ -412,7 +439,7 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			continue
 		if (
 			take(
-				a,
+				a === '-n' ? '--name' : a,
 				'name',
 				trimmed((v) => {
 					out.name = v
@@ -423,6 +450,14 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			continue
 		if (a === '-n' && idx.v + 1 < rawArgs.length) {
 			out.name = rawArgs[++idx.v].trim() || null
+			continue
+		}
+		if (a === '--strict-config') {
+			out.strictConfig = true
+			continue
+		}
+		if (a === '--ignore-user-config') {
+			out.ignoreUserConfig = true
 			continue
 		}
 		if (a === '--strict-mcp-config') {
@@ -472,12 +507,12 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			continue
 		}
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'output-schema',
-				trimmed((v) => {
+				(v) => {
 					out.outputSchema = v
-				}),
+				},
 				idx,
 			)
 		)
@@ -507,17 +542,13 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			)
 		)
 			continue
-		if (a === '-r' && idx.v + 1 < rawArgs.length) {
-			out.resume = rawArgs[++idx.v].trim() || null
-			continue
-		}
 		if (
-			take(
-				a,
+			takeNonBlank(
+				a === '-r' || a.startsWith('-r=') ? `--resume${a.slice(2)}` : a,
 				'resume',
-				trimmed((v) => {
-					out.resume = v
-				}),
+				(value) => {
+					out.resume = value
+				},
 				idx,
 			)
 		)
@@ -534,23 +565,23 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 		)
 			continue
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'model',
-				trimmed((v) => {
+				(v) => {
 					out.model = v
-				}),
+				},
 				idx,
 			)
 		)
 			continue
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'provider',
-				trimmed((v) => {
+				(v) => {
 					out.provider = v
-				}),
+				},
 				idx,
 			)
 		)
@@ -600,7 +631,10 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 				a,
 				'gate-retries',
 				(v) => {
-					out.gateRetries = Number(v)
+					const retries = Number(v)
+					if (!v || /\D/.test(v) || !Number.isSafeInteger(retries))
+						throw new ExecFlagUsageError('--gate-retries takes a non-negative integer')
+					out.gateRetries = retries
 				},
 				idx,
 			)
@@ -615,7 +649,7 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			out.skipPermissions = true
 			continue
 		}
-		if (a.startsWith('--')) {
+		if (a.startsWith('--') || /^-[A-Za-z]/.test(a)) {
 			out.unknown.push(a.split('=')[0])
 			continue
 		}
@@ -628,6 +662,10 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 	if (out.inputFormat === 'stream-json' && !out.json) {
 		throw new Error('--input-format stream-json requires --json or --output-format stream-json')
 	}
+	// A full id is checked here, before anything opens. Anything else may be an
+	// id prefix or a title, which only the conversation store can answer.
+	if (out.resume !== null && !out.json && FULL_CONVERSATION_ID.test(out.resume.trim()))
+		out.resume = parseConversationId(out.resume.trim())
 	return out
 }
 
@@ -668,6 +706,7 @@ export function resolveWorkingDirectory(raw: string | null): { cwd: string } | {
 export function resolveAddDirs(
 	raw: readonly string[],
 	cwd: string,
+	launchCwd = process.cwd(),
 ): { dirs: string[] } | { error: string } {
 	const dirs: string[] = []
 	let realCwd: string
@@ -677,7 +716,7 @@ export function resolveAddDirs(
 		realCwd = resolve(cwd)
 	}
 	for (const entry of raw) {
-		const absolute = resolve(process.cwd(), entry)
+		const absolute = resolve(launchCwd, entry)
 		let real: string
 		try {
 			if (!statSync(absolute).isDirectory())
@@ -693,38 +732,53 @@ export function resolveAddDirs(
 	return { dirs }
 }
 
-/**
- * The `--skills a,b,c` system block for a turn, or undefined when none were
- * asked for or none of them exist.
- *
- * Lives beside the parser because resolving the names IS what the flag means,
- * and because the skills a turn can load are the ones under its `--cwd` — the
- * two flags have to be read together or a host is offered a skill in one
- * directory and denied it in another.
- *
- * Best-effort: a skill that cannot be read costs its guidance, not the turn.
- */
+type MissingSkill = {
+	name: string
+	reason: 'unknown' | 'disabled' | 'unreadable'
+	detail?: string
+}
+
+export function missingSkillMessage({ name, reason, detail }: MissingSkill): string {
+	const status = reason === 'disabled' && detail ? detail : reason
+	return `skill ${name} ${status}${detail && reason === 'unreadable' ? `: ${detail}` : ''}`
+}
+
+/** Resolve explicit skill names against the trusted working directory. */
 export async function loadSkillsContext(
 	cwd: string,
 	names: readonly string[],
 	config?: SkillsConfig,
-): Promise<string | undefined> {
-	if (names.length === 0) return undefined
-	try {
-		const { discoverSkills, loadSkillBody, composeSkillsPrompt } = await import(
-			'../skills/store.js'
-		)
-		const wanted = new Set(names)
-		// A skill that cannot be used — unreadable, or named in
-		// `skills.disabled` — is skipped rather than allowed to throw the
-		// others away with it.
-		const active = discoverSkills({ cwd, ...(config ? { config } : {}) })
-			.filter((s) => wanted.has(s.name) && s.problem === undefined)
-			.map((s) => ({ name: s.name, body: loadSkillBody(s) }))
-		return composeSkillsPrompt(active) ?? undefined
-	} catch {
-		return undefined
+): Promise<{ prompt: string | undefined; missing: MissingSkill[] }> {
+	if (names.length === 0) return { prompt: undefined, missing: [] }
+	const { discoverSkills, loadSkillBody, composeSkillsPrompt, isOffProblem } = await import(
+		'../skills/store.js'
+	)
+	const wanted = new Set(names)
+	const missing: MissingSkill[] = []
+	const active: { name: string; body: string }[] = []
+	for (const skill of discoverSkills({ cwd, ...(config ? { config } : {}) })) {
+		const { name, problem } = skill
+		if (!wanted.delete(name)) continue
+		if (problem !== undefined) {
+			missing.push({
+				name,
+				reason: isOffProblem(problem) ? 'disabled' : 'unreadable',
+				detail: problem,
+			})
+			continue
+		}
+		try {
+			active.push({ name, body: loadSkillBody(skill) })
+		} catch (error) {
+			missing.push({
+				name,
+				reason: 'unreadable',
+				detail: error instanceof Error ? error.message : String(error),
+			})
+		}
 	}
+	for (const name of wanted) missing.push({ name, reason: 'unknown' })
+	return { prompt: composeSkillsPrompt(active) ?? undefined, missing }
 }
 
 /**
@@ -747,10 +801,7 @@ export function buildGate(
 	cwd: string,
 ): { reviewAnswer: ReviewAnswer; maxAnswerReviews: number } | undefined {
 	if (flags.gates.length === 0) return undefined
-	const retries =
-		flags.gateRetries !== null && Number.isInteger(flags.gateRetries) && flags.gateRetries > 0
-			? flags.gateRetries
-			: DEFAULT_GATE_MAX_RETRIES
+	const retries = flags.gateRetries ?? DEFAULT_GATE_MAX_RETRIES
 	return {
 		reviewAnswer: createCommandGate({ commands: flags.gates, cwd, maxRetries: retries }),
 		maxAnswerReviews: retries,
@@ -772,6 +823,7 @@ const GLOBAL_ONLY_OPTIONS: ReadonlySet<string> = new Set([
 	'--log-format',
 	'-f',
 	'--format',
+	'-V',
 ])
 
 /** The `--flags` refusal message both commands use, so they word it the same. */
@@ -898,6 +950,8 @@ export function launchMcpServers(
 	files: readonly string[],
 	strict = false,
 	refuseLaunchSources = false,
+	strictConfig = false,
+	launchCwd = process.cwd(),
 ): { readonly servers: McpServersConfig | undefined } | { readonly error: string } {
 	if (refuseLaunchSources && files.length > 0)
 		return { error: '--mcp-config is turned off by your organization settings.' }
@@ -910,12 +964,18 @@ export function launchMcpServers(
 	if (strict && files.length === 0) return { servers: {} }
 	try {
 		return {
-			servers: mergeLaunchMcpServers(strict ? undefined : configured, files, (file) =>
-				resolve(process.cwd(), file),
+			servers: mergeLaunchMcpServers(
+				strict ? undefined : configured,
+				files,
+				(file) => resolve(launchCwd, file),
+				strictConfig,
 			),
 		}
 	} catch (error) {
-		if (error instanceof McpServerFileError) return { error: error.message }
+		if (error instanceof McpServerFileError) {
+			if (strictConfig) throw new ConfigLoadError('--mcp-config', error.message, { cause: error })
+			return { error: error.message }
+		}
 		throw error
 	}
 }

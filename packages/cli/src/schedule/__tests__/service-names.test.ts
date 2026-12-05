@@ -27,6 +27,7 @@ vi.mock('../fire/fire.js', async (importOriginal) => ({
 }))
 
 import { scheduleCommand } from '../../commands/schedule.js'
+import { Frame } from '../../terminal/host/frame.js'
 import { schedulePaths } from '../paths.js'
 import { defaultServiceName } from '../service/names.js'
 import { readServiceIndex, serviceIndexPath } from '../service/registry.js'
@@ -70,6 +71,26 @@ async function install(name: string | undefined, home: string, extra: string[] =
 	])
 	return { code: await r.code, out: r.out }
 }
+
+it.each(
+	[
+		['note', 'list', 'nightly'],
+		['note', 'remove', 'nightly', 'note-id'],
+		['pending', 'show', 'nightly'],
+		['proposal', 'list', 'nightly'],
+		['proposal', 'show', 'nightly', 'proposal-id'],
+		['service', 'list'],
+		['service', 'install', 'first'],
+		['service', 'move', 'first'],
+		['service', 'daemon'],
+		['daemon'],
+		['__fire'],
+	].map((args) => ({ args, command: args.join(' ') })),
+)('rejects surplus arguments for $command', async ({ args }) => {
+	const result = run([...args, 'extra', 'another'])
+	expect(await result.code).toBe(64)
+	expect(result.out.errors).toEqual(['unexpected argument extra'])
+})
 
 describe('the service index', () => {
 	it('is written on install, in the default home, with the home each name serves', async () => {
@@ -232,6 +253,29 @@ describe('service list', () => {
 		await r.code
 		expect(String(r.out.printed[0])).toContain('alpha')
 		expect(String(r.out.printed[0])).toContain('not running')
+	})
+	it.each([48, 120])('aligns Unicode service columns at %i columns', async (columns) => {
+		const path = serviceIndexPath()
+		mkdirSync(dirname(path), { recursive: true })
+		const entries = [
+			{ name: 'Işıl📅', home: '/missing-a', platform: 'windows-task' },
+			{ name: '排程', home: '/missing-b', platform: 'systemd-user' },
+			{ name: 'weekly', home: '/missing-c', platform: 'launchd' },
+		]
+		writeFileSync(path, JSON.stringify({ v: 1, kind: 'schedule-service-index', services: entries }))
+		const result = run(['service', 'list'])
+		expect(await result.code).toBe(0)
+		const lines = String(result.out.printed[0]).split('\n')
+		expect(lines).toHaveLength(entries.length)
+		const frame = new Frame(columns, lines.length)
+		for (const [row, line] of lines.entries()) {
+			frame.writeText({ x: 0, y: 0, width: columns, height: lines.length }, row, line)
+			const rendered = Array.from({ length: columns }, (_, col) => frame.cellAt(col, row))
+			expect(rendered[8]?.ch).toBe('m')
+			expect(rendered[23]?.ch).toBe(entries[row]?.platform[0])
+			expect(rendered[37]?.ch).toBe('/')
+			expect(rendered[46]?.ch).toBe(entries[row]?.home.at(-1))
+		}
 	})
 })
 

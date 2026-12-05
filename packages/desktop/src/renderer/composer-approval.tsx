@@ -20,6 +20,7 @@ import {
 	approvalConsequenceTitle,
 	approvalDetails,
 	approvalFlags,
+	approvalRuleDraft,
 	browserWindowNote,
 	buildApprovalCard,
 	declineFeedback,
@@ -35,6 +36,7 @@ import { richDiffVerdict } from './changes-review/diff-gate.js'
 import { unifiedDiff } from './changes-review/model.js'
 import { formatLineCount } from './changes-totals.js'
 import { useCodePrefs } from './code-prefs.js'
+import { ApprovalPermissionRuleEditor } from './config-settings-lists.js'
 import { copyPlainText } from './copy-button.js'
 import { DIFF_VIEW_UNSAFE_CSS } from './diff-theme.js'
 import {
@@ -74,8 +76,7 @@ const CLIPPED_ROW = 80
 const PATH_ROW_MAX = 4096
 
 /** The key that answers yes from anywhere in the card, as the platform writes it. */
-const acceptKey = () =>
-	typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? '⌘↵' : 'Ctrl+Enter'
+const macApprovalKeys = () => /Mac/.test(globalThis.navigator?.platform ?? '')
 
 const lineWord = (count: number) => (count === 1 ? 'line' : 'lines')
 
@@ -257,6 +258,7 @@ export function ComposerApproval({
 	folder,
 	projectName,
 	conversationAllowance,
+	ruleSaving,
 	onRespond,
 }: {
 	permission: PermissionView
@@ -274,6 +276,7 @@ export function ComposerApproval({
 	 * beyond the project.
 	 */
 	conversationAllowance?: boolean | undefined
+	ruleSaving?: boolean | undefined
 	onRespond: (permission: PermissionView, response: PermissionResponse) => unknown
 }) {
 	const model = useMemo(() => buildApprovalCard(permission, palNames), [permission, palNames])
@@ -289,6 +292,9 @@ export function ComposerApproval({
 	const risky = rejectsFirst(model, permission)
 	const canAllowConversation =
 		conversationAllowance === true && offersConversationAllowance(permission)
+	const saveRule = typeof window === 'undefined' ? undefined : window.namzu?.setConfigSetting
+	const rule = ruleSaving && saveRule ? approvalRuleDraft(permission, folder) : undefined
+	const [ruleEditorOpen, setRuleEditorOpen] = useState(false)
 	const scopeId = useId()
 	// A click that lands just after the card replaced another was aimed at the old one. The guard
 	// restarts for every request, and Accept says it is unavailable (to a screen reader as well) until it ends.
@@ -304,6 +310,7 @@ export function ComposerApproval({
 			if (guard.current === started) guard.current = undefined
 		}
 	}, [permission.id])
+	const surface = useRef<HTMLElement>(null)
 	const acceptButton = useRef<HTMLButtonElement>(null)
 	const rejectButton = useRef<HTMLButtonElement>(null)
 	const noteField = useRef<HTMLInputElement>(null)
@@ -351,12 +358,25 @@ export function ComposerApproval({
 	}
 	// A new card takes the keyboard, so Enter answers it and a person is not left typing into the
 	// composer behind it. Someone in the middle of a message keeps their place and their words.
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const active = document.activeElement
 		const typing =
 			(active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) &&
 			active.value.trim().length > 0
-		if (!typing) (risky ? rejectButton : acceptButton).current?.focus()
+		if (typing) return
+		const card = surface.current
+		const button = (risky ? rejectButton : acceptButton).current
+		button?.focus()
+		return () => {
+			// Layout cleanup runs while the card is still attached and can own focus.
+			if (
+				card?.contains(document.activeElement) &&
+				active instanceof HTMLElement &&
+				active.isConnected
+			) {
+				active.focus({ preventScroll: true })
+			}
+		}
 	}, [risky])
 	useEffect(() => {
 		if (editing) noteField.current?.focus()
@@ -521,16 +541,18 @@ export function ComposerApproval({
 		</Menu.Root>
 	)
 	const browserApp = appAccess?.browser === true
+	const macKeys = macApprovalKeys()
+	const acceptShortcut = macKeys ? 'Cmd+Enter' : 'Ctrl+Enter'
 	const acceptTip = appAccess
 		? browserApp
-			? 'Allow for this conversation · Ctrl+Enter. Enter says not now.'
-			: 'Allow · Ctrl+Enter. Enter says no.'
+			? `Allow for this conversation · ${acceptShortcut}. Enter says not now.`
+			: `Allow · ${acceptShortcut}. Enter says no.`
 		: screenMoment
 			? screenMoment.browser
-				? 'Allow for this conversation · Ctrl+Enter. Enter says not now.'
-				: 'Allow this app · Ctrl+Enter. Enter says not now.'
+				? `Allow for this conversation · ${acceptShortcut}. Enter says not now.`
+				: `Allow this app · ${acceptShortcut}. Enter says not now.`
 			: risky
-				? 'Accept · Ctrl+Enter. This one looks risky, so Enter rejects it.'
+				? `Accept · ${acceptShortcut}. This one looks risky, so Enter rejects it.`
 				: 'Accept · Enter'
 	const rejectTip = appAccess
 		? browserApp
@@ -544,6 +566,7 @@ export function ComposerApproval({
 	return (
 		// One card: its own ring and fill, directly above the box, with nothing drawn behind both.
 		<section
+			ref={surface}
 			className="approval-surface"
 			aria-label={
 				appAccess
@@ -614,7 +637,7 @@ export function ComposerApproval({
 						<span>{flag}</span>
 					</p>
 				))}
-				{(model.previewMissing || model.unchanged) && (
+				{(model.kind === 'create' || model.previewMissing || model.unchanged) && (
 					<p className="approval-note">{previewNote(model)}</p>
 				)}
 				{preview && showBlock && (
@@ -834,6 +857,24 @@ export function ComposerApproval({
 															</span>
 														</Menu.Item>
 														<p className="approval-menu-scope">{CONVERSATION_ALLOWANCE_SCOPE}</p>
+														{rule && (
+															<>
+																<Menu.Item
+																	className="conversation-actions-item"
+																	disabled={guarding}
+																	onClick={() => setRuleEditorOpen(true)}
+																>
+																	<span className="conversation-actions-label">
+																		Always allow this kind of action
+																	</span>
+																</Menu.Item>
+																<p className="approval-menu-scope">
+																	Review a rule for <span className="break-all">{rule.target}</span>
+																	. It saves in your user settings and applies to future
+																	conversations.
+																</p>
+															</>
+														)}
 													</Menu.Popup>
 												</Menu.Positioner>
 											</Menu.Portal>
@@ -875,7 +916,7 @@ export function ComposerApproval({
 												: 'Allow this app'
 											: 'Accept'}
 									<span className="approval-key" aria-hidden="true">
-										{acceptKey()}
+										{macKeys ? '⌘↵' : acceptShortcut}
 									</span>
 								</button>
 							</div>
@@ -883,6 +924,17 @@ export function ComposerApproval({
 					)}
 				</footer>
 			</div>
+			{ruleEditorOpen && rule && saveRule && (
+				<ApprovalPermissionRuleEditor
+					draft={rule}
+					save={saveRule}
+					onClose={() => setRuleEditorOpen(false)}
+					onSaved={() => {
+						setRuleEditorOpen(false)
+						acceptOnce()
+					}}
+				/>
+			)}
 		</section>
 	)
 }

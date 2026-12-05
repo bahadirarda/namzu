@@ -156,13 +156,14 @@ describe('createPaneTransport', () => {
 			method: 'Target.attachedToTarget',
 			params: { sessionId: 'child-1' },
 		})
+		expect((await w.request('Runtime.enable', {}, 'child-1')).error).toBeUndefined()
 		fake.emitEvent({
 			tabId: 'a',
 			method: 'Runtime.executionContextCreated',
 			params: {},
 			sessionId: 'child-1',
 		})
-		await w.request('Runtime.enable', {}, 'child-1')
+		await Promise.resolve()
 		const page = fake.calls.find((c) => c.method === 'Page.enable')
 		const child = fake.calls.find((c) => c.method === 'Runtime.enable')
 		expect(page).toMatchObject({ tabId: 'a', sessionId: undefined })
@@ -173,6 +174,14 @@ describe('createPaneTransport', () => {
 			(m) => m.method === 'Target.attachedToTarget' && m.sessionId === sid,
 		)
 		expect(own).toHaveLength(1)
+		fake.emitEvent({
+			tabId: 'a',
+			method: 'Target.detachedFromTarget',
+			params: { sessionId: 'child-1' },
+		})
+		expect((await w.request('Runtime.enable', {}, 'child-1')).error).toMatchObject({
+			message: 'unknown session',
+		})
 	})
 
 	it('maps Target.createTarget to the channel and refuses it when the pane does not offer tabs', async () => {
@@ -194,6 +203,47 @@ describe('createPaneTransport', () => {
 		const w2 = wire(t2)
 		const refused = await w2.request('Target.createTarget', { url: 'about:blank' })
 		expect(refused.error?.message).toMatch(/does not let the agent open tabs/)
+	})
+
+	it('takes up a tab that was not ready at connect time when a page is asked for, and names the reason otherwise', async () => {
+		let ready = false
+		const fake = fakeChannel(['a'])
+		const inner = fake.channel.cdp
+		const channel: PaneChannel = {
+			...fake.channel,
+			cdp: (tabId, method, params, sessionId) =>
+				!ready && method === 'Target.getTargetInfo'
+					? Promise.reject(new Error('The person has taken over this tab.'))
+					: inner(tabId, method, params, sessionId),
+		}
+		const w = wire(createPaneTransport(channel))
+		await w.request('Target.setAutoAttach', { autoAttach: true, flatten: true })
+		expect(w.received.filter((m) => m.method === 'Target.attachedToTarget')).toHaveLength(0)
+		const blocked = await w.request('Target.createTarget', { url: 'about:blank' })
+		expect(blocked.error?.message).toMatch(/taken over this tab/)
+		expect(blocked.error?.message).not.toMatch(/does not let the agent open tabs/)
+		ready = true
+		const created = await w.request('Target.createTarget', { url: 'about:blank' })
+		expect(created.result?.targetId).toBe('frame-a')
+		expect(w.received.filter((m) => m.method === 'Target.attachedToTarget')).toHaveLength(1)
+	})
+
+	it('does not blame a closed tab for a later refusal', async () => {
+		const fake = fakeChannel(['a'])
+		const channel: PaneChannel = {
+			...fake.channel,
+			cdp: (tabId, method, params, sessionId) =>
+				method === 'Target.getTargetInfo'
+					? Promise.reject(new Error('The person has taken over this tab.'))
+					: fake.channel.cdp(tabId, method, params, sessionId),
+		}
+		const w = wire(createPaneTransport(channel))
+		await w.request('Target.setAutoAttach', { autoAttach: true, flatten: true })
+		const first = await w.request('Target.createTarget', { url: 'about:blank' })
+		expect(first.error?.message).toMatch(/taken over/)
+		fake.closeTab('a')
+		const later = await w.request('Target.createTarget', { url: 'about:blank' })
+		expect(later.error?.message).toMatch(/does not let the agent open tabs/)
 	})
 
 	it('announces a tab the app adds later, once auto-attach is on, and detaches a closed one', async () => {

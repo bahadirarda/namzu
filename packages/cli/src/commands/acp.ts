@@ -7,6 +7,7 @@ import {
 	type ExternalRefTarget,
 	HostCommandRegistry,
 	type Message,
+	type MessageAttachment,
 	type MustAskCall,
 	type Origin,
 	type PalEnvironmentLease,
@@ -14,6 +15,7 @@ import {
 	type SessionEvent,
 	type SessionId,
 	type ToolPresenter,
+	type TurnId,
 	abandonTurn,
 	asSessionId,
 	asTurnId,
@@ -26,6 +28,7 @@ import {
 	openSessionIndex,
 } from '@namzu/sdk'
 import { limitsSources } from '../integrations/limits/sources.js'
+import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -65,6 +68,7 @@ import {
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
+import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
 import { canSelectModel } from '../integrations/providers/access.js'
 import {
@@ -79,6 +83,10 @@ import {
 	typedKeyProvider,
 } from '../integrations/providers/connections.js'
 import {
+	inspectStoredCodexCredential,
+	inspectStoredSubscriptionCredential,
+} from '../integrations/providers/credential-store.js'
+import {
 	automaticKind,
 	discoverProviders,
 	isAnonymousZen,
@@ -86,15 +94,20 @@ import {
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { discoverContextLists, gatherContext } from '../integrations/sessions/context-gather.js'
+import type { RecapTurn } from '../integrations/sessions/recap.js'
+import { askSideQuestion } from '../integrations/sessions/side-question.js'
 import {
 	type CliSessionScope,
 	closeSessions,
 	loadConversation,
+	loadConversationSnapshot,
 	loadResumableConversation,
 	openSessionScope,
 	openSessions,
 	readConversationFacts,
 	recordGeneratedTitle,
+	requireWritableConversation,
+	setTitle,
 	titlesOf,
 } from '../integrations/sessions/store.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
@@ -125,6 +138,7 @@ import { buildSaveSkillTool } from '../skills/save.js'
 import { type TerminalHost, createTerminalHost } from '../terminal/host.js'
 import {
 	type AgentSession,
+	type SendOptions,
 	createAgentSession,
 	describeProviderModels,
 	describeProviderReasoning,
@@ -132,6 +146,8 @@ import {
 	verifyCredential,
 } from '../tui/agent.js'
 import { displayPath } from '../tui/display-path.js'
+import { describeSpeedTiers, fastModeOptionsFor, fastModeVerdict } from '../tui/fast-mode.js'
+import { durableUsers, placeTurns, restoreStart } from '../tui/rewind.js'
 import { handoffContinuationNote } from '../tui/turn-interruption.js'
 import {
 	type AcpPaneLink,
@@ -139,7 +155,12 @@ import {
 	createAcpPaneLink,
 	paneSiteRules,
 } from './acp-browser-pane.js'
-import { type QuestionRelay, createQuestionRelay, routeQuestions } from './acp-desktop-question.js'
+import {
+	PLAN_APPROVAL_CAPABILITY,
+	type QuestionRelay,
+	createQuestionRelay,
+	routeQuestions,
+} from './acp-desktop-question.js'
 import { withCliHarnesses } from './acp-harness.js'
 import {
 	type ProviderRetryStatus,
@@ -152,7 +173,11 @@ import {
 	type CommitMessageRequest,
 	commitMessageBody,
 } from './desktop-commit.js'
-import { COMPUTER_FRAME_NOTIFICATION } from './desktop-computer-feed.js'
+import {
+	ACTIVITY_NOTIFICATION,
+	COMPUTER_BACKEND_NOTIFICATION,
+	COMPUTER_FRAME_NOTIFICATION,
+} from './desktop-computer-feed.js'
 import {
 	type ContextDetail,
 	type ContextReport,
@@ -171,6 +196,7 @@ import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
+import { createHeldNames } from './held-names.js'
 import { withPreviews } from './permission-preview.js'
 import type { CommandContext, CommandDef } from './types.js'
 
@@ -316,7 +342,10 @@ type AcpLiveSession = Pick<
 	| 'errorHint'
 	| 'mcpFailed'
 	| 'mcpStatus'
+	| 'startApprovedProjectServer'
 	| 'syncPluginServers'
+	| 'retryPluginMcpServer'
+	| 'retryMcpServer'
 	| 'pluginRemoteStatus'
 	| 'send'
 	| 'close'
@@ -324,6 +353,8 @@ type AcpLiveSession = Pick<
 	| 'jobs'
 	| 'readJob'
 	| 'stopJob'
+	| 'stopSubagent'
+	| 'subagents'
 	| 'monitors'
 	| 'plugins'
 	| 'reasoningEffortLevels'
@@ -336,6 +367,8 @@ type AcpLiveSession = Pick<
 	| 'sideModel'
 	| 'clearStaleResultsAfterIdle'
 > & {
+	readonly speedTiersFor?: AgentSession['speedTiersFor']
+	readonly reasoningSettled?: AgentSession['reasoningSettled']
 	/** Records a mode change on the turn running now (the log and the model's one-time notice). */
 	readonly setPermissionMode?: AgentSession['setPermissionMode']
 	readonly resumePaused?: AgentSession['resumePaused']
@@ -354,6 +387,12 @@ export interface AcpRuntimeDependencies {
 	readonly palBinding?: typeof palConversationBinding
 	readonly palRuntime?: typeof getCliPalRuntime
 	readonly probe: typeof probeAgentSession
+	/**
+	 * Waits, in milliseconds, between the fresh discovery reads made when a provider the person
+	 * has a sign-in or key for is missing from the first one. Absent: 250 and 750. A test passes
+	 * zeros, so the retries cost no time.
+	 */
+	readonly probeRetryDelaysMs?: readonly number[]
 	readonly describeModels?: typeof describeProviderModels
 	readonly verifyKey?: typeof verifyCredential
 	readonly describeReasoning?: typeof describeProviderReasoning
@@ -401,8 +440,12 @@ function staleResultsDeps(sessionId: string): IdleCompactorDeps {
 }
 
 interface AcpRuntimeRecord {
+	pluginMcpRetries?: Set<string>
+	mcpRetries?: Map<string, McpServerSpec>
+	stopProjectMcpReview?: () => void
 	readonly conversations?: Awaited<ReturnType<typeof openSessions>>
 	readonly cwd: string
+	readonly workspace: string
 	readonly session: AcpLiveSession
 	/** Host-validated Pal binding, never a wire-supplied scope claim. */
 	readonly ownedPal: boolean
@@ -426,6 +469,7 @@ interface AcpRuntimeRecord {
 	 * turn runs and cleared when it ends; a change made meanwhile writes `mode`.
 	 */
 	liveMode?: { mode: PermissionMode }
+	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
 		settings: ReturnType<typeof validateComposerSendSettings>
@@ -491,6 +535,7 @@ export interface TurnUndoRequest {
 	readonly planToken: string
 	readonly resolutions?: Readonly<Record<string, 'skip' | 'keep_copy'>>
 	readonly alsoUndoLater?: boolean
+	readonly redo?: boolean
 }
 
 export interface TurnUndoResult {
@@ -524,6 +569,23 @@ export interface CliTurnUndo {
 		turnId: string,
 		options?: { alsoUndoLater?: boolean },
 	): Promise<UndoPreview>
+	redoPreview?(
+		sessionId: string,
+		cwd: string,
+		scope: CliSessionScope,
+		turnId: string,
+	): Promise<UndoPreview>
+	rewind?(
+		sessionId: string,
+		cwd: string,
+		scope: CliSessionScope,
+		userOrdinal: number,
+		expectedText: string,
+	): Promise<{
+		changed: number
+		kept: number
+		uncovered: boolean
+	}>
 	undo(
 		sessionId: string,
 		cwd: string,
@@ -534,6 +596,7 @@ export interface CliTurnUndo {
 
 export interface CliAcpRuntime {
 	readonly gateway: AcpAgentGateway
+	readonly repeatFailedPrompt?: AcpAgentGateway['prompt']
 	/**
 	 * The small model's commit message for a conversation's changed files, or undefined when it has
 	 * none or cannot answer. Counted like any side request; never asked without a person's click.
@@ -543,6 +606,19 @@ export interface CliAcpRuntime {
 		request: CommitMessageRequest,
 		signal: AbortSignal,
 	): Promise<string | undefined>
+	askSideChat?(
+		sessionId: string,
+		question: string,
+		turns: readonly RecapTurn[],
+		history: readonly RecapTurn[],
+		signal: AbortSignal,
+	): Promise<string | undefined>
+	/**
+	 * Keeps a name a person chose for a conversation whose reply is running: the conversation's log
+	 * belongs to the turn until it ends, so the name is written when the turn does. Returns whether it
+	 * was kept; false means no turn is running and the caller writes the name itself.
+	 */
+	holdName?(sessionId: string, title: string): boolean
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
 	/** Live operator text for this connection's current ordinary Namzu prompt only. */
@@ -606,6 +682,9 @@ export interface CliAcpRuntime {
 	}
 	/** Start the plugin remote servers the person just approved, in this project's open conversations. */
 	syncPluginServers?(cwd: string): void
+	retryPluginMcpServer?(cwd: string, name: string): void
+	/** A tool server of the person's own configuration that failed at start: connect it again before the next turn. */
+	retryMcpServer?(cwd: string, name: string, spec: McpServerSpec): void
 	setPluginEnabled(
 		sessionId: string,
 		name: string,
@@ -644,12 +723,24 @@ export interface CliAcpRuntime {
 	 * The person's answer to a question the agent put to them, from the desktop. Throws when the
 	 * question is no longer open (the turn stopped, it was answered, it is another conversation's).
 	 */
-	answerQuestion?(sessionId: string, requestId: string, answer: unknown): void
+	answerQuestion?(
+		sessionId: string,
+		requestId: string,
+		answer: unknown,
+	): Promise<{ permissionMode?: PermissionMode }> | undefined
 	/**
 	 * Takes back the person's click-and-type yes for a browser in this conversation, after they
 	 * revoked it in the desktop, so the engine asks again. Returns whether it was held.
 	 */
 	revokeBrowserGrant?(sessionId: string, app: string): boolean
+	liveAgents?(sessionId: string): readonly {
+		sessionId?: string
+		status: string
+		completedAt?: number
+		latestActivity?: string
+		toolUseId?: string
+	}[]
+	stopAgent?(sessionId: string, childSessionId: string): boolean
 	jobs(sessionId: string): readonly import('@namzu/sdk').BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
@@ -818,7 +909,7 @@ export interface CliAcpRuntimeOptions {
 	 * the protocol bridge has had it. The desktop host reads usage and compaction
 	 * here, which the shared bridge leaves out. It must not throw or wait.
 	 */
-	readonly observeEvent?: (sessionId: string, event: SessionEvent) => void
+	readonly observeEvent?: (sessionId: string, event: SessionEvent, logPath?: string) => void
 	/**
 	 * Sees what the model saw after a `computer_use` call, made small, with its wire
 	 * session id. The desktop host shows it beside the call. It must not throw or wait.
@@ -907,6 +998,14 @@ export function createCliAcpRuntime(
 	// Cold undo stores of one conversation run one at a time: two stores over one
 	// directory would each sweep and write from a stale picture of the other.
 	const undoTails = new Map<string, Promise<void>>()
+	const announceActivity = (sessionId: string, phase: 'model' | 'computer-start' | 'preparing') => {
+		if (runtimeOptions.computerUse === true)
+			runtimeOptions.announce?.(ACTIVITY_NOTIFICATION, { sessionId, phase })
+	}
+	const observeActivity = (sessionId: string, event: SessionEvent) => {
+		if (event.type === 'message_started') announceActivity(sessionId, 'model')
+		if (event.type === 'message_completed') announceActivity(sessionId, 'preparing')
+	}
 	// The questions the agent puts to the person, for the desktop only: said to the app as a
 	// notification, answered by an extension call (`answerQuestion`), closed when the turn stops.
 	const questionRelay = runtimeOptions.announce
@@ -925,6 +1024,43 @@ export function createCliAcpRuntime(
 		)
 		return onQuestion ? { onQuestion } : {}
 	}
+	const offersPlanApproval = () =>
+		questionRelay !== undefined && runtimeOptions.clientOffers?.(PLAN_APPROVAL_CAPABILITY) === true
+	const applyPermissionMode = async (
+		record: AcpRuntimeRecord,
+		turn: NonNullable<AcpRuntimeRecord['liveMode']>,
+		mode: PermissionMode,
+	) => {
+		assertModeAllowed(record, mode)
+		turn.mode = mode
+		await record.session.setPermissionMode?.(mode)
+	}
+	const planOptionsOf = (sessionId: string, record: AcpRuntimeRecord, signal: AbortSignal) => {
+		const relay = questionRelay
+		if (!relay || !offersPlanApproval() || record.ownedPal) return {}
+		const bypassAvailable = () =>
+			bypassOptedIn(record.permissionSettings) &&
+			!launchRefusal('bypass', { settings: record.permissionSettings })
+		const onPlanExit: NonNullable<SendOptions['onPlanExit']> = (request, callerSignal) => {
+			const turn = record.liveMode
+			if (!turn || turn.mode !== 'plan') return Promise.resolve({ kind: 'keep-planning' })
+			return relay.planApproval(sessionId, signal, async (mode) => {
+				if (record.liveMode !== turn || turn.mode !== 'plan')
+					throw new Error('This conversation is no longer planning.')
+				await applyPermissionMode(record, turn, mode)
+			})(
+				{
+					...request,
+					bypassAvailable: bypassAvailable(),
+					autoAvailable:
+						record.session.autoMode?.available === true &&
+						!launchRefusal('classify', { settings: record.permissionSettings }),
+				},
+				callerSignal,
+			)
+		}
+		return { onPlanExit, bypassAvailable }
+	}
 	const titleFeed = runtimeOptions.announce
 		? createTitleFeed({
 				notify: runtimeOptions.announce,
@@ -934,7 +1070,7 @@ export function createCliAcpRuntime(
 					if (!record?.conversations || record.ownedPal) return true
 					const target = await deps.resolveSession(id)
 					const titles = await titlesOf(record.conversations, target.sessionId)
-					return titles.named !== undefined || titles.generated !== undefined
+					return heldNames.has(id) || titles.named !== undefined || titles.generated !== undefined
 				},
 				idle: (id) => records.get(id)?.route === undefined,
 				save: async (id, title) => {
@@ -945,6 +1081,36 @@ export function createCliAcpRuntime(
 				},
 			})
 		: undefined
+	// Names chosen while a reply was running, written when it ends (see `CliAcpRuntime.holdName`) and
+	// kept in the Namzu home until then, so a host that exits first does not lose one.
+	const heldNames = createHeldNames({
+		home: () => resolveNamzuHome(),
+		save: async (sessionId, name) => {
+			const open = records.get(sessionId)?.conversations
+			const target = await deps.resolveSession(sessionId)
+			if (open) {
+				await setTitle(open, target.sessionId, name.title)
+				return
+			}
+			const state = await (deps.openSessions ?? openSessions)(name.cwd, {
+				stateRoot: resolveNamzuHome(),
+			})
+			try {
+				await setTitle(state, target.sessionId, name.title)
+			} finally {
+				closeSessions(state)
+			}
+		},
+		warn: (facts) =>
+			cliLogger().warn('Could not save a conversation name', {
+				'namzu.session.id': facts.sessionId,
+				'namzu.session.rename.step': facts.step,
+				'namzu.session.rename.error': facts.error,
+			}),
+	})
+	const saveHeldName = async (sessionId: string): Promise<void> => {
+		await heldNames.flush(sessionId)
+	}
 	const catalogueController = new AbortController()
 	const catalogueRequests = new Map<string, ReturnType<typeof describeProviderModels>>()
 	let probePromise: ReturnType<typeof probeAgentSession> | undefined
@@ -1001,6 +1167,72 @@ export function createCliAcpRuntime(
 			})
 		}
 		return probePromise
+	}
+	const hasProvider = (probe: Awaited<ReturnType<typeof probeAgentSession>>, provider: string) =>
+		probe.detected.some(({ entry }) => entry.id === provider)
+	// A provider missing from a finished discovery is not taken as the answer at once: a
+	// credential file read at a bad moment (locked by another process, caught mid-rename) looks
+	// exactly like a sign-in that is not there. The discovery is made again, a bounded number of
+	// times, and only a provider still missing after that is reported missing. The last answer
+	// stands for a while so a provider that is really absent does not cost a discovery per call.
+	const PROBE_RECHECK_COOLDOWN_MS = 5_000
+	const probeRechecked = new Map<string, number>()
+	const storedSignInState = (provider: string) =>
+		provider === 'anthropic'
+			? inspectStoredSubscriptionCredential()
+			: provider === 'codex'
+				? inspectStoredCodexCredential()
+				: 'absent'
+	const probeFor = async (provider: string) => {
+		let probe = await sharedProbe()
+		if (hasProvider(probe, provider)) return probe
+		const last = probeRechecked.get(provider)
+		if (last !== undefined && Date.now() - last < PROBE_RECHECK_COOLDOWN_MS) return probe
+		for (const wait of deps.probeRetryDelaysMs ?? [250, 750]) {
+			if (closed) return probe
+			if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+			probePromise = undefined
+			catalogueRequests.clear()
+			try {
+				probe = await sharedProbe()
+			} catch {
+				// The answer already held stands; the next call asks again.
+				continue
+			}
+			if (hasProvider(probe, provider)) {
+				probeRechecked.delete(provider)
+				return probe
+			}
+		}
+		// A stored sign-in that is there (or may be) while discovery still misses it: the read that
+		// failed may have been the last one to fail. One more fresh discovery, then the answer stands.
+		if (storedSignInState(provider) !== 'absent' && !closed) {
+			probePromise = undefined
+			catalogueRequests.clear()
+			try {
+				probe = await sharedProbe()
+			} catch {
+				// The answer already held stands.
+			}
+			if (hasProvider(probe, provider)) {
+				probeRechecked.delete(provider)
+				return probe
+			}
+		}
+		probeRechecked.set(provider, Date.now())
+		return probe
+	}
+	// "Not set up" is for a provider with no credential at all. A stored sign-in that is there
+	// but cannot be read right now says so, so the person tries again rather than signing up anew.
+	const providerMissing = (provider: string): Error => {
+		// A sign-in that reads fine now but that discovery still missed is not "not set up" either.
+		if (storedSignInState(provider) !== 'absent') {
+			const name = provider === 'anthropic' ? 'Claude' : 'ChatGPT'
+			return new Error(
+				`Your ${name} sign-in could not be read right now. Try again, or sign in again.`,
+			)
+		}
+		return new Error('This provider is not configured. Set it up in Namzu first.')
 	}
 	const openReadScope = async (cwd: string, root: string) => {
 		if (deps.openSessionScope)
@@ -1127,15 +1359,23 @@ export function createCliAcpRuntime(
 					)
 				}
 
-				const probe = await sharedProbe()
+				let probe = await sharedProbe()
 				signal.throwIfAborted()
 				if (closed)
 					throw engineFailure(
 						'connection-closed',
 						'Namzu lost its connection while this conversation was opening. Try again.',
 					)
-				const prefs = await preferencesFor(sessionId, probe, cwd)
-				const primary = prefs?.providers[0]
+				let prefs = await preferencesFor(sessionId, probe, cwd)
+				let primary = prefs?.providers[0]
+				// The saved choice names a provider the first discovery did not find: look again
+				// before opening the conversation on something else.
+				if (primary && !hasProvider(probe, primary.id)) {
+					probe = await probeFor(primary.id)
+					signal.throwIfAborted()
+					prefs = await preferencesFor(sessionId, probe, cwd)
+					primary = prefs?.providers[0]
+				}
 				if (!prefs || !primary) {
 					throw engineFailure(
 						'no-provider',
@@ -1193,17 +1433,20 @@ export function createCliAcpRuntime(
 								),
 							})
 						: undefined
+				const workspace = chatScope?.workspace ?? cwd
 				candidate = await deps.createSession(prefs, probe.detected, {
 					...(chatScope ? { memoryDirectory: chatScope.memoryDirectory } : {}),
 					// What a background command did between prompts rides with the next prompt, as a monitor's events do.
 					jobExitsInInbox: true,
 					...(palEnvironment ? { palEnvironment } : {}),
+					...(runtimeOptions.announce ? { hostName: 'Namzu Desktop' } : {}),
 					// The desktop shows what a turn writes in its Browser and Files panes; the model is told so.
 					...(runtimeOptions.announce && !palEnvironment ? { desktop: true } : {}),
 					// The agent may ask the person a question, and the app draws it as a card. Only the
 					// question tool, its guidance and a tool server's request for input: none of what the
 					// terminal's "somebody is typing" brings with it.
 					...(questionRelay && !palEnvironment ? { questions: true } : {}),
+					...(!palEnvironment && offersPlanApproval() ? { planApproval: true } : {}),
 					// The desktop can save a skill the model drafted: the same tool the terminal has, its
 					// confirmation drawn as a card by the app. Never answered by a permission mode. The
 					// model may also propose a job that runs later; the app draws the whole job on a card
@@ -1252,7 +1495,7 @@ export function createCliAcpRuntime(
 					projectCtx.config.agentSettings !== false
 						? { settingsTools: settingsContext(cwd) }
 						: {}),
-					cwd: chatScope?.workspace ?? cwd,
+					cwd: workspace,
 					sessionId: target.sessionId,
 					...(conversationState
 						? {
@@ -1314,6 +1557,17 @@ export function createCliAcpRuntime(
 					// Computer use, browser windows and image generation, from the host's descriptor and
 					// read live, so a change in Settings applies on the next turn.
 					...capabilityOptionsFromConfig(projectCtx.config, host, liveConfig),
+					...(host === HOSTS.acpDesktop && runtimeOptions.announce
+						? {
+								onComputerStartup: (sessionId, starting) =>
+									announceActivity(sessionId, starting ? 'computer-start' : 'preparing'),
+								onComputerBackend: (sessionId, notice) =>
+									runtimeOptions.announce?.(COMPUTER_BACKEND_NOTIFICATION, {
+										sessionId,
+										...notice,
+									}),
+							}
+						: {}),
 					...(host === HOSTS.acpDesktop && runtimeOptions.observeComputer
 						? {
 								onComputerObservation: (seen: ComputerUseObservation) =>
@@ -1379,6 +1633,7 @@ export function createCliAcpRuntime(
 
 				const record: AcpRuntimeRecord = {
 					cwd,
+					workspace,
 					session: candidate,
 					ownedPal: !!palBinding,
 					...(palBinding
@@ -1406,6 +1661,19 @@ export function createCliAcpRuntime(
 					throw new Error(`ACP session "${sessionId}" was published by another operation.`)
 				}
 				records.set(sessionId, record)
+				const start = record.session.startApprovedProjectServer
+				if (questionRelay && !palEnvironment && start) {
+					record.stopProjectMcpReview = watchProjectMcpApprovals({
+						cwd,
+						profile: projectCtx.selectedProfile,
+						ask: questionRelay.hostQuestion(sessionId),
+						isShadowed: (name) => Object.hasOwn(projectCtx.config.mcpServers ?? {}, name),
+						canAsk: () =>
+							!record.route &&
+							isTrustedAtStateRoot(cwd, record.conversations?.root ?? resolveNamzuHome()),
+						start,
+					})
+				}
 				candidate = undefined
 				conversationState = undefined
 				return record
@@ -1422,8 +1690,22 @@ export function createCliAcpRuntime(
 		return waitForOperation(construction, signal)
 	}
 
-	const gateway: AcpAgentGateway = {
-		load: async (sessionId, requestedCwd) => {
+	// A name an earlier host kept for a conversation that is not open here is written now.
+	if (runtimeOptions.announce) void heldNames.applyStored().catch(() => {})
+
+	async function retryPluginMcpServers(record: AcpRuntimeRecord): Promise<void> {
+		const pending = record.pluginMcpRetries
+		const own = record.mcpRetries
+		record.pluginMcpRetries = undefined
+		record.mcpRetries = undefined
+		await Promise.all([
+			...[...(pending ?? [])].map((name) => record.session.retryPluginMcpServer?.(name)),
+			...[...(own ?? [])].map(([name, spec]) => record.session.retryMcpServer?.(name, spec)),
+		])
+	}
+
+	const prompts = {
+		load: async (sessionId: string, requestedCwd?: string) => {
 			if (!requestedCwd) throw new Error('A project is required to load a conversation.')
 			const root = resolveNamzuHome()
 			const trust = deps.decideTrust({ cwd: requestedCwd, trustFlag: false })
@@ -1438,18 +1720,21 @@ export function createCliAcpRuntime(
 				reading.close()
 			}
 		},
-		prompt: async ({
-			sessionId,
-			prompt,
-			attachments,
-			options,
-			pasted,
-			cwd,
-			onEvent,
-			signal,
-			ask,
-			history,
-		}) => {
+		run: async (
+			{
+				sessionId,
+				prompt,
+				attachments,
+				options,
+				pasted,
+				cwd,
+				onEvent,
+				signal,
+				ask,
+				history,
+			}: Parameters<AcpAgentGateway['prompt']>[0],
+			repeatFailed = false,
+		) => {
 			let record: AcpRuntimeRecord
 			try {
 				record = await ensureSession(sessionId, cwd, signal)
@@ -1457,17 +1742,57 @@ export function createCliAcpRuntime(
 				if (signal.aborted) return { stopReason: 'cancelled' }
 				throw error
 			}
-			if (
-				record.session.imageAttachmentsSupported === false &&
-				attachments?.some((file) => file.type !== 'document')
+			let repeatedMessageId: string | undefined
+			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
+			if (repeatFailed) {
+				const reading = await openReadScope(record.cwd, resolveNamzuHome())
+				try {
+					assertReadTrust(record.cwd, reading.state)
+					const target = await deps.resolveSession(sessionId)
+					await requireWritableConversation(reading.state, target.sessionId, 'try again')
+					const saved = await loadConversationSnapshot(reading.state, target.sessionId)
+					const records = [...saved.records].reverse()
+					const end = records.find(
+						(entry) =>
+							entry.type === 'turn_started' ||
+							entry.type === 'turn_completed' ||
+							entry.type === 'turn_failed' ||
+							entry.type === 'turn_paused' ||
+							entry.type === 'turn_resuming',
+					)
+					if (end?.type !== 'turn_failed' || end.failure?.code === 'abandoned')
+						throw new Error('There is no saved failed message to try again.')
+					const start = records.find(
+						(entry) => entry.type === 'turn_started' && entry.turnId === end.turnId,
+					)
+					if (start?.type !== 'turn_started')
+						throw new Error('There is no saved failed message to try again.')
+					// A retry turn starts without another user row. Its origin links to the same message.
+					const origin =
+						start.origin?.protocol === 'desktop' ? start.origin.externalTurnId : undefined
+					const messageId = origin?.startsWith('retry:')
+						? origin.slice('retry:'.length)
+						: start.userMessageId
+					const last = saved.messages.find(
+						(message) => message.id === messageId && message.role === 'user' && !message.source,
+					)
+					if (last?.role !== 'user')
+						throw new Error('There is no saved failed message to try again.')
+					repeatedMessageId = messageId
+					prompt = last.content ?? ''
+					requiredAttachments = last.attachments
+				} finally {
+					reading.close()
+				}
+			}
+			const mediaKinds = requiredAttachments?.map((file) =>
+				file.type === 'stored' ? file.kind : (file.type ?? 'image'),
 			)
+			if (record.session.imageAttachmentsSupported === false && mediaKinds?.includes('image'))
 				throw new Error(
 					'This model cannot receive images. Choose a model that supports images before sending this attachment.',
 				)
-			if (
-				record.session.documentAttachmentsSupported === false &&
-				attachments?.some((file) => file.type === 'document')
-			)
+			if (record.session.documentAttachmentsSupported === false && mediaKinds?.includes('document'))
 				throw new Error(
 					'This model cannot receive documents. Choose a model that supports documents before sending this attachment.',
 				)
@@ -1483,8 +1808,9 @@ export function createCliAcpRuntime(
 			let liveInbox: LivePromptInbox | undefined
 			let liveTurn: { mode: PermissionMode } | undefined
 			// A conversation with no name is asked for one beside each turn until it has one.
-			if (prompt.trim().length > 0) titleFeed?.expect(sessionId, prompt)
+			if (!repeatFailed && prompt.trim().length > 0) titleFeed?.expect(sessionId, prompt)
 			const routedEvent = (event: SessionEvent): void => {
+				if (event.type === 'turn_started') record.lastTurnId = event.turnId
 				if (
 					event.type === 'turn_completed' ||
 					event.type === 'turn_failed' ||
@@ -1495,12 +1821,17 @@ export function createCliAcpRuntime(
 				activeRecord = record
 				try {
 					onEvent(event)
+					observeActivity(sessionId, event)
 				} finally {
 					activeRecord = outer
 				}
 				try {
 					contextTracker.observe(sessionId, event)
-					runtimeOptions.observeEvent?.(sessionId, event)
+					runtimeOptions.observeEvent?.(
+						sessionId,
+						event,
+						record.conversations?.paths.sessionLog({ sessionId: asSessionId(sessionId) }),
+					)
 					titleFeed?.observe(sessionId, event)
 				} catch {
 					/* An observer is a view of the turn, never part of it. */
@@ -1508,6 +1839,8 @@ export function createCliAcpRuntime(
 			}
 			record.route = routedEvent
 			try {
+				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
+					await retryPluginMcpServers(record)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
 				let settledHistory: readonly Message[] | undefined
@@ -1529,7 +1862,7 @@ export function createCliAcpRuntime(
 						sessionId,
 						...(teammate ? { teammate } : {}),
 						...(request.signal ? { signal: request.signal } : {}),
-						toolCalls: await withPreviews(request.toolCalls, [record.cwd], {
+						toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
 							askEveryCall: request.screenConsent === true,
 							computer: (call) =>
 								record.session.describeComputerUseCall?.(call.name, call.input) ??
@@ -1568,12 +1901,32 @@ export function createCliAcpRuntime(
 					previous: previousSentAt(history as Message[]),
 				})
 				const userMessage: Message = timeNote ? { ...pastedMessage, timeNote } : pastedMessage
-				const messages = [...(history as Message[]), userMessage]
+				// The kernel already reads the durable conversation for a fresh turn.
+				const messages = repeatFailed ? [] : [...(history as Message[]), userMessage]
 				const settings = validateComposerSendSettings(
 					options,
 					record.session,
 					record.ownedPal ? 'auto' : 'prompt',
 				)
+				if (settings.speed) {
+					const speed = await fastModeVerdict(
+						record.provider,
+						record.model,
+						await fastModeOptionsFor(
+							{
+								providerId: record.provider,
+								modelSummary: record.model,
+								speedTiersFor: record.session.speedTiersFor,
+								reasoningSettled: record.session.reasoningSettled,
+							},
+							settings.speed,
+						),
+					)
+					if (!speed.ok)
+						throw new Error(
+							'This speed is unavailable for the selected model. Choose Standard speed.',
+						)
+				}
 				assertModeAllowed(record, settings.permissionMode)
 				// A classifier that stops being trusted drops the rest of this turn to
 				// asking, which the person sees as the approval prompts they now get.
@@ -1614,6 +1967,7 @@ export function createCliAcpRuntime(
 				undoNotes.delete(sessionId)
 				// A conversation's name being saved holds its log for a moment; the turn goes after it.
 				await titleFeed?.saved(sessionId)
+				await heldNames.settled(sessionId)
 				// A conversation picked up after its prompt cache lapsed is re-read at full
 				// price anyway: old tool results can go now. Read before this turn's calls.
 				const staleResults = record.session.clearStaleResultsAfterIdle
@@ -1633,6 +1987,9 @@ export function createCliAcpRuntime(
 					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
 					// The words the person sent: a target such as +500k is read from these only.
 					typedInput: prompt,
+					...(repeatedMessageId
+						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
+						: {}),
 					currentPermissionMode: () => turn.mode,
 					// A run of answers with no verdict ends the turn in the kernel, and the
 					// refusal on each held-back call's card says the turn was stopped (the
@@ -1650,6 +2007,7 @@ export function createCliAcpRuntime(
 					// The screen question is the person's yes on its own card, never a standing one;
 					// every other question goes to the app as a card of its own.
 					...onQuestionOf(sessionId, ask, signal),
+					...planOptionsOf(sessionId, record, signal),
 					...(monitorSnapshot.text ? { hostContext: () => [monitorSnapshot.text as string] } : {}),
 					...(inputInbox
 						? {
@@ -1677,7 +2035,11 @@ export function createCliAcpRuntime(
 						stopReason = signal.aborted ? 'cancelled' : 'error'
 						if (event.kind === 'error' && !signal.aborted) failureMessage = event.message
 						if (event.kind === 'paused') {
-							record.retrySettings = { ...original, turnId: event.turnId }
+							record.retrySettings = {
+								...original,
+								turnId: event.turnId,
+								settings: { ...settings, permissionMode: turn.mode },
+							}
 							// A browser with no window is closed so `namzu browser login` can take its profile.
 							const browser = record.session.browser
 							if (event.handoff && browser?.status().headless && browser.status().where !== 'pane')
@@ -1698,9 +2060,13 @@ export function createCliAcpRuntime(
 				liveInbox?.close()
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
 				if (record.route === routedEvent) record.route = undefined
-				void titleFeed?.flush(sessionId)
+				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
+	}
+	const gateway: AcpAgentGateway = {
+		load: prompts.load,
+		prompt: (request) => prompts.run(request),
 		retry: async ({ sessionId, turnId, checkpointId, options, cwd, signal, onEvent, ask }) => {
 			const record = await ensureSession(sessionId, cwd, signal)
 			if (!record.conversations || !record.session.resumePaused)
@@ -1753,13 +2119,22 @@ export function createCliAcpRuntime(
 				activeRecord = record
 				try {
 					onEvent(event)
+					observeActivity(sessionId, event)
 				} finally {
 					activeRecord = outer
 				}
 			}
 			record.route = routedEvent
-			if (!handoff) retriedOn.set(turnId, { provider: record.provider, model: record.model })
+			const turn = { mode: settings.permissionMode }
+			record.liveMode = turn
+			if (!handoff)
+				retriedOn.set(turnId, {
+					provider: record.provider,
+					model: record.model,
+				})
 			try {
+				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
+					await retryPluginMcpServers(record)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
 				const undoNote = undoNotes.get(sessionId)?.join('\n\n')
@@ -1774,6 +2149,7 @@ export function createCliAcpRuntime(
 					...(note ? { systemNote: note } : {}),
 					signal,
 					permissionMode: settings.permissionMode,
+					currentPermissionMode: () => turn.mode,
 					...(record.ownedPal
 						? { assertExecutionAllowed: () => assertRetryComputer(record, original) }
 						: {}),
@@ -1784,12 +2160,13 @@ export function createCliAcpRuntime(
 						...(settings.effort ? { effort: settings.effort } : {}),
 					},
 					...onQuestionOf(sessionId, ask, signal),
+					...planOptionsOf(sessionId, record, signal),
 					onPermission: async (request) => {
 						const teammate = record.session.teammateAsking?.(request)
 						const outcome = await ask({
 							sessionId,
 							...(teammate ? { teammate } : {}),
-							toolCalls: await withPreviews(request.toolCalls, [record.cwd], {
+							toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
 								askEveryCall: request.screenConsent === true,
 								computer: (call) =>
 									record.session.describeComputerUseCall?.(call.name, call.input) ??
@@ -1812,7 +2189,11 @@ export function createCliAcpRuntime(
 					if (event.kind === 'done') stopReason = event.stopReason
 					if (event.kind === 'paused') {
 						stopReason = 'paused'
-						record.retrySettings = { ...original, turnId: event.turnId, settings }
+						record.retrySettings = {
+							...original,
+							turnId: event.turnId,
+							settings: { ...settings, permissionMode: turn.mode },
+						}
 					}
 					if (event.kind === 'error') {
 						stopReason = 'error'
@@ -1827,6 +2208,7 @@ export function createCliAcpRuntime(
 				}
 			} finally {
 				if (record.route === routedEvent) record.route = undefined
+				if (record.liveMode === turn) record.liveMode = undefined
 			}
 		},
 	}
@@ -1911,6 +2293,50 @@ export function createCliAcpRuntime(
 		})
 		return turn
 	}
+	const mutateHistory = async <T>(
+		sessionId: string,
+		requestedCwd: string,
+		scope: CliSessionScope,
+		run: (store: FileCheckpointStore, current: Awaited<ReturnType<typeof admitUndo>>) => Promise<T>,
+	): Promise<T> => {
+		const admitted = await admitUndo(sessionId, requestedCwd, scope)
+		if (undoing.has(sessionId)) throw new Error('Wait for the undo to finish.')
+		// Claimed before any further await, so no prompt can start under the undo.
+		undoing.add(sessionId)
+		try {
+			// Looked up again: a prompt may have opened the conversation since admission.
+			const current = { ...admitted, record: records.get(sessionId) }
+			const { record, binding } = current
+			if (binding?.pal.paused) throw new Error('This Pal is paused.')
+			if (record?.route || selecting.has(sessionId) || constructing.has(sessionId))
+				throw new Error('Wait for the current reply to finish before undoing.')
+			if (record?.session.jobs?.().some((job) => job.status === 'running'))
+				throw new Error('A background command is still running. Stop it before undoing.')
+			if (binding && (await deps.palRuntime?.())?.busy(binding.pal.id))
+				throw new Error('Wait for this Pal’s current work to settle before undoing.')
+			return await withUndoStore(current, scope, (store) => run(store, current))
+		} finally {
+			undoing.delete(sessionId)
+		}
+	}
+	const noteFileChanges = async (
+		current: Awaited<ReturnType<typeof admitUndo>>,
+		changed: readonly string[],
+		action: string,
+	) => {
+		if (changed.length === 0) return
+		await current.record?.session.markFilesChanged?.(changed)
+		const shown = changed.slice(0, 20).map((path) => relative(current.cwd, path) || path)
+		const more = changed.length - shown.length
+		undoNotes.set(current.sessionId, [
+			...(undoNotes.get(current.sessionId) ?? []),
+			[
+				`The operator ${action}. These files changed outside your tools, so what you remember of them may be stale. Read a file again before you edit it:`,
+				...shown.map((path) => `- ${path}`),
+				...(more > 0 ? [`- and ${more} more`] : []),
+			].join('\n'),
+		])
+	}
 	const turnUndo: CliTurnUndo = {
 		status: async (sessionId, requestedCwd, scope, turnIds) => {
 			const admitted = await admitUndo(sessionId, requestedCwd, scope)
@@ -1924,72 +2350,73 @@ export function createCliAcpRuntime(
 				store.previewUndo(turnId, { alsoUndoLater: options?.alsoUndoLater === true }),
 			)
 		},
-		undo: async (sessionId, requestedCwd, scope, request) => {
+		redoPreview: async (sessionId, requestedCwd, scope, turnId) => {
 			const admitted = await admitUndo(sessionId, requestedCwd, scope)
-			if (undoing.has(sessionId)) throw new Error('Wait for the undo to finish.')
-			// Claimed before any further await, so no prompt can start under the undo.
-			undoing.add(sessionId)
-			try {
-				// Looked up again: a prompt may have opened the conversation since admission.
-				const current = { ...admitted, record: records.get(sessionId) }
-				const { record, binding } = current
-				if (binding?.pal.paused) throw new Error('This Pal is paused.')
-				if (record?.route || selecting.has(sessionId) || constructing.has(sessionId))
-					throw new Error('Wait for the current reply to finish before undoing.')
-				if (record?.session.jobs?.().some((job) => job.status === 'running'))
-					throw new Error('A background command is still running. Stop it before undoing.')
-				if (binding && (await deps.palRuntime?.())?.busy(binding.pal.id))
-					throw new Error('Wait for this Pal’s current work to settle before undoing.')
-				return await withUndoStore(current, scope, async (store): Promise<TurnUndoResult> => {
-					const outcome = await store.undo(request.turnId, {
-						planToken: request.planToken,
-						...(request.resolutions ? { resolutions: request.resolutions } : {}),
-						...(request.alsoUndoLater ? { alsoUndoLater: true } : {}),
-						by: 'desktop',
-					})
-					if (outcome.kind === 'plan-changed')
-						return {
-							turnId: request.turnId,
-							status: 'plan-changed',
-							files: {},
-							replan: outcome.plan,
-						}
-					if (outcome.changed.length > 0) {
-						// The model's picture of these files is wrong now: refuse its next
-						// edit until it reads them again, and tell it why in plain words.
-						await record?.session.markFilesChanged?.(outcome.changed)
-						const shown = outcome.changed
-							.slice(0, 20)
-							.map((path) => relative(current.cwd, path) || path)
-						const more = outcome.changed.length - shown.length
-						// Two undos before the next prompt: the model hears about both.
-						undoNotes.set(sessionId, [
-							...(undoNotes.get(sessionId) ?? []),
-							[
-								'The operator undid the file changes of an earlier reply. These files were put back or removed outside your tools, so what you remember of them may be stale. Read a file again before you edit it:',
-								...shown.map((path) => `- ${path}`),
-								...(more > 0 ? [`- and ${more} more`] : []),
-							].join('\n'),
-						])
-					}
-					return {
-						turnId: outcome.turnId,
-						status: outcome.status,
-						files: outcome.files,
-						later: outcome.later,
-						copies: outcome.copies,
-					}
-				})
-			} finally {
-				undoing.delete(sessionId)
-			}
+			return withUndoStore(admitted, scope, (store) => store.previewRedo(turnId))
 		},
+		rewind: async (sessionId, cwd, scope, userOrdinal, expectedText) =>
+			mutateHistory(sessionId, cwd, scope, async (store, current) => {
+				if (current.binding) throw new Error('A Pal conversation cannot be rewound here.')
+				if ((await readConversationFacts(scope, asSessionId(sessionId)))?.activeTurn)
+					throw new Error('Wait for the current reply to finish before restoring files.')
+				const history = await loadConversation(scope, asSessionId(sessionId))
+				const prompt = history.filter((message) => message.role === 'user')[userOrdinal]
+				if (!prompt || prompt.content !== expectedText)
+					throw new Error('The selected prompt has changed. Open the conversation again.')
+				const turns = store.list({ includeSkipped: true, includeUnavailable: true })
+				const placed = placeTurns(turns, durableUsers(history))
+				const index = restoreStart(userOrdinal, turns, placed)
+				if (turns.some((turn) => !placed.has(turn.turnId)))
+					throw new Error('Some file changes could not be matched to a prompt.')
+				if (index === undefined) return { changed: 0, kept: 0, uncovered: false }
+				const report = await store.restore(index, { allowEmpty: true })
+				const changed = [...report.restored, ...report.removed]
+				await noteFileChanges(current, changed, 'restored files to before an earlier prompt')
+				return {
+					changed: changed.length,
+					kept: new Set([
+						...report.conflicts.map((conflict) => conflict.path),
+						...report.failed,
+						...report.notCovered.map((file) => file.path),
+					]).size,
+					uncovered: report.uncoveredShell,
+				}
+			}),
+		undo: (sessionId, cwd, scope, request) =>
+			mutateHistory(sessionId, cwd, scope, async (store, current): Promise<TurnUndoResult> => {
+				const outcome = request.redo
+					? await store.redo(request.turnId, request.planToken)
+					: await store.undo(request.turnId, { ...request, by: 'desktop' })
+				if (outcome.kind === 'plan-changed')
+					return { turnId: request.turnId, status: 'plan-changed', files: {}, replan: outcome.plan }
+				await noteFileChanges(
+					current,
+					outcome.changed,
+					request.redo
+						? 'redid the file changes of an earlier reply'
+						: 'undid the file changes of an earlier reply',
+				)
+				return {
+					turnId: outcome.turnId,
+					status: outcome.status,
+					files: outcome.files,
+					later: outcome.later,
+					copies: outcome.copies,
+				}
+			}),
 	}
 
 	return {
 		gateway,
+		repeatFailedPrompt: (request) => prompts.run(request, true),
 		presenter,
 		turnUndo,
+		holdName: (sessionId, title) => {
+			const record = records.get(sessionId)
+			if (!record?.conversations || record.route === undefined) return false
+			heldNames.hold(sessionId, { title, cwd: record.cwd })
+			return true
+		},
 		suggestCommitMessage: async (sessionId, request, signal) => {
 			const side = records.get(sessionId)?.session.sideModel
 			if (!side) return undefined
@@ -2003,12 +2430,28 @@ export function createCliAcpRuntime(
 				timing: 'beside-turn',
 			})
 		},
+		askSideChat: async (sessionId, question, turns, history, signal) => {
+			const record = records.get(sessionId)
+			const sideModel = record?.session.sideModel
+			if (!record || !sideModel || signal.aborted) return undefined
+			record.lastTurnId ??= generateTurnId()
+			return askSideQuestion({
+				sideModel,
+				sessionId: asSessionId(sessionId),
+				turnId: record.lastTurnId,
+				question,
+				turns,
+				history,
+				signal,
+			})
+		},
 		answerQuestion: (sessionId, requestId, answer) => {
 			if (closed) throw new Error('The connection is closed.')
 			if (!questionRelay || !records.has(sessionId))
 				throw new Error('This question is no longer open.')
-			if (!questionRelay.answer(sessionId, requestId, answer))
-				throw new Error('This question is no longer open.')
+			const result = questionRelay.answer(sessionId, requestId, answer)
+			if (!result) throw new Error('This question is no longer open.')
+			return result === true ? undefined : result
 		},
 		revokeBrowserGrant: (sessionId, app) => {
 			if (closed) throw new Error('The connection is closed.')
@@ -2023,8 +2466,7 @@ export function createCliAcpRuntime(
 			if (!turn) return { mode, applied: 'next-message' }
 			// The turn reads its mode at every decision; the log and the model hear of the change
 			// before a call is decided under it.
-			turn.mode = mode
-			await record.session.setPermissionMode?.(mode)
+			await applyPermissionMode(record, turn, mode)
 			return { mode, applied: 'now' }
 		},
 		liveInputStatus: async (sessionId, scopeId, scope) => {
@@ -2193,9 +2635,9 @@ export function createCliAcpRuntime(
 				throw new Error('Invalid conversation id.')
 			if (typeof model !== 'string' || !model.trim() || model.length > 400)
 				throw new Error('Invalid model.')
-			const probe = await sharedProbe()
+			const probe = await probeFor(provider)
 			const detected = probe.detected.find(({ entry }) => entry.id === provider)
-			if (!detected) throw new Error('This provider is not configured. Set it up in Namzu first.')
+			if (!detected) throw providerMissing(provider)
 			const preferences = await preferencesFor(sessionId, probe)
 			const record = sessionId ? records.get(sessionId) : undefined
 			const workflowsOff = hypermodeRefusal(
@@ -2207,11 +2649,26 @@ export function createCliAcpRuntime(
 				: bootstrapCtx.config.hypermode === true
 					? { hypermodeDefault: true as const }
 					: {}
+			const live = record?.provider === provider && record.model === model ? record : undefined
+			let advertised = live?.session.speedTiersFor?.(model)
+			// Subscription tiers are confirmed by the account's model listing.
+			if (provider === 'codex' && advertised === undefined) {
+				const listing = await (deps.describeModels ?? describeProviderModels)(
+					detected.entry.id,
+					detected,
+					catalogueController.signal,
+				)
+				if (listing.kind === 'ok')
+					advertised = listing.models.find(({ id }) => id === model)?.speedTiers
+			}
+			const speedTiers = await describeSpeedTiers(provider, model, advertised)
+			if (closed) throw new Error('The connection is closed.')
 			// The running session answers only for the model it runs on, which can lag its Pal's.
-			if (record && record.provider === provider && record.model === model) {
+			if (live) {
 				return {
-					effortLevels: record.session.reasoningEffortLevels,
-					effortDefault: record.session.reasoningEffortDefault,
+					effortLevels: live.session.reasoningEffortLevels,
+					effortDefault: live.session.reasoningEffortDefault,
+					speedTiers,
 					...workflowsOff,
 				}
 			}
@@ -2234,6 +2691,7 @@ export function createCliAcpRuntime(
 			return {
 				effortLevels: result.effortLevels,
 				effortDefault: result.effortDefault,
+				speedTiers,
 				...workflowsOff,
 				...(result.notice
 					? {
@@ -2289,6 +2747,22 @@ export function createCliAcpRuntime(
 					...(mcpFailures.get(key) ?? []),
 					...[...pluginFailed].map(([name, reason]) => ({ name, reason })),
 				],
+			}
+		},
+		retryPluginMcpServer: (requestedCwd, name) => {
+			const key = mcpKey(requestedCwd)
+			for (const record of records.values()) {
+				if (record.ownedPal || mcpKey(record.cwd) !== key) continue
+				record.pluginMcpRetries ??= new Set()
+				record.pluginMcpRetries.add(name)
+			}
+		},
+		retryMcpServer: (requestedCwd, name, spec) => {
+			const key = mcpKey(requestedCwd)
+			for (const record of records.values()) {
+				if (record.ownedPal || mcpKey(record.cwd) !== key) continue
+				record.mcpRetries ??= new Map()
+				record.mcpRetries.set(name, spec)
 			}
 		},
 		syncPluginServers: (requestedCwd) => {
@@ -2409,10 +2883,10 @@ export function createCliAcpRuntime(
 			if (closed) throw new Error('The connection is closed.')
 			if (sessionId !== undefined && !isEntityId(sessionId, 'session'))
 				throw new Error('Invalid conversation id.')
-			const probe = await sharedProbe()
+			const probe = await probeFor(provider)
 			if (closed) throw new Error('The connection is closed.')
 			const detected = probe.detected.find(({ entry }) => entry.id === provider)
-			if (!detected) throw new Error('This provider is not configured. Set it up in Namzu first.')
+			if (!detected) throw providerMissing(provider)
 			let request = catalogueRequests.get(provider)
 			if (!request) {
 				request = (deps.describeModels ?? describeProviderModels)(
@@ -2444,11 +2918,13 @@ export function createCliAcpRuntime(
 				throw new Error('Wait for this conversation to finish connecting.')
 			selecting.add(sessionId)
 			try {
-				const probe = await sharedProbe()
+				const probe = await probeFor(provider)
 				if (closed) throw new Error('The connection is closed.')
 				const detected = probe.detected.find(({ entry }) => entry.id === provider)
-				if (!detected) throw new Error('This provider is not configured. Set it up in Namzu first.')
+				if (!detected) throw providerMissing(provider)
 				const selectedModel = model ?? detected.entry.defaultModel
+				if (detected.customEndpoint && !detected.customEndpoint.models.includes(selectedModel))
+					throw new Error('Choose one of the models configured for this endpoint.')
 				if (!isOfferableModel(provider, selectedModel))
 					throw new Error('This model has no supported wire format. Choose a listed model.')
 				if (!canSelectModel(detected.entry, detected.apiKey, selectedModel))
@@ -2480,6 +2956,7 @@ export function createCliAcpRuntime(
 					contextReads.delete(sessionId)
 					contextTracker.forget(sessionId)
 					try {
+						existing.stopProjectMcpReview?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -2533,6 +3010,7 @@ export function createCliAcpRuntime(
 					contextReads.delete(sessionId)
 					contextTracker.forget(sessionId)
 					try {
+						existing.stopProjectMcpReview?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -2597,6 +3075,18 @@ export function createCliAcpRuntime(
 				gathering,
 			})
 		},
+		liveAgents: (sessionId) =>
+			records
+				.get(sessionId)
+				?.session.subagents?.getSnapshot()
+				.filter((child) => !child.replayed) ?? [],
+		stopAgent: (sessionId, childSessionId) => {
+			const session = records.get(sessionId)?.session
+			const child = session?.subagents
+				?.getSnapshot()
+				.find((child) => !child.replayed && child.sessionId === childSessionId)
+			return child ? (session?.stopSubagent?.(child.viewId) ?? false) : false
+		},
 		jobs: (sessionId) => records.get(sessionId)?.session.jobs?.() ?? [],
 		readJob: (sessionId, jobId) => {
 			const session = records.get(sessionId)?.session
@@ -2615,10 +3105,13 @@ export function createCliAcpRuntime(
 			pluginOverrides.clear()
 			catalogueController.abort(new Error('The connection is closed.'))
 			const owned = [...records.values()]
+			// A name chosen during a reply that never finished is written now, or stays in the file.
+			await Promise.allSettled([...records.keys()].map((id) => heldNames.release(id)))
 			records.clear()
 			const results = await Promise.allSettled(
 				owned.map(async (record) => {
 					try {
+						record.stopProjectMcpReview?.()
 						await record.session.close()
 					} finally {
 						if (record.conversations) closeSessions(record.conversations)
@@ -2688,7 +3181,8 @@ export function handoffWindow(browser: {
 export function desktopServerExtensions(
 	runtime: CliAcpRuntime,
 	cwd: string,
-	server: Pick<ACPServer, 'getSessionCwd' | 'retrySession'>,
+	server: Pick<ACPServer, 'getSessionCwd' | 'retrySession'> &
+		Partial<Pick<ACPServer, 'runHostPrompt'>>,
 	palInboxStart?: CliPalInboxStarter,
 	terminals?: Pick<TerminalHost, 'extensions'>,
 	limits?: Pick<LimitsFeed, 'refresh'>,
@@ -2696,6 +3190,8 @@ export function desktopServerExtensions(
 	browserPane?: Pick<AcpPaneLink, 'extensions'>,
 	notify?: (method: string, params: Record<string, unknown>) => void,
 ): Readonly<Record<string, (params: Record<string, unknown>) => unknown>> {
+	const runHostPrompt = server.runHostPrompt?.bind(server)
+	const repeatFailedPrompt = runtime.repeatFailedPrompt
 	return {
 		...createDesktopHostExtensions(
 			runtime,
@@ -2708,6 +3204,9 @@ export function desktopServerExtensions(
 			limits,
 			undefined,
 			notify,
+			runHostPrompt && repeatFailedPrompt
+				? (id, options) => runHostPrompt(id, options, repeatFailedPrompt)
+				: undefined,
 		),
 		...terminals?.extensions,
 		// What the app says about the agent's tab in its Browser pane. Always listed, so the app
@@ -2792,6 +3291,7 @@ export async function runAcpCommand(
 		process.stderr.write(`${refusal}\n`)
 		return 1
 	}
+	const startExtensions = desktop && env.NAMZU_DESKTOP_SAFE_START !== '1'
 	const transport = new ServerStdioTransport()
 	// Desktop only: how full each conversation is, and when it is being compacted.
 	// The shared bridge carries neither, so the host announces them itself.
@@ -2847,8 +3347,8 @@ export async function runAcpCommand(
 				: {}),
 			...(usageFeed
 				? {
-						observeEvent: (id, event) => {
-							usageFeed.observe(id, event)
+						observeEvent: (id, event, logPath) => {
+							usageFeed.observe(id, event, logPath)
 							if (event.type === 'turn_completed' || event.type === 'turn_failed')
 								void limitsFeed?.noteTurnEnd()
 							announceOutcome(id, event, announce)
@@ -2908,13 +3408,14 @@ export async function runAcpCommand(
 						process.cwd(),
 						{
 							getSessionCwd: (id) => server.getSessionCwd(id),
+							runHostPrompt: (id, options, run) => server.runHostPrompt(id, options, run),
 							retrySession: (id, turnId, checkpointId, options) =>
 								server.retrySession(id, turnId, checkpointId, options),
 						},
 						palInboxStart,
 						terminals,
 						limitsFeed,
-						undefined,
+						startExtensions ? undefined : {},
 						paneLink,
 						announce,
 					),
@@ -2923,7 +3424,7 @@ export async function runAcpCommand(
 	})
 
 	await server.start()
-	if (desktop) {
+	if (startExtensions) {
 		startDesktopExtensions((method, params) => {
 			if (announcing) void transport.send({ jsonrpc: '2.0', method, params })
 		})
@@ -2936,6 +3437,16 @@ export async function runAcpCommand(
 	// otherwise written only on a graceful exit: write it once the first
 	// requests have been answered so the next start is warm either way.
 	flushCompileCacheWhenIdle()
+	const scheduler =
+		desktop && env.NAMZU_DESKTOP_SCHEDULER === '1' && env.NAMZU_DESKTOP_SAFE_START !== '1'
+			? import('./desktop-scheduler.js')
+					.then(({ startDesktopScheduler }) => startDesktopScheduler(ctx.config))
+					.catch((error: unknown) => {
+						cliLogger().warn('could not start Desktop scheduler', {
+							'exception.message': String(error),
+						})
+					})
+			: undefined
 	try {
 		// Held open until stdin ends. The client owns the lifetime — it spawned
 		// this process — so there is no idle timeout to get wrong.
@@ -2954,7 +3465,8 @@ export async function runAcpCommand(
 		paneLink?.close('The app closed its connection to this engine.')
 		usageFeed?.close()
 		try {
-			if (desktop) await stopDesktopExtensions()
+			await (await scheduler)?.()
+			if (startExtensions) await stopDesktopExtensions()
 			await terminals?.close()
 			await palInboxStart?.close()
 		} finally {

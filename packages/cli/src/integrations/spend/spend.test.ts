@@ -8,6 +8,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import stringWidth from 'string-width'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
@@ -353,7 +354,9 @@ describe('the view reconciles with what each conversation shows', () => {
 		const summed = perConversation.reduce((s, t) => s + t.estimatedCostUsd, 0)
 		const summedTokens = perConversation.reduce((s, t) => s + t.tokens, 0)
 
-		expect(report.totals.conversations).toBe(files.length)
+		expect(report.totals.conversations).toBe(
+			files.filter((file) => !file.includes('/subagents/')).length,
+		)
 		expect(report.totals.estimatedCostUsd).toBeCloseTo(summed, 9)
 		expect(report.totals.tokens).toBe(summedTokens)
 		expect(report.totals.estimatedCostUsd).toBeCloseTo(rawSettledCost(files), 9)
@@ -421,6 +424,46 @@ describe('the view reconciles with what each conversation shows', () => {
 		expect(text).toMatch(/Total: .*at least \$9\.44/)
 	})
 
+	it.each([72, 120])('aligns Unicode model rows at %i columns', async (columns) => {
+		writeReconciliationSet()
+		const { ledger } = await refreshLedger({ home })
+		const report = buildSpendReport({
+			ledger,
+			clock: clockAt('2026-11-12T12:00:00.000Z'),
+			days: WIDE,
+		})
+		const model = report.models[0]
+		if (!model) throw new Error('Expected a model in the report')
+		const models = ['Çağrı 🧑‍💻 東京', 'Longer display label 東京', 'A'].map((name) => ({
+			...model,
+			model: name,
+			provider: null,
+			priceKnown: true,
+			unpricedTokens: 0,
+			estimatedCostUsd: 0.5,
+		}))
+		const lines = renderSpend({ ...report, models }, columns).split('\n')
+		// A narrow width splits the columns into groups; the one holding the cost column
+		// is the one this checks (its heading and every model row).
+		const start = lines.findIndex((line) => /^ {2}Model\b/.test(line))
+		expect(start).toBeGreaterThanOrEqual(0)
+		const first = lines.findIndex((line, i) => i > start && line.includes('$0.50'))
+		expect(first).toBeGreaterThan(0)
+		const head = lines
+			.slice(0, first)
+			.map((line) => line.includes('Est. cost'))
+			.lastIndexOf(true)
+		expect(head).toBeGreaterThanOrEqual(0)
+		const rows = [lines[head] as string, ...lines.slice(first, first + models.length)]
+		const costColumn = rows.map((line, index) => {
+			const value = index === 0 ? 'Est. cost' : '$0.50'
+			expect(line).toContain(value)
+			return stringWidth(line.slice(0, line.indexOf(value)))
+		})
+		expect(new Set(costColumn).size).toBe(1)
+		for (const row of rows) expect(stringWidth(row)).toBeLessThanOrEqual(columns)
+	})
+
 	it('calls a route local only when the catalogue says it bills nothing per token', async () => {
 		writeSession(home, {
 			turns: [
@@ -463,7 +506,9 @@ describe('the view reconciles with what each conversation shows', () => {
 		const text = renderSpend(report)
 		expect(text).toMatch(/llama \(ollama\).*not billed \(local\)/)
 		expect(text).toMatch(/some-free-model \(zen\).*price not known/)
-		expect(text).toContain('Which subscription or free quota paid for a call is not recorded')
+		expect(text).toContain(
+			'Tokens covered by a recorded subscription route are included in your plan',
+		)
 	})
 
 	it('counts conversations run through an outside engine and says billing is not recorded', async () => {
@@ -1021,12 +1066,12 @@ describe('reading logs in bounded pieces', () => {
 					key,
 					{
 						...session,
-						rows: session.rows.map((r: readonly number[]) => [
+						rows: session.rows.map((r) => [
 							...r.slice(0, 2),
 							JSON.stringify(l.models.list[r[2]]),
 							...r.slice(3),
 						]),
-						open: session.open.map((r: readonly number[]) => [
+						open: session.open.map((r) => [
 							...r.slice(0, 2),
 							JSON.stringify(l.models.list[r[2]]),
 							...r.slice(3),
@@ -1113,9 +1158,9 @@ describe('what a person reads', () => {
 		const text = renderSpend(
 			buildSpendReport({ ledger, clock: clockAt('2026-11-12T00:00:00.000Z'), days: 7 }),
 		)
-		expect(text).toContain('7e4d6')
-		expect(text).toContain('ee55e2')
-		expect(text).not.toMatch(/^01a1cecb\b/m)
+		// the whole id, so it can be handed to `exec -r` or `archive add`
+		expect(text).toContain('01a1cecb-22ca-7053-b069-cd0f98e7e4d6 api')
+		expect(text).toContain('01a1cecb-2bff-77dc-9305-b76897ee55e2 api')
 	})
 
 	it('says when spend sits on days after today, instead of leaving it unexplained', async () => {
@@ -1132,4 +1177,64 @@ describe('what a person reads', () => {
 		expect(report.totals.tokens).toBe(11)
 		expect(report.notes.some((n) => n.includes('after today'))).toBe(true)
 	})
+})
+
+it.each([54, 132])('aligns spend columns by display width at %i columns', async (columns) => {
+	const labels = ['İş 🤖 漢', 'A narrow model name']
+	for (const model of labels) {
+		writeSession(home, {
+			turns: [
+				{
+					model,
+					startAt: '2026-11-10T08:00:00.000Z',
+					calls: [{ at: '2026-11-10T08:01:00.000Z', prompt: 123, completion: 0, costUsd: 0.25 }],
+					endAt: '2026-11-10T08:02:00.000Z',
+				},
+			],
+		})
+	}
+	const report = await buildCostReport(7, { home, clock: clockAt('2026-11-12T12:00:00.000Z') })
+	const lines = renderSpend(report, columns).split('\n')
+	const heading = lines.findIndex((line) => /^ {2}Model\s+Tokens/.test(line))
+	expect(heading).toBeGreaterThanOrEqual(0)
+	const [header, ...rows] = lines.slice(heading, heading + 3)
+	expect(rows.some((row) => row.includes('İş 🤖 漢'))).toBe(true)
+	const tokenEnd = (line: string, token: string) =>
+		stringWidth(line.slice(0, line.indexOf(token) + token.length))
+	expect(rows.map((row) => tokenEnd(row, '123'))).toEqual([
+		tokenEnd(header as string, 'Tokens'),
+		tokenEnd(header as string, 'Tokens'),
+	])
+	expect(Math.max(...rows.map((row) => stringWidth(row)))).toBeLessThanOrEqual(columns)
+})
+
+it('reports subscription tokens separately from metered calls in the same conversation', async () => {
+	writeSession(home, {
+		turns: [
+			{
+				model: 'plan-model',
+				servingProvider: 'codex',
+				startAt: '2026-11-10T08:00:00.000Z',
+				calls: [
+					{ at: '2026-11-10T08:01:00.000Z', prompt: 90, completion: 10, costUsd: 0, included: 100 },
+				],
+				endAt: '2026-11-10T08:02:00.000Z',
+			},
+			{
+				model: 'metered-model',
+				servingProvider: 'openai',
+				startAt: '2026-11-10T08:03:00.000Z',
+				calls: [{ at: '2026-11-10T08:04:00.000Z', prompt: 20, completion: 1, costUsd: 0.25 }],
+				endAt: '2026-11-10T08:05:00.000Z',
+			},
+		],
+	})
+	const report = await buildCostReport(7, { home, clock: clockAt('2026-11-12T12:00:00.000Z') })
+	expect(report.totals).toMatchObject({
+		tokens: 121,
+		includedTokens: 100,
+		unpricedTokens: 0,
+		estimatedCostUsd: 0.25,
+	})
+	expect(renderSpend(report)).toContain('$0.25 + 100 tokens included in your plan')
 })

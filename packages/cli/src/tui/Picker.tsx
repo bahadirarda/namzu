@@ -20,16 +20,21 @@ import {
 	type ProviderId,
 	type ProviderRegistryEntry,
 	type SubscriptionProviderId,
-	type VendorId,
 	apiKeyLogoutWord,
 	signedInSubscriptionProviders,
 	unsupportedProviderMessage,
 } from '../integrations/providers/index.js'
 import {
+	type CachedModelListing,
+	describeListingAge,
+} from '../integrations/providers/model-listing-cache.js'
+import { PICKER_LISTING_DEADLINE_MS } from '../integrations/providers/picker-operation.js'
+import {
 	type ModelGroup,
 	type ModelListing,
 	describeProviderModels,
 	modelListingCause,
+	readCachedModelListing,
 	verifyCredential,
 } from './agent.js'
 import {
@@ -43,8 +48,10 @@ import { fitHints } from './key-hints.js'
 import {
 	AUTO_CHOICE_ID,
 	type ModelStep,
+	RETRY_HINT,
 	hasBothGroups,
 	isAutoChoice,
+	listingProblem,
 	modelStep,
 	rowSection,
 	sectionHeading,
@@ -115,6 +122,16 @@ export interface PickerProps {
 		det: DetectedProvider,
 		signal?: AbortSignal,
 	) => Promise<ModelListing>
+	/**
+	 * How long the model step waits for a provider's answer, with no saved list to show, before
+	 * it opens on namzu's pick and goes on asking. A saved list is shown at once.
+	 */
+	readonly listingPatienceMs?: number
+	/** Seam for tests: where the last good list of a provider and account is read from. */
+	readonly readCachedListing?: (
+		id: ProviderId,
+		det: DetectedProvider,
+	) => Promise<CachedModelListing | undefined>
 	/**
 	 * A credential the operator typed, with the sentence describing what was
 	 * done with it. Absent means this picker cannot take one.
@@ -397,6 +414,13 @@ function keyEntryTarget(
 	return null
 }
 
+/** How long the model step waits with nothing saved to show before it opens on namzu's pick. */
+export const PICKER_LISTING_PATIENCE_MS = 3_000
+
+/** The picker's way of asking: a deadline long enough for a slow subscription route. */
+const describeForPicker = (id: ProviderId, det: DetectedProvider, signal?: AbortSignal) =>
+	describeProviderModels(id, det, signal, { deadlineMs: PICKER_LISTING_DEADLINE_MS })
+
 export function Picker({
 	detected,
 	currentProvider,
@@ -408,7 +432,9 @@ export function Picker({
 	onSubmit,
 	onCancel,
 	onSetup,
-	describeModels = describeProviderModels,
+	describeModels = describeForPicker,
+	listingPatienceMs = PICKER_LISTING_PATIENCE_MS,
+	readCachedListing = readCachedModelListing,
 	onCredential,
 	onLogin,
 	onLoginComplete,
@@ -538,9 +564,13 @@ export function Picker({
 	// row would be the list as it looked on the keystroke that opened this screen.
 	// The screen is only ever reached from a row, so the lookup cannot come back
 	// empty while it is up.
-	const [pathVendor, setPathVendor] = useState<VendorId | null>(null)
+	const [pathVendor, setPathVendor] = useState<VendorRow['vendor'] | null>(null)
 	const pathRow =
 		pathVendor === null ? null : (rows.find((row) => row.vendor === pathVendor) ?? null)
+	const shownStepRef = useRef<ModelStep | undefined>(undefined)
+	const refreshingRef = useRef(false)
+	const patienceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+	useEffect(() => () => clearTimeout(patienceRef.current), [])
 	const openModels = useCallback(
 		(current: DetectedProvider, returnToProviders = true) => {
 			const operation = beginOperation()
@@ -548,36 +578,93 @@ export function Picker({
 			setModelQuery(null)
 			setModelPhase({ provider: current, step: undefined, returnToProviders })
 			setCursor(0)
+			shownStepRef.current = undefined
+			refreshingRef.current = true
 			const activeModel =
 				currentProvider == null || currentProvider === current.entry.id
 					? (currentModel ?? undefined)
 					: undefined
-			const showListing = (listing: ModelListing) => {
-				if (!ownsOperation(operation)) return
-				finishOperation(operation)
-				const step = modelStep(current.entry.defaultModel, listing, activeModel, {
-					allowModel: (id) => canSelectModel(current.entry, current.apiKey, id),
-					providerId: current.entry.id,
-					...(current.baseUrl !== undefined ? { baseUrl: current.baseUrl } : {}),
-					keyEntryReachable:
-						keyEntryOffered && returnToProviders && current.entry.acceptsTypedCredential === true,
-				})
+			const stepOptions = {
+				allowModel: (id: string) => canSelectModel(current.entry, current.apiKey, id),
+				providerId: current.entry.id,
+				...(current.baseUrl !== undefined ? { baseUrl: current.baseUrl } : {}),
+				keyEntryReachable:
+					keyEntryOffered && returnToProviders && current.entry.acceptsTypedCredential === true,
+			}
+			// A step from a listing, with `note` joined to (or, when `only`, standing in for) the
+			// notice the listing itself produced.
+			const build = (listing: ModelListing, note?: string, only = false): ModelStep => {
+				const step = modelStep(current.entry.defaultModel, listing, activeModel, stepOptions)
 				const withAuto = auto && onAuto ? withAutoChoice(step, auto.active) : step
 				const experimentalNotice =
 					current.entry.id === 'zen' && !hasApiCredential(current.entry, current.apiKey)
 						? 'Zen’s free models are experimental, and Zen may refuse them. If it does, add a Zen API key.'
 						: null
-				setModelPhase({
-					provider: current,
-					step: experimentalNotice
-						? {
-								...withAuto,
-								notice: [experimentalNotice, withAuto.notice].filter(Boolean).join(' '),
-							}
-						: withAuto,
-					returnToProviders,
-				})
-				setCursor(withAuto.initialIndex)
+				const notice = [only ? null : withAuto.notice, note, experimentalNotice]
+					.filter(Boolean)
+					.join(' ')
+				return { ...withAuto, notice: notice || null }
+			}
+			// Draws a step. The row the operator was on stays under the cursor when the new list
+			// still has it, so a list that arrives late never moves the choice out from under them.
+			const publish = (step: ModelStep) => {
+				const query = modelQueryRef.current ?? ''
+				const before = shownStepRef.current
+				const previous = before
+					? filterModelChoices(before.choices, query)[cursorRef.current]?.id
+					: undefined
+				shownStepRef.current = step
+				setModelPhase({ provider: current, step, returnToProviders })
+				if (previous === undefined) {
+					setCursor(step.initialIndex)
+					return
+				}
+				const at = filterModelChoices(step.choices, query).findIndex((c) => c.id === previous)
+				setCursor(at >= 0 ? at : 0)
+			}
+			const cachedPromise = readCachedListing(current.entry.id, current).catch(() => undefined)
+			const who = current.entry.label
+			const savedNote = (cached: CachedModelListing) =>
+				`Showing the list saved ${describeListingAge(cached.at, Date.now())}.`
+			let settled = false
+			void cachedPromise.then((cached) => {
+				if (settled || !cached || !ownsOperation(operation)) return
+				publish(build({ kind: 'ok', models: cached.models }, `${savedNote(cached)} Refreshing it…`))
+			})
+			// Without a saved list the screen would stay blank while a slow route answers. After a
+			// short wait it shows namzu's pick, marked as still asking, and the live list replaces it.
+			clearTimeout(patienceRef.current)
+			const patience = setTimeout(() => {
+				if (settled || shownStepRef.current !== undefined || !ownsOperation(operation)) return
+				publish(
+					build(
+						{ kind: 'unsupported' },
+						`Still asking ${who} for its models. Showing namzu’s pick meanwhile.`,
+						true,
+					),
+				)
+			}, listingPatienceMs)
+			patienceRef.current = patience
+			const showListing = async (listing: ModelListing) => {
+				settled = true
+				refreshingRef.current = false
+				clearTimeout(patience)
+				const cached = await cachedPromise
+				if (!ownsOperation(operation)) return
+				finishOperation(operation)
+				if (listing.kind === 'timeout' || listing.kind === 'failed') {
+					publish(
+						cached
+							? build(
+									{ kind: 'ok', models: cached.models },
+									`${listingProblem(listing, stepOptions)} ${savedNote(cached)} ${RETRY_HINT}`,
+									true,
+								)
+							: build(listing, RETRY_HINT),
+					)
+					return
+				}
+				publish(build(listing))
 			}
 			void describeModels(current.entry.id, current, operation.controller.signal)
 				.then(showListing)
@@ -594,8 +681,11 @@ export function Picker({
 			beginOperation,
 			currentModel,
 			currentProvider,
+			cursorRef,
 			describeModels,
+			listingPatienceMs,
 			onAuto,
+			readCachedListing,
 			finishOperation,
 			keyEntryOffered,
 			ownsOperation,
@@ -1061,6 +1151,11 @@ export function Picker({
 				)
 				return
 			}
+			if (key.ctrl && input === 'r') {
+				// Ask again, unless the first ask is still on its way.
+				if (!refreshingRef.current) openModels(modelPhase.provider, modelPhase.returnToProviders)
+				return
+			}
 			if (key.ctrl && input === 'u') {
 				updateQuery(null)
 				return
@@ -1257,9 +1352,9 @@ export function Picker({
 	}
 
 	if (modelPhase) {
+		// A column of its own: the dialog takes the terminal's width, not its content's.
 		return (
 			<Box flexDirection="column">
-				{buildNoticeBox()}
 				<ModelStepView
 					providerLabel={modelPhase.provider.entry.label}
 					otherProviders={detected
@@ -1269,6 +1364,7 @@ export function Picker({
 						)
 						.map((provider) => provider.entry.label)}
 					step={modelPhase.step}
+					notice={notice}
 					query={modelQuery}
 					currentModel={
 						auto?.active
@@ -1692,7 +1788,7 @@ function modelRowNote(
 				]
 			: [c.note, c.id === currentModel && !c.note?.includes('current') ? '(current)' : '']
 	const note = notes.filter(Boolean).join(' ')
-	const prefixWidth = 2 + String(index + 1).length + 2
+	const prefixWidth = choiceDisplayWidth(`  ${index + 1}. `)
 	const room = width - prefixWidth - choiceDisplayWidth(note) - 1
 	// A name cut a little to keep its marks on its line is still the name; cut
 	// to a stub it is not, which is when the marks move.
@@ -1704,6 +1800,7 @@ function ModelStepView({
 	providerLabel,
 	otherProviders,
 	step,
+	notice,
 	query,
 	currentModel,
 	cursor,
@@ -1715,6 +1812,7 @@ function ModelStepView({
 	readonly providerLabel: string
 	readonly otherProviders: readonly string[]
 	readonly step: ModelStep | undefined
+	readonly notice: string | null | undefined
 	readonly query: string | null
 	readonly currentModel?: string | null
 	readonly cursor: number
@@ -1739,21 +1837,26 @@ function ModelStepView({
 	const headed = sections.size > 0
 	const headings = new Map([...sections].map(([id, section]) => [id, sectionHeading(section)]))
 	const choices = step ? filterModelChoices(step.choices, query ?? '', headings) : []
-	const noticeRows = step?.notice ? wrapChoiceText(step.notice, width).length : 0
-	// "Free" and "API key" headings are lines between rows, never rows: the cursor and the digit
-	// shortcuts count choices only. They take screen lines, so the window gives them room: up to three at once (the repeated one, "API key", "Other models").
-	const rowBudget = Math.max(
-		1,
-		Math.min(7, (terminal.rows ?? 24) - 7 - noticeRows - (headed ? 3 : 0)),
-	)
-	// A row whose marks go under its id takes two lines, so when any would, the
-	// window holds half as many rows and still fits the lines it was given.
+	// Leave a row for the host footer and another for the live-region cap.
+	// Count the border, title, provider action, search and keys before the list.
+	const height = (terminal.rows || 24) - 2
+	const showScope = height >= 9
+	const showError = Boolean(errorHint) && height >= 8
+	const available = Math.max(1, height - 6 - Number(showScope) - Number(showError))
 	const anyWraps = choices.some((c, i) => modelRowNote(c, i, columns, currentModel, width).wraps)
-	const window = selectionWindow(
-		choices,
-		cursor,
-		anyWraps ? Math.max(1, Math.floor(rowBudget / 2)) : rowBudget,
+	const showHeadings = headed && available >= 2
+	const showWrappedNotes = anyWraps && available >= 2 + Number(showHeadings)
+	const rowHeight = showWrappedNotes ? 2 : 1
+	// At most three section headings can appear. Keep room for the focused
+	// row before giving any lines to notices.
+	const headingRoom = showHeadings ? Math.min(3, available - rowHeight) : 0
+	const noticeRoom = available - rowHeight - headingRoom
+	const notices = [notice, step?.notice].flatMap((message) =>
+		message ? wrapChoiceText(message, width) : [],
 	)
+	const displayedNotices = noticeRoom > 0 ? capChoiceLines(notices, noticeRoom, width) : []
+	const rowBudget = available - headingRoom - displayedNotices.length
+	const window = selectionWindow(choices, cursor, Math.min(7, Math.floor(rowBudget / rowHeight)))
 	const hiddenAbove = window.start
 	const hiddenBelow = choices.length - window.start - window.items.length
 	const position = `${choices.length > 0 ? cursor + 1 : 0}/${choices.length}`
@@ -1767,26 +1870,36 @@ function ModelStepView({
 					.filter(Boolean)
 					.join(' · ')
 	return (
-		<Box flexDirection="column" borderStyle="round" borderColor={theme.border.focus} paddingX={1}>
+		<Box
+			flexDirection="column"
+			flexShrink={0}
+			borderStyle="round"
+			borderColor={theme.border.focus}
+			paddingX={1}
+		>
 			<Box justifyContent="space-between">
 				<Box flexDirection="column" flexGrow={1} minWidth={0}>
 					<Text color={theme.accent.system} bold wrap="truncate-end">
 						Choose a model · {providerLabel}
 					</Text>
-					<Text color={theme.text.secondary} wrap="truncate-end">
-						{/* The same sentence at every width: a narrow row cuts it, it does not reword it. */}
-						{sessionOnly
-							? 'Applies to this conversation only (temporary credential).'
-							: 'Applies to this conversation and future launches.'}
-					</Text>
+					{showScope ? (
+						<Text color={theme.text.secondary} wrap="truncate-end">
+							{/* The same sentence at every width: a narrow row cuts it, it does not reword it. */}
+							{sessionOnly
+								? 'Applies to this conversation only (temporary credential).'
+								: 'Applies to this conversation and future launches.'}
+						</Text>
+					) : null}
 				</Box>
 				{step ? (
 					// A column of its own, so a title that fills the line still leaves one
 					// between itself and the count ("Ollama (local)3/3" was the capture).
 					<Box flexShrink={0} marginLeft={1}>
 						<Text color={theme.text.muted}>
-							{position}
-							{overflowHint ? `${columns < 70 ? '' : ' · '}${overflowHint}` : ''}
+							{truncateChoiceText(
+								`${position}${overflowHint ? `${columns < 70 ? '' : ' · '}${overflowHint}` : ''}`,
+								Math.max(1, Math.floor(width / 2)),
+							)}
 						</Text>
 					</Box>
 				) : null}
@@ -1794,7 +1907,9 @@ function ModelStepView({
 			{/* Use the former header spacer for a visible provider action. */}
 			<Box>
 				<Box flexShrink={0}>
-					<Text color={theme.accent.system}>{query === null ? 'p' : '←'} change provider</Text>
+					<Text color={theme.accent.system}>
+						{truncateChoiceText(`${query === null ? 'p' : '←'} change provider`, width)}
+					</Text>
 				</Box>
 				{otherProviders.length > 0 ? (
 					<Box minWidth={0} flexShrink={1}>
@@ -1806,19 +1921,24 @@ function ModelStepView({
 					</Box>
 				) : null}
 			</Box>
+			{displayedNotices.map((line, index) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: notice lines are positional
+				<Text key={index} color={theme.status.warn}>
+					{line || ' '}
+				</Text>
+			))}
 			{step === undefined ? (
-				<Text color={theme.text.muted}>Asking {providerLabel} what it has…</Text>
+				<Text color={theme.text.muted} wrap="truncate-end">
+					Asking {providerLabel} what it has…
+				</Text>
 			) : (
 				<>
 					<Text color={query === null ? theme.text.muted : theme.text.primary}>
 						{truncateChoiceText(`Search: ${query ?? 'type or / to filter'}`, width)}
 					</Text>
-					{step.notice ? (
-						<WrappedLines text={step.notice} width={width} color={theme.status.warn} />
-					) : null}
 					<Box flexDirection="column">
 						{choices.length === 0 ? (
-							<Text color={theme.text.muted}>
+							<Text color={theme.text.muted} wrap="truncate-end">
 								{step.choices.length === 0
 									? 'No selectable models for this access path'
 									: 'No matching models · Ctrl+U clears'}
@@ -1833,6 +1953,7 @@ function ModelStepView({
 							// section's so a scrolled window still says where it is.
 							const section = sections.get(c.id)
 							const heading =
+								showHeadings &&
 								section !== undefined &&
 								(visibleIndex === 0 || section !== sections.get(choices[index - 1]?.id ?? ''))
 									? sectionHeading(section)
@@ -1840,7 +1961,7 @@ function ModelStepView({
 							return (
 								<Box key={c.id} flexDirection="column">
 									{heading ? (
-										<Text color={theme.text.muted} bold>
+										<Text color={theme.text.muted} bold wrap="truncate-end">
 											{`  ${heading}`}
 										</Text>
 									) : null}
@@ -1851,9 +1972,9 @@ function ModelStepView({
 											: truncateChoiceText(c.label, labelWidth)}
 										{note && !wraps ? ` ${note}` : ''}
 									</Text>
-									{wraps ? (
+									{wraps && showWrappedNotes ? (
 										<Text color={index === cursor ? theme.accent.system : theme.text.muted}>
-											{`${' '.repeat(choiceDisplayWidth(prefix))}${note}`}
+											{`${' '.repeat(choiceDisplayWidth(prefix))}${truncateChoiceText(note, width - choiceDisplayWidth(prefix))}`}
 										</Text>
 									) : null}
 								</Box>
@@ -1888,7 +2009,9 @@ function ModelStepView({
 						pickerContentWidth(columns),
 					)}
 				</Text>
-				{errorHint ? <Text color={theme.status.warn}>{errorHint}</Text> : null}
+				{showError && errorHint ? (
+					<Text color={theme.status.warn}>{truncateChoiceText(errorHint, width)}</Text>
+				) : null}
 			</Box>
 		</Box>
 	)
@@ -2089,7 +2212,9 @@ function RowLine({
 		<Text>
 			<Text color={numberColor}>{cursor}</Text> <Text color={numberColor}>{number}</Text>{' '}
 			<Text color={labelColor} bold={labelBold} dimColor={dim}>
-				{stacked ? label : label.padEnd(ROW_LABEL_WIDTH)}
+				{stacked
+					? label
+					: `${label}${' '.repeat(Math.max(0, ROW_LABEL_WIDTH - choiceDisplayWidth(label)))}`}
 			</Text>
 			<Text color={sourceColor} dimColor={dim}>
 				{source}
@@ -2135,7 +2260,10 @@ function DetectedVendorRow({
 			<RowLine
 				cursor={selected ? '›' : ' '}
 				number={`${index + 1}.`}
-				label={row.label}
+				label={truncateChoiceText(
+					row.label,
+					shape.stacked ? Math.max(1, contentWidth - STACKED_INDENT_WIDTH) : ROW_LABEL_WIDTH - 1,
+				)}
 				labelColor={
 					usable ? (selected ? theme.border.focus : theme.text.primary) : theme.text.muted
 				}
@@ -2221,7 +2349,6 @@ function HintLines({
 				const words = line.split(' ')
 				const key = words.indexOf(keyLetter)
 				if (key < 0) {
-					// biome-ignore lint/suspicious/noArrayIndexKey: wrapped lines have no identity beyond their order.
 					return (
 						// biome-ignore lint/suspicious/noArrayIndexKey: these rows have no identity of their own and hold no state, so the index is the key.
 						<Text key={at} color={color}>
@@ -2229,7 +2356,6 @@ function HintLines({
 						</Text>
 					)
 				}
-				// biome-ignore lint/suspicious/noArrayIndexKey: wrapped lines have no identity beyond their order.
 				return (
 					// biome-ignore lint/suspicious/noArrayIndexKey: these rows have no identity of their own and hold no state, so the index is the key.
 					<Text key={at} color={color}>
@@ -2423,6 +2549,7 @@ function describePath(path: VendorPath): string {
 }
 
 function describeSource(d: DetectedProvider): string {
+	if (d.customEndpoint) return 'custom endpoint'
 	switch (d.source.kind) {
 		case 'env':
 			if (d.entry.id === 'zen' && !hasApiCredential(d.entry, d.apiKey))

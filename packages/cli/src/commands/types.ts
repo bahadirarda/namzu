@@ -6,7 +6,9 @@ import type { ActionHelp } from './action-help.js'
 export interface CommandContext {
 	readonly formatter: Formatter
 	readonly config: NamzuCliConfig
-	/** Parsed global profile for commands that intentionally use a recovery context. */
+	/** Base for explicit launch paths when a headless worktree changes the process directory. */
+	readonly launchCwd?: string
+	/** Explicit global profile, when supplied. */
 	readonly selectedProfile?: string
 	/**
 	 * `--verbose`/`--quiet`/`NAMZU_LOG_LEVEL` and `--log-format`/
@@ -58,5 +60,7 @@ export interface CommandDef {
 	 * action. See `action-help.ts`.
 	 */
 	readonly actions?: readonly ActionHelp[]
+	/** Require the first operand to name one of the declared actions. */
+	readonly requiresAction?: boolean
 	readonly handler: CommandHandler
 }

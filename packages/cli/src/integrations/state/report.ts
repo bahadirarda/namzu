@@ -33,7 +33,14 @@ const CONFIG_TOP_LEVEL = new Set([
 	'plugin-settings',
 	'trust.json',
 ])
-const RUNTIME_TOP_LEVEL = new Set(['attachments', 'cli', 'cli.json', 'projects', 'index.sqlite'])
+const RUNTIME_TOP_LEVEL = new Set([
+	'attachments',
+	'cli',
+	'cli.json',
+	'projects',
+	'index.sqlite',
+	'schedule',
+])
 /**
  * The layout before sessions became logs (spec §3.4). Nothing reads these any
  * more; the report names them so a person can decide what to keep. It never
@@ -193,7 +200,7 @@ export interface NamzuStateReport {
 interface Entry {
 	readonly absolute: string
 	readonly relative: string
-	readonly kind: 'directory' | 'file' | 'symlink' | 'other'
+	readonly kind: 'directory' | 'file' | 'symlink' | 'socket' | 'other'
 	readonly size: number
 	readonly device: number
 	readonly inode: number
@@ -409,7 +416,18 @@ function entryKind(stat: Stats): Entry['kind'] {
 			? 'file'
 			: stat.isSymbolicLink()
 				? 'symlink'
-				: 'other'
+				: stat.isSocket()
+					? 'socket'
+					: 'other'
+}
+
+/**
+ * Namzu's own runtime sockets (`run/netctl.sock`, `run/<session-id>.sock`) sit
+ * directly under `run/`; a socket anywhere else is still not expected.
+ */
+function isRuntimeSocket(relative: string): boolean {
+	const parts = relative.split('/')
+	return parts.length === 2 && parts[0] === 'run' && parts[1]?.endsWith('.sock') === true
 }
 
 function rootEntry(root: string, stat: Stats): Entry {
@@ -475,7 +493,10 @@ async function walk(
 					path: entry.relative,
 					detail: 'Symbolic link was counted as an entry but its target was not read.',
 				})
-			} else if (entry.kind === 'other') {
+			} else if (
+				entry.kind === 'other' ||
+				(entry.kind === 'socket' && !isRuntimeSocket(entry.relative))
+			) {
 				pushIssue(sink, {
 					code: 'unsupported_entry',
 					path: entry.relative,
@@ -595,6 +616,8 @@ function categoryOf(path: string): StateCategory {
 	// Where `namzu state move legacy` puts what it moved out of a project.
 	if (top === 'legacy') return 'legacy'
 	if (
+		path === 'cache/compile' ||
+		path.startsWith('cache/compile/') ||
 		name.endsWith('.lock') ||
 		name.endsWith('.tmp') ||
 		name.includes('.tmp.') ||
@@ -631,6 +654,8 @@ function projectCategoryOf(path: string): StateCategory {
 	if (projectLegacyKey(path)) return 'legacy'
 	if (PROJECT_SETTINGS_NAMES.has(top)) return 'configuration'
 	if (
+		path === 'cache/compile' ||
+		path.startsWith('cache/compile/') ||
 		name.endsWith('.lock') ||
 		name.endsWith('.tmp') ||
 		name.includes('.tmp.') ||

@@ -39,6 +39,11 @@ export interface ToolCallContext {
 	 * `shell-session-state.ts`), in every rule, predicates included.
 	 */
 	readonly sessionId?: string
+	/**
+	 * The review mode the turn is decided under (`bypass`, `prompt`, ...), when
+	 * the caller knows it. Every rule, predicates included, can read it.
+	 */
+	readonly reviewMode?: string
 }
 
 /**
@@ -282,6 +287,7 @@ export class AuthorizationGate {
 				{
 					...(ctx.commandDialect !== undefined ? { commandDialect: ctx.commandDialect } : {}),
 					...(ctx.toolSource !== undefined ? { toolSource: ctx.toolSource } : {}),
+					...(ctx.reviewMode !== undefined ? { reviewMode: ctx.reviewMode } : {}),
 				},
 			)
 

@@ -39,7 +39,11 @@ export interface HttpConfig {
 	 * images. Works on both dialects.
 	 */
 	vision?: boolean | readonly string[]
-	/** Request timeout in ms. Default: 60000. */
+	/** Whether requests may follow redirects. Default: true. */
+	allowRedirects?: boolean
+	/** Whether a remote response may contribute details to errors. Default: true. */
+	includeErrorDetails?: boolean
+	/** Timeout in ms for response headers or a pending stream read. Default: 60000. */
 	timeout?: number
 }
 

@@ -44,6 +44,11 @@ const after = (prefix: string) => (key: string) => key.slice(prefix.length) || u
 
 const KIB = 1024
 
+const BROWSER_TABS_PREFIX = 'browser.tabs.'
+
+export const browserTabsKey = (conversationId: string): string =>
+	`${BROWSER_TABS_PREFIX}${conversationId}`
+
 export const STATE_KEYS: readonly StateKeyDef[] = [
 	{
 		id: 'ui.sidebar.collapsed',
@@ -138,13 +143,31 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
-		// The files a person marked as viewed in a review; which file is selected is not kept.
+		// The files a person marked as viewed in a review.
 		id: 'changes.viewed',
 		scope: 'app',
 		match: { prefix: 'namzu.changes.viewed.' },
 		maxBytes: 64 * KIB,
 		maxEntries: 300,
 		restore: 'always',
+	},
+	{
+		id: 'changes.position',
+		scope: 'conversation',
+		match: { prefix: 'namzu.changes.position.' },
+		maxBytes: 64 * KIB,
+		maxEntries: 500,
+		restore: 'soft',
+		ownerOf: after('namzu.changes.position.'),
+	},
+	{
+		id: 'browser.tabs',
+		scope: 'conversation',
+		match: { prefix: BROWSER_TABS_PREFIX },
+		maxBytes: 128 * KIB,
+		maxEntries: 500,
+		restore: 'always',
+		ownerOf: after(BROWSER_TABS_PREFIX),
 	},
 	{
 		id: 'conv.presentation',

@@ -10,9 +10,14 @@ generated: { by: process:claude-code, at: 2026-09-23T00:00:00Z }
 
 # The scheduler service
 
-[Scheduled tasks](scheduled-tasks.md) are run by one scheduler process per
-`NAMZU_HOME`: `namzu schedule service daemon`. `namzu schedule service install` has your
-platform's service manager keep it running. The service always starts
+[Namzu Desktop](desktop-scheduled.md) runs scheduled tasks while it is open, including in the
+tray. Install the optional service to run tasks while Desktop is closed or on a machine using
+only the CLI. One scheduler owns each `NAMZU_HOME` at a time. Desktop waits when the service
+answers, and both use the same lease, run records and catch-up rules. Stopping the service
+leaves Desktop scheduling available. Quit Desktop before moving or purging schedule data it uses.
+
+`namzu schedule service install` has your platform's service manager keep the scheduler running.
+The service always starts
 
 ```text
 "<absolute node>" "<absolute namzu CLI>" schedule service daemon --home "<NAMZU_HOME>"
@@ -20,6 +25,9 @@ platform's service manager keep it running. The service always starts
 
 with both paths resolved at install: no shell, no PATH lookup, no profile.
 `install` is safe to run again (after moving node, or to repair it).
+When registered from the command line bundled with Desktop on Windows, the task uses the
+app's executable in Node mode with the bundled CLI entry. The task can start after sign-in
+with Desktop closed.
 
 The service commands live under `schedule service`; the job commands
 (`add`, `list`, `run`, `pause` and the rest) stay directly under `schedule`.
@@ -208,7 +216,7 @@ create, so a run never starts twice. `schedule service daemon --once-or-exit` ex
 instead of waiting.
 
 `namzu schedule service stop` and `uninstall` also leave `schedule/daemon/stop.json`,
-which every daemon of the home checks at least every 30 seconds and exits on.
+which service daemons for that home check at least every 30 seconds and exit on.
 It reaches what the service manager cannot: a daemon on standby (it has no
 endpoint), and, under WSL, a daemon whose Windows task was ended — ending
 `wsl.exe` does not end the Linux process. `start` and `install` remove it; a

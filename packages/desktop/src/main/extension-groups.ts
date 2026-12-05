@@ -11,13 +11,16 @@ import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
  */
 export const OPTIONAL_EXTENSION_GROUPS = {
 	tasks: ['namzu/tasks/list'],
+	agents: ['namzu/agents/list', 'namzu/agents/read', 'namzu/agents/stop'],
 	palCommunication: PAL_COMMUNICATION_METHODS,
+	sideChat: ['namzu/side-chat/ask', 'namzu/side-chat/cancel'],
 	conversationActions: [
 		'namzu/conversations/rename',
 		'namzu/conversations/fork',
 		'namzu/conversations/markdown',
 	],
 	archivedConversations: ['namzu/conversations/archived', 'namzu/conversations/unarchive'],
+	archiveManagement: ['namzu/conversations/delete'],
 	terminals: Object.values(TERMINAL_METHODS),
 	providerSetup: [
 		'namzu/providers/connections',
@@ -26,10 +29,31 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/providers/test',
 		'namzu/providers/refresh',
 	],
+	customEndpoints: [
+		'namzu/providers/custom/list',
+		'namzu/providers/custom/add',
+		'namzu/providers/custom/change',
+		'namzu/providers/custom/remove',
+		'namzu/providers/custom/check',
+	],
+	providerSignIn: [
+		'namzu/providers/signin/available',
+		'namzu/providers/signin/start',
+		'namzu/providers/signin/status',
+		'namzu/providers/signin/cancel',
+		'namzu/providers/signin/complete',
+	],
 	projectGit: ['namzu/project/git'],
 	limits: ['namzu/limits/refresh'],
 	projectCommit: ['namzu/project/commit-preview', 'namzu/project/commit'],
 	projectPr: ['namzu/project/pr'],
+	mcpActions: [
+		'namzu/mcp/login',
+		'namzu/mcp/login/status',
+		'namzu/mcp/login/cancel',
+		'namzu/mcp/logout',
+		'namzu/mcp/test',
+	],
 	mcpServers: ['namzu/mcp/servers', 'namzu/mcp/approve'],
 	userMcpServers: [
 		'namzu/mcp/user-servers',
@@ -38,6 +62,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	],
 	skillsList: ['namzu/skills/list'],
 	skillsCatalog: ['namzu/skills/catalog', 'namzu/skills/files', 'namzu/skills/read_file'],
+	/** Read, edit and copy a custom skill. */
+	skillsChange: ['namzu/skills/change'],
 	/** The Customize page adds, makes and removes skills: stage a file, install it, create, remove. */
 	skillsManage: [
 		'namzu/skills/stage',
@@ -81,8 +107,14 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	conversationSearch: ['namzu/conversations/search'],
 	projectUntrust: ['namzu/project/untrust'],
 	projectChanges: ['namzu/project/changes', 'namzu/project/diff'],
+	retryLastTurn: ['namzu/sessions/retry-last-turn'],
 	turnRetry: ['namzu/sessions/retry-status', 'namzu/sessions/retry'],
 	abandonPaused: ['namzu/sessions/abandon-paused'],
+	toolOutput: ['namzu/tools/output'],
+	toolImage: ['namzu/tools/image'],
+	attachmentImage: ['namzu/conversations/attachment'],
+	turnRedo: ['namzu/turns/redo-preview', 'namzu/turns/redo'],
+	turnRewind: ['namzu/turns/rewind'],
 	turnUndo: ['namzu/turns/undo-status', 'namzu/turns/undo-preview', 'namzu/turns/undo'],
 	liveInput: ['namzu/conversations/input/status', 'namzu/conversations/input'],
 	livePermissionMode: ['namzu/session/set-permission-mode'],

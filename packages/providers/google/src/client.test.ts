@@ -1,4 +1,13 @@
-import { createAssistantMessage, createToolMessage, createUserMessage } from '@namzu/sdk'
+import {
+	InMemorySessionLog,
+	ProviderRequestError,
+	classifyProviderError,
+	createAssistantMessage,
+	createToolMessage,
+	createUserMessage,
+	generateSessionId,
+	runAgent,
+} from '@namzu/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { GoogleProvider } from './client.js'
 import { buildRequest } from './wire.js'
@@ -14,6 +23,87 @@ async function collect(provider: GoogleProvider, messages = [createUserMessage('
 	return chunks
 }
 describe('native Gemini transport', () => {
+	it.each(['stream', 'credential probe'] as const)(
+		'treats resolver failures during %s as non-retryable auth errors',
+		async (operation) => {
+			const detail = 'Sign-in has expired. Refresh it in the owning CLI.'
+			const secret = 'abcdef0123456789ABCDEF'
+			const fetch = vi.fn<typeof globalThis.fetch>()
+			const getAccessToken = vi
+				.fn()
+				.mockRejectedValue(new Error(`${detail} Authorization: Bearer ${secret}`))
+			const provider = new GoogleProvider({ getAccessToken, fetch })
+			const result = operation === 'stream' ? collect(provider) : provider.probeCredential()
+			const error = await result.catch((cause: unknown) => cause)
+			expect(error).toMatchObject({
+				kind: 'auth',
+				providerId: 'google',
+				detail: expect.stringContaining(detail),
+				message: expect.stringContaining(detail),
+			})
+			expect(JSON.stringify(error)).not.toContain(secret)
+			expect(classifyProviderError(error).retryable).toBe(false)
+			expect(getAccessToken).toHaveBeenCalledTimes(1)
+			expect(fetch).not.toHaveBeenCalled()
+		},
+	)
+
+	it('lists the bundled OAuth models without resolving credentials', async () => {
+		const getAccessToken = vi.fn()
+		const fetch = vi.fn<typeof globalThis.fetch>()
+		const provider = new GoogleProvider({ getAccessToken, fetch })
+		expect(await provider.listModels()).toContainEqual(expect.objectContaining({ id: model }))
+		expect(getAccessToken).not.toHaveBeenCalled()
+		expect(fetch).not.toHaveBeenCalled()
+	})
+
+	it('preserves a classified resolver error', async () => {
+		const error = new ProviderRequestError({ kind: 'throttle', providerId: 'google' })
+		const provider = new GoogleProvider({ getAccessToken: vi.fn().mockRejectedValue(error) })
+		await expect(collect(provider)).rejects.toBe(error)
+	})
+
+	it('preserves caller cancellation during token resolution', async () => {
+		const caller = new AbortController()
+		const reason = new Error('stop')
+		const fetch = vi.fn<typeof globalThis.fetch>()
+		const provider = new GoogleProvider({
+			fetch,
+			getAccessToken: async (signal) => {
+				caller.abort(reason)
+				signal?.throwIfAborted()
+				throw new Error('Expected cancellation')
+			},
+		})
+		const stream = provider.chatStream({ model, messages: [], signal: caller.signal })
+		await expect(stream[Symbol.asyncIterator]().next()).rejects.toBe(reason)
+		expect(fetch).not.toHaveBeenCalled()
+	})
+
+	it('classifies a deadline during token resolution as a timeout', async () => {
+		vi.useFakeTimers()
+		try {
+			const fetch = vi.fn<typeof globalThis.fetch>()
+			const provider = new GoogleProvider({
+				fetch,
+				timeoutMs: 20,
+				getAccessToken: (signal) =>
+					new Promise((_resolve, reject) => {
+						signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+					}),
+			})
+			const outcome = expect(collect(provider)).rejects.toMatchObject({
+				kind: 'network',
+				detail: 'the request timed out',
+			})
+			await vi.advanceTimersByTimeAsync(20)
+			await outcome
+			expect(fetch).not.toHaveBeenCalled()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
 	it('discovers existing Code Assist account and sends native envelope without API key', async () => {
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()
@@ -221,8 +311,154 @@ describe('native Gemini transport', () => {
 						response([{ candidates: [{ finishReason: 'MALFORMED_FUNCTION_CALL' }] }]),
 				}),
 			),
-		).rejects.toThrow('MALFORMED_FUNCTION_CALL')
+		).rejects.toMatchObject({
+			kind: 'server',
+			providerCode: 'MALFORMED_FUNCTION_CALL',
+		})
 	})
+	it('reports a quota error after streaming partial content', async () => {
+		const provider = new GoogleProvider({
+			apiKey: 'key',
+			fetch: async () =>
+				response([
+					{ candidates: [{ content: { parts: [{ text: 'partial' }] } }] },
+					{ error: { code: 429, message: 'quota exceeded', status: 'RESOURCE_EXHAUSTED' } },
+				]),
+		})
+		const stream = provider.chatStream({ model, messages: [createUserMessage('hi')] })
+		const iterator = stream[Symbol.asyncIterator]()
+		await expect(iterator.next()).resolves.toMatchObject({
+			done: false,
+			value: { delta: { content: 'partial' } },
+		})
+		await expect(iterator.next()).rejects.toMatchObject({
+			kind: 'throttle',
+			status: 429,
+			detail: expect.stringContaining('quota exceeded'),
+		})
+	})
+	it.each([
+		{ delay: '17s', header: null, expected: 17000 },
+		{ delay: '0.125s', header: null, expected: 125 },
+		{ delay: '17s', header: '7', expected: 7000 },
+		{ delay: '-17s', header: null, expected: undefined },
+	])(
+		'handles RetryInfo delay $delay with Retry-After $header',
+		async ({ delay, header, expected }) => {
+			const provider = new GoogleProvider({
+				apiKey: 'key',
+				fetch: async () =>
+					Response.json(
+						{
+							error: {
+								code: 429,
+								message: 'quota exceeded',
+								status: 'RESOURCE_EXHAUSTED',
+								details: [
+									{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: delay },
+								],
+							},
+						},
+						{ status: 429, headers: header === null ? {} : { 'retry-after': header } },
+					),
+			})
+			await expect(collect(provider)).rejects.toMatchObject({
+				kind: 'throttle',
+				status: 429,
+				retryAfterMs: expected,
+			})
+		},
+	)
+	it('classifies a refused connection and pauses the agent turn', async () => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockRejectedValue(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))
+		const provider = Object.assign(new GoogleProvider({ apiKey: 'key', fetch }), {
+			retryDefaults: { maxRetries: 0 },
+		})
+		const sessionId = generateSessionId()
+		const { turn } = await runAgent({
+			provider,
+			model,
+			prompt: 'hi',
+			sessionId,
+			sessionLog: new InMemorySessionLog({ sessionId }),
+		})
+		expect(turn.stopReason).toBe('paused')
+		expect(turn.lastProviderError).toMatchObject({ kind: 'network', providerId: 'google' })
+	})
+
+	it('classifies a reset after receiving response headers', async () => {
+		const stream = new ReadableStream({
+			pull(controller) {
+				controller.error(new TypeError('terminated'))
+			},
+		})
+		const provider = new GoogleProvider({ apiKey: 'key', fetch: async () => new Response(stream) })
+		await expect(collect(provider)).rejects.toMatchObject({
+			name: 'ProviderRequestError',
+			kind: 'network',
+			providerId: 'google',
+		})
+	})
+
+	it.each(['timeout', 'caller abort'] as const)(
+		'handles %s during a pending read',
+		async (mode) => {
+			const caller = new AbortController()
+			// The stream timeout is a timer inside the driver: the read stays pending
+			// until the driver's own timeout aborts the request signal.
+			const reason =
+				mode === 'timeout' ? new DOMException('expired', 'TimeoutError') : new Error('stop')
+			const provider = new GoogleProvider({
+				apiKey: 'key',
+				timeoutMs: 20,
+				fetch: async (_url, init) => {
+					const signal = init?.signal as AbortSignal
+					return new Response(
+						new ReadableStream(
+							{
+								pull(controller) {
+									signal.addEventListener('abort', () => controller.error(signal.reason), {
+										once: true,
+									})
+									if (mode !== 'timeout') caller.abort(reason)
+								},
+							},
+							{ highWaterMark: 0 },
+						),
+					)
+				},
+			})
+			const result = provider.chatStream({ model, messages: [], signal: caller.signal })
+			const next = result[Symbol.asyncIterator]().next()
+			if (mode === 'timeout') {
+				await expect(next).rejects.toMatchObject({
+					name: 'ProviderRequestError',
+					kind: 'network',
+					detail: expect.stringMatching(/timed out/),
+				})
+			} else {
+				await expect(next).rejects.toBe(reason)
+			}
+		},
+	)
+
+	it('reports malformed stream JSON without retaining its contents', async () => {
+		const provider = new GoogleProvider({
+			apiKey: 'key',
+			fetch: async () => new Response('data: {"x": SECRETFRAG\n\n'),
+		})
+		const error = await collect(provider).catch((error: unknown) => error)
+		expect(error).toBeInstanceOf(ProviderRequestError)
+		expect(error).toMatchObject({
+			kind: 'server',
+			detail: 'the response contained invalid streaming JSON',
+		})
+		expect(String(error)).not.toContain('SECRETFRAG')
+		expect(error).not.toHaveProperty('cause')
+	})
+
 	it('handles CRLF SSE boundaries split across bytes', async () => {
 		const bytes = new TextEncoder().encode(
 			'data: {"candidates":[{"content":{"parts":[{"text":"İyi"}]},"finishReason":"STOP"}]}\r\n\r\n',
@@ -320,4 +556,25 @@ describe('a stream that closes before it says it is over', () => {
 		const chunks = await collect(new GoogleProvider({ apiKey: 'key', fetch }))
 		expect(chunks.at(-1)?.finishReason).toBe('stop')
 	})
+})
+
+it.each([
+	['gemini-3.1-pro-preview', ['low', 'medium', 'high']],
+	['gemini-3.5-flash', ['minimal', 'low', 'medium', 'high']],
+	['gemini-3.5-flash-lite', ['minimal', 'low', 'medium', 'high']],
+	['gemini-3.6-flash', ['minimal', 'low', 'medium', 'high']],
+	['gemini-3.7-flash', ['low', 'medium', 'high']],
+	['gemini-3.8-flash', ['low', 'medium', 'high']],
+])('advertises the thinking levels for %s', (model, levels) => {
+	expect(new GoogleProvider({ apiKey: 'key' }).reasoningEffortLevelsFor(model)).toEqual(levels)
+	for (const effort of ['minimal', 'low', 'medium', 'high'] as const) {
+		const request = () => buildRequest({ model, effort, messages: [createUserMessage('hi')] })
+		if (levels.includes(effort)) {
+			expect(request()).toMatchObject({
+				generationConfig: { thinkingConfig: { thinkingLevel: effort.toUpperCase() } },
+			})
+		} else {
+			expect(request).toThrow('does not publish effort')
+		}
+	}
 })

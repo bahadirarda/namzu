@@ -1,5 +1,86 @@
 # @namzu/sandbox
 
+## 52.0.0
+
+### Patch Changes
+
+- 5f76bfe: Run sandbox test fixtures in short, canonical temporary directories, use the macOS loopback addresses for the transport DNS test, and gate the real-agent owned-session quiesce case on Linux procfs.
+- Updated dependencies [717f6bf]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [036a558]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [e8bcc00]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+  - @namzu/sdk@77.0.0
+
+## 51.0.0
+
+### Patch Changes
+
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [e2d4a4b]
+- Updated dependencies [ef4d812]
+  - @namzu/sdk@76.0.0
+
+## 50.0.0
+
+### Patch Changes
+
+- be84688: Several operator commands now exit with different codes and refuse input they used to accept. A failed foreground `schedule run` script exits 1 and reports the script's own status in the output, so a caller that read the script's code from the exit status must read it from the output instead. `eval --out` onto a missing or unwritable destination exits 64 before any suite runs (it was 70 after all suites ran). `providers list` with an unreadable `preferences.json` names the problem and exits 1 (it exited 0). `schedule` refuses `--approval-ttl 0d` and intervals outside the supported date range; use a positive lifetime. Pal commands print readable text by default; use `--json` for the structured form.
+
+  Command definitions can require a declared action to use the standard usage diagnostics. One-time schedules accept an optional display time zone on the SDK schedule spec; existing specs work without it. Local computer startup describes an unreachable engine, and the Zen catalogue refresh falls back to the saved or bundled catalogue when upstream data cannot be read.
+
+- 8092d49: Match Unicode and punycode hostnames in egress allowlists and validate their canonical forms when defining egress profiles.
+- 92be086: Fix host requirements in the sandbox test suite so macOS skips cases that require Linux guest facilities or unavailable loopback aliases. Use the running Node executable for the API timeout test's successful command.
+- Updated dependencies [6de24f0]
+- Updated dependencies [ff92f23]
+- Updated dependencies [84116ec]
+- Updated dependencies [6c8820c]
+- Updated dependencies [df3df00]
+- Updated dependencies [be84688]
+- Updated dependencies [7abb30f]
+- Updated dependencies [018cdf8]
+- Updated dependencies [76833db]
+- Updated dependencies [958c932]
+- Updated dependencies [4bb1a0c]
+- Updated dependencies [d9685d9]
+- Updated dependencies [72d47cd]
+- Updated dependencies [cf2aeba]
+- Updated dependencies [d99996a]
+- Updated dependencies [06f714e]
+- Updated dependencies [3ed8cbc]
+- Updated dependencies [1d7d382]
+- Updated dependencies [fc8ce98]
+- Updated dependencies [bb8a28b]
+  - @namzu/sdk@75.0.0
+
+## 49.1.0
+
+### Minor Changes
+
+- a8d0d37: Hosts can cap framed guest replies, combined command output, and file reads. Limit failures expose the cap and byte counts through `SandboxLimitError`.
+
+### Patch Changes
+
+- a8d0d37: A folder now counts as a repository checkout only when its `.git` holds valid Git metadata: a repository directory with `HEAD`, `objects` and `refs`, or a linked-worktree file whose `gitdir:` line points at an existing directory. An empty or malformed `.git` entry no longer ends the search for project instructions, skills and ignore files, and no longer makes a temporary folder look like it sits inside a repository. If you create a bare `.git` directory by hand in a fixture or script to mark a project root, run `git init` there instead. The SDK also exports `hasGitCheckoutMarker(directory)` for hosts that need the same check. The SDK test runner now fails a run when a fixture leaves files outside its own temporary directory.
+
 ## 49.0.0
 
 ### Minor Changes

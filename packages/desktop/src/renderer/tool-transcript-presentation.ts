@@ -18,7 +18,9 @@ export type ToolTranscriptState =
 
 /** What an action row is about; picks its icon, its label and what a click does. */
 export type ActionKind =
+	| 'delegate'
 	| 'command'
+	| 'delegation'
 	| 'edit'
 	| 'read'
 	| 'search'
@@ -49,6 +51,10 @@ export interface StreamText {
 export type ToolBody =
 	| { kind: 'notice'; text: string }
 	| { kind: 'text'; text: string }
+	| {
+			kind: 'matches'
+			entries: NonNullable<Extract<ToolFacts, { kind: 'search' }>['sample']>
+	  }
 	| {
 			kind: 'streams'
 			/** The command when its headline had to cut it short, so the whole line can still be read. */
@@ -123,6 +129,11 @@ function caption(view?: ToolCallView): string | undefined {
 
 function toolState(thread: ThreadState, id: string, tool: ProjectedToolCall): ToolTranscriptState {
 	if (tool.historicalStatus === 'skipped') return 'skipped'
+	if (
+		tool.childStatus === 'canceled' ||
+		(tool.facts?.kind === 'delegate' && tool.facts.childStatus === 'canceled')
+	)
+		return 'cancelled'
 	if (tool.status !== 'pending') {
 		if (tool.view.kind === 'generic' && tool.view.outcome === 'cancelled') return 'cancelled'
 		// A structured field from the review answer, never a reading of the refusal text.
@@ -393,12 +404,20 @@ function commandStatus(facts: CommandFacts): string | undefined {
 	return undefined
 }
 
+function clippedStream(stream: CommandFacts['stdout']): boolean {
+	if (!stream) return false
+	const shown = [stream.head, stream.tail].filter(Boolean).join('\n')
+	return stream.totalBytes > new TextEncoder().encode(shown).byteLength + 1
+}
+
 function commandShell(facts: CommandFacts): ShellCellData {
 	const status = commandStatus(facts)
 	const stdout = facts.stdout && facts.stdout.totalLines > 0 ? streamText(facts.stdout) : undefined
 	const stderr = facts.stderr && facts.stderr.totalLines > 0 ? streamText(facts.stderr) : undefined
 	return {
 		failed: status !== undefined,
+		command: facts.command,
+		clipped: clippedStream(facts.stdout) || clippedStream(facts.stderr),
 		...(stdout ? { stdout } : {}),
 		...(stderr ? { stderr } : {}),
 		...(status ? { status } : {}),
@@ -538,6 +557,9 @@ function searchRow(
 		main,
 		kind: 'search',
 		...(tail ? { tail } : {}),
+		...(state === 'completed' && facts.sample?.length
+			? { body: { kind: 'matches', entries: facts.sample } }
+			: {}),
 		tooltip: clip(
 			`${grep ? 'Searched for' : 'Listed'} ${facts.pattern} in ${folder ?? 'this folder'}`,
 			200,
@@ -837,6 +859,13 @@ export function toolTranscriptPresentation(
 	const callCaption = caption(tool.callView)
 	const title = nonBlank(tool.title)
 	let label = callCaption || caption(view) || title || 'Tool action'
+	if (title === 'search_tools' && state !== 'running' && state !== 'waiting')
+		label =
+			state === 'completed'
+				? (view.kind === 'generic' && view.presentation !== 'activity'
+						? caption(view)
+						: undefined) || 'Loaded tools'
+				: 'Tool lookup'
 	let detailView: ToolCallView | undefined = view
 	let kind: ActionKind = 'other'
 	let lead: string | undefined
@@ -863,11 +892,46 @@ export function toolTranscriptPresentation(
 		!palName && !skill && !asked && !observed && view.kind !== 'diff' && facts
 			? factsRow(tool, state, facts, call)
 			: undefined
-	if (palName) {
+	if (
+		tool.facts?.kind === 'delegate' ||
+		tool.childSessionId ||
+		((tool.title === 'Agent' || tool.title === 'create_task') && state === 'running')
+	) {
+		kind = 'delegate'
+		const delegated = tool.facts?.kind === 'delegate' ? tool.facts : undefined
+		const name = delegated?.description || callCaption || 'agent'
+		const status = tool.childStatus ?? delegated?.childStatus
+		label =
+			status === 'canceled'
+				? 'Stopped'
+				: state === 'running' || state === 'waiting'
+					? `Waiting for ${name}`
+					: `Delegated to ${name}`
+		detailView = undefined
+	} else if (palName) {
 		// The row names the Pal and says the message reached its inbox, never that it was read.
 		label = palMessageLabel(palName, state)
 		if (state === 'completed') tooltip = 'Sent to inbox'
 		detailView = undefined
+	} else if (tool.title === 'Agent') {
+		kind = 'delegation'
+		// The journal keeps the call's label as a generic view for a completed delegation.
+		const savedTask =
+			state === 'completed' && view.kind === 'generic' && !tool.detailUnavailable
+				? caption(view)
+				: undefined
+		const task = callCaption || savedTask || 'a task'
+		const labels: Record<Exclude<ToolTranscriptState, 'declined'>, string> = {
+			waiting: 'Waiting to delegate',
+			running: 'Delegating',
+			completed: 'Delegated',
+			failed: 'Couldn’t delegate',
+			cancelled: 'Cancelled delegation of',
+			interrupted: 'Interrupted delegation of',
+			skipped: 'Skipped delegation of',
+		}
+		label = `${labels[state]} ${task}`
+		if (view.kind === 'generic' && view.label.trim() === task) detailView = undefined
 	} else if (skill) {
 		label = skillLabel(skill, state)
 		kind = 'skill'

@@ -566,8 +566,8 @@ export function formatBrowserPageHeader(page: BrowserPageInfo): string {
 	return `Page: ${headerOrigin(page)} — ${title} (tab ${tab})`
 }
 
-function wrapPageText(page: BrowserPageInfo, text: string): string {
-	const origin = headerOrigin(page)
+function wrapPageText(page: BrowserPageInfo | undefined, text: string): string {
+	const origin = page ? headerOrigin(page) : 'unknown'
 	return wrapUntrusted(
 		{
 			kind: 'web-page',
@@ -629,7 +629,14 @@ export function renderBrowserEffect(
 		effect.settle && !effect.settle.quiet
 			? ` The page was still changing after ${effect.settle.waitedMs} ms, so this may be partway; wait_for with stable, then snapshot with view "delta".`
 			: ''
-	const out = [`Effect: ${sentence}.${caution}`]
+	const state = [
+		effect.dispatched ? 'input dispatched' : undefined,
+		effect.navigationCommitted ? 'navigation committed' : undefined,
+		effect.dialogPending ? 'dialog pending' : undefined,
+		effect.dispatched && effect.settle?.quiet ? 'page quiet' : undefined,
+	].filter(Boolean)
+	if (!effect.dialogPending) state.push(sentence)
+	const out = [`Effect: ${state.join('; ')}.${caution}`]
 	const lines: string[] = []
 	if (effect.urlChanged) {
 		lines.push(
@@ -720,12 +727,27 @@ function renderResult(host: BrowserHost, result: BrowserResult): ToolResult {
 			),
 		)
 	}
+	if (result.dialog) {
+		parts.push('The page is paused. Call browser_act dialog to accept or dismiss it.')
+		if (!result.snapshot) {
+			parts.push(
+				wrapPageText(
+					result.page,
+					`Dialog (${result.dialog.type}): ${oneLine(result.dialog.message, maxChars)}`,
+				),
+			)
+		}
+	}
 	if (result.value) parts.push(renderValue(result.value))
 	else if (result.snapshot) parts.push(renderSnapshot(result.snapshot, maxChars))
 	else if (result.page && !result.screenshot) parts.push(formatBrowserPageHeader(result.page))
 
 	const page = result.snapshot?.page ?? result.screenshot?.page ?? result.value?.page ?? result.page
-	const data = page ? { page: { origin: headerOrigin(page), url: page.url, tab: page.tab } } : {}
+	const data = {
+		...(page ? { page: { origin: headerOrigin(page), url: page.url, tab: page.tab } } : {}),
+		...(result.paneFallback ? { paneFallback: result.paneFallback } : {}),
+		...(result.dialog ? { dialog: result.dialog } : {}),
+	}
 
 	if (result.screenshot) {
 		const shot = result.screenshot
@@ -749,6 +771,14 @@ function renderResult(host: BrowserHost, result: BrowserResult): ToolResult {
 		}
 	}
 	return { success: true, output: parts.join('\n') || 'Done.', data }
+}
+
+function presentPaneFallback(_input: unknown, result: ToolResult) {
+	const fallback = (result.data as Pick<BrowserResult, 'paneFallback'> | undefined)?.paneFallback
+	if (fallback) {
+		return { kind: 'terminal' as const, output: result.output, paneFallback: fallback }
+	}
+	return undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -820,7 +850,7 @@ function hostErrorToResult(tool: string, error: BrowserHostError): ToolResult {
 			)
 		case 'browser_stale_ref':
 			return refusal(
-				`${tool}: element ${error.ref} is not on the page any more (it came from an older snapshot). Nothing was done. Take a new snapshot and use a ref from it.`,
+				`${tool}: element ${error.ref} no longer matches the older snapshot of this tab. Nothing was done. Take a new snapshot and use a ref from it.`,
 				{ code: error.code, ref: error.ref },
 			)
 		case 'browser_human_required': {
@@ -1053,7 +1083,7 @@ function actDescription(caps: BrowserCapabilities): string {
 	return [
 		"Changes the page in the web browser: click, type, fill_form, select, press, hover, upload, dialog (accept or dismiss a page alert, confirm or prompt; a prompt takes promptText, never a password or code). Act by ref from the latest snapshot of the browser tool. When an element has no ref (a menu that opens on hover, a control the snapshot leaves out), click and hover also take its visible text, or its role with its accessible name; they refuse and list the candidates when none or several match. A click or hover on a large container lands on the container's own text or its first control, not its middle.",
 		'press takes a key; without ref it sends Escape, Enter, Tab, Shift+Tab, PageDown, PageUp, Home, End or Space to the focused element, and refuses when that is a password or code field. type can send real key presses (keys), keep the existing text (append) or clear first (clear).',
-		'Every call must carry origin, copied from the snapshot header ("Page: <origin> — …"); if the page is no longer on that origin nothing is done. A stale ref is refused the same way: take a new snapshot.',
+		'Every call must carry origin, copied from the snapshot header ("Page: <origin> — …"); if the page is no longer on that origin nothing is done. A ref is refused if the tab or page changed, or if the ref no longer names the same role and accessible name. Take a new snapshot before trying again.',
 		'Every result starts with "Effect:", what the action did to the page (lines that appeared or went, an address change, or "no visible change"). Read it before the next call: "no visible change" means nothing happened, so do not repeat the same call; look at the page or choose a different element. Set snapshot: true to get the whole page back after the action. Leave passwords and one-time codes to the person, because a model that holds a credential can be steered into leaking it; if the page needs a person, stop and tell the user.',
 		'Example, filling two fields: {"action":"fill_form","origin":"https://example.com","fields":[{"ref":"e12","value":"<text>"},{"ref":"e14","value":"<text>"}]}.',
 		...unavailableLine(caps),
@@ -1197,6 +1227,7 @@ export function createBrowserTools(
 		// A page is looked at to be acted on, and an action is read back by
 		// looking: the two load in one search.
 		loadsWith: [BROWSER_ACT_TOOL_NAME],
+		presentResult: presentPaneFallback,
 		presentCall: (input) => ({
 			kind: 'generic',
 			label: observeLabel(host, input),
@@ -1256,6 +1287,7 @@ export function createBrowserTools(
 		concurrencySafe: false,
 		pathArgument: 'path',
 		loadsWith: [BROWSER_TOOL_NAME],
+		presentResult: presentPaneFallback,
 		presentCall: (input) => ({
 			kind: 'generic',
 			label: actLabel(host, input),

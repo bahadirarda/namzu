@@ -1,4 +1,8 @@
 import { createInterface } from 'node:readline'
+import { commandConfigOptions } from '../config/command-config-options.js'
+import { loadConfigWithProvenance } from '../config/load.js'
+
+import { stringify as yamlStringify } from 'yaml'
 
 import {
 	SETTING_SECTIONS,
@@ -14,6 +18,7 @@ import {
 } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
 import { EXIT_FAIL, EXIT_USAGE } from '../exit-codes.js'
+import type { FormatName } from '../output/formatter.js'
 import { CONFIG_ACTIONS } from './actions/small.js'
 import type { CommandDef } from './types.js'
 
@@ -62,6 +67,10 @@ export function parseConfigArgs(rawArgs: readonly string[]): Parsed {
 	let section: string | undefined
 	for (let index = 0; index < rawArgs.length; index++) {
 		const arg = rawArgs[index] as string
+		if (arg === '--') {
+			positional.push(...rawArgs.slice(index + 1))
+			break
+		}
 		if (arg === '--json') json = true
 		else if (arg === '--yes' || arg === '-y') yes = true
 		else if (arg === '--section') {
@@ -79,6 +88,16 @@ export function parseConfigArgs(rawArgs: readonly string[]): Parsed {
 
 function say(text: string): void {
 	process.stdout.write(`${text}\n`)
+}
+
+/**
+ * One result in the shape the person asked for: the global `--format json` or
+ * `yaml`, or this command's own `--json`, print `data`; text prints `text`.
+ */
+function emit(format: FormatName, asJson: boolean, data: unknown, text: string): void {
+	if (asJson || format === 'json') say(JSON.stringify(data))
+	else if (format === 'yaml') say(yamlStringify(data).trimEnd())
+	else say(text)
 }
 
 function complain(text: string): void {
@@ -100,7 +119,12 @@ export function shellWord(text: string): string {
 	return /^[A-Za-z0-9._-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`
 }
 
-async function change(key: string, text: string | undefined, yes: boolean): Promise<number> {
+async function change(
+	key: string,
+	text: string | undefined,
+	yes: boolean,
+	format: FormatName,
+): Promise<number> {
 	const plan = planSettingChange(key, text)
 	if (!plan.ok) {
 		complain(plan.error)
@@ -121,7 +145,8 @@ async function change(key: string, text: string | undefined, yes: boolean): Prom
 		}
 	}
 	try {
-		say(plan.apply())
+		const message = plan.apply()
+		emit(format, false, { message }, message)
 	} catch (error) {
 		complain((error as Error).message)
 		return EXIT_REFUSED
@@ -135,7 +160,8 @@ export const configCommand: CommandDef = {
 	passThrough: true,
 	help: HELP,
 	actions: CONFIG_ACTIONS,
-	handler: async ({ rawArgs }) => {
+	handler: async ({ rawArgs, ctx }) => {
+		const format: FormatName = ctx.formatter?.name ?? 'text'
 		const flags = parseConfigArgs(rawArgs)
 		const usage = (message: string): number => {
 			complain(`${message}\nRun namzu config --help for usage.`)
@@ -143,6 +169,16 @@ export const configCommand: CommandDef = {
 		}
 		if (flags.error) return usage(flags.error)
 		const [action, ...rest] = flags.positional
+		if (ctx.selectedProfile !== undefined && (action === 'set' || action === 'unset'))
+			return usage(
+				'Config writes do not accept --profile. Edit profiles.<name> in the file that declares it.',
+			)
+		const readOptions = () =>
+			ctx.selectedProfile === undefined
+				? {}
+				: {
+						resolvedProfile: loadConfigWithProvenance(commandConfigOptions(ctx)),
+					}
 		try {
 			switch (action) {
 				case 'list': {
@@ -150,11 +186,15 @@ export const configCommand: CommandDef = {
 					if (flags.section !== undefined && !isSettingSection(flags.section))
 						return usage(`unknown section ${flags.section}; one of ${SETTING_SECTIONS.join(', ')}`)
 					const { file, rows } = listSettings(
-						{},
+						readOptions(),
 						flags.section as (typeof SETTING_SECTIONS)[number] | undefined,
 					)
-					if (flags.json) say(JSON.stringify({ file, settings: rows.map(rowData) }))
-					else say(renderSettingList(rows, file))
+					emit(
+						format,
+						flags.json,
+						{ file, settings: rows.map(rowData) },
+						renderSettingList(rows, file, { effective: ctx.selectedProfile !== undefined }),
+					)
 					return 0
 				}
 				case 'get': {
@@ -164,22 +204,23 @@ export const configCommand: CommandDef = {
 						complain(unknownSettingMessage(key))
 						return EXIT_REFUSED
 					}
-					const row = readSettingRow(key)
-					say(
-						flags.json
-							? JSON.stringify({ file: userConfigPath(), ...rowData(row) })
-							: renderSetting(row, userConfigPath()),
+					const row = readSettingRow(key, readOptions())
+					emit(
+						format,
+						flags.json,
+						{ file: userConfigPath(), ...rowData(row) },
+						renderSetting(row, userConfigPath()),
 					)
 					return 0
 				}
 				case 'set': {
 					if (rest.length < 2) return usage('namzu config set takes a key and a value')
 					const [key, ...words] = rest as [string, ...string[]]
-					return await change(key, words.join(' '), flags.yes)
+					return await change(key, words.join(' '), flags.yes, format)
 				}
 				case 'unset': {
 					if (rest.length !== 1) return usage('namzu config unset takes one key')
-					return await change(rest[0] as string, undefined, flags.yes)
+					return await change(rest[0] as string, undefined, flags.yes, format)
 				}
 				default:
 					return usage(

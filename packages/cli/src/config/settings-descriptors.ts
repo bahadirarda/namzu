@@ -490,12 +490,13 @@ const fileOnly: SettingControl = { kind: 'file-only' }
  * so those keys reach the next conversation and never one that is already open. Every key not
  * traced to one of those readers defaults to `next-start`, the later and therefore safe claim.
  *
- * One key is read sooner than its prefix: `computerUse.enabled` is read at the top of every turn
+ * Two keys are read sooner than their prefix. `computerUse.timings` is read by the tool when it runs.
+ * `computerUse.enabled` is read at the top of every turn
  * (`tui/computer-use-live.ts`), so it applies from the next message. `computerUse.deniedApps` stays
  * with the conversation, which builds the tool.
  */
 export function appliesWhenFor(path: string): AppliesWhen {
-	if (path === 'computerUse.enabled') return 'next-turn'
+	if (path === 'computerUse.enabled' || path === 'computerUse.timings') return 'next-turn'
 	const startOnly = [
 		'tui.',
 		'updates.',
@@ -587,6 +588,14 @@ function d(
 
 const DECLARED: readonly SettingDescriptor[] = [
 	// Models
+	d(
+		'customEndpoints',
+		'models',
+		'Custom model endpoints',
+		'Name a model server and its models. In Desktop, use Add endpoint to manage connections.',
+		fileOnly,
+		{ group: 'choosing-models' },
+	),
 	d(
 		'model',
 		'models',
@@ -2353,6 +2362,14 @@ const DECLARED: readonly SettingDescriptor[] = [
 		},
 	),
 	d(
+		'computerUse.timings',
+		'tools',
+		'Computer use timings',
+		'Show how long computer use spent on input, observation and waiting.',
+		on,
+		{ group: 'computer-use', default: true },
+	),
+	d(
 		'computerUse.browserWindows',
 		'tools',
 		'Browser windows',
@@ -2362,7 +2379,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 			[
 				'ask',
 				'Ask me',
-				'The first time in a conversation Namzu asks whether it may click and type in that browser. Your answer covers every window of that browser until the conversation ends; switching this to Only look takes it back.',
+				'Namzu asks the first time it needs to act in each browser window. Your answer covers that window for the conversation. Switching to Only look takes it back.',
 			],
 			[
 				'act',

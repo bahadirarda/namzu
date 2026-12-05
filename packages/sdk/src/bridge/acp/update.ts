@@ -1,7 +1,18 @@
 import type { ToolPresenter } from '../../registry/tool/presentation.js'
+import { admitToolFacts } from '../../tools/admit-facts.js'
+import { admitSearchSample } from '../../tools/search-sample.js'
+import { limitOutputWindow } from '../../tools/shell-output-window.js'
+import { admitToolImageReferences, toolShowsImages } from '../../tools/tool-images.js'
 import type { AcpSessionUpdate, AcpStopReason } from '../../types/acp/index.js'
 import type { SessionEvent } from '../../types/session/events.js'
 import type { StopReason } from '../../types/session/stop-reason.js'
+
+// Leave room for the notification envelope and its session routing fields.
+const MAX_SEARCH_UPDATE_BYTES = 3800
+
+function clipSearchLabel(text: string): string {
+	return Array.from(text.slice(0, 120)).slice(0, 60).join('')
+}
 
 /**
  * Internal session events, in the peer's vocabulary.
@@ -12,12 +23,9 @@ import type { StopReason } from '../../types/session/stop-reason.js'
  * thrown error because "this protocol does not carry that" is an ordinary
  * answer — a turn emits far more than any one peer surface renders.
  *
- * **No tool name is compared anywhere in this file.** Every tool call is
- * rendered by the presenter the registry built, which asks the TOOL how it
- * wants to be shown. A front end that switched on `'edit'` could never give
- * a diff to a tool it had not heard of — an MCP server's, a plugin's — and
- * that is the defect `createToolPresenter` was extracted to fix once rather
- * than in each host.
+ * The registry's presenter supplies the call view, including views for tools
+ * from plugins and MCP servers. The computer screen already has a dedicated
+ * notification, so its picture is not sent as a generic attachment.
  */
 
 /**
@@ -157,14 +165,26 @@ export function toAcpSessionUpdate(
 				title: event.toolName,
 				status: 'pending',
 				view: { kind: 'generic', label: event.toolName },
+				...childFields(event),
 				progress: {
 					message: event.message,
+					...(event.output ? { output: limitOutputWindow(event.output) } : {}),
 					...(event.fraction === undefined ? {} : { fraction: event.fraction }),
 				},
 			}
 
-		case 'tool_completed':
-			return {
+		case 'tool_completed': {
+			let facts = event.facts
+			if (facts?.kind === 'delegate') facts = admitToolFacts(facts)
+			else if (facts?.kind === 'search' || facts?.kind === 'list') {
+				const { sample, ...search } = facts
+				const admitted = admitSearchSample(sample)
+				facts = admitted ? { ...search, sample: admitted } : search
+			}
+			const attachments = toolShowsImages(event.toolName)
+				? admitToolImageReferences(event.attachments)
+				: undefined
+			const update = {
 				kind: 'tool_call',
 				toolCallId: event.toolUseId,
 				title: event.toolName,
@@ -172,14 +192,39 @@ export function toAcpSessionUpdate(
 				// data. Older producers may only carry text; keep that fallback.
 				status: event.isError === true ? 'failed' : 'completed',
 				...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
-				...(event.facts === undefined ? {} : { facts: event.facts }),
+				...(facts?.kind === 'delegate' ? childFields(facts) : {}),
+				...(facts === undefined ? {} : { facts }),
+				...(attachments ? { attachments } : {}),
 				view:
 					event.presentation ??
 					presenter.presentResult(event.toolName, undefined, {
 						success: event.isError !== true,
 						output: typeof event.result === 'string' ? event.result : String(event.result ?? ''),
 					}),
+			} satisfies AcpSessionUpdate
+			if (
+				(facts?.kind === 'search' || facts?.kind === 'list') &&
+				facts.sample &&
+				Buffer.byteLength(JSON.stringify(update)) >= MAX_SEARCH_UPDATE_BYTES
+			) {
+				// Search details already carry the useful preview. A large terminal result
+				// would otherwise send the entire list again beside it.
+				return {
+					...update,
+					facts: {
+						...facts,
+						pattern: clipSearchLabel(facts.pattern),
+						...(facts.path === undefined ? {} : { path: clipSearchLabel(facts.path) }),
+					},
+					view: {
+						kind: 'generic',
+						label: event.toolName,
+						presentation: 'activity',
+					},
+				}
 			}
+			return update
+		}
 
 		case 'hosted_tool': {
 			// This is provider-executed activity, not a local tool request. Reuse
@@ -266,4 +311,18 @@ export function toAcpSessionUpdate(
 			// client's screen that nothing there knows how to lay out.
 			return null
 	}
+}
+
+function childFields(value: { childSessionId?: string; childStatus?: string }) {
+	const facts = admitToolFacts({
+		kind: 'delegate',
+		childSessionId: value.childSessionId,
+		childStatus: value.childStatus,
+	})
+	return facts?.kind === 'delegate'
+		? {
+				...(facts.childSessionId ? { childSessionId: facts.childSessionId } : {}),
+				...(facts.childStatus ? { childStatus: facts.childStatus } : {}),
+			}
+		: {}
 }

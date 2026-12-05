@@ -251,6 +251,22 @@ the exact file it selected. Subsequent reads and a rotating Claude refresh use
 that same file, preserving its other fields.
 Namzu does not copy borrowed sessions into its own credential store.
 
+Before renewing a subscription, Namzu checks its credential source for a
+rotation. If the server rejects a grant, Namzu checks again and uses any fresh
+credential it finds. If the newer credential also needs renewal, Namzu tries its
+replacement grant once. A refusal for an older credential does not affect a
+later sign-in. Borrowed read-only credentials are renewed by their owner and
+picked up from the same source on the next operation.
+
+## Sign in from Desktop
+
+In **Settings ▸ Models**, choose **Sign in** on a supported provider and follow the
+browser instructions in its row. The CLI host finishes the exchange and writes to the
+same private `credentials.json` used by `namzu auth login`. Desktop receives the sign-in
+instructions and status, and the stored credentials stay on the host. Unfinished
+attempts expire after five minutes. See [Connecting a provider](desktop.md#connecting-a-provider)
+for the steps in the window.
+
 ## A sign-in made in Namzu Desktop on Windows
 
 Namzu Desktop on Windows and a terminal inside WSL are two Namzu homes on one
@@ -375,10 +391,21 @@ Administrators group is still present on a file after that removal (a policy put
 accepted only as a plain, non-inheriting entry with rights, on a protected list, and namzu prints one
 line naming the path, once per path per run. Members of that group can take ownership of any file,
 so refusing it protected nothing. The directory keeps refusing it. The file's owner is not
-examined. The refusal message names the account in words, such as `Everyone (WD)`, and the remedy
+examined. The same plain entry is accepted for the domain and enterprise administrator groups
+(`DA`, `EA`, or a `-512` or `-519` identifier) and for TrustedInstaller, which every company profile
+already trusts.
+The refusal message names the account in words, such as `Everyone (WD)`, and the remedy
 refers to the file or folder. The folder that holds the installation identity is secured before the
 identity file is created.
 Unsupported or malformed ACL entries cause refusal.
+
+The settings file `config.yaml` is not a credential file. On Windows Namzu narrows its folder and
+the new file to your account and proves it, but a folder that lists other accounts Namzu cannot
+remove (a backup agent, a policy, a deny rule on changing permissions) no longer stops a setting
+from saving: the setting is written and the narrowing is skipped. When the file holds a literal key
+(a setting named like `apiKey`, `token`, `secret` or `password`, not a `${VAR}` reference) and the
+narrowing failed, Namzu prints one line per path per run saying so and pointing at the credential
+store. Keys belong in the credential store, whose strict proof above is unchanged.
 
 A startup error naming `state/` or `cli/` and a Windows account is a
 local state-permission failure. It can occur after a provider credential has
@@ -403,3 +430,16 @@ Finish with `namzu auth login claude --code <code>` within 10 minutes.
 ```
 
 Open the address, sign in, then run `namzu auth login claude --code <value>`, where the value is the bare code, `code#state`, or the finished address. Namzu refuses a sign-in that is missing, older than 10 minutes, or whose state does not match, says so in a sentence, and stores nothing. After the exchange has been tried, whether it worked or not, the waiting file is deleted, so a second `--code` says no sign-in is waiting. Exit codes: 0 signed in or waiting, 1 the sign-in failed, 2 the command was used wrongly. A terminal that can paste keeps the interactive flow, and the Codex sign-in is unchanged.
+
+## After a restart
+
+A provider whose sign-in or key is stored is never reported as "not configured" because one read
+of its file failed. A credential file that is locked or caught mid-rename (another process, a scan)
+is read again up to three times, 15, 40 and 100 ms apart, before it counts as unreadable. The engine
+behind Desktop keeps one discovery per connection; when a request names a provider that discovery
+did not list (a model list, the message settings, a model choice, or the first message with a saved
+model), it makes the discovery again, twice, 250 and 750 ms apart, before it answers. A provider
+still missing is not looked for again for five seconds. Only a provider with no stored credential at
+all is answered with "This provider is not configured. Set it up in Namzu first."; a stored
+subscription sign-in that exists but cannot be read says that the sign-in could not be read right now,
+with "Try again, or sign in again." The files `credentials.json` and `api-keys.json` are read this way.

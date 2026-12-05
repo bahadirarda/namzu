@@ -1,8 +1,14 @@
 import type { AcpSessionUpdate, AcpTask, ToolCallView } from '@namzu/sdk'
 import { splitAttachmentWrapper } from './attachment-wrapper.js'
-import { type ComputerAppsView, type ComputerFrameView, keepFrames } from './computer-protocol.js'
+import {
+	type ComputerAppsView,
+	type ComputerBackendView,
+	type ComputerFrameView,
+	keepFrames,
+} from './computer-protocol.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
+	AttachmentView,
 	ChatMessage,
 	DesktopEvent,
 	DesktopTurnHandoff,
@@ -10,6 +16,7 @@ import type {
 	DesktopTurnUndo,
 	PermissionView,
 	QueuedMessageView,
+	TurnLedgerView,
 } from './protocol.js'
 
 type TranscriptTime = NonNullable<ChatMessage['time']>
@@ -38,6 +45,7 @@ export interface TurnState {
 	recordedDurationMs?: number
 	turnId?: string
 	stopReason?: string
+	error?: string
 	reason?: string
 	result?: string
 	/** What the turn changed and what checked it, as the kernel recorded it; absent until it says. */
@@ -67,6 +75,7 @@ function withEditDiff(tool: ProjectedToolCall, callView?: ToolCallView): Project
 }
 
 export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }> & {
+	outputClipped?: true
 	/** First admitted call presentation, distinct from the current result view. */
 	readonly callView?: ToolCallView
 	/** Display-only historical outcome absent from ACP's live three-state union. */
@@ -78,6 +87,7 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 }
 export interface ThreadState {
 	revision: number
+	turnLedger?: TurnLedgerView
 	/** Agent-maintained planning records; completion is not a verification receipt. */
 	tasks: AcpTask[]
 	tasksNotice?: string
@@ -107,6 +117,7 @@ export interface ThreadState {
 		time?: TranscriptTime
 	}[]
 	error?: string
+	retryLastTurnUnavailable?: string
 	retry?: DesktopTurnRetry
 	retryNotice?: string
 	/** A new message may close this provider-stopped turn and go on; see `DesktopRetryStatus.closable`. */
@@ -115,6 +126,8 @@ export interface ThreadState {
 	retryUnknownUsage?: number
 	/** A tool paused the turn for the person (a sign-in, a check); the card offers Continue and Stop. */
 	handoff?: DesktopTurnHandoff
+	/** What the engine is waiting on between steps, and since when. */
+	activity?: { phase: Extract<DesktopEvent, { kind: 'activity' }>['phase']; at: number }
 	/**
 	 * The provider asked to be tried again later. Held only until the next thing happens in the
 	 * turn, so a wait that is over never lingers on screen.
@@ -144,6 +157,7 @@ export interface ThreadState {
 	overflowUpTo?: number
 	/** What the model saw after its newest computer actions (small, the newest few), by call. */
 	computerFrames?: ComputerFrameView[]
+	computerBackend?: ComputerBackendView
 	/** The applications this conversation has allowed and the ones it has used. */
 	computerApps?: ComputerAppsView
 	/** Calls that were still waiting for an answer when the turn ended: they never ran. */
@@ -166,6 +180,7 @@ export interface ThreadUsage {
 	sizeOutOfDate?: boolean
 	/** Cost so far in US dollars, only when every token was priced. */
 	cost?: number
+	costDescription?: string
 }
 export interface ProviderWait {
 	/** When the host saw the failed attempt; the wait ends `delayMs` after it. */
@@ -201,9 +216,31 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 	const messages = input.map((message, index): ChatMessage => {
 		if (message.role !== 'user' || message.attachments?.length) return message
 		const split = splitAttachmentWrapper(message.text, `history-${index}`)
-		return split.attachments.length
-			? { ...message, text: split.text, attachments: split.attachments }
-			: message
+		if (!split.attachments.length) return message
+		// The engine lists the message's pictures in the order the text names them. Only when the
+		// two agree is each chip tied to its picture; otherwise the chips are name-only.
+		const pictures = split.attachments.filter((file) => file.kind === 'image')
+		const refs = message.attachmentRefs
+		const tied =
+			message.messageId !== undefined &&
+			refs !== undefined &&
+			refs.length === pictures.length &&
+			pictures.length > 0
+		let next = 0
+		const attachments = tied
+			? split.attachments.map((file): AttachmentView => {
+					const ref = file.kind === 'image' ? refs[next++] : undefined
+					return ref
+						? {
+								...file,
+								size: ref.bytes,
+								mediaType: ref.mediaType,
+								source: { messageId: message.messageId as string, index: ref.index },
+							}
+						: file
+				})
+			: split.attachments
+		return { ...message, text: split.text, attachments }
 	})
 	let turn = 0
 	const timeline = messages.map((message, index): TimelineEntry => {
@@ -219,10 +256,13 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 		liveInputSupported: false,
 		turns: {},
 		tools: {},
+		activity: undefined,
 		activeToolIds: [],
 		reasoning: {},
 		activeReasoningId: undefined,
 		responding: false,
+		error: undefined,
+		retryLastTurnUnavailable: undefined,
 		stopReason: undefined,
 		reason: undefined,
 		result: undefined,
@@ -466,7 +506,11 @@ function settledAnswer(
 				})
 			: thread
 	if (selected.map((index) => thread.messages[index]?.text).join('\n\n') === result) return thread
-	if (!result) return removeMessages(thread, selected)
+	if (!result)
+		return removeMessages(
+			thread,
+			selected.filter((index) => thread.messages[index]?.stopReason !== 'cancelled'),
+		)
 	const first = selected[0]
 	if (first === undefined || !thread.messages[first]) return thread
 	return removeMessages(
@@ -478,6 +522,13 @@ function settledAnswer(
 		selected.slice(1),
 	)
 }
+/** The card for a project's tool server waiting for approval, which belongs to no running turn. */
+export function isHostCard(request: {
+	question?: { questions: readonly { id: string }[] }
+}): boolean {
+	return request.question?.questions[0]?.id === 'project-mcp-approval'
+}
+
 export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadState {
 	if (event.kind === 'usage' || event.kind === 'outcome') {
 		// These notices are stamped like every other event: one seen twice (a buffered copy replayed
@@ -492,7 +543,7 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
 	if (event.kind === 'prompt') return { ...next, compaction: undefined }
-	if (event.kind === 'update' && next.compaction.state === 'done')
+	if ((event.kind === 'update' || event.kind === 'activity') && next.compaction.state === 'done')
 		return { ...next, compaction: undefined }
 	return next
 }
@@ -534,7 +585,8 @@ function applyUsage(
 	const hasUsage =
 		event.contextTokens !== undefined ||
 		event.contextWindowTokens !== undefined ||
-		event.cost !== undefined
+		event.cost !== undefined ||
+		event.costDescription !== undefined
 	// Each notice is the whole picture the engine has: a figure it left out is gone, not kept.
 	const usage: ThreadUsage | undefined = hasUsage
 		? {
@@ -544,6 +596,7 @@ function applyUsage(
 					: { contextWindowTokens: event.contextWindowTokens }),
 				...(event.contextMeasuredBy ? { measuredBy: event.contextMeasuredBy } : {}),
 				...(event.cost === undefined ? {} : { cost: event.cost }),
+				...(event.costDescription === undefined ? {} : { costDescription: event.costDescription }),
 			}
 		: thread.usage
 	const compaction: ThreadState['compaction'] =
@@ -564,6 +617,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (event.kind === 'connection' || event.kind === 'background-work-status') return previous
 	if (event.revision !== undefined && event.revision <= previous.revision) return previous
 	let thread = event.revision === undefined ? previous : { ...previous, revision: event.revision }
+	if (event.kind === 'turn-state') return { ...thread, turnLedger: event.ledger }
 	if (event.kind === 'attachment-previews-evicted') {
 		const ids = new Set(event.attachmentIds)
 		let changed = false
@@ -602,12 +656,15 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const turn = thread.turn + 1
 		const at = timestamp(event.at)
 		return {
-			...appendMessage(thread, turn, {
-				role: 'user',
-				text: event.prompt,
-				...(at === undefined ? {} : { time: { at, source: 'host' as const } }),
-				...(event.attachments?.length ? { attachments: event.attachments } : {}),
-			}),
+			...(event.repeatFailed
+				? thread
+				: appendMessage(thread, turn, {
+						role: 'user',
+						text: event.prompt,
+						...(event.messageId ? { messageId: event.messageId } : {}),
+						...(at === undefined ? {} : { time: { at, source: 'host' as const } }),
+						...(event.attachments?.length ? { attachments: event.attachments } : {}),
+					})),
 			turn,
 			liveInputSupported: thread.liveInputSupported,
 			liveInputs: [],
@@ -624,6 +681,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			retryClosable: undefined,
 			retryUnknownUsage: undefined,
 			handoff: undefined,
+			activity: undefined,
 			activeToolIds: [],
 			activeReasoningId: undefined,
 			responding: false,
@@ -659,7 +717,12 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			...thread,
 			messages: [
 				...thread.messages,
-				{ role: 'user', text: event.prompt, ...(prior.time ? { time: prior.time } : {}) },
+				{
+					role: 'user',
+					text: event.prompt,
+					messageId: `live:${event.inputId}`,
+					...(prior.time ? { time: prior.time } : {}),
+				},
 			],
 			timeline: [
 				...thread.timeline.slice(0, insertion),
@@ -726,6 +789,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					...thread.turns[Number(turn)],
 					turnId: event.turnId,
 					endedAt: undefined,
+					error: undefined,
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
@@ -740,6 +804,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			retryClosable: undefined,
 			retryUnknownUsage: undefined,
 			handoff: undefined,
+			activity: undefined,
 			activeToolIds: [],
 			activeReasoningId: undefined,
 			responding: false,
@@ -749,11 +814,17 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		return {
 			...thread,
 			running: event.running,
+			turns:
+				event.error && thread.stopReason === 'error' && !thread.turns[thread.turn]?.error
+					? { ...thread.turns, [thread.turn]: { ...thread.turns[thread.turn], error: event.error } }
+					: thread.turns,
+			retryLastTurnUnavailable: event.retryLastTurnUnavailable,
 			// A settled turn has nothing left to confirm; pending/unknown stay visible.
 			liveInputs: event.running
 				? thread.liveInputs
 				: thread.liveInputs.filter((item) => item.status !== 'delivered'),
 			liveInputSupported: event.liveInputSupported === true,
+			activity: event.running ? thread.activity : undefined,
 			providerWait: event.running ? thread.providerWait : undefined,
 			activeToolIds: event.running ? thread.activeToolIds : [],
 			activeReasoningId: event.running ? thread.activeReasoningId : undefined,
@@ -762,6 +833,15 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			queuedItems: event.queuedItems ?? [],
 			...(event.error ? { error: event.error } : event.clearError ? { error: undefined } : {}),
 		}
+	if (event.kind === 'activity') {
+		if (!thread.running || thread.stopReason !== undefined) return thread
+		return {
+			...thread,
+			activity: { phase: event.phase, at: event.at },
+			...(event.phase === 'model' ? { activeReasoningId: undefined, responding: false } : {}),
+		}
+	}
+	if (event.kind === 'computer-backend') return { ...thread, computerBackend: event.backend }
 	if (event.kind === 'computer-frame')
 		return { ...thread, computerFrames: keepFrames(thread.computerFrames ?? [], event.frame) }
 	if (event.kind === 'computer-apps')
@@ -771,8 +851,13 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		if (thread.settledPermissions?.includes(event.request.id)) return thread
 		const index = thread.permissions.findIndex((permission) => permission.id === event.request.id)
 		const permissions = [...thread.permissions]
-		if (index < 0) permissions.push(event.request)
-		else permissions[index] = event.request
+		if (index < 0) {
+			// A project tool server's approval card is the host's, not the turn's: the turn's own
+			// permissions and questions are shown before it, whenever each arrived.
+			const firstHost = isHostCard(event.request) ? -1 : permissions.findIndex(isHostCard)
+			if (firstHost < 0) permissions.push(event.request)
+			else permissions.splice(firstHost, 0, event.request)
+		} else permissions[index] = event.request
 		// The first open request starts a wait: the turn's clock stops counting from here.
 		const at = timestamp(event.at)
 		const state = thread.turns[thread.turn]
@@ -976,6 +1061,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const endedTime = prior?.endedTime ?? (liveTool.status !== 'pending' ? time : undefined)
 		const tool: ProjectedToolCall = {
 			...withEditDiff(liveTool, callView),
+			...(prior?.childSessionId && !liveTool.childSessionId
+				? { childSessionId: prior.childSessionId }
+				: {}),
 			callView,
 			...(startedTime ? { startedTime } : {}),
 			...(endedTime ? { endedTime } : {}),
@@ -1002,6 +1090,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				...thread.turns[turn],
 				...(at === undefined || thread.turns[turn]?.endedAt !== undefined ? {} : { endedAt: at }),
 				stopReason: update.stopReason,
+				...(update.error ? { error: update.error } : {}),
 				...(update.reason === undefined ? {} : { reason: update.reason }),
 				...(update.result === undefined ? {} : { result: update.result }),
 			},
@@ -1012,6 +1101,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					liveInputSupported: false,
 					reason: update.reason,
 					result: update.result,
+					activity: undefined,
 					activeToolIds: [],
 					activeReasoningId: undefined,
 					responding: false,

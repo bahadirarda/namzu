@@ -1,5 +1,39 @@
 # Changelog
 
+## 5.0.2
+
+### Patch Changes
+
+- cc5568e: A stream that goes silent after its first events no longer hangs until the turn watchdog fires. The driver's `timeout` (ten minutes when unset) now also bounds the silence between events; on expiry the request is aborted and fails as a retryable network error. Nothing to do unless a model legitimately stays silent longer: raise `timeout`.
+
+## 5.0.1
+
+### Patch Changes
+
+- Messages on the ChatGPT (Codex) subscription failed with "the endpoint did not return an event stream" since 5.0.0: the provider refused any successful response whose media type was not exactly `text/event-stream`, and that backend sends its working stream under another one. A response is now judged by its body when the media type is anything else: an event stream is read as before, and a sign-in page or a JSON error is still refused before it is parsed, now naming the media type it came with.
+
+## 5.0.0
+
+### Major Changes
+
+- 02b9fd6: A call that sets `stop` on a model routed to the Responses API with an API key (for example `gpt-5.6*`, `gpt-6*`, `*-pro`) used to send the request with `stop` silently dropped. It now throws a `bad_request` provider error before any request is sent, because that route cannot carry stop sequences. To keep the old behaviour, remove `stop` from the call for those models; Chat Completions models still send `stop`.
+
+  A named `toolChoice` on the same route is now sent as `{ type: 'function', name }`, the shape the Responses API accepts, instead of the nested Chat Completions shape it used to reject.
+
+### Patch Changes
+
+- daf0a0a: Streaming drivers preserve caller cancellation and report unexpected response media types without retrying. Rate-limit frames are classified as throttling, and malformed JSON fails without exposing frame contents. The OpenAI and DeepSeek timeout covers response start, and callers can pass an abort signal to stop an open stream.
+
+  The Google driver accepts the documented thinking levels for Gemini 3.1 Pro and the newer Flash models. The LM Studio driver reports listing connection failures and its setup example registers the local driver. The Zen install command uses Zod 4.
+
+- 340f5f2: Preserve streamed Chat Completions refusal text and report a declined `exec` run with exit code 1. Text output prints the refusal, and JSON includes it in `text` with `subtype: "refused"`.
+
+## 4.9.0
+
+### Minor Changes
+
+- a8d0d37: The Anthropic and Bedrock drivers and the HTTP driver’s Anthropic dialect include cache reads and writes in prompt and total tokens. Cache counts remain available separately. Token totals and `--token-budget` on these routes are therefore larger than before and comparable with the Codex subscription's; a budget set against the old totals trips sooner, so raise it to keep the old headroom. Closes #1367. Anthropic and OpenAI usage identifies subscription or API-key billing when the request route is known.
+
 ## 4.8.3
 
 ### Patch Changes

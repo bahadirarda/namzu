@@ -44,6 +44,28 @@ function compact<T extends object>(entries: Record<string, unknown>): T {
 export function publicFacts(value: unknown): ToolFacts | undefined {
 	if (!record(value)) return undefined
 	switch (value.kind) {
+		case 'delegate': {
+			const id = value.childSessionId
+			const status = value.childStatus
+			return compact<ToolFacts>({
+				kind: 'delegate',
+				description: text(value.description)?.slice(0, 240),
+				childSessionId: typeof id === 'string' && /^[a-f0-9-]{36}$/i.test(id) ? id : undefined,
+				childStatus:
+					typeof status === 'string' &&
+					[
+						'pending',
+						'running',
+						'completed',
+						'failed',
+						'canceled',
+						'rejected',
+						'input-required',
+					].includes(status)
+						? status
+						: undefined,
+			})
+		}
 		case 'command':
 			return compact<ToolFacts>({
 				kind: 'command',
@@ -86,6 +108,7 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				matches: count(value.matches),
 				filesMatched: count(value.filesMatched),
 				filesSearched: count(value.filesSearched),
+				sample: publicSample(value.sample),
 				truncated: flag(value.truncated),
 			})
 		}
@@ -97,6 +120,7 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				pattern,
 				path: text(value.path),
 				count: count(value.count),
+				sample: publicSample(value.sample),
 				truncated: flag(value.truncated),
 			})
 		}
@@ -160,4 +184,24 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 		default:
 			return undefined
 	}
+}
+
+function publicSample(value: unknown) {
+	if (!Array.isArray(value)) return undefined
+	const entries = value.slice(0, 20).flatMap((entry) => {
+		if (!entry || typeof entry.path !== 'string' || entry.path.length > 960) return []
+		const line = count(entry.line)
+		return [
+			{
+				path: entry.path,
+				...(line ? { line } : {}),
+				...(typeof entry.text === 'string'
+					? {
+							text: Array.from(entry.text.slice(0, 320)).slice(0, 160).join(''),
+						}
+					: {}),
+			},
+		]
+	})
+	return entries.length ? entries : undefined
 }

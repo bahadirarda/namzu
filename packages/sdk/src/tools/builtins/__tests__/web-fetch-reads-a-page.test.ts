@@ -11,7 +11,12 @@ import {
 import type { WebExtractRequest } from '../../../connector/web/types.js'
 import type { SessionId, TurnId } from '../../../types/ids/index.js'
 import type { ToolContext } from '../../../types/tool/index.js'
-import { WEB_EXTRACT_INSTRUCTION, WEB_FETCH_ACCEPT, WebFetchTool } from '../web.js'
+import {
+	WEB_EXTRACT_INSTRUCTION,
+	WEB_FETCH_ACCEPT,
+	WEB_FETCH_USER_AGENT,
+	WebFetchTool,
+} from '../web.js'
 
 /**
  * `web_fetch` against a real HTTP server on the loopback: HTML becomes
@@ -24,6 +29,7 @@ import { WEB_EXTRACT_INSTRUCTION, WEB_FETCH_ACCEPT, WebFetchTool } from '../web.
 interface Hit {
 	readonly path: string
 	readonly accept: string | undefined
+	readonly userAgent: string | undefined
 }
 
 interface Site {
@@ -49,7 +55,7 @@ function serve(
 	const hits: Hit[] = []
 	const server: Server = createServer((request, response) => {
 		const path = request.url ?? '/'
-		hits.push({ path, accept: request.headers.accept })
+		hits.push({ path, accept: request.headers.accept, userAgent: request.headers['user-agent'] })
 		const route = routes[path]
 		if (!route) {
 			response.writeHead(404, { 'content-type': 'text/plain' })
@@ -63,8 +69,10 @@ function serve(
 		})
 		response.end(spec.body ?? '')
 	})
-	return new Promise((resolve) => {
+	return new Promise((resolve, reject) => {
+		server.once('error', reject)
 		server.listen(0, host, () => {
+			server.removeListener('error', reject)
 			const { port } = server.address() as AddressInfo
 			resolve({
 				origin: `http://${host}:${port}`,
@@ -97,6 +105,13 @@ async function site(host: string, routes: Parameters<typeof serve>[1]): Promise<
 	return started
 }
 
+const ALTERNATE_HOST = 'redirect.example'
+function alternateOrigin(site: Site): string {
+	const url = new URL(site.origin)
+	url.hostname = ALTERNATE_HOST
+	return url.origin
+}
+
 interface Extraction {
 	requests: WebExtractRequest[]
 	extractor: NonNullable<NonNullable<ToolContext['web']>['extract']>
@@ -116,7 +131,15 @@ function extractorReplying(answer: string | ((request: WebExtractRequest) => str
 
 function contextWith(
 	extraction: Extraction | undefined,
-	fetchProvider = new GuardedFetchProvider({ allowPrivateAddresses: true }),
+	fetchProvider = new GuardedFetchProvider({
+		allowPrivateAddresses: true,
+		fetch: (input, init) => {
+			// Keep the alias in the redirect policy's URLs, but route it to the fixture.
+			const url = new URL(String(input))
+			if (url.hostname === ALTERNATE_HOST) url.hostname = '127.0.0.1'
+			return fetch(url, init)
+		},
+	}),
 ): ToolContext {
 	return {
 		sessionId: '0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b' as SessionId,
@@ -228,6 +251,14 @@ describe('what the model is asked, and what it is shown', () => {
 		await call(contextWith(undefined), `${origin.origin}/guide`)
 		expect(origin.hits[0]?.accept).toBe(WEB_FETCH_ACCEPT)
 	})
+
+	// A request with no user agent is refused by many sites (Wikipedia answers 403).
+	it('names itself with a user agent', async () => {
+		const origin = await site('127.0.0.1', { '/guide': { body: PAGE } })
+		await call(contextWith(undefined), `${origin.origin}/guide`)
+		expect(origin.hits[0]?.userAgent).toBe(WEB_FETCH_USER_AGENT)
+		expect(WEB_FETCH_USER_AGENT).toMatch(/^Mozilla\/5\.0 \(compatible; Namzu-User\//)
+	})
 })
 
 describe('the fifteen-minute cache', () => {
@@ -317,15 +348,11 @@ describe('redirects', () => {
 	})
 
 	it('hands back a redirect to another host instead of following it', async () => {
-		const elsewhere = await site('127.0.0.2', {
-			'/landing': { body: '<p>other host</p>' },
-		})
 		const origin = await site('127.0.0.1', {
-			'/moved': {
-				status: 302,
-				location: `${elsewhere.origin}/landing?from=moved`,
-			},
+			'/moved': () => ({ status: 302, location: target }),
+			'/landing?from=moved': { body: '<p>other host</p>' },
 		})
+		const target = `${alternateOrigin(origin)}/landing?from=moved`
 		const extraction = extractorReplying('should not be asked')
 
 		const result = await call(
@@ -338,28 +365,27 @@ describe('redirects', () => {
 		expect(result.success).toBe(true)
 		expect(result.output).toContain('REDIRECT DETECTED')
 		expect(result.output).toContain(`Original URL: ${origin.origin}/moved`)
-		expect(result.output).toContain(`${elsewhere.origin}/landing?from=moved`)
+		expect(result.output).toContain(target)
 		expect(result.output).toContain('Status: 302 Found')
 		expect(result.output).toContain('web_fetch again')
 		expect(result.output).toContain('"what does it say"')
-		expect(elsewhere.hits).toHaveLength(0)
+		expect(origin.hits.map((hit) => hit.path)).toEqual(['/moved'])
 		expect(extraction.requests).toHaveLength(0)
 	})
 
 	it('lets the model follow the handed-back redirect with a second call', async () => {
-		const elsewhere = await site('127.0.0.2', {
+		const origin = await site('127.0.0.1', {
+			'/moved': () => ({ status: 302, location: target }),
 			'/landing': { body: '<p>other host</p>' },
 		})
-		const origin = await site('127.0.0.1', {
-			'/moved': { status: 302, location: `${elsewhere.origin}/landing` },
-		})
+		const target = `${alternateOrigin(origin)}/landing`
 		const context = contextWith(undefined)
 
 		await call(context, `${origin.origin}/moved`)
-		const followed = await call(context, `${elsewhere.origin}/landing`)
+		const followed = await call(context, target)
 
 		expect(followed.output).toContain('other host')
-		expect(elsewhere.hits).toHaveLength(1)
+		expect(origin.hits.map((hit) => hit.path)).toEqual(['/moved', '/landing'])
 	})
 
 	it('does not follow a redirect to another port either', async () => {
@@ -398,9 +424,8 @@ describe('redirects', () => {
 	})
 
 	it('hands the redirect back with the offset the model asked for', async () => {
-		const elsewhere = await site('127.0.0.2', {})
 		const origin = await site('127.0.0.1', {
-			'/moved': { status: 302, location: `${elsewhere.origin}/z` },
+			'/moved': () => ({ status: 302, location: `${alternateOrigin(origin)}/z` }),
 		})
 
 		const result = await call(contextWith(undefined), `${origin.origin}/moved`, 'p', 500)

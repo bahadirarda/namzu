@@ -58,6 +58,7 @@ export function readUndoStatus(value: unknown): DesktopTurnUndo[] | undefined {
 		out.push({
 			turnId: item.turnId,
 			status: item.status as DesktopTurnUndo['status'],
+			...(item.redoAvailable === true ? { redoAvailable: true as const } : {}),
 			files: item.files,
 			created,
 			deleted,
@@ -104,6 +105,7 @@ export function readUndoPreview(value: unknown): DesktopUndoPreview | undefined 
 			turnId: file.turnId,
 			path: file.path,
 			rel: file.rel || file.path,
+			...(file.source === 'shell' || file.source === 'child' ? { source: file.source } : {}),
 			action: (known ? file.action : 'conflict') as DesktopUndoFile['action'],
 			...(!known
 				? { reason: 'unavailable' as const }

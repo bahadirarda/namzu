@@ -6,18 +6,20 @@ const SHELLS = ['bash', 'zsh', 'fish', 'powershell'] as const
 export type CompletionShell = (typeof SHELLS)[number]
 
 const INSTALL = [
-	'Bash:       source <(namzu completion bash)',
+	'Bash:       eval "$(namzu completion bash)"',
 	'Zsh:        autoload -Uz compinit && compinit && source <(namzu completion zsh)',
 	'Fish:       mkdir -p ~/.config/fish/completions && namzu completion fish > ~/.config/fish/completions/namzu.fish',
 	'PowerShell: namzu completion powershell | Out-String | Invoke-Expression',
 	'',
 	'For future sessions, put the Bash, Zsh or PowerShell line in your shell profile.',
+	'For faster Bash startup, save the script once and source the saved file.',
 	'Fish loads the saved file automatically.',
 ].join('\n')
 
 interface CompletionNode {
 	readonly words: Set<string>
 	readonly flags: Set<string>
+	readonly required: Set<string>
 }
 
 function isShell(value: string): value is CompletionShell {
@@ -76,13 +78,23 @@ async function completionScript(program: Command, shell: CompletionShell): Promi
 	const node = (path: string): CompletionNode => {
 		const existing = nodes.get(path)
 		if (existing) return existing
-		const created = { words: new Set<string>(), flags: new Set<string>() }
+		const created = {
+			words: new Set<string>(),
+			flags: new Set<string>(),
+			required: new Set<string>(),
+		}
 		nodes.set(path, created)
 		return created
 	}
 	const addFlags = (at: CompletionNode, specs: readonly string[]) => {
 		for (const spec of specs) {
 			for (const name of flagNames(spec)) at.flags.add(name)
+			// A help row can group aliases. A usage line can contain several options.
+			for (const [, flags] of spec.matchAll(
+				/(--?[A-Za-z][\w-]*(?:\s*[,|]\s*--?[A-Za-z][\w-]*)*)\s+<[^>]+>/g,
+			)) {
+				for (const name of flagNames(flags)) at.required.add(name)
+			}
 		}
 	}
 	const visit = async (command: Command, path: string) => {

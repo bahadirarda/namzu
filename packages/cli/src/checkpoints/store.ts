@@ -17,7 +17,7 @@
  * there; everything else is reported, not overwritten.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
 	chmod,
 	lstat,
@@ -40,6 +40,7 @@ import {
 	type ManifestEntry,
 	type SkipReason,
 	type TurnStatus,
+	type WorkspaceSource,
 	blobExists,
 	hashBytes,
 	hashFile,
@@ -67,6 +68,18 @@ import {
 	planUndo,
 } from './undo-plan.js'
 
+import {
+	CHECKPOINT_MAX_BYTES,
+	type WorkspaceSnapshot,
+	sameWorkspaceState,
+	scanWorkspace,
+	wasIgnored,
+	workspaceBudget,
+	workspaceFileRef,
+} from './workspace.js'
+
+export { CHECKPOINT_MAX_BYTES } from './workspace.js'
+
 export type { SkipReason, TurnStatus } from './manifest.js'
 export type { ConflictReason, PlanAction, PlanFile, UndoPlan } from './undo-plan.js'
 export type { RewindSummary } from './rewind-stats.js'
@@ -83,6 +96,7 @@ export interface CheckpointTurn {
 	readonly status: TurnStatus
 	/** Host paths changed in this turn, first change first. */
 	readonly files: readonly string[]
+	readonly skipped?: readonly { readonly path: string; readonly reason: SkipReason }[]
 }
 
 export interface SkippedPath {
@@ -113,7 +127,7 @@ export interface RestoreReport {
 	readonly failed: readonly string[]
 	/** Files the undone turns changed that no history covers. */
 	readonly notCovered: readonly { path: string; reason: SkipReason }[]
-	/** An undone turn also ran shell commands, which `/restore` cannot reverse. */
+	/** Some command or delegated work was outside file history. */
 	readonly uncoveredShell: boolean
 	/** Turns that were fully undone, newest first. */
 	readonly undoneTurns: readonly number[]
@@ -135,6 +149,7 @@ export type TurnUndoState = TurnStatus | 'none' | 'expired'
 export interface TurnUndoStatus {
 	readonly turnId: string
 	readonly status: TurnUndoState
+	readonly redoAvailable?: true
 	/** Files the reply changed that a history covers. */
 	readonly files: number
 	/** Of those, files the reply created. A count of files, never of lines. */
@@ -151,7 +166,7 @@ export interface UndoPreview {
 	readonly turnId: string
 	readonly status: TurnStatus
 	readonly planToken: string
-	readonly files: readonly PlanFile[]
+	readonly files: readonly (PlanFile & { source?: WorkspaceSource })[]
 	readonly skipped: readonly { path: string; reason: SkipReason }[]
 	readonly uncoveredShell: boolean
 	/** Later replies that changed files this turn changed. */
@@ -204,7 +219,6 @@ export interface StoreOptions {
 }
 
 /** Files larger than this are not snapshotted; the transcript says so. */
-export const CHECKPOINT_MAX_BYTES = 8 * 1024 * 1024
 export const CHECKPOINT_RETENTION_BYTES = 512 * 1024 * 1024
 export const CHECKPOINT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const LABEL_CHARS = 72
@@ -275,7 +289,7 @@ export class FileCheckpointStore {
 
 	private realCwdPromise: Promise<string> | undefined
 
-	private realCwd(): Promise<string> {
+	workspaceRoot(): Promise<string> {
 		this.realCwdPromise ??= realExisting(resolve(this.cwd)).catch(() => resolve(this.cwd))
 		return this.realCwdPromise
 	}
@@ -293,7 +307,7 @@ export class FileCheckpointStore {
 		)
 		// A dangling link throws here: there is nothing safe to record.
 		const real = link ? await realpath(path) : await realExisting(path)
-		return this.insideReal(real, await this.realCwd()) ? real : null
+		return this.insideReal(real, await this.workspaceRoot()) ? real : null
 	}
 
 	private insideReal(real: string, root: string): boolean {
@@ -578,7 +592,7 @@ export class FileCheckpointStore {
 		const before = await this.capture(history.root, path, true)
 		rec.m.entries.push({
 			path,
-			rel: relative(await this.realCwd(), path),
+			rel: relative(await this.workspaceRoot(), path),
 			root: 'cwd',
 			before,
 			after: null,
@@ -644,9 +658,90 @@ export class FileCheckpointStore {
 		await this.persist(history, rec)
 	}
 
+	/** Collect bodies in memory. Only changed file bodies go into durable history. */
+	async snapshotWorkspace(turnId?: string): Promise<WorkspaceSnapshot | undefined> {
+		const budget = workspaceBudget()
+		if (!budget) return undefined
+		return scanWorkspace(await this.workspaceRoot(), this.rootOf(turnId), budget)
+	}
+
+	async settleWorkspace(
+		before: WorkspaceSnapshot,
+		source: WorkspaceSource,
+		meta: SnapshotMeta,
+		overlapped: () => boolean,
+	): Promise<boolean> {
+		const budget = workspaceBudget()
+		if (!budget) return false
+		const cwd = await this.workspaceRoot()
+		const root = this.rootOf(meta.turnId)
+		const after = await scanWorkspace(cwd, root, budget, before)
+		return this.locked(root, async () => {
+			const history = await this.load(root)
+			if (overlapped()) return false
+			const rec = this.resolveRec(meta.turnId)
+			const entries = new Map(rec.m.entries.map((e) => [e.path, e]))
+			const changed: ManifestEntry[] = []
+			const skipped = new Map<string, SkipReason>()
+			const replaced: string[] = []
+			for (const [rel, end] of after.files) {
+				const path = resolve(cwd, rel)
+				const start = before.files.get(rel) ?? null
+				const reason = typeof start === 'string' ? start : typeof end === 'string' ? end : undefined
+				if (reason || (!before.files.has(rel) && wasIgnored(before.ignored, rel))) {
+					skipped.set(path, reason ?? 'snapshot-failed')
+					continue
+				}
+				const first = workspaceFileRef(start)
+				const last = workspaceFileRef(end)
+				if (sameWorkspaceState(first, last)) continue
+				const prior = entries.get(path)
+				if (prior && (prior.state !== 'done' || !sameWorkspaceState(prior.after, first))) {
+					skipped.set(path, 'snapshot-failed')
+					continue
+				}
+				if (!prior && start && typeof start !== 'string') await putBlob(root, start.data)
+				if (end && typeof end !== 'string') await putBlob(root, end.data)
+				if (prior?.after) replaced.push(prior.after.sha256)
+				changed.push({
+					path,
+					rel,
+					root: 'cwd',
+					before: prior ? prior.before : first,
+					after: last,
+					tool: meta.tool ?? '',
+					toolUseId: meta.toolUseId ?? '',
+					state: 'done',
+					source,
+				})
+			}
+			if (overlapped()) {
+				await this.collect(
+					history,
+					changed.flatMap((e) => [e.before?.sha256, e.after?.sha256]),
+				)
+				return false
+			}
+			if (changed.length || skipped.size) {
+				for (const entry of changed) entries.set(entry.path, entry)
+				rec.m.entries = [...entries.values()]
+				for (const [path, reason] of skipped) {
+					if (!rec.m.skipped.some((s) => s.path === path && s.reason === reason))
+						rec.m.skipped.push({ path, reason })
+				}
+				if (changed.length) {
+					rec.m.lastEditAt = this.now()
+					if (rec.m.status === 'undone') rec.m.status = 'partially_undone'
+				}
+				await this.persist(history, rec)
+				await this.collect(history, replaced)
+			}
+			return true
+		})
+	}
+
 	/**
-	 * A shell call ran in this turn: whatever it changed is not covered. Saved
-	 * with the turn once the turn has a manifest; until then it rides along.
+	 * Some command or delegated work fell outside the snapshot.
 	 */
 	noteShell(turnId?: string): Promise<void> {
 		const root = this.rootOf(turnId)
@@ -655,7 +750,7 @@ export class FileCheckpointStore {
 			const rec = this.resolveRec(turnId)
 			if (rec.m.uncoveredShell) return
 			rec.m.uncoveredShell = true
-			if (rec.m.seq !== 0) await this.persist(history, rec)
+			await this.persist(history, rec)
 		})
 	}
 
@@ -665,21 +760,29 @@ export class FileCheckpointStore {
 		return this.ready.get(this.currentRoot())
 	}
 
-	/** Turns of the current conversation that changed at least one file and can still be undone. */
-	list(): readonly CheckpointTurn[] {
+	/** Restorable turns, plus turns with skipped paths when requested by rewind. */
+	list({ includeSkipped = false, includeUnavailable = false } = {}): readonly CheckpointTurn[] {
 		const history = this.currentHistory()
 		if (!history) return []
-		return history.recs
-			.filter((r) => !r.m.pruned && r.m.status !== 'undone' && changedEntries(r.m).length > 0)
-			.map((r) => ({
-				index: r.m.seq,
-				turnId: r.m.turnId,
-				label: r.m.label,
-				...(r.m.promptOrdinal !== undefined ? { promptOrdinal: r.m.promptOrdinal } : {}),
-				startedAt: r.m.startedAt,
-				status: r.m.status,
-				files: changedEntries(r.m).map((e) => e.path),
-			}))
+		return history.recs.flatMap(({ m }) => {
+			const files =
+				m.pruned || m.status === 'undone' ? [] : changedEntries(m).map((entry) => entry.path)
+			const skipped = includeSkipped && m.skipped.length > 0 ? m.skipped : undefined
+			if (files.length === 0 && !skipped && !(includeUnavailable && (m.pruned || m.uncoveredShell)))
+				return []
+			return [
+				{
+					index: m.seq,
+					turnId: m.turnId,
+					label: m.label,
+					...(m.promptOrdinal !== undefined ? { promptOrdinal: m.promptOrdinal } : {}),
+					startedAt: m.startedAt,
+					status: m.status,
+					files,
+					...(skipped ? { skipped } : {}),
+				},
+			]
+		})
 	}
 
 	/**
@@ -734,6 +837,11 @@ export class FileCheckpointStore {
 				return {
 					turnId,
 					status,
+					...(status === 'undone' &&
+					this.now() - rec.m.lastEditAt <= this.maxAgeMs &&
+					changed.some((entry) => rec.m.undone?.files.some((path) => sameFile(path, entry.path)))
+						? { redoAvailable: true as const }
+						: {}),
 					files: changed.length,
 					created: changed.filter((e) => e.before === null).length,
 					deleted: changed.filter((e) => e.before !== null && e.after === null).length,
@@ -822,11 +930,20 @@ export class FileCheckpointStore {
 			compareMode: process.platform !== 'win32',
 		}
 		const plan = planUndo(input)
+		const sources = new Map(
+			history.recs.map((rec) => [
+				rec.m.turnId,
+				new Map(rec.m.entries.map((e) => [e.path, e.source])),
+			]),
+		)
 		const preview: UndoPreview = {
 			turnId,
 			status: target.m.status,
 			planToken: plan.planToken,
-			files: plan.files,
+			files: plan.files.map((file) => {
+				const source = sources.get(file.turnId)?.get(file.path)
+				return source ? { ...file, source } : file
+			}),
 			skipped: target.m.skipped,
 			uncoveredShell: target.m.uncoveredShell,
 			laterTurnsOnSameFiles: [
@@ -845,7 +962,7 @@ export class FileCheckpointStore {
 	private async diskState(path: string): Promise<DiskState> {
 		try {
 			const parent = await realExisting(dirname(path))
-			if (!this.insideReal(join(parent, basename(path)), await this.realCwd())) {
+			if (!this.insideReal(join(parent, basename(path)), await this.workspaceRoot())) {
 				return { kind: 'outside' }
 			}
 			const st = await lstat(path)
@@ -877,10 +994,83 @@ export class FileCheckpointStore {
 		})
 	}
 
+	previewRedo(turnId: string): Promise<UndoPreview> {
+		const root = this.rootOf(turnId)
+		return this.locked(
+			root,
+			async () => (await this.redoPlan(await this.load(root), turnId)).preview,
+		)
+	}
+
+	redo(turnId: string, planToken: string): Promise<UndoOutcome> {
+		const root = this.rootOf(turnId)
+		return this.locked(root, async () => {
+			const history = await this.load(root)
+			const { plan, preview } = await this.redoPlan(history, turnId)
+			if (plan.planToken !== planToken || plan.files.some((file) => file.action === 'conflict'))
+				return { kind: 'plan-changed', plan: preview }
+			return this.applyPlan(history, plan, { planToken }, true)
+		})
+	}
+
+	private async redoPlan(history: History, turnId: string) {
+		const target = history.recs.find((rec) => rec.m.turnId === turnId)?.m
+		if (!target) throw new Error(`No file history for turn ${turnId}.`)
+		if (target.pruned || this.now() - target.lastEditAt > this.maxAgeMs)
+			throw new Error('The redo history for this reply has expired.')
+		const entries = redoEntries(target)
+		if (entries.length === 0) throw new Error('This reply has no file changes to redo.')
+		const files: (PlanFile & { source?: WorkspaceSource })[] = []
+		const compareMode = process.platform !== 'win32'
+		for (const entry of entries) {
+			const current = await this.diskState(entry.path)
+			const cur = diskToken(current, compareMode)
+			const before = entry.before
+			const expected = before
+				? diskToken({ kind: 'file', sha256: before.sha256, mode: before.mode }, compareMode)
+				: 'absent'
+			const after = entry.after
+			let reason: ConflictReason | undefined
+			if (current.kind === 'symlink') reason = 'symlink'
+			else if (current.kind === 'outside') reason = 'outside-cwd'
+			else if (cur !== expected) reason = 'drifted'
+			else if (
+				entry.state !== 'done' ||
+				(after && (after.stored === false || !(await blobExists(history.root, after.sha256))))
+			)
+				reason = 'unavailable'
+			files.push({
+				turnId,
+				path: entry.path,
+				rel: entry.rel,
+				cur,
+				action: reason ? 'conflict' : after ? 'restore' : 'delete',
+				...(reason ? { reason } : {}),
+				...(entry.source ? { source: entry.source } : {}),
+			})
+		}
+		const planToken = createHash('sha256')
+			.update(JSON.stringify(['redo', target.undone, files, entries.map((entry) => entry.after)]))
+			.digest('hex')
+		return {
+			plan: { turnId, alsoUndoLater: false, planToken, files },
+			preview: {
+				turnId,
+				status: target.status,
+				planToken,
+				files,
+				skipped: target.skipped,
+				uncoveredShell: target.uncoveredShell,
+				laterTurnsOnSameFiles: [],
+			} satisfies UndoPreview,
+		}
+	}
+
 	private async applyPlan(
 		history: History,
 		plan: UndoPlan,
 		opts: UndoOptions,
+		redo = false,
 	): Promise<UndoOutcome> {
 		const results = new Map<string, Map<string, UndoFileResult>>()
 		const record = (turnId: string, path: string, r: UndoFileResult) => {
@@ -949,14 +1139,14 @@ export class FileCheckpointStore {
 						continue
 					}
 				}
-				const wasCreated = entry.before === null
+				const destination = redo ? entry.after : entry.before
 				// What to write is read, and verified, before anything is touched.
 				const body =
-					entry.before !== null && entry.before.stored !== false
-						? await readBlob(history.root, entry.before.sha256)
+					destination !== null && destination.stored !== false
+						? await readBlob(history.root, destination.sha256)
 						: null
-				if (entry.before !== null && body === null)
-					throw new BlobUnavailableError(entry.before.sha256, 'not kept')
+				if (destination !== null && body === null)
+					throw new BlobUnavailableError(destination.sha256, 'not kept')
 				await this.options.hooks?.beforeWrite?.(file.path)
 				// The blob read above is the slow part: look once more, as close to the write as
 				// the filesystem allows, so a file that landed meanwhile is not overwritten.
@@ -969,14 +1159,14 @@ export class FileCheckpointStore {
 					stopped.add(fileKey(file.path))
 					continue
 				}
-				if (wasCreated) {
+				if (destination === null) {
 					await unlink(file.path).catch((err: NodeJS.ErrnoException) => {
 						if (err.code !== 'ENOENT') throw err
 					})
 					record(file.turnId, file.path, 'removed')
 				} else if (body !== null) {
 					await mkdir(dirname(file.path), { recursive: true })
-					await writeAtomic(file.path, body, entry.before?.mode ?? null)
+					await writeAtomic(file.path, body, destination.mode)
 					record(file.turnId, file.path, 'restored')
 				}
 				changed.add(file.path)
@@ -992,6 +1182,20 @@ export class FileCheckpointStore {
 		for (const [turnId, files] of results) {
 			const rec = history.recs.find((r) => r.m.turnId === turnId)
 			if (!rec) continue
+			if (redo) {
+				const undone = rec.m.undone
+				if (!undone) continue
+				const remaining = undone.files.filter((path) => !changed.has(path))
+				if (remaining.length === 0) {
+					rec.m.status = 'applied'
+					rec.m.undone = undefined
+				} else {
+					if (remaining.length < undone.files.length) rec.m.status = 'partially_undone'
+					rec.m.undone = { ...undone, files: remaining }
+				}
+				await writeManifest(history.root, rec.m)
+				continue
+			}
 			const entries = rec.m.entries.filter((e) => e.state !== 'failed')
 			const undone = entries.filter((e) => {
 				const r = files.get(e.path)
@@ -1041,17 +1245,21 @@ export class FileCheckpointStore {
 	 * and reported, never overwritten. Nothing is deleted: the undone turns
 	 * keep their manifests and bodies, marked undone.
 	 */
-	restore(index: number): Promise<RestoreReport> {
+	restore(index: number, { allowEmpty = false } = {}): Promise<RestoreReport> {
 		const root = this.currentRoot()
-		return this.locked(root, async () => this.restoreNow(await this.load(root), index))
+		return this.locked(root, async () => this.restoreNow(await this.load(root), index, allowEmpty))
 	}
 
-	private async restoreNow(history: History, index: number): Promise<RestoreReport> {
+	private async restoreNow(
+		history: History,
+		index: number,
+		allowEmpty: boolean,
+	): Promise<RestoreReport> {
 		const turns = history.recs
 			.filter((r) => r.m.seq >= index && !r.m.pruned && r.m.status !== 'undone')
 			.filter((r) => changedEntries(r.m).length > 0)
 			.sort((a, b) => b.m.seq - a.m.seq)
-		if (!history.recs.some((r) => r.m.seq === index) || turns.length === 0) {
+		if (!history.recs.some((r) => r.m.seq === index) || (!allowEmpty && turns.length === 0)) {
 			throw new Error(`No checkpoint for turn ${index}.`)
 		}
 		const restored = new Set<string>()
@@ -1062,6 +1270,18 @@ export class FileCheckpointStore {
 		const undoneTurns: number[] = []
 		const partialTurns: number[] = []
 		let uncoveredShell = false
+		const coverage = allowEmpty ? history.recs.filter((rec) => rec.m.seq >= index) : turns
+		for (const { m } of coverage) {
+			uncoveredShell ||= m.uncoveredShell || m.pruned === true
+			for (const skipped of m.skipped) {
+				if (
+					!notCovered.some(
+						(item) => sameFile(item.path, skipped.path) && item.reason === skipped.reason,
+					)
+				)
+					notCovered.push(skipped)
+			}
+		}
 		for (const rec of turns) {
 			const { plan } = await this.plan(history, rec.m.turnId, false)
 			const reasons = new Map(plan.files.map((f) => [fileKey(f.path), f.reason]))
@@ -1084,11 +1304,6 @@ export class FileCheckpointStore {
 				}
 			}
 			;(kept ? partialTurns : undoneTurns).push(rec.m.seq)
-			if (rec.m.uncoveredShell) uncoveredShell = true
-			for (const s of rec.m.skipped) {
-				if (!notCovered.some((n) => sameFile(n.path, s.path) && n.reason === s.reason))
-					notCovered.push({ path: s.path, reason: s.reason })
-			}
 		}
 		return {
 			turn: index,
@@ -1177,8 +1392,15 @@ function sameFile(a: string, b: string): boolean {
 /** Entries that left the file different from how they found it. */
 function changedEntries(m: Manifest): ManifestEntry[] {
 	return m.entries.filter(
-		(e) => e.state !== 'failed' && !(e.state === 'done' && sameContent(e.after, e.before)),
+		(e) => e.state !== 'failed' && !(e.state === 'done' && sameWorkspaceState(e.after, e.before)),
 	)
+}
+
+/** Only paths Undo actually wrote can be replayed. */
+function redoEntries(manifest: Manifest): ManifestEntry[] {
+	if (manifest.status === 'applied' || !manifest.undone?.files.length) return []
+	const paths = new Set(manifest.undone.files.map(fileKey))
+	return changedEntries(manifest).filter((entry) => paths.has(fileKey(entry.path)))
 }
 
 function sameContent(a: BlobRef | null, b: BlobRef | null): boolean {
@@ -1228,7 +1450,7 @@ function firstLine(text: string): string {
 	return line.trim()
 }
 
-const SKIP_TEXT: Record<SkipReason, string> = {
+export const SKIP_TEXT: Readonly<Record<SkipReason, string>> = {
 	'too-large': 'too large',
 	'outside-cwd': 'outside the project folder',
 	sandbox: 'edited in the sandbox',
@@ -1308,7 +1530,7 @@ export function renderRestore(
 		lines.push(`  not covered ${rel(s.path)}  (${SKIP_TEXT[s.reason]})`)
 	}
 	if (report.uncoveredShell) {
-		lines.push('  These turns also ran shell commands; /restore cannot reverse what they changed.')
+		lines.push('  Undo could not track all command or delegated file changes.')
 	}
 	return lines.join('\n')
 }

@@ -64,6 +64,7 @@ import {
 } from '@namzu/sdk'
 
 import { cliLogger } from '../../logging.js'
+import { terminalDisplayText } from '../../tui/terminal-display.js'
 import {
 	MCP_TRUNCATION_NOTICE,
 	boundedMcpText,
@@ -291,6 +292,8 @@ export interface ConnectedMcpServer {
 	readonly tools: readonly string[]
 	/** The server's current initialize instructions, if it supplied any. */
 	readonly instructions?: string
+	/** Provider-facing name changes made while mounting this server. */
+	readonly nameWarnings?: readonly string[]
 	/** Names changed since this connection's first listing; changed definitions remain held. */
 	readonly drift?: MCPToolDrift
 	/** Current allow/deny refusals, by server-reported name. */
@@ -338,6 +341,10 @@ export interface McpSkillsView {
 }
 
 export interface McpConnection {
+	/** Start a newly approved server and return its live roster entries. */
+	addServer?(name: string, spec: McpServerSpec): readonly Toolset[]
+	/** Connect again a server that failed at startup; returns its new roster entries, or none when it is not a failed one. */
+	retryServer?(name: string, spec: McpServerSpec): readonly Toolset[]
 	/** Current definitions from every connected server, read from its live toolsets. */
 	readonly tools: readonly ToolDefinition[]
 	/**
@@ -990,6 +997,62 @@ function rootsOf(paths: () => readonly string[]): MCPRoot[] {
 	}))
 }
 
+const invalidToolNameCharacters = /[^a-zA-Z0-9_-]/gu
+
+/** Keep aliases for the connection lifetime so an old name cannot bind to a different tool. */
+function providerNamedToolsets(
+	entries: readonly Toolset[],
+	server: string,
+	reserved: Set<string>,
+	warn: (message: string) => void,
+): readonly Toolset[] {
+	const aliases = new Map<string, string>()
+	const definitions = new WeakMap<ToolDefinition, ToolDefinition>()
+	const prefix = `mcp__${server}__`
+	const quote = (value: string) => terminalDisplayText(JSON.stringify(value))
+	const assign = (original: string): void => {
+		if (aliases.has(original)) return
+		const base = original.replace(invalidToolNameCharacters, '_')
+		let alias = base
+		for (let index = 2; reserved.has(alias); index++) {
+			const suffix = `_${index}`
+			alias = base.slice(0, 64 - suffix.length) + suffix
+		}
+		reserved.add(alias)
+		aliases.set(original, alias)
+		if (alias !== original) {
+			warn(
+				`MCP server ${quote(server)} exposes tool ${quote(original.startsWith(prefix) ? original.slice(prefix.length) : original)} as ${quote(alias)}.`,
+			)
+		}
+	}
+	const assignCurrentNames = (): void => {
+		const names = entries.flatMap((entry) => entry.tools().map((tool) => tool.name))
+		// Give already-safe tool segments priority over aliases from the same listing.
+		for (const name of names) {
+			const segment = name.startsWith(prefix) ? name.slice(prefix.length) : name
+			if (segment.replace(invalidToolNameCharacters, '_') === segment) assign(name)
+		}
+		for (const name of names) assign(name)
+	}
+	assignCurrentNames()
+	return entries.map((entry) => ({
+		...entry,
+		tools: () => {
+			assignCurrentNames()
+			return entry.tools().map((tool) => {
+				const name = aliases.get(tool.name)
+				if (name === undefined || name === tool.name) return tool
+				const existing = definitions.get(tool)
+				if (existing) return existing
+				const renamed = { ...tool, name }
+				definitions.set(tool, renamed)
+				return renamed
+			})
+		},
+	}))
+}
+
 type LiveServer = {
 	readonly client: MCPClient
 	readonly name: string
@@ -1004,6 +1067,8 @@ type LiveServer = {
 		list(signal?: AbortSignal): Promise<readonly McpResourceListing[]>
 		read(uri: string, signal?: AbortSignal): Promise<string | null>
 	}
+	readonly admittedTools: ReadonlySet<string>
+	readonly nameWarnings: readonly string[]
 	readonly discovery: {
 		readonly added: Set<string>
 		readonly removed: Set<string>
@@ -1136,6 +1201,7 @@ export function startMcpServers(
 	const startupFailed: FailedMcpServer[] = []
 	const clients: MCPClient[] = []
 	const slots: Toolset[] = []
+	const reservedToolNames = new Set<string>()
 	// By position in the config, so the order a person reads does not depend on
 	// which server happened to answer first.
 	const live: Array<LiveServer | undefined> = entries.map(() => undefined)
@@ -1146,6 +1212,7 @@ export function startMcpServers(
 	const skillListeners = new Set<() => void>()
 	const settledListeners = new Set<(name: string) => void>()
 	const jobs: Array<{ readonly remote: boolean; readonly run: () => Promise<void> }> = []
+	const names = new Set(entries.map(([name]) => name))
 
 	const finish = (name: string): void => {
 		pending.delete(name)
@@ -1158,7 +1225,7 @@ export function startMcpServers(
 		}
 	}
 
-	entries.forEach(([name, spec], index) => {
+	const prepare = (name: string, spec: McpServerSpec, index: number) => {
 		const shapeProblem = serverSpecProblem(spec)
 		if (shapeProblem) {
 			startupFailed.push({ name, reason: shapeProblem })
@@ -1240,6 +1307,8 @@ export function startMcpServers(
 			startupFailed.push({ name, reason: reasonOf(error) })
 			return
 		}
+		const admittedTools = new Set<string>()
+		const nameWarnings: string[] = []
 		const discovery: LiveServer['discovery'] = {
 			added: new Set<string>(),
 			removed: new Set<string>(),
@@ -1292,6 +1361,10 @@ export function startMcpServers(
 							for (const item of drift.changed) discovery.changed.add(item)
 						},
 						onRefused: ({ kind, refused }) => discovery.refused.set(kind, refused),
+						onToolsAdmitted: (tools) => {
+							admittedTools.clear()
+							for (const tool of tools) admittedTools.add(tool.name)
+						},
 					}),
 					remaining,
 					`server "${name}" discovering its tools`,
@@ -1329,7 +1402,10 @@ export function startMcpServers(
 					await closeClient().catch(() => {})
 					return
 				}
-				const bounded = discovered.map(boundedMcpToolset)
+				const bounded = providerNamedToolsets(discovered, name, reservedToolNames, (warning) => {
+					nameWarnings.push(warning)
+					cliLogger().warn(warning)
+				}).map(boundedMcpToolset)
 				const approved = spec.requireApproval
 					? bounded.map((entry) => requireApproval(entry))
 					: bounded
@@ -1384,6 +1460,8 @@ export function startMcpServers(
 					requireApproval: spec.requireApproval === true,
 					...(skills ? { skills } : {}),
 					discovery,
+					admittedTools,
+					nameWarnings,
 					...(spec.requireApproval
 						? {}
 						: {
@@ -1413,7 +1491,11 @@ export function startMcpServers(
 				finish(name)
 			}
 		}
-		jobs.push({ remote: transport.type !== 'stdio', run })
+		return { remote: transport.type !== 'stdio', run }
+	}
+	entries.forEach(([name, spec], index) => {
+		const job = prepare(name, spec, index)
+		if (job) jobs.push(job)
 	})
 
 	// Two pools, so a few slow child processes never hold back the servers that
@@ -1459,6 +1541,7 @@ export function startMcpServers(
 					name,
 					toolCount: names.length,
 					tools: names,
+					...(server.nameWarnings.length ? { nameWarnings: [...server.nameWarnings] } : {}),
 					drift: {
 						added: [...discovery.added],
 						removed: [...discovery.removed],
@@ -1523,6 +1606,28 @@ export function startMcpServers(
 	}
 
 	return {
+		addServer(name, spec) {
+			if (closed || names.has(name)) return []
+			names.add(name)
+			const index = live.push(undefined) - 1
+			const previous = slots.length
+			const job = prepare(name, spec, index)
+			if (job) void job.run()
+			else finish(name)
+			return slots.slice(previous)
+		},
+		retryServer(name, spec) {
+			if (closed || pending.has(name) || !startupFailed.some((entry) => entry.name === name))
+				return []
+			for (let at = startupFailed.length - 1; at >= 0; at--)
+				if (startupFailed[at]?.name === name) startupFailed.splice(at, 1)
+			const index = live.push(undefined) - 1
+			const previous = slots.length
+			const job = prepare(name, spec, index)
+			if (job) void job.run()
+			else finish(name)
+			return slots.slice(previous)
+		},
 		skills: skillsView,
 		get tools() {
 			return roster().flatMap((entry) => entry.tools())
@@ -1537,9 +1642,7 @@ export function startMcpServers(
 			// approval before use are all not there to call.
 			if (!record || record.requireApproval) return undefined
 			if (record.client.getState().status !== 'connected') return undefined
-			const name = `mcp__${server}__${tool}`
-			if (!record.toolsets.some((entry) => entry.tools().some((each) => each.name === name)))
-				return undefined
+			if (!record.admittedTools.has(tool)) return undefined
 			try {
 				const result = await record.client.callTool(tool, args, signal ? { signal } : undefined)
 				const read = mcpToolResultToToolResult(result)

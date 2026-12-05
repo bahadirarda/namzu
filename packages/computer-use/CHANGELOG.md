@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.9.0
+
+### Minor Changes
+
+- 5f76bfe: Window-input verdicts can include a tree observation sequence. When the final
+  batch step verifies an effect through its window tree, the tool can reuse that
+  tree for the diff and still report newly opened windows.
+
+## 4.8.0
+
+### Minor Changes
+
+- ef4d812: See which computer-use backend started, why it fell back and how long it spent on each stage. Set `computerUse.timings` to false to hide the timing summary in tool reports.
+
 ## 4.7.1
 
 ### Patch Changes

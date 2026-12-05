@@ -15,7 +15,9 @@ import {
 	ProviderRequestError,
 	assertStrictSchema,
 	assertThinkingUnsupported,
+	createStreamRequestTimeout,
 	isCallerAbortError,
+	isProviderRequestError,
 	modelVersionAtLeast,
 	providerHttpError,
 	providerVendorError,
@@ -23,6 +25,8 @@ import {
 	toolResultToText,
 } from '@namzu/sdk'
 import { attributionHeaders } from '@namzu/sdk'
+import { createParser } from 'eventsource-parser'
+import { eventStreamResponse } from './event-stream-check.js'
 import { DialectMismatchError, type HttpConfig, type HttpDialect } from './types.js'
 
 const DEFAULT_TIMEOUT_MS = 60_000
@@ -70,18 +74,17 @@ function parseOpenAIUsage(raw?: OpenAIUsage): TokenUsage {
 
 function parseAnthropicUsage(raw?: AnthropicUsage): TokenUsage {
 	if (!raw) return emptyUsage()
-	const input = raw.input_tokens ?? 0
+	const cached = raw.cache_read_input_tokens ?? 0
+	const written = raw.cache_creation_input_tokens ?? 0
+	const input = (raw.input_tokens ?? 0) + cached + written
 	const output = raw.output_tokens ?? 0
 	return {
 		promptTokens: input,
 		completionTokens: output,
 		totalTokens: input + output,
-		cachedTokens: raw.cache_read_input_tokens ?? 0,
-		cacheWriteTokens: raw.cache_creation_input_tokens ?? 0,
-		// `input_tokens` is only what follows the last cache breakpoint; the
-		// context the model was given is all three counts.
-		fullPromptTokens:
-			input + (raw.cache_read_input_tokens ?? 0) + (raw.cache_creation_input_tokens ?? 0),
+		cachedTokens: cached,
+		cacheWriteTokens: written,
+		cacheTokensInPrompt: cached + written,
 	}
 }
 
@@ -341,6 +344,8 @@ function buildOpenAIBody(
 		messages: formatOpenAIMessages(params.messages, images),
 		stream,
 	}
+
+	if (stream) body.stream_options = { include_usage: true }
 
 	if (params.tools && params.tools.length > 0) body.tools = params.tools
 	const toolChoice = formatToolChoice(params.toolChoice)
@@ -656,17 +661,21 @@ export class HttpProvider implements LLMProvider {
 		return headers
 	}
 
+	private responseError(error: ProviderRequestError): ProviderRequestError {
+		if (this.config.includeErrorDetails !== false) return error
+		return new ProviderRequestError({
+			providerId: 'http',
+			kind: error.kind,
+			...(error.status === undefined ? {} : { status: error.status }),
+			...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+			...(error.shouldRetry === undefined ? {} : { shouldRetry: error.shouldRetry }),
+		})
+	}
+
 	private endpoint(): string {
 		return this.dialect === 'anthropic'
 			? joinUrl(this.config.baseURL, '/messages')
 			: joinUrl(this.config.baseURL, '/chat/completions')
-	}
-
-	private timeoutSignal(extra?: AbortSignal): AbortSignal {
-		const timeout = AbortSignal.timeout(this.config.timeout ?? DEFAULT_TIMEOUT_MS)
-		// Compose the caller abort with the request timeout so a Stop cancels the
-		// fetch. No caller signal ⇒ the exact prior timeout-only expression.
-		return extra ? AbortSignal.any([timeout, extra]) : timeout
 	}
 
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
@@ -688,14 +697,21 @@ export class HttpProvider implements LLMProvider {
 						this.readsImages(params.model || this.config.model),
 					)
 
+		const timeout = createStreamRequestTimeout(
+			this.config.timeout ?? DEFAULT_TIMEOUT_MS,
+			params.signal,
+		)
 		let response: Response
 		try {
-			response = await fetch(url, {
-				method: 'POST',
-				headers: this.getHeaders(),
-				body: JSON.stringify(body),
-				signal: this.timeoutSignal(params.signal),
-			})
+			response = await timeout.run((signal) =>
+				fetch(url, {
+					method: 'POST',
+					...(this.config.allowRedirects === false ? { redirect: 'error' } : {}),
+					headers: this.getHeaders(),
+					body: JSON.stringify(body),
+					signal,
+				}),
+			)
 		} catch (err) {
 			if (isCallerAbortError(err, params.signal)) throw params.signal?.reason ?? err
 			throw providerVendorError({ providerId: 'http', error: err })
@@ -706,17 +722,26 @@ export class HttpProvider implements LLMProvider {
 			// the message together with the URL, so a credential the upstream echoed
 			// back — or one embedded in the URL — reached every log that recorded the
 			// failure. Proven with a planted fake token.
-			const errorBody = await response.text().catch(() => '')
-			throw providerHttpError({
+			const errorBody = await timeout.run(() => response.text()).catch(() => '')
+			const error = providerHttpError({
 				providerId: 'http',
 				status: response.status,
 				body: errorBody,
 				retryAfter: response.headers.get('retry-after'),
 				shouldRetry: response.headers.get('x-should-retry'),
 			})
+			throw this.responseError(error)
 		}
 
-		if (!response.body) {
+		let streamed: Response
+		try {
+			streamed = await eventStreamResponse(response, 'http', (read) => timeout.run(read))
+		} catch (err) {
+			if (isProviderRequestError(err)) throw err
+			if (isCallerAbortError(err, params.signal)) throw params.signal?.reason ?? err
+			throw providerVendorError({ providerId: 'http', error: err })
+		}
+		if (!streamed.body) {
 			throw new ProviderRequestError({
 				kind: 'server',
 				providerId: 'http',
@@ -726,15 +751,19 @@ export class HttpProvider implements LLMProvider {
 		}
 
 		if (this.dialect === 'anthropic') {
-			yield* this.streamAnthropic(response.body, url, response.status, params.signal)
+			yield* this.streamAnthropic(streamed.body, url, response.status, timeout, params.signal)
 		} else {
-			yield* this.streamOpenAI(response.body, url, response.status, params.signal)
+			yield* this.streamOpenAI(streamed.body, url, response.status, timeout, params.signal)
 		}
 	}
 
-	private async readStream(reader: ReadableStreamDefaultReader<Uint8Array>, signal?: AbortSignal) {
+	private async readStream(
+		reader: ReadableStreamDefaultReader<Uint8Array>,
+		timeout: ReturnType<typeof createStreamRequestTimeout>,
+		signal?: AbortSignal,
+	) {
 		try {
-			return await reader.read()
+			return await timeout.run(() => reader.read())
 		} catch (err) {
 			if (isCallerAbortError(err, signal)) throw signal?.reason ?? err
 			throw providerVendorError({ providerId: 'http', error: err })
@@ -745,11 +774,14 @@ export class HttpProvider implements LLMProvider {
 		body: ReadableStream<Uint8Array>,
 		url: string,
 		status: number,
+		timeout: ReturnType<typeof createStreamRequestTimeout>,
 		signal?: AbortSignal,
 	): AsyncIterable<StreamChunk> {
 		const reader = body.getReader()
 		const decoder = new TextDecoder()
-		let buffer = ''
+		const events: string[] = []
+		const parser = createParser({ onEvent: ({ data }) => events.push(data) })
+		let skipLeadingLF = false
 		let firstFrame = true
 		// A choice reported why it stopped. Without one, `[DONE]` or a plain close
 		// means the connection cut the response.
@@ -757,22 +789,21 @@ export class HttpProvider implements LLMProvider {
 
 		try {
 			while (true) {
-				signal?.throwIfAborted()
-				const { done, value } = await this.readStream(reader, signal)
+				const { done, value } = await this.readStream(reader, timeout, signal)
 				if (done) {
 					if (!finished) throw streamCutShort()
 					break
 				}
 
-				buffer += decoder.decode(value, { stream: true })
-				const lines = buffer.split('\n')
-				buffer = lines.pop() ?? ''
+				let text = decoder.decode(value, { stream: true })
+				if (text === '') continue
+				// Complete a bare CR immediately and consume any LF paired with it.
+				if (skipLeadingLF && text.startsWith('\n')) text = text.slice(1)
+				skipLeadingLF = text.endsWith('\r')
+				parser.feed(skipLeadingLF ? `${text}\n` : text)
 
-				for (const line of lines) {
-					const trimmed = line.trim()
-					if (!trimmed || !trimmed.startsWith('data: ')) continue
-					const data = trimmed.slice(6)
-					if (data === '[DONE]') {
+				for (const data of events.splice(0)) {
+					if (data.trim() === '[DONE]') {
 						if (!finished) throw streamCutShort()
 						return
 					}
@@ -792,10 +823,9 @@ export class HttpProvider implements LLMProvider {
 					}
 
 					if (parsed && typeof parsed === 'object' && 'error' in parsed) {
-						throw providerVendorError({
-							providerId: 'http',
-							error: new Error(data),
-						})
+						throw this.responseError(
+							providerVendorError({ providerId: 'http', error: new Error(data) }),
+						)
 					}
 
 					if (firstFrame) {
@@ -828,7 +858,11 @@ export class HttpProvider implements LLMProvider {
 					}
 
 					const choice = obj.choices[0]
-					if (!choice) continue
+					const usage = obj.usage ? parseOpenAIUsage(obj.usage) : undefined
+					if (!choice) {
+						if (usage) yield { id: obj.id ?? '', delta: {}, usage }
+						continue
+					}
 					if (choice.finish_reason) finished = true
 
 					yield {
@@ -843,11 +877,12 @@ export class HttpProvider implements LLMProvider {
 							})),
 						},
 						...mapOpenAIFinish(choice.finish_reason),
-						usage: obj.usage ? parseOpenAIUsage(obj.usage) : undefined,
+						usage,
 					}
 				}
 			}
 		} finally {
+			await reader.cancel().catch(() => {})
 			reader.releaseLock()
 		}
 	}
@@ -856,11 +891,14 @@ export class HttpProvider implements LLMProvider {
 		body: ReadableStream<Uint8Array>,
 		url: string,
 		status: number,
+		timeout: ReturnType<typeof createStreamRequestTimeout>,
 		signal?: AbortSignal,
 	): AsyncIterable<StreamChunk> {
 		const reader = body.getReader()
 		const decoder = new TextDecoder()
-		let buffer = ''
+		const events: string[] = []
+		const parser = createParser({ onEvent: ({ data }) => events.push(data) })
+		let skipLeadingLF = false
 		let messageId = ''
 		let firstFrame = true
 
@@ -869,25 +907,18 @@ export class HttpProvider implements LLMProvider {
 
 		try {
 			while (true) {
-				signal?.throwIfAborted()
-				const { done, value } = await this.readStream(reader, signal)
+				const { done, value } = await this.readStream(reader, timeout, signal)
 				// The loop returns at `message_stop`; a close without it cut the response.
 				if (done) throw streamCutShort()
 
-				buffer += decoder.decode(value, { stream: true })
-				// Anthropic SSE frames are separated by blank lines.
-				const frames = buffer.split('\n\n')
-				buffer = frames.pop() ?? ''
+				let text = decoder.decode(value, { stream: true })
+				if (text === '') continue
+				// Complete a bare CR immediately and consume any LF paired with it.
+				if (skipLeadingLF && text.startsWith('\n')) text = text.slice(1)
+				skipLeadingLF = text.endsWith('\r')
+				parser.feed(skipLeadingLF ? `${text}\n` : text)
 
-				for (const frame of frames) {
-					// Each frame has `event: <name>\ndata: <json>`. Extract the data line.
-					const dataLine = frame
-						.split('\n')
-						.map((l) => l.trim())
-						.find((l) => l.startsWith('data: '))
-					if (!dataLine) continue
-					const data = dataLine.slice(6)
-
+				for (const data of events.splice(0)) {
 					let parsed: unknown
 					try {
 						parsed = JSON.parse(data)
@@ -1014,10 +1045,9 @@ export class HttpProvider implements LLMProvider {
 						case 'message_stop':
 							return
 						case 'error': {
-							throw providerVendorError({
-								providerId: 'http',
-								error: new Error(data),
-							})
+							throw this.responseError(
+								providerVendorError({ providerId: 'http', error: new Error(data) }),
+							)
 						}
 						default:
 							// Unknown / ping events — ignore.
@@ -1026,6 +1056,7 @@ export class HttpProvider implements LLMProvider {
 				}
 			}
 		} finally {
+			await reader.cancel().catch(() => {})
 			reader.releaseLock()
 		}
 	}
@@ -1040,6 +1071,7 @@ export class HttpProvider implements LLMProvider {
 		try {
 			const response = await fetch(this.config.baseURL, {
 				method: 'GET',
+				...(this.config.allowRedirects === false ? { redirect: 'error' } : {}),
 				headers: this.getHeaders(),
 				signal: AbortSignal.timeout(5000),
 			})

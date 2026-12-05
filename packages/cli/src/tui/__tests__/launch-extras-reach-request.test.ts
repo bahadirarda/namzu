@@ -123,9 +123,38 @@ describe('--tools, --system-prompt and --bare reach the request the model gets',
 		expect([...tools].sort()).toEqual(['bash', 'read'])
 	})
 
-	it('offers no tool for an empty list', async () => {
-		const { tools } = await firstRequest({ onlyTools: [] })
+	it('offers no tool or environment tool guidance for an empty list', async () => {
+		const { tools, everything } = await firstRequest({ onlyTools: [] })
 		expect(tools).toEqual([])
+		expect(everything).not.toMatch(
+			/NAMZU_SCRATCH|file tools reach|shell commands and file changes|host execution shell/iu,
+		)
+		expect(everything).not.toContain("The session's scratch folder")
+		expect(everything).toContain("Today's date is")
+	})
+
+	it('offers only read with deferred loading and a live tool catalogue', async () => {
+		const { tools, everything } = await firstRequest({
+			onlyTools: ['read'],
+			toolLoading: 'deferred',
+			enableComputerUse: true,
+			computerUseSwitch: () => false,
+			computerUseUnattended: true,
+		})
+		expect(tools).toEqual(['read'])
+		expect(everything).not.toMatch(
+			/NAMZU_SCRATCH|private scratch folder|shell commands and file changes|host execution shell/iu,
+		)
+		expect(everything).toContain('The file tools reach')
+	})
+
+	it.each(['delete_memory', 'task_list'])('keeps discovery for deferred %s', async (name) => {
+		const { tools, everything } = await firstRequest({
+			onlyTools: ['read', name],
+			toolLoading: 'deferred',
+		})
+		expect([...tools].sort()).toEqual(['read', 'search_tools'])
+		expect(everything).toContain(name)
 	})
 
 	it('drops the delegation advice when the agent tool is not on offer', async () => {

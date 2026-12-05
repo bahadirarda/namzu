@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import type { Sandbox, SandboxExecOptions, SandboxExecResult } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { IS_NOT_LINUX } from '../../__tests__/fixtures/host-platform.js'
 import {
 	type SandboxSeed,
 	SandboxSeedError,
@@ -38,6 +39,7 @@ function git(cwd: string, ...args: string[]): string {
 	return execFileSync('git', args, {
 		cwd,
 		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
 		env: {
 			...process.env,
 			GIT_AUTHOR_NAME: 't',
@@ -86,6 +88,7 @@ function fakeSandbox(
 				const started = Date.now()
 				const argv = unshare ? ['-rpf', command, ...args] : args
 				const child = spawn(spawnCommand ? spawnCommand(command) : command, argv, {
+					stdio: ['ignore', 'pipe', 'pipe'],
 					env: {
 						...process.env,
 						GIT_CONFIG_NOSYSTEM: '1',
@@ -121,7 +124,8 @@ function fakeSandbox(
 	return sandbox as unknown as FakeSandbox
 }
 
-describe('ensureSandboxSeed', () => {
+// The seed installer runs on the host here and requires GNU mv -T.
+describe.skipIf(IS_NOT_LINUX)('ensureSandboxSeed', () => {
 	let work: string
 	let remotes: string
 	let root: string
@@ -474,15 +478,38 @@ describe('ensureSandboxSeed', () => {
 		expect(readFileSync(join(foreign, 'README'), 'utf8')).toBe('lib two\n')
 	})
 
-	it('treats a directory that is not a repository as drift, and leaves it alone', async () => {
-		mkdirSync(join(root, 'app'))
-		writeFileSync(join(root, 'app', 'notes.txt'), 'mine\n')
-		await expect(ensureSandboxSeed(fakeSandbox(remotes), seed, { root })).rejects.toMatchObject({
-			code: 'drift',
-			message: expect.stringMatching(/not a git repository/),
-		})
-		expect(readFileSync(join(root, 'app', 'notes.txt'), 'utf8')).toBe('mine\n')
+	it('accepts an existing checkout with a gitfile', async () => {
+		const sandbox = fakeSandbox(remotes)
+		git(
+			work,
+			'clone',
+			'--quiet',
+			'--separate-git-dir',
+			join(work, 'metadata'),
+			join(remotes, 'app.git'),
+			join(root, 'app'),
+		)
+		git(join(root, 'app'), 'remote', 'set-url', 'origin', 'https://seed.test/app.git')
+
+		const result = await ensureSandboxSeed(sandbox, seed, { root })
+		expect(result.repositories).toEqual([{ name: 'app', status: 'present', commit: secondCommit }])
+		expect(clones(sandbox)).toBe(0)
 	})
+
+	it.each(['absent', 'empty', 'garbage'])(
+		'leaves an occupied directory with a %s marker alone',
+		async (marker) => {
+			mkdirSync(join(root, 'app'))
+			if (marker === 'empty') mkdirSync(join(root, 'app', '.git'))
+			if (marker === 'garbage') writeFileSync(join(root, 'app', '.git'), 'garbage')
+			writeFileSync(join(root, 'app', 'notes.txt'), 'mine\n')
+			await expect(ensureSandboxSeed(fakeSandbox(remotes), seed, { root })).rejects.toMatchObject({
+				code: 'drift',
+				message: expect.stringMatching(/not a git repository/),
+			})
+			expect(readFileSync(join(root, 'app', 'notes.txt'), 'utf8')).toBe('mine\n')
+		},
+	)
 
 	it('does not trust a forged marker: a missing repository is still cloned', async () => {
 		mkdirSync(join(root, '.namzu/seed'), { recursive: true })
@@ -562,7 +589,7 @@ describe('ensureSandboxSeed', () => {
 		expect(sandbox.scripts.join('\n')).not.toContain('$$')
 	})
 
-	it.skipIf(!unshareWorks())(
+	it.skipIf(IS_NOT_LINUX || !unshareWorks())(
 		'lets concurrent calls from separate PID namespaces write the marker',
 		async () => {
 			// Every exec runs as PID 1 in a namespace of its own, as in containers.
@@ -589,7 +616,10 @@ describe('ensureSandboxSeed', () => {
 		const bin = join(work, 'bin')
 		mkdirSync(bin)
 		for (const tool of ['sh', 'find', 'mkdir', 'mktemp', 'rm', 'mv', 'cat', 'dirname']) {
-			const found = execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim()
+			const found = execFileSync('sh', ['-c', `command -v ${tool}`], {
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'pipe'],
+			}).trim()
 			symlinkSync(found, join(bin, tool))
 		}
 		await expect(

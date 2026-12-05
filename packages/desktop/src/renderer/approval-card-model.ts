@@ -71,7 +71,7 @@ export function screenMomentNote(app: string): string {
 
 /** What saying yes to a browser window lets happen, and for how long. */
 export function browserWindowNote(app: string): string {
-	return `Namzu clicks and types in ${app} like in any other app, so it can act where you are signed in. Namzu is told to ask before it sends, deletes, pays, accepts terms or changes admin settings, and it does not type into a password field. A yes covers every ${app} window, including private ones, for the rest of this conversation; another browser is asked again.`
+	return `Namzu clicks and types in ${app} like in any other app, so it can act where you are signed in. Namzu is told to ask before it sends, deletes, pays, accepts terms or changes admin settings, and it does not type into a password field. A yes to a named window covers that window for the rest of this conversation.`
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -352,9 +352,11 @@ export function buildApprovalCard(
 
 	if (name === BROWSER_WINDOW_TOOL) {
 		const app = screenApp(first)
+		const windowId = record(first.input) ? first.input.windowId : undefined
+		const target = typeof windowId === 'string' ? `${app} window ${windowId}` : app
 		return {
 			kind: 'other',
-			title: `Let Namzu click and type in ${app} in this conversation?`,
+			title: `Let Namzu click and type in ${target} in this conversation?`,
 			screenMoment: { app, browser: true },
 			previewMissing: false,
 			entries: [],
@@ -438,6 +440,7 @@ export function declineFeedback(note: string): string {
 
 /** Why the card has no "before" to show, and what is shown instead, in plain words. */
 export function previewNote(model: ApprovalCardModel): string {
+	if (model.kind === 'create') return 'This creates a new file.'
 	if (model.unchanged) return `No change to ${model.fileName ?? 'the file'}. It already holds this.`
 	if (!model.diff) return 'Namzu couldn’t show a preview of this change.'
 	return model.write
@@ -526,6 +529,74 @@ export const CONVERSATION_ALLOWANCE_SCOPE =
  */
 export function offersConversationAllowance(permission: PermissionView): boolean {
 	return permission.calls.length > 0 && !permission.calls.some(withholdsStandingYes)
+}
+
+export interface ApprovalRuleDraft {
+	tool: string
+	pattern: string
+	target: string
+}
+
+/** Suggest a rule only when the settings matcher can name the reviewed input literally. */
+export function approvalRuleDraft(
+	permission: PermissionView,
+	folder?: string,
+): ApprovalRuleDraft | undefined {
+	const [call] = permission.calls
+	if (!call || permission.calls.length !== 1 || withholdsStandingYes(call)) return undefined
+	if (!record(call.input)) return undefined
+
+	const { command, path, url } = call.input
+	if (
+		call.name === 'bash' &&
+		typeof command === 'string' &&
+		command.trim() === command &&
+		/^[\p{L}\p{N}_./-]+(?: +[\p{L}\p{N}_./-]+)*$/u.test(command) &&
+		call.input.dangerously_disable_sandbox !== true
+	) {
+		return { tool: call.name, pattern: command, target: command }
+	}
+	if (
+		call.name === 'write' &&
+		call.preview?.before === null &&
+		!call.preview.truncated &&
+		typeof path === 'string' &&
+		path.trim() === path &&
+		path !== '' &&
+		!path.startsWith('~') &&
+		!path
+			.replace(/^\.[\\/]/u, '')
+			.split(/[\\/]/u)
+			.some((part) => part === '.' || part === '..') &&
+		!/[*?{}\[\]()<>\r\n]/u.test(path)
+	) {
+		if ((folder?.startsWith('/') || path.startsWith('/')) && path.includes('\\')) return undefined
+		const absolutePath = fullPath(path, folder).replaceAll('\\', '/')
+		const previewPath = call.preview.path.replaceAll('\\', '/')
+		if (
+			absolutePath !== previewPath ||
+			/[*?{}\[\]()<>\r\n]/u.test(absolutePath) ||
+			absolutePath.trimEnd() !== absolutePath ||
+			absolutePath.endsWith('/')
+		)
+			return undefined
+		const pattern = /^[A-Za-z]:\//u.test(absolutePath)
+			? absolutePath
+			: /^\/[^/]/u.test(absolutePath)
+				? `/${absolutePath}`
+				: undefined
+		if (pattern) return { tool: call.name, pattern, target: absolutePath }
+	}
+	if (
+		call.name === 'web_fetch' &&
+		typeof url === 'string' &&
+		/^https?:\/\/[^\s*?\\#]+$/u.test(url)
+	) {
+		const parsed = URL.canParse(url) ? new URL(url) : undefined
+		if (parsed && !parsed.username && !parsed.password)
+			return { tool: call.name, pattern: url, target: url }
+	}
+	return undefined
 }
 
 /**

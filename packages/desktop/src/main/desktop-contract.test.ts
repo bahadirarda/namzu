@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { COMPUTER_FRAME_NOTIFICATION } from '../shared/computer-protocol.js'
+import { ACTIVITY_NOTIFICATION, COMPUTER_FRAME_NOTIFICATION } from '../shared/computer-protocol.js'
 import { LIMITS_NOTIFICATION } from '../shared/limits-protocol.js'
 import { OUTCOME_NOTIFICATION } from '../shared/outcome-protocol.js'
 import { QUESTION_CLOSED_NOTIFICATION, QUESTION_NOTIFICATION } from '../shared/question-protocol.js'
@@ -15,6 +15,7 @@ import { OPTIONAL_EXTENSION_GROUPS } from './extension-groups.js'
 import { KERNEL_CONTRACT_RANGE } from './kernel/keys.js'
 import {
 	DESKTOP_BROWSER_PANE_CAPABILITY,
+	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_CLIENT_CAPABILITIES,
 	DESKTOP_CLIENT_NAME,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
@@ -101,12 +102,15 @@ describe('the app against the desktop contract inventory', () => {
 	})
 
 	it('names an optional capability only when told to, and only the ones the inventory lists', () => {
-		expect([DESKTOP_BROWSER_PANE_CAPABILITY, DESKTOP_SCHEDULE_CARD_CAPABILITY]).toEqual(
-			inventory.initialize.client.optionalCapabilities,
-		)
+		expect([
+			DESKTOP_BROWSER_PANE_CAPABILITY,
+			DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+			DESKTOP_SCHEDULE_CARD_CAPABILITY,
+		]).toEqual(inventory.initialize.client.optionalCapabilities)
 		expect(
 			desktopInitializeParams('1.2.3', [
 				DESKTOP_BROWSER_PANE_CAPABILITY,
+				DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 				DESKTOP_SCHEDULE_CARD_CAPABILITY,
 			]).capabilities,
 		).toEqual([
@@ -183,6 +187,7 @@ describe('the app against the desktop contract inventory', () => {
 			USAGE_NOTIFICATION,
 			OUTCOME_NOTIFICATION,
 			COMPUTER_FRAME_NOTIFICATION,
+			ACTIVITY_NOTIFICATION,
 			TITLE_NOTIFICATION,
 			LIMITS_NOTIFICATION,
 			QUESTION_NOTIFICATION,

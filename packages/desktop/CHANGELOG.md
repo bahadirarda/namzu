@@ -1,5 +1,196 @@
 # @namzu/desktop
 
+## 0.8.28
+
+### Patch Changes
+
+- 0f2a731: The Files pane now shows Word (.docx), spreadsheet (.xlsx), presentation (.pptx) and PDF files, and a Table view for CSV and TSV files, instead of saying the file is not text. They are drawn in a sandboxed page with no access to the network or to the app; a file that is too large, protected with a password or older than the preview can read gets a plain sentence and Show in folder. Nothing to change on upgrade.
+- d60bf45: The message box footer shows the share of the conversation's memory in use (for example `4%`) and no longer adds the cost or "included in your plan" beside it; the cost stays in the tooltip and the context panel. A working line shows one time, the turn's total, instead of a running step's own seconds beside it.
+- 189f293: A picture you sent no longer turns into "Preview unavailable" after you restart Desktop, reopen the conversation or send many pictures. Desktop reads it back from the conversation's saved record, and a picture that cannot be shown says "No preview for this file" instead. A HEIC photo is refused with how to save it as JPEG or PNG.
+- Updated dependencies [7006cbd]
+- Updated dependencies [241ddc7]
+  - @namzu/sdk@77.2.0
+
+## 0.8.27
+
+### Patch Changes
+
+- cca2ca6: Settings ▸ Updates no longer marks every program "Could not check" after one failed attempt. The update server is asked up to three times when the network fails or it answers 429 or a 5xx; a failed check keeps the earlier answers (an answer older than a week shows as "Newest known" with its date); and the note above the list says whether the network or the update server failed, with the time of the last good answer.
+- 8512a6a: When the engine process ends with an error right after it starts, Desktop now says why: the exit code and the last lines it wrote (with folder paths hidden) appear in the connection error, in the diagnostic log and in the reason shown for a newer engine that was given up. A background engine that keeps exiting at once is no longer restarted without end; after three tries Desktop pauses for five minutes and gives one message that says to open the log folder, update or reinstall.
+- 6cfe673: Start from scratch no longer leaves a stray `New project N` folder when the project cannot be opened (for example while the engine is disconnected), and an empty leftover from an earlier failure is reused, so the next project gets the lowest free number. A folder that holds any of your files is never removed or reused.
+- ebf28b1: Reconnect after a failed project open no longer clears the error and leaves the screen unchanged: a reconnect that ends in the same failure keeps its text, the failed tab's project is shown with Try again, and a repeated failure says what to do next.
+- 6092595: An update that cannot replace the old files no longer fails silently. Before it hands over to the installer the app ends helpers still running from its install folder, and if the old version is still running after the restart it offers the update again with a plain message and a retry. The installer ends leftover programs and says in words when the old files could not be removed. Your conversations and settings are never changed by the updater; the app now compares how many conversations it saw before and after.
+- 7bcc938: `web_fetch` no longer ends the whole process when a site answers with a status outside 200 to 599 (a social network answers bots with 999). Before, the host died, the turn showed "Work incomplete" and every tool of the same batch showed "Interrupted". Now the tool says the site refused the request and that the page needs a signed-in browser. Nothing for a caller to change.
+- Updated dependencies [1eb8fcd]
+- Updated dependencies [7bcc938]
+  - @namzu/sdk@77.1.1
+
+## 0.8.26
+
+### Patch Changes
+
+- Updated dependencies [d123dd0]
+  - @namzu/sdk@77.1.0
+
+## 0.8.25
+
+### Patch Changes
+
+- 5f76bfe: Browser-window approval now distinguishes a question Desktop could not show from a person's refusal. The assistant points to the browser-window approval card and can retry the request on a later turn.
+- 5f76bfe: Browser actions return the type and message of a pending page dialog so the model can answer it directly. Action effects report input dispatch, navigation commits and whether the page is paused, quiet or still changing.
+- 036a558: After you allow clicking and typing in an open browser window, Namzu now acts in that window by computer use when its browser tool is not attached to it, instead of refusing and sending you to Settings. Loading the browser tools no longer loses which window you meant. The grant is now per window (the approval card names it) rather than per browser. `createComputerUseTool` gains an optional `browserAttachedToWindow` check; when a host reports the browser tool is attached to that window, the tool points to the browser tool. No action is required to upgrade.
+- 5f76bfe: Restore keyboard focus after a permission card closes so typing can resume in the message box.
+- 5f76bfe: Fix Browser pane reads timing out after Hand back when you navigated to a new page during Take over. Popups opened while you have control stay yours. The driver can initialize new child frames as soon as they are announced.
+- 5f76bfe: Restore the Browser tabs you opened in each conversation. Tab titles, addresses and the selected tab return on restart, and each page loads when you activate it.
+- 5f76bfe: Fix page clicks and navigation stalling after Take over in the Browser pane. Empty tabs now prompt you to enter an address.
+- 381864a: Open the engine’s command line in a new terminal tab from an existing conversation, even while a reply is running. The model picker explains when CLI is unavailable.
+- 5f76bfe: Add named custom model endpoints to Desktop and the CLI settings. Save an endpoint and choose its models from the picker. Desktop can check the connection and stores the credential privately. The HTTP driver can disable redirects and omit remote error details for private endpoints.
+- 5f76bfe: Show the running Namzu engine version in Settings > Updates so it matches About. If the running engine version is unknown, Updates still shows where the engine came from.
+- 5f76bfe: Edit and save project text files in the Files pane. When a file changes on disk, choose whether to reload it, overwrite that revision, or keep the unsaved draft.
+- 381864a: Keep failed replies readable in Desktop after reopening a conversation, reconnecting, or sending another message. Restore the saved error when available and show a plain fallback when the journal has no message.
+- 5f76bfe: Bring the most recently focused available workspace window forward on another launch. Save sidebar and view state and window bounds when the system signals logoff or shutdown, so the next launch can restore interface choices.
+- 5f76bfe: Improve Default light syntax contrast in diffs, file views, reply code blocks and the Settings sample. Give finished activity times the same size and readable muted colour as their sentence.
+- 5f76bfe: Attach selected lines from Files or Changes to a message. Open the range from the chip or send it as a quoted excerpt.
+- 5f76bfe: Show what Desktop is waiting on after a tool finishes. The activity line names model replies and computer helper startup, and calls out steps that are still running after one minute. Desktop explains when a model reply times out.
+- 5f76bfe: Run Desktop end-to-end tests directly on macOS and report launcher errors. Show macOS shortcut names and use Command for the command palette, sidebar and dictation so Control-based text editing works in the message box. Installer staging rejects targets other than Windows x64 before writing files.
+- 5f76bfe: Authorize HTTP tool servers from Desktop Settings. Failed rows offer a connection test and retry, and signed-in rows let you remove the saved authorization. Project and plugin servers still require approval before these actions are available.
+- 5f76bfe: Pick a model in Desktop while a reply runs. The pick is saved for the next message and stays visible if the engine cannot apply it. The model settings response now advertises supported speed tiers and their cost, so Desktop can offer them before you send.
+- 5f76bfe: Reopen recently closed conversation tabs after a restart. Rename conversations on external engines with a title saved in Desktop.
+- 5f76bfe: Desktop can redo an undone reply while its saved file versions are available and the files have stayed as Undo left them. The Rewind menu on a prompt can restore covered files, fork the conversation from before that prompt, or do both. Update the Desktop app and its CLI together to see these controls.
+- f9c3f5f: Scheduled tasks run while Namzu Desktop is open, including in the tray. The schedule service is optional and can run tasks while Desktop is closed. Task proposals in Desktop can open their confirmation card without waiting for provider discovery again.
+- 5f76bfe: Find older and archived conversations by title or indexed content, open archived history in read-only mode, and page through the Archived view. Permanently delete an idle archived conversation and its saved session data from that view while keeping project files and worktrees intact.
+- 5f76bfe: Open each Desktop Settings section at the top when switching sections. Search results still scroll to the matching setting.
+- 5f76bfe: Filter Recents across projects and select multiple conversations to pin, archive, or restore. A batch archive reports skipped conversations and offers one Undo.
+- e8bcc00: A reply that Namzu's engine ends as stopped while nobody pressed Stop no longer reads "Stopped." with no answer. Desktop shows "Namzu stopped this reply by itself; nothing you did caused it", keeps the conversation, and records an `unasked-stop` diagnostic; "Stopped." stays for a stop you, the working pill, your voice or Send now asked for. The SDK writes an error line to the log when an approval request fails and so stops a turn, so such a stop has a named cause. Nothing a caller does has to change.
+- 5f76bfe: Expand completed searches to open a sample of matching files. Tool result images can be opened, copied and retried from their rows. SDK hosts can use the optional search sample and image descriptors on completed tool calls when they want to show these result views.
+- 5f76bfe: Find scheduled tasks and marketplace plugins regardless of case, accents and Turkish I variants.
+- 85d7ff4: After quitting and opening Namzu the chosen model stays usable: when the engine says a provider is not configured, Desktop asks it once to look for credentials again before showing the "not set up" banner, and a sign-in that could not be read is named as such.
+- Updated dependencies [717f6bf]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [036a558]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [e8bcc00]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+  - @namzu/sdk@77.0.0
+  - @namzu/computer-use@4.9.0
+
+## 0.8.24
+
+### Patch Changes
+
+- ef4d812: The Desktop Browser pane can recover from a failed open and supports additional agent tabs within the conversation's cap. When a pane open fails and the engine opens its own browser, the first result carries a typed reason and Desktop shows a notice.
+- ef4d812: See which computer-use backend started, why it fell back and how long it spent on each stage. Set `computerUse.timings` to false to hide the timing summary in tool reports.
+- ef4d812: Save a narrowly scoped allow rule from an eligible Desktop approval card. The editor shows the input pattern and where it will be saved before you confirm.
+- ef4d812: Desktop restores unsent text, draft message settings and file attachments when a conversation comes back from the archive, including after a restart. The conversation list accepts optional `protect` IDs so the idle sweep can skip pinned, open and draft-bearing conversations, and optional `archivedDraftIds` to report journals removed from storage.
+- ef4d812: Reuse open Browser tabs when following reply links. Ctrl/Cmd-click or middle-click reverses the link destination for one click. Open project HTML files as pages from the Files header or a reply file link's context menu.
+- ef4d812: Change, clear or reset in-app command shortcuts from Settings → Keyboard. Shortcut hints update when a binding changes, and changes are kept across restarts.
+- ef4d812: Choose Conversation edits in a Git project to review the changes captured for the current conversation. Reply change rows reopen their captured patches, commit comparisons name both sides, and the Changes pane restores its base, expanded files, and file position.
+- ef4d812: Show delegated work in Desktop with live activity, a read-only child transcript, and a child-specific stop action. ACP hosts can use the optional child identity and status on delegation updates and the conversation-scoped `namzu/agents/*` methods.
+- ef4d812: Fork a Desktop conversation from a prompt to copy the preceding history and open a new tab with the selected prompt saved as a draft.
+- ef4d812: Refresh open file previews, file tree Git marks, and the Changes review when files change outside the app.
+- ef4d812: Star favourite models, return to recent picks, and hide models from the picker. Choose a fixed model for new conversations or keep starting with the last model you picked.
+- ef4d812: Move keyboard focus between visible panes and return to the conversation from a terminal or a focused Browser page.
+- ef4d812: Desktop conversations in Plan only show the finished plan above the message box. Choose how to continue, or send feedback to keep planning. If the plan changes, review the updated version before approving. ACP clients can opt in to the plan card by advertising `namzu/plan-approval-card`.
+- ef4d812: Sign in to supported providers in Desktop’s Models settings. Follow the browser instructions, then see the connection update in the same row. The CLI host offers sign-in methods and stores credentials in the existing private store.
+- ef4d812: Desktop asks before quitting when known background tasks are still running, even after the reply has finished. Choose **Keep working** to leave the tasks running.
+- ef4d812: Restart an unresponsive project engine from its project menu or timeout notice. Namzu asks before interrupting active replies or pending permission requests and keeps saved conversation history.
+- ef4d812: If the Desktop window keeps failing, choose **Restart without extensions** on the recovery card. Namzu skips optional installed extensions for that launch and uses your saved choices again when you open it normally.
+- ef4d812: Desktop can follow a running shell command, open saved output in pages, and copy the command, visible output or error. Hosts can read the optional ACP progress window and opt into the `namzu/tools/output` method when the CLI advertises it.
+- ef4d812: The transcript and the approval cards now follow the engine: events are applied in the order the app numbered them, a missed event or a lost connection makes the window read the conversation again, an approval that was answered or withdrawn no longer stays on screen (stopping a reply closes its cards at once, and a closed tab no longer keeps or misses one), and usage and outcome notices no longer reappear stale or get lost. A window whose snapshot lags the events it holds reads again a bounded number of times with a growing wait, and an event it could not keep keeps the conversation marked as behind until a snapshot or an event reaches it. Nothing has to change.
+- ef4d812: Keep Desktop turn state in one in-memory ledger per conversation and include its snapshot in the window's ordered event stream. Sending, stopping, and answering cards keep their current behavior.
+- ef4d812: A message written while an approval, a question or a plan is waiting for the person now settles it, so the reply no longer runs beside a request nobody will answer. In the Desktop app and the terminal, the approval card comes down, the call is answered to the model as not run ("Nobody refused it, so this is not the user's decision") and the message follows it; a question is answered "talk it over" and a plan is kept open for approval again. New in `@namzu/sdk`: `ResumeContext.waitForOperator`, `ToolReviewRequest.signal` on every review request when a host supplies it (it was only set for per-call review), and `AcpPermissionRequest.signal`; the ACP server sends `$/cancel_request` when it takes a request back, which a client that does not know the notice ignores. Nothing a caller does has to change; a host that supplies `waitForOperator` gets the new behaviour. The "Turn on computer use?" question closed by a message is no longer remembered as a no, and no longer expires after five minutes. In Desktop, a message that cannot reach the running reply (an engine that takes no new message, a Pal, an attachment) is queued behind it, the request stays open, and the empty bar and the queued row say so; a request that cannot be shown is answered to the model as not shown instead of as a refusal.
+- ef4d812: Undo can restore files changed by foreground commands and blocking child agents in a Git checkout. Desktop shows the reply result line and Undo for such replies, shows which changes came from commands or delegated work and lists files Undo could not save. Workspace capture is enabled by default. Set `NAMZU_CHECKPOINT_WORKSPACE=0` before starting Namzu to disable it.
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [ef4d812]
+- Updated dependencies [e2d4a4b]
+- Updated dependencies [ef4d812]
+  - @namzu/sdk@76.0.0
+  - @namzu/computer-use@4.8.0
+
+## 0.8.23
+
+### Patch Changes
+
+- b27b7b5: Keep the reasoning-effort slider and its endpoint labels aligned with the rows in the model popup at wide and narrow window sizes.
+- 2641c95: Keep the streamed portion of a stopped reply visible in Desktop, with the same text shown when the conversation is reopened.
+- ba20d47: Clean up a failed local speech installation when the voice directory is reached through a symbolic link.
+- c057cb5: Show a labeled **Try again** button when a reply stopped by a network failure can be retried. If retry is unavailable, explain why and what to do next.
+- 3582f4e: Start a conversation from the collapsed sidebar with the New conversation icon. Desktop shows proposed content for new files in conversations without a project, names delegated tasks in work summaries, and identifies its host as Namzu Desktop in the assistant prompt.
+- c655be1: Attach chat images up to 20 MB through the picker, drag and drop, or paste. Desktop automatically resizes images over 3 MB and shows image and text file limits before selection.
+- ff92f23: Desktop offers **Try again** when a saved reply fails. The engine starts a new turn from the conversation’s saved message and attachments, so the message appears once in the transcript. The ACP server also exposes `runHostPrompt` for scoped host extensions that need the normal prompt admission, updates, and cancellation.
+- 84116ec: Treat a model's usage-credit requirement as a non-retryable usage limit. Desktop explains that the model requires usage credits and opens model settings so you can choose another model.
+- Updated dependencies [6de24f0]
+- Updated dependencies [ff92f23]
+- Updated dependencies [84116ec]
+- Updated dependencies [6c8820c]
+- Updated dependencies [df3df00]
+- Updated dependencies [be84688]
+- Updated dependencies [7abb30f]
+- Updated dependencies [018cdf8]
+- Updated dependencies [76833db]
+- Updated dependencies [958c932]
+- Updated dependencies [4bb1a0c]
+- Updated dependencies [d9685d9]
+- Updated dependencies [72d47cd]
+- Updated dependencies [cf2aeba]
+- Updated dependencies [d99996a]
+- Updated dependencies [06f714e]
+- Updated dependencies [3ed8cbc]
+- Updated dependencies [1d7d382]
+- Updated dependencies [fc8ce98]
+- Updated dependencies [bb8a28b]
+  - @namzu/sdk@75.0.0
+  - @namzu/computer-use@4.7.1
+
+## 0.8.22
+
+### Patch Changes
+
+- a9a9b37: A project tool server's approval card no longer sits in front of a running reply's own permission or question. The reply's request is shown first, and the approval card follows once it is answered.
+
+## 0.8.21
+
+### Patch Changes
+
+- a8d0d37: Conversation cost includes delegated work in the terminal, spend report and Desktop. The terminal reads the active conversation’s saved log when displaying cost. Subscription requests display their tokens as included in your plan. The spend report adds `includedTokens` for recorded subscription usage.
+- a8d0d37: Edit your own or project skills from Desktop Customize, or copy a skill and its supporting files under a new name and edit it independently. Desktop hosts advertise the optional `skillsChange` group for these actions.
+- a8d0d37: Signing in to a site through an outside provider in the Browser pane (Continue with Google, a government sign-in portal) no longer stops on a blank tab. A popup the page opens is now the new tab itself, so the page can point it at the provider afterwards, receive the result, and close it; before, the popup's address was loaded into an unrelated tab and the opener was lost. Nothing needs to be done.
+- a8d0d37: A notification for a finished reply now shows the reply's first 80 characters instead of "Finished" (a turn with no reply text keeps "Finished"), and the Windows app registers its identity so the toast is shown under Namzu.
+- a8d0d37: Fix Windows installer builds that rejected optional WebAssembly fallbacks for the bundled native parser.
+- a8d0d37: Keep View options reachable at minimum window width by moving pane toggles into the menu when the conversation header runs out of room.
+- a8d0d37: Keep the Meet your Pal title clear of the window navigation buttons with the sidebar expanded or collapsed.
+- 82bcb1b: Plugins can be turned on or off from Customize while a project's tool server approval card is open. The card no longer counts as active work.
+- a8d0d37: Renaming a conversation from the sidebar while its reply is still running no longer fails with "busy"; the name is kept and saved when the reply ends. Closes #1334.
+- a8d0d37: Reopen the last conversation when you click the tray icon, choose Open Namzu, or launch Namzu again while it is running in the tray.
+- a8d0d37: Include Scheduled in the title-bar navigation history so Back returns to the previous screen and Forward reopens Scheduled.
+- a8d0d37: Use `namzu schedule` from Desktop's terminal on Windows with the bundled runtime. The schedule service starts that runtime in Node mode after you sign in. The service list keeps its columns aligned for names with wide characters.
+- a8d0d37: Use `namzu mcp add -s local` for a tool server you want to keep private to one project. The default scope remains `user`. New shared servers can be reviewed and started in an open terminal or Desktop conversation. `namzu mcp test` identifies servers waiting for approval, and the command gate accepts expanded arguments to a literal `namzu mcp add` command.
+- a8d0d37: `/btw [question]` opens a temporary chat for follow-up questions. Closing it discards its messages. In Desktop, use **Fork** to keep a separate copy in the sidebar. In the terminal, press Esc to return to the main composer.
+- Updated dependencies [a8d0d37]
+- Updated dependencies [a8d0d37]
+- Updated dependencies [a8d0d37]
+- Updated dependencies [a8d0d37]
+- Updated dependencies [a8d0d37]
+- Updated dependencies [a8d0d37]
+- Updated dependencies [a8d0d37]
+  - @namzu/sdk@74.1.0
+
 ## 0.8.20
 
 ### Patch Changes

@@ -180,7 +180,8 @@ flow(
 		await send(w, "hello again");
 		await expect(w.page.getByText("Luna answers.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByText("You continued without this reply.")).toBeVisible({ timeout: T });
-		await expect(w.page.locator(".turn-recovery")).toHaveCount(0);
+		// The failed reply keeps its error row, but it can no longer be retried: it was gone past.
+		await expect(region.getByRole("button", { name: /^Retry/ })).toHaveCount(0);
 		assert.equal(lastUser(w.model.requests.at(-1)), "hello again");
 		assert.equal(w.model.requests.at(-1).model, "gpt-6-luna");
 		await shot(w, "b-2-luna-answered");
@@ -363,11 +364,19 @@ flow(
 		await openProject(w);
 		await send(w, "slow one");
 		await expect.poll(() => w.model.requests.length, { timeout: T }).toBeGreaterThan(0);
-		assert.equal(
-			await w.page.getByRole("button", { name: /^Model:/ }).isDisabled(),
-			true,
-			"the model button is off while the reply streams",
-		);
+		// The picker stays openable while a reply runs (More > CLI must be reachable), but no model
+		// can be chosen: every model row is disabled and a click changes nothing.
+		const trigger = w.page.getByRole("button", { name: /^Model:/ });
+		assert.equal(await trigger.isDisabled(), false, "the picker can still be opened while the reply streams");
+		await trigger.click();
+		const rows = w.page.getByRole("radio");
+		await expect(rows.first()).toBeVisible({ timeout: T });
+		for (const row of await rows.all()) {
+			assert.equal(await row.isDisabled(), true, "every model row is off while the reply streams");
+		}
+		await rows.first().click({ force: true });
+		await w.page.keyboard.press("Escape");
+		await expect(trigger).toHaveAccessibleName(/gpt-6-luna/);
 		await shot(w, "h-1-streaming");
 		w.model.release("g");
 		await expect(w.page.getByText("Luna slow answer.")).toBeVisible({ timeout: T });

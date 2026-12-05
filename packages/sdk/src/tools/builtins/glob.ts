@@ -5,7 +5,8 @@ import { walkFilesLocally } from '../../sandbox/file-walk.js'
 import type { SandboxWalkFilesOptions, SandboxWalkSummary } from '../../types/sandbox/index.js'
 import { defineTool } from '../defineTool.js'
 import { resolveWithin, resolveWithinAny, resolveWithinAnyReal, toolRoots } from '../paths.js'
-import { relativePosix, resolveWithinPosix } from '../posix-path.js'
+import { refuseSandboxHomePath, relativePosix, resolveWithinPosix } from '../posix-path.js'
+import { searchSample } from '../search-sample.js'
 import {
 	SEARCH_BUDGET_MS,
 	SEARCH_TOOL_TIMEOUT_MS,
@@ -13,6 +14,7 @@ import {
 	ignoredHint,
 	isEntryLimit,
 	isReadDenied,
+	missingSearchRoot,
 	openSearchBudget,
 	plural,
 	quoteControlPath,
@@ -106,10 +108,14 @@ export const GlobTool = defineTool({
 	async execute(input, context) {
 		context.abortSignal?.throwIfAborted()
 		const sandbox = context.sandbox
+		if (sandbox) refuseSandboxHomePath(input.path)
 		const lexicalRoot = sandbox
 			? resolveWithinPosix(sandbox.rootDir, input.path)
 			: resolveWithinAny(toolRoots(context), input.path)
 		const root = sandbox ? lexicalRoot : await resolveWithinAnyReal(toolRoots(context), input.path)
+		if (!sandbox && (await missingSearchRoot(root))) {
+			return { success: false, output: '', error: `search path does not exist: ${lexicalRoot}` }
+		}
 		const pattern = relativePattern(input.pattern, lexicalRoot, sandbox !== undefined)
 		const walkSandbox = sandbox?.walkFiles?.bind(sandbox)
 		if (sandbox && !walkSandbox) {
@@ -211,6 +217,8 @@ export const GlobTool = defineTool({
 		]
 		const ignored = endState?.ignoredDirectories ?? 0
 		const hint = ignored > 0 ? `\n${ignoredHint(ignored)}` : ''
+		const sample = searchSample()
+		if (!sandbox) for (const file of files.slice(0, 20)) sample.add(file)
 		const empty = `No files found matching pattern "${input.pattern}" in ${root}${hint}`
 		return {
 			success: failure === undefined,
@@ -226,6 +234,7 @@ export const GlobTool = defineTool({
 				kind: 'list',
 				pattern: input.pattern,
 				...(input.path !== undefined ? { path: input.path } : {}),
+				...(sample.entries.length ? { sample: sample.entries } : {}),
 				count: files.length,
 				truncated: capped || overCap || incomplete,
 				...(capped || overCap ? { limited: true } : {}),

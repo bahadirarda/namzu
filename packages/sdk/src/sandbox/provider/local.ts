@@ -1,20 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { constants, accessSync, existsSync, realpathSync } from 'node:fs'
-import {
-	readFile as fsReadFile,
-	writeFile as fsWriteFile,
-	mkdir,
-	open,
-	readdir,
-	rename,
-	rm,
-	stat,
-} from 'node:fs/promises'
+import { readFile as fsReadFile, open, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import { NAMZU } from '../../constants/telemetry/index.js'
 import { SCOPE_ATTRIBUTE } from '../../utils/log/types.js'
 import { attributeSandboxFailure } from '../denial.js'
+import { SandboxLimitError } from '../limit-error.js'
 
 import {
 	SANDBOX_DEFAULT_TIMEOUT_MS,
@@ -28,6 +20,7 @@ import {
 // every bug the original's comment was written to record.
 import { killTree } from '../../process/kill-tree.js'
 import { SESSION_CHILD_ENV } from '../../process/session-child.js'
+import { atomicWriteResolvedFile } from '../../tools/builtins/atomic-write-file.js'
 import { withSafeGitConfig } from '../../tools/git-config-env.js'
 import { resolveWithinAny, resolveWithinAnyReal } from '../../tools/paths.js'
 import type { SandboxId } from '../../types/ids/index.js'
@@ -223,6 +216,7 @@ export interface LimitedSpawnRequest {
 	readonly rootDir: string
 	/** Bound read-write beside the root; see `SandboxCreateConfig.additionalDirectories`. */
 	readonly additionalDirectories?: readonly string[]
+	readonly darwinUserTempDir?: string
 	readonly memoryLimitMb?: number
 	readonly maxProcesses?: number
 }
@@ -292,7 +286,11 @@ export function buildLimitedSpawn(request: LimitedSpawnRequest): {
 		case 'macos-seatbelt':
 			return {
 				spawnCommand: requiredWrapper(request),
-				spawnArgs: [...buildSeatbeltArgs(rootDir, request.additionalDirectories), '--', ...inner],
+				spawnArgs: [
+					...buildSeatbeltArgs(rootDir, request.additionalDirectories, request.darwinUserTempDir),
+					'--',
+					...inner,
+				],
 			}
 
 		case 'basic': {
@@ -481,7 +479,27 @@ function seatbeltString(value: string): string {
 	return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
-function buildSeatbeltProfile(additionalDirectories: readonly string[] = []): string {
+const DARWIN_USER_TEMP_DIR = /^\/private\/var\/folders\/[a-z0-9_]+\/[a-z0-9_]+\/T$/
+
+async function resolveDarwinUserTempDir(): Promise<string | undefined> {
+	const result = spawnSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' })
+	if (result.status !== 0 || !isAbsolute(result.stdout.trim())) return undefined
+	return realpath(result.stdout.trim()).catch(() => undefined)
+}
+
+export function buildSeatbeltProfile(
+	additionalDirectories: readonly string[] = [],
+	darwinUserTempDir?: string,
+): string {
+	// The system mktemp can prefer confstr() to TMPDIR. Match its generated
+	// names (including contents of mktemp -d), without granting the whole T tree.
+	const nativeTempRules =
+		darwinUserTempDir !== undefined && DARWIN_USER_TEMP_DIR.test(darwinUserTempDir)
+			? ['file-read*', 'file-write*'].map(
+					(operation) =>
+						`(allow ${operation} (regex #"^${darwinUserTempDir}/[^/]*[.]([A-Za-z0-9]{8}|[A-Za-z0-9]{10})(/.*)?$"))`,
+				)
+			: []
 	return [
 		'(version 1)',
 		'(deny default)',
@@ -521,6 +539,16 @@ function buildSeatbeltProfile(additionalDirectories: readonly string[] = []): st
 		'(allow file-read* (subpath "/private/var/db/dyld"))',
 		'(allow file-read* (subpath "/private/var/select"))',
 
+		// --- Apple developer-tool shims (read-only) ---
+		// /usr/bin/python3, git, clang and the other shims in /usr/bin are
+		// xcrun stubs: they load libxcrun from the active developer
+		// directory and run the real tool from there. Read only, and only the
+		// two places xcode-select can point at; xcrun's own lookup cache is
+		// read, never written (it works without it).
+		'(allow file-read* (subpath "/Library/Developer/CommandLineTools"))',
+		'(allow file-read* (subpath "/Applications/Xcode.app/Contents/Developer"))',
+		'(allow file-read* (regex #"^/private/var/folders/[^/]+/[^/]+/C/xcrun_db(-[^/]*)?$"))',
+
 		// --- Device files ---
 		'(allow file-read* (subpath "/dev"))',
 		'(allow file-write* (literal "/dev/null"))',
@@ -535,6 +563,7 @@ function buildSeatbeltProfile(additionalDirectories: readonly string[] = []): st
 		'(allow file-read* (subpath "/private/var/tmp"))',
 		'(allow file-write* (subpath "/private/tmp"))',
 		'(allow file-write* (subpath "/private/var/tmp"))',
+		...nativeTempRules,
 
 		// --- File metadata — needed for realpath() traversal ---
 		'(allow file-read-metadata)',
@@ -579,10 +608,11 @@ function buildSeatbeltProfile(additionalDirectories: readonly string[] = []): st
 function buildSeatbeltArgs(
 	sandboxRoot: string,
 	additionalDirectories: readonly string[] = [],
+	darwinUserTempDir?: string,
 ): string[] {
 	return [
 		'-p',
-		buildSeatbeltProfile(additionalDirectories),
+		buildSeatbeltProfile(additionalDirectories, darwinUserTempDir),
 		`-DNAMZU_SANDBOX_ROOT=${canonicalizePath(sandboxRoot)}`,
 	]
 }
@@ -661,6 +691,8 @@ class LocalSandbox implements Sandbox {
 		environment: SandboxEnvironment,
 		private readonly wrapperCommand: string | undefined,
 		private readonly removeRootOnDestroy: boolean,
+		private readonly seatbeltTempDir: string | undefined,
+		private readonly darwinUserTempDir: string | undefined,
 		config: SandboxCreateConfig,
 		log: Logger,
 	) {
@@ -693,10 +725,17 @@ class LocalSandbox implements Sandbox {
 		}
 		refuseExecStdin(opts, 'local')
 
+		const maxOutputBytes = opts?.maxOutputBytes
+		if (
+			maxOutputBytes !== undefined &&
+			(!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0)
+		) {
+			throw new RangeError('maxOutputBytes must be a non-negative safe integer')
+		}
 		this._status = 'busy'
 		const startTime = Date.now()
 
-		const env = buildSafeEnv(this.config.env, opts?.env)
+		const env = this.buildSpawnEnv(opts?.env)
 		const timeout = opts?.timeout ?? this.config.timeoutMs ?? SANDBOX_DEFAULT_TIMEOUT_MS
 
 		const cwd = opts?.cwd ? await resolveWithinAnyReal(this.roots, opts.cwd) : this.rootDir
@@ -733,6 +772,7 @@ class LocalSandbox implements Sandbox {
 				opts?.signal,
 				bwrapInfoFd,
 				bwrapBlockFd,
+				maxOutputBytes,
 			)
 			return { ...result, durationMs: Date.now() - startTime }
 		} finally {
@@ -749,12 +789,7 @@ class LocalSandbox implements Sandbox {
 		}
 
 		const resolved = await resolveWithinAnyReal(this.roots, path)
-		await mkdir(dirname(resolved), { recursive: true })
-
-		// Convention 8: Atomic write (write-tmp-rename)
-		const tmpPath = `${resolved}.tmp.${Date.now()}`
-		await fsWriteFile(tmpPath, content)
-		await rename(tmpPath, resolved)
+		await atomicWriteResolvedFile(resolved, content)
 
 		this.log.debug('File written', { 'namzu.sandbox.path': resolved })
 	}
@@ -783,9 +818,12 @@ class LocalSandbox implements Sandbox {
 		}
 
 		const resolved = await resolveWithinAnyReal(this.roots, path)
-		const { offset, length, signal } = options ?? {}
+		const { offset, length, signal, maxBytes } = options ?? {}
 		signal?.throwIfAborted()
-		if (offset === undefined && length === undefined) {
+		if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
+			throw new RangeError('readFile: maxBytes must be a non-negative safe integer')
+		}
+		if (offset === undefined && length === undefined && maxBytes === undefined) {
 			return await fsReadFile(resolved, signal ? { signal } : undefined)
 		}
 		if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) {
@@ -799,6 +837,9 @@ class LocalSandbox implements Sandbox {
 			const from = offset ?? 0
 			const remaining = Math.max(0, (await handle.stat()).size - from)
 			const want = Math.min(length ?? remaining, remaining)
+			if (maxBytes !== undefined && want > maxBytes) {
+				throw new SandboxLimitError('read-file', maxBytes, want)
+			}
 			if (want === 0) return Buffer.alloc(0)
 			const buf = Buffer.allocUnsafe(want)
 			const { bytesRead } = await handle.read(buf, 0, want, from)
@@ -859,9 +900,12 @@ class LocalSandbox implements Sandbox {
 		// A generated temp root belongs to this allocation. A working-directory
 		// root belongs to the caller. Conflating those lifetimes turns normal run
 		// teardown into recursive deletion of the project the turn just edited.
-		if (this.removeRootOnDestroy) {
-			await rm(this.rootDir, { recursive: true, force: true })
-		}
+		await Promise.all([
+			this.removeRootOnDestroy ? rm(this.rootDir, { recursive: true, force: true }) : undefined,
+			this.seatbeltTempDir === undefined
+				? undefined
+				: rm(this.seatbeltTempDir, { recursive: true, force: true }),
+		])
 
 		this.log.info('Sandbox destroyed', { 'namzu.sandbox.id': this.id })
 	}
@@ -884,7 +928,7 @@ class LocalSandbox implements Sandbox {
 		const { spawnCommand, spawnArgs, bwrapInfoFd, bwrapBlockFd } = this.buildSpawnArgs(command, [
 			...args,
 		])
-		const env = buildSafeEnv(this.config.env, opts?.env)
+		const env = this.buildSpawnEnv(opts?.env)
 		const child = spawn(spawnCommand, spawnArgs, {
 			cwd,
 			env,
@@ -931,6 +975,13 @@ class LocalSandbox implements Sandbox {
 		}
 	}
 
+	private buildSpawnEnv(overrides?: Record<string, string>): Record<string, string> {
+		const env = buildSafeEnv(this.config.env, overrides)
+		const tempDir = this.environment === 'linux-bwrap' ? '/tmp' : this.seatbeltTempDir
+		if (tempDir !== undefined) env.TMPDIR ??= tempDir
+		return env
+	}
+
 	private buildSpawnArgs(
 		command: string,
 		args: string[],
@@ -940,14 +991,19 @@ class LocalSandbox implements Sandbox {
 		bwrapInfoFd?: number
 		bwrapBlockFd?: number
 	} {
+		const additionalDirectories =
+			this.seatbeltTempDir === undefined
+				? this.additionalDirectories
+				: [...this.additionalDirectories, this.seatbeltTempDir]
 		const built = buildLimitedSpawn({
 			environment: this.environment,
 			...(this.wrapperCommand !== undefined ? { wrapperCommand: this.wrapperCommand } : {}),
 			command,
 			args,
 			rootDir: this.rootDir,
-			...(this.additionalDirectories.length > 0
-				? { additionalDirectories: this.additionalDirectories }
+			additionalDirectories,
+			...(this.darwinUserTempDir !== undefined
+				? { darwinUserTempDir: this.darwinUserTempDir }
 				: {}),
 			...(this.config.memoryLimitMb !== undefined
 				? { memoryLimitMb: this.config.memoryLimitMb }
@@ -988,6 +1044,7 @@ class LocalSandbox implements Sandbox {
 		callerSignal?: AbortSignal,
 		bwrapInfoFd?: number,
 		bwrapBlockFd?: number,
+		maxOutputBytes?: number,
 	): Promise<Omit<SandboxExecResult, 'durationMs'>> {
 		return new Promise((resolvePromise, rejectPromise) => {
 			let child: ReturnType<typeof spawn>
@@ -1013,7 +1070,7 @@ class LocalSandbox implements Sandbox {
 
 			const stdout = new CappedStream(SANDBOX_MAX_OUTPUT_BYTES)
 			const stderr = new CappedStream(SANDBOX_MAX_OUTPUT_BYTES)
-			let cancellation: 'caller' | 'deadline' | undefined
+			let cancellation: 'caller' | 'deadline' | 'output' | undefined
 			let bwrapChildPid: number | undefined
 			let terminationSignal: NodeJS.Signals | undefined
 			let settled = false
@@ -1033,7 +1090,7 @@ class LocalSandbox implements Sandbox {
 				killTree(child, signal)
 				killBwrapChild(bwrapChildPid, signal)
 			}
-			const cancel = (origin: 'caller' | 'deadline') => {
+			const cancel = (origin: NonNullable<typeof cancellation>) => {
 				if (settled || cancellation !== undefined) return
 				cancellation = origin
 				// Own the group while its leader is still ours. Deferring this to
@@ -1049,8 +1106,22 @@ class LocalSandbox implements Sandbox {
 				escalation.unref?.()
 			}
 
-			child.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk))
-			child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk))
+			let outputBytes = 0
+			let limitError: SandboxLimitError | undefined
+			const output = (stream: CappedStream, chunk: Buffer): void => {
+				if (limitError) return
+				if (maxOutputBytes !== undefined) {
+					outputBytes += chunk.byteLength
+					if (outputBytes > maxOutputBytes) {
+						limitError = new SandboxLimitError('exec-output', maxOutputBytes, outputBytes)
+						cancel('output')
+						return
+					}
+				}
+				stream.push(chunk)
+			}
+			child.stdout?.on('data', (chunk: Buffer) => output(stdout, chunk))
+			child.stderr?.on('data', (chunk: Buffer) => output(stderr, chunk))
 			const bwrapInfo = bwrapInfoFd === undefined ? undefined : child.stdio[bwrapInfoFd]
 			const bwrapBlock = bwrapBlockFd === undefined ? undefined : child.stdio[bwrapBlockFd]
 			let bwrapInfoBuffer = ''
@@ -1097,6 +1168,10 @@ class LocalSandbox implements Sandbox {
 					// descendant which closed its copies has stopped. Force the old group
 					// now: retaining its numeric pid for a later timer risks pid reuse.
 					terminate('SIGKILL')
+				}
+				if (limitError) {
+					rejectPromise(limitError)
+					return
 				}
 				const timedOut = cancellation === 'deadline'
 				const exitCode = code ?? (timedOut ? 124 : 1)
@@ -1247,24 +1322,42 @@ export class LocalSandboxProvider implements SandboxProvider {
 			rootDir = canonicalizePath(rawDir)
 			removeRootOnDestroy = true
 		}
-		if (config?.signal?.aborted) {
-			if (removeRootOnDestroy) await rm(rootDir, { recursive: true, force: true })
-			throw config.signal.reason
+		let seatbeltTempDir: string | undefined
+		let darwinUserTempDir: string | undefined
+		try {
+			config?.signal?.throwIfAborted()
+			if (this.environment === 'macos-seatbelt') {
+				// Keep scratch outside caller-owned workspaces, which may be read-only
+				// on the host and outlive this sandbox.
+				seatbeltTempDir = canonicalizePath(await createTempDir('namzu-seatbelt-'))
+				darwinUserTempDir = await resolveDarwinUserTempDir()
+			}
+			config?.signal?.throwIfAborted()
+
+			this.log.info('Creating sandbox', {
+				'namzu.sandbox.id': id,
+				'namzu.sandbox.root_dir': rootDir,
+			})
+
+			return new LocalSandbox(
+				id,
+				rootDir,
+				this.environment,
+				this.wrapperCommand,
+				removeRootOnDestroy,
+				seatbeltTempDir,
+				darwinUserTempDir,
+				config ?? {},
+				this.log,
+			)
+		} catch (error) {
+			await Promise.all([
+				removeRootOnDestroy ? rm(rootDir, { recursive: true, force: true }) : undefined,
+				seatbeltTempDir === undefined
+					? undefined
+					: rm(seatbeltTempDir, { recursive: true, force: true }),
+			])
+			throw error
 		}
-
-		this.log.info('Creating sandbox', {
-			'namzu.sandbox.id': id,
-			'namzu.sandbox.root_dir': rootDir,
-		})
-
-		return new LocalSandbox(
-			id,
-			rootDir,
-			this.environment,
-			this.wrapperCommand,
-			removeRootOnDestroy,
-			config ?? {},
-			this.log,
-		)
 	}
 }

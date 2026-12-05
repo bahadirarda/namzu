@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import {
 	type AcpSessionPromptParams,
@@ -5,12 +6,16 @@ import {
 	DiskTaskStore,
 	MESSAGES_WITHDRAWN_DETAIL,
 	type PalComputerInput,
+	SessionEvidenceOffsetError,
 	type SessionRecord,
 	type ToolCallView,
 	type ToolFacts,
 	admitToolFacts,
+	admitToolImageReferences,
 	asSessionId,
+	createSessionTextEvidenceSource,
 	isEntityId,
+	toolImageAt,
 } from '@namzu/sdk'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
 import { loadConfig } from '../config/load.js'
@@ -34,20 +39,32 @@ import {
 	archiveIdleConversations,
 	readArchiveInactive,
 } from '../integrations/sessions/archive-inactive.js'
+import type { RecapTurn } from '../integrations/sessions/recap.js'
 import { searchExcerpt, searchHitExcerpt } from '../integrations/sessions/search-excerpt.js'
 import {
+	SIDE_QUESTION_MAX_CHARS,
+	SIDE_QUESTION_TURNS,
+} from '../integrations/sessions/side-question.js'
+import {
 	type CliSessionScope,
+	FORK_PROMPT_CHANGED,
 	archiveConversation,
 	closeSessions,
+	conversationLogPath,
+	deleteArchivedConversation,
 	displayTitleOf,
 	forkConversation,
+	forkConversationBeforeUser,
+	hasReply,
 	listArchived,
 	listRecent,
+	loadConversation,
 	loadConversationSnapshot,
 	openSessionScope,
 	openSessions,
 	readConversationFacts,
 	readConversationRecords,
+	readRecentConversation,
 	setTitle,
 	storedAssistantPhase,
 	unarchiveConversation,
@@ -60,6 +77,7 @@ import {
 import { conversationMarkdown } from '../integrations/sessions/transcript-export.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
+import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
 import {
 	isTrusted,
 	isTrustedAtStateRoot,
@@ -98,6 +116,7 @@ import {
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import type { CliAcpRuntime } from './acp.js'
+import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
 /** Scoped operator methods; ACP owns prompts, cancellation and review. */
 import {
 	COMMIT_METHOD,
@@ -108,16 +127,20 @@ import {
 } from './desktop-commit.js'
 import { readContextRequest } from './desktop-context.js'
 import { createProjectChanges } from './desktop-host-changes.js'
+import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-host-header.js'
+import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
 import { projectPr } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { createDesktopScheduleMethods } from './desktop-host-schedule.js'
+import { createProviderSignInMethods } from './desktop-host-signin.js'
 import { createDesktopSkillActions } from './desktop-host-skills.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
 import { storedContextReport } from './desktop-stored-context.js'
+import { readDesktopSavedCost } from './desktop-usage-feed.js'
 
 /** What a damaged trusted folders list refusal tells a Desktop user to do. */
 const DESKTOP_NEW_TRUST_LIST =
@@ -130,7 +153,6 @@ const refusedIdleArchives = new Map<string, number>()
 const SEARCH_QUERY_MIN = 2
 const SEARCH_QUERY_MAX = 200
 /** The index returns many parts per conversation; a window this size still finds one hit for each of many. */
-const SEARCH_EVIDENCE_LIMIT = 300
 
 export { searchExcerpt, searchHitExcerpt }
 
@@ -154,6 +176,13 @@ function text(params: Record<string, unknown>, key: string, max = 400): string {
 		throw new Error(`Invalid ${key}.`)
 	return value
 }
+function pageOffset(params: Record<string, unknown>): number {
+	const offset = params.offset === undefined ? 0 : params.offset
+	if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
+		throw new Error('Invalid conversation page offset.')
+	return offset
+}
+
 function session(params: Record<string, unknown>): string {
 	const value = text(params, 'sessionId')
 	if (!isEntityId(value, 'session')) throw new Error('Invalid conversation id.')
@@ -409,9 +438,11 @@ function cancelledAssistantReplies(records: readonly SessionRecord[]) {
 interface HistoryTurnView {
 	turnId: string
 	userMessageId: string
+	repeated?: true
 	order: number
 	status: 'completed' | 'failed' | 'cancelled' | 'paused' | 'interrupted'
 	reason?: string
+	error?: string
 	durationMs?: number
 	startedAt?: number
 	endedAt?: number
@@ -419,6 +450,7 @@ interface HistoryTurnView {
 	outcome?: SavedTurnOutcome | undefined
 }
 interface HistoryToolView {
+	outputClipped?: true
 	turnId: string
 	toolUseId: string
 	name: string
@@ -426,6 +458,7 @@ interface HistoryToolView {
 	status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 	presentation?: ToolCallView
 	facts?: ToolFacts
+	attachments?: Extract<SessionRecord, { type: 'tool_completed' }>['attachments']
 	durationMs?: number
 	detailUnavailable?: true
 	hosted?: true
@@ -586,11 +619,17 @@ function historyWork(
 	const turns = new Map<string, HistoryTurnView>()
 	const ambiguousTurns = new Set<string>()
 	for (const record of records) {
-		if (record.type === 'turn_started' && retainedIds.has(record.userMessageId)) {
+		if (record.type === 'turn_started') {
+			const origin =
+				record.origin?.protocol === 'desktop' ? record.origin.externalTurnId : undefined
+			const repeated = origin?.startsWith('retry:') ? origin.slice('retry:'.length) : undefined
+			const userMessageId = repeated ?? record.userMessageId
+			if (!retainedIds.has(userMessageId)) continue
 			if (turns.has(record.turnId)) ambiguousTurns.add(record.turnId)
 			turns.set(record.turnId, {
 				turnId: record.turnId,
-				userMessageId: record.userMessageId,
+				userMessageId,
+				...(repeated ? { repeated: true } : {}),
 				order: record.seq,
 				status: 'interrupted',
 				reason: 'interrupted',
@@ -628,15 +667,24 @@ function historyWork(
 			} else if (record.type === 'turn_paused') {
 				turn.status = 'paused'
 				turn.reason = 'paused'
+				turn.error = (record.failure?.message || (record.providerError ? record.reason : undefined))
+					?.trim()
+					.slice(0, 4000)
 			} else if (record.type === 'turn_resuming') {
 				turn.status = 'interrupted'
 				turn.reason = 'interrupted'
 			} else if (record.type === 'turn_failed') {
 				turn.status = 'failed'
-				turn.reason = 'error'
+				if (record.failure?.code === 'abandoned') {
+					turn.reason = 'abandoned'
+				} else {
+					turn.reason = 'error'
+					turn.error = (record.error?.trim() || record.failure?.message?.trim())?.slice(0, 4000)
+				}
 				turn.durationMs = record.settlement.durationMs
 				turn.endedAt = recordedAt(record)
 			} else if (record.type === 'turn_completed') {
+				turn.error = undefined
 				turn.status = record.settlement.status === 'cancelled' ? 'cancelled' : 'completed'
 				turn.reason =
 					record.settlement.status === 'cancelled'
@@ -669,17 +717,19 @@ function historyWork(
 	const selectedTurns = [...turns.values()]
 		.filter((turn) => {
 			const prompt = anchors.find(
-				(anchor) =>
-					anchor.messageId === turn.userMessageId &&
-					anchor.turnId === turn.turnId &&
-					rows[anchor.index]?.role === 'user',
+				(anchor) => anchor.messageId === turn.userMessageId && rows[anchor.index]?.role === 'user',
 			)
 			const own = anchors.filter((anchor) => anchor.turnId === turn.turnId)
 			// Compaction can retain/reorder old bodies. Ambiguous order supplies no work anchor.
 			return (
 				!ambiguousTurns.has(turn.turnId) &&
 				prompt &&
-				own[0] === prompt &&
+				(turn.repeated
+					? prompt.turnId !== turn.turnId &&
+						prompt.order < turn.order &&
+						own[0] &&
+						prompt.index < own[0].index
+					: prompt.turnId === turn.turnId && own[0] === prompt) &&
 				own.every(
 					(anchor, index) =>
 						anchor.order > turn.order &&
@@ -769,6 +819,13 @@ function historyWork(
 			latest: record,
 		})
 	}
+	const childSpawns = new Map<string, Extract<SessionRecord, { type: 'child_session_spawned' }>>()
+	const childEnds = new Map<string, Extract<SessionRecord, { type: 'child_session_ended' }>>()
+	for (const record of records) {
+		if (record.type === 'child_session_spawned')
+			childSpawns.set(`${record.turnId}:${record.toolCallId}`, record)
+		else if (record.type === 'child_session_ended') childEnds.set(record.childSessionId, record)
+	}
 	const compacted = records.filter((record) => record.type === 'compaction')
 	let presentationBytes = 0
 	const tools: HistoryToolView[] = []
@@ -819,6 +876,21 @@ function historyWork(
 			// live one was. The streams' text is not kept.
 			if (latest.skipped === undefined) facts = admitToolFacts(latest.facts)
 		}
+		if (
+			(!facts || facts.kind === 'delegate') &&
+			(call.name === 'Agent' || call.name === 'create_task')
+		) {
+			const child = childSpawns.get(`${latest.turnId}:${latest.toolUseId}`)
+			if (child) {
+				const status = childEnds.get(child.childSessionId)?.status
+				facts = admitToolFacts({
+					kind: 'delegate',
+					childSessionId: child.childSessionId,
+					description: facts?.description ?? child.description.slice(0, 240),
+					childStatus: status === 'cancelled' ? 'canceled' : (status ?? facts?.childStatus),
+				})
+			}
+		}
 		if (!presentation) partial = true
 		tools.push({
 			turnId: latest.turnId,
@@ -828,6 +900,12 @@ function historyWork(
 			status,
 			...(presentation ? { presentation } : { detailUnavailable: true as const }),
 			...(facts ? { facts } : {}),
+			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
+				? { attachments: admitToolImageReferences(latest.attachments) }
+				: {}),
+			...(latest.type === 'tool_completed' && latest.toolName === 'bash' && latest.outputTruncated
+				? { outputClipped: true as const }
+				: {}),
 			...(durationMs === undefined ? {} : { durationMs }),
 			...(call.startedAt === undefined ? {} : { startedAt: call.startedAt }),
 			...(latest.type !== 'tool_completed' || recordedAt(latest) === undefined
@@ -937,9 +1015,19 @@ export function createDesktopHostExtensions(
 	}),
 	/** Progress of a long step (a marketplace read, a plugin plan) goes to the app through this. */
 	notify?: (method: string, params: Record<string, unknown>) => void,
+	repeatFailedPrompt?: (
+		id: string,
+		options: AcpSessionPromptParams['options'],
+	) => Promise<AcpSessionPromptResult>,
 ) {
 	const cwd = canonicalProjectPath(directory)
 	const pal = () => palAtWorkspace(cwd)
+	const mcpActions = createDesktopMcpActions(
+		cwd,
+		() => Boolean(pal()),
+		(name) => runtime.retryPluginMcpServer?.(cwd, name),
+		(name, spec) => runtime.retryMcpServer?.(cwd, name, spec),
+	)
 	const scheduleView = createDesktopScheduleMethods({ pal: () => Boolean(pal()) })
 	const scheduleActions = createDesktopScheduleActions({ pal: () => Boolean(pal()) })
 	const pluginActions = createDesktopPluginActions({
@@ -1003,6 +1091,8 @@ export function createDesktopHostExtensions(
 			closeSessions(state)
 		}
 	}
+	const savedHarness = (engine: string | undefined) =>
+		engine === 'codex' ? 'codex-cli' : engine === 'claude' ? 'claude-code' : undefined
 	const conversationRows = (
 		state: Awaited<ReturnType<typeof openSessions>>,
 		rows: Awaited<ReturnType<typeof listRecent>>,
@@ -1010,14 +1100,8 @@ export function createDesktopHostExtensions(
 		Promise.all(
 			rows.map(async (row) => {
 				const engine = (await readConversationFacts(state, row.id))?.started.harness?.engineId
-				return {
-					...row,
-					...(engine === 'codex'
-						? { harness: 'codex-cli' }
-						: engine === 'claude'
-							? { harness: 'claude-code' }
-							: {}),
-				}
+				const harness = savedHarness(engine)
+				return { ...row, ...(harness ? { harness } : {}) }
 			}),
 		)
 	const DIFFERENT_IDENTITY_MESSAGE = 'This conversation was saved by a different Namzu identity.'
@@ -1060,11 +1144,60 @@ export function createDesktopHostExtensions(
 		withState((state) => ownedSessionIn(params, state))
 	const ownedReadSession = (params: Record<string, unknown>) =>
 		withReadScope((state) => ownedSessionIn(params, state))
+	const withAgents = <T>(
+		params: Record<string, unknown>,
+		method: 'list' | 'read' | 'stop',
+		run: (id: string, history: ReturnType<typeof createSavedAgentHistory>) => Promise<T>,
+	) => {
+		const fields =
+			method === 'list'
+				? ['sessionId']
+				: method === 'stop'
+					? ['sessionId', 'childSessionId']
+					: ['sessionId', 'childSessionId', 'cursor']
+		if (
+			!isEntityId(params.sessionId, 'session') ||
+			Object.keys(params).some((field) => !fields.includes(field)) ||
+			(method !== 'list' && !isEntityId(params.childSessionId, 'session')) ||
+			(params.cursor !== undefined &&
+				(typeof params.cursor !== 'number' ||
+					!Number.isSafeInteger(params.cursor) ||
+					params.cursor < 0))
+		) {
+			throw new Error('Invalid delegated work request.')
+		}
+		return withState(async (state) => {
+			const id = await ownedSessionIn(params, state)
+			if (palAtWorkspace(cwd, state.root)) throw new Error('Delegated work is unavailable here.')
+			return run(
+				id,
+				createSavedAgentHistory({
+					index: state.index,
+					paths: state.paths,
+					session: { sessionId: asSessionId(id) },
+				}),
+			)
+		})
+	}
 	const ownedPal = (params: Record<string, unknown>) => {
 		const id = text(params, 'palId')
 		if (!isTrusted(cwd) || pal()?.id !== id)
 			throw new Error('This Pal does not own the current workspace.')
 		return id
+	}
+	const sideChats = new Map<string, AbortController>()
+	const sideChatTurns = (value: unknown): RecapTurn[] => {
+		if (!Array.isArray(value) || value.length > SIDE_QUESTION_TURNS)
+			throw new Error('Invalid side-chat messages.')
+		return value.map((message) => {
+			if (
+				(message?.role !== 'user' && message?.role !== 'assistant') ||
+				typeof message.text !== 'string' ||
+				message.text.length > SIDE_QUESTION_MAX_CHARS
+			)
+				throw new Error('Invalid side-chat message.')
+			return { role: message.role, text: message.text }
+		})
 	}
 	const turnUndo = runtime.turnUndo
 	const retryStatus = runtime.providerRetryStatus?.bind(runtime)
@@ -1243,6 +1376,55 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		...(turnUndo?.redoPreview
+			? {
+					'namzu/turns/redo-preview': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'turnId'].includes(key)))
+							throw new Error('Redo preview accepts only sessionId and turnId.')
+						const turnId = undoTurnId(params)
+						const preview = turnUndo.redoPreview
+						return withReadScope(async (state) =>
+							preview?.(await ownedSessionIn(params, state), cwd, state, turnId),
+						)
+					},
+					'namzu/turns/redo': async (params: Record<string, unknown>) => {
+						if (
+							Object.keys(params).some((key) => !['sessionId', 'turnId', 'planToken'].includes(key))
+						)
+							throw new Error('Redo accepts only sessionId, turnId and planToken.')
+						const turnId = undoTurnId(params)
+						const planToken = text(params, 'planToken', 200)
+						return withReadScope(async (state) =>
+							turnUndo.undo(await ownedSessionIn(params, state), cwd, state, {
+								turnId,
+								planToken,
+								redo: true,
+							}),
+						)
+					},
+				}
+			: {}),
+		...(turnUndo?.rewind
+			? {
+					'namzu/turns/rewind': async (params: Record<string, unknown>) => {
+						const { userOrdinal, expectedText } = params
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'userOrdinal', 'expectedText'].includes(key),
+							) ||
+							typeof userOrdinal !== 'number' ||
+							!Number.isSafeInteger(userOrdinal) ||
+							userOrdinal < 0 ||
+							typeof expectedText !== 'string'
+						)
+							throw new Error('Invalid prompt rewind request.')
+						const rewind = turnUndo.rewind
+						return withReadScope(async (state) =>
+							rewind?.(await ownedSessionIn(params, state), cwd, state, userOrdinal, expectedText),
+						)
+					},
+				}
+			: {}),
 		...(retryStatus && retrySession
 			? {
 					'namzu/sessions/retry-status': async (params: Record<string, unknown>) =>
@@ -1267,6 +1449,18 @@ export function createDesktopHostExtensions(
 							id,
 							turnId,
 							checkpointId,
+							params.options as AcpSessionPromptParams['options'],
+						)
+					},
+				}
+			: {}),
+		...(repeatFailedPrompt
+			? {
+					'namzu/sessions/retry-last-turn': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => key !== 'sessionId' && key !== 'options'))
+							throw new Error('Retry accepts a conversation and message settings.')
+						return repeatFailedPrompt(
+							await ownedSession(params),
 							params.options as AcpSessionPromptParams['options'],
 						)
 					},
@@ -1453,48 +1647,107 @@ export function createDesktopHostExtensions(
 					now: Date.now(),
 					archive: archiveConversationById,
 					refused: refusedIdleArchives,
+					protect: new Set(Array.isArray(params?.protect) ? params.protect : []),
 				})
 				const kept = archived.length === 0 ? pool : pool.filter((row) => !archived.includes(row.id))
 				const rows = await conversationRows(state, kept.slice(0, 100))
 				// The app may still hold a row it drew earlier for a conversation just archived: naming it
 				// lets the app drop that row the way it drops one the person archived. Only an app that asks
 				// for these names gets them; an older one would draw each as an empty row.
-				if (params?.idleArchivedRows !== true || archived.length === 0) return rows
-				return [...rows, ...archived.map((id) => ({ id, idleArchived: true as const }))]
+				const missingDrafts: { id: string; archivedDraftMissing: true }[] = []
+				// The bounded archive listing cannot prove deletion. Check the journal itself in
+				// this project's storage and preserve drafts whenever absence is uncertain.
+				if (Array.isArray(params?.archivedDraftIds)) {
+					for (const id of new Set(params.archivedDraftIds.slice(0, 16_384))) {
+						if (typeof id !== 'string' || !isEntityId(id, 'session')) continue
+						try {
+							await lstat(state.paths.sessionLog({ sessionId: asSessionId(id) }))
+						} catch (error) {
+							if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+								missingDrafts.push({ id, archivedDraftMissing: true })
+						}
+					}
+				}
+				return [
+					...rows,
+					...(params?.idleArchivedRows === true
+						? archived.map((id) => ({ id, idleArchived: true as const }))
+						: []),
+					...missingDrafts,
+				]
 			}),
-		/**
-		 * Full-text search over what a conversation said and did (replies and tool output), through
-		 * the session index. One hit per conversation, newest index order, a short excerpt each.
-		 * Nothing here is logged: the query and the excerpts are conversation text.
-		 */
+		/** Search titles and indexed evidence. Queries and excerpts never enter logs. */
 		'namzu/conversations/search': async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'query' && key !== 'limit')
+				Object.keys(params).some((key) => !['query', 'limit', 'offset', 'archived'].includes(key))
 			)
 				throw new Error('Invalid conversation search request.')
 			const query = text(params, 'query', SEARCH_QUERY_MAX).trim()
 			const limit = params.limit === undefined ? 20 : params.limit
 			if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50)
 				throw new Error('A search returns between 1 and 50 conversations.')
+			const offset = pageOffset(params)
+			const archived = params.archived === undefined ? false : params.archived
+			if (archived !== true && archived !== false && archived !== 'both')
+				throw new Error('Invalid archive filter.')
 			if (query.length < SEARCH_QUERY_MIN) return { hits: [] }
 			return withState(async (state) => {
 				if (pal()) return { hits: [] }
-				const known = new Set((await listRecent(state, 100)).map((row) => String(row.id)))
-				const found = await state.index.searchEvidence({
-					query,
-					caseSensitive: false,
-					limit: SEARCH_EVIDENCE_LIMIT,
-				})
-				const hits: { sessionId: string; excerpt: string }[] = []
-				const seen = new Set<string>()
-				for (const hit of found) {
-					const id = String(hit.sessionId)
-					if (seen.has(id) || !known.has(id)) continue
-					seen.add(id)
-					hits.push({ sessionId: id, excerpt: searchHitExcerpt(hit, query) })
+				const rows = await state.index.listSessions({ slug: state.slug, rootsOnly: true })
+				rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+				const titleIncludes = (value: string | undefined) =>
+					value?.replace(/\s+/g, ' ').toLowerCase().includes(query.toLowerCase())
+				const hits: { sessionId: string; excerpt: string; archived: boolean }[] = []
+				let skipped = 0
+				for (const row of rows) {
+					if (
+						row.projectId !== state.projectId ||
+						(archived !== 'both' && row.archived !== archived)
+					)
+						continue
+					const [hit] = await state.index.searchEvidence({
+						sessionId: row.id,
+						query,
+						caseSensitive: false,
+						limit: 1,
+					})
+					let title: string | undefined
+					if (!hit) {
+						const preview =
+							!row.title || row.title === 'Conversation'
+								? (await state.index.listTurns(row.id)).find((turn) => turn.userPreview)
+										?.userPreview
+								: undefined
+						if (!titleIncludes(row.title) && !titleIncludes(preview)) continue
+						const journal = await readConversationRecords(state, row.id, 'tolerant').catch(
+							() => null,
+						)
+						if (journal) {
+							const candidate = displayTitleOf(journal)
+							if (titleIncludes(candidate)) title = candidate
+						}
+						if (!title) continue
+					}
+					const facts = await readConversationFacts(state, row.id, 'tolerant').catch(() => null)
+					if (
+						!facts ||
+						facts.started.projectId !== state.projectId ||
+						(facts.started.tenantId !== undefined && facts.started.tenantId !== state.tenantId) ||
+						(archived !== 'both' && facts.archived !== archived)
+					)
+						continue
+					if (skipped < offset) {
+						skipped++
+						continue
+					}
+					hits.push({
+						sessionId: row.id,
+						excerpt: hit ? searchHitExcerpt(hit, query) : (title ?? '').slice(0, 240),
+						archived: facts.archived,
+					})
 					if (hits.length >= limit) break
 				}
 				return { hits }
@@ -1505,13 +1758,52 @@ export function createDesktopHostExtensions(
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).length > 0
+				Object.keys(params).some((key) => key !== 'offset' && key !== 'limit')
 			)
 				throw new Error('Invalid archived conversations request.')
+			const offset = pageOffset(params)
+			const limit = params.limit === undefined ? 100 : params.limit
+			if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100)
+				throw new Error('An archive page contains between 1 and 100 conversations.')
 			return withState(async (state) => {
-				// A Pal's conversations are catalogued by the Pal, not by project archive.
 				if (pal()) return []
-				return conversationRows(state, await listArchived(state, 100))
+				return conversationRows(state, await listArchived(state, limit, offset))
+			})
+		},
+		'namzu/conversations/delete': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				params.confirmed !== true ||
+				Object.keys(params).some((key) => key !== 'sessionId' && key !== 'confirmed')
+			)
+				throw new Error('Confirm permanent conversation deletion first.')
+			return withState(async (state) => {
+				if (palAtWorkspace(cwd, state.root))
+					throw new Error('A Pal conversation cannot be deleted here.')
+				const id = asSessionId(await ownedSessionIn(params, state))
+				const facts = await readConversationFacts(state, id)
+				if (facts?.started.projectId !== state.projectId)
+					throw new Error('This conversation does not belong to this project.')
+				if (!facts.archived || facts.activeTurn)
+					throw new Error('Only idle archived conversations can be deleted.')
+				const assertJobsIdle = (sessionId: string) => {
+					const jobs = runtime.jobs(sessionId)
+					if (
+						!Array.isArray(jobs) ||
+						jobs.some((job) => job.status === 'running' || job.recoveryRequired)
+					)
+						throw new Error('Stop this conversation’s background work before deleting it.')
+				}
+				const remove = async () => {
+					if (!isTrustedAtStateRoot(cwd, state.root))
+						throw new Error('Trust this folder before deleting its conversations.')
+					await deleteArchivedConversation(state, id, assertJobsIdle)
+					return { sessionId: id, deleted: true as const }
+				}
+				const harness = runtime as Partial<CliHarnessRuntime>
+				return harness.withIdleConversationForArchive
+					? await harness.withIdleConversationForArchive(id, state, remove)
+					: await remove()
 			})
 		},
 		'namzu/conversations/unarchive': async (params: Record<string, unknown>) => {
@@ -1530,23 +1822,165 @@ export function createDesktopHostExtensions(
 				if (!facts.archived) throw new Error('This conversation is not archived.')
 				if (!isTrusted(cwd)) throw new Error('Trust this folder before opening its conversations.')
 				await unarchiveConversation(state, id)
-				const row = (await listRecent(state, 100)).find((entry) => entry.id === id)
-				if (!row)
-					throw new Error(
-						'The conversation was restored but is not in the recent list yet; refresh the list.',
+				return (await conversationRows(state, [await readRecentConversation(state, id)]))[0]
+			})
+		},
+		'namzu/tools/image': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => !['sessionId', 'toolCallId', 'index'].includes(key)))
+				throw new Error('Invalid image parameters.')
+			const toolCallId = text(params, 'toolCallId')
+			const { index } = params
+			if (
+				/[\p{Cc}]/u.test(toolCallId) ||
+				typeof index !== 'number' ||
+				!Number.isSafeInteger(index) ||
+				index < 0
+			)
+				throw new Error('Invalid tool image.')
+			return withReadScope(async (state) => {
+				const id = asSessionId(await ownedSessionIn(params, state))
+				const { records, messages } = await loadConversationSnapshot(state, id)
+				const tool = records.filter(
+					(record) => record.type === 'tool_completed' && record.toolUseId === toolCallId,
+				)
+				const completion = tool.length === 1 ? tool[0] : undefined
+				const ref =
+					completion?.type === 'tool_completed' && !completion.skipped
+						? admitToolImageReferences(completion.attachments)?.find((ref) => ref.index === index)
+						: undefined
+				const results = messages.filter(
+					(message) => message.role === 'tool' && message.toolCallId === toolCallId,
+				)
+				const result = results.length === 1 ? results[0] : undefined
+				const image =
+					result?.role === 'tool' && ref ? toolImageAt(result.content, index) : undefined
+				if (!image || image.mediaType !== ref?.mediaType || image.size !== ref.size)
+					throw new Error('This tool image is unavailable.')
+				return { mediaType: image.mediaType, data: image.data }
+			})
+		},
+		'namzu/conversations/attachment': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => !['sessionId', 'messageId', 'index'].includes(key)))
+				throw new Error('Invalid attachment parameters.')
+			const messageId = text(params, 'messageId')
+			const { index } = params
+			if (
+				/[\p{Cc}]/u.test(messageId) ||
+				typeof index !== 'number' ||
+				!Number.isSafeInteger(index) ||
+				index < 0
+			)
+				throw new Error('Invalid attachment.')
+			return withReadScope(async (state) => {
+				const id = asSessionId(await ownedSessionIn(params, state))
+				const { messages } = await loadConversationSnapshot(state, id)
+				const found = messages.filter(
+					(message) => message.role === 'user' && message.id === messageId,
+				)
+				const image = readHistoryAttachment(found.length === 1 ? found[0] : undefined, index)
+				if (!image) throw new Error('This attachment is unavailable.')
+				return image
+			})
+		},
+		'namzu/tools/output': async (params: Record<string, unknown>) => {
+			if (
+				Object.keys(params).some(
+					(key) => !['sessionId', 'turnId', 'toolCallId', 'byteOffset'].includes(key),
+				)
+			)
+				throw new Error('Invalid output parameters.')
+			const turnId = undoTurnId(params)
+			const toolCallId = text(params, 'toolCallId')
+			if (/[\p{Cc}]/u.test(toolCallId)) throw new Error('Invalid tool call.')
+			const byteOffset = params.byteOffset === undefined ? 0 : params.byteOffset
+			if (typeof byteOffset !== 'number' || !Number.isSafeInteger(byteOffset) || byteOffset < 0)
+				throw new Error('Invalid byte offset.')
+			return withReadScope(async (state) => {
+				const sessionId = asSessionId(await ownedSessionIn(params, state))
+				const journal = await readConversationRecords(state, sessionId, 'tolerant')
+				let tool: Extract<SessionRecord, { type: 'tool_completed' }> | undefined
+				for (const record of journal?.records ?? []) {
+					if (
+						record.type === 'tool_completed' &&
+						record.turnId === turnId &&
+						record.toolUseId === toolCallId &&
+						record.toolName === 'bash'
 					)
-				return (await conversationRows(state, [row]))[0]
+						tool = record
+				}
+				const expired = {
+					text: '',
+					totalBytes: 0,
+					nextByteOffset: null,
+					completeness: 'expired' as const,
+				}
+				if (!tool || tool.skipped) return expired
+				const source = createSessionTextEvidenceSource({
+					scope: { sessionId, turnId, tenantId: state.tenantId, projectId: state.projectId },
+					logPath: conversationLogPath(state, sessionId),
+					consistency: 'snapshot',
+				})
+				try {
+					const query = { seq: tool.seq, part: 0, limit: 1 }
+					let batch = await source.search(query)
+					while (!batch.matches.length && batch.nextCursor) {
+						// A bounded index page can end before reaching this record.
+						// A refused read with no index progress cannot advance.
+						if (!batch.cacheHit && batch.indexedRecords === 0) return expired
+						batch = await source.search({ ...query, cursor: batch.nextCursor })
+					}
+					const match = batch.matches[0]
+					if (!match) return expired
+					let next: number | null = byteOffset
+					let text = ''
+					let bytes = 0
+					let totalBytes = 0
+					let partial =
+						/truncated by the sandbox output cap|host output cap|maxBuffer length exceeded/i.test(
+							tool.result,
+						)
+					while (next !== null && bytes < 64 * 1024) {
+						const page = await source.read({ address: match.address, byteOffset: next })
+						const size = Buffer.byteLength(page.text)
+						if (bytes + size > 64 * 1024) break
+						text += page.text
+						bytes += size
+						next = page.nextByteOffset
+						totalBytes = page.totalBytes
+						partial ||=
+							page.retained === 'preview' ||
+							(tool.facts?.kind === 'command' && tool.facts.background === true)
+					}
+					return {
+						text,
+						nextByteOffset: next,
+						totalBytes,
+						completeness: partial ? 'partial' : 'full',
+					}
+				} catch (error) {
+					if (error instanceof SessionEvidenceOffsetError) throw error
+					return expired
+				}
 			})
 		},
 		'namzu/conversations/history': async (params: Record<string, unknown>) => {
 			return withReadScope(async (state) => {
 				const id = await ownedSessionIn(params, state)
 				const ownedPal = Boolean(palAtWorkspace(cwd, state.root))
+				if (params.archived !== undefined && typeof params.archived !== 'boolean')
+					throw new Error('Invalid archive flag.')
 				const snapshot = await loadConversationSnapshot(state, asSessionId(id))
+				const verifyArchive = params.archived !== undefined
+				if (verifyArchive && (ownedPal || params.archived !== snapshot.facts.archived))
+					throw new Error('This conversation’s archive status changed. Search again.')
 				const messages = snapshot.messages
 				const cancelled = ownedPal ? cancelledPalReplies(snapshot.records) : undefined
 				const messageTime = recordedMessageTimes(snapshot.records)
+				const includeForkPositions = !ownedPal && params.includeForkPositions === true
+				let userOrdinal = -1
 				const shown = messages.flatMap<{
+					displayId?: string
+					userOrdinal?: number
 					messageId?: string
 					role: 'user' | 'assistant'
 					content: string | null
@@ -1555,6 +1989,7 @@ export function createDesktopHostExtensions(
 					stopReason?: 'cancelled'
 					turnId?: string
 					seq?: number
+					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 				}>((message) => {
 					if (message.role === 'assistant') {
 						if (!ownedPal) {
@@ -1588,12 +2023,23 @@ export function createDesktopHostExtensions(
 									},
 								]
 					}
+					if (message.role === 'user') userOrdinal += 1
+					const attachmentRefs = ownedPal ? [] : historyAttachmentRefs(message)
 					return message.role === 'user' &&
 						(!message.source ||
 							(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
 						? [
 								{
+									// Fork seeds have no journal message ids. Use a stable display identity
+									// for their prompt actions, while keeping journal anchors separate.
 									messageId: message.id,
+									...(!ownedPal && !message.id
+										? {
+												displayId: `summary:${userOrdinal}:${createHash('sha256').update(message.content).digest('hex')}`,
+											}
+										: {}),
+									...(includeForkPositions ? { userOrdinal } : {}),
+									...(attachmentRefs.length ? { attachmentRefs } : {}),
 									role: message.role,
 									content: message.content,
 									...(messageTime(message.id, message.role)
@@ -1637,12 +2083,14 @@ export function createDesktopHostExtensions(
 				let remaining = 200_000
 				let partial = false
 				const rows: {
+					userOrdinal?: number
 					messageId?: string
 					role: 'user' | 'assistant'
 					text: string
 					phase?: 'commentary' | 'final_answer'
 					time?: { at: number; source: 'journal' }
 					stopReason?: 'cancelled'
+					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 				}[] = []
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
@@ -1655,23 +2103,41 @@ export function createDesktopHostExtensions(
 						role: message.role,
 					})
 					rows.unshift({
-						...(historyId(message.messageId) ? { messageId: message.messageId } : {}),
+						...(historyId(message.messageId ?? message.displayId)
+							? { messageId: message.messageId ?? message.displayId }
+							: {}),
 						role: message.role as 'user' | 'assistant',
 						text: value,
+						...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
 						...(message.phase ? { phase: message.phase } : {}),
 						...(message.time ? { time: message.time } : {}),
 						...(message.stopReason ? { stopReason: message.stopReason } : {}),
+						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
 					})
 				}
 				const stored = ownedPal ? null : storedContext(snapshot.records, messages)
+				const cost = stored
+					? await readDesktopSavedCost(
+							state.paths.sessionLog({ sessionId: asSessionId(id) }),
+						).catch(() => undefined)
+					: undefined
 				const lastTurn = lastTurnStatus(snapshot.records)
 				const started = snapshot.records.find((record) => record.type === 'session_started')
 				return {
+					...(verifyArchive
+						? {
+								conversation: {
+									title: displayTitleOf(snapshot.facts),
+									updatedAt: snapshot.facts.updatedAt,
+									harness: savedHarness(snapshot.facts.started.harness?.engineId),
+								},
+							}
+						: {}),
 					messages: rows,
 					partial: partial || rows.length < shown.length || remaining <= 0,
 					...(!ownedPal ? { work: historyWork(snapshot.records, retained) } : {}),
 					// Display reads from the log: no engine is started to answer them.
-					...(stored ? { usage: historyUsage(stored) } : {}),
+					...(stored ? { usage: { ...historyUsage(stored), ...cost } } : {}),
 					...(lastTurn ? { lastTurn } : {}),
 					...(started?.type === 'session_started' ? { environment: { cwd: started.cwd } } : {}),
 				}
@@ -1700,18 +2166,62 @@ export function createDesktopHostExtensions(
 			const title = params.title
 			return withState(async (state) => {
 				const id = asSessionId(await ownedSessionIn(params, state))
-				await setTitle(state, id, title)
+				// A running reply holds the conversation's log; the name is kept and written when it ends.
+				const held = runtime.holdName?.(id, title) === true
+				if (!held) await setTitle(state, id, title)
 				const facts = await readConversationRecords(state, id)
+				if (held && title.trim() !== '') return { title: title.trim() }
 				// An empty name restores the title derived from the first message.
 				return { title: facts ? displayTitleOf(facts) : title.trim() }
 			})
 		},
+		...(runtime.askSideChat
+			? {
+					'namzu/side-chat/ask': async (params: Record<string, unknown>) => {
+						const id = session(params)
+						const requestId = text(params, 'requestId', 64)
+						const question = text(params, 'question', SIDE_QUESTION_MAX_CHARS)
+						const turns = sideChatTurns(params.turns)
+						const history = sideChatTurns(params.history)
+						const key = JSON.stringify([id, requestId])
+						if (sideChats.has(key)) throw new Error('This side-chat request is already running.')
+						const controller = new AbortController()
+						sideChats.set(key, controller)
+						try {
+							await withReadScope((state) => liveOwner(params, state))
+							return (
+								(await runtime.askSideChat?.(id, question, turns, history, controller.signal)) ??
+								null
+							)
+						} finally {
+							sideChats.delete(key)
+						}
+					},
+					'namzu/side-chat/cancel': (params: Record<string, unknown>) => {
+						const key = JSON.stringify([session(params), text(params, 'requestId', 64)])
+						sideChats.get(key)?.abort()
+						return null
+					},
+				}
+			: {}),
 		'namzu/conversations/fork': async (params: Record<string, unknown>) => {
 			if (
 				!params ||
 				typeof params !== 'object' ||
 				Array.isArray(params) ||
-				Object.keys(params).some((key) => key !== 'sessionId')
+				Object.keys(params).some(
+					(key) => !['sessionId', 'userOrdinal', 'expectedText'].includes(key),
+				)
+			)
+				throw new Error('Invalid conversation fork request.')
+			const { userOrdinal, expectedText } = params
+			const before = 'userOrdinal' in params || 'expectedText' in params
+			if (
+				before &&
+				(typeof userOrdinal !== 'number' ||
+					!Number.isSafeInteger(userOrdinal) ||
+					userOrdinal < 0 ||
+					typeof expectedText !== 'string')
 			)
 				throw new Error('Invalid conversation fork request.')
 			return withState(async (state) => {
@@ -1720,6 +2230,15 @@ export function createDesktopHostExtensions(
 				const facts = await readConversationFacts(state, id)
 				if (facts?.activeTurn)
 					throw new Error('Wait for the current reply to finish before forking this conversation.')
+				if (typeof userOrdinal === 'number') {
+					const messages = await loadConversation(state, id)
+					const selected = messages.filter((message) => message.role === 'user')[userOrdinal]
+					if (!selected)
+						throw new Error('The selected user message no longer exists in this conversation.')
+					if (selected.content !== expectedText) throw new Error(FORK_PROMPT_CHANGED)
+					const fork = await forkConversationBeforeUser(state, id, userOrdinal, selected)
+					return { id: fork.id, title: fork.title, replied: hasReply(fork.messages) }
+				}
 				const fork = await forkConversation(state, id)
 				return { id: fork.id, title: fork.title }
 			})
@@ -1798,6 +2317,7 @@ export function createDesktopHostExtensions(
 			return projectGit(cwd)
 		},
 		/** The tool servers this project knows and where each stands; reads files, starts nothing. */
+		...(pal() ? {} : mcpActions.methods),
 		'namzu/mcp/servers': async (params: Record<string, unknown> = {}) => {
 			if (
 				!params ||
@@ -1812,6 +2332,7 @@ export function createDesktopHostExtensions(
 				cwd,
 				live: runtime.mcpStatus?.(cwd) ?? { connected: [], failed: [] },
 				plugins: pluginConfigFor(cwd),
+				decorate: mcpActions.row,
 			})
 		},
 		/** Which browser the engine would drive here, for the Connected browsers table; launches nothing. */
@@ -2133,6 +2654,12 @@ export function createDesktopHostExtensions(
 			await runtime.selectAuto(await ownedSession(params))
 			return { selected: true }
 		},
+		...(pal()
+			? {}
+			: {
+					...createProviderSignInMethods(),
+					...createCustomEndpointMethods(() => runtime.refreshProviders()),
+				}),
 		'namzu/providers/connections': () => runtime.providerConnections(),
 		'namzu/providers/save_key': async (params: Record<string, unknown>) => {
 			if (Object.keys(params).some((key) => !['provider', 'apiKey'].includes(key)))
@@ -2210,12 +2737,12 @@ export function createDesktopHostExtensions(
 						)
 							throw new Error('Answering a question accepts only sessionId, requestId and answer.')
 						const sessionId = await ownedSession(params)
-						;(runtime.answerQuestion as NonNullable<CliAcpRuntime['answerQuestion']>)(
+						const result = await runtime.answerQuestion?.(
 							sessionId,
 							text(params, 'requestId'),
 							params.answer,
 						)
-						return { answered: true }
+						return { answered: true, ...result }
 					},
 				}
 			: {}),
@@ -2235,6 +2762,76 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		'namzu/agents/list': (params: Record<string, unknown>) =>
+			withAgents(params, 'list', async (id, history) => {
+				const saved = await history.list()
+				const live = runtime.liveAgents?.(id) ?? []
+				return {
+					...saved,
+					live: live.flatMap((child) =>
+						child.sessionId || child.toolUseId
+							? [
+									{
+										sessionId: child.sessionId,
+										toolUseId: child.toolUseId,
+										status: child.status,
+										running: child.completedAt === undefined,
+										activity: child.latestActivity?.slice(0, 240),
+									},
+								]
+							: [],
+					),
+					agents: saved.agents.map((child) => ({
+						...child,
+						status: live.find((row) => row.sessionId === child.sessionId)?.status ?? child.status,
+					})),
+				}
+			}),
+		'namzu/agents/read': (params: Record<string, unknown>) =>
+			withAgents(params, 'read', async (id, history) => {
+				const child = asSessionId(text(params, 'childSessionId'))
+				const { messages, records } = await history.transcript(child)
+				const messageTime = recordedMessageTimes(records)
+				const display = messages.flatMap((message) => {
+					if (
+						(message.role !== 'assistant' &&
+							(message.role !== 'user' ||
+								(message.source &&
+									(message.source.type !== 'runtime-context' ||
+										message.source.kind !== 'steering')))) ||
+						(message.role === 'assistant' && message.content === null && message.toolCalls?.length)
+					)
+						return []
+					const phase = message.role === 'assistant' ? storedAssistantPhase(message) : undefined
+					const time = messageTime(message.id, message.role)
+					return [
+						{
+							role: message.role,
+							text:
+								typeof message.content === 'string'
+									? message.content.slice(0, 4_000)
+									: '[Media message]',
+							messageId: message.id,
+							...(phase ? { phase } : {}),
+							...(time ? { time } : {}),
+						},
+					]
+				})
+				const start = (params.cursor as number | undefined) ?? 0
+				const rows = display.slice(start, start + 50)
+				const end = start + rows.length
+				const live = runtime.liveAgents?.(id)?.find((row) => row.sessionId === child)
+				return {
+					messages: rows,
+					work: historyWork(records, rows),
+					running: live !== undefined && live.completedAt === undefined,
+					...(end < display.length ? { nextCursor: end } : {}),
+				}
+			}),
+		'namzu/agents/stop': (params: Record<string, unknown>) =>
+			withAgents(params, 'stop', async (id) => ({
+				stopped: runtime.stopAgent?.(id, text(params, 'childSessionId')) ?? false,
+			})),
 		'namzu/jobs/list': async (params: Record<string, unknown>) =>
 			runtime.jobs(await ownedReadSession(params)),
 		'namzu/jobs/read': async (params: Record<string, unknown>) =>

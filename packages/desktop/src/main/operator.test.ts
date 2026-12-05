@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { RememberedModel } from '../shared/model-memory.js'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
-import { Operator } from './operator.js'
+import { HOST_RETRY_LIMIT, Operator, hostUnavailableText } from './operator.js'
+import { RuntimeClient } from './rpc-client.js'
 const operators: Operator[] = []
 afterEach(async () => {
 	await Promise.all(operators.splice(0).map((owner) => owner.close()))
@@ -211,6 +213,46 @@ it.each(['Fail turn with fixture', 'Reject turn with fixture'])(
 		)
 	},
 )
+
+it.each(['Stop by itself with fixture', 'Stop by itself streamed with fixture'])(
+	'a reply the engine ends as stopped with nobody asking is a failure the window explains, not "Stopped." (%s)',
+	async (prompt) => {
+		const { owner, wait, recorded } = harness()
+		const project = await owner.openProject(process.cwd())
+		const session = await owner.newConversation(project.id)
+		const settled = wait(
+			(event) => event.kind === 'state' && event.sessionId === session.id && !event.running,
+		)
+		owner.send(session.id, prompt)
+		await settled
+		const endings = turnEndings(recorded, session.id)
+		expect(endings).toHaveLength(1)
+		expect(endings[0]).toMatchObject({
+			update: { kind: 'turn_ended', stopReason: 'error', reason: 'stopped_by_engine' },
+		})
+		const thread = (await owner.openConversation(project.id, session.id)).thread
+		expect(thread).toMatchObject({ running: false, stopReason: 'error' })
+		expect(thread?.error).toContain('stopped this reply by itself')
+	},
+)
+
+it('a stop the person asked for stays "Stopped.", even when the engine answers it before the request returns', async () => {
+	const { owner, permission, wait, recorded } = harness()
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	const review = permission()
+	owner.send(session.id, 'Stop me')
+	await review
+	const settled = wait(
+		(event) => event.kind === 'state' && event.sessionId === session.id && !event.running,
+	)
+	await owner.cancel(session.id)
+	await settled
+	expect(turnEndings(recorded, session.id)).toEqual([
+		expect.objectContaining({ update: { kind: 'turn_ended', stopReason: 'cancelled' } }),
+	])
+	expect((await owner.openConversation(project.id, session.id)).thread?.error).toBeUndefined()
+})
 
 it('retains the exact paused reason from a response without misreporting a completed or cancelled turn', async () => {
 	const clock = 1_700_000_002_000
@@ -828,4 +870,95 @@ it('continues from the last model picked on an engine, and drops it once the eng
 	await owner.models(project.id, 'fixture')
 	expect(owner.draftSettings(landing)).toEqual({})
 	expect(saved()).toBeUndefined()
+})
+
+it('prefers an available fixed model for new drafts and falls back to the last manual pick', async () => {
+	const directory = mkdtempSync(join(tmpdir(), 'namzu-fixed-model-'))
+	let fixed: RememberedModel | null = {
+		engine: 'namzu',
+		provider: 'fixture',
+		model: 'fixture-project',
+	}
+	let sessionCount = 0
+	vi.spyOn(RuntimeClient.prototype, 'start').mockResolvedValue()
+	vi.spyOn(RuntimeClient.prototype, 'request').mockImplementation(async (method) => {
+		switch (method) {
+			case 'namzu/project/status':
+				return { trusted: true }
+			case 'session/new':
+				return { sessionId: `fixture-${++sessionCount}` }
+			case 'namzu/providers/status':
+				return {
+					available: [{ id: 'fixture', label: 'Fixture', defaultModel: 'fixture-base' }],
+					selected: null,
+					auto: { active: true },
+				}
+			case 'namzu/providers/models':
+				return {
+					models: [
+						{ id: 'fixture-project', label: 'Configured fixture model' },
+						{ id: 'fixture-base', label: 'Other fixture model' },
+					],
+					notice: null,
+				}
+			default:
+				throw new Error(`Unexpected request ${method}`)
+		}
+	})
+	const owner = new Operator(
+		{ program: process.execPath, args: [] },
+		() => {},
+		directory,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{ newConversationModel: () => fixed },
+	)
+	operators.push(owner)
+	const project = await owner.openProject(directory)
+	const first = await owner.newConversation(project.id)
+	expect(await owner.readDraftSettings(first.id)).toEqual({
+		choice: { provider: 'fixture', model: 'fixture-project' },
+		autoRouting: false,
+	})
+	owner.saveDraftSettings(first.id, { choice: { provider: 'fixture', model: 'fixture-base' } })
+	expect((await owner.readDraftSettings(first.id)).choice?.model).toBe('fixture-base')
+	const second = await owner.newConversation(project.id)
+	expect((await owner.readDraftSettings(second.id)).choice?.model).toBe('fixture-project')
+	fixed = { ...fixed, model: 'withdrawn' }
+	expect((await owner.readDraftSettings(second.id)).choice?.model).toBe('fixture-base')
+	fixed = { ...fixed, provider: 'disconnected' }
+	expect((await owner.readDraftSettings(second.id)).choice?.model).toBe('fixture-base')
+	fixed = null
+	expect(await owner.readDraftSettings(second.id)).toEqual({
+		choice: { provider: 'fixture', model: 'fixture-base' },
+	})
+})
+
+it('stops starting a background host that keeps exiting at once, and says why once', async () => {
+	const recorded: string[] = []
+	const diagnostics = {
+		record: (event: string) => {
+			recorded.push(event)
+		},
+	}
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: ['-e', "process.stderr.write('boom\\n');process.exit(1)"],
+		},
+		() => undefined,
+		undefined,
+		diagnostics,
+	)
+	operators.push(owner)
+	for (let attempt = 0; attempt < HOST_RETRY_LIMIT; attempt++)
+		await expect(owner.startSchedulerHost()).rejects.toThrow('exited with code 1')
+	const spawned = recorded.filter((event) => event === 'cli_started').length
+	// Every call after the limit gets the one answer, with a next step, and starts nothing.
+	for (let attempt = 0; attempt < 3; attempt++)
+		await expect(owner.startSchedulerHost()).rejects.toThrow(hostUnavailableText('').slice(0, 40))
+	expect(recorded.filter((event) => event === 'host_unavailable')).toHaveLength(1)
+	expect(recorded.filter((event) => event === 'cli_started')).toHaveLength(spawned)
 })

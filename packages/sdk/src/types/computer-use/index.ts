@@ -311,6 +311,12 @@ export interface UiSnapshot {
  * @experimental See {@link ComputerUseCapabilities.uiTree}.
  */
 export interface UiSnapshotOptions {
+	/**
+	 * Return the cached window-input observation with this sequence, or reject if
+	 * it is no longer current. Only used with a sequence supplied by this host
+	 * and a matching explicit window id, without a text query.
+	 */
+	readonly observedTreeSequence?: number
 	/** A ref from an earlier snapshot: read only that element's subtree. Refs outside it stay valid. */
 	readonly root?: string
 	/** With `root`: skip this many of the region's children (the page a snapshot reported as `next`). */
@@ -377,6 +383,11 @@ export type ActionRetrySafety = 'safe' | 'unsafe'
  * @experimental See {@link ComputerUseHost.executeWindow}.
  */
 export interface WindowInputResult {
+	/** A reusable tree read after this input, available through uiSnapshot. */
+	readonly observedTree?: {
+		readonly sequence: number
+		readonly windowId: string
+	}
 	readonly delivery: ActionDelivery
 	readonly retrySafety: ActionRetrySafety
 	readonly detail?: string
@@ -487,7 +498,24 @@ export interface ComputerUseOutcomeUnknown {
 // Implementations live outside @namzu/sdk (e.g. @namzu/computer-use).
 // ---------------------------------------------------------------------------
 
+export type ComputerUseTimingStage =
+	| 'list_windows'
+	| 'ui_snapshot'
+	| 'capture_encode'
+	| 'input_delivery'
+	| 'verify_reads'
+	| 'settle_wait'
+	| 'foreground_gate'
+
+export type ComputerUseStageTimes = Partial<Record<ComputerUseTimingStage, number>>
+
 export interface ComputerUseHost {
+	/** Collect stage durations for the asynchronous work of one tool call. */
+	withTiming?<T>(
+		record: (stage: ComputerUseTimingStage, ms: number) => void,
+		run: () => Promise<T>,
+	): Promise<T>
+
 	readonly id: string
 	readonly capabilities: ComputerUseCapabilities
 

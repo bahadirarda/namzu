@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { STATE_KEYS, defineOf } from '../../shared/state-registry.js'
+import { STATE_KEYS, browserTabsKey, defineOf } from '../../shared/state-registry.js'
 import { STATE_FILE_VERSION } from './migrate.js'
 import { DEBOUNCE_MS, type StateFs, StateStore } from './store.js'
 import {
@@ -82,6 +82,41 @@ describe('the registry', () => {
 		expect(defineOf('namzu.terminal.debug')).toBeUndefined()
 		expect(defineOf('api-token')).toBeUndefined()
 		expect(defineOf('')).toBeUndefined()
+	})
+
+	it('caps Browser tab state, keeps it after a crash, and prunes it with its conversation', () => {
+		const disk = fakeDisk()
+		const { store } = open(disk)
+		const key = browserTabsKey('a')
+		const def = defineOf(key)
+		expect(def).toMatchObject({ scope: 'conversation', restore: 'always', maxEntries: 500 })
+		expect(store.set(key, 'x'.repeat((def?.maxBytes ?? 0) + 1))).toBe('too-large')
+		const value = JSON.stringify({
+			tabs: [{ url: 'https://example.test', title: 'Page' }],
+			active: 0,
+		})
+		expect(store.importLegacy({ [key]: value }).imported).toBe(0)
+		expect(store.set(key, value)).toBe('ok')
+		store.flush()
+		const restarted = open(disk).store
+		expect(restarted.closeState).toBe('crash')
+		expect(restarted.get(key)).toBe(value)
+		expect(restarted.forgetConversation('a')).toBe(1)
+		expect(restarted.get(key)).toBeUndefined()
+	})
+
+	it('bounds review positions and registers soft restore', () => {
+		const key = 'namzu.changes.position.review'
+		const def = defineOf(key)
+		expect(def).toMatchObject({
+			scope: 'conversation',
+			restore: 'soft',
+			maxBytes: 65536,
+			maxEntries: 500,
+		})
+		expect(def?.ownerOf?.(key)).toBe('review')
+		const { store } = open(fakeDisk())
+		expect(store.set(key, 'x'.repeat(65537))).toBe('too-large')
 	})
 
 	it('gives every key a unique id, a positive cap and a way to match', () => {
@@ -357,9 +392,10 @@ describe('removing a conversation', () => {
 		const { store } = open(disk)
 		store.set('namzu.workspace.presentation:gone', '{}')
 		store.set('namzu.workspace.files:gone', '[]')
+		store.set('namzu.changes.position.gone', '{}')
 		store.set('namzu.workspace.presentation:live', '{}')
 		store.set('namzu.sidebar-collapsed', 'true')
-		expect(store.forgetConversation('gone')).toBe(2)
+		expect(store.forgetConversation('gone')).toBe(3)
 		expect(Object.keys(store.snapshot()).sort()).toEqual([
 			'namzu.sidebar-collapsed',
 			'namzu.workspace.presentation:live',

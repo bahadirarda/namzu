@@ -368,16 +368,56 @@ describe('view_image artifact inspection', () => {
 		expect(result.error).toContain('16 million pixels')
 	})
 
-	it('explains the JPEG/WebP resize limitation instead of passing oversized pixels to the provider', async () => {
+	it('passes a JPEG or WebP larger than the standard vision size on as it is, with its source size', async () => {
 		const bytes = Buffer.from(WEBP)
 		bytes.writeUInt16LE(2000, 26)
 		const result = await ViewImageTool.execute(
 			{ path: '/guest/wide.webp' },
 			context('/host', { sandbox: sandbox(async () => bytes) }),
 		)
+		expect(result.success).toBe(true)
+		expect(result.data).toMatchObject({ sourceWidth: 2000, mediaType: 'image/webp', width: 2000 })
+		expect(result.content).toEqual(
+			expect.arrayContaining([expect.objectContaining({ type: 'image', mediaType: 'image/webp' })]),
+		)
+	})
+
+	it('refuses a large JPEG or WebP over the provider byte budget and names how to shrink it', async () => {
+		const padding = 4 * 1024 * 1024
+		const length = WEBP.readUInt32LE(16) + padding
+		const bytes = Buffer.concat([WEBP, Buffer.alloc(padding)])
+		bytes.writeUInt32LE(length, 16)
+		bytes.writeUInt32LE(bytes.length - 8, 4)
+		bytes.writeUInt16LE(2000, 26)
+		const result = await ViewImageTool.execute(
+			{ path: '/guest/huge.webp' },
+			context('/host', { sandbox: sandbox(async () => bytes) }),
+		)
 		expect(result.success).toBe(false)
-		expect(result.error).toContain('JPEG/WebP decoding and resizing are unavailable')
-		expect(result.error).toContain('export a PNG')
+		expect(result.error).toContain('a provider accepts for one picture')
+		expect(result.error).toContain('magick')
+	})
+
+	it('refuses a JPEG or WebP past the provider edge limit', async () => {
+		const bytes = Buffer.from(WEBP)
+		bytes.writeUInt16LE(9000, 26)
+		const result = await ViewImageTool.execute(
+			{ path: '/guest/tall.webp' },
+			context('/host', { sandbox: sandbox(async () => bytes) }),
+		)
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('8000 pixel edge')
+	})
+
+	it('shows a GIF as an image/gif part and says only the first frame is shown', async () => {
+		const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+		const result = await ViewImageTool.execute(
+			{ path: '/guest/dot.gif' },
+			context('/host', { sandbox: sandbox(async () => gif) }),
+		)
+		expect(result.success).toBe(true)
+		expect(result.data).toMatchObject({ mediaType: 'image/gif', sourceWidth: 1, sourceHeight: 1 })
+		expect(JSON.stringify(result.content)).toContain('first frame')
 	})
 
 	it('reads only the guest path with an explicit byte bound and propagates refusal without a host fallback', async () => {
@@ -489,5 +529,20 @@ describe('view_image artifact inspection', () => {
 		// The tool tries to take the display screenshot the click needs and gets none from this host;
 		// nothing but that screenshot request ever reaches it, and the click is never sent.
 		expect(execute.mock.calls.map(([action]) => action.type)).toEqual(['screenshot'])
+	})
+})
+
+describe('a large picture is admitted, not rejected by a regex stack overflow', () => {
+	it('shows a 3.5 MB WebP', async () => {
+		const padding = 3_500_000
+		const bytes = Buffer.concat([WEBP, Buffer.alloc(padding)])
+		bytes.writeUInt32LE(WEBP.readUInt32LE(16) + padding, 16)
+		bytes.writeUInt32LE(bytes.length - 8, 4)
+		const result = await ViewImageTool.execute(
+			{ path: '/guest/big.webp' },
+			context('/host', { sandbox: sandbox(async () => bytes) }),
+		)
+		expect(result.error).toBeUndefined()
+		expect(result.success).toBe(true)
 	})
 })

@@ -19,6 +19,8 @@ export interface BrowserTabView {
 	/** What the address bar shows: the whole local path of a file, or the web address. */
 	address: string
 	loading: boolean
+	/** A restored page waiting for the person to activate it. */
+	dormant?: boolean
 	canGoBack: boolean
 	canGoForward: boolean
 	/** Who opened the tab; a tab the agent opened is marked in the strip. */
@@ -55,7 +57,7 @@ export type BrowserPaneRequest =
 	| { kind: 'new'; address?: string }
 	/** An address typed into the bar. */
 	| { kind: 'go'; address: string }
-	| { kind: 'select'; tabId: string }
+	| { kind: 'select' | 'switch'; tabId: string }
 	/** The person takes an agent's tab (the agent is paused) or hands it back. */
 	| { kind: 'takeover'; tabId: string }
 	| { kind: 'handback'; tabId: string }
@@ -88,6 +90,7 @@ export function readBrowserRequest(value: unknown): BrowserPaneRequest {
 		case 'go':
 			return { kind: 'go', address: text(request.address, 4096) }
 		case 'select':
+		case 'switch':
 		case 'takeover':
 		case 'handback':
 		case 'close':

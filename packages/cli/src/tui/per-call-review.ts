@@ -112,8 +112,9 @@ export function createTerminalPerCallReview(host: PerCallReviewHost): TerminalPe
 	const listeners = new Set<() => void>()
 	const held = new Map<string, boolean>()
 	const modeCovers = (call: PermissionToolCall): boolean => {
-		if (mustAskPerson(call)) return false
-		switch (host.mode()) {
+		const mode = host.mode()
+		if (mustAskPerson(call, mode === 'bypass' ? 'bypass' : undefined)) return false
+		switch (mode) {
 			case 'bypass':
 				return true
 			case 'accept-edits':

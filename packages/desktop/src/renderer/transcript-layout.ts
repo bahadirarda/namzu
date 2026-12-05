@@ -78,6 +78,7 @@ export interface RunAction {
 	skill?: string
 	/** A command handed to a background job: it ended its turn's wait, not its own work. */
 	background?: boolean
+	delegationLabel?: string
 }
 
 type RunCategory = ActionKind | 'create' | 'write'
@@ -101,6 +102,12 @@ function categoryPhrase(
 		RunCategory,
 		[string, string, (count: number) => string, (count: number) => string]
 	> = {
+		delegate: [
+			'delegated work',
+			'waiting for delegated work',
+			(n) => `delegated ${n} tasks`,
+			(n) => `waiting for ${n} delegated tasks`,
+		],
 		create: [
 			'created a file',
 			'creating a file',
@@ -131,6 +138,12 @@ function categoryPhrase(
 			'running a command',
 			(n) => `ran ${n} commands`,
 			(n) => `running ${n} commands`,
+		],
+		delegation: [
+			'delegated a task',
+			'delegating a task',
+			(n) => `${n} delegated tasks`,
+			(n) => `delegating ${n} tasks`,
 		],
 		read: ['read a file', 'reading a file', (n) => `read ${n} files`, (n) => `reading ${n} files`],
 		search: ['searched', 'searching', (n) => `searched ${n} times`, (n) => `searching ${n} times`],
@@ -199,8 +212,11 @@ export function actionRunLabel(
 			counts.set(category, seen.size)
 		} else counts.set(category, (counts.get(category) ?? 0) + 1)
 	}
+	const delegation = actions.find((action) => action.delegationLabel)?.delegationLabel
 	let phrases = [...counts].map(([category, count]) =>
-		categoryPhrase(category, count, live, skillNames),
+		category === 'delegation' && count === 1 && delegation
+			? delegation.charAt(0).toLowerCase() + delegation.slice(1)
+			: categoryPhrase(category, count, live, skillNames),
 	)
 	// Many kinds of step stay one short line: the first two, then how many more. `full` lists them all.
 	if (!full && phrases.length > 3)
@@ -576,6 +592,7 @@ export function replyClock(
 
 /** What a run's summary row reads from one action's presentation. */
 export function runActionOf(presentation: {
+	label?: string
 	kind: ActionKind
 	file?: { path: string }
 	skill?: string
@@ -585,6 +602,7 @@ export function runActionOf(presentation: {
 }): RunAction {
 	return {
 		kind: presentation.kind,
+		...(presentation.kind === 'delegation' ? { delegationLabel: presentation.label } : {}),
 		subject: presentation.file?.path,
 		...(presentation.skill ? { skill: presentation.skill } : {}),
 		state: presentation.state,

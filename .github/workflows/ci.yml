@@ -1,5 +1,25 @@
 name: CI
 
+# ## Tiers (read this first)
+#
+# This workflow is a light gate on pull requests and the full gate on the merge
+# queue. A `plan` job (see below) decides which jobs run:
+#
+#   draft pull request   nothing runs; `ready_for_review` starts it
+#   ready pull request   lint, typecheck, build, docs, the script gates and
+#                        publish shape, plus the SDK suite, the CLI suite (Node 24
+#                        only) and Rust / Windows helper only when the diff
+#                        touches what they test. No SDK coverage, no Desktop e2e,
+#                        no consumer install check.
+#   merge_group          everything: both Node legs, coverage, Desktop e2e
+#
+# A light or draft run leaves no validated-tree record (a skipped gate job makes
+# `success()` false), so release.yml runs its inline gates for that tree. The
+# heavy suites also run after merge and nightly: desktop-e2e.yml (Desktop e2e)
+# and nightly.yml (both Node legs, coverage, process tests, Rust, Windows helper).
+#
+# What follows is the history of why the triggers are what they are.
+
 # PR gate. The post-merge validation on `main` lives in release.yml so we
 # don't run the same matrix twice per merge cycle. Direct-to-main pushes are
 # validated by release.yml's own inline validation before publish.
@@ -77,7 +97,77 @@ permissions:
   contents: read
 
 jobs:
+  # Decides what this run is allowed to skip. It runs no gate: its one step is
+  # named `Run ...` so the parity check reads it as setup. Every gate job below
+  # carries exactly `needs: plan` and `if: needs.plan.outputs.<name> == 'true'`
+  # (the names are listed in check-workflow-gate-parity.mjs), and no other
+  # job-level condition.
+  #
+  #   draft PR      every output false: nothing runs until ready_for_review
+  #   ready PR      the light tier: `gate` (lint, typecheck, build, docs, the
+  #                 script gates, publish shape), plus `sdk`, `cli` and `rust`
+  #                 when the diff touches what they test
+  #   merge_group   every output true: the full tier, both Node legs,
+  #                 coverage, Desktop e2e, the consumer install check
+  #
+  # `validated-tree` waits on every gate job and runs under `success()`, and a
+  # skipped dependency makes `success()` false, so only a run that executed the
+  # full tier leaves a record. A draft or light run leaves none and release.yml
+  # runs its full inline gates for that tree.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      gate: ${{ steps.plan.outputs.gate }}
+      sdk: ${{ steps.plan.outputs.sdk }}
+      cli: ${{ steps.plan.outputs.cli }}
+      rust: ${{ steps.plan.outputs.rust }}
+      full: ${{ steps.plan.outputs.full }}
+      cli_nodes: ${{ steps.plan.outputs.cli_nodes }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Run the change plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          if [ "$EVENT" = "merge_group" ]; then
+            for k in gate sdk cli rust full; do out "$k" true; done
+            out cli_nodes '[22,24]'
+            exit 0
+          fi
+          out full false
+          out cli_nodes '[24]'
+          if [ "$DRAFT" = "true" ]; then
+            for k in gate sdk cli rust; do out "$k" false; done
+            echo "draft pull request: no gate runs until it is ready for review"
+            exit 0
+          fi
+          out gate true
+          files="$(git diff --name-only "$BASE_SHA"...HEAD)"
+          echo "changed files:"; echo "$files"
+          # Root files and the workflows change what every suite runs against.
+          shared='^(pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json|tsconfig[^/]*\.json|biome\.jsonc?|vitest[^/]*|\.github/(workflows|scripts)/|scripts/)'
+          has() { printf '%s\n' "$files" | grep -Eq "$1" && echo true || echo false; }
+          shared_hit="$(has "$shared")"
+          sdk_hit="$(has '^packages/sdk/')"
+          cli_hit="$(has '^packages/cli/')"
+          rust_hit="$(has '^(crates/|Cargo\.|conformance/|rust-toolchain)')"
+          [ "$shared_hit" = true ] && sdk_hit=true && cli_hit=true && rust_hit=true
+          out sdk "$sdk_hit"
+          # The CLI is built on the SDK, so an SDK change runs its suite too.
+          if [ "$cli_hit" = true ] || [ "$sdk_hit" = true ]; then out cli true; else out cli false; fi
+          out rust "$rust_hit"
+
   check:
+    needs: plan
+    if: needs.plan.outputs.gate == 'true'
     # Named explicitly so the check is called `Build & Test (24)` and not
     # `Build & Test (24, true)`. Left implicit, a matrix job's name is composed
     # from EVERY value in its entry, so the `gates` flag added beside the
@@ -372,6 +462,8 @@ jobs:
   # why the SDK suite does not also run in `check`: its node-22 run is
   # `test-sdk` below, its node-24 run is the coverage step here. `check-test-coverage-union.mjs` holds the split.
   sdk-coverage:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     name: SDK coverage and process tests
     runs-on: ubuntu-latest
     steps:
@@ -418,6 +510,8 @@ jobs:
 
   # The SDK unit suite on node 22. Node 24 runs it as the coverage step above.
   test-sdk:
+    needs: plan
+    if: needs.plan.outputs.sdk == 'true'
     name: Test SDK (22)
     runs-on: ubuntu-latest
     steps:
@@ -449,11 +543,13 @@ jobs:
   # and the `/3` ever disagree, because a shard that does not exist is a third
   # of the suite that never runs.
   test-cli:
+    needs: plan
+    if: needs.plan.outputs.cli == 'true'
     name: Test CLI (${{ matrix.node-version }}, ${{ matrix.shard }}/3)
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        node-version: ${{ fromJSON(needs.plan.outputs.cli_nodes) }}
         shard: [1, 2, 3]
     runs-on: ubuntu-latest
     steps:
@@ -479,6 +575,8 @@ jobs:
   # What ships: the package metadata, the public surface, and publint. All read
   # built output and none depends on the others.
   publish-shape:
+    needs: plan
+    if: needs.plan.outputs.gate == 'true'
     name: Publish shape
     runs-on: ubuntu-latest
     steps:
@@ -538,6 +636,8 @@ jobs:
   # consumer. The slowest of the publish checks (about 6 minutes), so it has a
   # job to itself and does not delay the three above.
   publish-install:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     name: Pre-publish install
     runs-on: ubuntu-latest
     # The check normally takes about ten minutes. A network stall past this
@@ -590,6 +690,8 @@ jobs:
   # `--locked` everywhere: a build that rewrites Cargo.lock is not the build
   # that was reviewed.
   rust:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
     name: Rust (Linux)
     runs-on: ubuntu-latest
     steps:
@@ -615,6 +717,8 @@ jobs:
   # The executables are uploaded unsigned, with a checksum, for whoever
   # fetches the run's artifacts; delivery to users is a later change.
   windows-helper:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
     name: Windows helper (${{ matrix.target }})
     runs-on: windows-latest
     # The monitor test bounds each of its waits and panics naming the section
@@ -682,6 +786,8 @@ jobs:
   # package does not export. So this job installs and builds the SDK, and
   # only the SDK.
   docs:
+    needs: plan
+    if: needs.plan.outputs.gate == 'true'
     name: Docs
     runs-on: ubuntu-latest
     steps:
@@ -718,6 +824,8 @@ jobs:
   # ran here are listed in `packages/desktop/e2e/quarantine.json` and skipped by
   # `run-suite.mjs`; the list only shrinks.
   desktop-e2e:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     name: Desktop e2e (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
@@ -793,7 +901,7 @@ jobs:
   # download; it also expires within minutes. It is never printed.
   validated-tree:
     name: Record the validated tree
-    needs: [check, docs, sdk-coverage, test-sdk, test-cli, desktop-e2e, publish-shape, publish-install, rust, windows-helper]
+    needs: [plan, check, docs, sdk-coverage, test-sdk, test-cli, desktop-e2e, publish-shape, publish-install, rust, windows-helper]
     if: ${{ success() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
     permissions:

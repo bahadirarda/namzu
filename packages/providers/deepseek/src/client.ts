@@ -19,17 +19,18 @@ import type {
 import {
 	ProviderRequestError,
 	attributionHeaders,
-	isCallerAbortError,
 	isProviderRequestError,
 	providerVendorError,
 	toToolResultBlocks,
 } from '@namzu/sdk'
 import OpenAI from 'openai'
+import { _iterSSEMessages } from 'openai/core/streaming'
 import type {
 	ChatCompletionMessageParam,
 	ChatCompletionTool,
 	ChatCompletionToolChoiceOption,
 } from 'openai/resources/chat/completions'
+import { eventStreamResponse } from './event-stream-check.js'
 import { parseBalance } from './limits.js'
 import type { DeepSeekConfig } from './types.js'
 
@@ -697,6 +698,49 @@ export function toDeepSeekTools(params: ChatCompletionParams): ChatCompletionToo
 	}))
 }
 
+/**
+ * Bound the silence between events. The vendor timeout clears once headers arrive, so a body
+ * that stalls after the first delta would otherwise wait on the turn watchdog alone.
+ */
+async function* withStreamIdleTimeout<T>(
+	source: AsyncIterable<T>,
+	idleMs: number | undefined,
+	abort: () => void,
+): AsyncGenerator<T> {
+	if (idleMs === undefined || !Number.isFinite(idleMs) || idleMs <= 0) {
+		yield* source
+		return
+	}
+	const iter = source[Symbol.asyncIterator]()
+	try {
+		for (;;) {
+			let timer: ReturnType<typeof setTimeout> | undefined
+			const idle = new Promise<never>((_, reject) => {
+				timer = setTimeout(() => {
+					abort()
+					reject(
+						new ProviderRequestError({
+							kind: 'network',
+							providerId: 'deepseek',
+							detail: `the stream was idle for ${Math.round(idleMs / 1000)}s, so the request was aborted`,
+						}),
+					)
+				}, idleMs)
+			})
+			let result: IteratorResult<T>
+			try {
+				result = await Promise.race([iter.next(), idle])
+			} finally {
+				clearTimeout(timer)
+			}
+			if (result.done) return
+			yield result.value
+		}
+	} finally {
+		void iter.return?.()?.catch?.(() => undefined)
+	}
+}
+
 export class DeepSeekProvider implements LLMProvider {
 	readonly id = 'deepseek'
 	readonly name = 'DeepSeek'
@@ -789,6 +833,7 @@ export class DeepSeekProvider implements LLMProvider {
 	}
 
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
+		params.signal?.throwIfAborted()
 		const model = this.resolveModel(params)
 		const providerRoute = resolveDeepSeekRoute(model, params.providerRoute)
 		assertSamplingUsable(params, this.samplingMode)
@@ -855,13 +900,28 @@ export class DeepSeekProvider implements LLMProvider {
 			...effortField,
 		} as typeof body
 
-		let stream: Awaited<ReturnType<typeof this.client.chat.completions.create>>
+		let stream: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>
 		try {
-			stream = await this.client.chat.completions.create(withThinking, {
+			const pending = this.client.chat.completions.create(withThinking, {
 				signal: params.signal,
 			})
+			if (typeof pending.withResponse === 'function') {
+				const { data, response } = await pending.withResponse()
+				const checked = await eventStreamResponse(response, 'deepseek')
+				// Read raw SSE events because the vendor JSON parser can log the frame.
+				stream = withStreamIdleTimeout(
+					decodeJsonEventStream<OpenAI.Chat.Completions.ChatCompletionChunk>(
+						_iterSSEMessages(checked, data.controller),
+						'deepseek',
+					),
+					this.client.timeout,
+					() => data.controller.abort(),
+				)
+			} else {
+				stream = await pending
+			}
 		} catch (err) {
-			if (isCallerAbortError(err, params.signal)) throw params.signal?.reason ?? err
+			params.signal?.throwIfAborted()
 			if (isProviderRequestError(err)) throw err
 			throw providerVendorError({ providerId: 'deepseek', error: err })
 		}
@@ -879,8 +939,10 @@ export class DeepSeekProvider implements LLMProvider {
 		try {
 			for await (const chunk of stream) {
 				params.signal?.throwIfAborted()
+				if (!Array.isArray(chunk?.choices) && !chunk?.usage)
+					throw providerStreamError('deepseek', chunk)
 				try {
-					const choice = chunk.choices[0]
+					const choice = chunk.choices?.[0]
 					const delta = choice?.delta as
 						| {
 								content?: string | null
@@ -973,6 +1035,7 @@ export class DeepSeekProvider implements LLMProvider {
 					})
 				}
 			}
+			params.signal?.throwIfAborted()
 			if (!finished) {
 				throw new ProviderRequestError({
 					kind: 'network',
@@ -989,7 +1052,7 @@ export class DeepSeekProvider implements LLMProvider {
 				}
 			}
 		} catch (err) {
-			if (isCallerAbortError(err, params.signal)) throw params.signal?.reason ?? err
+			params.signal?.throwIfAborted()
 			if (isProviderRequestError(err)) throw err
 			throw providerVendorError({ providerId: 'deepseek', error: err })
 		}
@@ -1098,5 +1161,43 @@ export class DeepSeekProvider implements LLMProvider {
 		} catch {
 			return false
 		}
+	}
+}
+
+/** Classify an SSE error using structured fields without attaching its payload. */
+function providerStreamError(providerId: string, payload: unknown): ProviderRequestError {
+	const fields = payload as { code?: unknown; status?: unknown; type?: unknown } | null
+	const throttled = [fields?.code, fields?.status, fields?.type].some(
+		(value) =>
+			value === 429 ||
+			value === '429' ||
+			value === 'rate_limit_error' ||
+			value === 'rate_limit_exceeded',
+	)
+	return new ProviderRequestError({ kind: throttled ? 'throttle' : 'server', providerId })
+}
+
+/** Decode JSON SSE frames without logging parser errors or keeping the raw payload. */
+async function* decodeJsonEventStream<T>(
+	events: AsyncIterable<{ event: string | null; data: string }>,
+	providerId: string,
+): AsyncGenerator<T> {
+	for await (const { event, data } of events) {
+		if (data === '[DONE]') return
+		let parsed: unknown
+		try {
+			parsed = JSON.parse(data)
+		} catch {
+			throw new ProviderRequestError({
+				kind: 'server',
+				providerId,
+				detail: 'the provider stream returned malformed JSON',
+			})
+		}
+		const payload = parsed as { error?: unknown } | null
+		if (payload?.error || event === 'error') {
+			throw providerStreamError(providerId, payload?.error ?? payload)
+		}
+		yield parsed as T
 	}
 }

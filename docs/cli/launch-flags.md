@@ -45,6 +45,20 @@ Four more options are per-run settings rather than a choice of provider, model o
 
 The same four flags exist on `namzu exec` and `namzu drain`, written after the command, where they apply to that run. Written before `exec`, `drain` or any other subcommand they are refused with exit status 64 and a line naming where they go, so a flag is never silently ignored.
 
+## Named configuration profiles
+
+Select an overlay declared under `profiles.<name>` with `namzu --profile <name>`.
+Namzu checks the name before running the command and exits 78 if no config file
+for the working directory declares it. Help and version output are available
+without reading the config files.
+
+Use `--profile work` with `mcp servers`, `hooks`, `config list`, `config get`,
+or `skills list` to inspect settings and inventory for that profile. Project
+hooks and skills retain their usual trust requirements. For a profile edit,
+edit its block in the declaring config file. Config writes, saved MCP entry
+and approval commands, `plugin list`, and shell completion refuse an explicit
+profile. Plugin settings belong outside the profile block.
+
 ## Shaping one launch
 
 These options change what one launch starts with. All are session-only: nothing is written to a settings file. Written before the command or after `namzu resume`; for headless work they go after `exec`, or anywhere after `-p` ([Print mode](print-mode.md)).
@@ -58,12 +72,14 @@ These options change what one launch starts with. All are session-only: nothing 
 | `--bare` | minimal start, see below |
 | `--teams` | lets the `Agent` tool start named teammates for this launch, see [Teammates](teams.md) |
 | `--debug-file <path>` | writes every log record to a file |
-| `--settings <file-or-json>` | adds one settings layer |
+| `--settings <file-or-json>` | adds a settings layer, repeatable |
 | `--mcp-config <file-or-json>`, `--strict-mcp-config` | adds tool servers, or uses only those |
 
 ### `--system-prompt`
 
 `--system-prompt "<text>"` or `--system-prompt @rules.md` (a file, relative to the folder you ran the command from; up to 100,000 characters) puts your text where Namzu's own system prompt text would be.
+
+In `namzu exec --system-prompt --bare "First message"`, the system prompt is the literal text `--bare` and the run prompt is `First message`.
 
 **Replaced:** Namzu's identity and working rules, the sections that teach tools (memory, questions, files, delegation, browser), the reply style and commit-text notes, and the environment block (folder, date, git facts).
 
@@ -73,7 +89,9 @@ These options change what one launch starts with. All are session-only: nothing 
 
 `--tools "read edit bash"` offers the model only those tools; names are the ones `--allowed-tools` takes (comma or space separated, built-in names in lower case, a tool server's tools by their exact `mcp__server__tool` name). `--tools ""` offers none, and `--tools default` offers all (the same as leaving the flag out).
 
-This **removes tools**, it is not a permission rule: a tool that is not listed is not in any request, and its guidance is left out of the prompt (leave out `agent` and the delegation advice goes with it). Permission rules (`--allowed-tools`, `--disallowed-tools`, `permissions`) still decide the calls of the tools that remain. An entry with a pattern such as `bash(git status*)` is refused here with exit status 64; patterns go in `--allowed-tools`. A name no tool has is not an error: it matches nothing.
+This removes unlisted tools and their prompt guidance. Leaving out `agent`, for example, removes the delegation advice, and `--tools read` also omits shell advice, hand-back instructions and the skill listing. The environment prompt and its reminders describe the scratch folder only when `bash`, `write` or `edit` is offered and the folder is available. Only `bash` gets the shell guidance and the `$NAMZU_SCRATCH` shortcut. With no tools, the environment still reports the date and any enabled Git facts. When a listed tool is deferred at the start of a turn, Namzu also offers `search_tools` to load matching tools from the list. A list containing only ready tools, such as `--tools "read"`, needs no discovery tool.
+
+Permission rules (`--allowed-tools`, `--disallowed-tools`, `permissions`) still decide the calls of the tools that remain. Put patterns such as `bash(git status*)` in `--allowed-tools`. Passing a pattern to `--tools` exits with status 64. An unknown tool name matches nothing.
 
 ### `--name`
 
@@ -81,7 +99,7 @@ This **removes tools**, it is not a permission rule: a tool that is not listed i
 
 ### `--worktree`
 
-`-w` or `--worktree [name]` starts the session in the managed worktree called `name`, making it if it does not exist and reusing it if it does; with no name one is made up. Branch, base ref, sparse and linked folders follow the [worktree settings](worktrees.md#settings-for-worktrees), and the worktree is kept when you leave. Before the command only (not after `exec`). The interactive session needs a terminal. With `-p` or `exec` the one-shot run does the same: the worktree is made or reused, the turn runs with it as the working folder, and it is kept; where it stayed is written to stderr (`namzu: worktree <name> (<branch>) is kept at <path>`), so stdout stays the reply. In print mode a word after `-w` that does not start with `-` is read as the name, so write `-p "<prompt>" -w` or `--worktree=<name>` to keep the prompt unambiguous. It cannot be combined with `-c`, `-r`, `--from-pr` or `resume`, because a conversation is stored by the folder it ran in, and `drain` and other subcommands refuse it (exit 64); nothing is created when it is refused.
+`-w` or `--worktree [name]` starts the session in the managed worktree called `name`, making it if it does not exist and reusing it if it does; with no name a `work-<8 hex>` name is generated. Branch, base ref, sparse and linked folders follow the [worktree settings](worktrees.md#settings-for-worktrees), and the worktree is kept when you leave. The interactive session needs a terminal. With `-p` or `exec` the one-shot run does the same: the worktree is made or reused, the turn runs with it as the working folder, and it is kept; where it stayed is written to stderr (`namzu: worktree <name> (<branch>) is kept at <path>`), so stdout stays the reply. In print mode a word after `-w` that does not start with `-` is read as the name, so use `-w -p "<prompt>"` or `-p "<prompt>" -w` for a generated name, or `--worktree=<name>` to choose one. With `exec`, put an unnamed flag after the prompt (for example, `namzu exec "<prompt>" -w`). It cannot be combined with `-c`, `-r`, `--from-pr` or `resume`, because a conversation is stored by the folder it ran in, and `drain` and other subcommands refuse it (exit 64); nothing is created when it is refused.
 
 ### `--bare`
 
@@ -107,7 +125,7 @@ Skills you name yourself (`/skills`, `--skills`) and the built-in skills still w
 
 ### `--settings`
 
-`--settings team.json` or `--settings '{"effort": "high"}'` adds one settings layer from a JSON file or an inline JSON object, with the keys of the [configuration](config-command.md). Its place in the order is above your user file, the project files, a profile and the environment, below the command-line flags that name the same thing (`--effort`, `--permission-mode`, ...) and below the organisation-managed file, which always wins. A key Namzu does not know, a value of the wrong kind, text that is not JSON, or a file that cannot be read is one sentence on stderr and exit status 64. The layer is not saved and counts as your own word: a repository cannot supply it.
+`--settings team.json` or `--settings '{"effort": "high"}'` adds one settings layer from a JSON file or an inline JSON object, with the keys of the [configuration](config-command.md). Its place in the order is above your user file, the project files, a profile and the environment, below the command-line flags that name the same thing (`--effort`, `--permission-mode`, ...) and below the organisation-managed file, which always wins. A key Namzu does not know, a value of the wrong kind, text that is not JSON, or a file that cannot be read is one sentence on stderr and exit status 64. Repeat the flag to add multiple layers in command-line order. Later layers take precedence for settings they define, and permission rules from every layer are combined. These layers are launch-only operator settings.
 
 ### `--mcp-config` and `--strict-mcp-config`
 
@@ -133,7 +151,7 @@ namzu --resume "billing fix"  # the conversation with exactly that title
 namzu -r 11de68ce-02f2-49e4-a7e4-7f29355d7aaf
 ```
 
-These apply to the interactive session only (the same flags on `namzu exec` are separate and refuse rather than open a picker). `-c` / `--continue` opens the most recent conversation in this folder, and says so and exits 64 when there is none. `-r` / `--resume` with no value opens the `/resume` picker as soon as the composer is ready. With a value shaped like a conversation id it resumes that conversation or refuses with the cause; with any other value it resumes the one conversation whose title is exactly that, and otherwise opens the picker with the value as a search (case-insensitive, over the title and the opening message), or says nothing matched. Passing both is refused, and so is either flag before a subcommand or before `resume`. `--from-pr [value]` opens the same picker with only the conversations linked to a pull request, or to the one the number or address names ([GitHub workflows and pull request links](github.md#finding-the-conversations-of-a-pull-request)); it is refused beside `--continue` or `--resume`, and before a subcommand. `--resume` takes the next word as its value, so write `namzu -c resume <id>` rather than `namzu --resume resume`; a value that begins with a dash needs `--resume=<value>`.
+These apply to the interactive session only (the same flags on `namzu exec` are separate and refuse rather than open a picker). `-c` / `--continue` opens the most recent conversation in this folder, and says so and exits 64 when there is none. `-r` / `--resume` with no value opens the `/resume` picker as soon as the composer is ready. With a value shaped like a whole conversation id it resumes that conversation or refuses with the cause; with any other value it resumes the one conversation in this folder whose title is exactly that or whose id starts with it (at least eight characters, so `-r 11de68ce` works), and otherwise opens the picker with the value as a search (an id prefix that several conversations share opens the picker the same way, and is refused with up to ten candidates when there is no terminal) (case-insensitive, over the title and the opening message), or says nothing matched. Passing both is refused, and so is either flag before a subcommand or before `resume`. `--from-pr [value]` opens the same picker with only the conversations linked to a pull request, or to the one the number or address names ([GitHub workflows and pull request links](github.md#finding-the-conversations-of-a-pull-request)); it is refused beside `--continue` or `--resume`, and before a subcommand. `--resume` takes the next word as its value, so write `namzu -c resume <id>` rather than `namzu --resume resume`; a value that begins with a dash needs `--resume=<value>`.
 
 ## How they combine with what is saved
 
@@ -141,7 +159,7 @@ These apply to the interactive session only (the same flags on `namzu exec` are 
 - **`--model` alone** re-models the saved primary provider and keeps the saved fallbacks behind it. With nothing saved there is no provider to apply it to: the provider list opens and says so.
 - **`--permission-mode`** names the starting mode outright and wins over `--dangerously-skip-permissions`, which in turn wins over `permissions.defaultMode`. With none of them the interactive terminal starts in `auto` when its classifier can reach a model, and in `prompt` when it cannot ([Auto is the terminal's default](permission-modes.md#auto-is-the-terminals-default)). The status report (`/permissions`, `/status`) says the mode was selected at launch, by the configuration, or by that default.
 - **`--fast`** applies to the first session the launch opens and is never saved. On a model without fast mode it is reported (`--fast was not applied: <reason> Continuing at standard speed.`) and the session runs normally. The same applies on a custom or compatible `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`. When it is applied, one line says what it costs (`Fast mode on: faster replies, billed at twice the standard rate.`). `--fast` is a flag with no value and means the fast tier; the faster `ultrafast` tier is asked for inside the conversation with `/ultrafast`. `/fast` toggles it from inside; a `/model` pick made while a reply runs that cannot keep it waits for the reply to end, and a `--fallback-model` without fast mode fails the turn it serves with `fast_mode_unsupported`; the footer shows `fast` (or `ultrafast`) while it is on.
-- **Saved `fast` and `effort`** (`fast: true`, `effort: high` in the user or managed config file; Desktop Settings > Models) are the saved forms of the two flags and sit below them. `--effort` and `NAMZU_EFFORT_LEVEL` win over a saved `effort`, a level picked inside the conversation wins over all three, and a saved level the model does not offer is ignored without a message, so the model's own default stands. A saved `fast` starts the first session in fast mode like `--fast`, on the same models (it now also takes effect on the OpenAI models that offer fast mode, where it costs more or uses more of a subscription's allowance), says what it costs when it is applied, and when the model cannot take it the session runs at standard speed and says `The saved fast mode setting was not applied: <reason> Continuing at standard speed.` Fast mode is read by the terminal app only. A saved `effort` also applies to Desktop conversations, from the next one started. A project's `namzu.config.json` cannot set either: a repository must not decide what a conversation costs. Default effort is the model's own, and fast mode is off, because it bills at a multiple of the standard rate. The `fast` setting is `true` or `false` only: `ultrafast` is never saved.
+- **Saved `fast` and `effort`** (`fast: true`, `effort: high` in the user or managed config file; Desktop Settings > Models) are the saved forms of the two flags and sit below them. `--effort` and `NAMZU_EFFORT_LEVEL` win over a saved `effort`, a level picked inside the conversation wins over all three, and a saved level the model does not offer is ignored without a message, so the model's own default stands. A saved `fast` starts the first session in fast mode like `--fast`, on the same models (it now also takes effect on the OpenAI models that offer fast mode, where it costs more or uses more of a subscription's allowance), says what it costs when it is applied, and when the model cannot take it the session runs at standard speed and says `The saved fast mode setting was not applied: <reason> Continuing at standard speed.` The saved fast setting is read by the terminal app only. Desktop offers speed tiers in its [model menu](desktop.md#the-composer-its-popups-and-approval-cards), with the cost shown before you choose. A saved `effort` also applies to Desktop conversations, from the next one started. A project's `namzu.config.json` cannot set either: a repository must not decide what a conversation costs. Default effort is the model's own, and fast mode is off, because it bills at a multiple of the standard rate. The `fast` setting is `true` or `false` only: `ultrafast` is never saved.
 - **`--effort`** applies to the first session the launch opens. A level the chosen model does not offer is reported (`--effort high is not offered by <model>; using the provider default.`) and the default stays; the levels a model offers are the ones `/effort` lists.
 
 ## When a launch cannot be honoured
@@ -153,6 +171,8 @@ An unknown provider, or one the session cannot start on, does not leave an unusa
 ## Environment markers
 
 The terminal app draws live in a terminal even when the shell exports `CI` or a similar marker; only its own drawing is affected, and the commands the agent runs still see the same variables. With output or input piped, the usual detection applies.
+
+An explicit conversation launch such as `namzu -c` or `namzu resume <conversation-id>` exits 1 when it has no terminal. Bare `namzu` prints the terminal requirement and exits 0. A launch that stops on a startup error exits 64 when you dismiss the error screen. The `resume` subcommand takes a full UUID and accepts uppercase letters.
 
 ## The desktop's terminal tabs
 

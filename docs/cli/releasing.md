@@ -20,6 +20,28 @@ and signs in only through npm's browser approval (`pnpm release login`, or `pnpm
 Every command takes `--dry-run`, which runs every check and stops before anything is published,
 tagged, uploaded or deleted. Start with one.
 
+## How CI feeds a release
+
+CI is light before a merge and full after it, and `release.yml` is the publish gate throughout.
+
+| Event | What runs |
+|---|---|
+| Draft pull request | Nothing in `ci.yml`; `ready_for_review` starts it. |
+| Ready pull request | `ci.yml` light tier: lint, type check, build, docs, the script gates, publish shape; the SDK suite only if `packages/sdk` or a shared root or workflow file changed; the CLI suite (Node 24) if `packages/cli` or `packages/sdk` changed; Rust and the Windows helper only if `crates/`, Cargo files, `conformance/` or `rust-toolchain` changed. No SDK coverage, no Desktop e2e. Desktop install smoke runs only for Desktop-owned paths. |
+| Merge queue (`merge_group`) | `ci.yml` full tier: everything, both Node legs, coverage, Desktop e2e. The only run that writes the `validated-tree` record. |
+| Push to `main` | `release.yml` (validates inline unless a full-tier record exists for the exact tree or `RELEASE_FAST` is on, then publishes through changesets). Desktop e2e and the install smoke do not run here: the e2e suite runs nightly, and `desktop-release.yml` smokes every installer before it is published. |
+| Nightly | `nightly.yml` (both Node legs, SDK coverage and its floor gate, `test:proc`, Rust, Windows helper) and `desktop-e2e.yml` (also on demand). |
+
+A light or draft run leaves no record, so a tree that never went through the merge queue is validated in full by `release.yml` before anything reaches npm. The nightly and Desktop e2e runs are signals, not gates: they block nothing and a red one is fixed forward.
+
+**Fast releases.** While the repository variable `RELEASE_FAST` is `true`
+(`gh variable set RELEASE_FAST --body true`), `release.yml`'s `revalidation` step answers skip
+with `path=fast`: a push that can publish runs Install, Build, the pre-publish consumer install
+check (on a version commit) and the publish, without the inline gates, and the run carries a
+warning that says so. It is for a stretch when releases must go out quickly; the gates are then
+run on the merging machine before the merge (lint, type check, the script gates and the test
+files the change touches). `gh variable delete RELEASE_FAST` brings the full inline validation back.
+
 ## npm packages
 
 1. **Version.** Changes land with a `.changeset/<slug>.md`. Run `pnpm release version`: it runs
@@ -46,6 +68,10 @@ tagged, uploaded or deleted. Start with one.
    you approve, and a dry run says to run `pnpm release login` and stops. Nothing is typed to npm
    and the command sets no timeout of its own, so it works from a shell without a keyboard, such as a
    chat tool's `!` shell.
+
+Source checkouts opened through a symbolic link can run the documentation,
+logging, and test scheduling gates, as well as the Zen catalogue check.
+These scripts resolve the path to their entry point before running.
 
 ### Remembered checks
 

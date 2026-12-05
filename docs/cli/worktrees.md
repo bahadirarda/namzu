@@ -27,6 +27,16 @@ hyphens. When omitted, Namzu generates one. If the source checkout has
 uncommitted files, they stay there; the new checkout starts from committed
 files, and the command says that explicitly.
 
+A checkout whose Git directory is not its own is refused before Git runs: a
+`.git` that is a symbolic link, a link on one of the state entries under `.git`
+(`objects`, `refs`, `HEAD`, `config`), or a file directly under `.git` that is
+one of several hard links — a `git-new-workdir` layout or a `cp -al` copy.
+Creating a worktree there would register it in the repository on the other end
+instead, so Namzu names what it found and asks for a plain clone. A `.git`
+file is Git's own indirection, which a linked worktree and a submodule both
+use, and is not refused; a checkout with no `.git` at all is left to Git, which
+reports it better.
+
 `list` shows only registered checkouts whose path and branch match Namzu's
 managed root. It marks a checkout with uncommitted files. A Git worktree made
 elsewhere, or an unrelated directory placed under the managed root, is not
@@ -63,9 +73,21 @@ namzu -w
 same command comes back to the same checkout) and starts the interactive session in it, as
 `namzu worktree resume` does. With no name, one is made up (`work-<8 hex>`). The worktree is made the
 way `namzu worktree create` makes it: the same hooks, branch prefix, base ref, sparse folders and
-linked folders, and it is never removed afterwards; Namzu prints where it stayed when you leave. The
+linked folders, and Namzu prints where it stayed when you leave. The
 interactive session needs a terminal (a pipe makes nothing); `-p` and `exec` run their one turn in the
 same worktree and name it on stderr, and other subcommands refuse the flag.
+
+For `exec -w` and `-p -w`, relative paths in `--add-dir`, `--mcp-config`,
+`--output-schema`, `--plugin-dir`, `--settings`, `--debug-file` and the `@file`
+forms of `--system-prompt` and `--append-system-prompt` resolve from the folder
+where you started the command. This lets you use files that exist only in the
+original checkout. The agent works in the worktree by default. An explicit
+`--cwd` overrides that directory, and a relative `--cwd` starts from the worktree.
+
+If `-p` or `exec` exits before starting a turn, Namzu removes the new Git worktree
+and its branch when the checkout is unchanged and no other session holds it.
+Existing named worktrees, worktrees made by hooks, and checkouts containing
+ignored files are kept.
 
 ## Continue a conversation in a separate checkout
 
@@ -74,7 +96,8 @@ namzu worktree fork <conversation-id> investigation
 namzu worktree resume investigation
 ```
 
-`fork` first requires a nonempty conversation with no open turn. It creates a
+`fork` takes the full conversation UUID, accepts uppercase spelling, and
+requires a nonempty conversation with no open turn. It creates a
 worktree from the current checkout's HEAD, then copies the settled message
 history into a **new conversation in the new Project**. The original remains
 in the source Project and the two histories diverge. This copies conversation
@@ -98,7 +121,7 @@ Namzu never removes a worktree that `namzu worktree create` or `fork` made. A
 checkout may contain uncommitted files or commits that exist nowhere else.
 Inspect its state before using Git's ordinary, non-forced
 `git worktree remove <path>` yourself; that command does not delete the branch.
-The one automatic removal is a delegated child's checkout (below): it is removed
+Automatic removal also applies to a delegated child's checkout (below): it is removed
 when the child ends with no changes and no new commits, and kept otherwise.
 
 A removal also refuses a checkout another live session or subagent is working

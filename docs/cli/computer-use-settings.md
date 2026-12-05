@@ -16,6 +16,7 @@ computerUse:
   deniedApps:              # apps the computer tools never act in
     - Banking
     - Password Manager
+  timings: true            # show stage timings in the tool report
   browserWindows: ask      # look | ask (default) | act: what happens in a browser window you have open
 ```
 
@@ -24,8 +25,9 @@ computerUse:
 | `enabled` | `false` | **Only the user file and the managed file** can turn it on. A project file or local file can only say `false`; its `true` is dropped. The managed file wins over the user file, so an administrator can lock it off. |
 | `browserWindows` | `ask` | The user file and the managed file set it (the managed one wins). A project or local file can only **tighten** it (`act` to `ask` to `look`); a looser value is dropped, so a repository cannot make a clone of itself click in your browser. |
 | `deniedApps` | empty | Any file. The lists add up across files and no file removes another's entry (a name matches without regard to case, spaces or a trailing `.exe`). |
+| `timings` | `true` | Any file. The highest-priority value wins. |
 
-Neither is read from the environment.
+These keys are read from settings files.
 
 ## Browser windows
 
@@ -36,15 +38,21 @@ A browser window you already have open (your own sign-ins, your admin pages) is 
 | Value | What happens |
 | --- | --- |
 | `look` | Namzu sees the window (screenshots, controls, scroll) and does not click or type in it. This was the only behaviour before the setting. |
-| `ask` (default) | Looking is free: a screenshot or a list of windows aimed at a browser never raises the browser card (Desktop's ordinary app card applies, and it records no browser yes). The first action that acts, aimed at a browser window, in a conversation asks you: *Let Namzu click and type in Brave in this conversation?* with *Allow for this conversation* and *Not now*. Only your answer allows it, for that browser in that conversation. |
+| `ask` (default) | Looking is free: a screenshot or a list of windows aimed at a browser never raises the browser card (Desktop's ordinary app card applies, and it records no browser yes). The first action that acts, aimed at a browser window, in a conversation asks you: *Let Namzu click and type in Brave window 0x32b09ae in this conversation?* with *Allow for this conversation* and *Not now*. Only your answer allows it, for that window in that conversation. |
 | `act` | Namzu clicks and types in browser windows like in any other app. |
 
 Under `ask` the question is the engine's own and goes through the same channel as the screen question: the
 terminal's question card, and in Desktop an approval card (`browser_window`, marked `alwaysAsk`). No permission mode
 answers it, auto and a remembered *allow for this conversation* included, and a run with nobody to ask (`exec`,
 a scheduled task) never gets the grant and stays look-only. *Not now* holds for the rest of the turn so the model
-does not ask twice. The grant is per browser and per conversation (a new conversation asks again) and the tool can
-take it back (`revokeBrowserGrant`). The setting is read at every call: switching *Browser windows* to *Only look* in `/config` or Settings takes every grant back from the next action. A grant covers every window of that browser, private ones and other profiles included, and Desktop asks once per browser: under `ask` the card for the first action in a browser is the browser card (*Let Namzu click and type in Brave in this conversation?*, *Allow for this conversation* / *Not now*, no *Allow once* because the grant is for the conversation), and its yes is both Desktop's per-app allowance and the engine's browser grant, so the app card (*Allow Namzu to use Brave*) is not drawn as well. The engine names the browsers it will ask about on the permission request (`computer.browserAsk`); a yes to the engine's own question (a browser nobody allowed through the first card) also allows the app in Desktop. Under `look` Desktop's ordinary app card is the only card, under `act` too. *Not now* refuses the action and grants neither side; taking the browser back in Desktop (conversation details) asks again on both sides: Desktop sends the engine `namzu/session/revoke-browser` (`{ sessionId, app }`, optional group `browserRevoke`, answered `{ revoked }`) so the engine drops its own grant too. Cards still open when a reply is stopped are forgotten with it. There is no other revoke row yet; the grant ends with the conversation. With nobody to ask when the conversation starts (no question channel), the tool and the prompt say look-only.
+does not ask twice. The grant is per window and per conversation (a new conversation asks again) and the tool can
+take it back (`revokeBrowserGrant`). The setting is read at every call: switching *Browser windows* to *Only look* in `/config` or Settings takes every grant back from the next action. A grant covers the one window the card names (another window of the same browser is asked on its own), and Desktop draws a card per window: under `ask` the card for the first action in a window is the browser card (*Let Namzu click and type in Brave window 0x32b09ae in this conversation?*, *Allow for this conversation* / *Not now*, no *Allow once* because the grant is for the conversation), and its yes is both Desktop's per-app allowance and the engine's browser grant, so the app card (*Allow Namzu to use Brave*) is not drawn as well. The engine names the browsers it will ask about on the permission request (`computer.browserAsk`); a yes to the engine's own question (a browser nobody allowed through the first card) also allows the app in Desktop. Under `look` Desktop's ordinary app card is the only card, under `act` too. *Not now* refuses the action and grants neither side; taking the browser back in Desktop (conversation details) asks again on both sides: Desktop sends the engine `namzu/session/revoke-browser` (`{ sessionId, app }`, optional group `browserRevoke`, answered `{ revoked }`) so the engine drops its own grant too. Cards still open when a reply is stopped are forgotten with it. There is no other revoke row yet; the grant ends with the conversation. With nobody to ask when the conversation starts (no question channel), the tool and the prompt say look-only.
+
+**Default - Ask me** prompts for approval when Namzu first tries to click or type in the browser.
+Select *Allow for this conversation* on the browser-window card. After typing “allow” in chat or
+approving the ordinary app card to look at the browser, you still need to answer the browser-window
+card. If Desktop cannot display it, Namzu reports that the question went unanswered. Send a new
+message to try again. A *Not now* answer also allows a fresh request on a later turn.
 
 What still asks, with or without the grant: Namzu is told to ask, and the engine enforces only part of it. The tool refuses `type_text` while the focused control of the latest `ui_snapshot` is a password field, and `ui_act set_value` on one, in a browser; the rest is the model's guidance and the review cards, and `auto` or `bypass` do not add a per-click question. The tool treats a key or control named like deleting, sending,
 posting, publishing, submitting, paying, accepting or agreeing, confirming, or a password, passcode or card number as
@@ -53,9 +61,16 @@ stop and ask before it types into a password field, submits payment or personal 
 accepts terms or changes organisation-wide admin settings. A denied app (`deniedApps`) stays off limits whatever
 this says.
 
-When an action on a browser window is refused or not granted yet, the tool result gives the model three ways forward to
-offer in plain words: allow it for this conversation (or, under `look`, change *Browser windows* in Settings);
-continue in Namzu's own browser, where you sign in once; or you click while Namzu guides from screenshots.
+### Which route acts in your window
+
+Once you allow a window, the action is done in that window; it is never refused. If the browser tool
+is attached to that same window (a host that can say so provides `browserAttachedToWindow`), the tool declines
+the computer input and says to use the browser tool there, without asking you a second time. Otherwise
+`computer_use` clicks, types and scrolls in the window you allowed, and the model says which route it used. Loading the
+browser tools does not change the target: the model keeps the window id. A tab list that shows only Namzu's own
+profile (`about:blank`) is not a match for your window. Under `look`, the refusal names the setting it
+checked and that you can change *Browser windows* to *Ask me*, or click yourself while Namzu guides from
+screenshots; a *Not now* is the one refusal that stands.
 
 ## What `enabled` does
 
@@ -122,6 +137,9 @@ request is not served from the prompt cache.
 
 The *Share your screen* box and the confirmation when you turn the switch on are unchanged.
 
+An empty user settings document can receive the switch even if it contains a YAML document marker
+or an explicit `null`. Saving keeps any comments in the file.
+
 ### What the model is told
 
 In a surface that offers the tool, the environment block carries one fixed line: computer use is a switch
@@ -141,6 +159,7 @@ a scheduled run or `drain`, a Pal, or a model that cannot read images) gives the
 on by itself:
 
 - Only *Turn on* writes `computerUse.enabled: true`, and only into your own user file. The whole config is then read back; if a project, profile or managed layer sets it itself and keeps it off, the model is told which one.
+- When the file cannot be written, the card's answer is a plain refusal that names the reason and the step, never a blank one. On Windows the write makes the folder and the temporary file private to your account and proves it, then replaces `config.yaml` by rename. Windows not answering (a slow disk, a security tool) is asked again twice before giving up; a file another program is holding (a cloud-sync folder such as OneDrive, an antivirus scan, an editor) is waited out for a moment, and a read-only mark on the old file is cleared once. When another account has access that Namzu cannot remove, the refusal says so and names the way out (ask an administrator, or point `NAMZU_HOME` at a folder inside your own profile). The write path is `writePrivateUserConfigWith` in `packages/cli/src/config/user-config.ts`, and its tests (`user-config-windows.test.ts`) replace each Windows step so every failure runs on Linux.
 - A managed file that holds the switch off wins before anything is asked: no card, nothing written, and the model tells you it is your organisation's setting.
 - *Not now* (or skipping the card) is kept for the conversation; asking again is refused.
 - After a yes the `computer_use` tool appears from your next message, as for any flip of the switch, and the request tool leaves the list.
@@ -177,7 +196,7 @@ call in a listed app before the tool refuses it. On a computer whose host cannot
 would land in (a pixel-only display), a non-empty list stops the acting calls altogether, because the
 tool cannot check them.
 
-The tool also keeps to a tier per kind of app regardless of this list: browser windows are looked at only,
+The tool also keeps to a tier per kind of app regardless of this list: browser windows are looked at only until you allow the window,
 terminals and editors are clicked but not typed into
 ([Application tiers](../sdk/computer-actions.md#application-tiers)). The list is the person's own override on top.
 
@@ -195,3 +214,21 @@ Namzu never hides, minimises or covers another app while it works. The only thin
 cursor and border overlay. After a burst of work that needed the foreground it puts the window and the
 pointer you had back, which always happens and has no switch. So there is nothing for an *Unhide apps
 when it finishes* row to switch, and it is not offered.
+
+## Backend diagnostics and timings
+
+On Windows, `namzu doctor` probes the available computer-use backend and reports
+its name, version if available, window input, controls, region capture and any
+fallback reason. The probe uses the drivers already available on disk. The
+terminal announces a fallback when computer use starts. Desktop shows backend
+details in the Session panel after the session uses the computer.
+
+`computerUse.timings` defaults to `true`. It adds a short timing summary to the
+operator's tool report. Set it to `false` to hide the summary. The model's
+result has the same content either way.
+
+For saved sessions, `computer-use.jsonl` in the session directory contains
+one timing record per executed call. The log also records the backend and
+whether it was a fallback when known. Timing collection continues when the
+summary is hidden. [Backend and stage timings](../sdk/computer-use-host.md#backend-and-stage-timings)
+describes the fields.

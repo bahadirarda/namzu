@@ -130,4 +130,32 @@ export const ALLOWED = [
 		reason:
 			"The flow that starts a computer which cannot start (NAMZU_E2E_PAL_COMPUTER=fake-fails) checks the row says so with Details and Try again; the refusal reaches the page as this rejection, which is what it must do.",
 	},
+	{
+		source: "main",
+		files: ["ux-plan-approval.test.mjs"],
+		pattern: /Error occurred in handler for 'namzu:readProjectFile': ProjectPathError: That path is not inside this project\./,
+		reason:
+			"The model writes its plan to the session's plan file, which lives outside the project; the file view offers to open that write, the read is refused by design and the view shows the plain refusal. The flow checks the plan card, not that view.",
+	},
+	{
+		source: "main",
+		files: ["model-next-message.test.mjs"],
+		pattern: /Error occurred in handler for 'namzu:selectProvider': Error: This provider is not configured\. Set it up in Namzu first\./,
+		reason:
+			"The flow withdraws the chosen route between the model list and the next send to check the pick stays visible with the reason and the message stays in the box; the refusal reaches the page as this rejection, which is what it must do.",
+	},
+	{
+		source: "main",
+		files: ["ux-tool-result-views.test.mjs"],
+		pattern: /Error occurred in handler for 'namzu:readToolImage': Error: Fixture refused the read/,
+		reason:
+			"The flow makes the host refuse every picture read on purpose, to check each thumbnail offers Try again and loads once the refusal is lifted; the refusal reaches the page as this rejection, which is what it must do.",
+	},
+	{
+		source: "main",
+		files: ["ux-tool-result-views.test.mjs"],
+		pattern: /ERROR:ui\/gfx\/x\/atom_cache\.cc.*application\/vnd\.portal\.(filetransfer|files)/,
+		reason:
+			"Copying a picture puts it on the X clipboard; a bare Xvfb has no desktop portal, so the toolkit reports its portal file-transfer types as unknown atoms. Environment, not the app.",
+	},
 ];

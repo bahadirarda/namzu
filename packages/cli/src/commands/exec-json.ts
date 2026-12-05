@@ -42,6 +42,8 @@
  *   headlessly, a provider id that is not a provider.
  * - **A turn that started and failed → `0`.** Unchanged: that is an outcome to
  *   render, and possibly to retry.
+ * - **A requested skill is unavailable → `64`.** The host reads the skill error.
+ * - **The preferences file could not be loaded → `78`.** The host reads the file diagnostic.
  * - **Not now → `75`.** The conversation already has an active turn — a
  *   paused one waiting on a decision or a drain, or one another process is
  *   running — so this turn was not begun. The event is
@@ -62,6 +64,7 @@
  * asked for rather than achieving it.
  */
 
+import { addAbortSignal } from 'node:stream'
 import {
 	type Message,
 	type SessionId,
@@ -86,9 +89,10 @@ const EXIT_TURN_IN_PROGRESS = 75
 
 import { pendingProjectMcpServers } from '../config/load.js'
 import { resolveTrustedProjectContext } from '../config/trusted-project-context.js'
-import { EXIT_FAIL, EXIT_OK, EXIT_UNTRUSTED } from '../exit-codes.js'
+import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_OK, EXIT_UNTRUSTED, EXIT_USAGE } from '../exit-codes.js'
 import { pendingServersMessage } from '../integrations/mcp/project-approval.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
+import { PreferencesError } from '../integrations/providers/preferences.js'
 import {
 	closeSessions,
 	loadConversation,
@@ -126,6 +130,7 @@ import {
 	buildGate,
 	launchMcpServers,
 	loadSkillsContext,
+	missingSkillMessage,
 	resolveAddDirs,
 	resolveWorkingDirectory,
 	unknownOptionMessage,
@@ -160,7 +165,7 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
  * before the stream starts (a flag the parser rejects) speaks the same way.
  */
 export function writeJsonLine(o: unknown): void {
-	process.stdout.write(`${JSON.stringify(o)}\n`)
+	if (process.stdout.writable) process.stdout.write(`${JSON.stringify(o)}\n`)
 }
 
 /**
@@ -203,6 +208,8 @@ export async function execJson(
 	termination: TerminationHandling,
 	flags: ExecFlags,
 	structuredOutput: StructuredOutputConfig | { readonly error: string } | undefined,
+	turnAbort: AbortController,
+	onTurnStart: () => void,
 ): Promise<number> {
 	let ctx = bootstrapCtx
 	const write = writeJsonLine
@@ -280,7 +287,9 @@ export async function execJson(
 	if (streamed && flags.rest.length > 0)
 		return fail('streamed input takes its prompts from stdin, not arguments')
 	if (streamed && process.stdin.isTTY) return fail('streamed input requires a pipe on stdin')
-	const inputs = streamed ? streamUserInput(process.stdin) : undefined
+	const inputs = streamed
+		? streamUserInput(addAbortSignal(turnAbort.signal, process.stdin))
+		: undefined
 	let prompt = flags.rest.join(' ').trim()
 	try {
 		if (inputs) prompt = (await inputs.next()).value ?? ''
@@ -319,7 +328,7 @@ export async function execJson(
 		return EXIT_UNTRUSTED
 	}
 	const cwd = trust.cwd
-	const addDirs = resolveAddDirs(flags.addDirs, cwd)
+	const addDirs = resolveAddDirs(flags.addDirs, cwd, bootstrapCtx.launchCwd)
 	if ('error' in addDirs) return fail(addDirs.error)
 	ctx = resolveTrustedProjectContext(bootstrapCtx, cwd)
 	const mcpServers = launchMcpServers(
@@ -327,6 +336,8 @@ export async function execJson(
 		flags.mcpConfigs,
 		flags.strictMcpConfig,
 		ctx.config.plugins?.disableLaunchSources === true,
+		flags.strictConfig,
+		bootstrapCtx.launchCwd,
 	)
 	if ('error' in mcpServers) return fail(mcpServers.error)
 	// See exec.ts: nobody can be asked here, so say once that project servers are waiting.
@@ -346,6 +357,16 @@ export async function execJson(
 	})
 	if (expansion.kind === 'refused') {
 		return expansion.fixable ? fail(expansion.reason) : refuse(expansion.reason)
+	}
+	const { prompt: extraSystem, missing } = await loadSkillsContext(
+		cwd,
+		flags.skills,
+		ctx.config.skills,
+	)
+	if (missing.length > 0) {
+		for (const skill of missing) write({ kind: 'error', message: missingSkillMessage(skill) })
+		write({ kind: 'done' })
+		return EXIT_USAGE
 	}
 	const finalPrompt = expansion.kind === 'expanded' ? expansion.prompt : prompt
 
@@ -427,7 +448,16 @@ export async function execJson(
 		'exec_setup.agent_import',
 		() => import('../tui/agent.js'),
 	)
-	const probe = await probeAgentSession()
+	let probe: Awaited<ReturnType<typeof probeAgentSession>>
+	try {
+		probe = await probeAgentSession()
+	} catch (error) {
+		if (!(error instanceof PreferencesError)) throw error
+		if (cli) closeSessions(cli)
+		write({ kind: 'error', message: error.message })
+		write({ kind: 'done' })
+		return EXIT_BAD_CONFIG
+	}
 	let prefs = probe.preferences ?? defaultPrefs(probe.detected)
 	if (!prefs) {
 		// Nothing detected and nothing configured. `--provider` cannot conjure a
@@ -443,7 +473,7 @@ export async function execJson(
 	prefs = launched
 	// The appended instructions, the tool lists and the fallback chain, as the
 	// printing mode reads them.
-	const run = resolveRunFlags(flags, prefs)
+	const run = resolveRunFlags(flags, prefs, bootstrapCtx.launchCwd)
 	if ('error' in run) return fail(run.error)
 	prefs = run.prefs
 
@@ -588,8 +618,14 @@ export async function execJson(
 		write({ kind: 'notice', message: notice })
 	}
 	const reportedMcpDiscoveries = new Set<string>()
+	const reportMcpNotice = (message: string) => {
+		if (reportedMcpDiscoveries.has(message)) return
+		reportedMcpDiscoveries.add(message)
+		write({ kind: 'notice', message })
+	}
 	const reportMcpDiscoveries = () => {
 		for (const server of session.mcpStatus?.().connected ?? session.mcpConnected) {
+			for (const warning of server.nameWarnings ?? []) reportMcpNotice(warning)
 			const notices = [
 				...(server.drift?.added.map((name) => `tool added: ${name}`) ?? []),
 				...(server.drift?.removed.map((name) => `tool removed: ${name}`) ?? []),
@@ -599,12 +635,7 @@ export async function execJson(
 					(item) => `${item.kind} name refused by policy: ${item.name} (${item.reason})`,
 				) ?? []),
 			]
-			for (const detail of notices) {
-				const message = `tool server "${server.name}": ${detail}`
-				if (reportedMcpDiscoveries.has(message)) continue
-				reportedMcpDiscoveries.add(message)
-				write({ kind: 'notice', message })
-			}
+			for (const detail of notices) reportMcpNotice(`tool server "${server.name}": ${detail}`)
 		}
 	}
 	reportMcpDiscoveries()
@@ -623,10 +654,6 @@ export async function execJson(
 		[...flags.skills, ...(expansion.kind === 'expanded' ? [expansion.name] : [])],
 		(line) => cliLogger().warn(line),
 	)
-
-	// --skills <a,b,c>: load the named skills' bodies and inject them as the
-	// turn's extra system context (the same channel the TUI's /skill uses).
-	const extraSystem = await loadSkillsContext(cwd, flags.skills, ctx.config.skills)
 
 	// The shell commands a skill or a command holds run now, while its text loads, under the
 	// session's permission rules. Nobody can be asked here, so a command no rule allows fails the
@@ -669,7 +696,6 @@ export async function execJson(
 	// turn: mid-flight it is left interrupted; once the turn has settled (the
 	// session still closing, a slow `session_end` hook) it is recorded, and
 	// the `done` is the turn's own.
-	const turnAbort = new AbortController()
 	let stopped = false
 	/** Once the turn has settled: the stream's last line, and what a signal then says. */
 	let settled: { readonly last: object; readonly state: string } | undefined
@@ -743,13 +769,18 @@ export async function execJson(
 		// this turn starts in its place (see `closeUncheckpointedTurn`).
 		for (let closedDead = false; ; ) {
 			let retry = false
+			let failed: string | undefined
+			let done: Extract<AgentEvent, { kind: 'done' }> | undefined
+			onTurnStart()
 			for await (const event of session.send(turn, {
 				...turnOptions,
 				...(typedInput !== undefined ? { typedInput } : {}),
 				...(limits ? { limits } : {}),
 			})) {
-				if (stopped) continue
-				if (event.kind === 'usage') openTurnUsd = event.cost.totalCost
+				if (stopped || turnAbort.signal.aborted) continue
+				const treeCost = 'budget' in event ? event.budget?.treeCost : undefined
+				if (treeCost) openTurnUsd = treeCost.totalCost
+				else if (event.kind === 'usage') openTurnUsd = event.cost.totalCost
 				if ('budget' in event && event.budget) budget = event.budget
 				if (event.kind === 'paused') paused = event
 				if (event.kind === 'error' && event.turnInProgress) {
@@ -769,10 +800,24 @@ export async function execJson(
 					}
 					busy = dead
 					writeRun({ ...event, code: 'turn_in_progress' })
-				} else if (event.kind === 'done') terminalEvent = event
-				else writeRun(event)
+				} else if (event.kind === 'done') done = event
+				else {
+					if (event.kind === 'error') failed = event.message
+					writeRun(event)
+				}
 			}
-			if (!retry) return
+			if (!retry) {
+				if (done) terminalEvent = done
+				else if (failed !== undefined && !paused && !busy) {
+					terminalEvent = {
+						kind: 'done',
+						stopReason: 'error',
+						...(!structuredOutput ? { text: failed } : {}),
+						...(conversationId ? { sessionId: conversationId } : {}),
+					}
+				}
+				return
+			}
 		}
 	}
 	try {
@@ -789,7 +834,11 @@ export async function execJson(
 			)
 			for (
 				let rounds = 0;
-				(watch || monitorWatch) && !stopped && !paused && !busy && rounds < MAX_REPORT_TURNS;
+				(watch || monitorWatch) &&
+				!turnAbort.signal.aborted &&
+				!paused &&
+				!busy &&
+				rounds < MAX_REPORT_TURNS;
 				rounds += 1
 			) {
 				const workflowReport = watch
@@ -798,10 +847,14 @@ export async function execJson(
 							...(ctx.config.limits?.timeoutMs ? { timeoutMs: ctx.config.limits.timeoutMs } : {}),
 						})
 					: undefined
-				const monitorReport = stopped
+				const monitorReport = turnAbort.signal.aborted
 					? undefined
 					: await monitorWatch?.report({ signal: turnAbort.signal })
-				if (stopped || (workflowReport === undefined && monitorReport === undefined)) break
+				if (
+					turnAbort.signal.aborted ||
+					(workflowReport === undefined && monitorReport === undefined)
+				)
+					break
 				closedTurnsUsd += openTurnUsd
 				openTurnUsd = 0
 				if (spendLimitUsd > 0 && closedTurnsUsd >= spendLimitUsd) break
@@ -817,7 +870,7 @@ export async function execJson(
 					spendLimitUsd > 0 ? { costLimitUsd: spendLimitUsd - closedTurnsUsd } : undefined,
 				)
 			}
-			if (!inputs || stopped || paused || busy) break
+			if (!inputs || turnAbort.signal.aborted || paused || busy) break
 			reportMcpDiscoveries()
 			writeRun({
 				...(terminalEvent ?? { kind: 'done' }),
@@ -901,7 +954,7 @@ export async function execJson(
 		}
 		await session.close()
 		if (cli) closeSessions(cli)
-		if (stopped) return EXIT_OK
+		if (turnAbort.signal.aborted) return EXIT_OK
 		ended = true
 		return fail(message)
 	}

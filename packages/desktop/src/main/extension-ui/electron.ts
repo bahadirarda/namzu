@@ -21,8 +21,14 @@ import { watchWindow } from './window-guard.js'
  */
 
 /** Must be called before the app is ready: the scheme a page is served from. */
-export function registerExtensionScheme(): void {
-	protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { ...SCHEME_PRIVILEGES } }])
+export function registerExtensionScheme(
+	others: { scheme: string; privileges: Electron.Privileges }[] = [],
+): void {
+	// Electron takes this call once, so every scheme of the app is named in it.
+	protocol.registerSchemesAsPrivileged([
+		{ scheme: SCHEME, privileges: { ...SCHEME_PRIVILEGES } },
+		...others,
+	])
 }
 
 interface Native extends NativeView {

@@ -74,7 +74,10 @@ const tools = toolset('browser', createBrowserTools(host))
 
 ### Page dialogs
 
-A page's own alert, confirm or prompt pauses the page, and the result of the call that opened it says so. The model reads it in a snapshot, then answers with `browser_act dialog`: `accept: true` goes ahead (a prompt takes `promptText`, an empty answer when omitted), `accept: false` cancels. A prompt that asks for a password, passcode or one-time code is not answered with text; the call is refused, says nothing was typed, and the dialog stays open to be dismissed. A second dialog while one is held is dismissed. The answer is an ordinary `browser_act`, so the site levels apply to it as to any other action.
+A page's own alert, confirm or prompt pauses the page. The action result carries `dialog: { type, message }` as soon as the host observes the dialog, even if the browser is still waiting for the input command to finish. The model sees the message as untrusted page text and answers with `browser_act dialog`: `accept: true` goes ahead (a prompt takes `promptText`, an empty answer when omitted), `accept: false` cancels. A prompt that asks for a password, passcode or one-time code is not answered with text; the call is refused, says nothing was typed, and the dialog stays open to be dismissed. A second dialog while one is held is dismissed. The answer is an ordinary `browser_act`, so the site levels apply to it as to any other action.
+
+The effect reports input dispatch, a committed main-frame navigation when observed, and whether a dialog is pending or the settle window ended with the page quiet or still changing. Answer a pending dialog before continuing. For a page that is still changing, use `wait_for` with `stable` and read a fresh snapshot. An action that already dispatched input is never replayed automatically.
+
 
 ### Reaching the element
 
@@ -158,7 +161,7 @@ interface BrowserHost {
 }
 ```
 
-- `act` compares `action.origin` with the live origin of the page it is about to act on, immediately before acting, and throws a `browser_origin_mismatch` shape without acting when they differ, unless the site rules put both origins at the level that needs no review (`act`): then it acts on the live page and reports `The page is now at X, not Y` in the result's `message`. That is what binds an approval of "click Place order on shop.example.com" to that site after a redirect.
+- `act` checks that `action.origin` matches the live origin. A mismatch returns `browser_origin_mismatch` before dispatch, even if both sites allow actions. Take a fresh snapshot after a redirect and copy its origin. An element ref must come from a snapshot of the active tab and current navigation. Before dispatch, the host checks that it still has the role and accessible name the snapshot showed.
 - `capabilities.unavailableReason` keeps both tools mounted, says why in their descriptions and refuses every call with it. `screenshot: false`, `upload: false` and `supportedActions` remove actions from the model schema and refuse them before the host is called.
 - `upload` paths are resolved by the tool against the turn's roots, following links, as the file tools resolve them (`pathArgument: 'path'`, so a path outside the roots becomes a review where the host enables that). The host receives the resolved absolute path.
 

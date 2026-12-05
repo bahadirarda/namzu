@@ -62,7 +62,12 @@ export type ToolCallView =
 			readonly after: string
 	  }
 	/** A command and what it printed. */
-	| { readonly kind: 'terminal'; readonly command?: string; readonly output: string }
+	| {
+			readonly kind: 'terminal'
+			readonly command?: string
+			readonly output: string
+			readonly paneFallback?: { readonly reason: string }
+	  }
 
 /**
  * A bounded window onto a block of text: the first lines, the last lines, and
@@ -132,6 +137,12 @@ export type ToolFailureReason =
  */
 export type ToolFacts =
 	| {
+			readonly kind: 'delegate'
+			readonly description?: string
+			readonly childSessionId?: string
+			readonly childStatus?: import('../agent/task.js').AgentTaskState
+	  }
+	| {
 			readonly kind: 'command'
 			/** The command line, on the call. */
 			readonly command?: string
@@ -173,6 +184,7 @@ export type ToolFacts =
 	  }
 	| {
 			readonly kind: 'search'
+			readonly sample?: readonly SearchMatch[]
 			readonly pattern: string
 			readonly path?: string
 			readonly matches?: number
@@ -186,6 +198,7 @@ export type ToolFacts =
 	  }
 	| {
 			readonly kind: 'list'
+			readonly sample?: readonly SearchMatch[]
 			readonly pattern: string
 			readonly path?: string
 			readonly count?: number
@@ -281,4 +294,11 @@ export type ToolResultView = ToolCallView
 export interface ToolPresentation<TInput = unknown> {
 	presentCall?(input: TInput): ToolCallView | undefined
 	presentResult?(input: TInput, result: ToolResult): ToolResultView | undefined
+}
+
+/** A project-relative file and, for content matches, its location and preview. */
+export interface SearchMatch {
+	readonly path: string
+	readonly line?: number
+	readonly text?: string
 }

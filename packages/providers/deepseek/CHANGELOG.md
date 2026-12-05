@@ -1,5 +1,25 @@
 # @namzu/deepseek
 
+## 2.5.5
+
+### Patch Changes
+
+- cc5568e: A stream that goes silent after its first events no longer hangs until the turn watchdog fires. The driver's `timeout` (ten minutes when unset) now also bounds the silence between events; on expiry the request is aborted and fails as a retryable network error. Nothing to do unless a model legitimately stays silent longer: raise `timeout`.
+
+## 2.5.4
+
+### Patch Changes
+
+- ef4d812: A working event stream sent under a media type other than `text/event-stream`, or with none, was refused with "the endpoint did not return an event stream", so every message through such a gateway or subscription route failed. These drivers now read the stream when the media type is anything else and the body opens like an event stream (after any blank space or byte-order mark, a field or a comment line). A sign-in page or a JSON error is still refused before anything is parsed, the message now names the media type it came with, and the body is never echoed. A response labelled `text/event-stream` is read as before. Nothing to change on your side.
+
+## 2.5.3
+
+### Patch Changes
+
+- daf0a0a: Streaming drivers preserve caller cancellation and report unexpected response media types without retrying. Rate-limit frames are classified as throttling, and malformed JSON fails without exposing frame contents. The OpenAI and DeepSeek timeout covers response start, and callers can pass an abort signal to stop an open stream.
+
+  The Google driver accepts the documented thinking levels for Gemini 3.1 Pro and the newer Flash models. The LM Studio driver reports listing connection failures and its setup example registers the local driver. The Zen install command uses Zod 4.
+
 ## 2.5.2
 
 ### Patch Changes

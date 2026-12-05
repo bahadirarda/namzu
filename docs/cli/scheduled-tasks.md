@@ -10,7 +10,7 @@ generated: { by: process:claude-code, at: 2026-09-23T00:00:00Z }
 
 # Scheduled tasks
 
-A scheduled job runs later while namzu is closed: every night at
+A scheduled job runs later: every night at
 03:00, every 30 minutes, once tomorrow at 09:00. An `agent` run opens a
 conversation you can `/resume`; a pure `script` run uses no model or session.
 Each run gets a line in the job's history and may send a desktop notification.
@@ -22,9 +22,10 @@ A model run uses the permission set you wrote down when you created it, and a
 call that set does not allow **waits for you or is refused — it is never
 approved on its own**.
 
-Jobs are run by one small scheduler process per `NAMZU_HOME`, installed once as a
-user service. [The scheduler service](scheduler-service.md) covers installing it
-on Linux, macOS, Windows and WSL.
+[Desktop](desktop-scheduled.md) runs jobs while Namzu is open, including in the tray.
+For jobs to run while Desktop is closed, or on a machine using only the CLI, set up
+[the scheduler service](scheduler-service.md) on Linux, macOS, Windows or WSL.
+One scheduler owns each `NAMZU_HOME` at a time.
 
 ```sh
 namzu schedule service install
@@ -255,6 +256,14 @@ iteration.
 prompt for `agent`/`script+agent` or a script for `script`/`script+agent`;
 there is no default permission set.
 
+On add and edit, `--script`, `--script-file`, `--shell` and
+`--script-timeout` require the resulting job to be `script` or
+`script+agent`. An agent job with one of these flags exits with code 64.
+Schedule commands with a fixed argument count, such as `add <name>`,
+`list` and `show <job>`, also exit with code 64 for extra arguments and
+name the unexpected input. Use `schedule note add <job> <text>` to leave
+a note for a job named `list` or `remove`.
+
 | Option | Meaning |
 |---|---|
 | `--prompt <text>` / `--prompt-file <file>` | What a model run is asked to do. Required for `agent` and `script+agent`; refused for a pure `script` job |
@@ -279,7 +288,7 @@ there is no default permission set.
 | `--model <provider>/<model>`, `--effort <level>` | Agent phase only, pinned at creation. The model defaults to your configured primary; a pure `script` job needs no model and rejects either flag |
 | `--token-budget <n>`, `--max-iterations <n>`, `--timeout 30m` | Per agent phase. The token budget defaults to `0` (unlimited); a positive value opts into a cumulative limit. The timeout defaults to 30 minutes and iterations to 50, or your configured `limits`. An explicit token `0` overrides a configured positive value. An iteration is one model call with its tool calls; below 10 iterations or a positive token budget below 50 000 the confirmation warns that a model run may stop unfinished, since every model call resends the whole prompt. They govern the agent phase of `script+agent`; pure `script` rejects these flags and uses `--script-timeout` for its wall clock. Older script jobs may still store agent budget fields, but they have no effect on execution. |
 | `--wait-for-provider 10m` | How long a model run waits out a provider pause before giving up; refused for a pure `script` job |
-| `--approval-ttl 7d` | How long a parked model run waits for you before it is abandoned; refused for a pure `script` job |
+| `--approval-ttl 7d` | How long a parked model run waits for you before it is abandoned. Must be greater than zero and is refused for a pure `script` job |
 | `--keep-sessions 20` | Completed-run sessions kept visible before older ones are archived; refused for a pure `script` job, which opens no session |
 | `--pause-after-failures 5` | Failed runs in a row before the job pauses itself (0: never); the count starts over when you resume, edit or confirm the job; `check-failed` counts as a failure, a `skipped` run does not |
 | `--add-dir <dir>` | Another directory the file tools may reach. On `edit` it joins the job's stored list; a `--permissions` that names no list (a preset, or a file without `additionalDirectories`) keeps the stored list, and a file that names one replaces it |
@@ -1310,6 +1319,14 @@ A run is an ordinary session titled `Scheduled: <job> · <time>`, so a run in pr
 
 ## Everything else
 
+`schedule list` warns when active jobs have no running scheduler. `schedule show`
+displays a one-time job in its saved time zone, or in the host zone for an older
+job saved without a zone, and shows a zero agent token budget as unlimited.
+Resuming a paused job that has never been confirmed tells you to confirm it first.
+
+A failed foreground `schedule run` exits 1. The script's own status remains
+in the run output and history. Invalid scheduling options exit 64.
+
 ```sh
 namzu schedule list [--json]              # jobs, next run, last result
 namzu schedule show <job> [--json]        # the job in full, rules and recent history
@@ -1325,6 +1342,10 @@ namzu schedule prune [--older-than 30d] [--delete] # old runs and their sessions
 namzu schedule service logs [<name>] [--follow] [--job <name>]
 namzu schedule service list                # installed schedulers: name, home, state
 ```
+
+Invalid duration and count values produce a one-line error that names the flag
+and value, then exit with code 64. For example, `--older-than` accepts `30d`
+and rejects `-1d`.
 
 Every job command above takes `--service <name>` (the `service` commands take the name
 as a word right after the verb instead) to act on the scheduler that service
@@ -1412,9 +1433,10 @@ notices on. Every optional value the model set to something other than what you
 would get by leaving it out — a time zone other than this machine's, a folder
 other than the session's, the sandbox, a budget, a visible browser window —
 is marked on the confirmation: `Chosen by the model, not the default: time
-zone America/New_York, not this machine's Europe/Istanbul`. When no scheduler is
-installed, the line that says the job was created also says it does not run
-until `namzu schedule service install`. The tool's `update` changes a job in place
+zone America/New_York, not this machine's Europe/Istanbul`. Desktop can show the proposal
+as soon as the job has been checked. The scheduler looks up the credential when the
+task runs. In the terminal, the creation message mentions `namzu schedule service install`
+when no service is installed. The tool's `update` changes a job in place
 the way `schedule edit` does: the confirmation starts with what changes
 (`Changed since it was last confirmed`, `-`/`+` lines), says `THE PERMISSIONS
 CHANGE` when the rules, `unmatched`, where it runs or the browser grant do,

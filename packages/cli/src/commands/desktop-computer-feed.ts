@@ -22,3 +22,7 @@ export interface ComputerFrameNotification {
 	/** Where a click landed, as fractions of the picture, when the call clicked. */
 	readonly point?: { readonly x: number; readonly y: number }
 }
+
+export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
+/** What the engine is waiting on between steps; the app shows it on the activity line. */
+export const ACTIVITY_NOTIFICATION = 'namzu/session/activity'

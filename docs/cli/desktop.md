@@ -13,6 +13,14 @@ The private `@namzu/desktop` application is a native operator preview. It uses
 providers, tools, MCP servers, plugins, policy and the kernel; the app does not
 import CLI code or create a second agent execution loop.
 
+## Delegated work
+
+A delegation row shows the child's latest activity while the parent waits.
+**Open transcript** opens the child's read-only transcript in the right pane.
+The transcript can also be opened after restarting Desktop. **Stop** cancels
+the selected child and leaves the parent's reply running. These controls
+require an engine that advertises the three delegated-work methods.
+
 ## Local Turkish speech
 
 **Settings ▸ Speech** (see [Settings](#settings)) offers Turkish playback through EMA Lightning
@@ -30,7 +38,9 @@ Before the download the page says what it does and how big it is and offers one 
 the switches, the language, the resources and measurements appear once the voice is installed, and only
 figures that were measured are shown (sizes read "33 MB"). While it downloads the row says one thing for the step it is on ("Preparing the voice engine…", then "Downloading the voice · 12 MB of 33 MB" with a progress bar, then "Checking the download…"); the installer reports bytes through `onProgress` and the service sends a new state only when the step or a whole percent changes. **Download voice** also turns the voice on when it finishes
 installing, because the click is the person's ask to use it. It explicitly installs an isolated
-Python environment below the profile's `local-speech/` directory. An installed
+Python environment below the profile's `local-speech/` directory. If setup fails
+after creating a runtime, cleanup checks containment against resolved paths,
+including when an ancestor of the voice folder is a symbolic link. An installed
 app uses the CPython it carries under `resources/python`; a development run needs
 Python 3.11–3.14 already available. Nothing is downloaded or loaded by opening
 the application or changing a preference. The model is pinned to the speech model host
@@ -83,6 +93,7 @@ the two numbers and the platform, written from what the staged command line answ
 packed, signed and published for the app to fetch is in
 [Desktop engine bundles](desktop-engine-bundles.md).
 
+Installer staging supports `win32-x64` and rejects other targets before writing output.
 The installer is a per-user NSIS setup built by `electron-builder`
 (`packages/desktop/electron-builder.yml`): no administrator prompt, installed to
 `%LOCALAPPDATA%\Programs\Namzu`, with a Start-menu entry and an uninstaller. The app is
@@ -186,8 +197,11 @@ The installed app is self-contained under `resources/`:
   addon's `package.json` is not unpacked (a worker thread cannot start from inside the archive), and, for
   `resources/cli`, when the engine's own chunks import a package the folder lacks. Bundled vendor chunks
   hold require strings no code path reaches (generated validators, a test runner's prompt helper), so for
-  the engine only a missing package counts, except the ones `ENGINE_KNOWN_ABSENT` names with a reason; the
-  staging machine's `check-staged-cli.mjs` remains the full engine check, and `packed-smoke.mjs` still
+  the engine only a missing package counts, except the ones `ENGINE_KNOWN_ABSENT` names with a reason.
+  The scan also recognizes native loaders that probe a fallback package and require it inside a
+  nested branch of the same try block, with a catch that records the failed attempt. A required
+  import elsewhere in the same file still needs the package. The staging machine's
+  `check-staged-cli.mjs` still checks for the target's native binding, and `packed-smoke.mjs` still
   starts it. The check also reads every `.node` and `.dll` outside the bundled Python and fails when one
   names a Visual C++ runtime DLL (`vcruntime140`, `msvcp140`, `vcomp`, `concrt`) that is not beside it,
   because a clean PC has none. Measured on the speech addon (`onnxruntime.dll`,
@@ -355,6 +369,29 @@ shutdown fails the update stays `ready` and nothing is installed; if the install
 to start after the runtime stopped, the app relaunches itself. Tabs, drafts and settings
 come back from the profile after the restart.
 
+Between the shutdown and `quitAndInstall` the app hands over (`beforeHandover`,
+`src/main/update-attempt.ts`): it writes `update-attempt.json` in the profile (`{from, to, at,
+sessions}`), copies (never moves) `desktop-settings.json`, `trusted-folders.json` and
+`terminal-tabs.json` into `update-snapshot/`, waits up to five seconds for every helper that runs
+from the install's `resources` folder (the engine, terminal shells, the Pal computer helper) to
+exit, ends the rest with `taskkill /F /T` and records `update_handover` with how many survived. A
+helper holding a file open is what makes the installer fail with "Failed to uninstall old
+application files", exit code -1, and leave the old version in place. After the app quits nothing
+of it is left to report that, so the next start reads the marker: a running version below `to`
+means the installer did not finish. The update is then `ready` again with "The installer could not
+replace the old files. Close other Namzu windows and retry." (the dialog's **Retry**), the downloaded
+installer stays in the cache, a diagnostic is written (`update_failed`, operation `installUpdate`),
+and **Retry** fetches the update again (the cached installer is reused when its checksum matches)
+before it restarts. A running version at or above `to` removes the marker and compares the number of
+conversations under the Namzu home with the count taken at the hand-over (`update_sessions_checked`);
+if it dropped, a dialog names the folder. The updater never changes conversations or settings.
+The installer side is `build/installer.nsh` (`nsis.include`): it ends programs left running from the
+previous install folder before any file is replaced and, when the old copy's uninstaller still fails,
+says so in plain words and keeps the data, instead of an error number. While installing, the dialog
+reads "Namzu closes while the update installs. Namzu will restart when installation finishes."
+`scripts/install-smoke-upgrade.ps1` upgrades over a copy with a file held open and checks that the
+installer fails readably and that the profile and the Namzu home are unchanged.
+
 When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
 the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
 "Update ready — restart to install"; one polite announcement when it first appears).
@@ -481,7 +518,7 @@ runs it.
 
 ### Computer use on this PC
 
-Desktop starts the engine as `namzu acp --desktop`; that mode answers consent questions (plugin install, marketplace add, MCP approval, settings writes) from what its stdio says, so it refuses to start in a process a running session started (the session-child marker), such as a model's own shell, and a session's shell command that runs it is refused before it starts by the command-line floor (a guard, not a sandbox: a detached process with a cleared environment is not seen, and on Windows and macOS clearing the marker alone is enough; see [Permission layers](permission-layers.md)). That path mounts the host `computer_use` tool, so an agent in a Desktop conversation can look at and drive this PC the way the terminal can (`packages/cli/src/commands/acp.ts`, `CliAcpRuntimeOptions.computerUse`). A plain `namzu acp` client gets it too when the person turned computer use on, with nobody to ask: anything that needs a person is refused at once (see [Computer use settings](computer-use-settings.md#every-entry-point-reads-it)). Nothing about the approvals changes: the first look at the screen in a conversation is asked about, every action still follows the conversation's permission mode, and the host's `Escape` stops it. A conversation with a Pal keeps the Pal's own computer behind the same tool name and does not also get the PC's. When this device cannot offer computer use (the helper did not start, or the provider cannot return images), the tool is listed with the reason and the agent says so when it is asked. When an application needs the real keyboard and mouse for a moment while you are using them, Desktop shows a card, "Let <app> use your keyboard and mouse for a moment?", with two answers, "Allow this app" and "Not now". It travels as the permission request `namzu acp` already sends (a call named `screen_moment`, marked `alwaysAsk`; `packages/cli/src/commands/acp-screen-question.ts`), so "Allow for this conversation" never answers it and the card offers no such choice: Desktop never answers it for you. A yes is remembered by the foreground ladder for that application until the conversation ends (`packages/computer-use/src/foreground/ladder.ts`), so the same application is not asked again, and another application is. Enter and Esc both say "not now" (you are probably typing), and only Ctrl+Enter or the button allows it. As in the terminal, the question has no timeout of its own: it stays until you answer or the reply stops; when nobody can answer (the connection fails) Namzu waits for a still moment instead, and a stopped reply counts as no. The retry of a paused reply does not carry this channel. This is separate from the Pal computer below.
+Desktop starts the engine as `namzu acp --desktop`. The assistant’s system prompt names Namzu Desktop as its host. In the transcript, delegated work is labeled with the task description when available. In this mode, the engine answers consent questions (plugin install, marketplace add, MCP approval, settings writes) from what its stdio says, so it refuses to start in a process a running session started (the session-child marker), such as a model's own shell, and a session's shell command that runs it is refused before it starts by the command-line floor (a guard, not a sandbox: a detached process with a cleared environment is not seen, and on Windows and macOS clearing the marker alone is enough; see [Permission layers](permission-layers.md)). That path mounts the host `computer_use` tool, so an agent in a Desktop conversation can look at and drive this PC the way the terminal can (`packages/cli/src/commands/acp.ts`, `CliAcpRuntimeOptions.computerUse`). A plain `namzu acp` client gets it too when the person turned computer use on, with nobody to ask: anything that needs a person is refused at once (see [Computer use settings](computer-use-settings.md#every-entry-point-reads-it)). Nothing about the approvals changes: the first look at the screen in a conversation is asked about, every action still follows the conversation's permission mode, and the host's `Escape` stops it. A conversation with a Pal keeps the Pal's own computer behind the same tool name and does not also get the PC's. When this device cannot offer computer use (the helper did not start, or the provider cannot return images), the tool is listed with the reason and the agent says so when it is asked. When an application needs the real keyboard and mouse for a moment while you are using them, Desktop shows a card, "Let <app> use your keyboard and mouse for a moment?", with two answers, "Allow this app" and "Not now". It travels as the permission request `namzu acp` already sends (a call named `screen_moment`, marked `alwaysAsk`; `packages/cli/src/commands/acp-screen-question.ts`), so "Allow for this conversation" never answers it and the card offers no such choice: Desktop never answers it for you. A yes is remembered by the foreground ladder for that application until the conversation ends (`packages/computer-use/src/foreground/ladder.ts`), so the same application is not asked again, and another application is. Enter and Esc both say "not now" (you are probably typing), and only Ctrl+Enter or the button allows it. As in the terminal, the question has no timeout of its own: it stays until you answer or the reply stops; when nobody can answer (the connection fails) Namzu waits for a still moment instead, and a stopped reply counts as no. The retry of a paused reply does not carry this channel. This is separate from the Pal computer below.
 
 #### One question per application, the working pill, and what the model saw
 
@@ -850,6 +887,21 @@ call `window.namzu.diagnostics()` to inspect the exact file paths and whether
 storage is available. This method is absent in the browser design preview.
 No log destination override is taken from the renderer.
 
+When the CLI host ends with a non-zero exit code, the connection error says so:
+`The Namzu connection closed: the host exited with code 1: <last lines it wrote>`. The
+tail is the last 300 characters of what the host wrote to stderr, with every absolute path
+replaced by `<path>`. It is still read as a dropped connection (`cli-disconnected`). The
+`cli_closed` record carries the exit code and a `namzu.desktop.detail` attribute: the program
+and its arguments, then the same scrubbed tail (a zero exit carries neither). The same text
+becomes the reason stored for an engine that was marked bad (`host failed (...)`, up to 300
+characters), and Settings shows it beside "it did not start". Other `cli_stderr` records still
+keep only a byte count.
+
+If the background host exits at once three times in a row, Desktop stops starting it for five
+minutes, records one `host_unavailable` event, and answers every request meanwhile with a
+sentence that gives the reason and says to open the log folder, update Namzu or reinstall it.
+A start that succeeds resets the count.
+
 Each NDJSON record has a fixed event/body, severity, timestamp, process
 instance and namespaced attributes. CLI request failures include the fixed
 method, connection and request correlation, numeric RPC code when supplied,
@@ -1051,12 +1103,12 @@ again on its next connect; see
 menu), the File menu, the welcome screen, the composer's
 project chooser and the command palette. **Start from scratch** has main create
 `Documents/Namzu/New project` (`New project 2`, `New project 3`… when the name is
-taken; the folder is made without `recursive`, so two windows cannot share one),
+taken; the folder is made without `recursive`, so two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a create that never registered its project is taken over so the numbering does not skip it, and a folder with anything else in it is passed over),
 run `git init` there when git is on the PATH (a missing or failing git never
 fails the creation), trust it (a folder main created is its own consent) and open
 it, and a one-line notice says where ("Created “New project” in ~/Documents/Namzu.", the
 home folder as `~`, a long middle cut with an ellipsis and the full path as the tooltip) with
-**Show in folder**. A failure reads "Couldn't create a new project: *message*". The
+**Show in folder**. When the project cannot be opened (the engine is away, say), the folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed create leaves nothing behind and the project list unchanged. A failure reads "Couldn't create a new project: *message*". The
 folder is named after its leaf. A project's **…** menu has **Rename project…**: it changes the name Namzu
 shows (kept in `project-names.json` in the profile folder, by folder path; an empty name brings the
 folder's own name back) and never the folder, so rename the folder itself in the file manager and use
@@ -1114,7 +1166,7 @@ Every error a person reads goes through one function, `plainError(error, context
 
 Picking a folder that is gone says "That folder no longer exists. Choose another folder." and opens no tab; a folder Namzu cannot read says so with the next step.
 
-Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.txt” is 6 MB. Choose a file under 3 MB.", "“bin.dat” can’t be attached. Namzu reads images and text files.", "You can attach up to 8 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
+Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.txt” is 6 MB. Text files can be up to 128 KB. Choose a smaller file.", "“bin.dat” can’t be attached. Namzu reads images and text files.", "You can attach up to 8 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
 
 A model or engine list read that a newer choice overtook is never an error and never leaves the model button on "Not available": the main process waits for the choice to settle and reads again against the current selection (`readCurrent`, `Operator.rereadCurrent`), a read whose connection was replaced runs once more against the new one, and a choice that a later choice replaced answers with what is selected now. The window has no message matching and no retry loop of its own.
 
@@ -1168,7 +1220,7 @@ Each conversation row carries at most one mark: a question or an approval waitin
 
 The icon count does not say that a conversation finished or stopped, so while no Namzu window is focused Desktop also shows one system notification (`Notification` from Electron, so the operating system's own do-not-disturb applies) for three events: a conversation needs an answer (an approval or a question), a turn finished, a turn stopped with an error. Nothing is shown while any Namzu window is focused, and a notification still waiting to be shown is dropped if a window is focused first. Where the system cannot show notifications (`Notification.isSupported()` is false) nothing happens and the icon count above is all there is.
 
-A notification holds the project's name as its title and one fixed sentence as its body: "A conversation needs your answer", "Finished" or "Stopped with an error". It never holds conversation text, a file name, a command or anything a model wrote; `src/main/system-notices.ts` builds the payload from the project name and those three sentences only, and a test asserts the payload's fields. There is no sound unless the sound switch is on. A conversation is announced at most once per event until you come back to a window (focusing one clears the memory and closes what is still showing), and events that arrive within three seconds of the first are folded per kind into one notification titled "Namzu" ("3 conversations finished", "2 conversations need your answer"). A second event of the same kind for a conversation that has already been announced is dropped without a word until you focus a window: a conversation that fails, is retried by someone else (a Pal or a scripted run) and fails again while you are away gets one notification, not two. Clicking a notification focuses the window that already has that conversation open (one showing it first, then one with it in a background tab), or else the focused window, or else the first, and opens the conversation (the first of a folded group); the main process sends that window a `show-conversation` event and the renderer opens the tab as a click on the sidebar row would. The renderer waits for the conversation list to load (and for a move in progress to finish) if the click arrives first, and if the conversation is not in the list it opens Home instead of doing nothing.
+A notification holds the project's name as its title and one fixed sentence as its body: "A conversation needs your answer", "Finished" or "Stopped with an error". The one exception is a single finished reply: its body is the reply's first 80 characters (`replyPreview` in `src/main/system-notices.ts`: one line, whitespace runs folded to a space, trimmed, an ellipsis when cut, cut by characters so an emoji is never split). A turn that ended with no reply text, such as a tool-only turn, keeps "Finished", and several conversations finishing together say "N conversations finished". A needs-your-answer or error notification never holds conversation text, a file name, a command or anything a model wrote, and a preview is only ever the reply's own opening words, shown while no Namzu window is focused. On Windows the app registers its identity (`com.cogitave.namzu`) so the toast is shown under Namzu. A test asserts the payload's fields. There is no sound unless the sound switch is on. A conversation is announced at most once per event until you come back to a window (focusing one clears the memory and closes what is still showing), and events that arrive within three seconds of the first are folded per kind into one notification titled "Namzu" ("3 conversations finished", "2 conversations need your answer"). A second event of the same kind for a conversation that has already been announced is dropped without a word until you focus a window: a conversation that fails, is retried by someone else (a Pal or a scripted run) and fails again while you are away gets one notification, not two. Clicking a notification focuses the window that already has that conversation open (one showing it first, then one with it in a background tab), or else the focused window, or else the first, and opens the conversation (the first of a folded group); the main process sends that window a `show-conversation` event and the renderer opens the tab as a click on the sidebar row would. The renderer waits for the conversation list to load (and for a move in progress to finish) if the click arrives first, and if the conversation is not in the list it opens Home instead of doing nothing.
 
 "Finished" is announced only for a turn that ran *Long response time* seconds or more (30 by default; measured by main from the turn starting to its ending); a turn you just watched end needs no banner. Every end that is not an error counts as finished, including a reply cut short by its length limit, a refusal or a forced finish; only a turn the person stopped is never announced. A failure is announced at any length. A Pal's conversation is background work: it follows the same rule only for "needs your answer" (unlike the icon count, which leaves Pals out), never for finished or failed. A conversation that was already waiting when the window lost focus is not announced again.
 
@@ -1196,7 +1248,9 @@ A conversation window spends 36 px on one bar (the same height as the strip of t
 
 **The read-out** is not in the bar: it sits at the right end of the row under the composer box (see the composer section below), from the same figures (`contextRingModel`, so the two cannot disagree) and with the same rule for when it shows: nothing is drawn until the engine has reported both a context size and a window.
 
-**The buttons** are the pane grid's: Session, a thin divider, Terminal, Changes, Browser, Files and "…" (View options), then the window buttons ([the top bar](#the-pane-grid)). The Changes button's accessible name says the file count ("Changes, 4 changed files, 35 added, 3 removed"), read from the same `changeTotals` as the result line and the pane. The title takes the room its text needs, with the "∨" right after it and the project's name after that; when the bar is too narrow the project's name shrinks first (and goes below 300 px of bar), then the title is cut with an ellipsis, and the buttons stay. The title is text until it is clicked: then it is a field (Enter saves, Esc puts the old name back, leaving the field saves, an empty name asks for the automatic title), and a "∨" button right after it, "More options for <title>", opens the conversation's menu (Open in, Rename, Fork, Copy, Pin, Mark as unread, Move to right pane, Move to new window, Archive: the sidebar's items in the sidebar's order).
+**The buttons** are the pane grid's: Session, a thin divider, Terminal, Changes, Browser, Files and "…" (View options), then the window buttons ([the top bar](#the-pane-grid)). The Changes button's accessible name says the file count ("Changes, 4 changed files, 35 added, 3 removed"), read from the same `changeTotals` as the result line and the pane. The title takes the room its text needs, with the "∨" right after it and the project's name after that; when the bar is too narrow the project's name shrinks first (and goes below 300 px of bar), then the title is cut with an ellipsis. When the conversation bar has less than 328 px available, View options stays in the header and lists the pane controls with their current open or closed state. The title is text until it is clicked: then it is a field (Enter saves, Esc puts the old name back, leaving the field saves, an empty name asks for the automatic title), and a "∨" button right after it, "More options for <title>", opens the conversation's menu (Open in, Rename, Fork, Copy, Pin, Mark as unread, Move to right pane, Move to new window, Archive: the sidebar's items in the sidebar's order).
+
+**Reopen closed tab** in the command palette (Ctrl+Shift+T, or Cmd+Shift+T on a Mac) restores the most recently closed conversation. Each window keeps up to 20 closed conversations across restarts. A tab returns to its original pane and position when the pane still exists, or opens in the focused pane. If the conversation is already open, Desktop focuses its tab, including in another window. Archived and removed conversations are skipped.
 
 **Conversation tabs** are hidden by default. **View > Show conversation tabs** (a checkbox), **Settings > Appearance > Show conversation tabs** and the command palette's **Show conversation tabs** / **Hide conversation tabs** switch them; the choice is `showConversationTabs` in `desktop-settings.json`, shared by the windows and by the menu's checkbox, and the window remembers the last answer for the first paint. With the switch on, the top of the window is as it was: the strip, in the same 36 px. The context read-out stays in the composer's row either way. A Pal's conversation always keeps the strip, because the Pal's computer is a tab in it.
 
@@ -1294,10 +1348,19 @@ What it holds, and where each value lives (one source of truth per value):
   sign in to *name* in a terminal" with **Open terminal** (the window remembers the engine's own
   "needs an account" error until the same engine connects without it; Namzu never runs an engine's
   login command to find out, because an unknown command could start a chat and spend tokens). A
-  check that could not finish names its cause: one note above the list, "Namzu can't reach the update server. Check your internet connection, then choose Check for updates.", with each installed program reading "Could not check", or
-  "*name* didn't answer when asked for its version". And
+  check that could not finish names its cause: one note above the list worded by what went wrong,
+  "Namzu can't reach the update server. Check your connection and choose Check for updates." when the
+  network failed (a timeout, no DNS, a reset) or "The update server answered with an error. Try
+  again later." when it answered with an error status or something that is not a release, followed
+  by "Last checked *time*." when an earlier check answered. The registry is asked up to three times
+  (about 1 s and 3 s apart) when the network failed or it answered 429 or a 5xx, and once for any
+  other answer. A failed check never erases the previous good answers: a program with a recent
+  answer keeps its state, one whose answer is older than a week reads "Newest known: *version*"
+  with "Last checked *time*" (it is not announced and does not raise a badge), and only a program
+  with no answer at all reads "Could not check" (or
+  "*name* didn't answer when asked for its version"). And
   *Download updates automatically* (default on; not drawn where the app cannot update itself). Where
-  the build carries a signing key, the row **Namzu engine** (what runs and where it came from, one
+  the build carries a signing key, the row **Namzu engine** (the engine version when known, its source, one
   sentence about the check, **Use this app's own engine**) and the switch *Keep the engine up to date*
   (default on; off means no request) follow, see [Desktop engine updates](desktop-engine-updates.md).
 - **Speech** — its subtitle says what the voice does, so the section itself says only the language
@@ -1331,6 +1394,16 @@ renderer API is `settings()`, `setSettings(patch)`, `desktopInfo()` and `openDat
 
 ## Connecting a provider
 
+To connect a local or self-hosted model server, open **Settings → Models →
+Add endpoint** and enter a name, base URL, wire format and model IDs. Add a
+credential if the server requires one. **Check** sends a short request using the
+first configured model and reports whether it answered, rejected the credential,
+or could not serve the request. The endpoint’s models appear in the model picker
+as soon as you save. Edits and removal affect new connections, and a live
+conversation keeps its existing connection. See
+[Named custom endpoints](model-profiles.md#named-custom-endpoints).
+
+
 Models work on first open when something usable is found, and the free Zen models are experimental, so Zen may refuse them. When the project connects, the CLI host looks at
 the computer (`discoverProviders`, the same discovery the terminal app runs) and the window starts on
 the best thing it found, in this order when nothing is saved: a sign-in Namzu already reuses (see
@@ -1359,8 +1432,17 @@ Settings ▸ Models the free tier is listed as "Free models, experimental. Zen m
 **Add key** and **Get a free key** (opens opencode.ai/zen). Zen may decline a free request; see
 [What a failed reply says](#what-a-failed-reply-says).
 
+Choose **Sign in** on a provider that offers it in **Settings ▸ Models**. Desktop opens
+your browser and shows what you need to finish. For a device code, copy the code and enter
+it in the browser. For a browser sign-in that returns a code or a finished address, paste
+it into the same provider row and choose **Finish sign-in**. The row shows the time left.
+Choose **Cancel** to stop the attempt or **Retry** to get a fresh one. When the provider
+connects, the row shows **Connected via sign-in**. New conversations can use it at once,
+and a running reply keeps its provider. External engines that manage their own accounts
+still give you their own terminal sign-in instructions.
+
 **Settings ▸ Models** lists every provider this build can drive, connected ones first. A row says in
-plain words how it is connected ("Connected with the key you saved", "…with your Codex sign-in",
+plain words how it is connected ("Connected with the key you saved", "Connected via sign-in",
 "…a key from your computer's settings"; the variable's name is only the status line's tooltip) and offers **Add key** or **Replace key**
 (a password-type field, focused, Esc cancels and returns focus to the button that opened it),
 **Check**, and **Remove key** for a key Namzu holds. A provider that signs in rather than takes a key
@@ -1387,6 +1469,15 @@ window, so the composer follows without a restart. The host methods are `namzu/p
 `save_key`, `remove_key`, `test` and `refresh`; a host without them reads "Update Namzu to connect
 providers here."
 
+## After a restart
+
+Quitting and opening Namzu keeps the chosen model. When the engine answers a model list, the
+message settings or the provider status with "not configured", Desktop asks it once, quietly, to look
+for credentials again (`namzu/providers/refresh`) and repeats the read; only a second failure reaches
+the screen. The banner "This model is not set up yet" is for a provider with no credential. A stored
+sign-in that could not be read says "Your sign-in could not be read right now. Choose Retry setup, or
+sign in again." See [Credentials](credentials.md#after-a-restart).
+
 ## What a failed reply says
 
 The runtime words its failures for engineers (status codes, receipts, accounting, vendor bodies). The
@@ -1403,6 +1494,7 @@ removed, key-shaped text hidden, at most 500 characters): `src/renderer/friendly
 | 408 / timeout | OpenAI took too long to answer. Try again. | Retry |
 | 413 | This message is too large for OpenAI. Shorten it or remove an attachment, then send again. | none |
 | 429, out of credit | Your OpenAI account is out of credit. Add credit in your OpenAI billing page, then send again. | Open model settings |
+| 429, usage credits required | This model requires usage credits. Add credits or choose another model. | Open model settings |
 | 429 | OpenAI asked Namzu to slow down… (and, while waiting, the countdown below) | Retry |
 | A reply with no usage or unreadable | OpenAI sent a reply Namzu couldn't read. Try again. | Retry |
 | 5xx | OpenAI had a problem on its side. Your message is saved. | Retry |
@@ -1533,6 +1625,19 @@ connection is back the line that said it was lost (the failure shown for a turn 
 and the banner's stale error) is cleared; a failed *first* open still shows the old full-pane
 "Couldn’t open this folder" with **Try again**.
 
+**Reconnect never clears the only diagnostic.** A reconnect (the banner's **Reconnect** or the page's
+**Try again**) that ends in the same failed state keeps the failure text on screen; the host stores that
+failure on the project instead of throwing, and the app reads it back. After a repeated failure the page
+adds "Still couldn’t connect" with the next step: restart the engine, update Namzu, or open the logs.
+When a saved tab's project failed to open, the app selects that project, so its own page with **Try
+again** is shown rather than a banner over another project; the tab restore runs again only after a
+reconnect that returned `ready`.
+
+**An engine stops answering.** Choose **Restart engine** in the project’s actions menu or on the
+notice shown when an engine request times out. If a reply is still running or a permission request
+is waiting for an answer, Namzu asks before stopping that work. **Keep working** cancels the
+restart. Only that project’s engine restarts, and its saved conversations remain available.
+
 **An engine that cannot start.** When Codex or `claude-code` does not answer, the banner names the
 engine ("… could not start. Check that it is installed on this computer and that you are signed in to it,
 then choose Retry setup."), the model button reads "… unavailable" (or "Sign in to Codex" when the engine reported no account)
@@ -1648,7 +1753,13 @@ recorded." (**Cmd+Shift+L** on macOS). The heading and message sit in a `div` wi
 `role="alert"` inside `main`, so the page keeps its landmark. The top 36 px is a drag strip. The
 colours follow the scheme main last heard from the renderer (`setWindowAppearance`), dark until
 then. The Reload link is `namzu-recovery://reload`, which `will-navigate` honours only while the
-card is showing; it starts the count again. Closing a window that shows the card, or whose
+card is showing; it starts the count again. **Restart without extensions** is also available
+only from the card. It restarts Namzu with `--safe-start` for one launch and shows
+“Namzu started without extensions.” Desktop skips extension pages and passes
+`NAMZU_DESKTOP_SAFE_START=1` to its CLI hosts. A host that supports safe start skips supervising
+installed extensions and serving their methods while keeping the core engine available.
+Saved extension choices and trust decisions carry through to the next normal launch.
+Extensions that already run independently at sign-in follow their own settings. Closing a window that shows the card, or whose
 process is gone, closes it at once rather than waiting for a page to acknowledge. The preload does not
 read the boot snapshot on a `data:` page.
 
@@ -1794,6 +1905,8 @@ does not approve host access. The [Pal execution boundary](pals.md#computer-setu
 retains configured denials, pause, takeover and current writer/control checks.
 
 The Home sidebar puts **Create your first Pal** directly below New conversation.
+The **Meet your Pal** title sits to the right of the window navigation buttons
+with the sidebar expanded or collapsed.
 After creation it lists each Pal followed by **New Pal**, under a **Pals**
 heading. Four or more Pals appear in a collapsible **Pals** group. A Pal's tab
 carries its own character instead of a chat bubble. Creating a Pal from an empty,
@@ -2303,7 +2416,7 @@ button with its badge and its announcement. Home is not repeated there, because 
 screen as the New conversation row; on the Settings and Customize pages, whose own sidebars have no such
 row, the foot also carries Home, so the way back is never lost. While the sidebar is collapsed
 (by the header's panel control, Ctrl/Cmd+B, a narrow window, or the Changes pane at 1280 px and
-below) the 48 px rail is drawn with Home in its header band (36 px) at the top, Search under it (the sidebar's magnifier, one 28 px button) and Settings in its foot (45 px, with the same line above it as the sidebar's foot) at the bottom; a control that had the
+below) the 48 px rail is drawn with a New conversation icon button in its header band (36 px) at the top, Search under it (the sidebar's magnifier, one 28 px button) and Settings in its foot (45 px, with the same line above it as the sidebar's foot) at the bottom; a control that had the
 focus when the rail and the foot swap keeps it. Opening or closing the sidebar moves the conversation by
 exactly the width that changes (288 px open, 48 px collapsed). In a window of 767 px or less the sidebar is an
 overlay beside the rail (its left edge is the rail's right edge, 48 px from the window's, and it is placed over the whole grid so it never starts a rail's width further in) that starts under the 36 px header band, so the band's menu, toggle, back, forward and title stay in view and reachable while it is open (the scrim leaves the band undimmed), and the foot is not drawn. The sidebar's header and the top bar's hairline end on
@@ -2390,7 +2503,7 @@ routes show their service glyphs; other remote or local routes use cloud or
 server symbols with the actual provider label.
 Home opens an ordinary blank composer, using the same ownership rules as New
 conversation. The sidebar control or
-Ctrl/Cmd+B toggles its list. On narrow windows the same control opens a drawer
+Cmd+B on macOS and Ctrl+B on other platforms toggle its list. On macOS, Control+B and Control+K retain their text-editing actions in the message box. On narrow windows the same control opens a drawer
 below the title bar. Compact conversation rows appear underneath their owning
 project groups. Group expansion is independent of project navigation, and opening a conversation
 reveals its owning group. Folder glyphs follow the actual open/closed state with
@@ -2439,10 +2552,8 @@ model trigger shows its small icon before the model name.
 
 The popup keeps one width in all three views (effort, models, engine), so a step never changes its
 shape; a heading that does not fit beside its controls wraps them under it, so the engine mark never
-covers "Choose a model". Wherever the Desktop | CLI switch is shown, one line under the heading says
-what the side in force means ("Desktop: you chat with this engine in this window." or "CLI: sending
-opens this engine in a terminal tab."). The provider column's icons carry their name as a tooltip
-and as their accessible name.
+covers "Choose a model". The caption under the Desktop | CLI switch explains when the terminal opens or why CLI is unavailable.
+The provider column's icons carry their name as a tooltip and as their accessible name.
 
 The model list is compact: 30px rows, 12px group headings, and a height of at most 60% of the window, scrolling inside. Its heading carries the engine chip and, on a long list, a search button (or the `/` key); there is no refresh button, no Retry button and no "Use a model ID" row. Opening the list re-reads a catalogue that failed or has gone stale (older than two minutes) once in the background, showing the last good list meanwhile; if that read fails the list shows one muted line, "Couldn’t load the model list. It will try again next time you open this." The list ends with the models; it has no "Current model" section for a model outside the visible list. The provider column marks the provider in use with a small dot, whichever provider's tab is open. GPT names written "GPT-5.6-Sol" by an API provider's catalogue read "GPT-5.6 Sol"; ids are unchanged. A Zen list shows its free models under a "Free" heading and the models with a stated non-zero price under an "API key" heading (a model with no published price follows under "Other models"); each catalogue row carries an optional `group: 'free' | 'key'`, set for Zen only and stored with the row in `model-lists.json` (an older stored row without it still reads). The headings use the 12px group-heading style, are not rows (arrow keys skip them), are read out as part of each row's name, and appear only when the list holds both groups: a list with only free models shows none, and one with only key models keeps the per-row "(API key)" note. Search keeps a heading only while a row under it still matches.
 
@@ -2467,23 +2578,58 @@ after the next message finishes.
 The right side of an ordinary conversation's header holds the pane buttons and "…" (View options); the
 conversation's actions are under the "∨" after the title. Returning to a blank project
 also closes the conversation detail pane. Pal conversations keep their own header.
+### In-app command shortcuts
+
+Open **Settings → Keyboard** to find a command by name, scope or key. Click
+its binding and press the new keys. **Clear** unbinds the command, **Reset**
+restores its defaults, and **Reset all shortcuts** restores all in-app
+bindings. Changes apply immediately and are kept across restarts. The
+command palette and menu and tooltip hints use the active bindings.
+
+| Command | Default |
+|---|---|
+| Command palette | Ctrl+K |
+| New conversation | Ctrl+N |
+| Toggle Terminal pane | Ctrl+' |
+| Toggle Browser pane | Ctrl+Shift+B |
+| Toggle Files pane | Ctrl+Shift+F |
+| Rename conversation | Ctrl+Alt+R |
+| Reopen closed tab | Ctrl+Shift+T (Cmd+Shift+T on macOS) |
+| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Open Settings | Ctrl+, |
+
+On macOS, the defaults that use the primary modifier use Command and Option
+in place of Ctrl and Alt. Tab cycling uses Control on every platform.
+When a key is already used in the same scope, Settings names the conflicting
+command. Different scopes can reuse keys, such as Enter in the composer and
+in an ended terminal. Shortcuts ignore AltGr and IME composition. Conversation
+actions such as Rename require focus outside a text field. The Keyboard
+section shows every available command and its current binding.
+
 The actions menu offers Rename… (Ctrl+Alt+R), Pin or Unpin (Ctrl+Alt+P), New side
 chat (Ctrl+Alt+S), Fork, Copy, Move to right pane, Move to new window and Archive…
 (Ctrl+Shift+A), with Cmd and Option on a Mac. One component draws it for the header
 and for each tab's "…" menu, so the two cannot drift; the tab menu adds Split down.
-Items show only what the conversation's engine supports: Rename, New side chat, Fork
-and Copy as Markdown are for Namzu-engine conversations, Pin and the rest work for
-Codex and the second external engine too, and a Pal tab offers only its move items. An item that
+New side chat, Fork and Copy as Markdown are for Namzu-engine conversations. Rename and Pin
+are also available for external engines. A Pal tab offers only its move items. An item that
 cannot run is shown dimmed with the reason as its tooltip (a running reply blocks
 Fork and Archive, queued messages, a pending approval and background work block
 Archive, and a pane holding one conversation cannot move it right). Shortcuts match
 the physical key and are ignored for AltGr (which many layouts, Turkish Q among them,
 report as Ctrl+Alt), during IME composition and while a dialog is open.
-Rename opens a dialog prefilled with the title; Enter saves, and an empty name
-restores the automatic title. Pinned conversations lead their project list and
+For an external engine, Rename saves a title in Desktop. The dialog starts with the current
+title. Enter saves, and an empty name restores the automatic title. Pinned conversations lead their project list and
 Recents with a small pin glyph after the title, and in the conversation's tab. Rename, Pin, Fork and Copy as Markdown also work on a sidebar row that has no open tab, because the app adopts the conversation first; only a tab held by another window refuses them. A chord with nothing to do (a Pal conversation, an action the engine lacks) is left to the system; a chord whose action is blocked announces the reason. Fork copies the history into a new conversation in
-the same project and opens it as a tab in this pane; New side chat does the same
-and then splits it to the right. Copy offers the last reply, the conversation as
+the same project and opens it as a tab in this pane. Use **Fork from here** beneath
+a prompt to copy only the history before it. The new tab opens with that prompt
+as a saved composer draft, and the original conversation stays intact. Wait for
+the reply to finish, clear queued messages and answer pending approvals before
+forking from a prompt. **New side chat**, also
+available as `/btw [question]` in an open Namzu conversation, opens a temporary
+panel beside the conversation, even while a reply is running. The small model
+uses a bounded excerpt of recent messages and can answer follow-up questions.
+Close the panel or press Esc to discard it. Side messages stay out of the
+sidebar and saved history. Copy offers the last reply, the conversation as
 Markdown (refused with a message above 4 MiB), the conversation ID and the project
 path, and confirms with a short "copied" toast. Archive keeps the confirmation
 "Archive this conversation?" with Cancel and Archive.
@@ -2516,7 +2662,10 @@ frame, with no fade, so the time and the buttons are never shown together and th
 title fades under them instead of moving. Archive acts at once when the host can restore a conversation and
 offers Undo in the toast; without a restore path it keeps the confirmation dialog. The full conversation menu
 (rename, pin, fork, copy, open in, move, archive) opens on right-click or with the context-menu key or
-Shift+F10 on a focused row. After the pointer rests on a row for 450 ms a card opens to the right of the
+Shift+F10 on a focused row. A name chosen while that conversation's reply is still running is kept by the host
+(`CliAcpRuntime.holdName`) and also written to `pending-session-names.json` in the Namzu home, then saved to the
+conversation when the reply ends, when the conversation closes or at the next start; the entry is removed only
+after the name was written, and a failed save is logged once. After the pointer rests on a row for 450 ms a card opens to the right of the
 sidebar with the full title, the relative time, the computer it runs on, the project folder and, when the
 project exposes one, the git branch. The branch comes from the cached project repository read, never a
 guess, and the line is left out when it is unknown or the head is detached. The card closes when the pointer
@@ -2553,7 +2702,7 @@ shells alone do not imply a running turn. The state area keeps a fixed width to
 avoid moving the truncated title; reduced motion leaves the running indicator
 visible without rotation. Errors remain visible.
 Search sits at the right of the sidebar brand header. Clicking it or pressing
-Ctrl/Cmd+K opens the same centred command
+Cmd+K on macOS and Ctrl+K on other platforms open the same centred command
 palette. It searches conversation titles and project names, and includes New
 conversation and Open folder actions. Arrow keys navigate while the search
 field retains focus; Enter activates the selected action. Escape and an outside
@@ -2564,8 +2713,10 @@ notice and Retry. Search does not start model work or resume sessions by itself.
 Search also looks inside conversations: once two or more characters have been typed and
 typing has paused, the palette asks each ready project's engine (`namzu/conversations/search`,
 below) for conversations whose replies or tool output contain the text, and a conversation
-that matches by what it said stays in the list with a one-line excerpt around the match under its
-title. Titles and project names still match at once, without waiting. The search covers what a
+that matches by what it said stays in the list with a one-line excerpt. The engine also finds titles
+and replies from conversations older than the Recents list. Titles and project names already in the
+palette still match at once, without waiting. Archived matches appear under **Archived**. Opening one
+shows its transcript with a disabled composer and a **Restore** button that returns it to Recents. The search covers what a
 reply said and what a tool returned; text typed by the person is not part of the engine's search
 index. A match inside a tool's output shows only "Found in what “read” returned", never the text,
 because that output can hold anything the tool read (a settings file, a key) and the list is one keystroke
@@ -2741,9 +2892,10 @@ No attribute is the value Namzu has always had. The rules are in `renderer/appea
 | Code font | `codeFont`: empty (Namzu's own) | A text box (saved on Enter or when it loses the focus; a name with anything but letters, digits, spaces and `. _ ( ) + & -` is refused with a line under the box; Escape puts the saved name back and leaves Settings open, and a second Escape closes it). Sets `--font-mono` and `--font-terminal` on the root to `"<name>", var(--font-mono-app)`, so code blocks, diffs, file views, tool output and the terminal use it. |
 | Code font size | `codeFontSize`: 13 | A list from 11 to 18 px. Sets `--font-size-code` on the root, which `--diffs-font-size` and every code block already read, and the terminal's text size. |
 
-**Code colours.** The five labels are ours: Default (what Namzu has always drawn), Soft, Vivid, High
-contrast and Warm. Each is a pair of bundled highlighter themes, one for light and one for dark, kept
-in `shared/code-themes.ts`, so nothing is downloaded.
+**Code colours.** The five choices are Default, Soft, Vivid, High contrast and Warm. Each is a pair of
+bundled highlighter themes, one for light and one for dark, listed in `shared/code-themes.ts`.
+The Default light palette uses darker token colours for at least 4.5:1 contrast on plain code surfaces
+and on tinted added and removed diff rows.
 
 A fenced code block in a reply is drawn in the same colours (`renderer/chat-code.tsx`, rules in
 `renderer/code-highlight.ts`). It uses the shared highlighter the preview card uses, with the set for the
@@ -2796,24 +2948,27 @@ window gets the focus.
 | Row | Key and default | Where | What the main process does |
 | --- | --- | --- | --- |
 | Run on startup | `runOnStartup`: off | Desktop app; Windows and macOS, installed app only | `app.setLoginItemSettings`, then reads `app.getLoginItemSettings` back. The switch shows the system's answer. A refused change puts the saved wish back and says so under the row; a startup entry changed outside Namzu is adopted as the wish the next time it is read. Linux has no installer and no autostart file, so the row is not drawn there. An app run from source never registers itself (it would register the development runtime). |
-| System tray (Menu bar on macOS) | `systemTray`: on | Desktop app | A tray icon with **Open Namzu** and **Quit Namzu**; a click opens a window (`tray-controller.ts`). While the icon is up, closing the last window leaves Namzu running, no longer asks about a running reply (it keeps going) and a closed window comes back from the saved layout, as on macOS. Off, or when the icon could not be drawn (the row says so), closing the last window quits as before. The icon is Namzu's own mark (`tray-icons.ts`) in a dark or a light tile chosen from the system's theme, with a picture for each screen scale (16, 20, 24 and 32 pixels on Windows), and it is drawn again when the system theme changes; when it cannot be made the executable's icon is used. Neither the icon nor its menu ever carries extension state: no dot and no extension rows. An instance started with its own `--user-data-dir` (a test copy) is a test profile (`test-profile.ts`): its tooltip and window title read `Namzu (test: <folder name>)`, its tray icon has a small orange dot (`tray-mark.ts`); the flag naming the usual folder changes nothing. A second launch of the normal profile still focuses the window already open (the single-instance lock is per user-data folder). |
+| System tray (Menu bar on macOS) | `systemTray`: on | Desktop app | A tray icon with **Open Namzu** and **Quit Namzu** (right-click for the menu on macOS). A tray click, a Windows double-click, **Open Namzu**, or another launch shows and focuses the last used window, restoring it if minimised. If the most recently focused window is gone, Namzu uses the next most recently focused workspace window. If all windows are closed, Namzu opens one window with the saved workspace. While the icon is up, closing the last window leaves Namzu running, no longer asks about a running reply (it keeps going) and a closed window comes back from the saved layout, as on macOS. Off, or when the icon could not be drawn (the row says so), closing the last window quits as before. The icon is Namzu's own mark (`tray-icons.ts`) in a dark or a light tile chosen from the system's theme, with a picture for each screen scale (16, 20, 24 and 32 pixels on Windows), and it is drawn again when the system theme changes; when it cannot be made the executable's icon is used. Neither the icon nor its menu ever carries extension state: no dot and no extension rows. An instance started with its own `--user-data-dir` (a test copy) is a test profile (`test-profile.ts`): its tooltip and window title read `Namzu (test: <folder name>)`, its tray icon has a small orange dot (`tray-mark.ts`); the flag naming the usual folder changes nothing. The single-instance lock is per user-data folder. |
 | Keep computer awake | `keepAwakeAppOpen`: off | Desktop app | `powerSaveBlocker` `prevent-app-suspension` for as long as Namzu runs: the computer does not sleep on its own, the screen still can. The per-conversation *Keep computer awake* in a conversation (display sleep) is separate and unchanged. |
 | Keep computer awake while Namzu works | `keepAwakeWhileWorking`: on | Agent | The same blocker, held while at least one conversation has a reply running or waiting for an answer (`operator.runningReplies()`, looked at on every conversation state change and again right after it, because a conversation reports its end while it still counts as running), released when none has. Its own blocker, so it never lets go of the one above. It sits in Agent because it follows the work, not the window. |
 | Keep awake on battery power | `keepAwakeOnBattery`: on | Agent, indented under the one above, disabled while that is off | While working and on battery (`powerMonitor.isOnBatteryPower`, and the `on-battery` and `on-ac` events), no block unless this is on. |
 | Pause downloads on metered connections | `pauseOnMetered`: on | Desktop app; Windows only | Windows PowerShell asks for the internet connection's cost (`NetworkCostType`; `Fixed` and `Variable` are metered), at start and every five minutes (`metered-network.ts`). While metered the app does not start a download by itself: updates are found but not downloaded (the **Download** button still works) and the engine feed is not asked. A failed question reads as unknown and nothing waits on a guess. The row says what the system answered. The query was written from the Windows Runtime's documented API and has not been run on Windows in this lane. |
 | Use Namzu's own Node | `alwaysUseBundledNode`: off | Tools; installed app | Run tool servers, plugins and hooks on the Node that comes with Namzu even when the computer has a new enough one. Off, the computer's Node is used when it is 22.13 or newer, and Namzu's own is used when there is none (`bundled-toolchain.ts`). Read when an engine starts, so it applies to the next conversation. |
+| Command shortcuts | `commandShortcuts`: empty map (use defaults) | Keyboard | Search, rebind, clear or reset [in-app shortcuts](#in-app-command-shortcuts). |
 | Quick Entry keyboard shortcut | `quickEntryShortcut`: `Ctrl+Alt+N` (empty is off; not Ctrl+Alt+Space, which another desktop assistant often holds on Windows) | Desktop app; every system | A global shortcut (`globalShortcut`, held by `shortcut-controller.ts`). Pressing it opens a small frameless box near the top of the screen with one line to type in (`quick-entry-page.ts`, a page with its own two-call preload, `quick-entry-preload.cts`). Enter keeps the line and brings an app window forward; the window starts a new conversation with it in the project the last conversation used, or on Home, and sends it. Escape, losing focus or pressing the shortcut again closes the box. If no window is open (the tray keeps Namzu running) one is opened and asks for the waiting line when it is up (`takePendingEntries`). Keys another program holds are not registered and the row says so; clearing removes the shortcut at once. A new conversation reads its saved choices for a moment, so the line waits for them (up to 10 seconds). If the message cannot be sent by then (no model connected), the line stays in the message box. |
-| Dictation shortcut | `dictationShortcut`: `ctrl-d` (`ctrl-shift-d` or `off`) | Desktop app | A key handler in the window, only while typing in the message box: it starts and stops voice input the way the microphone button does, and only when that button would work (voice input set up, a conversation open). The composer had no voice key before, so Ctrl+D is the default for lack of an existing key. |
+| Dictation shortcut | `dictationShortcut`: `ctrl-d` (`ctrl-shift-d` or `off`) | Desktop app | A key handler in the window, only while typing in the message box: it starts and stops voice input the way the microphone button does, and only when that button would work (voice input set up, a conversation open). The default is Cmd+D on macOS and Ctrl+D elsewhere. The Shift option uses the same platform modifier. The stored choice IDs keep their spelling. |
 | Voice shortcut | `voiceShortcut`: off | Desktop app; every system | A global shortcut. Pressing it brings an app window forward, focuses the message box and starts voice input when the microphone button would work. With no conversation open nothing starts (voice input needs one). |
 | Storage | none (a view) | Desktop app, **Manage** | Opens a view under the row (`storageUsage` on the bridge, `main/storage-usage.ts`). It lists the space by part: *Conversations and work* (the Namzu home: conversations, Pals, the trusted folders list, scheduled tasks), *Engine* (`<app data>/kernel`), *Voice models* (`local-speech`, `local-listening`), *Logs*, *Caches* (Chromium's cache folders) and *Other* (the rest of the app's data). Files are counted, links are never followed, and a tree over 200,000 entries is counted up to there and shown as "more than". **Clear** is offered only on Logs and Caches, asks first (the button turns into "Clear logs?"), and the main process refuses any other part by name, so a request cannot reach conversations, settings or keys. The log being written stays. A file in use stays and the new size says so. |
 | Trusted folders | none (a view) | Desktop app, **Manage** | Lists the folders in the engine's trust list, `trust.json` in the Namzu home, and names the list in one short line (it is the list the command line reads on every check; what removing does is said once, in the row's own text). **Remove** asks first, takes exactly that entry off (a parent entry that covers the folder is never touched) and also forgets Desktop's own fingerprint of the folder in `trusted-folders.json`, so adding it back is a first trust again. Desktop cannot import the command line, so `main/trust-list.ts` reads and writes the same file shape (`{ version, trusted }`) itself, under the same `trust.json.lock` the engine takes (`main/engine-state-file.ts` repeats the protocol), after a recovery copy in `backups/trust.json.backup.<epoch ms>`, through a flushed temporary file and a rename. Entries it does not show and keys it does not know are kept. A file that is empty reads as an empty list. A file that cannot be read, or that carries a newer version, is shown as unreadable, trusts nothing and is never rewritten, except by **Start a new list**, shown only then: it asks first, keeps the old file in `backups/trust.json.corrupted.<epoch ms>` (read back and compared before anything is replaced), writes an empty list and says where the old one is kept; if the copy cannot be made, nothing changes. Trusting a folder while the list cannot be read is refused with a sentence that points to this button. The lock protocol takes over a lock left by an exited process, an empty lock older than ten seconds, and a lock with Desktop's own pid that it does not hold. While the engine holds the lock for longer than about two seconds, **Remove** says the list is being saved in another window and changes nothing. A project already open keeps its trusted mark until the app starts again. |
 | Plugins | none (a button) | Desktop app, **Manage** | Closes Settings and opens [Customize](desktop-customize.md) on its Plugins tab. (The row was called Extensions; Extensions is now its own section, see [Extensions in Desktop](desktop-extensions.md).) |
 | Extensions | none (a list) | Extensions, after Tools | One row for each extension and **Add from file**; a row opens the extension's own screen. See [Extensions in Desktop](desktop-extensions.md). |
 
+On macOS, the shortcut recorder displays Cmd, Control and Option for the corresponding accelerator modifiers.
+
 Closing the window and the tray: `window-all-closed`, the close handler of a window and
 `finishWindowClose` all ask one function, `staysRunningWithoutWindows` (macOS, or the tray icon is up).
-Quitting from the tray runs the same quit as the menu: the reply guard asks first when a reply would be cut
-off, then the graceful shutdown.
+Quitting from the tray uses the same confirmation as quitting from the menu or with Ctrl+Q
+(Cmd+Q on macOS). Namzu asks before stopping a running reply or a known running background task.
 
 **Not added.**
 
@@ -2826,11 +2981,9 @@ off, then the graceful shutdown.
   shares and which `NAMZU_HOME` sets for both; there is no artifacts store. Moving it from Desktop alone
   would split the app from the command line's conversations, trust list and schedules. The place is shown
   and can be opened and copied under About, Data folders.
-- *Only on this computer* (`SET-243`): Desktop starts no scheduler. The scheduler is the command line's
-  (`schedule service install` makes an operating system service that runs without any window), so a switch
-  here would describe nothing the app does. No row, no read-only line. The app reads scheduled jobs and pauses,
-  resumes, runs and deletes them through the command line's own rules (see [Scheduled jobs, read only](#scheduled-jobs-read-only)
-  and [Scheduled jobs, four actions](#scheduled-jobs-four-actions)); its screen is [Scheduled tasks in Desktop](desktop-scheduled.md).
+- *Only on this computer* (`SET-243`): [Scheduled tasks](desktop-scheduled.md) run in the Desktop
+  engine while the app is open, including in the tray. The optional operating-system service runs them
+  while Desktop is closed. Both use the same files, lease and command line rules.
 
 **Data folders** (About, `SET-170`). Open and Copy path were already there; what was wrong were the notes.
 The Namzu home note now names `trust.json` (the engine's trust list) and scheduled tasks, and the app data
@@ -3355,6 +3508,20 @@ planning and delegated-invocation contracts.
 
 ### Reply summary, attachments and dates
 
+A picture you send stays in the conversation's saved record, and Desktop shows it again from there:
+after a restart, after closing and reopening the conversation, and after many more pictures than the
+transcript keeps in memory. A history row for a message that carried pictures lists them as
+`attachmentRefs` (`index`, `mediaType`, `bytes`; never the picture), and `namzu/conversations/attachment`
+(`sessionId`, `messageId`, `index`) returns one inline picture up to 4 MiB from its own conversation.
+An engine that offers it advertises it, and Desktop asks only such an engine. The app keeps a copy of a
+sent picture no longer than 1024 pixels on its long side in the transcript, so the 16 MiB preview budget
+holds many of them. A chip read back from a saved conversation shows a 480 pixel copy while it loads
+(a held box), and the whole picture when you open it; neither stays after the view closes. A chip says
+"Preview unavailable" only when the engine refused the read (the picture is no longer in the saved record).
+A chip with nothing to read it from, such as one from an engine that lists no pictures, says
+"No preview for this file". A HEIC photo picked from disk is refused with "Namzu reads PNG, JPEG, GIF and
+WebP pictures. Save this one as JPEG or PNG."
+
 Each reply that completed file edits ends with its own [result line](#the-result-line-at-the-foot-of-a-reply)
 right under its final reply: "Done in 3s", "4 files +32 −1" and what the kernel's record says
 about checking. The pane behind it lists each file with its own totals. A file's numbers are the sum of its edits' own counts, as the engine reported them
@@ -3434,7 +3601,7 @@ The "..." menu of the [result line](#the-result-line-at-the-foot-of-a-reply) off
 shows no button) and the reply has a journal turn id. What the line and its menu show is only ever the
 CLI's `undo-status`, read after a conversation's history loads and after every settled reply
 and every undo; it is never kept in component state, so a reopened conversation shows the same
-line. Five states: hidden (still streaming, no turn id, nothing covered), enabled, disabled with
+line. Five states: hidden (still streaming, no turn id, no files or coverage notes), enabled, disabled with
 the reason ("Wait for the current reply", "Undo expired", a disabled menu item), undone (the check
 segment reads "Undone at 10:42" when this window saw it happen and plain "Undone" after a reopen, and the
 menu has no Undo) and partial ("Partly undone, 2 files kept", the count read from a fresh plan; the menu
@@ -3446,9 +3613,10 @@ later reply changed it too, the saved copy is gone, now a link, now outside the 
 conflict is skipped; only a changed-since file offers "Restore anyway, keep my copy", which saves
 the current file before the reply's version goes back. "Also undo later replies" appears when a
 later reply changed the same files and reloads the plan with those replies' rows under their own
-heading. Files the history cannot cover are listed under "Not covered" with the reason. A reply that
-ran shell commands says "This reply also ran shell commands. Undo cannot reverse what they changed."
-and queued messages are named, since they will run after the undo against the restored files. The
+heading. Files captured from a command or child call are labelled "Command" or "Delegated work". Files the
+history could not save or track are listed under "Not restorable" with the reason. The dialog also
+warns when a command or child call could not be covered by a workspace snapshot. Queued messages
+are named, since they will run after the undo against the restored files. The
 primary button states the count ("Undo 3 files") and is disabled when nothing would change. Focus
 starts on Cancel, Esc cancels, and nothing is written until the button is pressed. If the files or
 the history moved since the preview, the CLI answers `plan-changed` and the dialog shows the new plan
@@ -3462,7 +3630,20 @@ under the writes, validates its arguments and the CLI's answer, and releases the
 `undoPreview` and `undoStatus` only read. The renderer API is optional (`undoStatus`, `undoPreview`,
 `undoTurn`) and is fenced to the owning pane like the other session actions.
 
+
+An undone or partly undone reply offers **Redo** while its saved changes are available. Open it to review the files, then confirm to put the reply's changes back. If a file changed after Undo, Redo shows the conflict and keeps the workspace as it is.
+
+Each prompt's **Rewind** menu offers **Restore code**, **Restore conversation**, and **Both**. Restoring code takes back covered file changes from that prompt onward, leaving conflicts alone. Restoring the conversation opens a fork from before the prompt and puts the prompt in the new tab's composer. **Both** restores code first, reports any files it could not restore, then opens the fork. An older CLI hides Redo and Rewind and still offers **Fork from here** where supported.
+
 ### Changes review view
+
+Select line numbers on one side of a diff and choose **Add to message** to quote
+those lines. The chip identifies the **old** or **new** side. Select the chip to
+return to that comparison and range.
+
+Edits saved outside Namzu refresh the visible project's change list and open diffs. The
+review keeps the selected file, open sections, scroll position and viewed marks as it
+refreshes. A changed diff can show that a file was viewed before its latest edit.
 
 The Changes pane is every changed file in one scroll, measured against a base the person picks. It has no
 scope switch and no totals bar (the counts are on the top bar's Changes button, on the reply's result line and in the
@@ -3473,22 +3654,29 @@ panes) are the last rows of this menu, under a rule (`pane-menu-context.tsx` han
 draws its own "…" only for a pane that does not). A narrow pane shortens the chip (the working-tree side first); the icons
 never shrink.
 
-**The base.** The chip's menu has **All changes** (hint "vs main": the working tree against the point where this
-branch left the usual branch), **Uncommitted changes** (against HEAD) and **Compare against** (a list of branches, the
-usual and current ones first, and the newest 50 commits; a commit shows that commit's own change). After a pick the chip reads the base ("master → working tree", or the
-commit's short hash), "Compare against" names the picked branch or short hash at its right with a check, and
-picking the usual branch is the same as All changes, which stays the checked row. A new conversation starts on All changes; the choice is kept for as long as the pane
-shows that conversation. The usual branch is `origin/HEAD`, else the first of `main`, `master`, `trunk`, `develop`
-that exists; with none, All changes is not offered and the pane reads Uncommitted changes. Uncommitted changes read the
-host's [`projectChanges` and `projectDiff`](#working-tree-changes). Every other base is read by Desktop's own
-read-only git calls in the main process (`main/project-compare.ts`, one bridge call `projectCompare` with the
-requests `branches`, `commits`, `changes` and `diff`): only for a trusted, ordinary project, in the folder the operator
-holds, with no shell and no repository hook, a timeout and an output cap; a branch or commit from the renderer is
-checked before it reaches git (a name of letters, digits, `.`, `_`, `/` and `-`, never starting with `-` or
-holding `..`; a hash of 7 to 40 hex characters), and a path is confined to the project folder and refused if it
-reaches `.git`. Each git call has its own 10-second bound; one that is killed by it is answered as `{ op: 'slow' }`, not thrown (an expected condition for a large repository or a busy machine, and a rejected handler is logged as a host error), and the renderer (`compare-reply.ts`) turns it back into the failure the pane always showed: "Reading the changes took too long.", asked again on the next refresh. A bad request or a git fault still throws. There is no engine or SDK change. A folder that is not a repository (or a conversation without a
-project) shows the conversation's own edits under the chip "Conversation edits", and the menu has that one row.
-Where the app has no `projectCompare` (the browser preview), the pane keeps to the host's Uncommitted changes.
+**The base.** The chip's menu offers **All changes** (the working tree against the point where the
+current branch left the usual branch), **Uncommitted changes** (against HEAD), and **Conversation
+edits** (file changes captured from this conversation). Conversation edits shows the net patch
+from the first captured before-state to the last captured after-state for each file. Writes made
+by shell commands can fall outside that capture, and the pane notes this when a command ran
+without a file receipt. Outside a repository, Conversation edits is the only choice.
+
+**Compare against** lists branches and the newest 50 commits. The usual and current branches are
+listed first. The usual branch is `origin/HEAD`, else the first of `main`, `master`, `trunk`, and
+`develop` that exists. Choosing it is the same as choosing All changes. A branch chip reads
+`branch → working tree`. A commit chip reads `parent → commit` with short hashes, or
+`empty → commit` for the first commit. The commit view shows changes made by that commit.
+A new conversation starts on All changes when a usual branch exists and Uncommitted changes
+otherwise. Without the Desktop comparison bridge, the pane can still read Uncommitted changes
+through the host.
+
+Uncommitted changes reads the host's [working-tree changes](#working-tree-changes). Desktop's Git
+comparison uses read-only calls in the main process through `projectCompare` (`branches`,
+`commits`, `resolve`, `changes`, and `diff`) for trusted project folders. The main process uses
+the operator's project folder and checks branch names, commit hashes, and paths before reading.
+Paths must stay inside the project folder and away from `.git`. Each Git call runs without a shell
+or repository hook and has a 10-second bound and an output cap. A slow read shows
+“Reading the changes took too long.” and can be retried.
 
 **Search is Go to file** (Ctrl+P, Cmd+P on a Mac, from anywhere in the pane, the diff included, and from the conversation while the pane is open, unless the message box has text selected; a terminal keeps its own Ctrl+P), not a filter: a popover with
 "Search changed files", the changed files with the matching letters marked and their counts, at most 100 rows
@@ -3520,19 +3708,17 @@ the viewed mark, Open file, "…") over its diff. Notes: "New file", "Deleted fi
 its text when it is open and within 400 px of the scroll, at most three reads at a time, and says "Reading the file…" until then.
 The **viewed mark** (a circle that becomes a check) is a review aid kept on this machine by conversation and base; it
 changes nothing in git. A viewed file whose counts or text change shows "Changed since you viewed it". The file's "…" menu
-holds Open in editor, Show in file manager, Copy path, Copy relative path, Copy file name and Copy diff. An edit of one
-file more than once in the conversation's own edits keeps its "Edit 1 of 2" blocks. A gated file shows its note and
+holds Open in editor, Show in file manager, Copy path, Copy relative path, Copy file name and Copy diff. A gated file shows its note and
 "Show full diff anyway".
 
 **States:** "Loading changes", "Couldn’t load the changes" with the plain reason and **Try again**, "No uncommitted changes" and
 "No changes to show". A list cut at 2,000 files says "Only the first changed files are shown."
 
-**A reply's change row** (the result line, a row of its card, a path in the transcript) opens the pane if it is
-closed and scrolls to that file, opening its section; it does not change the base and there is no reply filter. If the
-file is only in All changes while the pane is on Uncommitted changes (the reply was probably committed), the pane
-widens to All changes once to find it. Undo stays on the reply. The
-files are `changes-review/{review,base,base-menu,view-menu,go-to-file,go-to-file-popover,file-section,file-kind,viewed,settings,header-store}`;
-the chip and buttons are published to the pane's header through `header-store.tsx`.
+**A reply's change row** opens Changes on **Conversation edits** and opens the named file at its
+captured patch for that reply, so the patch is available after a commit or another edit. Undo stays
+on the reply. Each conversation remembers its base, expanded and collapsed file sections, and
+last selected file when you switch conversations or restart normally. A saved branch or commit
+that has disappeared falls back to the default scope.
 
 Up to 12 files are listed flat in the file list, by name (the folder is added only where two share a name), each with
 `+N −M` ("binary" for a binary one, a struck-through name for a deleted one, and "old → new" in the tooltip of a
@@ -3578,18 +3764,16 @@ unknown time never produce or move a separator. Pal friend chat has none.
 The transcript follows admitted runtime events. While the work runs, the turn is ONE line, 28 px high at 15/22 in one muted tone: the working mark (four 4 px square dots in a 14 by 14 grid of two by two, lit in turn, never the accent colour), the
 step it is on, the elapsed time and a chevron ("Running pwd · 4s ›"). The work, in order, is behind the
 chevron and stays closed unless an action failed or was refused (then it is open, so bad news is never behind a
-click); a choice the person made always wins. The words change only when the work enters a new stage, never on a
-timer (the same stage derived again on every streamed token changes nothing). The step is, in this order:
+click); a choice the person made always wins. The words follow the current stage. After a minute the line says the step is still running and shows its elapsed time. The step is, in this order:
 
 1. A pending approval: "Waiting for you", with an amber, still mark. The card above the composer says what is asked.
 2. A running action: its row's label ("Running pwd"), with the dots lit in turn.
-3. The newest entry is a reasoning segment: its headline (a leading bold run, else the
+3. The engine is starting the computer helper, preparing the next step, or waiting for the model reply. A finished tool lookup appears in the recent steps with its result. If the model stream reaches its idle deadline, Desktop says the provider took too long to answer.
+4. For an engine without those activity notifications, the newest reasoning segment supplies its headline (a leading bold run, else the
    first sentence; Thinking while it has none yet) becomes the line, and that
    reasoning row is not drawn while it is the newest entry. As soon as anything newer
    arrives the row draws in place as usual, and a finished turn shows every reasoning row.
-4. Nothing is running and nothing new arrived since the last finished action or narration:
-   Thinking.
-5. Otherwise "Working".
+5. Otherwise the line falls back to "Thinking" or "Working".
 
 A step carries its own clock beside the turn's total ("Running pwd 12s · 1m 4s"; "Thinking 8s"). The step's clock starts when the action starts (a step that was open during an approval counts from the answer) and has no number while the turn waits. The total is the time the turn worked: the wait for the person is not in it. The clock stops when an approval opens and goes on when the last open one is answered (`TurnState.waitingSince`, `waitedMs`, `resumedAt`; `turnActiveMs` and `liveStepMs` in `transcript-motion.ts`), so a request left open for an hour changes nothing about "Worked for". When the turn has no work block yet, or the reply text has already begun, the quiet status line at the end of the transcript is drawn and says the same words with the same clocks (it was kept out of sight while an approval was open, which left a wait with nothing on screen to say so).
 
@@ -3656,6 +3840,25 @@ The initial action caption survives a successful hidden receipt; redundant
 single-line result text does not create an empty or duplicate disclosure.
 Distinct output, diffs and progress retain their actual content. Empty pending
 output says **No output yet**, while settled rows describe the actual outcome.
+
+Expand a completed content search or file search to see a sample of its matches.
+Select a match to open the file in the project pane. A content match opens at
+its line when that location is available.
+
+Tool result images appear as small thumbnails when you scroll to their rows.
+Select a thumbnail to see it larger or copy the image. If the picture could
+not be loaded, select **Retry image**. Computer actions keep their own screen
+preview.
+
+Open a running shell command to see its recent standard output and errors. The viewer
+follows new output until you scroll away from the end. The finished command shows
+its settled output in the same row. Hover over the row or move keyboard focus into
+it to copy the command, the visible output or the error when available.
+
+When a shell output preview has clipped text, **Open saved output** opens the
+retained text with **Next page**. The pane indicates whether the saved text is
+full, partial or expired. Older engines that do not advertise the method hide the
+control.
 
 An interrupted assistant lifecycle is not a delivered Pal reply. Live Pal chat
 and cold history exclude explicitly cancelled partial messages, retaining
@@ -3880,6 +4083,23 @@ end followed by its response does not create a second completion. Pending
 reviews are cleared; authored queued messages remain available after a stopped
 turn.
 
+**Stop reply** keeps any text already streamed in the conversation alongside
+“Stopped.” The same partial reply appears when you reopen the conversation. If
+you stop before any reply text arrives, the transcript shows only “Stopped.”
+for the reply.
+
+**“Stopped.” means somebody asked for it.** The window shows it only for a
+stop that went out through Stop reply, Escape, the working pill, a spoken
+“stop” or Send now. If the engine ends a reply as cancelled or aborted while no
+such request was made (a failed approval round trip is one way it can happen),
+Desktop does not show “Stopped.”: it ends the turn as a failure (stop category
+`error`, reason `stopped_by_engine`), says “Namzu stopped this reply by itself;
+nothing you did caused it. Your conversation is saved. Try sending it again.”,
+and writes a `cli_turn_failed` diagnostic with `unasked-stop`. A pause, an
+abandoned reply and another engine's own words keep their usual endings. A newer
+engine arriving while a reply runs changes nothing for that reply: a running host
+is never swapped.
+
 A successful configured `stop_condition` does not produce an incomplete-work
 notice. Execution policy refusal is separate from an operator decision;
 unmeasurable cost, answer review and plan review have their own explanations.
@@ -3997,9 +4217,34 @@ the separate Pal chat, without model requests or computer actions.
 
 ## Files beside a conversation
 
+In a text file's source view, click a line number or drag across line numbers, then
+choose **Add to message**. Select the chip in the composer to reopen that range
+in Files.
+
 The conversation's right panel is resizable (see [The side panels](#the-side-panels) for its widths) and holds one ordered list of tabs: Changes, Activity and one tab per open file. All of them are ordinary closable tabs drawn by the same component (an icon, a label that truncates, a close button that shows on the active tab and on hover or focus, a middle click that closes); the active tab sits in a bordered, raised box and the others are plain muted text. Activity carries a small count while background work is running, in the warning colour when something needs attention. Arrow keys, Home and End move between tabs; Delete or Ctrl+W (Cmd+W) closes the focused one. The list and the active tab persist per conversation; a conversation saved before tabs existed gains Changes and Activity in front of its files and keeps the tab it was showing.
 
 The "+" opens a menu: Changes and Activity (each only while closed) and, after a separator, "Open file…", which opens quick open with the filter ready. The result line, the top bar's changes button and the details popover's Changes add the Changes tab at the front if it was closed and show it with the requested scope; the popover's Background work does the same for Activity. Closing the last tab leaves an empty panel with three quiet buttons (Changes, Activity, Open a file); the panel stays open until it is hidden. At the right of the strip, "Expand panel" / "Restore panel" makes the panel fill the pane and hides the conversation (Escape does not undo it, and the state is kept per conversation with the rest of the view state), and "Hide panel" closes the panel as the old close button did.  A file opens as a Markdown document (its YAML front matter as a Metadata table, "View source" for the raw text), as highlighted source, as an image, or as a plain note with "Open in" when it is binary or larger than 2 MiB (images: 4 MiB). A filter box searches the project by fuzzy match; below it a lazy folder tree shows the project. When a turn settles, the open file and the tree read the disk again.
+
+An editor save or terminal command also refreshes the visible project's file tree and Git
+marks. An open preview rereads its file when that path changes. Namzu groups nearby
+filesystem events into one refresh after 250 ms of quiet. On Linux it watches the
+project root, the folders of open file tabs, and the folders expanded in the file tree.
+On Windows and macOS it watches the project recursively. Dependency directories named
+`node_modules` are skipped, and Git internals are skipped except for HEAD and index
+updates. If watching fails or is unavailable, returning focus to the window refreshes
+the visible project.
+
+Choose **Edit** in a text file tab and press **Ctrl+S** or **Cmd+S** to save.
+Closing the tab or choosing another file asks whether to **Save**, **Discard** or
+**Cancel**. Switching conversations keeps unsaved edits in the current window,
+where they can be resumed by opening the same path in the same project.
+
+If the disk file changes while you are editing, **Reload** takes the disk version,
+**Overwrite** saves against the disk revision that triggered the conflict, and **Keep
+mine** keeps your draft without writing it. A further disk change requires a new
+decision. Main checks the file's modification time, byte count and content hash
+before replacing it atomically. Editing is available for existing UTF-8 text files
+up to 2 MiB and follows the project's trust, path and ignore checks.
 
 Replies turn paths and `code` spans that name a real project file into links that open the file at its line. Nothing becomes a link in a chat without a project or in a Pal conversation, and a reference that does not resolve stays plain text.
 
@@ -4019,7 +4264,7 @@ The side panel has an **Outputs** tab, after Changes, that lists the files the c
 
 - **A page or a document opens by itself.** When a running turn creates or edits an `.html` or `.md` file, the panel opens on Outputs with that file; a file whose version the window already knew (a conversation opened from history) never opens on its own, and code, text and images wait to be chosen. The file is read again when it is written again, and when its turn ends.
 - **A page** is drawn in a frame with no permission at all: `sandbox=""` (so no scripts, no same-origin access, no top navigation, no forms, no popups), `referrerpolicy="no-referrer"`, no address (the page is the frame's `srcdoc`, never a `file:` URL), and its own policy placed first in its head (`default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src data:`), so it can fetch nothing from the network and draws only what its file embeds (`output-frame.ts`). **A document** is formatted text, its links and images inert; **code and text** show with line numbers, syntax colours and a copy button; **an image** shows as itself. A file that is not text, or over 2 MiB (4 MiB for an image), says so.
-- **Header.** The file's header row lives in the Files pane now (name, Rendered/Source switch for Markdown, copy, Open in). The old Outputs panel's own menu (Open in app, Show in folder, Save a copy) and its `outputAddress` helper were removed with the panel.
+- **Header.** The file's header row lives in the Files pane now (name, Rendered/Source switch for Markdown, copy, Open in). The header’s **More ways to open** menu offers **Open in Browser** for HTML files. The old Outputs panel's own menu (Open in app, Show in folder, Save a copy) and its `outputAddress` helper were removed with the panel.
 - **Rows.** The Session panel's Outputs rows are 32 px apart, with a file-type icon and the name, newest first.
 - **Beside the conversation.** Pressing an output (on a card or in a reply's link) shows it beside the conversation: a page in its sandboxed frame and a picture as itself (a vector `.svg` file too, drawn through an image element so its scripts never run; there is no separate browser pane in Desktop, so the pane is where they open), a Markdown file or a document as the page, code as the file view's source with line numbers. A later setting that opens written pages and pictures by themselves has its hook in `outputToOpen` and is not added here.
 - **The host decides what may be read.** The renderer sends the conversation's id and a path; main reads it only if the file is inside the conversation's own work folder or is one that its turns wrote (its receipts name it), after symbolic links are resolved, never inside `.git`, with the project reader's limits (`session-output.ts`, `readSessionOutput`, `openSessionOutput`). Any other path is refused with a sentence that names no path, and the renderer never receives a `file:` path.
@@ -4054,6 +4299,14 @@ A command the agent starts in the background, and a monitor it starts to watch a
 - **Background tasks**: the short form of [the Background tasks pane](#the-background-tasks-pane). A "N running" line, at most four running rows (each with its own running time and a stop square; a click opens the pane at that task, and a fifth or later shows as "N more running"), and an "N finished" link that opens the pane on its Finished section. Tasks the person cleared in the pane stay out of both counts. "None" when there are none; "Not known" when the host cannot say, with no count. There is no second full list: the output and the finished rows live in the pane.
 
 **The Files pane draws a Markdown file as a document page** (`DocumentPage`, `document-page.tsx`): a 42rem sheet, serif headings, square tables that scroll sideways, the file's pictures and links as the Files pane draws them, and a floating outline button (hidden for a file with no headings). The file's header row holds a Rendered / Source switch; the choice does not carry to the next file. Other files draw as before.
+
+**The Files pane draws documents.** A Word file (`.docx`), a spreadsheet (`.xlsx`), a presentation (`.pptx`) and a PDF open in the Files pane from the same press on a card, and a `.csv` or `.tsv` file has a **Table** view beside its **Source**. The pane asks the host for the file's bytes (`readProjectDocument`, `src/main/document-preview.ts`), which applies the same confinement as every other project file read (inside the folder after symlinks, never `.git`), refuses a file over 25 MiB, an old or password-protected Office file (`D0CF11E0` header, whatever the name), and a file whose first bytes are not the kind its name says. The refusal is a plain sentence with **Show in folder**, never a path.
+
+- **What each kind shows.** A Word file as laid-out pages shrunk to the pane's width (a plainer view marked "Simplified view" when the pages cannot be laid out). A spreadsheet as a grid with row numbers, column letters and one tab per sheet, the first 1,000 rows and 50 columns with a line saying how much more the file has; dates and percentages as the file formats them, formulas as their saved values, no charts. A presentation as its slides one under another with their text, sizes, bullets, colours, pictures and plain tables, no animations. A PDF as pages with a page counter, previous and next, and zoom. A table of delimited text as the same grid as a spreadsheet.
+- **Where it is drawn.** In a separate page served from its own `namzu-viewer://` address (`src/viewer`, built by `vite.viewer.config.ts` into `dist/viewer-app`), embedded as a frame whose `sandbox` is exactly `allow-scripts`, never `allow-same-origin`. The page's own policy is `default-src 'none'` with `connect-src 'none'`, so a document cannot fetch anything, and the window's policy only gained `frame-src namzu-viewer:`. The pane and the page speak by messages: the page says it is ready, the pane sends the bytes once, and the page answers shown or failed; the pane ignores a message that does not come from its own frame. Everything a document brings (scripts, handlers, outside addresses, forms) is removed after it is drawn, and a picture stays only when its data is in the file.
+- **Limits against a hostile file.** A package with more than 5,000 parts, more than 150 MB unpacked or a part over 20 MB is refused before anything reads it; macros are never run; an address outside the file is never followed.
+- **Not covered.** The older `.doc`, `.ppt`, `.xls`, `.odt` and `.rtf` files, which are answered with a sentence and **Show in folder**; chat attachments (the composer still takes text and pictures only); charts in spreadsheets and animations in slides. Whether a file written by an engine inside WSL reaches the pane with a path the host accepts is checked on Windows, not in the Linux test.
+- **Notices.** The pane draws with pdf.js (Apache-2.0), docx-preview (Apache-2.0), JSZip (MIT) and mammoth (BSD-2-Clause); their licences travel in `licenses/` and `THIRD-PARTY-NOTICES.txt`.
 
 It is not drawn for a Pal, a chat has no Tool servers or Changes sections, and below the width where it no longer docks it is a card over the conversation. When the Activity or Changes panel is open as well it sits to its right.
 
@@ -4100,7 +4353,7 @@ The agent can hand a finished file to the person with `present_file` (see [Handi
 
 #### The activity line
 
-A finished reply's activity line is one quiet sentence at 14 px, muted, with the steps behind it: "Ran 3 commands, created 5 files", then the lines the reply added in green ("+124") and the failure flag when something failed. The time it took is no longer on the line for a reply under a minute; it is in the line's tooltip ("Took 8s") and in its accessible name, and a reply of a minute or more says it on the line. Pressing the line opens a box of steps, one row per step: the verb, the file, its added lines ("Created kickoff.md +39") and the word Failed in red when it failed (`foldParts` in `transcript-motion.ts` returns `took`, `duration` and `added`). The turn-end line ("Done in 6s, 3 files +34 -0") stays but is quieter: its lead is muted and medium weight, only the counts are coloured.
+A finished reply's activity line is one quiet sentence at 14 px, muted, with the steps behind it: "Ran 3 commands, created 5 files", then the lines the reply added in green ("+124") and the failure flag when something failed. The time it took is no longer on the line for a reply under a minute; it is in the line's tooltip ("Took 8s") and in its accessible name, and a reply of a minute or more shows it in the same 14 px size and muted text colour as the sentence. Pressing the line opens a box of steps, one row per step: the verb, the file, its added lines ("Created kickoff.md +39") and the word Failed in red when it failed (`foldParts` in `transcript-motion.ts` returns `took`, `duration` and `added`). The turn-end line ("Done in 6s, 3 files +34 -0") stays but is quieter: its lead is muted and medium weight, only the counts are coloured.
 
 ## One band at the top
 
@@ -4193,6 +4446,18 @@ and no resize rewrites the layout.
   and Files Ctrl+Shift+F; Changes and the Session pane have no key. Plain Ctrl+B is still the sidebar's, and the
   three chords leave a terminal for the window instead of reaching its program. The line totals that used to sit in
   the bar are in the Session pane's Changes row and in the Changes pane.
+- **Keyboard focus** moves through visible grid panes from top to bottom in each column, left column first.
+  The command palette offers the same actions. These shortcuts also work inside a terminal or when a Browser
+  page has focus.
+
+  | Action | Windows and Linux | macOS |
+  |---|---|---|
+  | Next pane | Ctrl+Shift+J | Cmd+Shift+J |
+  | Previous pane | Ctrl+Shift+H | Cmd+Shift+H |
+  | Focus conversation | Ctrl+Shift+M | Cmd+Shift+M |
+
+  Focus conversation returns to the message box even when a pane covers it.
+
 - **"…" (View options)** opens a small card: *Side chat* (Ctrl+;, Cmd+; on a Mac, as well as the existing
   Ctrl+Alt+S) and, after a rule, *Keep computer awake* with "Only for this session" under it.
 - **The title** is text; a click turns it into a field. Enter saves, Esc cancels, leaving the field saves. The "∨"
@@ -4237,6 +4502,20 @@ gets `https://`. A page or a picture (`.png`, `.jpg`, `.gif`, `.webp`) a turn wr
 (unless **Auto-open files Namzu writes** is off), in the tab that has no page yet or in a new tab, and writing
 it again reloads its tab.
 
+A web link in a reply or its preview card follows **Open links in built-in browser**. Ctrl-click, Cmd-click
+or middle-click reverses the choice for that click. When routed to the pane, the link activates a matching
+tab you opened, ignoring fragments and trailing slashes. If there is no match and your tabs are full, or the
+pane is unavailable, the link opens in the system browser.
+
+A resolved project file link opens in Files. For `.html` and `.htm` files, choose **Open in Browser** from the
+link's context menu or the Files header's **More ways to open** menu to view the page.
+
+After a restart, each conversation restores up to eight tabs you opened, including their titles,
+addresses and selected tab. Select a tab or choose **Load page** to load it. Web addresses and
+files inside the conversation's work folder can be restored. Addresses are saved without
+sign-in details, query strings or fragments. Agent tabs and page contents are never restored.
+**Keep cookies** still controls how long sign-ins last.
+
 **How it is kept apart from the app.** A page is untrusted web content, so it gets the same distance from the
 app as a page in another browser.
 
@@ -4252,7 +4531,7 @@ app as a page in another browser.
   new tabs and open ones keep what they have.
 - Every permission a page can ask for (camera, microphone, notifications, location, a device) is denied, and a
   download is refused.
-- `window.open` and links that ask for a new window open a tab in this pane, never a window.
+- `window.open` and links that ask for a new window open a tab in this pane, never a window. For a person's tab the new tab is the popup itself (it keeps `window.opener`, the form a page posts into it and an empty `window.open('')` the page points at its provider afterwards), so a sign-in with an outside provider (Google, a government portal) completes and the popup's `window.close()` closes its tab. The address is checked before the tab is made: only `http` and `https` (and a work-folder file) open. An agent's popup still opens a separate agent tab.
 - A `file:` address is allowed only inside the conversation's work folder (`src/main/browser-address.ts`, tested
   in `browser-address.test.ts`). The rule holds for an address typed, a link, a redirect, and a script, style or
   image the page asks for. Dots in a path are resolved first and a drive's case is ignored on Windows, so
@@ -4264,15 +4543,14 @@ app as a page in another browser.
   (`freeze`, answered through the pane's state as `still`) and the pane shows it in the page's place, so the area
   never goes blank under a menu; placing the page again takes the picture away.
 
-Known limits: a page that holds the keyboard does not pass the app's chords (Ctrl+Shift+B and the rest) back
-until focus returns to the app, and a symbolic link inside the work folder that points outside it is followed
+Known limits: a symbolic link inside the work folder that points outside it is followed
 for subresources (a navigation is checked against the real path).
 
 ### Agent tabs and the relay
 
 The agent can work in a tab of this pane instead of a browser of its own. This section is the Desktop side of that: the tabs and the one door the agent reaches them through. How the engine asks for them over its connection, and what it does when the pane cannot be used, is [The agent's browser in the pane](#the-agents-browser-in-the-pane) below. What the person sees is under [What you see](#what-you-see-when-the-agent-works-in-the-pane).
 
-**Tabs.** A tab has an owner, the person or the agent (`BrowserTabView.owner`). The agent's tabs are made by the host (`BrowserPaneHost.openAgentTab`), count against their own cap of 4 per conversation (`MAX_AGENT_BROWSER_TABS`) and leave the person's 8 alone. The person's *open this page* request never takes an agent tab, and the agent never gets a tab the person opened. A popup of an agent's page opens another agent tab (up to the cap), not a person's.
+**Tabs.** A tab has an owner, the person or the agent (`BrowserTabView.owner`). The agent's tabs are made by the host (`BrowserPaneHost.openAgentTab`), count against their own cap of 4 per conversation (`MAX_AGENT_BROWSER_TABS`) and leave the person's 8 alone. The person's *open this page* request never takes an agent tab, and the agent never gets a tab the person opened. A popup of an agent's page or a model's `tabs new` call opens another agent tab up to the same cap. The relay refuses tab creation while a person holds one of the conversation's agent tabs. The person must hand a tab back before the model can close it.
 
 **Partition.** An agent's tabs live in a partition of their own, so the person's sign-ins are out of the agent's reach (the agent's tabs of different conversations share it, bar **Keep cookies** set to per conversation, and the setting's help says so): `persist:namzu-agent` when **Keep cookies** keeps sign-ins across restarts, one shared partition until the app closes, or one per conversation (`agentPartitionOf`). Turning **Keep cookies** off *across restarts* clears both `persist:` partitions, and any change of the setting lets go of the agent's tabs, since an open page cannot change partition.
 
@@ -4285,6 +4563,7 @@ The agent can work in a tab of this pane instead of a browser of its own. This s
 | Call | Does |
 |---|---|
 | `open({ conversationId, rules })` | opens (or reuses) the conversation's agent tab, attaches the debugger, returns `{ tabId, targetInfo }`. `rules` is `{ allow?, deny? }`, host patterns such as `example.com` or `*.example.com`, enforced here as a second layer under the engine's own. The first open that gives rules binds them; a later open from the same engine may only tighten them (every deny kept, an allow list only narrower), and looser rules are ignored. They start again when the engine lets go of the conversation, goes away, or the conversation ends. |
+| `newTab({ conversationId, tabId?, url? })` | opens an additional agent tab and returns `{ tabId, targetInfo }`. The existing tab must belong to the conversation, and the address passes its address and site rules. |
 | `cdp({ conversationId, tabId, method, params, sessionId? })` | one protocol call to the tab, or to a child session the page announced. |
 | `close({ conversationId, tabId? })` | detaches and closes one agent tab, or all of the conversation's. |
 | `onEvent(listener)` | `cdp` (a page event), `tab-added` (a popup, with `openerTabId` and `targetInfo`), `tab-closed`, `detached`, `state` (`agent` or `person`). |
@@ -4298,7 +4577,7 @@ What it enforces, in this order, on every call (tested in `agent-pane-relay.test
 4. **The address policy** (`address-refused`). `Page.navigate`, and a request continued to another address, pass the same rules as an address the person types (http and https; `file:` only inside the conversation's work folder, dots resolved) plus the site rules from `open`. The address sent on is the resolved one. A programmatic navigation does not always raise `will-navigate`, so the relay checks it itself; the session's request filter (files outside the work folder, and the site rules for pages and frames) stays underneath as a backstop.
 5. **Size** (`too-large`): 1 MiB for a request, 4 MiB for a result. A screenshot over the limit is scaled down and re-encoded (a PNG stays a PNG); any other oversize answer is refused. At most 64 calls wait at once per conversation, and a call the page never answers ends with `timeout` (30 s for a screenshot, 60 s otherwise).
 
-**A picture of a hidden tab.** An agent's tab is attached to the window but hidden, and Chromium's own `Page.captureScreenshot` of a hidden view waits for a frame it does not produce: the first one answers after about four seconds and the next ones not at all. The relay therefore answers a top-level `Page.captureScreenshot` of PNG or JPEG (the viewport, or a `clip` at scale 1) through Electron's `webContents.capturePage` with `stayHidden` and `stayAwake`, which shows nothing to the person and takes no focus. WebP, `captureBeyondViewport`, a scaled clip and a call to a child session stay protocol calls. A view that has never made a frame can refuse its first capture at once (`UnknownVizError`); the relay asks again twice, and if the view still gives nothing it shows the view at its own size with only its top-left pixel inside the window, in the bottom-right corner (on a machine that draws with software only, a view wholly outside the window or hidden was seen to give no frame, and this is the attempt to have one drawn; the window clips the rest, so what a person can see of it is one pixel for the length of the capture; the window's children keep their order, and focus and the active tab do not move), waits there until the page has drawn two frames or half a second has passed, asks up to three more times, and puts the view back hidden at its size. A picture that fails says in its message how many tries each mode took, where the call ended and the last refusal (`picture tries: hidden 3, in the corner 3, ended while corner, last refusal: UnknownVizError`). A tab the person is looking at is never moved. A picture that does not come within 30 seconds, or comes back empty, fails with `timeout` or `cdp-error`, and the view is put back hidden either way, unless the person has put the tab on screen meanwhile.
+**A picture of a hidden tab.** Captures use device pixels, so a 1280 × 800 logical view at scale 2 yields a 2560 × 1600 image. An agent's tab is attached to the window but hidden, and Chromium's own `Page.captureScreenshot` of a hidden view waits for a frame it does not produce: the first one answers after about four seconds and the next ones not at all. The relay therefore answers a top-level `Page.captureScreenshot` of PNG or JPEG (the viewport, or a `clip` at scale 1) through Electron's `webContents.capturePage` with `stayHidden` and `stayAwake`, which shows nothing to the person and takes no focus. WebP, `captureBeyondViewport`, a scaled clip and a call to a child session stay protocol calls. A view that has never made a frame can refuse its first capture at once (`UnknownVizError`); the relay asks again twice, and if the view still gives nothing it shows the view at its own size with only its top-left pixel inside the window, in the bottom-right corner (on a machine that draws with software only, a view wholly outside the window or hidden was seen to give no frame, and this is the attempt to have one drawn; the window clips the rest, so what a person can see of it is one pixel for the length of the capture; the window's children keep their order, and focus and the active tab do not move), waits there until the page has drawn two frames or half a second has passed, asks up to three more times, and puts the view back hidden at its size. A picture that fails says in its message how many tries each mode took, where the call ended and the last refusal (`picture tries: hidden 3, in the corner 3, ended while corner, last refusal: UnknownVizError`). A tab the person is looking at is never moved. A picture that does not come within 30 seconds, or comes back empty, fails with `timeout` or `cdp-error`, and the view is put back hidden either way, unless the person has put the tab on screen meanwhile.
 
 Events the page raises are filtered to the domains the driver uses; network body events (`dataReceived`), socket frames and the `*ExtraInfo` events are dropped, and `Cookie` and `Set-Cookie` headers are removed from the rest: in network events (the request, the response and the response a redirect answered with) and in the interception events (`Fetch.*`, both the header map and the `[{name, value}]` list). A page's HttpOnly cookie therefore never reaches the agent. A request's body (`postData`, `postDataEntries`) is removed from every network and interception event the same way and the event says `hasPostData: true`, so a password a person submits never reaches the engine.
 
@@ -4312,23 +4591,24 @@ The engine's browser tools (`browser`, `browser_act`) drive a tab of the Browser
 
 **The setting.** *Where Namzu browses* (`agentBrowser`, in Settings, Tools, beside *Keep cookies*) is *In the built-in browser* (`pane`, the default) or *In its own window* (`window`). It is read when a project's engine starts, to decide what to tell the engine, and again at every request for a tab, so *In its own window* stops the next request at once: the engine then opens its own browser with a one-line note. Going back to *In the built-in browser* reaches a project the next time its engine starts. A browser Namzu is using now stays where it is.
 
-**The capability.** At `initialize` the app adds `namzu/browser-pane` to the capabilities it names (`permission`, `namzu/tasks`) only when the setting says `pane` and there is a window or a display to hold a tab (`offersAgentPane` in `src/main/agent-pane-acp.ts`). An engine that does not know the word ignores it. The engine, for its part, lists `namzu/browser/pane/event` and `namzu/browser/pane/state` in its `initialize` answer; the app turns the group `agentBrowserPane` on only when both are there (`RuntimeClient.supportsAgentBrowserPane()`), and sends the engine nothing about a tab otherwise.
+**The capability.** At `initialize` the app adds `namzu/browser-pane` to the capabilities it names (`permission`, `namzu/tasks`) only when the setting says `pane` and there is a window or a display to hold a tab (`offersAgentPane` in `src/main/agent-pane-acp.ts`). The app also offers `namzu/browser-pane/new-tab` under the same conditions. The engine requests a new tab only when the app offers that capability. The engine lists `namzu/browser/pane/event` and `namzu/browser/pane/state` in its `initialize` answer; the app turns the group `agentBrowserPane` on only when both are there (`RuntimeClient.supportsAgentBrowserPane()`), and sends the engine nothing about a tab otherwise.
 
 **Requests from the engine** (`src/main/agent-pane-acp.ts`, answered on the engine's own connection, each with `sessionId`: the engine's name for a conversation, which the app maps to the conversation that owns it, never trusting an id the engine invents. One engine serves every conversation of a project, so the id is only checked to belong to that project's engine; a confused engine that names another conversation of the same project reaches that conversation's tabs. That is a same-trust-domain limit, as the engine already holds every conversation of the project):
 
 | Request | Parameters | Answer |
 |---|---|---|
 | `namzu/browser/pane/open` | `rules?` (`{ allow?, deny? }` host patterns) | `{ tabId, targetInfo }`: the conversation's agent tab, opened or found, with the debugger attached. |
+| `namzu/browser/pane/new-tab` | `tabId?`, `url?` | `{ tabId, targetInfo }` for a new agent tab. With no address it starts blank. |
 | `namzu/browser/pane/cdp` | `tabId`, `method`, `params?`, `cdpSessionId?` | `{ result }`, or an error. |
-| `namzu/browser/pane/close` | `tabId?`, `release?` | `{}`: with a `tabId`, that tab (one a page opened) is let go and closed. With `release: true` and no tab, the engine only lets go: the debuggers detach and the tabs stay open for you. The engine releases when its browser is disposed (a delegated run starting or ending, a profile switch, the session ending); tabs close when the conversation ends or you close them. |
+| `namzu/browser/pane/close` | `tabId?`, `release?` | `{}`: with a `tabId`, that additional agent tab is let go and closed. With `release: true` and no tab, the engine only lets go: the debuggers detach and the tabs stay open for you. The engine releases when its browser is disposed (a delegated run starting or ending, a profile switch, the session ending); tabs close when the conversation ends or you close them. |
 
-A refusal or failure is a JSON-RPC error whose message is plain words and whose `data.code` is the relay's code (`method-refused`, `address-refused`, `human-in-control`, `not-found`, `tab-cap`, `debugger-busy`, `too-large`, `timeout`, `detached`, `unavailable`, `cdp-error`). A session the app has no conversation for, a Pal's, or a setting that says *In its own window*, answers `unavailable`. Every check described under **The relay** above still runs; the wire adds none and removes none, and calls reach the relay in the order they were sent.
+A refusal or failure is a JSON-RPC error whose message is plain words and whose `data.code` is the relay's code (`method-refused`, `address-refused`, `human-in-control`, `not-found`, `no-window`, `tab-cap`, `debugger-busy`, `too-large`, `timeout`, `detached`, `unavailable`, `cdp-error`). A session the app has no conversation for, a Pal's, or a setting that says *In its own window*, answers `unavailable`. Every check described under **The relay** above still runs; the wire adds none and removes none, and calls reach the relay in the order they were sent.
 
 **Notifications to the engine:** `namzu/browser/pane/event` `{ sessionId, kind, tabId, ... }` with `kind` `cdp` (a page event: `method`, `params`, and `cdpSessionId` for a frame or worker below the page), `tab-added` (a popup, with `openerTabId` and `targetInfo`), `tab-closed`, or `detached` (the debugger was taken away, with `reason`); and `namzu/browser/pane/state` `{ sessionId, tabId, state }` with `state` `agent` or `person` (who holds the tab).
 
 **Lifecycle.** When an engine's connection ends (it restarted, dropped, or the app closed it) the debuggers on that engine's conversations are taken off and the tabs stay (`releaseConversation(id, 'engine-closed', false)`), so the page the person was reading is there when the next engine asks for its tab. A conversation that is removed, archived or whose project is removed closes its tabs (`conversationEnded`). The window closing and a change of *Keep cookies* are as described above.
 
-**Fallback.** The engine falls back to its own browser, with one line in the next browser result ("The Browser pane could not be used (...), so Namzu opened its own browser."), when the app named no capability, when `open` fails (no window, a cap of tabs, another tool holding the page, the setting changed), and for a browser set to run without a window (`browser.headless: always`). A browser that is already running in a pane tab when the link drops fails its next call; the call after that opens the engine's own browser.
+**Fallback.** When a preferred pane fails to open and the engine starts its own browser, the first result includes a note for the model and `paneFallback: { reason }` for Desktop. Desktop shows a notice in the conversation. The diagnostic log keeps the opening stage and error category without recording the address. A failed open or a closed primary tab clears the pane channel’s cached open. The next call that needs the pane can try again once. When the engine has already started its own browser, it keeps using it until released.
 
 **The sign-in pause.** The paused turn's handoff carries `window: 'pane'` while the engine's browser runs in the pane, and no terminal login command (a tab has no profile to name). Until the browser has started in the running engine its place is not known, and `window` is left out, as it is for any resumed conversation. The wording of the card for `window: 'pane'` is the renderer's.
 
@@ -4354,6 +4634,12 @@ A refusal or failure is a JSON-RPC error whose message is plain words and whose 
   rows are 37 px apart.
 
 ## The composer's menus
+
+Use **Add selected lines to message** from the command palette to attach the
+current Files or Changes selection. Line chips stay with the conversation's draft
+across switches and restarts. Remove a chip with its close button. Sending quotes
+each selection as `path:start-end` and a fenced excerpt. Excerpts show up to 20
+lines and mark longer selections as truncated.
 
 Three menus open from the message box. None of them takes the keyboard from it: the caret stays in the box and
 the box's own key handler moves the highlight.
@@ -4514,9 +4800,11 @@ their own widths and take the same padding, corners, scrim and button height.
 
 #### What you see when the agent works in the pane
 
+The pane can show a tab before navigation finishes. The agent reports a page as open in the pane only after the browser confirms the requested page and its location. If a load fails or cannot be confirmed, the agent reports that outcome and leaves sign-in for a confirmed page.
+
 - **A marked tab.** A tab Namzu opened carries a dot in place of the globe, and under the address bar a strip says "Namzu is using this tab" (`.browser-agent-bar`, `data-testid="agent-tab-bar"`). While a call is on the page the dot breathes and the strip adds "· working" (`BrowserTabView.working`, set by the relay around each call and kept for 600 ms after the last so a run of calls reads as one; reduced motion turns the breathing off).
 - **The pane shows itself once.** The first time the agent opens a tab in a conversation the Browser pane is laid out beside the conversation, as the Files pane is for a page a turn wrote. Nothing is focused: a person typing in the message box keeps typing. Opening the conversation again with the tab already there does not reveal it again, and a pane the person closed stays closed for that conversation. In a window too narrow to hold the pane beside the conversation (it would cover it, and the sign-in card with it) the pane is not revealed; the card's Show the tab opens it.
-- **Take over and Hand back.** The strip's button sends `{ kind: 'takeover' }` or `{ kind: 'handback' }` through the `browserPane` window call; main answers with the relay's `takeOver` / `handBack`, so the engine hears the `state` event. While the person has the tab the strip reads "You have control" and every call to it is refused with `human-in-control`.
+- **Take over and Hand back.** The strip's button sends `{ kind: 'takeover' }` or `{ kind: 'handback' }` through the `browserPane` window call; main answers with the relay's `takeOver` / `handBack`, so the engine hears the `state` event. While the person has the tab the strip reads "You have control" and every call to it is refused with `human-in-control`. The relay suspends the driver’s request interception so links and browser history can load, clears any agent input suppression, and restores interception on Hand back. The driver stays in sync with document and frame changes so it can read the current page after Hand back. Popups opened while you have control belong to you. The pane’s address and site rules still apply. If the tab closes before a transfer can happen, the pane says the tab is unavailable. An empty tab says no page is open and prompts you to enter an address.
 - **Counts.** The renderer's tab check (`MAX_BROWSER_TABS`, 8) counts only the person's tabs. The agent's tabs have their own cap of 4.
 - **A sign-in in the pane.** When the handoff's `window` is `pane` the card reads "Sign in to <site> in the Browser pane, then choose Continue.", shows no terminal command and offers **Show the tab** as a quiet text action at the left of the card, with Stop and Continue together at the right on one row (the action drops away while the pane already shows Namzu's tab, and the pair only wraps to a second row when the card is too narrow for both), which selects the tab named by the handoff's optional `tabId` (the first of Namzu's tabs when none is named) and shows the pane. `window` accepts `visible`, `none` and `pane`.
 
@@ -4533,7 +4821,7 @@ own (`desktop-settings.json`), and each applies at once except where it says so:
 | *Auto-open files Namzu writes* | `autoOpenFiles` | on | switch | Nothing in main: the window reads it. On, a page or picture a turn writes opens in the Browser pane (`opensInBrowser`: `html`, `png`, `jpg`, `gif`, `webp`). Off, the file is still noted as seen, so turning the switch on later never opens old files, but nothing opens by itself. Documents (`.md`) have no auto-open path today, and a PDF has no preview kind, so neither is covered. |
 | *Keep cookies* | `browserCookies` | *Per conversation* | drop-down | `BrowserPaneHost` reads it when a tab is made (`cookieScope`) and picks the partition (`partitionOf`): *Until you quit* is `namzu-browser-shared` (no `persist:`), *Across restarts* is `persist:namzu-browser`, *Per conversation* is one partition per conversation id, as before, and is the default so an upgrade changes nothing. A change applies to new tabs; the row says so. Leaving *Across restarts* clears the saved partition (`clearStorageData`), so its sign-ins do not come back later. A partition several conversations share judges a `file:` request by the work folder of the conversation whose tab asked (`webContentsId`), and a request from no known tab may load no file. |
 | *Where Namzu browses* | `agentBrowser` | *In the built-in browser* | drop-down | *In the built-in browser* (`pane`) or *In its own window* (`window`). Read when a project's engine starts to decide whether to name the `namzu/browser-pane` capability, and at every request for a tab, so *In its own window* stops the next one. Applies to a conversation the next time its project opens; a browser Namzu is using now stays where it is. See [The agent's browser in the pane](#the-agents-browser-in-the-pane). |
-| *Open links in built-in browser* | `openLinksInBrowser` | on | switch | A link in a reply (`MessageLink`, and the open button of its preview card) asks the window's `LinkRouteContext`. On, the window opens a new Browser tab at the address and shows the pane, unless the pane already holds `MAX_BROWSER_TABS` tabs, when the link goes to the system browser; the system browser is not touched. Off, or when the window has no pane, the link goes to `openExternal` and the system's default browser, as before. Only `http` and `https` links reach this path. |
+| *Open links in built-in browser* | `openLinksInBrowser` | on | switch | On routes reply web links and preview cards to the Browser pane. Off routes them to the system browser. Ctrl-click, Cmd-click or middle-click reverses the choice for one click. The pane reuses matching tabs you opened. If it cannot take the link, the system browser opens it. |
 | *Connected browsers* | none | | table, **Recheck** | Two lines. *Built-in browser* is ready when the window has a pane. *Browser Namzu uses* is the engine's answer to `namzu/browser/status` (a plain sentence from `browserStatus`: which browser, on Windows or this computer, with or without a window; the id, path and bridge stay in `namzu browser status`), read from the user file's `browser.enabled`, `browser.engine` and `browser.headless`, and launches nothing, like `namzu browser status`. States: ready, ready with a note, not available (with the reason), switched off, not installed. An engine without the method reads *Not known*. Recheck asks again. |
 
 *Allowed sites for the built-in browser* is not a row. The pane has no per-site gate: an `http` or `https`
@@ -4551,6 +4839,8 @@ measured against the element it sits next to, never as a window position.
 - **The column.** A Settings section is one column no wider than 768 (`--settings-column-width`, the input
   box's column), centred in the main area with at least 32 px on each side (16 in a pane under 640). The title
   block stays under the 36 px header band. The search field is 28 high with corners of 8.
+- **Section navigation.** Choosing a different section starts its content at the top. Choosing
+  a Settings search result scrolls to the matching setting and focuses it.
 - **Group headings** (**Namzu settings**, **Your projects**, **Data folders**, the search results' count) are
   15/22 at weight 600 with 40 above and 16 under. The first heading, or the first row when a section has no
   heading, sits 16 under the title block.
@@ -4650,6 +4940,20 @@ of the file, and a saved `pals` only applies while the group exists (more than t
 `e2e/sidebar-sections.test.mjs` checks 0, 1 and 3 Pals have no heading, four make a group that folds, shows
 the dot for a Pal message while folded and stays folded after a restart, Projects folds from the keyboard
 with its + separate, and Recents has no toggle.
+**Recents filters and selection.** The control beside the archive button cycles through **All**,
+**Needs you**, and **Running**. Needs you shows approvals, questions, running conversations, errors
+and unread replies in that order. Running shows the rows with a running mark. Both filters look
+across projects, including folded projects, and show every match. Click the attention dot on the folded
+Projects heading to go straight to Needs you. The app remembers the filter with the sidebar folds.
+If the saved filter is unknown, Recents opens in All.
+
+Ctrl-click or Cmd-click a conversation to start selecting, or press Ctrl+Space on a focused row.
+Shift-click extends the selection between visible rows, starting from the open conversation when
+there is no selection yet. Use the checkboxes to adjust it and press
+Escape to leave selection mode. The footer offers Pin or Unpin and Archive, or Restore in the archived
+view. Each conversation keeps its usual action checks. The app reports skipped items in the batch
+notice, and one Undo brings back the conversations archived by the batch.
+
 **Status mark, unread and days.** A conversation row shows one status mark in the slot where its age is,
 and the mark is derived from facts the app holds, never from what the model wrote. From the one that needs the
 person most: a request waiting for an answer (the shield for an approval; a question mark for a question the model
@@ -4667,7 +4971,7 @@ what main holds, so two windows never disagree and none clears it for the other.
 reply can arrive before an event main sent earlier, so a window keeps whichever answer has the higher `sequence`
 (`ConversationUnreadStore`). A marker is read when a tab comes to the front (the layout changed) or a window is shown
 or restored; opening the conversation again later sets and clears nothing. The row menu has **Mark as unread** and
-**Mark as read** (`setConversationUnread(id, unread)`); a conversation with no reply yet is not offered **Mark as unread** (a marker already set can always be cleared). Whether it has a reply is main's fact, `replied` on the conversation's entry in the list: the host reports it from the log (so it holds across a restart), main sets it when a turn ends with a reply and announces it to every window with `conversation-updated`, and a fork inherits it. A window reads `replied` for a conversation it has not loaded and its own thread for one it has. For such an unloaded row **Fork**, **New side chat**, **Copy > Conversation as Markdown** and **Copy > Last reply** say "Open the conversation first." until the window holds the conversation (main refuses the first three while a tab for the row is in another window, and this window cannot see that); main holds at most 1024 markers and drops the oldest rather than fail a turn that ends; archiving a conversation or removing its project forgets its marker, saves and announces that; marking the conversation that is in front keeps the marker
+**Mark as read** (`setConversationUnread(id, unread)`); a conversation with no reply yet is not offered **Mark as unread** (a marker already set can always be cleared). Whether it has a reply is main's fact, `replied` on the conversation's entry in the list: the host reports it from the log (so it holds across a restart), main sets it when a turn ends with a reply and announces it to every window with `conversation-updated`, and a fork inherits it. A window reads `replied` for a conversation it has not loaded and its own thread for one it has. For such an unloaded row **Fork**, **Copy > Conversation as Markdown** and **Copy > Last reply** say "Open the conversation first." until the window holds the conversation. **New side chat** is available in the conversation in front; main holds at most 1024 markers and drops the oldest rather than fail a turn that ends; archiving a conversation or removing its project forgets its marker, saves and announces that; marking the conversation that is in front keeps the marker
 until it is looked at again. Pal conversations keep their own "New message" dot. Main keeps the set in
 `unread-conversations.json`, a file of its own (`desktop-conversations.json` refuses a key it does not know, which
 would cost an older app its drafts), so a restart brings it back, and a marker whose tab is in front at launch is read. A collapsed Projects heading's dot also names "A conversation has a new reply" after waiting and
@@ -4688,15 +4992,16 @@ carries one quiet icon button at its right edge, on the same right edge as the P
 (`e2e/ux-sidebar-archive-toggle.test.mjs` measures it to 1px). Its tooltip reads "Show archived
 conversations"; pressing it changes the heading to **Archived** (a short slide, none under reduced motion)
 and the list to the archived conversations of every project, newest first, each drawn like a Recents row
-with its project's name. The button stays, pressed, with the tooltip "Back to recents". The app cannot open
-an archived conversation without bringing it back, so an archived row is not a link: **Restore**, a quiet icon
-with a tooltip where the pin and archive icons sit on a Recents row, is its one action, and the restored
-conversation returns to Recents and its project. While the list loads there are placeholder rows; a read
+with its project's name. The button stays pressed, with the tooltip "Back to recents". An archived row is not a link
+(the app cannot open an archived conversation without bringing it back): **Restore**, a quiet icon with a tooltip where
+the pin and archive icons sit on a Recents row, returns a conversation to Recents and its project. **Show more**
+adds the next page. The **Delete** icon beside Restore opens a confirmation. Deletion is permanent and leaves project
+files and worktrees untouched. While the list loads there are placeholder rows; a read
 that fails is one plain sentence with a retry icon; with nothing archived the list says "Nothing is
 archived."; the notes ("Nothing is archived.", "No recent conversations.", a failed read) start where the row titles
 start; a project that cannot be read says so and does not hide the others. The project menu's "Archived conversations" switches the view and moves
 focus to the list, as the palette entry and the details menu do. The section shows whenever
-there is a recent or an archived conversation (with only archived ones, the Recents view says "No recent
+there are conversations to filter or restore (with only archived ones, the Recents view says "No recent
 conversations."), and always while the archived view is on. Each project's archive is read once, as that project
 connects and is trusted (main refuses the archive of a folder that is still connecting or not trusted), so the button
 knows whether to appear; a project that drops or stops being trusted is read again when it can answer once more, and every project
@@ -4741,6 +5046,10 @@ the state slot, that the buttons are evenly spaced and end on the row's edge, an
 "Conversation archived. Find it with the archive button next to Recents." and stays 20 seconds with
 **Undo**; the Undo works at once, without opening the archived list first, and archiving
 another conversation while it shows turns it into "*N* conversations archived" with one Undo for all.
+Undo and Restore bring back unsent text, draft message settings and file attachments when you reopen the
+conversation, including after restarting Desktop. Removing a project or permanently removing its conversation
+also removes its archived draft. The [idle sweep](session-storage.md#archiving-idle-conversations) skips
+pinned conversations, conversations open in any window's tabs, and conversations with unsent text or attachments.
 
 **Folder trust.** The folder's path is shown with `~` for home and a middle ellipsis, the full path as the
 tooltip. **Details** lists what the folder can run under short headings (Commands that run by themselves,
@@ -4774,8 +5083,8 @@ Ctrl+9 the last one (⌘ on a Mac); Ctrl+Shift+PageUp and Ctrl+Shift+PageDown mo
 Ctrl+Shift+backslash opens a terminal to the right. Inside a terminal these chords leave for the window,
 Ctrl+W included (it closes the terminal tab instead of deleting a word; Ctrl+F4 does too); Ctrl+C, Ctrl+D and every
 other chord stay the program's. Ctrl+, opens Settings from a terminal too. The File menu lists **Close tab**,
-**Next tab** and **Previous tab** with these shortcuts and runs the same actions in the focused window (on Windows
-and Linux the menu only shows the shortcut and the window handles the key, so a terminal can hand it on).
+**Next tab** and **Previous tab** with their active shortcuts. The window handles key
+presses, including when a terminal hands one on.
 
 **Command palette** (Ctrl+K). The box reads "Search conversations and actions"; the groups are **Recent**
 (the five newest conversations), **Conversations**, **Actions**, **Tabs** and **Projects**, and nothing is
@@ -4851,18 +5160,16 @@ a tab, or removing its project, ends the whole process tree.
 
 ### Desktop | CLI
 
-The composer's engine popup has a two-way switch beside the engine chip. **Desktop** is the
-conversation in this window, unchanged. **CLI** turns Send into **Open &lt;engine&gt; in a terminal**:
-it opens a terminal tab titled *engine · project* that runs that engine's own command line in the
-project folder with the composer's choices, and starts no conversation here. The switch is offered in
-a trusted project for an engine conversation that has not started (a started one keeps its engine);
-the choice is remembered per window.
+Open the composer's model picker and choose **More** to find **Open in**. In a new
+conversation, choosing **CLI** turns Send into **Open &lt;engine&gt; in a terminal**. Desktop
+remembers that choice for new conversations. Once a conversation has messages or a reply is
+running, choosing **CLI** opens a new terminal tab immediately. The conversation, its draft
+and any running reply stay in place.
 
-The popup's header never overlaps itself. The back link, the title (**Choose a model**), the engine
-chip (the NAMZU wordmark for Namzu), the switch and the search button keep their size; when they do not
-fit one line, the chip, switch and search drop to a line of their own under the title, and a title that
-is still too long is cut with an ellipsis. `e2e/model-header.test.mjs` measures every part's box in both
-themes at window widths 900 to 1440 and 100, 125 and 150% zoom and fails on any overlap.
+The terminal tab is titled *engine · project* and runs the selected engine's command line in
+the project folder with the composer's model and settings. The switch explains when CLI is
+unavailable, including in a Pal. A folder awaiting trust shows the terminal requirement on
+its access screen.
 
 Every composer popup (model, effort, engine, permission, attach, project chooser, and the model
 control inside a Pal's plus popup) stays inside the window. `PopoverPopup` gives every popover an
@@ -4946,6 +5253,7 @@ did not publish is left out, a model carried with placeholder limits shows no wi
 no second line (its own note, if it has one, stays). Engines that list only names show none.
 Under the list are the reasoning-effort slider (only where the model offers a choice, and only while the list on screen is the model in use's provider: beside another provider's models it is left out, since it would read as theirs; its fill is a neutral tone, lime stays on Send) and one **More** row, worded
 from what it holds ("More: provider, engine, Desktop or CLI"), which is not drawn when there is nothing behind it.
+The slider and its endpoint labels align with the Reasoning effort and Hypermode rows on both sides, including in narrow windows.
 **More** holds the engine (its chip opens the engine list, with updates noted there), the **Desktop | CLI** switch
 and its caption, and "Show models from" (the provider filter, drawn only when there are two or more providers;
 choosing one returns to the list of that provider). Arrow keys move, Enter chooses, Escape inside More goes back one step to the list (focus returns to the **More** row) and Escape on the list closes the popup (focus returns to the model control), **/** or the search
@@ -4963,7 +5271,7 @@ tall, with the waiting text and Stop, and the row of settings stays under it, th
 and nothing the model said about its action.
 
 - **The question** is one 14/20 sentence at weight 500 in the band: the verb and the file's name ("Edit session.ts?",
-  "Create a.txt?", "Delete old.txt?", "Run this command?"). The file's path is in the row under the band, inside the
+  "Create a.txt?", "Delete old.txt?", "Run this command?"). A confirmed new file is labeled as a new file and the preview shows its proposed contents. For a conversation without a project, the engine checks the conversation’s own workspace. The file's path is in the row under the band, inside the
   project by its path in it or `~`-shortened outside it (`path-display.ts`), cut in the middle only when the row is too
   narrow (the whole text stays for a screen reader), and is also the question's tooltip; a command of one line is shown in that
   row instead, and a command of several lines, or one the row would cut, is shown in its framed block with the whole of it and not in the row. On the right are the counts (`+1 −1`, each with an accessible
@@ -4997,6 +5305,8 @@ and nothing the model said about its action.
   button's name) and are on the buttons' tooltips ("Accept · Enter", "Reject · Esc", and on a risky one "Reject ·
   Enter or Esc" and "Accept · Ctrl+Enter. This one looks risky, so Enter rejects it.") and on `aria-keyshortcuts`.
   Esc while a menu is open closes the menu, not the card.
+  If the card took focus when it opened, closing it returns focus to the previous control
+  when that control is still available and focus is still on the card.
 - **The "..." menu** on the box (on the header when a card has no box) holds **Tell Namzu what to do instead**
   (which turns the foot into the note field, as before), **Wrap lines** and **Copy** (the change as a patch, the
   command, or the message).
@@ -5037,6 +5347,13 @@ like it deletes or overwrites, a destructive tool that is not a new file, and a 
 the mark says nothing about a call it is absent from. Esc is a No that leaves the reply running, the
 keyboard starts on Reject for a delete, a risky command and a destructive tool, and Allow waits 400 ms
 after a card appears.
+
+**Always allow this kind of action.** Open **More ways to allow** on an eligible approval to review
+a rule prefilled with the tool and the exact command, file path or URL. The editor shows the pattern and
+the user settings file it will change. **Save rule and allow once** confirms the rule and accepts the
+pending call. New conversations read the saved rule. Manage it in **Settings → Projects → Permission
+rules**. A deny from another settings layer still wins, and the shortcut preserves existing user
+denies. Calls that always require a person and requests without a narrow rule have no save option.
 
 A note typed when declining ("You asked Namzu to do this instead: ...") is drawn as the person's own
 message, in the right-hand bubble. After a reload, a user message that carries the host's attachment
@@ -5250,14 +5567,34 @@ the undated id) and its major version is not behind the newest major of its make
 or fewer, or one with no parseable version, is all current in source order. The checked row is
 the saved choice. The row the engine flags `default` wears "Recommended" while it is current;
 a provider default that the catalogue merely echoes is never shown as a recommendation.
+In an ordinary conversation, you can pick a model while a reply runs. The composer says
+**Applies to your next message** and keeps the pick across restarts. Let the reply finish before
+sending with the new model. If the engine refuses the pick, Desktop shows why and keeps both the
+pick and your draft so you can try again or choose a different model.
+
+The model menu shows **Speed** when the engine confirms a faster tier for the selected model.
+It shows the cost before you choose a tier. Your choice applies from the next message in that
+conversation. Start at **Standard speed**, return to it any time, or pick a different model to
+reset speed. Auto chooses its own route and uses standard speed.
+
 A choice saved under the retired `preset: 'default'` is resolved once to the row the engine flags
 and is an ordinary choice from the next save.
-Main keeps `lastModels` (engine to `{provider, model, label}`) in `desktop-conversations.json`,
-written whenever a model choice is saved, and a conversation of that engine with no saved choice
-and no prompt yet starts from it; a Pal and a started conversation keep their own. If the engine's
-stored list no longer holds the model, main drops the entry without a notice. With nothing ever
-chosen (no saved choice, no Pal model, no model in the preferences) a new conversation settles on
-the recommended row, else the first current row, once its list is known. The CLI preferences file
+With an empty search, **Favourites** and **Recent** sit above the provider list. Star a model
+to keep it in Favourites. Recent keeps the last five distinct model picks, newest first.
+Each entry belongs to its engine and provider. If a saved model disappears, its row is dimmed
+and explains why it cannot be chosen. The current model stays visible while its list is stale.
+
+Use **Hide model** on a row to remove it from browsing and ordinary searches. The selected model
+stays visible, including when hidden. Open **Manage models** to search the hidden list and unhide
+a model. Desktop stores the three lists in `model-memory.json` in its app data folder.
+
+By default, a new ordinary conversation starts with the last model picked on that engine.
+Choose a fixed model in **Settings → Models → Model for new conversations** to keep that
+starting choice after picking another model in a single conversation. If the fixed model is
+unavailable, Desktop falls back to the last picked model, then to the engine’s recommendation
+or first current model. Pals and conversations that have already started keep their own choices.
+Main keeps the last pick per engine in `desktop-conversations.json` and drops a pick that the
+engine no longer lists. The CLI preferences file
 is never written. The trigger names a model from the catalogue row for its id, then the saved
 label, then the id, and refreshes a saved label that the catalogue renamed. The
 catalogue is read as soon as the composer is ready, through the shared display cache. Repeated provider-wide notes appear
@@ -5333,15 +5670,17 @@ change the turn already running.
 
 The attachment/settings popup exposes Attach images or files and Plugins.
 Attach images or files opens the native chooser, closes the popup at once and returns the
-keyboard to the message box, so the new file's chip is never covered. Drop files into the editor or paste an image to add their actual
-bytes. Supported native inputs are PNG, JPEG, GIF, WebP and strict UTF-8 text.
-PDF and other binary files are currently refused in the desktop preview. Image
-thumbnails open a full preview; each file has a removal action. A file-only
-message can be sent. Each draft/message accepts up to eight files and 3 MiB in
-total, with text limited to 128 KiB per file and 256 KiB combined. The main process
-retains at most 24 MiB of attachment data across active messages, queues and
-drafts. Native paths stay in main; file names, safe previews and bounded metadata
-are the renderer's view.
+keyboard to the message box, so the new file's chip is never covered. The picker,
+drag and drop, and paste accept PNG, JPEG, GIF, and WebP images up to 20 MB. Images
+over 3 MB are resized to at most 2,000 pixels on the longest edge and converted
+to a still JPEG with a white background. Strict UTF-8 text files can be up to
+128 KB each and 256 KB combined. PDF and other binary files are refused.
+Image thumbnails open a full preview, and each file has a removal action.
+A file-only message can be sent. A draft can carry up to eight ordinary files
+totaling 3 MB after resizing. The main process retains at most 24 MiB of
+attachment data across active messages, queues and drafts. Native paths stay
+in main. The renderer receives the selected file names and bounded bytes to
+prepare them for attachment.
 
 Copied image previews in live message histories have a separate, profile-wide
 budget of 16 MiB of encoded data URLs and 256 retained message references. Each
@@ -5438,21 +5777,29 @@ unavailable" after a reload, as it was; so does a call a TUI user declined, sinc
 the TUI does not report that yet.
 A turn stopped while an action waited for an answer ends "Stopped. The command waiting for
 your answer was not run." (or "The change ... was not made."). The newest settled reply has a
-**Retry** button beside Copy, and a failed turn's error line has one too: both send the
-same question again as a new message, and neither appears for a question that carried files
-or while a paused turn waits for its own Retry. A message's clock is a button named "Sent at ..." (the
+**Retry** button beside Copy. This sends the same question as a new message and is
+unavailable for a question that carried files or while a paused turn waits for recovery.
+If a provider connection drops or times out, or a reply ends with a general error, the failed
+reply shows **Try again** when the engine can repeat the saved message. Choose it when the
+connection returns. This keeps the original message and its files and uses the engine's saved
+retry point. Reconnecting alone does not repeat the request because it cannot establish whether
+the provider processed the request or whether the turn already took actions. When there is no
+retry point, the error explains that and asks you to review any completed work before sending
+the message again. If the engine specifically refuses a saved retry, use **Continue without
+this reply** when offered to put the message back in the composer. A message's clock is a button named "Sent at ..." (the
 person's message) or "Received at ..." (a reply). The "Edited
 *file*" card keeps the file name whole and moves its buttons to a second line before the
 name loses a letter.
 
-Closing the last window on Windows or Linux, or quitting, while a reply runs asks "A reply is
-still running" with **Keep working** (the default) and **Quit and stop**; replies that were
-running are marked `closedWhileRunning` in the saved conversation, and the next launch ends
+When quitting, including when closing the last window ends the app, Namzu asks before stopping
+a running reply or a known running background task. The question says "A reply is still running"
+or "A background task is still running" for a single item and lists both counts when both kinds
+of work are active. **Keep working** (the default) leaves the work running. **Quit and stop**
+ends it. Replies that were running are marked `closedWhileRunning` in the saved conversation, and the next launch ends
 that conversation with "Stopped because Namzu was closed." until a new message is sent. The line shows whether the engine wrote the stop itself (`cancelled`), went away first and the next start closed the turn as failed (`error`), or went away before anything recorded an end (`interrupted`): the closing, not the engine's timing, is what the person is told.
 Under that line the conversation says in one line what the reply's own actions did (for example "1 action
 finished before it stopped; 1 did not"; an action that failed is counted as failed, never as finished) when it took any, and offers one button, **Ask Namzu to continue**,
-with the line "This sends a new message. The stopped reply cannot be resumed." The engine can retry only a
-turn that paused on a provider error (`namzu/sessions/retry`); a turn cut off by closing the app has no
+with the line "This sends a new message. The stopped reply cannot be resumed." A turn cut off by closing the app has no
 checkpoint to resume from, so the button sends "Please continue from where you stopped." as an ordinary new
 message, on the model chosen now. Sending any message, that one included, settles the old stop. The button
 is absent where a message cannot be sent now (an untrusted folder, no provider, a reply running).
@@ -5540,6 +5887,12 @@ acknowledgement or status retains the text for review. A queued uncertain input
 requires an explicit edit before replay; it never starts automatically. These
 receipts and the queue are connection-local and do not persist across quitting.
 
+Main owns an in-memory turn ledger for each conversation. Its `turn-state`
+event carries the complete phase, queue rows, live-input receipts and pending
+prompt summaries at the next conversation revision. Opening a conversation
+returns the same ledger in the thread snapshot. The transcript continues to
+use the existing message, queue and card events for display and actions.
+
 Unsent drafts belong to their conversation or to a blank project composer scoped
 to its window and tab group in the main process. A blank project draft survives
 renderer reload and application restart without creating a session,
@@ -5572,6 +5925,19 @@ runtime processes it owns to stop, including a connection already terminated
 by a signal. A failed connection offers Reconnect; stopped work is never
 silently replayed.
 
+### Trying a failed reply again
+
+A failed reply keeps its error and time with the original message when you reopen the conversation,
+restart Desktop, reconnect to the engine, or send another message. When the saved turn has no error
+text, it says “This reply could not finish.” An older failed reply can still show **Try again**,
+disabled with an explanation because the engine can only repeat the latest failed turn.
+
+When a reply ends with a general error, **Try again** starts a fresh turn in the same
+conversation using the saved message and attachments. The original user message stays
+in the transcript once, and any draft you are editing stays in the message box.
+If the conversation is busy or unavailable, the action says what to do next.
+A reply paused with a checkpoint uses its existing resume controls.
+
 ### Tool servers in Settings
 
 **Settings ▸ Tools** opens with **Tool servers**, read from `namzu/mcp/servers` for the project in front (the
@@ -5586,6 +5952,10 @@ server** or **Approve these N servers**. It sends the names and fingerprints it 
 the same record `namzu mcp approve` writes, and reads the list again. The engine takes a project's servers instead of the
 user's whole table once the project has any approved, so the list shows what would start. A folder nobody
 trusted shows nothing; a `.mcp.json` that cannot be read shows its error. The old "Not set" row for this setting is gone.
+
+When the project’s `.mcp.json` gains a server, the conversation shows a **Tool server approval** card when the conversation is idle. **Approve** starts the server in that conversation. **Not now** dismisses the card for the session. **Never** suppresses the card for the entry as shown. The person answers on the card. For a private project server, use `namzu mcp add -s local`.
+
+**Server sign-in and checks.** A **Needs authorization** row offers **Sign in**. Complete the request in your browser or cancel it from the row. The row shows **Connected** when authorization succeeds, and the server's tools are available from the next turn. A failed row offers **Test** for an immediate connection check and **Retry** to check whether the server can be used again. **Sign out** removes the saved authorization immediately. Waiting project and plugin servers must be approved first. The row shows the server's origin and connection status. Credentials and authorization addresses stay out of the row. Desktop shows these actions when the engine advertises `namzu/mcp/login`, its status and cancel methods, `namzu/mcp/test`, and `namzu/mcp/logout`.
 
 **Add, change and remove.** A server that the user file holds shows **Edit** and **Remove** on its line, and **Add server**
 sits under the list (with no project open the row lists the user file's own servers and the same buttons). The form asks
@@ -5616,7 +5986,7 @@ lists fewer than all four turns the whole group off (the app's bridge answers `n
 | `namzu/schedule/jobs` | nothing | every job: id, name, state (`pending-confirmation`, `active`, `held` when its file changed outside Namzu, `paused` with who paused it, `completed`, `expired`), the schedule in words and its time zone, the folder, kind (`script`, `script+agent`), whether it has a gate, the next run, the last run and a run that is going or waiting for a person; a file that cannot be read is listed as a problem, not dropped (500 jobs and 20 problems at most) |
 | `namzu/schedule/job` | `{ id }` | one job with its prompt (8,000 characters at most), script and gate, permissions in counts and the sites a browser may reach, budget, model, who is told, the pause-after-failures limit, when it was confirmed and its counters. The confirmation digest, the folder trust record and the project config pin are not sent |
 | `namzu/schedule/history` | `{ id, limit? }` | the job's runs and changes, newest first, a run folded to its last record (`limit` is a whole number from 1 to 200, 50 by default; `more` counts what was left out) |
-| `namzu/schedule/service` | nothing | `running` (the daemon wrote its heartbeat within 90 seconds), `installed` (a service was installed and no heartbeat is fresh) or `not-installed`, with the platform and name |
+| `namzu/schedule/service` | nothing | `running` (the service daemon wrote its heartbeat within 90 seconds), `installed` (a service was installed and no heartbeat is fresh) or `not-installed`, with the platform and name |
 
 The reads are `commands/desktop-host-schedule.ts` over the scheduler's own store readers (`listJobs`,
 `readJob`, `readState`, `readHistory`, `readManifest`). They write nothing, take no lease, do not call the
@@ -5711,17 +6081,21 @@ ACP methods and are not automatically installed in embedded SDK servers.
 | `namzu/hooks/list` | none | what runs by itself in the host's folder ([Hook events](../sdk/hooks.md#what-runs-by-itself-here-one-answer-for-a-program)); optional group `hooksView`. The Settings view asks it of the project's host, or of the app's own host when no project is open |
 | `namzu/project/trust` | exact `cwd`, `confirmed: true` | updated trust; client must require an operator confirmation |
 | `namzu/project/untrust` | exact `cwd`, `confirmed: true` | `{cwd, removed, trusted, stillTrustedBy?}`; removes only the trust entry that names exactly this folder. `trusted` stays `true` with `stillTrustedBy` set when an ancestor entry still covers it. Used by [Removing a project](#removing-a-project); a host that does not advertise it is simply not asked |
-| `namzu/conversations/list` | none | up to 100 recent project conversations |
-| `namzu/conversations/history` | `sessionId` | bounded text messages, text `partial`, and optional ordinary `work` v1 display snapshot |
+| `namzu/conversations/list` | optional `protect`, `idleArchivedRows`, `archivedDraftIds` | up to 100 recent project conversations, plus requested [idle archive and missing draft notices](session-storage.md#archiving-idle-conversations) |
+| `namzu/conversations/history` | `sessionId`, optional `archived` state to verify | bounded text messages, text `partial`, and optional ordinary `work` v1 display snapshot. An explicit archive state also returns the conversation title, update time, and saved engine when available. |
 | `namzu/conversations/archive` | exact `sessionId` | strict captured-project archive; `{sessionId, archived: true}` only for a confirmed archived journal, or `{sessionId, archived: false, missing: true}` for confirmed absence. A journal recorded under a different Namzu identity (regenerated `identity.json`) is refused with `This conversation was saved by a different Namzu identity.` and left untouched; the Desktop operator drops that sidebar row, and any restored or catalogue-only row the host reports missing, without archiving |
-| `namzu/conversations/archived` | `{}` | the project's archived conversations, newest first, as rows shaped like `namzu/conversations/list`; empty in a Pal workspace; requires folder trust |
+| `namzu/conversations/archived` | optional `offset` and `limit` (default 100) | the project's archived conversations, newest first, as rows shaped like `namzu/conversations/list`; empty in a Pal workspace; requires folder trust |
 | `namzu/conversations/unarchive` | exact `sessionId` | restores one owned archived conversation (a single log append, no idle-writer gate) and returns its list row; rejects an unowned, unarchived or Pal conversation; requires folder trust |
 | `namzu/conversations/rename` | exact `sessionId`, `title` (at most 200 characters) | `{title}`; names the conversation, and an empty title restores the title derived from its first message |
-| `namzu/conversations/fork` | exact `sessionId` | `{id, title}` of a new owned copy; refused while a turn is open, for a Pal workspace, or when the conversation has no messages |
+| `namzu/conversations/fork` | exact `sessionId`, optionally both `userOrdinal` and `expectedText` | `{id, title}` of a new owned copy, with `replied` for a prompt fork. The zero-based ordinal counts durable user messages. A prompt fork allows an empty prefix and requires the selected text to match before it creates the copy. Whole forks require existing messages. Both modes refuse an open turn or a Pal workspace. |
 | `namzu/conversations/markdown` | exact `sessionId` | `{markdown, truncated}`; the strict transcript export, cut at 4 MiB of UTF-8 on a character boundary with `truncated: true` |
-| `namzu/conversations/search` | `query` (2 to 200 characters), optional `limit` (1 to 50, default 20) | `{hits: [{sessionId, excerpt}]}`: the project's recent conversations whose replies or tool output contain the text (case folded, through the session index's evidence search), one hit each, `excerpt` a one-line window of about 120 characters around the match in a reply, or a plain "Found in what “<tool>” returned" for a match in tool output, whose text is withheld. Needs a trusted folder; empty in a Pal workspace; nothing is logged |
-| `namzu/mcp/servers` | `{}` | `{servers: [{name, origin, state, plugin?, detail?, reason?, fingerprint?}], error?}`: the project's tool servers. `origin` is `your-config`, `this-project` (`namzu.config.json`), `project-file` (`.mcp.json`) or `plugin` (a remote server of an installed plugin that is on; `plugin` is the plugin's name, the Connectors table says `Plugin <name>`, and `name` is `<plugin>-<server>`); `state` is `connected` (a conversation of this project has it), `waiting` (in `.mcp.json`, not approved), `failed` (`reason` says why; the last conversation start in this folder was refused for it) or `idle` (approved and not started yet) or `needs-setup` (a plugin's server that names a variable that is not set; `reason` says which). `detail` is a command name or a web origin, never arguments, headers or environment. `fingerprint` is on `waiting` rows only. Reads files; starts nothing; empty for an untrusted folder or a Pal |
+| `namzu/conversations/search` | `query` (2 to 200 characters), optional `limit` (1 to 50, default 20), `offset`, and `archived` (`false` by default, `true`, or `"both"`) | `{hits: [{sessionId, excerpt, archived}]}` with one hit per conversation in this project. Matches titles, replies, and tool output. Tool output matches show the tool name and withhold the output text. Needs a trusted folder. Empty for Pals. Queries and excerpts are never logged. |
+| `namzu/conversations/delete` | `{ sessionId, confirmed: true }` | `{ sessionId, deleted: true }` after permanent removal of an owned, idle archived conversation and its private session data. Needs folder trust. Unavailable for Pals. |
+| `namzu/mcp/servers` | `{}` | `{servers: [{name, origin, state, plugin?, detail?, reason?, fingerprint?, needsAuthorization?, hasSignIn?}], error?}`: the project's tool servers. `origin` is `your-config`, `this-project` (`namzu.config.json`), `project-file` (`.mcp.json`) or `plugin` (a remote server of an installed plugin that is on; `plugin` is the plugin's name, the Connectors table says `Plugin <name>`, and `name` is `<plugin>-<server>`); `state` is `connected` (a conversation or the latest connection check reached it), `waiting` (in `.mcp.json`, not approved), `failed` (`reason` says why; the last conversation start in this folder was refused for it) or `idle` (approved and not started yet) or `needs-setup` (a plugin's server that names a variable that is not set; `reason` says which). `detail` is a command name or a web origin, never arguments, headers or environment. `fingerprint` is on `waiting` rows only. Reads files; starts nothing; empty for an untrusted folder or a Pal |
 | `namzu/mcp/approve` | `servers: [{name, fingerprint}]` | `{approved: [name]}`: records the approval the way `namzu mcp approve` does (a plugin's server goes to the `plugins` section of the approvals file, and a conversation that is open starts it now), bound to the entry as listed (an entry that changed since stays waiting) |
+| `namzu/mcp/login` | exact `name` | `{attemptId, kind: 'url', url, expiresAt}` for the system browser. The project host handles the callback and keeps credentials in its URL-scoped store. |
+| `namzu/mcp/login/status`, `namzu/mcp/login/cancel` | exact `attemptId` | `{state, reason?}` for an attempt owned by the host. Cancellation closes its callback listener. |
+| `namzu/mcp/test`, `namzu/mcp/logout` | exact `name` | Test checks the named server and returns `{state}`. Sign-out removes its saved authorization and returns `{removed}`. These actions and sign-in require the current approval for a waiting project or plugin server. |
 | `namzu/project/git` | `{}` | `{branch, subject}` for the host folder, or `null` when untrusted, not a repository, git is missing or slower than 3 s. `branch` is `null` on a detached HEAD, `subject` is the last commit's first line (200 characters). Runs `git -c core.fsmonitor=false --no-optional-locks` with no shell, `GIT_OPTIONAL_LOCKS=0`, a 64 KiB output cap and a 15 s cache per folder |
 | `namzu/limits/refresh` | `{}` | `{providers: [{provider, label, kind, plan?, windows?, credit?, spend?, asOf?}]}`: what each provider in use says about its account ([Usage limits](usage-limits.md)); optional group `limits`. A provider that has to be asked is asked at most once a minute; one whose numbers ride on responses already made costs no request. The same shape is sent as the host-level notification `namzu/limits` after a turn when it changed |
 | `namzu/project/commit-preview` | `sessionId`, `paths` (the files the conversation changed) | `{files: [{path, state, fingerprint}], otherDirty, skippedSecrets, skippedLocalSettings?, branch, detached, suggestedMessage, messageSource, blocker?}`; optional group `projectCommit`. Reads git; asks the small model once for the message; nothing is written |
@@ -5744,6 +6118,7 @@ ACP methods and are not automatically installed in embedded SDK servers.
 | `namzu/skills/stage` | `paths` (1 to 20 absolute paths, from the app's file dialog or a drop) | `{ stageId, items: [{ fileName, kind (file or folder), name?, description?, files?, bytes?, findings, grants, scripts, collides? (the places, user and project, that already hold this name), error? }], expiresAt }`: reads each input and checks it with the rules `namzu skills add` uses, and writes nothing. A bad input is an item with `error`; the rest are kept. What was read stays in the host's memory for ten minutes, at most four stages (a fifth drops the oldest), at most 64 MiB of unpacked files in one stage (an item past it is an item with `error`) and 128 MiB across all stages (the oldest stage goes first). Optional group `skillsManage`; a Pal is refused |
 | `namzu/skills/install` | `stageId`, `scope` (`user` or `project`), `replace` (names), `accept` (names) | `{ results: [{ name, outcome (added, replaced or failed), path?, error? }], note }`: writes the staged skills, each independently. A name already in the place fails unless it is in `replace`; a skill that can run commands fails unless it is in `accept`. A name that is in neither the stage nor the lists, or a stage whose digest no longer matches what was shown, is refused with `What it does changed. Read it again.`; an expired stage with `This was shown a while ago. Choose the file again.`. The stage is used once. `project` needs a trusted folder. Optional group `skillsManage` |
 | `namzu/skills/create` | `name` (64), `description` (1,024), `instructions` (64 KiB), `scope`, `replace?` | `{ outcome: created, exists or failed, path?, error?, note? }`: the same checks and writer as `namzu skills create`; `exists` when the name is taken and `replace` is not true. Optional group `skillsManage` |
+| `namzu/skills/change` | `name`, `tier` (`user` or `project`), `action` (`read`, `edit` or `copy`). Edit adds `markdown` (128 KiB) and `revision`. Copy adds `copyName` | Read returns `{ outcome: "read", markdown, revision }`. Edit and copy return `{ outcome: "edited" or "copied", name }`. Refuses stale edits and occupied copy destinations. Optional group `skillsChange` |
 | `namzu/skills/remove` | `name`, `tier` (`user` or `project`) | `{ outcome, backup?, error? }`: moves the skill's folder to `$NAMZU_HOME/backups/skills/` as `namzu skills remove` does; `outcome` is `removed` or the reason in `error` (`not-found`, `refused` for a built-in or plugin skill, `unsafe` for a link). Optional group `skillsManage` |
 | `namzu/marketplaces/preview` | `source` | `{ source, kind, remote, description?, notice, blocked? }` or `{ error }`: what an address would be, read from its text alone by the parser `namzu plugin marketplace add` uses (no network, nothing written). `remote` is true for `owner/repo[#ref]`, an `https://` repository or `marketplace.json` address or a Git address (`user@host:path`); `description` is a plain sentence (`Will add github.com/acme/tools (default branch)`); `blocked` is set only when `plugins.blockedMarketplaces` matches the address, with the same normalisation as the command. Optional group `pluginsManage`; a Pal is refused |
 | `namzu/marketplaces/review` | `source`, optional `opId` | `{ name, owner?, plugins, notInstallable, commit?, digest? (sha256 of the catalog file, the pin for an https address), ref?, existing? (same or other), warnings }`: reads a marketplace the way `add` does (fetched aside for a repository or an https address, a blocked address refused first) and keeps nothing, so the person sees the owner, the plugin count and the commit before anything is placed. Its own optional group `marketplaceReview`, so an engine without it leaves the app unable to add and plugin management otherwise intact. |
@@ -5758,7 +6133,13 @@ ACP methods and are not automatically installed in embedded SDK servers.
 | `namzu/plugins/uninstall` | `id`, `scope`, `deleteData?`, `confirm: true` | `{ outcome: uninstalled, id, scope, dataKept, dataDeleted, remaining }`: as the command; the plugin's data is kept unless `deleteData` |
 | `namzu/ops/cancel` | `opId` | `{ cancelled }`: stops the step the app named with that `opId` at its next check, before anything is written. A step that has an `opId` announces its phase as the notification `namzu/ops/progress` (`{ opId, phase: checking, downloading or reading }`). The `opId` is 8 to 64 letters, digits, `_` or `-` |
 | `namzu/plugins/set_enabled` | `sessionId`, `name`, `enabled` | changes one loaded plugin in an idle conversation and returns its inventory |
+| `namzu/agents/list` | `{sessionId}` | lists the conversation's children and any current status |
+| `namzu/agents/read` | `{sessionId, childSessionId, cursor?}` | returns up to 50 read-only transcript messages and their work, with a numeric `nextCursor` when more messages are available |
+| `namzu/agents/stop` | `{sessionId, childSessionId}` | requests cancellation of one live child and returns `{stopped}` |
+| `namzu/tools/image` | `{sessionId, toolCallId, index}` | reads an image from an owned conversation in a trusted folder and returns `mediaType` and base64 `data`. The index is the one reported on the completed call. |
+| `namzu/tools/output` | `{sessionId, turnId, toolCallId, byteOffset?}` | reads up to 64 KiB from an owned shell result in a trusted folder and returns `text`, `totalBytes`, `nextByteOffset` and `completeness` (`full`, `partial` or `expired`). Continue at the returned offset. Offsets are UTF-8 byte positions and must fall at character boundaries. |
 | `namzu/turns/undo-status`, `namzu/turns/undo-preview`, `namzu/turns/undo` | see [Turn undo](turn-undo.md#acp-methods) | per-reply file undo, used by [Undoing a reply](#undoing-a-reply) |
+| `namzu/turns/redo-preview`, `namzu/turns/redo`, `namzu/turns/rewind` | see [Turn undo](turn-undo.md#acp-methods) | redo a reply and restore files to a prompt boundary |
 | `namzu/session/context` | `sessionId`, optional `detail` (`summary` or `full`) | where the conversation's context window goes: the [context panel](#context-panel)'s answer, or `null` before the engine has reported a window. Optional group `contextPanel` |
 | `namzu/session/set-permission-mode` | `sessionId`, `mode` | sets the mode of the reply running now, so its next call is decided under it, and records the change; `{ mode, applied: 'now' }`, or `applied: 'next-message'` when no reply runs. Refused with the reason when the settings close the mode. See [changing the mode while Namzu is working](permission-modes.md#changing-the-mode-while-namzu-is-working). Optional group `livePermissionMode` |
 | `namzu/session/revoke-browser` | `sessionId`, `app` | the person took a browser's click-and-type yes back in the app; the engine drops its own grant for that browser so it asks again; `{ revoked }` (whether it was held). Optional group `browserRevoke` |
@@ -5767,7 +6148,12 @@ ACP methods and are not automatically installed in embedded SDK servers.
 | `namzu/jobs/read` | `sessionId`, `jobId` | retained chunk, offsets and dropped-byte count |
 | `namzu/jobs/stop` | `sessionId`, `jobId` | stopped job |
 
-The desktop main process wraps these for the renderer. `renameConversation`, `forkConversation` and `conversationMarkdown` need a trusted folder, a host that advertises all three methods (older hosts answer "Update Namzu…"), and an ordinary Namzu-engine conversation; Pal and external-engine conversations get a plain refusal. Rename sets the title on the host, then the in-memory view, the project catalogue and `desktop-conversations.json`, and emits `conversation-updated`. `setConversationPinned` is desktop-local: it stores `pinned: true` on the saved conversation view (the strict validator accepts only `true`, never on a Pal conversation), keeps it across catalogue refreshes and emits `conversation-updated`. `forkConversation` refuses a conversation that is running, queued, awaiting review or never prompted, registers the copy in the same project with the source's draft settings and model choice (its history loads when it is first opened) and returns its view. `projectGit` returns `null` for an untrusted folder, a Pal workspace, an older host or any host error. The window-owner checks match the other session-scoped handlers: the calling window must own the conversation.
+The desktop main process wraps these for the renderer. Host-backed rename, fork and Markdown export require a trusted folder, a host that advertises the methods, and an ordinary Namzu-engine conversation. For an external engine, `renameConversation` keeps a local title in `desktop-conversations.json` and overlays it on the project catalogue. An empty name clears the override. Both rename paths emit `conversation-updated`. `setConversationPinned` is desktop-local: it stores `pinned: true` on the saved conversation view (the strict validator accepts only `true`, never on a Pal conversation), keeps it across catalogue refreshes and emits `conversation-updated`. `forkConversation` refuses a conversation that is running, queued, awaiting review or never prompted, registers the copy in the same project with the source's draft settings and model choice (its history loads when it is first opened) and returns its view. A prompt fork takes a displayed user position and message ID,
+checks them against the current conversation and journal, and includes
+`composerText` in the returned view. Main saves that text as the new conversation’s
+draft before the renderer opens it. The history route accepts
+`includeForkPositions: true` to report durable user ordinals for this check.
+`projectGit` returns `null` for an untrusted folder, a Pal workspace, an older host or any host error. The window-owner checks match the other session-scoped handlers: the calling window must own the conversation.
 
 ### Host terminals
 
@@ -5938,12 +6324,16 @@ is not a repository show nothing. Clicking it opens the pull request in the brow
 
 ## Tools in Desktop conversations
 
+In **Plan only**, the model can present its plan in a card above the message box. Approve it by choosing how work should continue, or write what should change and choose **No, keep planning**. The permission picker follows an approval immediately. A changed plan needs a fresh approval. See [Approving a plan in Desktop](plan-mode.md#approving-a-plan-in-desktop).
+
+The app advertises `namzu/plan-approval-card` at initialization. The `namzu/session/question` notification carries a `planApproval` payload with the plan text, the name “the plan”, a SHA-256 revision and the offered modes. The answer echoes the revision as its question ID. A successful approval returns the applied `permissionMode`; a refusal sends the feedback to the model while staying in Plan only.
+
 A conversation in the desktop app (`namzu acp --desktop`) offers the same tools the terminal does wherever the app can show what the tool needs. `code_analysis` is on with no setting: the index is built on the model's first call, so a conversation that never asks pays nothing. `codeAnalysis.enabled: false` removes it, here as in the terminal. `open_url` is offered too, because the person is at this machine's screen. Any other ACP client gets the code index and nothing that opens a page.
 
 What the app leaves out, and why:
 
 * the schedule tool waits for the schedule card, which is a separate Desktop change;
-* plan approval, the model switch and the command tool each need a card or a composer to answer on (the app's "Plan only" mode already reads and plans);
+* the model switch and the command tool need a card or composer to answer on;
 * goals are set in the terminal, and only the terminal drives their rounds.
 
 Both hosts read one function, `toolOptionsFromConfig` in `packages/cli/src/config/session-options.ts`, and its table `HOST_TOOL_OFFERS` lists every tool for every entry point, offered or with the reason it is not. A guard test fails when a host or a tool is missing from the table.

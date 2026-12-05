@@ -568,6 +568,8 @@ export interface CompactionCliConfig {
 
 /** See `NamzuCliConfig.computerUse`. */
 export interface ComputerUseConfig {
+	/** Show stage timings in the operator report. Defaults to true. */
+	readonly timings?: boolean
 	/**
 	 * Offer the computer tools (screen, mouse, keyboard on this computer) in the
 	 * terminal app and in Desktop conversations that use this computer. Default
@@ -793,6 +795,8 @@ export interface PluginConfig {
 }
 
 export interface NamzuCliConfig {
+	/** Named endpoints from operator-owned or managed settings. */
+	readonly customEndpoints?: readonly import('./custom-endpoints.js').CustomEndpoint[]
 	/** Default output format when not overridden by --format. */
 	readonly format?: FormatName
 	/** Default quiet mode. */

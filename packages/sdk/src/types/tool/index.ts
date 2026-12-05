@@ -706,6 +706,8 @@ export interface ToolContext {
 	 * directory; an absolute path inside any of these is accepted.
 	 */
 	additionalDirectories?: readonly string[]
+	/** Host-owned absolute file paths available to read, write and edit, including in a sandbox. */
+	allowedFiles?: readonly string[]
 	/**
 	 * Whether the session's read rules deny an absolute path. The search tools
 	 * (`grep`, `glob`) call it for every file they would list or open and skip
@@ -1112,10 +1114,20 @@ export interface ToolContext {
 	report?: (message: string, fraction?: number, details?: ToolProgressDetails) => void
 }
 
+/** A bounded snapshot of a running command's recent plain-text output. */
+export interface ToolOutputWindow {
+	readonly sequence: number
+	readonly stdout: { readonly lines: readonly string[]; readonly omitted: number }
+	readonly stderr: { readonly lines: readonly string[]; readonly omitted: number }
+}
+
 /** Facts a tool can attach to a progress report besides its words. */
 export interface ToolProgressDetails {
+	readonly childSessionId?: string
+	readonly childStatus?: import('../agent/task.js').AgentTaskState
 	/** Lines of output the call has produced so far, counted by the tool itself (never by a renderer from what it was shown). */
 	readonly outputLines?: number
+	readonly output?: ToolOutputWindow
 }
 
 export interface ToolResult {
@@ -1702,4 +1714,5 @@ export type {
 	ToolPresentation,
 	ToolResultView,
 	ToolTextWindow,
+	SearchMatch,
 } from './presentation.js'

@@ -20,9 +20,10 @@ function isImageMediaType(value: string): value is ImageMediaType {
 
 function decodeCanonicalBase64(value: string): Uint8Array | null {
 	if (value.length === 0 || value.length > MAX_ENCODED_BYTES) return null
-	if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
-		return null
-	}
+	// Canonical means the value is exactly what encoding its own bytes gives back.
+	// A character-class regex over the whole string was used here and overflowed
+	// the regex engine's stack on pictures above about 3 MB, which `read` and
+	// `view_image` then reported as "Maximum call stack size exceeded".
 	const decoded = Buffer.from(value, 'base64')
 	return decoded.toString('base64') === value ? decoded : null
 }

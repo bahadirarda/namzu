@@ -50,22 +50,34 @@ does not apply; the token rule does.
   header data, the `of N` in the partial-view note and the past-end warning agree, and no empty numbered row
   follows the last line.
 - A file whose bytes are not text (a NUL, or a share of control or replacement characters) is not numbered.
-  The result is a short note with the size that names `file` or `xxd` as the next step; it reports as a
-  failed read, like the Office note (a `.docx`, `.pptx` or `.xlsx` is pointed at a tool for its format).
+  The failed read reports the size. It suggests `file` or `xxd` when `bash` is available to call.
+- A binary file is named by its first bytes in the failed read: a zip, gzip, tar, 7z, bzip2 or RAR archive, a
+  Windows or Linux executable, an old binary Office file, or a HEIC/HEIF picture. The message gives the
+  command that lists or converts it (`unzip -l`, `tar -tf`, `sips`, `soffice --headless --convert-to`).
+- `.doc`, `.xls`, `.ppt`, `.ods`, `.odp` and `.epub` are named as document types `read` does not open, with the
+  `soffice --headless --convert-to` command when `bash` is available to call. `.docx`, `.xlsx`, `.pptx` and
+  `.odt` are read (below).
 
-### Pictures, PDFs and notebooks
+### Pictures, PDFs, Office files and notebooks
 
 `read` tells these apart by their bytes (a notebook, which is JSON, by its `.ipynb` name), never by the file name alone, so a text file named `.png` is still read as text. None of them is numbered, and the 256 KiB and token caps above do not apply; each has its own limit.
 
 | File | What comes back | Limit |
 | --- | --- | --- |
-| PNG, JPEG, WebP | The picture itself, checked and fitted exactly as `view_image` does (the result names the source and delivered size). | 16 MiB |
-| PDF | Its pages as JPEG pictures at 100 dpi, with a 4096-pixel initial render edge ceiling (a page too large for the image budget is rendered smaller). | 100 MiB input; 16 MiB per rendered page; 24 MiB encoded output |
+| PNG | The picture itself, checked and fitted exactly as `view_image` does (the result names the source and delivered size, and when it was reduced says how to map coordinates back to the original). | 16 MiB |
+| JPEG, WebP, GIF | The picture as it is. A JPEG or WebP over the standard vision size is passed on unresized when it is under 3.75 MB and 8000 pixels on its long edge; a larger one is refused with the size, the limit and a `magick` or `sips` command that shrinks it. A GIF shows its first frame. | 16 MiB; 3.75 MB for one over the standard size |
+| `.docx`, `.docm` | Paragraphs as lines, headings marked with `#`, table rows tab-separated. | 50 MiB package |
+| `.xlsx`, `.xlsm` | Each sheet as `## Sheet: name (N non-empty rows, M columns)` and tab-separated rows (the first 200, with a note when there are more); shared strings are resolved and a formula shows the value it last computed. | 50 MiB package |
+| `.pptx`, `.pptm` | Each slide in presentation order as `## Slide N`, its text, then its speaker notes. | 50 MiB package |
+| `.odt` | Headings and paragraphs. | 50 MiB package |
+| PDF | The text layer of the pages (from `pdftotext -layout`, when installed), then its pages as JPEG pictures at 100 dpi, with a 4096-pixel initial render edge ceiling (a page too large for the image budget is rendered smaller). | 100 MiB input; 16 MiB per rendered page; 24 MiB encoded output |
 | `.ipynb` | Every cell as `<cell id="...">source</cell id="...">`, then what it printed. | 8 MiB input; 1 MiB UTF-8 text plus encoded images in the result |
+
+An Office file is opened in process (a zip reader with caps of 5,000 entries, 32 MiB for one entry and 96 MiB in all, and an inflater that stops at the size the entry declares); nothing is run and macros are never read. Its text then goes through the same line numbering, windows (`offset`, `limit`, `readRange`) and size and token caps as a text file. A package that is damaged or over a cap is reported as such.
 
 PDF page files are themselves read with bounded IO before base64 encoding. The output budget counts base64 expansion, not just decoded image bytes; a result over budget is refused with a request for fewer pages. Notebook output is budgeted across all cells (UTF-8 bytes, not character counts), and image base64 must be valid and canonical. A notebook over the aggregate budget is refused with guidance to extract selected cells using `jq`. These are hard safety ceilings and `allow_large` does not lift them. Poppler runs out of process with deadlines and a render-size ceiling; this is not an operating-system memory or disk quota for Poppler.
 
-- **PDF pages.** `pages` is one page (`"3"`) or one range (`"1-5"`), at most 20 pages per request; a list, a backwards range or a range of more than 20 pages is refused with a sentence saying so. Without `pages`, a PDF of up to 10 pages is rendered whole; a longer one is refused with its page count and `pages: "1-5"` as the example. A result that stops short says how many pages the file has and the range to ask for next. A range that starts past the end names the document's length. Rendering uses `pdftoppm` and the count `pdfinfo`, both from poppler; if `pdftoppm` is not installed the result says to install poppler-utils. When `pdfinfo` cannot give a count, the first 10 pages are rendered and the result says the count is unknown. A password-protected or damaged PDF is reported in one line. A model that cannot read images gets the usual note in place of each page ([text-only models](text-only-models-and-images.md)).
+- **PDF pages.** `pages` is one page (`"3"`) or one range (`"1-5"`), at most 20 pages per request; a list, a backwards range or a range of more than 20 pages is refused with a sentence saying so. Without `pages`, a PDF of up to 10 pages is rendered whole; a longer one is refused with its page count and `pages: "1-5"` as the example. A result that stops short says how many pages the file has and the range to ask for next. A range that starts past the end names the document's length. Rendering uses `pdftoppm` and the count `pdfinfo`, both from poppler; if `pdftoppm` is not installed the result says how to install poppler on macOS, Debian and Ubuntu, and Windows. When `pdfinfo` cannot give a count, the first 10 pages are rendered and the result says the count is unknown. A password-protected or damaged PDF is reported in one line. `pdftotext` runs once for the same page range with a 10-second deadline; its text is cut at 100,000 characters, and a range whose pages hold no text is announced as scanned ("the page images are the content"). Without `pdftotext` the pictures are returned alone. A model that cannot read images gets the text layer and the usual note in place of each page ([text-only models](text-only-models-and-images.md)).
 - **A notebook is on the read ledger.** Reading one whole counts as reading it, so `notebook_edit` (and `edit` and `write`) see it as read and notice when it changed on disk afterwards. Pictures and PDFs are not on the ledger. A notebook saved with a byte-order mark is read like any other.
 - **Notebook cells.** A cell without an `id` is named `cell-<index>`. A non-code cell names its type (`<cell_type>markdown</cell_type>`), a code cell in a language other than Python names the language (`<language>R</language>`). Printed text, results and error names follow the cell; a picture a cell produced is returned as a picture. A cell whose output is over 10,000 characters (pictures count by their encoded size) keeps only a note with the `jq` command that reads it. `execution_count` and the notebook's other metadata are not shown.
 - `view_image` is unchanged. It remains the way to look at an image in a host that mounts it; `read` now gives the same picture.
@@ -86,7 +98,9 @@ bound by its own `maxOutputChars`.
 
 ## edit and write
 
-Results that name the next move: a successful `edit` or `write` ends with `The file on disk is now exactly this; no need to read it back.`, and a `read` or `edit` of a path that does not exist ends with `Nothing exists at that path. Find the file with \`glob\` instead of trying another guess.` A `write` refused over an existing file adds `Calling \`write\` again without reading it fails the same way.`, and `grep` refuses an inline flag such as `(?i)` with the parameter to use (`case_sensitive: false`). These five come from counting wrong next moves in 168 benchmark runs on the two small models, the commonest first (a read-back after a write, 16; a re-read of a file the refusal had just handed over, 10; a guessed second path, 9; a write over an unread file, 6; a re-asked search, 5). Tool descriptions did not change. Other candidates (a refused fetch repeated, a search for a tool already loaded, a polled background job, an edit after a command changed the file) never occurred in those runs and were left alone.
+`read`, `edit` (including batches), and `notebook_edit` refuse invalid UTF-8 in text files and notebooks on the host and in a sandbox. A refused edit leaves the original bytes untouched. Editing a UTF-8 file preserves its leading byte-order mark.
+
+Results that name the next move: a successful `edit` or `write` ends with `The file on disk is now exactly this; no need to read it back.`, and a `read` or `edit` of a path that does not exist adds the following hint when `glob` is available to call: `Nothing exists at that path. Find the file with \`glob\` instead of trying another guess.` A `write` refused over an existing file adds `Calling \`write\` again without reading it fails the same way.`, and `grep` refuses an inline flag such as `(?i)` with the parameter to use (`case_sensitive: false`). These five come from counting wrong next moves in 168 benchmark runs on the two small models, the commonest first (a read-back after a write, 16; a re-read of a file the refusal had just handed over, 10; a guessed second path, 9; a write over an unread file, 6; a re-asked search, 5). Tool descriptions did not change. Other candidates (a refused fetch repeated, a search for a tool already loaded, a polled background job, an edit after a command changed the file) never occurred in those runs and were left alone.
 
 `edit` on a file the session has not read reads it first. When every replacement in the call matches the body exactly
 (once, or at least once under `replace_all`) the edit is applied in the same call, the read is credited, and the result
@@ -144,6 +158,15 @@ The reason codes (`text_not_found`, `not_unique`) are unchanged. A `not_unique` 
 
 **A batch names every failing hunk.** All hunks are tried, and one error lists each that does not apply (`edits[1] of 3: ...`, `edits[2] of 3: ...`) followed by one `Nothing was written` line. The write is still all or nothing. A hunk after a failed one is judged against the file as that failed hunk left it, unchanged.
 
+### File permissions
+
+On the host and in a local sandbox, `edit`, `write`, and `notebook_edit` return a permission error when the file is read-only.
+The file contents and mode stay intact. Successful updates preserve the existing mode.
+
+### A file that is not UTF-8 text
+
+`edit` and `notebook_edit` read their target as bytes and refuse it when those bytes are not UTF-8, instead of decoding them lossily and writing the replacement characters back. A file is refused when it begins with a UTF-16 or UTF-32 byte-order mark or holds a byte that is not part of a valid UTF-8 sequence (a truncated sequence, for example). The refusal names the file and points at `bash` for the conversion (`iconv -f UTF-16 -t UTF-8 <file>`), and the file is left byte-for-byte unchanged. A UTF-8 byte-order mark is valid UTF-8 and round-trips, so it is kept and the edit goes ahead. The sandbox branch of `edit` applies the same rule to the bytes the backend returns.
+
 ### One shape per call
 
 An `edit` call is a single edit (`old_string` and `new_string`, or `insertLine` and `new_string`) or a batch
@@ -152,9 +175,18 @@ applied as the one edit they say: an empty `edits: []` beside a top-level edit (
 every optional field), and a one-entry `edits` that restates the top-level edit exactly, `replace_all` included (the first was seen in a bench run, the second is a precaution against the same habit). The
 input a review card, the classifier and the executor see is the canonical one, with the redundant half removed. A
 different top-level edit beside a batch, a longer list beside one, or an `insertLine` beside a list stays refused, and
-the message shows both accepted shapes, one per line, as `Single edit: {...}` and `Several edits: {...}`, and the required-fields hint follows on a line of its own so the last JSON line stays pure. An empty
+the message shows all three accepted shapes, one per line, as `Single edit: {...}`, `Insert: {...}` and `Several edits: {...}`, and the required-fields hint follows on a line of its own so the last JSON line stays pure. An empty
 `edits` with nothing beside it is refused the same way. The `edit` description tells the model to read the file with `read` first (a shell read does not count) and not to read it back after a successful edit, since the result is the confirmation. The read-before-edit rule, the uniqueness of `old_string`,
 path containment and the notebook check apply to the canonical edit exactly as before.
+
+An incomplete insertion gets a concrete example with `insertLine` and `new_string`.
+For an insertion with no `new_string` or `newStr`, a single string supplied as
+`content`, `text` or `new_str` is treated as `new_string`. Conflicting fields
+are refused.
+
+`insertLine` uses CRLF when the file contains any CRLF line break and LF otherwise. It normalizes
+existing and inserted line breaks to that ending, including in mixed-ending files. It preserves the
+file's final line break if present. Inserting into an empty file adds no leading blank line.
 
 `edit` matches `old_string` exactly, but recovers a few differences that are not the model being wrong about
 the text, only about one interchangeable detail — the cases below, tried in this
@@ -164,8 +196,11 @@ substring of the file, so the uniqueness rule still applies to it, and the same 
 `new_string` so the replacement matches the span it lands in. A whitespace or indentation difference is **not**
 recovered, so the error still tells the model to match whitespace and
 indentation exactly. This kernel additionally reconciles CRLF against LF when the file's line endings are
-consistent. A deletion (`new_string` empty) takes the matched line's trailing
-newline with it, so removing a whole line leaves no blank one behind.
+consistent. With an empty `new_string`, a match that starts at the beginning
+of a line and ends just before a line ending also removes that line ending.
+Deleting a substring at the end of a line preserves the line ending.
+`replace_all` checks these boundaries for each occurrence. A single deletion
+requires the matched text to be unique before extending the span.
 
 ### Notebooks
 
@@ -235,7 +270,7 @@ means `head_limit` when that is absent.
 
 `multiline` (default false) lets a pattern span lines: `.` also matches a newline, `^` and `$` match at line
 starts and ends, and `content` mode prints every line a match covers (a match counts once, on the line it
-starts). `count` mode then counts the distinct lines covered. `type` limits the search to one kind of file
+starts). A zero-width match covers the line at its position. `count` mode then counts the distinct lines covered. `type` limits the search to one kind of file
 (`js`, `ts`, `py`, `rust`, `go`, `java`, `md`, `json`, `yaml` and others, with long aliases such as
 `typescript`); it narrows `include` and an unknown kind is refused with the list of known ones.
 

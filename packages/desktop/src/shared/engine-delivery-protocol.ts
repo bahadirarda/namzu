@@ -28,7 +28,7 @@ export type EngineStatus =
 	/** A newer engine is downloaded and checked; it runs from the next time a project opens. */
 	| { kind: 'ready'; version: string }
 	/** A fetched engine was given up; `to` is what runs instead. */
-	| { kind: 'went-back'; version: string; problem: EngineProblem; to?: string }
+	| { kind: 'went-back'; version: string; problem: EngineProblem; to?: string; detail?: string }
 	| { kind: 'needs-newer-app' }
 	| { kind: 'cannot-check'; since: number }
 

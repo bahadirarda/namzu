@@ -1,5 +1,37 @@
 # @namzu/browser
 
+## 3.4.0
+
+### Minor Changes
+
+- 5f76bfe: Browser actions return the type and message of a pending page dialog so the model can answer it directly. Action effects report input dispatch, navigation commits and whether the page is paused, quiet or still changing.
+
+### Patch Changes
+
+- 5f76bfe: Return `browser_human_required` with reason `http-auth` and the login command when an HTTP Basic challenge prevents navigation from loading the page.
+- 5f76bfe: Report rejected browser navigations as failures, including when the tab still shows a previous page. Require confirmation of the requested page before reporting it open or asking for sign-in.
+- 5f76bfe: Fix Browser pane reads timing out after Hand back when you navigated to a new page during Take over. Popups opened while you have control stay yours. The driver can initialize new child frames as soon as they are announced.
+
+## 3.3.0
+
+### Minor Changes
+
+- ef4d812: The Desktop Browser pane can recover from a failed open and supports additional agent tabs within the conversation's cap. When a pane open fails and the engine opens its own browser, the first result carries a typed reason and Desktop shows a notice.
+- ef4d812: Browser actions now refuse an origin mismatch even when both sites allow actions. After a redirect, take a fresh snapshot and use its origin and refs before acting. An action also refuses a ref if the current tab or page differs from the snapshot, or the ref's role or accessible name has changed.
+
+## 3.2.4
+
+### Patch Changes
+
+- 7e9e5e6: Clear internal error pages after failed navigation without attaching stale clearance notices to the next successful page. Report identical policy clearance notices once per result.
+- 0a1a396: Open addresses in existing browser pane tabs when the pane cannot create tabs. Select a tab already at the requested address, or navigate the active tab if no tab matches.
+
+## 3.2.3
+
+### Patch Changes
+
+- a8d0d37: The Browser tool no longer fails with "The browser pane does not let the agent open tabs" when the pane's tab was only briefly unavailable (for example while the person held it). The tab is taken up again when a page is asked for, and when it cannot be used the message says why. Nothing a caller does has to change.
+
 ## 3.2.2
 
 ### Patch Changes

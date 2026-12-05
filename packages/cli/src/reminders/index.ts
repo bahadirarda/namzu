@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 
 import type { ReminderSource, Task } from '@namzu/sdk'
 
-import type { EnvironmentFacts } from '../context/environment.js'
+import type { EnvironmentReminderFacts } from '../context/environment.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import { type ChangedFilesInput, changedFileReminders } from './changed-files.js'
 import { environmentReminders } from './environment.js'
@@ -54,10 +54,7 @@ export interface CliReminderOptions {
 	 * The date and working directory as this turn read them; absent means the
 	 * system prompt carries them and no environment reminder is sent.
 	 */
-	readonly environment?: () => Pick<
-		EnvironmentFacts,
-		'today' | 'branch' | 'isRepository' | 'scratchpadDirectory'
-	>
+	readonly environment?: () => EnvironmentReminderFacts
 	/**
 	 * The skills the model may use and the instructions its tool servers supplied,
 	 * as of this request; absent means the system prompt carries them. Each is
@@ -95,7 +92,7 @@ export interface CliReminderOptions {
  * between requests.
  */
 export function createCliReminderSource(options: CliReminderOptions): ReminderSource {
-	return async ({ messages }) => {
+	return async ({ messages, iteration }) => {
 		const out: string[] = []
 		if (options.model) out.push(...modelReminders(messages, options.model()))
 		if (options.environment) {
@@ -103,7 +100,13 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		}
 		if (options.memory) out.push(...memoryIndexReminders({ messages, sections: options.memory() }))
 		if (options.changedFiles)
-			out.push(...(await changedFileReminders({ ...(await options.changedFiles()), messages })))
+			out.push(
+				...(await changedFileReminders({
+					...(await options.changedFiles()),
+					messages,
+					...(iteration === 1 ? { summary: true } : {}),
+				})),
+			)
 		if (options.skills) out.push(...skillListingReminders({ messages, ...options.skills() }))
 		if (options.mcpInstructions) {
 			out.push(...mcpInstructionsReminders({ messages, ...options.mcpInstructions() }))
