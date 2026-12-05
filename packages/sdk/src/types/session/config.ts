@@ -25,7 +25,7 @@ export interface TurnConfig {
 	/**
 	 * Maximum accumulated inline image/document payload on one provider request.
 	 *
-	 * Defaults to 24 MiB. The budget is shared by user attachments and rich
+	 * Defaults to 64 MiB. The budget is shared by user attachments and rich
 	 * tool-result blocks. When history exceeds it, the provider-bound projection
 	 * replaces the oldest values with model-visible omission markers; the turn's
 	 * canonical messages and durable evidence remain unchanged. Set `0` to keep

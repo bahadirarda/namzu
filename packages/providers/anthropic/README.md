@@ -237,7 +237,7 @@ of base64 for the vendor's own endpoint: the first-party Messages limit is
 128 MB, and the rest is headroom for the JSON envelope, text and tool schemas
 (https://platform.claude.com/docs/en/api/overview). Behind any other `baseURL`
 or with `compatibleEndpoint: true` it declares nothing and the SDK default of
-24 MiB applies, because a gateway or partner platform has its own limit
+64 MiB applies, because a gateway or partner platform has its own limit
 (Amazon Bedrock 20 MB, Google-managed 30 MB). `turnConfig.maxRequestRichContentBytes`
 overrides it. The vendor's per-image limit (10 MB of base64) is separate and
 unchanged.

@@ -1188,7 +1188,7 @@ Every error a person reads goes through one function, `plainError(error, context
 
 Picking a folder that is gone says "That folder no longer exists. Choose another folder." and opens no tab; a folder Namzu cannot read says so with the next step.
 
-Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.zip” is 30 MB. Files can be up to 20 MB. Choose a smaller file.", "You can attach up to 20 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
+Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.zip” is over the 30 MB limit. Choose a smaller file.", "Maximum of 20 file attachments per message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
 
 A model or engine list read that a newer choice overtook is never an error and never leaves the model button on "Not available": the main process waits for the choice to settle and reads again against the current selection (`readCurrent`, `Operator.rereadCurrent`), a read whose connection was replaced runs once more against the new one, and a choice that a later choice replaced answers with what is selected now. The window has no message matching and no retry loop of its own.
 
@@ -6394,17 +6394,35 @@ The app used to read every file of the installed engine (about 5,000 files, 150 
 - **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
 
 
+## Dropping files anywhere in the window
+
+Files dragged over any part of the window (the transcript, the side panel, the sidebar) are taken wherever they are let go (`renderer/window-drop.ts`, `renderer/window-drop-overlay.tsx`). While a drag that carries files is over the window, the content behind it is blurred and dimmed, a thin rounded frame in the accent colour runs round the window, and a pill that reads "Drop files here" follows the pointer. A drag of text or a link shows nothing. The overlay goes away when the drag leaves the window, ends or Escape is pressed, and the window never opens the dropped file in its own place.
+
+The files go to the open conversation's message box through the same path as the file picker, so each file is added or gets its own note. When files cannot be attached (no conversation open, Namzu not connected, a message still being sent, an engine that takes no attachments) the pill says why while the drag is over the window, and a drop says the same sentence once and attaches nothing. A drop that arrives while an earlier one is still being prepared (a large picture being scaled) waits its turn and is added after it; it is no longer ignored.
+
+In the message box, attached pictures show as a row of 118 px rounded square thumbnails above the input. The row scrolls sideways with a thin scrollbar and fades at the edge that has more; other files stay compact chips in the same row. A thumbnail's remove button shows on hover and on keyboard focus.
+
+## Sent pictures and the picture viewer
+
+A user message's pictures sit above its bubble, right-aligned, as square rounded 160 px tiles in a grid of up to four to a row with 6 px gaps; a fifth tile starts a new row and the last row sits against the right edge (`renderer/attachment-list.tsx`, `renderer/attachment-list.css`). Pressing a sent picture, or a thumbnail in the message box, opens the viewer (`renderer/image-lightbox.tsx`): the window dims, the picture shows large with rounded corners, a close button sits at the top right and, when the message has more than one picture, a pager reads "7 of 10" with previous and next buttons. Escape closes it, the left and right arrow keys step (the pager stops at either end), focus stays inside while it is open and goes back to the tile that opened it.
+
+The file chooser lists "All Files (*.*)" first, then "Images" and "Documents" (`ATTACHMENT_PICKER_FILTERS`), so no file is hidden until a person picks a narrower list.
+
+When the engine must leave pictures out of one request only to keep it within the size the provider accepts (the default budget is 64 MB of encoded pictures; the model is told by a marker), a line under the conversation names which pictures and why ("2 pictures were left out of this request because …") until the next message is sent (`capability_warning` with `contentSource: 'media-budget'`, sent to the app as a `media_omitted` update). A prompt may carry up to 40 attachments (20 pictures and 20 other files), each up to 12 MiB encoded and 64 MiB together; it used to stop at eight files and 3 MiB.
+
 ## Attaching several files at once
 
 Each file stands on its own. When you pick, drop or paste several files, the ones that can be attached are added and each one that cannot gets its own plain sentence in one note (too large, empty, a HEIC photo, past the twentieth file, a message already full); one bad file never turns the others away (`renderer/prepare-attachments.ts`, `renderer/use-attachments.ts`, `main/operator.ts` `addAttachments`, `readChosenFiles`). A picked file that cannot be read arrives as an entry with `skipped` set, which carries the reason and no bytes.
 
 | What | Limit |
 |---|---|
-| Files per message | 20 |
-| One picture sent to the engine | 8 MB; a larger picture (up to 50 MB) is scaled down in steps (4000, 2400, 1600, 1000 px on the long edge) and sent as JPEG until it fits |
-| Pictures per message together | 24 MB |
+| Pictures per message | 20 ("Maximum of 20 images allowed.") |
+| Other files per message | 20 ("Maximum of 20 file attachments per message.") |
+| One file of any kind, as picked | 30 MB ("“name” is over the 30 MB limit. Choose a smaller file.") |
+| A picture over 2000 px on a side or over 512,000 bytes | Re-encoded before it is sent: WebP when the app can write it (PNG, GIF and WebP sources), else JPEG on white; long side 2000, 1500, 1125, 843 and 632 px each at quality 0.9, 0.8 and 0.7, then 500 px at 0.7, taking the first result at or under 512,000 bytes (or the smallest). The original goes instead when the result is not smaller, unless a side is over 3000 px (a request of more than 20 pictures is refused above that) |
+| Pictures per message together | 24 MB (shrunk pictures stay far below it) |
 | Text put into the message | 128 KB a file, 256 KB together; bytes that are not UTF-8 are read as Windows Turkish or Western text, and ANSI colour codes are allowed |
-| Anything else: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, notebooks, archives, long text | 20 MB a file, 40 MB together |
+| Anything else: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, notebooks, archives, long text | 30 MB a file, 60 MB together |
 | All drafts and queued messages held in memory | 96 MB |
 
 A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.

@@ -392,6 +392,7 @@ import { useUndoKept } from './use-undo-kept.js'
 import { useBargeIn, useSpokenReplies, useVoiceInput } from './use-voice-input.js'
 import { viewState } from './view-state.js'
 import { VoiceInputStatus, VoiceMicButton, micAvailable } from './voice-input-ui.js'
+import { WindowDropOverlay } from './window-drop-overlay.js'
 import { WindowTitlebar } from './window-titlebar.js'
 import {
 	WorkspaceBreadcrumb,
@@ -10004,6 +10005,7 @@ export function App({
 	return (
 		<CommandShortcutsContext.Provider value={commandShortcuts}>
 			{content}
+			<WindowDropOverlay />
 		</CommandShortcutsContext.Provider>
 	)
 }

@@ -955,7 +955,9 @@ type CoreSessionEvent =
 			 * and it was left out of the request that then went through;
 			 * `'media-removed-current'` when that included a file attached to the
 			 * latest user message; `'media-limit'` when the oldest files were left
-			 * out only to fit a count the provider accepts.
+			 * out only to fit a count the provider accepts; `'media-budget'` when
+			 * pictures were left out only to keep one request within the size the
+			 * provider accepts (the message says which).
 			 */
 			contentSource?:
 				| 'tool-result'
@@ -963,6 +965,7 @@ type CoreSessionEvent =
 				| 'media-removed'
 				| 'media-removed-current'
 				| 'media-limit'
+				| 'media-budget'
 			providerId: string
 			/** The model that cannot read images, when the warning is about one model rather than the driver. */
 			model?: string

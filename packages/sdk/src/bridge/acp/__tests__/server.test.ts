@@ -1889,8 +1889,8 @@ describe('inline prompt attachment admission', () => {
 			[3, [{ data: 'not-base64', mediaType: 'image/png' }]],
 			[
 				4,
-				Array.from({ length: 2 }, () => ({
-					data: Buffer.alloc(2 * 1024 * 1024).toString('base64'),
+				Array.from({ length: 9 }, () => ({
+					data: Buffer.alloc(8 * 1024 * 1024).toString('base64'),
 					mediaType: 'image/png',
 				})),
 			],
@@ -1914,6 +1914,45 @@ describe('inline prompt attachment admission', () => {
 		})
 		await settle()
 		expect(calls).toBe(1)
+		await fixture.server.stop()
+	})
+})
+
+describe('a message of many pictures', () => {
+	it('takes twenty pictures and twenty files, and refuses a forty-first', async () => {
+		const seen: number[] = []
+		const fixture = build({
+			supportsPromptAttachments: true,
+			gateway: {
+				prompt: async (request) => {
+					seen.push(request.attachments?.length ?? 0)
+					return { stopReason: 'end_turn' }
+				},
+			},
+		})
+		await handshake(fixture)
+		const picture = { data: Buffer.alloc(400 * 1024).toString('base64'), mediaType: 'image/png' }
+		for (const [id, count] of [
+			[3, 12],
+			[4, 40],
+			[5, 41],
+		] as const) {
+			fixture.deliver({
+				jsonrpc: '2.0',
+				id,
+				method: 'session/prompt',
+				params: {
+					sessionId: '7532c215-cbb2-46ec-9aaf-02bc9c60d6af',
+					prompt: 'Pictures',
+					attachments: Array.from({ length: count }, () => picture),
+				},
+			})
+			await settle()
+		}
+		expect(seen).toEqual([12, 40])
+		expect(fixture.sent.find((frame) => frame.id === 5)?.error?.code).toBe(
+			ACP_ERROR_CODES.INVALID_PARAMS,
+		)
 		await fixture.server.stop()
 	})
 })

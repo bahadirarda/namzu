@@ -133,6 +133,11 @@ export interface ThreadState {
 	 * turn, so a wait that is over never lingers on screen.
 	 */
 	providerWait?: ProviderWait
+	/**
+	 * Pictures of the person's own that one request left out only to fit its size, in plain words.
+	 * Stays until the next message is sent.
+	 */
+	mediaNotice?: string
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
 	undo?: Record<string, DesktopTurnUndo>
 	tools: Record<string, ProjectedToolCall>
@@ -538,7 +543,9 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 			event.kind === 'usage' ? applyUsage(previous, event) : applyOutcome(previous, event)
 		return event.revision === undefined ? next : { ...next, revision: event.revision }
 	}
-	const next = applyEventCore(previous, event)
+	const core = applyEventCore(previous, event)
+	const next =
+		event.kind === 'prompt' && core.mediaNotice ? { ...core, mediaNotice: undefined } : core
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
@@ -913,6 +920,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	}
 	if (event.kind !== 'update') return thread
 	const update = event.update
+	if (update.kind === 'media_omitted') return { ...thread, mediaNotice: update.text }
 	if (update.kind === 'provider_retry') {
 		const at = timestamp(event.at)
 		if (at === undefined) return thread

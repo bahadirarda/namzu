@@ -216,6 +216,13 @@ interface Session {
 type Handler = (params: Record<string, unknown>) => Promise<unknown> | unknown
 
 /** A JSON-RPC error this bridge answers with, rather than throwing out. */
+/** Twenty pictures and twenty other files: what one message may carry. */
+const MAX_PROMPT_ATTACHMENTS = 40
+/** One attachment's base64: a picture of up to 8 MiB, with its encoding overhead. */
+const MAX_PROMPT_ATTACHMENT_BASE64 = 12 * 1024 * 1024
+/** All attachments of one message, decoded. */
+const MAX_PROMPT_ATTACHMENT_BYTES = 64 * 1024 * 1024
+
 class AcpError extends Error {
 	constructor(
 		readonly code: number,
@@ -1034,8 +1041,11 @@ export class ACPServer {
 		value: unknown,
 	): NonNullable<AcpSessionPromptParams['attachments']> {
 		if (value === undefined) return []
-		if (!Array.isArray(value) || value.length > 8)
-			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Attach at most eight files.')
+		if (!Array.isArray(value) || value.length > MAX_PROMPT_ATTACHMENTS)
+			throw new AcpError(
+				ACP_ERROR_CODES.INVALID_PARAMS,
+				`Attach at most ${MAX_PROMPT_ATTACHMENTS} files.`,
+			)
 		let bytes = 0
 		return value.map((item) => {
 			if (!item || typeof item !== 'object' || Array.isArray(item))
@@ -1045,7 +1055,7 @@ export class ACPServer {
 				(type !== undefined && type !== 'image' && type !== 'document') ||
 				typeof data !== 'string' ||
 				!data.length ||
-				data.length > 4 * 1024 * 1024 ||
+				data.length > MAX_PROMPT_ATTACHMENT_BASE64 ||
 				data.length % 4 !== 0 ||
 				!/^[A-Za-z0-9+/]+={0,2}$/.test(data) ||
 				typeof mediaType !== 'string' ||
@@ -1060,10 +1070,10 @@ export class ACPServer {
 					'Invalid attachment bytes or media type.',
 				)
 			bytes += Buffer.from(data, 'base64').byteLength
-			if (bytes > 3 * 1024 * 1024)
+			if (bytes > MAX_PROMPT_ATTACHMENT_BYTES)
 				throw new AcpError(
 					ACP_ERROR_CODES.INVALID_PARAMS,
-					'Keep attachments under 3 MiB per message.',
+					'Keep attachments under 64 MiB per message.',
 				)
 			return type === 'document'
 				? {
