@@ -4,6 +4,7 @@ import {
 	installerRolledBack,
 	readInstallerLogTail,
 	removeInstallLeftovers,
+	stagedLeftoverPaths,
 } from './install-leftovers.js'
 
 const exe = 'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu\\Namzu.exe'
@@ -26,10 +27,11 @@ function fakeIo(present: string[], locked: string[] = []) {
 }
 
 describe('installLeftoverPaths', () => {
-	it('names only the two siblings of the install folder', () => {
+	it('names only exact siblings of the install folder', () => {
 		expect(installLeftoverPaths(base)).toEqual([
 			'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.old',
 			'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.failed',
+			'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.staging',
 		])
 	})
 
@@ -86,7 +88,7 @@ describe('removeInstallLeftovers', () => {
 				throw new Error('EBUSY')
 			},
 		}
-		expect(removeInstallLeftovers(base, throwing).failed).toHaveLength(2)
+		expect(removeInstallLeftovers(base, throwing).failed).toHaveLength(3)
 	})
 })
 
@@ -111,5 +113,65 @@ describe('installer log', () => {
 		).toBe(true)
 		expect(installerRolledBack('installer 0.8.30: the new copy is complete')).toBe(false)
 		expect(installerRolledBack(undefined)).toBe(false)
+	})
+})
+
+describe('staged copies left beside the install folder', () => {
+	const programs = 'C:\\Users\\Ada\\AppData\\Local\\Programs'
+	const list = (names: string[]) => (dir: string) => {
+		expect(dir).toBe(programs)
+		return names
+	}
+
+	it('removes staged copies of the running version or older, and keeps a newer pending one', () => {
+		const { io, removedPaths } = fakeIo([
+			`${programs}\\Namzu.update-1.0.0`,
+			`${programs}\\Namzu.update-0.9.0`,
+			`${programs}\\Namzu.update-1.1.0`,
+		])
+		const result = removeInstallLeftovers(
+			{ ...base, runningVersion: '1.0.0' },
+			{
+				...io,
+				list: list(['Namzu', 'Namzu.update-1.0.0', 'Namzu.update-0.9.0', 'Namzu.update-1.1.0']),
+			},
+		)
+		expect(result.removed.sort()).toEqual([
+			`${programs}\\Namzu.update-0.9.0`,
+			`${programs}\\Namzu.update-1.0.0`,
+		])
+		expect(removedPaths).not.toContain(`${programs}\\Namzu.update-1.1.0`)
+	})
+
+	it('never touches a folder whose name is not exactly the install folder plus .update-<version>', () => {
+		const { io, removedPaths } = fakeIo([])
+		removeInstallLeftovers(
+			{ ...base, runningVersion: '9.9.9' },
+			{
+				...io,
+				list: list([
+					'Namzu',
+					'Namzu2.update-1.0.0',
+					'Other.update-1.0.0',
+					'Namzu.update-..',
+					'Namzu.update-1.0.0\\x',
+					'Namzu.update-',
+				]),
+			},
+		)
+		expect(removedPaths).toEqual([])
+	})
+
+	it('names nothing outside an installed copy, without a running version, or when the folder cannot be listed', () => {
+		const io = {
+			list: () => {
+				throw new Error('locked')
+			},
+		}
+		expect(stagedLeftoverPaths({ ...base, runningVersion: '1.0.0' }, io)).toEqual([])
+		expect(stagedLeftoverPaths({ ...base, packaged: false, runningVersion: '1.0.0' }, io)).toEqual(
+			[],
+		)
+		expect(stagedLeftoverPaths(base, { list: () => ['Namzu.update-0.1.0'] })).toEqual([])
 	})
 })

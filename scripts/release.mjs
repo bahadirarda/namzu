@@ -590,6 +590,7 @@ installer here). On the Windows machine, in PowerShell:
 
   mkdir stage; tar -xzf stage.tgz -C stage
   mkdir tools; cd tools; npm install --save-exact --ignore-scripts --no-audit --no-fund electron-builder@${ELECTRON_BUILDER_VERSION}; cd ..
+  node stage\\patch-installer-template.mjs tools
   cd stage
   $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
   node ..\\tools\\node_modules\\electron-builder\\cli.js --win nsis --x64 --publish never --config electron-builder.yml "--config.electronVersion=${electron}"

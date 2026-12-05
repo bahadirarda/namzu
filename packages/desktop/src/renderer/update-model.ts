@@ -1,9 +1,4 @@
-import {
-	type UpdateBlocker,
-	type UpdateState,
-	type UpdateUiBusy,
-	updateBlockerText,
-} from '../shared/update-protocol.js'
+import type { UpdateBlocker, UpdateState, UpdateUiBusy } from '../shared/update-protocol.js'
 
 /** Typing within this window counts as someone at the keyboard. */
 export const typingQuietMs = 3_000
@@ -94,31 +89,9 @@ export function updateDialogModel(state: UpdateState): UpdateDialogModel | undef
 				actions: ['close'],
 				dismissible: true,
 			}
+		// A ready update is not a dialog: it interrupts nothing. See `updateBannerModel`.
 		case 'ready':
-			if (state.error)
-				return {
-					title: 'Update not installed',
-					body: `${state.error} Namzu is still running.`,
-					reasons: [],
-					actions: ['retry', 'close'],
-					dismissible: true,
-				}
-			if (state.waiting)
-				return {
-					title: 'Waiting to restart',
-					body: waitingBody(state.waiting),
-					reasons: state.waiting.map((reason) => updateBlockerText[reason]),
-					progress: { value: null, text: 'Waiting…' },
-					actions: ['later'],
-					dismissible: true,
-				}
-			return {
-				title: 'Update ready',
-				body: `Version ${state.version} is ready. ${restartBody} Your tabs and drafts come back.`,
-				reasons: [],
-				actions: ['restart', 'later'],
-				dismissible: true,
-			}
+			return undefined
 		case 'installing':
 			return {
 				title: 'Installing update',
@@ -133,6 +106,28 @@ export function updateDialogModel(state: UpdateState): UpdateDialogModel | undef
 			}
 		default:
 			return undefined
+	}
+}
+
+export type UpdateBannerAction = 'restart' | 'retry' | 'later'
+
+export interface UpdateBannerModel {
+	/** One line. */
+	text: string
+	actions: UpdateBannerAction[]
+}
+
+/**
+ * The quiet line shown while an update is ready: no dialog, nothing in the way. The restart is
+ * the person's choice; Later hides the line until the next start.
+ */
+export function updateBannerModel(state: UpdateState): UpdateBannerModel | undefined {
+	if (state.status !== 'ready') return undefined
+	if (state.error) return { text: state.error, actions: ['retry', 'later'] }
+	if (state.waiting) return { text: waitingBody(state.waiting), actions: ['later'] }
+	return {
+		text: `Namzu ${state.version} is ready. Restart to update.`,
+		actions: ['restart', 'later'],
 	}
 }
 

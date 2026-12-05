@@ -1,0 +1,32 @@
+.update-banner {
+	position: fixed;
+	top: 44px;
+	left: 50%;
+	z-index: var(--z-titlebar);
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: max-content;
+	max-width: min(560px, calc(100vw - 24px));
+	padding: 6px 6px 6px 14px;
+	transform: translateX(-50%);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-xl);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: var(--shadow-composer);
+}
+.update-banner-text {
+	display: block;
+	margin: 0;
+	min-width: 0;
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	overflow-wrap: anywhere;
+}
+.update-banner-actions {
+	display: flex;
+	flex: none;
+	gap: 4px;
+}

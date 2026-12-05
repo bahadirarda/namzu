@@ -236,6 +236,9 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@$env:ELECTRON_BUILDER_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
           Pop-Location
+          # The staged update needs two hooks in electron-builder's NSIS template (build/installer.nsh).
+          node "$env:RUNNER_TEMP\stage\patch-installer-template.mjs" "$env:RUNNER_TEMP\tools"
+          if ($LASTEXITCODE -ne 0) { throw 'patching the installer template failed' }
 
       - name: Build the NSIS installer (unsigned, never published by electron-builder)
         shell: pwsh

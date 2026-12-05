@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateBlocker, UpdateState } from '../shared/update-protocol.js'
+import type { StageOutcome } from './update-stage.js'
 import {
 	type AutoUpdaterLike,
 	UpdateController,
@@ -9,6 +10,7 @@ import {
 	checkIntervalMs,
 	feedHasNoRelease,
 	firstCheckDelayMs,
+	handoverGuardMs,
 	idleRetryMs,
 	installerLeftOldFiles,
 	uiBlockers,
@@ -49,6 +51,7 @@ function build(
 		now?: () => number
 		beforeHandover?: (version: string) => Promise<void>
 		failedAttempt?: { to: string }
+		stage?: (file: string) => Promise<StageOutcome>
 	} = {},
 ) {
 	const updater = new FakeUpdater()
@@ -65,6 +68,7 @@ function build(
 		...(overrides.now ? { now: overrides.now } : {}),
 		...(overrides.beforeHandover ? { beforeHandover: overrides.beforeHandover } : {}),
 		...(overrides.failedAttempt ? { failedAttempt: overrides.failedAttempt } : {}),
+		...(overrides.stage ? { stage: overrides.stage } : {}),
 		currentVersion: '1.2.3',
 		feed: { provider: 'generic', url: 'http://127.0.0.1:9/feed/' },
 		mainBlockers: overrides.blockers ?? (() => []),
@@ -229,7 +233,7 @@ describe('states', () => {
 			{ status: 'downloading', percent: 0, bytesPerSecond: 0 },
 			{ status: 'downloading', percent: 42, bytesPerSecond: 1234 },
 			{ status: 'downloading', percent: 100, bytesPerSecond: 0 },
-			{ status: 'ready', version: '2.0.0' },
+			{ status: 'ready', version: '2.0.0', staged: false },
 		])
 	})
 
@@ -360,7 +364,7 @@ describe('states', () => {
 		controller.start()
 		updater.emit('update-downloaded', { version: '2.0.0' })
 		updater.emit('error', new Error('late'))
-		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0' })
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: false })
 	})
 })
 
@@ -386,7 +390,7 @@ describe('automatic download setting', () => {
 			bytesPerSecond: 0,
 		})
 		updater.emit('update-downloaded', { version: '2.0.0' })
-		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0' })
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: false })
 	})
 
 	it('does nothing when there is no offered update to download', async () => {
@@ -448,6 +452,7 @@ describe('install gate', () => {
 		})
 		expect(controller.state).toEqual({
 			status: 'ready',
+			staged: false,
 			version: '2.0.0',
 			waiting: ['turn-running', 'permission-pending'],
 		})
@@ -494,7 +499,7 @@ describe('install gate', () => {
 		expect(log).toEqual([])
 		blocked = []
 		await vi.advanceTimersByTimeAsync(idleRetryMs)
-		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:true:true'])
+		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:false:true'])
 
 		const later = build({ blockers: () => ['turn-running'] })
 		later.controller.start()
@@ -503,6 +508,7 @@ describe('install gate', () => {
 		later.controller.cancel()
 		expect(later.controller.state).toEqual({
 			status: 'ready',
+			staged: false,
 			version: '2.0.0',
 		})
 		await vi.advanceTimersByTimeAsync(idleRetryMs * 5)
@@ -519,6 +525,7 @@ describe('install gate', () => {
 		await vi.advanceTimersByTimeAsync(idleRetryMs)
 		expect(states.at(-1)).toEqual({
 			status: 'ready',
+			staged: false,
 			version: '2.0.0',
 			waiting: ['permission-pending'],
 		})
@@ -542,7 +549,7 @@ describe('the hand-over to the installer', () => {
 			'shutdown:start',
 			'shutdown:end',
 			'handover:2.0.0',
-			'quitAndInstall:true:true',
+			'quitAndInstall:false:true',
 		])
 	})
 
@@ -555,7 +562,7 @@ describe('the hand-over to the installer', () => {
 		controller.start()
 		updater.emit('update-downloaded', { version: '2.0.0' })
 		expect(await controller.install()).toEqual({ ok: true })
-		expect(log).toContain('quitAndInstall:true:true')
+		expect(log).toContain('quitAndInstall:false:true')
 		expect(records).toContain('update_failed')
 	})
 
@@ -580,7 +587,7 @@ describe('the hand-over to the installer', () => {
 		expect(await controller.install()).toEqual({ ok: true })
 		expect(updater.checks).toBe(1)
 		expect(updater.downloads).toBe(1)
-		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:true:true'])
+		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:false:true'])
 	})
 
 	it('keeps the error and the installer when fetching again fails', async () => {
@@ -592,6 +599,7 @@ describe('the hand-over to the installer', () => {
 		expect(await controller.install()).toMatchObject({ ok: false })
 		expect(controller.state).toEqual({
 			status: 'ready',
+			staged: false,
 			version: '2.0.0',
 			error: installerLeftOldFiles,
 		})
@@ -605,7 +613,7 @@ describe('ordering', () => {
 		controller.start()
 		updater.emit('update-downloaded', { version: '2.0.0' })
 		expect(await controller.install()).toEqual({ ok: true })
-		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:true:true'])
+		expect(log).toEqual(['shutdown:start', 'shutdown:end', 'quitAndInstall:false:true'])
 		expect(states.slice(-2)).toEqual([
 			{ status: 'installing', version: '2.0.0', phase: 'preparing' },
 			{ status: 'installing', version: '2.0.0', phase: 'installing' },
@@ -624,11 +632,12 @@ describe('ordering', () => {
 		expect(log).toEqual(['shutdown:start'])
 		expect(controller.state).toMatchObject({
 			status: 'ready',
+			staged: false,
 			version: '2.0.0',
 		})
 		expect(JSON.stringify(controller.state)).not.toContain('runtime processes')
 		controller.cancel()
-		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0' })
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: false })
 	})
 
 	it('starts the app again when the installer refuses after the runtime stopped', async () => {
@@ -648,5 +657,143 @@ describe('ordering', () => {
 		const second = controller.install()
 		await Promise.all([first, second])
 		expect(log.filter((entry) => entry.startsWith('quitAndInstall'))).toHaveLength(1)
+	})
+})
+
+describe('staging the downloaded update', () => {
+	const downloaded = { version: '2.0.0', downloadedFile: 'C:\\cache\\Namzu-Setup-2.0.0.exe' }
+
+	it('stages once when the download finishes and marks the update staged on success', async () => {
+		const stage = vi.fn(async (_file: string): Promise<StageOutcome> => ({ ok: true, code: 0 }))
+		const { updater, controller, states } = build({ stage })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(stage).toHaveBeenCalledTimes(1)
+		expect(stage).toHaveBeenCalledWith(downloaded.downloadedFile)
+		expect(states).toContainEqual({ status: 'ready', version: '2.0.0', staged: false })
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: true })
+	})
+
+	it('keeps the update ready and unstaged when staging fails, and says so in the log only', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: false, reason: 'exit', code: 2 }))
+		const { updater, controller, records } = build({ stage })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: false })
+		expect(records).toContain('update_failed')
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+	})
+
+	it('does not start a second staging while one runs', async () => {
+		let finish!: (outcome: StageOutcome) => void
+		const stage = vi.fn(
+			() =>
+				new Promise<StageOutcome>((resolve) => {
+					finish = resolve
+				}),
+		)
+		const { updater, controller } = build({ stage })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(stage).toHaveBeenCalledTimes(1)
+		finish({ ok: true })
+		await vi.advanceTimersByTimeAsync(0)
+		expect(controller.state).toMatchObject({ staged: true })
+	})
+
+	it('does nothing about staging where the installer has no stage mode', async () => {
+		const { updater, controller } = build()
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: false })
+	})
+
+	it('arms install on quit only while a staged update is ready', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: true }))
+		const { updater, controller } = build({ stage })
+		controller.start()
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+		updater.emit('update-downloaded', downloaded)
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(updater.autoInstallOnAppQuit).toBe(true)
+		await controller.install()
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+	})
+
+	it('never arms install on quit once Windows is ending the session', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: true }))
+		const { updater, controller } = build({ stage })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(updater.autoInstallOnAppQuit).toBe(true)
+		controller.sessionEnd()
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+	})
+
+	it('runs the hand-over preparation once on a quit that will install, and not for an unstaged update', async () => {
+		const beforeHandover = vi.fn(async () => undefined)
+		const staged = build({ stage: async () => ({ ok: true }), beforeHandover })
+		staged.controller.start()
+		staged.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		await staged.controller.beforeQuit()
+		await staged.controller.beforeQuit()
+		expect(beforeHandover).toHaveBeenCalledTimes(1)
+		expect(beforeHandover).toHaveBeenCalledWith('2.0.0')
+
+		const plain = vi.fn(async () => undefined)
+		const unstaged = build({
+			stage: async () => ({ ok: false, reason: 'exit' }),
+			beforeHandover: plain,
+		})
+		unstaged.controller.start()
+		unstaged.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		await unstaged.controller.beforeQuit()
+		expect(plain).not.toHaveBeenCalled()
+	})
+
+	it('restarts through the visible installer, not the silent one', async () => {
+		const { updater, controller, log } = build({ stage: async () => ({ ok: true }) })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		await controller.install()
+		expect(log).toContain('quitAndInstall:false:true')
+		expect(log).not.toContain('quitAndInstall:true:true')
+	})
+})
+
+describe('the hand-over guard', () => {
+	it('starts the app again when it is still running ten seconds after the hand-over', async () => {
+		const { updater, controller, log, records } = build()
+		controller.start()
+		updater.emit('update-downloaded', { version: '2.0.0' })
+		await controller.install()
+		await vi.advanceTimersByTimeAsync(handoverGuardMs - 1)
+		expect(log).not.toContain('relaunch')
+		await vi.advanceTimersByTimeAsync(2)
+		expect(log).toContain('relaunch')
+		expect(records).toContain('update_failed')
+	})
+
+	it('does nothing once the installer could not start and the app already started again', async () => {
+		const { updater, controller, log } = build()
+		updater.quitAndInstall = () => {
+			throw new Error('refused')
+		}
+		controller.start()
+		updater.emit('update-downloaded', { version: '2.0.0' })
+		await controller.install()
+		expect(log.filter((entry) => entry === 'relaunch')).toHaveLength(1)
+		await vi.advanceTimersByTimeAsync(handoverGuardMs * 2)
+		expect(log.filter((entry) => entry === 'relaunch')).toHaveLength(1)
 	})
 })

@@ -18,7 +18,14 @@ export type UpdateState =
 	/** Found, not downloaded: automatic download is off and the person has not asked yet. */
 	| { status: 'available'; version: string }
 	| { status: 'downloading'; percent: number; bytesPerSecond: number }
-	| { status: 'ready'; version: string; waiting?: UpdateBlocker[]; error?: string }
+	| {
+			status: 'ready'
+			version: string
+			waiting?: UpdateBlocker[]
+			error?: string
+			/** The new copy is already unpacked beside the installed one, so the restart is quick. */
+			staged?: boolean
+	  }
 	| { status: 'installing'; version: string; phase: 'preparing' | 'installing' }
 	| { status: 'error'; message: string }
 

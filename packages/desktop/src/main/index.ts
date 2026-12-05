@@ -221,6 +221,7 @@ import {
 	windowsSurvivorList,
 	writeUpdateAttempt,
 } from './update-attempt.js'
+import { runStage } from './update-stage.js'
 import { clearInstalledPending } from './updater-cache.js'
 import {
 	type AutoUpdaterLike,
@@ -3229,6 +3230,7 @@ function removeInstallLeftoversOnce(): void {
 		execPath: process.execPath,
 		platform: process.platform,
 		packaged: app.isPackaged,
+		runningVersion: app.getVersion(),
 	})
 	if (result.removed.length > 0)
 		diagnostics.record('install_leftover_removed', { count: result.removed.length })
@@ -3262,6 +3264,8 @@ const updates = new UpdateController({
 		return operator.updateBlockers()
 	},
 	shutdown,
+	// Unpacks the downloaded update beside the install while the app runs; only an installed Windows copy.
+	stage: process.platform === 'win32' && app.isPackaged ? (file) => runStage(file) : undefined,
 	failedAttempt:
 		lastUpdateOutcome === 'failed' && lastUpdateAttempt ? { to: lastUpdateAttempt.to } : undefined,
 	beforeHandover: async (to) => {
@@ -3306,6 +3310,7 @@ const updates = new UpdateController({
 				details?.stage === 'shutdown' ||
 				details?.stage === 'install' ||
 				details?.stage === 'handover' ||
+				details?.stage === 'stage' ||
 				details?.stage === 'install-after-quit'
 					? 'installUpdate'
 					: 'checkForUpdate',
@@ -3465,6 +3470,8 @@ function confirmStoppingWork() {
 }
 const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecording)
 const flushForSessionEnd = createSessionEndFlush({
+	// Windows is ending the session: no installer may start while it shuts down.
+	endSession: () => updates.sessionEnd(),
 	flushSidebar: () => sidebarSnapshot.flush(true),
 	flushViewState: () => viewState.flush(true),
 	saveWindowBounds: () => {
@@ -3562,6 +3569,7 @@ app.on('before-quit', (event) => {
 	}
 	if (shutdownRun) return
 	void shutdown()
+		.then(() => updates.beforeQuit())
 		.then(() => {
 			recording.dispose()
 			app.quit()

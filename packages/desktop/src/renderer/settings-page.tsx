@@ -243,6 +243,8 @@ export interface SettingsPageProps {
 		state: UpdateState
 		info?: UpdateInfo
 		onOpen: () => void
+		/** Restart now: the update is ready and the person asked for it. */
+		onRestart?: () => void
 		onCheck: () => void
 		onDownload?: () => void
 	}
@@ -1735,8 +1737,8 @@ function UpdatesSection({
 						</Button>
 					)}
 					{view?.action === 'restart' && update && (
-						<Button size="sm" onClick={update.onOpen}>
-							Restart to update…
+						<Button size="sm" onClick={update.onRestart ?? update.onOpen}>
+							Restart now
 						</Button>
 					)}
 					<Button size="sm" variant="outline" disabled={!canCheck} onClick={check}>

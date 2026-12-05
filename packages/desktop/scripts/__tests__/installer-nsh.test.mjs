@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { PINNED_APP_BUILDER_LIB, patchTemplate, patchedMarker } from '../patch-installer-template.mjs'
 
 // A guard against edits, not a proof of behaviour: the move-aside, verify and delete steps of the
 // installer include must keep their order. The behaviour is checked on Windows by
@@ -65,7 +67,7 @@ test('the install folder is deleted only to put the old copy back or to replace 
 		if (!/RMDir \/r "\$INSTDIR\.old"/.test(line)) continue
 		let start = index
 		while (start > 0 && !/^\s*Function |^!macro /.test(lines[start])) start -= 1
-		assert.match(lines[start], /Function NamzuMoveAside|!macro customInstall/)
+		assert.match(lines[start], /Function NamzuMoveAside|!macro customInstall|!macro customUnInstall/)
 	}
 })
 
@@ -79,4 +81,94 @@ test('a failed install puts the old copy back and the callbacks are registered',
 
 test('every step is written to the installer log the app reads', () => {
 	assert.match(fn('NamzuLog'), /namzu-updater\\installer\.log/)
+})
+
+test('stage mode is entered before the single-instance check and touches only the two sibling folders', () => {
+	const pre = macro('preInit')
+	assert.match(pre, /TestParameter\} \$R0 "stage"/)
+	assert.match(pre, /Call NamzuStage/)
+	const stage = fn('NamzuStage')
+	// Nothing outside the siblings: no install folder, registry write, shortcut or process.
+	for (const forbidden of [
+		/\$INSTDIR/,
+		/WriteReg/,
+		/DeleteReg/,
+		/CreateShortCut/,
+		/taskkill/i,
+		/nsExec/,
+		/namzuEndLeftovers/,
+		/Call NamzuMoveAside/,
+	])
+		assert.doesNotMatch(stage, forbidden)
+	// The checks come before the rename, and the rename to the final name is the last step before Quit.
+	assert.ok(stage.indexOf('DriveSpace') < stage.indexOf('Nsis7z::Extract'))
+	assert.ok(stage.indexOf('Nsis7z::Extract') < stage.indexOf('Call NamzuVerifyStaged', stage.indexOf('Nsis7z::Extract')))
+	const rename = stage.indexOf('Rename "$0.staging" "$0.update-${VERSION}"')
+	assert.notEqual(rename, -1)
+	assert.ok(stage.indexOf('Call NamzuVerifyStaged', stage.indexOf('Nsis7z::Extract')) < rename)
+	const tail = stage.slice(rename)
+	assert.match(tail, /SetErrorLevel 0\s+Quit/)
+	assert.doesNotMatch(tail.slice(tail.indexOf('Quit')), /Rename|RMDir|WriteReg|Nsis7z/)
+	// Every way out other than success ends with a non-zero level.
+	assert.equal((stage.match(/Quit/g) ?? []).length, (stage.match(/SetErrorLevel/g) ?? []).length)
+})
+
+test('the staged copy is swapped in only after the old copy was moved aside, and falls back to unpacking', () => {
+	const hook = macro('customInstallStagedApp')
+	assert.match(hook, /Call NamzuSwapStaged/)
+	assert.match(hook, /Goto namzuStagedDone/)
+	const swap = fn('NamzuSwapStaged')
+	assert.ok(swap.indexOf('$namzuMoved != "1"') < swap.indexOf('Rename "$namzuStageDir" "$INSTDIR"'))
+	assert.ok(swap.indexOf('Call NamzuVerifyStaged') < swap.indexOf('Rename "$namzuStageDir" "$INSTDIR"'))
+	// A failed rename leaves an install folder for the normal unpacking.
+	assert.match(swap, /CreateDirectory "\$INSTDIR"/)
+	// The swap never writes outside the install section's own steps, and the verify after it is unchanged.
+	const init = macro('customInit')
+	assert.ok(init.indexOf('Call NamzuMoveAside') !== -1)
+	const verifier = fn('NamzuVerifyStaged')
+	for (const file of ['${APP_EXECUTABLE_FILENAME}', 'resources\\app.asar', 'resources\\app-update.yml'])
+		assert.ok(verifier.includes(file), `staged verify must check ${file}`)
+	assert.doesNotMatch(verifier, /UNINSTALL_FILENAME/)
+})
+
+test('the uninstaller removes what an update leaves beside the install folder', () => {
+	const un = macro('customUnInstall')
+	for (const suffix of ['.staging', '.old', '.failed', '.update-*'])
+		assert.ok(un.includes(`$INSTDIR${suffix}`), `customUnInstall must remove ${suffix}`)
+})
+
+test('the template patch applies to the pinned template, once, and refuses a template that moved', () => {
+	const root = fileURLToPath(new URL('../../../../', import.meta.url))
+	const pnpmDir = join(root, 'node_modules', '.pnpm')
+	const found = readdirSync(pnpmDir).find((name) => name.startsWith(`app-builder-lib@${PINNED_APP_BUILDER_LIB}`))
+	assert.ok(found, 'the pinned app-builder-lib is not installed; run pnpm install')
+	const template = readFileSync(
+		join(pnpmDir, found, 'node_modules', 'app-builder-lib', 'templates', 'nsis', 'include', 'extractAppPackage.nsh'),
+		'utf8',
+	)
+	// Written for the stock template: the install in the pnpm tree is the unpatched one.
+	const first = patchTemplate(template)
+	assert.ok(first.changed || template.includes(patchedMarker))
+	const patched = first.text
+	assert.match(patched, /!insertmacro customInstallStagedApp/)
+	assert.match(patched, /namzuStagedDone:/)
+	assert.match(patched, /SetOutPath "\$INSTDIR"\s+Nsis7z::Extract/)
+	// A second run changes nothing; a template that lost an anchor is refused.
+	assert.equal(patchTemplate(patched).changed, false)
+	assert.throws(() => patchTemplate('!macro extractEmbeddedAppPackage\n!macroend\n'), /anchor/)
+	// The hooks the patch calls exist in the include, and the jump target is the label the patch writes.
+	assert.match(macro('customInstallStagedApp'), new RegExp(`Goto ${patchedMarker}`))
+})
+
+test('the installer jobs patch the template after installing electron-builder', () => {
+	const root = fileURLToPath(new URL('../../../../', import.meta.url))
+	for (const file of ['.github/workflows/desktop-install-smoke.yml', '.github/workflows/desktop-release.yml']) {
+		const text = readFileSync(join(root, file), 'utf8')
+		const install = text.indexOf('npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@')
+		const patch = text.indexOf('patch-installer-template.mjs')
+		const build = text.indexOf('electron-builder\\cli.js')
+		assert.ok(install !== -1 && patch > install && build > patch, `${file} must patch between install and build`)
+	}
+	const release = readFileSync(join(root, 'scripts/release.mjs'), 'utf8')
+	assert.match(release, /patch-installer-template\.mjs tools/)
 })

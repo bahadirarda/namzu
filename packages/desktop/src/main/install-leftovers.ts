@@ -1,14 +1,18 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { compareVersions } from './update-attempt.js'
 
 /**
  * The Windows installer renames the old install folder to `<folder>.old` before it writes the new
  * copy, and removes it once the new copy is complete (`<folder>.failed` is where a half-written
  * copy is put when it could not be deleted at once). If the removal did not happen, the app
- * removes the folder after its first project is connected. Only these two exact siblings of the
- * running install folder are ever touched.
+ * removes the folder after its first project is connected. Only exact siblings of the running
+ * install folder are ever touched: these two, `<folder>.staging` (an unpacking that was cut short)
+ * and `<folder>.update-<version>` of a version that is not newer than the running one (a staged
+ * update that was installed another way, or was superseded).
  */
-export const installLeftoverSuffixes = ['.old', '.failed'] as const
+export const installLeftoverSuffixes = ['.old', '.failed', '.staging'] as const
+export const stagedUpdateInfix = '.update-'
 
 export interface InstallLeftoverInput {
 	execPath: string
@@ -44,22 +48,53 @@ export function installFinishMarker(input: InstallLeftoverInput): string | undef
 export interface InstallLeftoverIo {
 	exists: (path: string) => boolean
 	remove: (path: string) => void
+	/** Names (not paths) in `dir`; absent means no staged copies are looked for. */
+	list?: (dir: string) => string[]
+}
+
+/** The `<folder>.update-<version>` siblings that are not newer than the running version. */
+export function stagedLeftoverPaths(
+	input: InstallLeftoverInput & { runningVersion?: string },
+	io: Pick<InstallLeftoverIo, 'list'>,
+): string[] {
+	const [first] = installLeftoverPaths(input)
+	if (!first || !io.list || !input.runningVersion) return []
+	const cut = first.lastIndexOf('\\')
+	const parent = first.slice(0, cut)
+	const prefix = `${first.slice(cut + 1, first.length - '.old'.length)}${stagedUpdateInfix}`
+	let names: string[]
+	try {
+		names = io.list(parent)
+	} catch {
+		return []
+	}
+	return names
+		.filter((name) => name.toLowerCase().startsWith(prefix.toLowerCase()))
+		.filter((name) => {
+			const version = name.slice(prefix.length)
+			return (
+				/^\d+(\.\d+)*([-+][\w.-]*)?$/u.test(version) &&
+				compareVersions(version, input.runningVersion ?? '') <= 0
+			)
+		})
+		.map((name) => `${parent}\\${name}`)
 }
 
 const realIo: InstallLeftoverIo = {
 	exists: existsSync,
 	remove: (path) => rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }),
+	list: (dir) => readdirSync(dir),
 }
 
 /** Removes what a finished update left next to the install folder. Never throws; a locked folder stays and is tried at the next start. */
 export function removeInstallLeftovers(
-	input: InstallLeftoverInput,
+	input: InstallLeftoverInput & { runningVersion?: string },
 	io: InstallLeftoverIo = realIo,
 ): { removed: string[]; failed: string[] } {
 	const removed: string[] = []
 	const failed: string[] = []
 	const marker = installFinishMarker(input)
-	for (const path of installLeftoverPaths(input)) {
+	for (const path of [...installLeftoverPaths(input), ...stagedLeftoverPaths(input, io)]) {
 		try {
 			if (!io.exists(path)) continue
 			// Keep ".old" until the running copy has its uninstaller, the last file the installer writes.

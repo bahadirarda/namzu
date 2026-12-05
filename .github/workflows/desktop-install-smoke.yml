@@ -22,7 +22,10 @@
 # starts it, and updates it with the installer built here the way the updater does
 # (--updated /S --force-run): the update must finish (success), stop with the old copy whole and
 # running when a file is held (locked), and be recoverable when the installer is killed after it moved
-# the old folder aside (killed). The script is packages/desktop/scripts/install-smoke-update.ps1.
+# the old folder aside (killed). Six more scenarios do the same with the new copy staged first, as
+# the app does after a download: stage then Restart now (stage-restart), stage then quit
+# (later-quit), a failure during the swap (swap-locked, swap-missing, swap-killed) and a failed
+# stage run (stage-failure). The script is packages/desktop/scripts/install-smoke-update.ps1.
 # Not part of the ci.yml/release.yml gate parity. Actions are pinned to the same commit SHAs as
 # desktop-release.yml.
 name: Desktop install smoke
@@ -131,6 +134,9 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@$env:ELECTRON_BUILDER_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
           Pop-Location
+          # The staged update needs two hooks in electron-builder's NSIS template (build/installer.nsh).
+          node "$env:RUNNER_TEMP\stage\patch-installer-template.mjs" "$env:RUNNER_TEMP\tools"
+          if ($LASTEXITCODE -ne 0) { throw 'patching the installer template failed' }
 
       - name: Build the NSIS installer (unsigned)
         shell: pwsh
@@ -208,7 +214,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [success, locked, killed]
+        scenario:
+          - success
+          - locked
+          - killed
+          - stage-restart
+          - later-quit
+          - swap-locked
+          - swap-missing
+          - swap-killed
+          - stage-failure
     env:
       VERSION: ${{ needs.stage.outputs.version }}
       OLD_URL: ${{ inputs.old_installer_url }}

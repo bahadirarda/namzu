@@ -15,6 +15,16 @@
 ;     the new copy does not pass, the old one is put back and started again. A run that was killed
 ;     outright is recovered by the next run of any Namzu installer.
 ;
+;  3. The slow part of an update is unpacking the new copy, and it used to start only after the
+;     person pressed Restart. The app now runs the downloaded installer as "--stage" while it keeps
+;     working: that unpacks the new copy into "<folder>.staging" and renames it to
+;     "<folder>.update-<version>" (the rename is what marks it complete; a folder with any other
+;     name is never used). Restart then only renames that folder into place, after the same
+;     move-aside and the same verification as above. If the staged copy is missing or fails the
+;     check, the installer unpacks the new copy itself, exactly as before. Stage mode touches
+;     nothing but the two sibling folders: not the install folder, the registry, the shortcuts or
+;     any running program.
+;
 ; Every step is appended to %LOCALAPPDATA%\namzu-updater\installer.log (a silent installer shows
 ; nothing, so this is the only record). The running app reads the end of it at its next start.
 
@@ -27,6 +37,8 @@
 !define NAMZU_MIN_EXE_BYTES 52428800
 ; Free space needed on the install drive: the old copy stays on disk next to the new one.
 !define NAMZU_MIN_FREE_MB 600
+; Free space needed to stage: the whole unpacked copy next to the running one.
+!define NAMZU_STAGE_MIN_FREE_MB 1200
 !endif
 
 ; Ends every program that runs from the folder the previous copy was installed to. The installer
@@ -46,6 +58,19 @@
   Call NamzuLog
 !macroend
 
+;  `!insertmacro namzuParent <var> "<path>"` puts the folder that holds <path> into <var>
+; (no trailing backslash). Uses $R8 and $R9.
+!macro namzuParent OUT PATH
+  StrLen $R8 `${PATH}`
+  namzuParentLoop_${__LINE__}:
+    IntOp $R8 $R8 - 1
+    ${If} $R8 > 0
+      StrCpy $R9 `${PATH}` 1 $R8
+      StrCmp $R9 "\" 0 namzuParentLoop_${__LINE__}
+    ${EndIf}
+  StrCpy ${OUT} `${PATH}` $R8
+!macroend
+
 ; Functions are declared here, at the top level of the installer, because the template has no other
 ; place for them. Not part of the uninstaller's own build.
 !macro customHeader
@@ -54,6 +79,8 @@
     Var /GLOBAL namzuVerdict
     Var /GLOBAL namzuStashUninstall
     Var /GLOBAL namzuTry
+    Var /GLOBAL namzuStageDir
+    Var /GLOBAL namzuSwapped
 
     ; Appends the text on the stack to %LOCALAPPDATA%\namzu-updater\installer.log.
     Function NamzuLog
@@ -232,6 +259,185 @@
       DeleteRegValue SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString
     FunctionEnd
 
+    ; Sets $namzuVerdict to "" when the copy under $namzuStageDir is complete, else to what is
+    ; missing. The uninstaller is not checked: the real install writes it after the swap.
+    Function NamzuVerifyStaged
+      Push $0
+      Push $1
+      StrCpy $namzuVerdict "the staged Namzu.exe is missing"
+      ${IfNot} ${FileExists} "$namzuStageDir\${APP_EXECUTABLE_FILENAME}"
+        Goto stagedVerifyDone
+      ${EndIf}
+      ClearErrors
+      FileOpen $0 "$namzuStageDir\${APP_EXECUTABLE_FILENAME}" r
+      ${If} ${Errors}
+        StrCpy $namzuVerdict "the staged Namzu.exe cannot be read"
+        Goto stagedVerifyDone
+      ${EndIf}
+      FileSeek $0 0 END $1
+      FileClose $0
+      ${If} $1 < ${NAMZU_MIN_EXE_BYTES}
+        StrCpy $namzuVerdict "the staged Namzu.exe is too small ($1 bytes)"
+        Goto stagedVerifyDone
+      ${EndIf}
+      ${IfNot} ${FileExists} "$namzuStageDir\resources\app.asar"
+        StrCpy $namzuVerdict "the staged resources\app.asar is missing"
+        Goto stagedVerifyDone
+      ${EndIf}
+      ${IfNot} ${FileExists} "$namzuStageDir\resources\app-update.yml"
+        StrCpy $namzuVerdict "the staged resources\app-update.yml is missing"
+        Goto stagedVerifyDone
+      ${EndIf}
+      StrCpy $namzuVerdict ""
+      stagedVerifyDone:
+      Pop $1
+      Pop $0
+    FunctionEnd
+
+    ; Stage mode ("--stage"): unpacks the new copy beside the installed one while the app runs.
+    ; Writes only "<folder>.staging" and "<folder>.update-<version>"; ends the installer with
+    ; error level 0 when the staged copy is complete and 2 in every other case. Never returns.
+    Function NamzuStage
+      SetRegView 64
+      ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${If} $0 == ""
+        !insertmacro namzuLog "stage: Namzu is not installed here; nothing to stage"
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+      ${IfNot} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+        !insertmacro namzuLog "stage: $0 holds no Namzu.exe; nothing to stage"
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+      StrCpy $namzuStageDir "$0.update-${VERSION}"
+
+      ; Already staged and whole: the app asks again at every start until it installs.
+      ${If} ${FileExists} "$namzuStageDir\*.*"
+        Call NamzuVerifyStaged
+        ${If} $namzuVerdict == ""
+          !insertmacro namzuLog "stage: $namzuStageDir is already complete"
+          SetErrorLevel 0
+          Quit
+        ${EndIf}
+        !insertmacro namzuLog "stage: removing $namzuStageDir ($namzuVerdict)"
+        RMDir /r "$namzuStageDir"
+      ${EndIf}
+
+      ; Leftovers of an earlier run, and staged copies of other versions.
+      RMDir /r "$0.staging"
+      !insertmacro namzuParent $2 "$0"
+      FindFirst $3 $4 "$0.update-*"
+      stageSweep:
+        StrCmp $4 "" stageSweepDone
+        StrCpy $5 "$2\$4"
+        ${If} "$5" != "$namzuStageDir"
+          !insertmacro namzuLog "stage: removing the older staged copy $5"
+          RMDir /r "$5"
+        ${EndIf}
+        FindNext $3 $4
+        Goto stageSweep
+      stageSweepDone:
+      FindClose $3
+
+      ; Space: the unpacked copy is written next to the running one.
+      StrCpy $1 "$0" 3
+      ClearErrors
+      ${DriveSpace} "$1" "/D=F /S=M" $6
+      ${IfNot} ${Errors}
+      ${AndIf} $6 < ${NAMZU_STAGE_MIN_FREE_MB}
+        !insertmacro namzuLog "stage: not enough free space on $1 ($6 MB, needs ${NAMZU_STAGE_MIN_FREE_MB} MB); Restart will install in the usual way"
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+
+      !ifdef ZIP_COMPRESSION
+        !insertmacro namzuLog "stage: this installer is built as a zip; nothing is staged"
+        SetErrorLevel 2
+        Quit
+      !else
+        !ifdef APP_64
+          InitPluginsDir
+          !ifdef COMPRESS
+            SetCompress off
+          !endif
+          File /oname=$PLUGINSDIR\namzu-stage.${COMPRESSION_METHOD} "${APP_64}"
+          !ifdef COMPRESS
+            SetCompress "${COMPRESS}"
+          !endif
+          !insertmacro namzuLog "stage: unpacking into $0.staging"
+          ClearErrors
+          SetOutPath "$0.staging"
+          ${If} ${Errors}
+            !insertmacro namzuLog "stage: could not create $0.staging"
+            SetErrorLevel 2
+            Quit
+          ${EndIf}
+          Nsis7z::Extract "$PLUGINSDIR\namzu-stage.${COMPRESSION_METHOD}"
+          SetOutPath $TEMP
+          ; The unpacked copy is checked under its working name; only a whole one is renamed.
+          StrCpy $namzuStageDir "$0.staging"
+          Call NamzuVerifyStaged
+          ${If} $namzuVerdict != ""
+            !insertmacro namzuLog "stage: failed: $namzuVerdict"
+            RMDir /r "$0.staging"
+            SetErrorLevel 2
+            Quit
+          ${EndIf}
+          ClearErrors
+          Rename "$0.staging" "$0.update-${VERSION}"
+          ${If} ${Errors}
+            !insertmacro namzuLog "stage: failed: could not rename $0.staging"
+            RMDir /r "$0.staging"
+            SetErrorLevel 2
+            Quit
+          ${EndIf}
+          !insertmacro namzuLog "stage: staged $0.update-${VERSION}"
+          SetErrorLevel 0
+          Quit
+        !else
+          !insertmacro namzuLog "stage: this installer carries no x64 package; nothing is staged"
+          SetErrorLevel 2
+          Quit
+        !endif
+      !endif
+    FunctionEnd
+
+    ; Called from the install section in place of unpacking: renames the staged copy into the
+    ; install folder, which is empty because the old copy was moved aside. Sets $namzuSwapped to
+    ; "1" on success; on any doubt it changes nothing and the normal unpacking follows.
+    Function NamzuSwapStaged
+      StrCpy $namzuSwapped "0"
+      ${If} $namzuMoved != "1"
+        Return
+      ${EndIf}
+      StrCpy $namzuStageDir "$INSTDIR.update-${VERSION}"
+      ${IfNot} ${FileExists} "$namzuStageDir\*.*"
+        !insertmacro namzuLog "no staged copy of ${VERSION}; unpacking now"
+        Return
+      ${EndIf}
+      Call NamzuVerifyStaged
+      ${If} $namzuVerdict != ""
+        !insertmacro namzuLog "the staged copy is not usable ($namzuVerdict); unpacking now"
+        RMDir /r "$namzuStageDir"
+        Return
+      ${EndIf}
+      ; The install folder was recreated empty by the section; it must not be the working directory.
+      SetOutPath $TEMP
+      RMDir "$INSTDIR"
+      ClearErrors
+      Rename "$namzuStageDir" "$INSTDIR"
+      ${If} ${Errors}
+        !insertmacro namzuLog "could not move the staged copy into $INSTDIR; unpacking now"
+        CreateDirectory "$INSTDIR"
+        SetOutPath "$INSTDIR"
+        Return
+      ${EndIf}
+      SetOutPath "$INSTDIR"
+      StrCpy $namzuSwapped "1"
+      !insertmacro namzuLog "swapped in the staged copy of ${VERSION}"
+    FunctionEnd
+
     ; An update that stops before anything was changed leaves the person with the working app.
     Function NamzuStartOld
       ${If} ${isUpdated}
@@ -253,6 +459,27 @@
 
 ; Before anything is replaced: nothing of the old copy may still be running, and the old copy is
 ; moved aside so that it can be put back.
+!macro preInit
+  !ifndef BUILD_UNINSTALLER
+    ${StdUtils.TestParameter} $R0 "stage"
+    ${If} $R0 == "true"
+      Call NamzuStage
+    ${EndIf}
+  !endif
+!macroend
+
+; Replaces unpacking in the install section (called by the patched template, see
+; patches/app-builder-lib@26.17.0.patch): when the new copy was staged, it is renamed into place
+; and the section continues after the unpacking.
+!macro customInstallStagedApp
+  !ifndef BUILD_UNINSTALLER
+    Call NamzuSwapStaged
+    ${If} $namzuSwapped == "1"
+      Goto namzuStagedDone
+    ${EndIf}
+  !endif
+!macroend
+
 !macro customInit
   !insertmacro namzuEndLeftovers
   Call NamzuMoveAside
@@ -304,4 +531,20 @@
 
 !macro customUnInstallCheckCurrentUser
   !insertmacro namzuUninstallCheck
+!macroend
+
+; The uninstaller also removes what an update leaves beside the install folder.
+!macro customUnInstall
+  RMDir /r "$INSTDIR.staging"
+  RMDir /r "$INSTDIR.old"
+  RMDir /r "$INSTDIR.failed"
+  !insertmacro namzuParent $2 "$INSTDIR"
+  FindFirst $3 $4 "$INSTDIR.update-*"
+  unSweepStaged:
+    StrCmp $4 "" unSweepStagedDone
+    RMDir /r "$2\$4"
+    FindNext $3 $4
+    Goto unSweepStaged
+  unSweepStagedDone:
+  FindClose $3
 !macroend

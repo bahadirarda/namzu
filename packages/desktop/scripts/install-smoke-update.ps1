@@ -11,6 +11,30 @@
 #   killed   the installer is killed after it moved the old folder aside: "<folder>.old" must hold the
 #            whole old copy and the data must be intact; running the installer again must recover.
 #
+# The scenarios below run the same way but with the new copy staged first, which is what the app
+# does in the background after the download (the new installer as "--stage /S" while the old copy
+# keeps running):
+#
+#   stage-restart   stage while the old copy runs: exit 0 within the cap, "<folder>.update-<version>"
+#                   exists, the install folder is unchanged (names, sizes, times), the old app still
+#                   runs, the registry still names the old version. Then Restart now as the app does
+#                   it (--updated --force-run, not silent): the new copy is in place, starts, no
+#                   ".update-*" or ".old" is left, the data is identical. Elapsed times of the stage,
+#                   the staged swap and (in "success") the full install are written to smoke.log.
+#   later-quit      stage, quit the old app, then the install on quit as the library runs it
+#                   (--updated /S, no --force-run): the new version is installed and nothing runs
+#                   afterwards; the next start opens the new version.
+#   swap-locked     staged, then a file of the old copy is held during the swap: non-zero exit, plain
+#                   line in installer.log, the old copy whole and started again, the staged folder
+#                   still there; once released the swap succeeds.
+#   swap-missing    staged, then a required file is removed from the staged folder: the installer
+#                   falls back to unpacking and still ends on the new version.
+#   swap-killed     staged, the installer is killed after it moved the old folder aside: the next run
+#                   recovers and ends on a whole new copy.
+#   stage-failure   the staging target cannot be created: the stage run exits non-zero, nothing of
+#                   the old copy changed and it keeps running; Restart then succeeds through the full
+#                   install.
+#
 # Run it only in a throwaway Windows user or Sandbox, never on a person's own desktop: it installs,
 # starts and kills Namzu and the installer. It never reaches a network on purpose (NAMZU_NETWORK=off
 # for what it starts itself; the copy the installer starts with --force-run has the account's own
@@ -24,7 +48,7 @@ param(
 	[Parameter(Mandatory = $true)][string]$OldInstaller,
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
-	[ValidateSet('success', 'locked', 'killed')][string]$Scenario = 'success',
+	[ValidateSet('success', 'locked', 'killed', 'stage-restart', 'later-quit', 'swap-locked', 'swap-missing', 'swap-killed', 'stage-failure')][string]$Scenario = 'success',
 	[string]$Work = '',
 	[int]$InstallTimeoutSec = 600,
 	[int]$UpdateTimeoutSec = 300,
@@ -50,6 +74,7 @@ $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $appData = [Environment]::GetFolderPath('ApplicationData')
 $installDir = Join-Path $localAppData 'Programs\Namzu'
 $oldDir = $installDir + '.old'
+$stagingDir = $installDir + '.staging'
 $exe = Join-Path $installDir 'Namzu.exe'
 $userData = Join-Path $appData 'Namzu'
 $updaterDir = Join-Path $localAppData 'namzu-updater'
@@ -139,6 +164,39 @@ function Check-Data($Before, [string]$When) {
 function Start-Update() {
 	return Start-Process -FilePath $NewInstaller -ArgumentList @('--updated', '/S', '--force-run') -PassThru
 }
+# The staging run the app starts after a download: the new installer as --stage /S.
+function Start-Stage() {
+	return Start-Process -FilePath $NewInstaller -ArgumentList @('--stage', '/S') -PassThru
+}
+# Restart now as the app does it: not silent (the installer shows its window), force-run opens the new copy.
+function Start-Restart() {
+	return Start-Process -FilePath $NewInstaller -ArgumentList @('--updated', '--force-run') -PassThru
+}
+# The install on quit as the library runs it: silent, nothing started afterwards.
+function Start-QuitInstall() {
+	return Start-Process -FilePath $NewInstaller -ArgumentList @('--updated', '/S') -PassThru
+}
+function Staged-Dir() { return $installDir + '.update-' + $newVersion }
+# Names, sizes and times of everything under the install folder: what "unchanged" means here.
+function Get-TreeManifest() {
+	$base = $installDir.Length
+	return (@(Get-ChildItem -LiteralPath $installDir -Recurse -Force -File -ErrorAction SilentlyContinue |
+		Sort-Object FullName | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($base), $_.Length, $_.LastWriteTimeUtc.Ticks }) -join "`n")
+}
+# Stages and checks the outcome; the elapsed time is the measurement the UI wording rests on.
+function Do-Stage() {
+	$watch = [Diagnostics.Stopwatch]::StartNew()
+	$stage = Start-Stage
+	$code = Wait-Installer $stage 660
+	$watch.Stop()
+	Log ('stage exited with ' + $code + ' after ' + [int]$watch.Elapsed.TotalSeconds + ' s')
+	return $code
+}
+function Check-Staged([string]$When) {
+	$dir = Staged-Dir
+	Check (Test-Path -LiteralPath (Join-Path $dir 'Namzu.exe')) ('the staged copy is missing ' + $When)
+	Check (-not (Test-Path -LiteralPath $stagingDir)) ($stagingDir + ' is still there ' + $When)
+}
 function Wait-Installer($Process, [int]$Seconds) {
 	if (-not $Process.WaitForExit($Seconds * 1000)) { try { $Process.Kill() } catch { }; Fail ('the installer did not finish within ' + $Seconds + ' seconds'); return $null }
 	return $Process.ExitCode
@@ -204,9 +262,11 @@ try {
 			# The old copy already logged these; only what the new copy adds counts.
 			$readyBefore = Count-Event 'engine_ready'
 			$shownBefore = Count-Event 'window_shown'
+			$watch = [Diagnostics.Stopwatch]::StartNew()
 			$update = Start-Update
 			$code = Wait-Installer $update $UpdateTimeoutSec
-			Log ('installer exited with ' + $code)
+			$watch.Stop()
+			Log ('installer exited with ' + $code + ' after ' + [int]$watch.Elapsed.TotalSeconds + ' s (full install, nothing staged)')
 			Check ($code -eq 0) ('the installer exited with ' + $code)
 			Check (-not (Get-Process -Id $helperProc.Id -ErrorAction SilentlyContinue)) 'the helper of the old folder is still running'
 			Check-Updated 'after the update'
@@ -214,6 +274,129 @@ try {
 			$ok = Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec
 			Check $ok 'the new copy did not log engine_ready'
 			Check ((Count-Event 'window_shown') -gt $shownBefore) 'the new copy did not log window_shown'
+		}
+		'stage-restart' {
+			$treeBefore = Get-TreeManifest
+			$versionBefore = Get-DisplayVersion
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			Check ($treeBefore -eq (Get-TreeManifest)) 'the install folder changed while the copy was staged'
+			Check ((Get-DisplayVersion) -eq $versionBefore) 'the registry changed while the copy was staged'
+			Check ($null -ne (Get-Process -Id $app.Id -ErrorAction SilentlyContinue)) 'the old app stopped while the copy was staged'
+			Check ($null -ne (Get-Process -Id $helperProc.Id -ErrorAction SilentlyContinue)) 'the old helper stopped while the copy was staged'
+			# Staging again is quick and keeps the one copy.
+			Check ((Do-Stage) -eq 0) 'a second stage run did not exit with 0'
+			Check-Staged 'after the second stage run'
+			$readyBefore = Count-Event 'engine_ready'
+			Stop-InstallProcesses
+			$watch = [Diagnostics.Stopwatch]::StartNew()
+			$restart = Start-Restart
+			$code = Wait-Installer $restart $UpdateTimeoutSec
+			$watch.Stop()
+			Log ('restart exited with ' + $code + ' after ' + [int]$watch.Elapsed.TotalSeconds + ' s (staged swap)')
+			Check ($code -eq 0) ('the installer exited with ' + $code)
+			Check-Updated 'after the staged restart'
+			Check (-not (Test-Path -LiteralPath (Staged-Dir))) 'the staged folder is still there after the swap'
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the new copy did not log engine_ready'
+		}
+		'later-quit' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			# The app quits; the library then runs the installer silently without starting anything.
+			Stop-InstallProcesses
+			$watch = [Diagnostics.Stopwatch]::StartNew()
+			$quit = Start-QuitInstall
+			$code = Wait-Installer $quit $UpdateTimeoutSec
+			$watch.Stop()
+			Log ('install on quit exited with ' + $code + ' after ' + [int]$watch.Elapsed.TotalSeconds + ' s')
+			Check ($code -eq 0) ('the installer exited with ' + $code)
+			Check-Updated 'after the install on quit'
+			Check (@(Get-InstallProcesses).Count -eq 0) 'something runs from the install folder after the install on quit'
+			# The next start opens the new version.
+			$readyBefore = Count-Event 'engine_ready'
+			$env:NAMZU_HOME = $namzuHome; $env:NAMZU_NETWORK = 'off'
+			$script:app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the next start did not log engine_ready'
+			Check ((Get-ExeVersion) -like ($newVersion + '*')) 'the next start is not the new version'
+		}
+		'swap-locked' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Stop-InstallProcesses
+			$held = [IO.File]::Open((Join-Path $installDir 'resources\app.asar'), 'Open', 'Read', 'None')
+			$startedBefore = Count-Event 'started'
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			Log ('installer exited with ' + $code + ' while a file was held')
+			Check ($code -ne 0 -and $null -ne $code) 'the installer reported success over a held file'
+			$tail = if (Test-Path -LiteralPath $installerLog) { Get-Content -LiteralPath $installerLog -Tail 8 | Out-String } else { '' }
+			Check ($tail -match 'in use') 'installer.log has no plain line about a file in use'
+			Check-Untouched 'after the failed swap'
+			Check-Data $data 'after the failed swap'
+			Check (Test-Path -LiteralPath (Join-Path (Staged-Dir) 'Namzu.exe')) 'the staged copy was lost by the failed swap'
+			Check (Wait-Event 'started' $startedBefore 60) 'the old app was not started again'
+			Stop-InstallProcesses
+			$held.Dispose(); $held = $null
+			$watch = [Diagnostics.Stopwatch]::StartNew()
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			$watch.Stop()
+			Log ('retry exited with ' + $code + ' after ' + [int]$watch.Elapsed.TotalSeconds + ' s')
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' once the file was released')
+			Check-Updated 'after the retry'
+		}
+		'swap-missing' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Remove-Item -LiteralPath (Join-Path (Staged-Dir) 'resources\app-update.yml') -Force
+			Stop-InstallProcesses
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' after the staged copy lost a file')
+			$tail = if (Test-Path -LiteralPath $installerLog) { Get-Content -LiteralPath $installerLog -Tail 12 | Out-String } else { '' }
+			Check ($tail -match 'not usable') 'installer.log does not say the staged copy was not usable'
+			Check-Updated 'after the fallback to unpacking'
+			Check (-not (Test-Path -LiteralPath (Staged-Dir))) 'the broken staged folder is still there'
+		}
+		'swap-killed' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Stop-InstallProcesses
+			$update = Start-Update
+			$until = [DateTime]::UtcNow.AddSeconds(120)
+			$seen = $false
+			while ([DateTime]::UtcNow -lt $until -and -not $update.HasExited) {
+				if (Test-Path -LiteralPath (Join-Path $oldDir 'Namzu.exe')) { $seen = $true; break }
+				Start-Sleep -Milliseconds 20
+			}
+			if (-not $seen) { throw 'the installer never moved the old folder aside before it ended' }
+			try { $update.Kill() } catch { }
+			[void]$update.WaitForExit(30000)
+			Start-Sleep -Seconds 2
+			Stop-InstallProcesses
+			Check (Test-Path -LiteralPath (Join-Path $oldDir 'Namzu.exe')) 'the whole old copy is not in .old after the kill'
+			Check-Data $data 'after the installer was killed'
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' on the run after the kill')
+			Check-Updated 'after the recovery run'
+		}
+		'stage-failure' {
+			# A file where the staging folder must go: the stage run cannot create it.
+			Set-Content -LiteralPath $stagingDir -Value 'blocked'
+			$treeBefore = Get-TreeManifest
+			$code = Do-Stage
+			Check ($code -ne 0 -and $null -ne $code) 'the stage run reported success although it could not stage'
+			Check ($treeBefore -eq (Get-TreeManifest)) 'the install folder changed after a failed stage run'
+			Check ($null -ne (Get-Process -Id $app.Id -ErrorAction SilentlyContinue)) 'the old app stopped after a failed stage run'
+			Check (-not (Test-Path -LiteralPath (Staged-Dir))) 'a staged folder exists after a failed stage run'
+			Remove-Item -LiteralPath $stagingDir -Force
+			# Restart then installs the whole copy itself.
+			Stop-InstallProcesses
+			$watch = [Diagnostics.Stopwatch]::StartNew()
+			$restart = Start-Restart
+			$code = Wait-Installer $restart $UpdateTimeoutSec
+			$watch.Stop()
+			Log ('restart exited with ' + $code + ' after ' + [int]$watch.Elapsed.TotalSeconds + ' s (full install)')
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' without a staged copy')
+			Check-Updated 'after the full install'
 		}
 		'locked' {
 			# The app and the helper stop first, as they do before a hand-over; then one file is held.
