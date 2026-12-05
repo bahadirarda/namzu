@@ -25,7 +25,7 @@ import {
 	session,
 	shell,
 } from 'electron'
-import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
+import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
@@ -2864,41 +2864,7 @@ function register(): void {
 				title: `Attach files (${ATTACHMENT_PICKER_HINT})`,
 				message: ATTACHMENT_PICKER_HINT,
 				properties: ['openFile', 'multiSelections'],
-				filters: [
-					{
-						name: 'Pictures, documents and text',
-						extensions: [
-							'pdf',
-							'docx',
-							'pptx',
-							'xlsx',
-							'odt',
-							'rtf',
-							'png',
-							'jpg',
-							'jpeg',
-							'webp',
-							'gif',
-							'txt',
-							'md',
-							'json',
-							'yaml',
-							'yml',
-							'toml',
-							'csv',
-							'ts',
-							'tsx',
-							'js',
-							'jsx',
-							'py',
-							'rs',
-							'css',
-							'html',
-							'log',
-						],
-					},
-					{ name: 'All files', extensions: ['*'] },
-				],
+				filters: ATTACHMENT_PICKER_FILTERS,
 			})
 			if (!owner.startsWith('project:')) workspace.assertOwner(windowId, owner)
 			const projectOwner = projectDraftOwner(owner)

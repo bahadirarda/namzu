@@ -88,10 +88,15 @@
 	.attachment-name {
 	display: none;
 }
+.attachment-grid {
+	/* Four tiles and three gaps: a fifth wraps, and the last row sits against the right edge. */
+	gap: 6px;
+	max-width: calc(4 * 162px + 3 * 6px);
+}
 .attachment-card-box {
 	display: grid;
 	place-items: center;
-	width: 200px;
+	width: 160px;
 	height: auto;
 	aspect-ratio: 1;
 	border-radius: 0;
@@ -181,56 +186,6 @@
 		transform: rotate(360deg);
 	}
 }
-.attachment-preview-backdrop {
-	position: fixed;
-	inset: 0;
-	z-index: var(--z-overlay-scrim);
-	background: var(--dialog-scrim);
-	transition: opacity 160ms ease;
-}
-.attachment-preview {
-	position: fixed;
-	top: 50%;
-	left: 50%;
-	z-index: var(--z-overlay);
-	width: min(90vw, 960px);
-	max-height: 90vh;
-	transform: translate(-50%, -50%);
-	border: 1px solid var(--border);
-	border-radius: var(--dialog-radius);
-	padding: var(--dialog-padding);
-	background: var(--popover);
-	color: var(--foreground);
-	outline: none;
-	transition: opacity 160ms ease;
-}
-.attachment-preview header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 0 4px 8px;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-}
-.attachment-preview header h2 {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.attachment-preview > img {
-	display: block;
-	width: 100%;
-	max-height: calc(90vh - 72px);
-	object-fit: contain;
-	border-radius: var(--radius-card);
-}
-.attachment-preview[data-starting-style],
-.attachment-preview[data-ending-style],
-.attachment-preview-backdrop[data-starting-style],
-.attachment-preview-backdrop[data-ending-style] {
-	opacity: 0;
-}
 @keyframes attachment-arrive {
 	from {
 		opacity: 0;
@@ -245,9 +200,5 @@
 	:root:not([data-motion="full"]) .attachment-item,
 	:root:not([data-motion="full"]) .attachment-card-pending svg {
 		animation: none;
-	}
-	:root:not([data-motion="full"]) .attachment-preview,
-	:root:not([data-motion="full"]) .attachment-preview-backdrop {
-		transition: none;
 	}
 }

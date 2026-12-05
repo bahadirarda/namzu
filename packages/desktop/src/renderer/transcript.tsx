@@ -1362,6 +1362,11 @@ export function Transcript({
 				visuallyHidden={visuallyHidden}
 				showElapsed={!hasLiveActivity}
 			/>
+			{thread.mediaNotice && (
+				<output className="notice" data-media-notice>
+					{thread.mediaNotice}
+				</output>
+			)}
 			{notice && <p className="notice">{notice}</p>}
 			{notice && closedWhileRunning && (
 				<div className="stopped-continue">

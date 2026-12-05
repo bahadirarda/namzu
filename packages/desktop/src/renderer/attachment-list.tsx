@@ -1,9 +1,9 @@
-import { Dialog } from '@base-ui/react/dialog'
-import { type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { formatSize } from '../shared/format-size.js'
 import type { AttachmentView } from '../shared/protocol.js'
-import { AttachmentSessionContext, useFullPicture, usePicture } from './attachment-picture.js'
+import { AttachmentSessionContext, usePicture } from './attachment-picture.js'
 import { FileTextIcon, LoaderCircleIcon, XIcon } from './icons.js'
+import { ImageLightbox } from './image-lightbox.js'
 import { Button } from './ui/button.js'
 import './attachment-list.css'
 
@@ -28,6 +28,7 @@ function AttachmentItem({
 	card,
 	tile,
 	delivering,
+	onOpenPicture,
 }: {
 	attachment: AttachmentView
 	onOpen?: () => void
@@ -39,13 +40,13 @@ function AttachmentItem({
 	tile: boolean
 	/** The preview is still on its way; its box is held so nothing moves when it lands. */
 	delivering: boolean
+	/** The picture was pressed: the list opens its lightbox on it. */
+	onOpenPicture?: (id: string, opener: HTMLElement) => void
 }) {
 	const row = useRef<HTMLLIElement>(null)
-	const [open, setOpen] = useState(false)
 	const sessionId = useContext(AttachmentSessionContext)
 	const waiting = card && delivering && attachment.kind === 'image' && !attachment.preview
 	const picture = usePicture(sessionId, attachment, !waiting)
-	const full = useFullPicture(sessionId, attachment, open)
 	// A copy that was read back stands in for the one the transcript no longer holds.
 	const shown = attachment.preview ?? (picture.status === 'ready' ? picture.url : undefined)
 	const loading = !waiting && attachment.kind === 'image' && picture.status === 'loading'
@@ -57,9 +58,6 @@ function AttachmentItem({
 	const asCard = card && attachment.kind === 'image'
 	const asTile =
 		tile && attachment.kind === 'image' && Boolean(shown || waiting || loading) && !unavailable
-	useLayoutEffect(() => {
-		if (!shown) setOpen(false)
-	}, [shown])
 	return (
 		<li
 			ref={row}
@@ -96,47 +94,26 @@ function AttachmentItem({
 					<LoaderCircleIcon aria-hidden="true" />
 				</span>
 			) : attachment.kind === 'image' ? (
-				<Dialog.Root open={open && Boolean(shown)} onOpenChange={setOpen}>
-					{shown ? (
-						<Dialog.Trigger
-							className={
-								asCard
-									? 'attachment-image attachment-card-box'
-									: asTile
-										? 'attachment-image attachment-tile-box'
-										: 'attachment-image'
-							}
-							aria-label={`Preview ${attachment.name}`}
-						>
-							<img src={shown} alt={attachment.name} />
-						</Dialog.Trigger>
-					) : (
-						<span className="attachment-file-icon">
-							<FileTextIcon aria-hidden="true" />
-						</span>
-					)}
-					<Dialog.Portal>
-						<Dialog.Backdrop className="attachment-preview-backdrop" />
-						<Dialog.Popup
-							className="attachment-preview"
-							finalFocus={() => {
-								if (!row.current?.isConnected) return false
-								return shown ? true : row.current
-							}}
-						>
-							<header>
-								<Dialog.Title>{attachment.name}</Dialog.Title>
-								<Dialog.Close
-									render={<Button size="icon-sm" variant="ghost-muted" />}
-									aria-label="Close image preview"
-								>
-									<XIcon />
-								</Dialog.Close>
-							</header>
-							{shown && <img src={full ?? shown} alt={attachment.name} />}
-						</Dialog.Popup>
-					</Dialog.Portal>
-				</Dialog.Root>
+				shown ? (
+					<button
+						type="button"
+						className={
+							asCard
+								? 'attachment-image attachment-card-box'
+								: asTile
+									? 'attachment-image attachment-tile-box'
+									: 'attachment-image'
+						}
+						aria-label={`Preview ${attachment.name}`}
+						onClick={(event) => onOpenPicture?.(attachment.id, event.currentTarget)}
+					>
+						<img src={shown} alt={attachment.name} />
+					</button>
+				) : (
+					<span className="attachment-file-icon">
+						<FileTextIcon aria-hidden="true" />
+					</span>
+				)
 			) : (
 				<span className="attachment-file-icon">
 					<FileTextIcon aria-hidden="true" />
@@ -205,6 +182,7 @@ export function AttachmentList({
 }) {
 	const list = useRef<HTMLUListElement | null>(null)
 	const scroller = useRef<HTMLUListElement | null>(null)
+	const [lightbox, setLightbox] = useState<{ id: string; opener: HTMLElement } | null>(null)
 	// The row fades at the edge that still has more to show.
 	const [fade, setFade] = useState(false)
 	const [fadeStart, setFadeStart] = useState(false)
@@ -280,8 +258,18 @@ export function AttachmentList({
 			card={layout === 'cards'}
 			tile={layout === 'tray'}
 			delivering={delivering}
+			onOpenPicture={(id, opener) => setLightbox({ id, opener })}
 		/>
 	)
+	const pictures = attachments.filter((a) => a.kind === 'image' && (a.preview || a.source))
+	const viewer = lightbox ? (
+		<ImageLightbox
+			pictures={pictures}
+			startId={lightbox.id}
+			opener={lightbox.opener}
+			onClose={() => setLightbox(null)}
+		/>
+	) : null
 	const label = onOpen ? 'Line references' : onRemove ? 'Attached files' : 'Message attachments'
 	if (layout === 'tray')
 		return (
@@ -300,13 +288,17 @@ export function AttachmentList({
 				>
 					{attachments.map(renderItem)}
 				</ul>
+				{viewer}
 			</div>
 		)
 	if (layout !== 'cards')
 		return (
-			<ul ref={list} className="attachment-list" aria-label={label}>
-				{attachments.map(renderItem)}
-			</ul>
+			<>
+				<ul ref={list} className="attachment-list" aria-label={label}>
+					{attachments.map(renderItem)}
+				</ul>
+				{viewer}
+			</>
 		)
 	// Thumbnails and chips sit on their own right-aligned rows, so a 200px image never strands a chip.
 	const isThumb = (attachment: AttachmentView) =>
@@ -321,12 +313,17 @@ export function AttachmentList({
 				<ul
 					key={group[0]?.id}
 					ref={index === 0 ? list : undefined}
-					className="attachment-list attachment-cards"
+					className={
+						group.some(isThumb)
+							? 'attachment-list attachment-cards attachment-grid'
+							: 'attachment-list attachment-cards'
+					}
 					aria-label={label}
 				>
 					{group.map(renderItem)}
 				</ul>
 			))}
+			{viewer}
 		</div>
 	)
 }
