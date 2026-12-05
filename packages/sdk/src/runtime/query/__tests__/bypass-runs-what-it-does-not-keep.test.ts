@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { AuthorizationGate } from '../../../authorization/gate.js'
 import type { HITLDecisionRequest, ToolCallSummary } from '../../../types/hitl/index.js'
-import type { ToolDefinition } from '../../../types/tool/index.js'
 import type { CheckpointId, SessionId, TurnId } from '../../../types/ids/index.js'
+import type { ToolDefinition } from '../../../types/tool/index.js'
 import { NOOP_LOGGER } from '../../../utils/log/create-logger.js'
 import {
 	type ReviewMode,
