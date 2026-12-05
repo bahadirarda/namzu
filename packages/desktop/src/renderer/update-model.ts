@@ -122,7 +122,7 @@ export function updateDialogModel(state: UpdateState): UpdateDialogModel | undef
 		case 'installing':
 			return {
 				title: 'Installing update',
-				body: restartBody,
+				body: `Namzu closes while the update installs. ${restartBody}`,
 				reasons: [],
 				progress: {
 					value: null,

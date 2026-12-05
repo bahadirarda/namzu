@@ -519,3 +519,10 @@ it('records the open and quit timeline as events with the milliseconds since the
 		expect(line.attributes).toEqual({ 'namzu.desktop.elapsedMs': 1234 })
 	}
 })
+
+it('still classifies the closed error that carries an exit code as a dropped connection', () => {
+	const error = new Error(
+		'The Namzu connection closed: the host exited with code 1: Cannot find module',
+	)
+	expect(desktopFailure(error, 'initialize').reason).toBe('cli-disconnected')
+})

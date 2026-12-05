@@ -1,9 +1,11 @@
 import { compareVersions } from '../shared/engine-update-protocol.js'
 import type {
+	EngineCheckFailure,
 	EngineUpdateId,
 	EngineUpdateItem,
 	EngineUpdatesState,
 } from '../shared/engine-update-protocol.js'
+import { lastCheckedText } from './settings-model.js'
 
 /** What one row of Settings ▸ Updates shows, decided from the item alone so a test can read it. */
 export interface EngineRowView {
@@ -19,6 +21,8 @@ export interface EngineRowView {
 	action?: 'update' | 'retry' | 'copy'
 	/** The update server did not answer for this installed program: one note says so for all rows. */
 	unreachable?: true
+	/** The update server answered with an error or something unreadable: one note says so for all rows. */
+	serverError?: true
 	/** The command a click runs or a person copies. */
 	command?: string
 	/** The button is busy and cannot be pressed again. */
@@ -27,12 +31,22 @@ export interface EngineRowView {
 	signedOut?: boolean
 }
 
+/** What a row needs to know about the check beyond its own item. */
+export interface EngineRowContext {
+	/** The engine said no account is signed in (see `engine-sign-in.ts`). */
+	signedOut?: boolean
+	/** Why the latest check got no answer, when it did not. */
+	failure?: EngineCheckFailure
+	/** The time the last check answered, and the time to count from. */
+	checkedAt?: number
+	now?: number
+}
+
 export function engineRowView(
 	item: EngineUpdateItem,
-	/** The engine said no account is signed in (see `engine-sign-in.ts`). */
-	options: { signedOut?: boolean } = {},
+	options: EngineRowContext = {},
 ): EngineRowView {
-	const view = rowView(item)
+	const view = rowView(item, options)
 	if (!options.signedOut || item.missing) return view
 	const sentence = `Signed out \u2014 sign in to ${item.name} in a terminal`
 	// A version that cannot be compared is explained by the missing account; otherwise the row keeps
@@ -46,7 +60,7 @@ export function engineRowView(
 			}
 }
 
-function rowView(item: EngineUpdateItem): EngineRowView {
+function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowView {
 	// The command line that comes with the app is the one About lists; a copy installed on its own
 	// is a different program with its own version, and the row says so.
 	const title =
@@ -123,19 +137,56 @@ function rowView(item: EngineUpdateItem): EngineRowView {
 			}
 		case 'current':
 			return { title, versions, status: 'Up to date', tone: 'neutral', note, busy: false }
-		default:
+		default: {
+			const since = (at: number | undefined) =>
+				at === undefined ? '' : `Last checked ${lastCheckedText(at, context.now ?? Date.now())}.`
+			// The answer is older than a week: it is not news, but it is better than nothing.
+			if (item.installed && item.lastKnown)
+				return {
+					title,
+					versions,
+					status: `Newest known: ${item.lastKnown.version}`,
+					tone: 'neutral',
+					note: since(item.lastKnown.checkedAt),
+					busy: false,
+				}
+			const serverSide = context.failure?.kind === 'http' || context.failure?.kind === 'invalid'
 			return {
 				title,
 				versions,
 				status: item.installed ? 'Could not check' : 'Version unknown',
 				tone: 'neutral',
 				// Say which side did not answer: the update server, or the program itself. The server
-				// case has no note of its own: the section says it once above the list.
-				note: item.installed ? '' : `${item.name} didn\u2019t answer when asked for its version.`,
-				...(item.installed ? { unreachable: true as const } : {}),
+				// case carries only the time: the section says what went wrong once above the list.
+				note: item.installed
+					? since(context.checkedAt)
+					: `${item.name} didn\u2019t answer when asked for its version.`,
+				...(item.installed && !serverSide ? { unreachable: true as const } : {}),
+				...(item.installed && serverSide ? { serverError: true as const } : {}),
 				busy: false,
 			}
+		}
 	}
+}
+
+/**
+ * The one line above the rows when the latest check got no answer, worded by what went wrong, with
+ * the time of the last good answer when there was one.
+ */
+export function engineCheckNote(
+	state: EngineUpdatesState,
+	now: number = Date.now(),
+): string | undefined {
+	const failure = state.checkFailure
+	const rowsLost = state.items.some((item) => item.status === 'unknown' && item.installed)
+	if (!failure && !rowsLost) return undefined
+	const lead =
+		failure && failure.kind !== 'network'
+			? 'The update server answered with an error. Try again later.'
+			: 'Namzu can\u2019t reach the update server. Check your connection and choose Check for updates.'
+	return state.checkedAt === undefined
+		? lead
+		: `${lead} Last checked ${lastCheckedText(state.checkedAt, now)}.`
 }
 
 /** The programs that are behind, in the order Settings lists them. */

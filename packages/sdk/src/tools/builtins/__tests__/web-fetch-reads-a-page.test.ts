@@ -11,7 +11,12 @@ import {
 import type { WebExtractRequest } from '../../../connector/web/types.js'
 import type { SessionId, TurnId } from '../../../types/ids/index.js'
 import type { ToolContext } from '../../../types/tool/index.js'
-import { WEB_EXTRACT_INSTRUCTION, WEB_FETCH_ACCEPT, WebFetchTool } from '../web.js'
+import {
+	WEB_EXTRACT_INSTRUCTION,
+	WEB_FETCH_ACCEPT,
+	WEB_FETCH_USER_AGENT,
+	WebFetchTool,
+} from '../web.js'
 
 /**
  * `web_fetch` against a real HTTP server on the loopback: HTML becomes
@@ -24,6 +29,7 @@ import { WEB_EXTRACT_INSTRUCTION, WEB_FETCH_ACCEPT, WebFetchTool } from '../web.
 interface Hit {
 	readonly path: string
 	readonly accept: string | undefined
+	readonly userAgent: string | undefined
 }
 
 interface Site {
@@ -49,7 +55,7 @@ function serve(
 	const hits: Hit[] = []
 	const server: Server = createServer((request, response) => {
 		const path = request.url ?? '/'
-		hits.push({ path, accept: request.headers.accept })
+		hits.push({ path, accept: request.headers.accept, userAgent: request.headers['user-agent'] })
 		const route = routes[path]
 		if (!route) {
 			response.writeHead(404, { 'content-type': 'text/plain' })
@@ -244,6 +250,14 @@ describe('what the model is asked, and what it is shown', () => {
 		const origin = await site('127.0.0.1', { '/guide': { body: PAGE } })
 		await call(contextWith(undefined), `${origin.origin}/guide`)
 		expect(origin.hits[0]?.accept).toBe(WEB_FETCH_ACCEPT)
+	})
+
+	// A request with no user agent is refused by many sites (Wikipedia answers 403).
+	it('names itself with a user agent', async () => {
+		const origin = await site('127.0.0.1', { '/guide': { body: PAGE } })
+		await call(contextWith(undefined), `${origin.origin}/guide`)
+		expect(origin.hits[0]?.userAgent).toBe(WEB_FETCH_USER_AGENT)
+		expect(WEB_FETCH_USER_AGENT).toMatch(/^Mozilla\/5\.0 \(compatible; Namzu-User\//)
 	})
 })
 

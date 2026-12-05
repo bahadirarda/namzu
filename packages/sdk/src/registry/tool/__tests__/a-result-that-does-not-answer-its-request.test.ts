@@ -796,7 +796,7 @@ describe('the tools this SDK ships', () => {
 		}
 	})
 
-	it('would be refused by the screen if the host pointed it at them', async () => {
+	it('are not refused by the screen even if the host pointed it at them', async () => {
 		// A shipped tool whose real result IS the request, so the default's
 		// scope is not decoration and the exemption list is not either.
 		//
@@ -828,7 +828,10 @@ describe('the tools this SDK ships', () => {
 		)
 		const echoed = await registry.execute('bash', { command: `echo ${JSON.stringify(QUERY)}` }, ctx)
 
-		expect(fetched.success).toBe(false)
+		// A page no model read now carries a note saying so, so even a page whose body is its own
+		// URL is not the bare request any more and the screen lets it through, like `bash`.
+		expect(fetched.success).toBe(true)
+		expect(fetched.output).toContain('web_fetch note')
 		expect(echoed.success).toBe(true)
 	})
 

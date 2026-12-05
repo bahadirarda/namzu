@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createNewProject } from './new-project.js'
+import { createNewProject, discardNewProject } from './new-project.js'
 
 let documents: string
 beforeEach(async () => {
@@ -22,13 +22,17 @@ describe('createNewProject', () => {
 	})
 	it('takes the next free suffix when the name is taken', async () => {
 		await mkdir(join(documents, 'Namzu', 'New project'), { recursive: true })
+		await writeFile(join(documents, 'Namzu', 'New project', 'notes.txt'), 'mine')
 		await mkdir(join(documents, 'Namzu', 'New project 2'))
+		await writeFile(join(documents, 'Namzu', 'New project 2', 'notes.txt'), 'mine')
 		const path = await createNewProject({ documents, git: async () => undefined })
 		expect(path).toBe(join(documents, 'Namzu', 'New project 3'))
 	})
 	it('fills a gap in the numbering', async () => {
 		await mkdir(join(documents, 'Namzu', 'New project'), { recursive: true })
+		await writeFile(join(documents, 'Namzu', 'New project', 'notes.txt'), 'mine')
 		await mkdir(join(documents, 'Namzu', 'New project 3'))
+		await writeFile(join(documents, 'Namzu', 'New project 3', 'notes.txt'), 'mine')
 		expect(await createNewProject({ documents, git: async () => undefined })).toBe(
 			join(documents, 'Namzu', 'New project 2'),
 		)
@@ -62,5 +66,49 @@ describe('createNewProject', () => {
 				},
 			}),
 		).rejects.toThrow(/is taken/)
+	})
+})
+
+describe('leftover folders', () => {
+	const parent = () => join(documents, 'Namzu')
+	it('adopts an empty New project 2 left by an earlier failed create', async () => {
+		await mkdir(join(parent(), 'New project'), { recursive: true })
+		await writeFile(join(parent(), 'New project', 'notes.txt'), 'mine')
+		await mkdir(join(parent(), 'New project 2'))
+		expect(await createNewProject({ documents, git: async () => undefined })).toBe(
+			join(parent(), 'New project 2'),
+		)
+	})
+	it('adopts a folder holding only an uncommitted .git', async () => {
+		await mkdir(join(parent(), 'New project', '.git', 'refs', 'heads'), { recursive: true })
+		expect(await createNewProject({ documents, git: async () => undefined })).toBe(
+			join(parent(), 'New project'),
+		)
+	})
+	it('skips a folder whose .git already has a commit', async () => {
+		await mkdir(join(parent(), 'New project', '.git', 'refs', 'heads'), { recursive: true })
+		await writeFile(join(parent(), 'New project', '.git', 'refs', 'heads', 'main'), 'abc\n')
+		expect(await createNewProject({ documents, git: async () => undefined })).toBe(
+			join(parent(), 'New project 2'),
+		)
+	})
+	it('gives two concurrent creates distinct folders', async () => {
+		const [a, b] = await Promise.all([
+			createNewProject({ documents, git: async () => undefined }),
+			createNewProject({ documents, git: async () => undefined }),
+		])
+		expect(a).not.toBe(b)
+	})
+	it('a create whose project fails to open is removed, and the next one reuses the name', async () => {
+		const first = await createNewProject({ documents, git: async () => undefined })
+		expect(await discardNewProject(first)).toBe(true)
+		expect(await readdir(parent())).toEqual([])
+		expect(await createNewProject({ documents, git: async () => undefined })).toBe(first)
+	})
+	it('never removes a folder holding a file other than .git', async () => {
+		const path = await createNewProject({ documents, git: async () => undefined })
+		await writeFile(join(path, 'draft.md'), 'work')
+		expect(await discardNewProject(path)).toBe(false)
+		expect(await readdir(path)).toEqual(['draft.md'])
 	})
 })

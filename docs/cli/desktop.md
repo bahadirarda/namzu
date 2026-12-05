@@ -369,6 +369,29 @@ shutdown fails the update stays `ready` and nothing is installed; if the install
 to start after the runtime stopped, the app relaunches itself. Tabs, drafts and settings
 come back from the profile after the restart.
 
+Between the shutdown and `quitAndInstall` the app hands over (`beforeHandover`,
+`src/main/update-attempt.ts`): it writes `update-attempt.json` in the profile (`{from, to, at,
+sessions}`), copies (never moves) `desktop-settings.json`, `trusted-folders.json` and
+`terminal-tabs.json` into `update-snapshot/`, waits up to five seconds for every helper that runs
+from the install's `resources` folder (the engine, terminal shells, the Pal computer helper) to
+exit, ends the rest with `taskkill /F /T` and records `update_handover` with how many survived. A
+helper holding a file open is what makes the installer fail with "Failed to uninstall old
+application files", exit code -1, and leave the old version in place. After the app quits nothing
+of it is left to report that, so the next start reads the marker: a running version below `to`
+means the installer did not finish. The update is then `ready` again with "The installer could not
+replace the old files. Close other Namzu windows and retry." (the dialog's **Retry**), the downloaded
+installer stays in the cache, a diagnostic is written (`update_failed`, operation `installUpdate`),
+and **Retry** fetches the update again (the cached installer is reused when its checksum matches)
+before it restarts. A running version at or above `to` removes the marker and compares the number of
+conversations under the Namzu home with the count taken at the hand-over (`update_sessions_checked`);
+if it dropped, a dialog names the folder. The updater never changes conversations or settings.
+The installer side is `build/installer.nsh` (`nsis.include`): it ends programs left running from the
+previous install folder before any file is replaced and, when the old copy's uninstaller still fails,
+says so in plain words and keeps the data, instead of an error number. While installing, the dialog
+reads "Namzu closes while the update installs. Namzu will restart when installation finishes."
+`scripts/install-smoke-upgrade.ps1` upgrades over a copy with a file held open and checks that the
+installer fails readably and that the profile and the Namzu home are unchanged.
+
 When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
 the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
 "Update ready — restart to install"; one polite announcement when it first appears).
@@ -864,6 +887,21 @@ call `window.namzu.diagnostics()` to inspect the exact file paths and whether
 storage is available. This method is absent in the browser design preview.
 No log destination override is taken from the renderer.
 
+When the CLI host ends with a non-zero exit code, the connection error says so:
+`The Namzu connection closed: the host exited with code 1: <last lines it wrote>`. The
+tail is the last 300 characters of what the host wrote to stderr, with every absolute path
+replaced by `<path>`. It is still read as a dropped connection (`cli-disconnected`). The
+`cli_closed` record carries the exit code and a `namzu.desktop.detail` attribute: the program
+and its arguments, then the same scrubbed tail (a zero exit carries neither). The same text
+becomes the reason stored for an engine that was marked bad (`host failed (...)`, up to 300
+characters), and Settings shows it beside "it did not start". Other `cli_stderr` records still
+keep only a byte count.
+
+If the background host exits at once three times in a row, Desktop stops starting it for five
+minutes, records one `host_unavailable` event, and answers every request meanwhile with a
+sentence that gives the reason and says to open the log folder, update Namzu or reinstall it.
+A start that succeeds resets the count.
+
 Each NDJSON record has a fixed event/body, severity, timestamp, process
 instance and namespaced attributes. CLI request failures include the fixed
 method, connection and request correlation, numeric RPC code when supplied,
@@ -1065,12 +1103,12 @@ again on its next connect; see
 menu), the File menu, the welcome screen, the composer's
 project chooser and the command palette. **Start from scratch** has main create
 `Documents/Namzu/New project` (`New project 2`, `New project 3`… when the name is
-taken; the folder is made without `recursive`, so two windows cannot share one),
+taken; the folder is made without `recursive`, so two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a create that never registered its project is taken over so the numbering does not skip it, and a folder with anything else in it is passed over),
 run `git init` there when git is on the PATH (a missing or failing git never
 fails the creation), trust it (a folder main created is its own consent) and open
 it, and a one-line notice says where ("Created “New project” in ~/Documents/Namzu.", the
 home folder as `~`, a long middle cut with an ellipsis and the full path as the tooltip) with
-**Show in folder**. A failure reads "Couldn't create a new project: *message*". The
+**Show in folder**. When the project cannot be opened (the engine is away, say), the folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed create leaves nothing behind and the project list unchanged. A failure reads "Couldn't create a new project: *message*". The
 folder is named after its leaf. A project's **…** menu has **Rename project…**: it changes the name Namzu
 shows (kept in `project-names.json` in the profile folder, by folder path; an empty name brings the
 folder's own name back) and never the folder, so rename the folder itself in the file manager and use
@@ -1310,8 +1348,17 @@ What it holds, and where each value lives (one source of truth per value):
   sign in to *name* in a terminal" with **Open terminal** (the window remembers the engine's own
   "needs an account" error until the same engine connects without it; Namzu never runs an engine's
   login command to find out, because an unknown command could start a chat and spend tokens). A
-  check that could not finish names its cause: one note above the list, "Namzu can't reach the update server. Check your internet connection, then choose Check for updates.", with each installed program reading "Could not check", or
-  "*name* didn't answer when asked for its version". And
+  check that could not finish names its cause: one note above the list worded by what went wrong,
+  "Namzu can't reach the update server. Check your connection and choose Check for updates." when the
+  network failed (a timeout, no DNS, a reset) or "The update server answered with an error. Try
+  again later." when it answered with an error status or something that is not a release, followed
+  by "Last checked *time*." when an earlier check answered. The registry is asked up to three times
+  (about 1 s and 3 s apart) when the network failed or it answered 429 or a 5xx, and once for any
+  other answer. A failed check never erases the previous good answers: a program with a recent
+  answer keeps its state, one whose answer is older than a week reads "Newest known: *version*"
+  with "Last checked *time*" (it is not announced and does not raise a badge), and only a program
+  with no answer at all reads "Could not check" (or
+  "*name* didn't answer when asked for its version"). And
   *Download updates automatically* (default on; not drawn where the app cannot update itself). Where
   the build carries a signing key, the row **Namzu engine** (the engine version when known, its source, one
   sentence about the check, **Use this app's own engine**) and the switch *Keep the engine up to date*
@@ -1577,6 +1624,14 @@ notice reads "Namzu couldn't reconnect. Your conversation is safe." with **Recon
 connection is back the line that said it was lost (the failure shown for a turn the crash cut short,
 and the banner's stale error) is cleared; a failed *first* open still shows the old full-pane
 "Couldn’t open this folder" with **Try again**.
+
+**Reconnect never clears the only diagnostic.** A reconnect (the banner's **Reconnect** or the page's
+**Try again**) that ends in the same failed state keeps the failure text on screen; the host stores that
+failure on the project instead of throwing, and the app reads it back. After a repeated failure the page
+adds "Still couldn’t connect" with the next step: restart the engine, update Namzu, or open the logs.
+When a saved tab's project failed to open, the app selects that project, so its own page with **Try
+again** is shown rather than a banner over another project; the tab restore runs again only after a
+reconnect that returned `ready`.
 
 **An engine stops answering.** Choose **Restart engine** in the project’s actions menu or on the
 notice shown when an engine request times out. If a reply is still running or a permission request
