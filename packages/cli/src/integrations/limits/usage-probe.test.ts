@@ -64,6 +64,39 @@ describe('parseCodexUsage', () => {
 		)
 		expect(relative.windows[0]?.resetsAt).toBe(1_090_000)
 	})
+
+	it('reads the full shape the service returns, with extra fields ignored and over-100 clamped', () => {
+		const out = parseCodexUsage(
+			{
+				plan_type: 'prolite',
+				rate_limit: {
+					allowed: true,
+					limit_reached: true,
+					primary_window: {
+						used_percent: 120,
+						limit_window_seconds: 18000,
+						reset_after_seconds: 600,
+						reset_at: 1_796_000_000,
+					},
+					secondary_window: {
+						used_percent: 42,
+						limit_window_seconds: 604800,
+						reset_after_seconds: 90_000,
+						reset_at: 1_796_100_000,
+					},
+				},
+				credits: { has_credits: false },
+				additional_rate_limits: [],
+				rate_limit_reached_type: { type: 'rate_limit_reached' },
+			},
+			1_000_000,
+		)
+		expect(out.plan).toBe('prolite')
+		expect(out.windows).toEqual([
+			{ label: 'Current session', usedFraction: 1, resetsAt: 1_796_000_000_000 },
+			{ label: 'Current week (all models)', usedFraction: 0.42, resetsAt: 1_796_100_000_000 },
+		])
+	})
 })
 
 const found = (id: string, extra: Record<string, unknown> = {}) =>
