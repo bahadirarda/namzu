@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { AuthorizationGate } from '../../../authorization/gate.js'
 import type { HITLDecisionRequest, ToolCallSummary } from '../../../types/hitl/index.js'
+import type { ToolDefinition } from '../../../types/tool/index.js'
 import type { CheckpointId, SessionId, TurnId } from '../../../types/ids/index.js'
 import { NOOP_LOGGER } from '../../../utils/log/create-logger.js'
 import {
@@ -217,10 +218,21 @@ describe('the dangerous-command floor in the gate', () => {
 
 	it('still denies an irreversible removal in bypass', () => {
 		const g = gate()
-		// A call with no tool definition is read as raw text, which knows the root removal; the
-		// parsed shell path (home and top-level folders) is covered with the bash definition below.
+		// A call with no tool definition is read as raw text, which knows the root removal.
 		for (const command of ['rm -rf /', 'rm -rf /usr', 'sudo -n true; rm -rf /']) {
 			expect(decide(g, command, 'bypass'), command).toBe('deny')
+		}
+		// The shell tool names its command argument, so the line is parsed and the home and
+		// top-level folders are known too.
+		const shell = { name: 'bash', commandArgument: 'command' } as unknown as ToolDefinition
+		for (const command of ['rm -rf ~', 'rm -rf "$HOME"', 'rm -rf /usr', 'sudo -n true; rm -rf /']) {
+			const result = g.evaluate({
+				toolName: 'bash',
+				toolInput: { command },
+				toolDef: shell,
+				reviewMode: 'bypass',
+			})
+			expect(result.decision, command).toBe('deny')
 		}
 		// The strict floor is lifted in bypass like the rest, except the removals.
 		expect(floorMatches(gate('strict'), 'sudo -n true', 'bypass')).toBe(false)
