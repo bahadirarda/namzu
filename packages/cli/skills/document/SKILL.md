@@ -1,33 +1,97 @@
 ---
 name: document
-description: Write a document or report as one Markdown file. Use when asked for a document file, or a Word, sheet or slide file (this says what is possible); a research or analysis request is answered in the reply, except by deep-research. Not for a PDF: use the `pdf` skill.
+description: Write a document or report as a Markdown file, or make a real Word, Excel or PowerPoint file. Use when asked for a document file, or a Word, sheet or slide file ("prepare this as Word", "make an Excel sheet", "make slides"); a research or analysis request is answered in the reply, except by deep-research. Not for a PDF: use the `pdf` skill.
 invocation: both
 ---
 
 # Writing a document
 
-A document here is one Markdown file. Desktop shows it beside the conversation
-as a page, with an outline, and the person can copy it or open it in their own
-program. Write the file, then say in one reply what you made.
+Markdown is the default document here: Desktop shows it beside the conversation
+as a page. For Word, Excel or PowerPoint make the real file with the helpers
+below, then say in one reply what you made.
 
-## Which file, and what is possible
+**For Word, Excel or PowerPoint, make exactly three calls.**
 
-Markdown is the default and always works. For anything else, say what the
-machine allows in one or two plain sentences and never name or hand over a file
-you did not write.
+1. `bash`, with only `echo "$NAMZU_SCRATCH"` in it: the real scratch path. The
+   `write` tool and the helper need it spelled out, never the variable.
+2. `write`, the description file in that folder (never a heredoc inside `bash`:
+   a command that writes a file and runs a program in one line is refused).
+3. `bash`, one command that only runs the helper by plain absolute paths:
+   `node /abs/path/word.mjs make /scratch/desc.json /project/name.docx`.
 
+Never run `ls`, `cat`, `find` or `which`, and never look at the helpers' folder
+or code: it is outside the project, so a call that names it as a folder is
+refused, while running a helper with `node` is allowed. After any refusal, make
+the three calls again at once. Never build the file by hand (no zip, XML or
+Python) and never ask the person to start the session differently.
+
+## Which file
+
+- **Markdown:** the default when no format is named.
 - **A PDF:** use the `pdf` skill. Write and read back the Markdown first when
-  the content is yours to write; the skill makes the PDF when a renderer exists.
-- **Word, spreadsheet or slide files:** if another skill or tool in this
-  session makes that format, use it. Otherwise not made here. Offer the Markdown file,
-  a CSV for tabular data, or a PDF. Do not write a script that needs a library
-  the machine may not have, and do not give a Markdown or CSV file a `.docx`,
-  `.xlsx` or `.pptx` name.
+  the content is yours to write.
+- **Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`):** make the real file
+  with the helpers in "Office files" below; they need nothing installed. Never
+  install anything, never give a Markdown or CSV file a `.docx`, `.xlsx` or
+  `.pptx` name, and never tell the person to download, convert or install.
 - Ask only when the person did not say which they want, in one short question
-  ("Markdown or a PDF?"); write the Markdown meanwhile if the choice does not
-  change it.
+  ("Word or a PDF?"); write the Markdown meanwhile.
+
+## Office files
+
+The helpers are three files in `dist/office` of this program's folder. The
+folder of this skill is two levels below it: `<skill folder>/../../dist/office/`
+(the load result names the skill folder). Run them with `node`; only if that run
+says `node` is not found, try `node.exe`, and if that fails too say in one plain
+sentence that this machine cannot make the file right now and offer the
+Markdown. Each prints one line starting `ok:` when the file opens, or one plain
+sentence saying what is wrong (fix the description and run again; never hand
+over a file without an `ok:`).
+
+| Format | Helper | Commands |
+|---|---|---|
+| Word | `word.mjs` | `make desc.json out.docx`, `read f.docx`, `replace f.docx "old" "new"`, `check f.docx` |
+| Excel | `sheet.mjs` | `make desc.json out.xlsx`, `read f.xlsx`, `set f.xlsx "Sheet!B4" value`, `check f.xlsx` |
+| PowerPoint | `slides.mjs` | `make desc.json out.pptx`, `read f.pptx`, `replace f.pptx "old" "new"`, `check f.pptx` |
+
+Write the description (`desc.json`) in the session's scratch folder, never in the
+project; the finished Office file itself goes in the project folder, never in
+scratch. The description's shape:
+
+- **Word:** `{"title", "titleSize" (points, to make the title larger or smaller), "subtitle", "blocks": [...]}` where a block is
+  `{"type":"heading","level":1,"text"}`, `{"type":"paragraph","text"}`,
+  `{"type":"bullets","items":[...]}`, `{"type":"numbered","items":[...]}`,
+  `{"type":"table","header":[...],"rows":[[...]]}` or `{"type":"pagebreak"}`.
+  `**bold**` and `*italic*` work inside text.
+- **Excel:** `{"sheets":[{"name","columns":[{"header","width","format"}],"rows":[[...]]}]}`.
+  A cell that starts with `=` is a formula: write the total as `=SUM(B2:B9)`,
+  never as a number you worked out yourself. Use only functions old Excel has
+  (no `XLOOKUP`, `FILTER`, `LET`); the helper refuses the others.
+- **PowerPoint:** `{"title","slides":[...]}` where a slide is
+  `{"layout":"title","title","subtitle"}`, `{"title","bullets":[...]}`,
+  `{"layout":"text","title","text"}` or `{"layout":"table","title","header","rows"}`;
+  any slide may carry `"notes"`. Keep a slide to a title and about five short
+  lines.
+
+Steps for an Office file:
+
+1. Follow steps 1 to 3 below (who it is for, the name, the folder), with the
+   right extension. Save the file in the project folder itself unless it
+   already has a documents folder; with no project, in the conversation's folder.
+2. Write `desc.json`, run `make`, read the `ok:` line. On an error sentence fix
+   the description and run `make` again, up to three times, then say plainly
+   what blocked it.
+3. Run `read` on the new file once and check the content (numbers, names,
+   order). In a spreadsheet, every total must be a formula.
+4. **Changing a file later is a change to the same file**, same place and name,
+   never a copy. For a small wording change use `replace` (or `set` for a cell).
+   For a bigger one, `read` the file, write the new description and `make` over
+   the same path; ask first if the file is newer than your last change, since
+   hand edits made outside this conversation would be lost.
 
 ## Steps
+
+Steps 4 and 5 are for Markdown; an Office file is made and checked with the helpers above.
 
 0. **Write a file only when the person asked for one.** A question, a
    research request or an analysis is answered in the reply (the
@@ -96,7 +160,9 @@ Keep it short, and in this order:
    the reply. When the file is in the scratch folder, or is the edited copy of an
    upload, also hand it over with `present_file` (load it with `search_tools`)
    instead of only naming the path; for a file in the person's own folder, the
-   link is enough.
+   link is enough. An Office file is in the person's own folder: name it as a
+   link, say it opens in Word, Excel or PowerPoint, and when `present_file` is
+   available use it too so the file shows as a card.
 2. **Assumptions** — a short list of what you took as given.
 3. **Open questions** — a short list of what the person should settle, if any.
 
@@ -113,4 +179,7 @@ Update the date line only if the person asks.
 
 - Write a document into a folder the project does not own.
 - Replace an existing file the person did not ask to change.
-- Claim a PDF, Word, slide or spreadsheet file exists when you wrote Markdown or CSV.
+- Claim a PDF, Word, slide or spreadsheet file exists when you wrote Markdown or CSV,
+  or when its `check` did not print `ok:`.
+- Say "download", "install" or "convert" to the person: the file is already in
+  their folder; say its name and that it opens in Word, Excel or PowerPoint.

@@ -8,6 +8,8 @@
 - **Update** [Releasing by hand](cli/releasing.md#how-ci-feeds-a-release): a push to `main` no longer runs the Desktop e2e suite or the install smoke; the suite runs nightly and on demand, and every installer is still smoked by the Desktop release before it is published.
 - **Update** [Releasing by hand](cli/releasing.md#how-ci-feeds-a-release): the repository variable `RELEASE_FAST` lets a push to `main` publish after Install and Build without the inline gates, with a warning on the run; deleting the variable brings the gates back.
 - **Update** [Credentials](cli/credentials.md): a settings save on Windows (Desktop Settings, `namzu config set`) is no longer refused when the folder lists accounts Namzu cannot remove; narrowing to your account is best effort and a one-line note is printed once when the file holds a literal key. The credential files also accept the domain and enterprise administrator groups and TrustedInstaller as plain entries. `.changeset/settings-save-on-company-windows.md`.
+- **Update** [Built-in skills](cli/skills.md): the `document` skill makes real Word, Excel and PowerPoint files with bundled helpers that need nothing installed, checks each file, and edits the same file on later requests; loading a skill no longer asks, and a skill card in Desktop reads "Let Namzu use the “document” skill?". `.changeset/document-office-files.md`.
+- **Update** [Built-in skills](cli/skills.md): the Word helper takes a title size, spreadsheets are marked to be worked out when opened, a file open in another program is named plainly, a reader that closes the pipe early ends the helper quietly, and the bundled libraries' licence texts ship beside the helpers.
 
 ## 2026-12-05
 
