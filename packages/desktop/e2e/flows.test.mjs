@@ -155,16 +155,22 @@ flow(
 	},
 );
 
-flow("undo a reply's file change", { skip: "Owner decision (2026-12-06): the result line that held Undo is gone; waiting for the owner to name where Undo lives.", rules: [WRITE] }, async (w) => {
+// The top bar's Changes button opens the pane; each changed reply has Undo and Redo at its top.
+async function openChanges(w) {
+	await w.page.getByRole("button", { name: /^Changes/ }).first().click();
+	await expect(w.page.locator(".reply-undo")).toBeVisible({ timeout: T });
+}
+
+flow("undo a reply's file change", { rules: [WRITE] }, async (w) => {
 	await openProject(w);
 	await send(w, "Please write the file");
 	const card = w.page.getByRole("region", { name: "Permission to act" });
 	await expect(card).toBeVisible({ timeout: T });
 	await card.getByRole("button", { name: "Accept", exact: true }).click();
 	await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
-	// Undo is in the "..." at the end of the reply's result line.
-	await w.page.getByRole("button", { name: "More about this reply" }).click();
-	await w.page.getByRole("menuitem", { name: "Undo", exact: true }).click();
+	// Undo is in the Changes pane, in the group of the reply that changed the file.
+	await openChanges(w);
+	await w.page.getByRole("button", { name: "Undo these changes", exact: true }).click();
 	const dialog = w.page.getByRole("dialog");
 	await expect(dialog.getByText("Undo this reply’s file changes?")).toBeVisible(
 		{ timeout: T },
@@ -178,7 +184,7 @@ flow("undo a reply's file change", { skip: "Owner decision (2026-12-06): the res
 	);
 });
 
-flow("redo a reply and refuse drift after preview", { skip: "Owner decision (2026-12-06): the result line that held Undo is gone; waiting for the owner to name where Undo lives.", rules: [WRITE] }, async (w) => {
+flow("redo a reply and refuse drift after preview", { rules: [WRITE] }, async (w) => {
 	await openProject(w);
 	await send(w, "Please write the file");
 	const card = w.page.getByRole("region", { name: "Permission to act" });
@@ -194,10 +200,10 @@ flow("redo a reply and refuse drift after preview", { skip: "Owner decision (202
 		return hash.digest("hex");
 	};
 	const afterEdit = treeHash();
+	await openChanges(w);
 	const dialog = w.page.getByRole("dialog");
 	const undo = async () => {
-		await w.page.getByRole("button", { name: "More about this reply" }).click();
-		await w.page.getByRole("menuitem", { name: "Undo", exact: true }).click();
+		await w.page.getByRole("button", { name: "Undo these changes", exact: true }).click();
 		await dialog.getByRole("button", { name: "Undo 1 file" }).click();
 		await expect(dialog.getByText("Undo finished")).toBeVisible({ timeout: T });
 		await dialog.getByRole("button", { name: "Close" }).click();

@@ -3573,7 +3573,7 @@ conversations keep their own outputs.
 
 ### The result line at the foot of a reply
 
-A finished reply has no line of its own under it. The line that read "Done in 3m 16s · 1 file +1 −0 ›" is gone (owner decision, 2026-12-06); what it said is said elsewhere: the fold above the answer ends with the green "+N" lines the turn added, the top bar's **Changes** button carries the file count and totals in its accessible name and opens the Changes pane on the session's files, and the Session pane's Changes section lists them. A failing, stale or unreadable check still gets the kernel's own sentence under the reply (the quiet outcome line, `TurnOutcomeLine`); a passing one says nothing. `TurnResultLine` and `turnResultModel` stay in the tree, unused by the transcript, until the place for Undo and Redo of a reply is decided: the line's "..." menu was the only way to start them, so they are not reachable from the transcript meanwhile.
+A finished reply has no line of its own under it. The line that read "Done in 3m 16s · 1 file +1 −0 ›" is gone (owner decision, 2026-12-06); what it said is said elsewhere: the fold above the answer ends with the green "+N" lines the turn added, the top bar's **Changes** button carries the file count and totals in its accessible name and opens the Changes pane on the session's files, and the Session pane's Changes section lists them. A failing, stale or unreadable check still gets the kernel's own sentence under the reply (the quiet outcome line, `TurnOutcomeLine`); a passing one says nothing. Undo and Redo of a reply live in the Changes pane, in [Undoing a reply](#undoing-a-reply); the transcript has no button for them (to take a reply back from the transcript, use **Rewind to here** on the message that started it).
 
 The fold above the answer says what the work was, in the words a group of steps uses
 (`actionRunLabel`): "Searched, read a file, and 2 more · 36s". At most three phrases are named, the
@@ -3588,16 +3588,13 @@ say the same sentence, the rows are drawn directly. The accessible name is the s
 
 ### Undoing a reply
 
-The "..." menu of the former result line offered Undo (it is not drawn now, see [the foot of a reply](#the-result-line-at-the-foot-of-a-reply)); it applies when the connected CLI advertises
+Undo is in the Changes pane (the top bar's Changes button, or the Session pane's Changes section): a strip at the top lists each reply that changed files ("Reply 1  1 file +1 −0", `reply-undo.tsx`, rows from `replyUndoRows` in `reply-undo-model.ts`) with **Undo these changes** and, once undone, **Redo**. It applies when the connected CLI advertises
 `namzu/turns/undo-status`, `namzu/turns/undo-preview` and `namzu/turns/undo` (an older CLI
-shows no button) and the reply has a journal turn id. What the line and its menu show is only ever the
+shows no button) and the reply has a journal turn id. What the strip shows is only ever the
 CLI's `undo-status`, read after a conversation's history loads and after every settled reply
 and every undo; it is never kept in component state, so a reopened conversation shows the same
-line. Five states: hidden (still streaming, no turn id, no files or coverage notes), enabled, disabled with
-the reason ("Wait for the current reply", "Undo expired", a disabled menu item), undone (the check
-segment reads "Undone at 10:42" when this window saw it happen and plain "Undone" after a reopen, and the
-menu has no Undo) and partial ("Partly undone, 2 files kept", the count read from a fresh plan; the menu
-item opens the plan again to finish the rest).
+strip. Five states: hidden (still streaming, no turn id, no files or coverage notes), enabled, disabled with
+the reason ("Wait for the current reply", "Undo expired", shown as the group's note with no button), undone (the group's note reads "Undone", it has Redo and no Undo) and partial ("Partly undone, 2 files kept", the count read from a fresh plan; Undo opens the plan again to finish the rest).
 
 Undo opens a confirmation dialog built from `namzu/turns/undo-preview`. Each file is a row:
 Restore, Delete (the reply created it) or Conflict with its reason (changed since this reply, a
@@ -3613,7 +3610,7 @@ primary button states the count ("Undo 3 files") and is disabled when nothing wo
 starts on Cancel, Esc cancels, and nothing is written until the button is pressed. If the files or
 the history moved since the preview, the CLI answers `plan-changed` and the dialog shows the new plan
 in place with a notice; it never applies a plan the person did not see. After an undo the dialog
-lists what happened to each file, the open file and the Changes view read the disk again, and the line
+lists what happened to each file, the open file and the Changes view read the disk again, and the group
 updates from a new status read.
 
 In the main process `undoTurn` mirrors a retry's admission: it refuses while the conversation is
@@ -3638,7 +3635,7 @@ review keeps the selected file, open sections, scroll position and viewed marks 
 refreshes. A changed diff can show that a file was viewed before its latest edit.
 
 The Changes pane is every changed file in one scroll, measured against a base the person picks. It has no
-scope switch and no totals bar (the counts are on the top bar's Changes button, on the reply's result line and in the
+scope switch and no totals bar (the counts are on the top bar's Changes button, and in the
 Session pane). Its controls are in the pane's own 44 px header row, where a title would be: the **base chip**
 ("main → working tree ∨"), then **Go to file**, **Show files** (when the pane body is 400 px or wider), one "…" menu,
 maximise and close. The pane has no second "…": the pane's own rows (Move left, Right, Up, Down and Close other
@@ -4889,16 +4886,15 @@ The request for permission, the input box's growth, Send and Stop, the notice ab
 
 ## The turn's numbers
 
-The transcript is laid out on measured numbers, each a `--turn-*` token in `theme.css` that every rule reads (`src/renderer/turn-tokens.test.ts` pins the values and the rules that read them; `e2e/ux-turn-measures.test.mjs` measures them in the running app, each one relative to a neighbour, never to the top of the window). The rules are in `style.css`, `transcript-rhythm.css`, `transcript-motion.css`, `plan-row.css` and `turn-result-line.css`.
+The transcript is laid out on measured numbers, each a `--turn-*` token in `theme.css` that every rule reads (`src/renderer/turn-tokens.test.ts` pins the values and the rules that read them; `e2e/ux-turn-measures.test.mjs` measures them in the running app, each one relative to a neighbour, never to the top of the window). The rules are in `style.css`, `transcript-rhythm.css`, `transcript-motion.css` and `plan-row.css`.
 
-- **The text column** holds the messages, the rows of steps, the plan, the working row and the result line. It is `min(736px, pane - 2 x gutter)` wide, where the gutter is 58 px when the pane is 600 px or wider and 42 px below that, centred on the same axis as the input box (a container query on the conversation pane). At full width the text sits 16 px inside the box's edges; beside an open side panel both narrow by their own rule. The box and what is docked above it keep `min(768px, 100% - 64px)`. The transcript starts 32 px down (`--turn-top`).
+- **The text column** holds the messages, the rows of steps, the plan and the working row. It is `min(736px, pane - 2 x gutter)` wide, where the gutter is 58 px when the pane is 600 px or wider and 42 px below that, centred on the same axis as the input box (a container query on the conversation pane). At full width the text sits 16 px inside the box's edges; beside an open side panel both narrow by their own rule. The box and what is docked above it keep `min(768px, 100% - 64px)`. The transcript starts 32 px down (`--turn-top`).
 - **The person's message** is a bubble with 10 px corners, 12 px above and below and 16 px at the sides, at most 80 percent of the column, its right edge on the column's right edge. From its bottom edge to the top of the first row under it (the folded row, the plan box, the working row or the reply) is 34 px. Its hover row (the clock) takes no height: it is drawn inside those 34, so showing it moves nothing.
 - **The reply** is 15/22 text with paragraphs 12 px apart. A bulleted item has a 5 by 5 square in the muted colour 13 px in from the column's edge, its text starts 37 px in and items are 4 px apart (a numbered list draws its numbers, in the muted colour, starting on that same 13 px x with its text at 37 px, and a list inside an item starts under that item's text one item gap, 4 px, below its last line). Inline code is a chip 17 px high in the mono face at 13 px with 4 px corners and 4 px at each side. The row reserved under a reply for its hover actions is unchanged.
 - **The folded row** is one sentence at 15/22 in the muted colour in a row 28 px high. Its chevron stands after the text, 7 px after the last letter, a thin glyph 6 px wide and 8 px high that points right when closed and down when open. A paragraph is 14 px above a folded row and 12 px below it; the row's first place, under the person's message or the plan box, takes that part's own gap instead.
 - **The open block** starts 8 px under the row. It is one box with a 1 px edge (6 percent of the text colour) and 8 px corners; each step is a row 35 px high with a 1 px line between rows, its text 12 px in: the verb in the muted colour, what it acted on in the text colour (counts keep their own colours). The next paragraph is 20 px below the block.
 - **The working row** is 28 px high at 15/22 in one muted tone for the label, the time and the chevron (the label's moving shine stays). Its mark is 14 by 14 with four 4 px square dots in two rows of two, lit in turn, in the muted colour and never the accent; reduced motion holds them still. It sits 34 px under the person's message, or 20 px under the plan box.
 - **The plan** while the turn runs is one box in the flow under the person's message, outside the fold: a 1 px edge, 12 px corners, 16 px of padding and the page's own fill. Rows are on a 28 px pitch at 14/20 with a 16 by 16 mark and 8 px to the text. When the answer lands it folds into the work block (see [Planning tasks](#planning-tasks)).
-- **The result line** keeps its place and its 32 px height; its counts are 13 px and its parts are 8 px apart.
 - **Jump to latest** is a 36 px circle centred on the column, 20 px above the top of the dock.
 
 Spacings here are 2, 4, 6, 8, 12, 16, 20, 24 or 32 px, except the numbers above.

@@ -312,6 +312,8 @@ import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
 import { createReplaceHold } from './replace-hold.js'
+import { replyUndoRows } from './reply-undo-model.js'
+import { ReplyUndo } from './reply-undo.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
 import { RestoreTranscript } from './restore-transcript.js'
 import { retryableReply } from './retry-reply.js'
@@ -7807,6 +7809,20 @@ export function App({
 								)
 							}
 							dark={darkTheme}
+							top={
+								<ReplyUndo
+									rows={replyUndoRows(
+										thread,
+										api.undoPreview && api.undoTurn
+											? (turnId) => setUndoingTurn({ sessionId, turnId })
+											: undefined,
+										undoKept,
+										canRedo && api.undoPreview && api.undoTurn
+											? (turnId) => setUndoingTurn({ sessionId, turnId, redo: true })
+											: undefined,
+									)}
+								/>
+							}
 						/>
 					</LineFeedback.Provider>
 				),
