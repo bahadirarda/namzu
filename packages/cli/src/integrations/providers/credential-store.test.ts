@@ -579,6 +579,32 @@ describe('assertSoleOwnerSddl', () => {
 					.administratorsAccepted,
 			).toBe(true)
 		})
+		it.each([
+			'DA',
+			'EA',
+			'S-1-5-21-9-9-9-512',
+			'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+		])('still refuses %s on a directory', (group) => {
+			expect(() => assertSoleOwnerSddl(`D:PAI(A;;FA;;;${group})(A;;FA;;;${US})`, US, 'p')).toThrow(
+				CredentialStoreError,
+			)
+		})
+		it.each(['WD', 'AU', 'BU', 'S-1-5-21-9-9-9-513', 'S-1-5-21-9-9-9-1002', 'S-1-5-21-9-9-9-5120'])(
+			'still refuses %s on a file',
+			(other) => {
+				expect(() =>
+					assertSoleOwnerSddl(`D:PAI(A;;FA;;;${other})(A;;FA;;;${US})`, US, 'p', file),
+				).toThrow(CredentialStoreError)
+			},
+		)
+		it('refuses a domain administrators group that inherits or has no rights', () => {
+			expect(() =>
+				assertSoleOwnerSddl(`D:PAI(A;CI;FA;;;DA)(A;;FA;;;${US})`, US, 'p', file),
+			).toThrow(CredentialStoreError)
+			expect(() => assertSoleOwnerSddl(`D:PAI(A;;;;;DA)(A;;FA;;;${US})`, US, 'p', file)).toThrow(
+				CredentialStoreError,
+			)
+		})
 		it('reports nothing when the group is absent', () => {
 			expect(assertSoleOwnerSddl(`D:P(A;;FA;;;${US})`, US, 'p', file).administratorsAccepted).toBe(
 				false,

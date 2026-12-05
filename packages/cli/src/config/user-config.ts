@@ -201,7 +201,7 @@ const HELD = new Set(['EPERM', 'EACCES', 'EBUSY'])
 const ACL_ATTEMPTS = 3
 const RENAME_ATTEMPTS = 6
 
-export type UserConfigWriteProblem = 'private-folder' | 'private-file' | 'in-use' | 'read-only'
+export type UserConfigWriteProblem = 'in-use' | 'read-only'
 
 /**
  * A settings file Namzu could not write on a machine that would not let it, with the reason and
@@ -229,19 +229,11 @@ export class UserConfigWriteError extends Error {
 function writeSentence(
 	file: string,
 	problem: UserConfigWriteProblem,
-	transient: boolean,
+	_transient: boolean,
 	show: (path: string) => string,
 ): string {
 	const name = show(file)
-	const folder = show(dirname(file))
 	switch (problem) {
-		case 'private-folder':
-		case 'private-file': {
-			const what = problem === 'private-folder' ? `the folder ${folder}` : name
-			return transient
-				? `Windows did not answer when Namzu asked it to make ${what} private to your account, so ${name} was not changed. A security tool or a busy disk can cause that. Try again in a moment.`
-				: `${what[0]?.toUpperCase()}${what.slice(1)} gives other accounts access that Namzu cannot remove, so ${name} was not changed. Ask your administrator to remove that access, or set NAMZU_HOME to a folder inside your own profile and move your settings there.`
-		}
 		case 'in-use':
 			return `Another program is holding ${name} (a cloud-sync folder such as OneDrive, an antivirus scan or an editor), so it was not changed. Close it or pause syncing, then try again.`
 		case 'read-only':

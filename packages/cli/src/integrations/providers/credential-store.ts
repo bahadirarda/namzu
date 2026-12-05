@@ -1140,7 +1140,7 @@ export function restrictToOwnerWindowsWith(path: string, once: boolean, io: Wind
 		// protection from every other account; say so once per path instead of failing every start.
 		// A plain stderr line (rare, once per path) rather than a channel the screen could redraw over.
 		process.stderr.write(
-			`namzu: ${path} also grants BUILTIN\\Administrators (BA); other accounts have no access. Administrators can take ownership of a file regardless.\n`,
+			`namzu: ${path} also grants ${proof.administratorName ?? 'BUILTIN\\Administrators (BA)'}; other accounts have no access. Administrators can take ownership of a file regardless.\n`,
 		)
 	}
 	if (once && directory) provenPrivateDirectories.remember(path, identity)
@@ -1331,7 +1331,7 @@ export function assertSoleOwnerSddl(
 	sid: string,
 	path: string,
 	options: { readonly file?: boolean } = {},
-): { administratorsAccepted: boolean } {
+): { administratorsAccepted: boolean; administratorName?: string | undefined } {
 	const dacl = sddl.match(/D:([A-Z]*)(.*?)(?=[OGS]:|[\r\n]|$)/u)
 	const flags = dacl?.[1] ?? ''
 	const body = dacl?.[2] ?? ''
@@ -1353,6 +1353,7 @@ export function assertSoleOwnerSddl(
 	}
 	let grantsCurrentAccount = false
 	let administratorsAccepted = false
+	let administratorName: string | undefined
 	const normalizeSid = (value: string): string => {
 		const upper = value.toUpperCase()
 		if (upper === 'SY') return 'S-1-5-18'
@@ -1385,6 +1386,7 @@ export function assertSoleOwnerSddl(
 			!/OI|CI|IO|ID/iu.test(ace[1] ?? '')
 		if (administrators) {
 			administratorsAccepted = true
+			administratorName ??= describeTrustee(trustee)
 			continue
 		}
 		if (!currentAccount && normalized !== 'S-1-5-18') {
@@ -1403,5 +1405,5 @@ export function assertSoleOwnerSddl(
 			`${path} ended with no access granted to your account, which is not a credential store — refusing.`,
 		)
 	}
-	return { administratorsAccepted }
+	return { administratorsAccepted, administratorName }
 }
