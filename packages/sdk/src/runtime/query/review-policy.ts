@@ -114,18 +114,19 @@ export type ReviewMode =
 	 */
 	| 'strict'
 	/**
-	 * Run everything except what no mode may approve in advance.
+	 * Run everything except what the person's own words and the few
+	 * irreversible acts keep.
 	 *
 	 * Where `auto` approves what remains after the questions a person must
 	 * answer (a path outside the roots, a program nobody can name, a protected
-	 * write), `bypass` approves outside paths and unknown programs but not protected
-	 * writes. It still asks, or refuses when
-	 * nobody can be asked: a `deny` rule (the gate refuses before this is
-	 * reached), an `ask` rule or a hook that asked for a person, a catastrophic
-	 * removal, a protected write, a tool's own `requiresApproval`, a sandbox escape, and a call
-	 * whose safety checks did not finish. The dangerous-pattern floor refuses in
-	 * the gate, unchanged. With nobody to ask, whatever would have been asked is
-	 * refused.
+	 * write), `bypass` also approves a protected write and leaving the sandbox,
+	 * and the questions the dangerous-command floor asks. It still asks, or
+	 * refuses when nobody can be asked: a `deny` rule (the gate refuses before
+	 * this is reached), an `ask` rule the person wrote or a hook that asked for
+	 * a person, a catastrophic removal, a tool's own `requiresApproval` (a
+	 * question only a person can answer), and a call whose safety checks did not
+	 * finish. The only floor the gate keeps refusing is the irreversible
+	 * removal. With nobody to ask, whatever would have been asked is refused.
 	 */
 	| 'bypass'
 	/**
@@ -665,12 +666,26 @@ function isPermissive(mode: ReviewMode): boolean {
 }
 
 /**
- * Whether the call is one of the few no mode may settle in advance: a rule or
- * hook asked for a person, a sandbox escape, a protected write, a catastrophic
- * removal, a check that did not finish, or a tool that always needs approval. The dangerous
- * pattern floor and `deny` rules are not here: the gate refuses those first.
+ * Whether the call is one a mode that runs without asking still puts to a person.
+ *
+ * `classify` keeps the wider set: a rule or hook asked for a person, a sandbox
+ * escape, a protected write, a catastrophic removal, a check that did not
+ * finish, or a tool that always needs approval. `bypass` keeps only what the
+ * person wrote or what cannot be undone: an `ask` rule or a hook's `ask` (not
+ * a default the host supplied), a catastrophic removal, a check that did not
+ * finish, and a tool that always needs approval. A sandbox escape and a
+ * protected write are answered by the mode itself. The dangerous pattern floor
+ * and `deny` rules are not here: the gate refuses those first.
  */
-function isBypassImmune(tc: ToolCallSummary): boolean {
+function isBypassImmune(tc: ToolCallSummary, mode: ReviewMode): boolean {
+	if (mode === 'bypass') {
+		return (
+			(tc.authorization?.askRule === true && tc.authorization.defaultAsk !== true) ||
+			tc.escalation?.dangerousRemoval !== undefined ||
+			tc.escalation?.unfinishedCheck !== undefined ||
+			tc.requiresApproval === true
+		)
+	}
 	return (
 		tc.authorization?.askRule === true ||
 		tc.escalation?.sandboxEscape === true ||
@@ -685,7 +700,12 @@ function isBypassImmune(tc: ToolCallSummary): boolean {
 export interface MustAskCall {
 	readonly escalation?: unknown
 	readonly requiresApproval?: boolean
-	readonly authorization?: { readonly explicitReview?: boolean; readonly askRule?: boolean }
+	readonly authorization?: {
+		readonly explicitReview?: boolean
+		readonly askRule?: boolean
+		readonly defaultAsk?: boolean
+		readonly installs?: boolean
+	}
 	readonly hookPermission?: { readonly decision?: string }
 }
 
@@ -704,12 +724,28 @@ export interface MustAskCall {
  * (`ToolReviewRequest.screenConsent`), so a host adds it where it builds the
  * ask.
  */
-export function mustAskPerson(call: MustAskCall): boolean {
+export function mustAskPerson(call: MustAskCall, mode?: ReviewMode): boolean {
+	if (mode === 'bypass') {
+		// The mode that runs without asking keeps only what the person wrote and what cannot
+		// be undone; see {@link isBypassImmune}.
+		const escalation = call.escalation as
+			| { readonly dangerousRemoval?: unknown; readonly unfinishedCheck?: unknown }
+			| undefined
+		return (
+			((call.authorization?.askRule === true || call.authorization?.explicitReview === true) &&
+				call.authorization.defaultAsk !== true) ||
+			escalation?.dangerousRemoval !== undefined ||
+			escalation?.unfinishedCheck !== undefined ||
+			call.requiresApproval === true ||
+			call.hookPermission?.decision === 'ask'
+		)
+	}
 	return (
 		call.escalation !== undefined ||
 		call.requiresApproval === true ||
 		call.authorization?.explicitReview === true ||
 		call.authorization?.askRule === true ||
+		call.authorization?.installs === true ||
 		call.hookPermission?.decision === 'ask'
 	)
 }
@@ -718,11 +754,20 @@ export function mustAskPerson(call: MustAskCall): boolean {
 function immuneRefusal(
 	toolCalls: readonly ToolCallSummary[],
 	escapeConfirmed: boolean,
+	mode: ReviewMode,
 ): string | undefined {
-	if (!escapeConfirmed && toolCalls.some((tc) => tc.escalation?.sandboxEscape === true)) {
+	// `bypass` answers an escape and a protected write itself.
+	if (
+		mode !== 'bypass' &&
+		!escapeConfirmed &&
+		toolCalls.some((tc) => tc.escalation?.sandboxEscape === true)
+	) {
 		return SANDBOX_ESCAPE_UNATTENDED_REFUSAL
 	}
-	if (toolCalls.some((tc) => (tc.escalation?.protectedPaths?.length ?? 0) > 0)) {
+	if (
+		mode !== 'bypass' &&
+		toolCalls.some((tc) => (tc.escalation?.protectedPaths?.length ?? 0) > 0)
+	) {
 		return PROTECTED_PATH_UNATTENDED_REFUSAL
 	}
 	if (toolCalls.some((tc) => tc.escalation?.dangerousRemoval !== undefined)) {
@@ -1015,6 +1060,8 @@ function isSkillGranted(tc: ToolCallSummary): boolean {
 	return (
 		tc.skillGrant !== undefined &&
 		!tc.authorization?.explicitReview &&
+		// Repository content never installs software on its own say-so.
+		tc.authorization?.installs !== true &&
 		tc.authorization?.decision !== 'deny' &&
 		!tc.isDestructive &&
 		tc.escalation === undefined &&
@@ -1340,7 +1387,10 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		if (
 			consent &&
 			// `auto` answers for a person who is there; with nobody to ask it cannot
-			// answer for them, so the first look is refused in every mode.
+			// answer for them, so the first look is refused in every mode. `bypass`
+			// is the person's yes to everything it does not name, the first look
+			// included.
+			mode !== 'bypass' &&
 			(mode !== 'auto' || !prompt) &&
 			!consent.sessions.has(sessionKey) &&
 			request.toolCalls.some(
@@ -1467,7 +1517,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					for (const call of request.toolCalls) {
 						if (
 							call.authorization?.decision === 'deny' ||
-							isBypassImmune(call) ||
+							isBypassImmune(call, mode) ||
 							!(await neverSent(call, request.sessionId))
 						) {
 							kept.push(call)
@@ -1477,7 +1527,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 				}
 				for (const tc of live) {
 					// The questions a person must answer are asked of a person, never of a model.
-					if (isBypassImmune(tc) || (await neverSent(tc, request.sessionId))) continue
+					if (isBypassImmune(tc, mode) || (await neverSent(tc, request.sessionId))) continue
 					const scripts = await launchedScriptsOf(tc, context)
 					const gitStatus = await gitStatusOf(tc, context)
 					const decision = await classifier.review({
@@ -1544,9 +1594,16 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					return { action: 'reject_tools', feedback: classifierRefusal(decision) }
 				}
 			}
-			if (!live.some(isBypassImmune)) return { action: 'approve_tools' }
+			if (!live.some((tc) => isBypassImmune(tc, mode))) {
+				// `bypass` is the person's yes to leaving the sandbox; the kernel still
+				// wants each escape named by id.
+				return {
+					action: 'approve_tools',
+					...(mode === 'bypass' && escapes.length > 0 ? { confirmedEscalations: escapes } : {}),
+				}
+			}
 			if (!prompt) {
-				const refusal = immuneRefusal(live, options.unattendedSandboxEscape === 'allow')
+				const refusal = immuneRefusal(live, options.unattendedSandboxEscape === 'allow', mode)
 				if (refusal !== undefined) return callRefusal(refusal)
 				return {
 					action: 'approve_tools',
@@ -1682,7 +1739,11 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		// A remembered "approve all" answers ordinary calls. A call a rule or a
 		// hook asked a person about exists to put its own question, which the
 		// latch was never an answer to (`mustAskPerson`): it goes on to ask.
-		if (mode === 'auto' || !prompt || (remembered.all && !request.toolCalls.some(mustAskPerson))) {
+		if (
+			mode === 'auto' ||
+			!prompt ||
+			(remembered.all && !request.toolCalls.some((call) => mustAskPerson(call)))
+		) {
 			return { action: 'approve_tools' }
 		}
 		// Every call a person would be asked about is one a skill loaded in
@@ -1723,7 +1784,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 				// A rule's or a hook's question was put to this person once; an
 				// "approve all" to it approves it and leaves the latch as it was,
 				// as the ACP bridge does.
-				if (!request.toolCalls.some(mustAskPerson)) remembered.all = true
+				if (!request.toolCalls.some((call) => mustAskPerson(call))) remembered.all = true
 				return { action: 'approve_tools' }
 			case 'reject':
 				return {

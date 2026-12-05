@@ -51,12 +51,27 @@ describe("a refusal in the person's own words", () => {
 })
 
 describe('what a re-check may approve', () => {
-	it('lets bypass cover a plain call but never one that crosses the boundary or always asks', () => {
+	it('lets bypass cover a plain call and what it answers itself, but never one that always asks or cannot be undone', () => {
 		const bypass = review('bypass')
 		expect(bypass.modeCovers(shell)).toBe(true)
-		expect(bypass.modeCovers({ ...shell, escalation: { sandboxEscape: true } })).toBe(false)
+		// Answered by the mode: leaving the sandbox, a protected write, a default question.
+		expect(bypass.modeCovers({ ...shell, escalation: { sandboxEscape: true } })).toBe(true)
+		expect(bypass.modeCovers({ ...shell, escalation: { protectedPaths: ['/p'] } })).toBe(true)
+		expect(
+			bypass.modeCovers({
+				...shell,
+				authorization: { explicitReview: true, askRule: true, defaultAsk: true },
+			}),
+		).toBe(true)
+		// Kept: a tool that always asks, a catastrophic removal, a check that did not finish, a written rule.
 		expect(bypass.modeCovers({ ...shell, requiresApproval: true })).toBe(false)
+		expect(bypass.modeCovers({ ...shell, escalation: { dangerousRemoval: 'rm ~' } })).toBe(false)
+		expect(bypass.modeCovers({ ...shell, escalation: { unfinishedCheck: 'threw' } })).toBe(false)
 		expect(bypass.modeCovers({ ...shell, authorization: { explicitReview: true } })).toBe(false)
+		// Every other mode still treats the boundary as a question.
+		expect(
+			review('accept-edits').modeCovers({ ...edit, escalation: { sandboxEscape: true } }),
+		).toBe(false)
 	})
 
 	it('never lets a mode cover a call that a rule or a hook asked about', () => {

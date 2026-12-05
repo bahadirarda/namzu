@@ -419,3 +419,16 @@ Finish with `namzu auth login claude --code <code>` within 10 minutes.
 ```
 
 Open the address, sign in, then run `namzu auth login claude --code <value>`, where the value is the bare code, `code#state`, or the finished address. Namzu refuses a sign-in that is missing, older than 10 minutes, or whose state does not match, says so in a sentence, and stores nothing. After the exchange has been tried, whether it worked or not, the waiting file is deleted, so a second `--code` says no sign-in is waiting. Exit codes: 0 signed in or waiting, 1 the sign-in failed, 2 the command was used wrongly. A terminal that can paste keeps the interactive flow, and the Codex sign-in is unchanged.
+
+## After a restart
+
+A provider whose sign-in or key is stored is never reported as "not configured" because one read
+of its file failed. A credential file that is locked or caught mid-rename (another process, a scan)
+is read again up to three times, 15, 40 and 100 ms apart, before it counts as unreadable. The engine
+behind Desktop keeps one discovery per connection; when a request names a provider that discovery
+did not list (a model list, the message settings, a model choice, or the first message with a saved
+model), it makes the discovery again, twice, 250 and 750 ms apart, before it answers. A provider
+still missing is not looked for again for five seconds. Only a provider with no stored credential at
+all is answered with "This provider is not configured. Set it up in Namzu first."; a stored
+subscription sign-in that exists but cannot be read says that the sign-in could not be read right now,
+with "Try again, or sign in again." The files `credentials.json` and `api-keys.json` are read this way.

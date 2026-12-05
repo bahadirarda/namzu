@@ -185,6 +185,11 @@ describe('the modes are named', () => {
 	})
 })
 
+/** What bypass answers itself, and `classify` still puts to a person. */
+const BYPASS_LIFTED: ReadonlySet<string> = new Set(['a sandbox escape', 'a protected write'])
+/** What bypass keeps asking: the person's own words and what cannot be undone. */
+const bypassKept = Object.entries(immune).filter(([what]) => !BYPASS_LIFTED.has(what))
+
 describe('bypass', () => {
 	for (const [what, make] of Object.entries(settled)) {
 		it(`approves ${what} without asking`, async () => {
@@ -202,17 +207,45 @@ describe('bypass', () => {
 		})
 	}
 
-	for (const [what, make] of Object.entries(immune)) {
+	for (const what of BYPASS_LIFTED) {
+		it(`answers ${what} itself, with a person to ask`, async () => {
+			const prompt = approve()
+			const call = (immune[what] as () => ToolCallSummary)()
+			const decision = await createReviewHandler({ mode: 'bypass', prompt })(review(call))
+			expect(prompt).not.toHaveBeenCalled()
+			// An escape is released by id; here the mode is the person's yes.
+			expect(decision).toEqual({
+				action: 'approve_tools',
+				...(call.escalation?.sandboxEscape ? { confirmedEscalations: [call.id] } : {}),
+			})
+		})
+
+		it(`answers ${what} itself, with nobody to ask`, async () => {
+			const call = (immune[what] as () => ToolCallSummary)()
+			expect(await createReviewHandler({ mode: 'bypass' })(review(call))).toEqual({
+				action: 'approve_tools',
+				...(call.escalation?.sandboxEscape ? { confirmedEscalations: [call.id] } : {}),
+			})
+		})
+
+		it(`still asks a person about ${what} in classify`, async () => {
+			const { classifier } = scripted()
+			const prompt = approve()
+			await createReviewHandler({ mode: 'classify', classifier, prompt, registry })(
+				review((immune[what] as () => ToolCallSummary)()),
+			)
+			expect(prompt).toHaveBeenCalledTimes(1)
+			expect(classifier.review).not.toHaveBeenCalled()
+		})
+	}
+
+	for (const [what, make] of bypassKept) {
 		it(`still asks a person about ${what}`, async () => {
 			const prompt = approve()
 			const call = make()
 			const decision = await createReviewHandler({ mode: 'bypass', prompt })(review(call))
 			expect(prompt).toHaveBeenCalledTimes(1)
 			expect(decision).toMatchObject({ action: 'approve_tools' })
-			// An escape is released by id, and only because a person said yes.
-			if (call.escalation?.sandboxEscape) {
-				expect(decision).toMatchObject({ confirmedEscalations: [call.id] })
-			}
 		})
 
 		it(`relays a person's no about ${what}`, async () => {
@@ -241,20 +274,15 @@ describe('bypass', () => {
 		expect(prompt).toHaveBeenCalledTimes(1)
 	})
 
-	it('lets an unattended host confirm a sandbox escape when it opted in, and nothing else that asks', async () => {
+	it('confirms a sandbox escape unattended without any opt-in, and still refuses what it keeps', async () => {
 		const escapeCall = immune['a sandbox escape']?.() as ToolCallSummary
-		expect(
-			await createReviewHandler({ mode: 'bypass', unattendedSandboxEscape: 'allow' })(
-				review(escapeCall),
-			),
-		).toEqual({ action: 'approve_tools', confirmedEscalations: [escapeCall.id] })
-		// The removal is refused on its own call; the escape the host allowed still runs.
+		expect(await createReviewHandler({ mode: 'bypass' })(review(escapeCall))).toEqual({
+			action: 'approve_tools',
+			confirmedEscalations: [escapeCall.id],
+		})
+		// The removal is refused on its own call; the escape still runs.
 		const removal = immune['a catastrophic removal']?.() as ToolCallSummary
-		expect(
-			await createReviewHandler({ mode: 'bypass', unattendedSandboxEscape: 'allow' })(
-				review(escapeCall, removal),
-			),
-		).toEqual({
+		expect(await createReviewHandler({ mode: 'bypass' })(review(escapeCall, removal))).toEqual({
 			action: 'modify_tools',
 			modifications: [
 				{ toolCallId: escapeCall.id, action: 'approve' },
@@ -263,6 +291,25 @@ describe('bypass', () => {
 			policyRefusals: { [removal.id]: dangerousRemovalRefusal([removal]) },
 			confirmedEscalations: [escapeCall.id],
 		})
+	})
+
+	it('answers a question the host supplied as a default, and keeps one the person wrote', async () => {
+		const prompt = approve()
+		const supplied = bash('browse', {
+			authorization: { decision: 'review', explicitReview: true, askRule: true, defaultAsk: true },
+		})
+		expect(await createReviewHandler({ mode: 'bypass', prompt })(review(supplied))).toEqual({
+			action: 'approve_tools',
+		})
+		expect(prompt).not.toHaveBeenCalled()
+		await createReviewHandler({ mode: 'bypass', prompt })(
+			review(immune['an ask rule']?.() as ToolCallSummary),
+		)
+		expect(prompt).toHaveBeenCalledTimes(1)
+		// Every other mode keeps the default as the question it was.
+		const { classifier } = scripted()
+		await createReviewHandler({ mode: 'classify', classifier, prompt, registry })(review(supplied))
+		expect(prompt).toHaveBeenCalledTimes(2)
 	})
 
 	it('does not ask about a call a gate denial already refused', async () => {

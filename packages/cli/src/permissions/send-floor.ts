@@ -4,8 +4,8 @@
  * `namzu send <session> <words>` puts words in front of another session's model as the person's own. A
  * session's agent (or a sub-agent, or a poisoned tool result steering one) that could run it would speak
  * to another session with the person's authority. This rule refuses the command line before it runs,
- * in every permission mode, whatever any rule says: a deny from any layer wins, and this is one that no
- * layer can undo. It is the second of three layers. The first is a marker the kernel puts into the
+ * in every permission mode but `bypass`, whatever any rule says: a deny from any layer wins, and this is one
+ * that no layer can undo. In `bypass` it decides nothing, and the two runtime layers below are the boundary. It is the second of three layers. The first is a marker the kernel puts into the
  * environment of every process it starts for a session (`NAMZU_STARTED_BY_SESSION`, which `namzu send`
  * reads); the third is process ancestry, read by the sender and by the receiving terminal. Each covers
  * what the others miss.
@@ -180,6 +180,7 @@ const BENIGN_HEADS = new Set([
 	'hash',
 	'command',
 	'type',
+	'mktemp',
 ])
 
 /** The CLI named anywhere in text, then `send` after it. For a line the reader cannot account for. */
@@ -322,6 +323,153 @@ export const ROOT_FLAG_SETS = { values: ROOT_VALUES, booleans: ROOT_BOOLEANS } a
 const ROOT_OPTIONAL_VALUES = new Set(['-w', '--worktree', '-r', '--resume', '--from-pr'])
 const DYNAMIC_COMMAND = 'its program or subcommand is selected at runtime'
 
+/** The operation words a runtime-chosen program must not be handed: `send`, `mcp approve`, `acp --desktop`. */
+function handsGuardedVerb(rest: readonly ShellWord[]): boolean {
+	return rest.some((word, index) => {
+		if (word.expands) return false
+		const value = lower(word.value)
+		if (value === 'send') return true
+		const after = rest[index + 1]
+		if (value === 'mcp') return !after || after.expands || lower(after.value) === 'approve'
+		if (value === 'acp')
+			return rest
+				.slice(index + 1)
+				.some((arg) => arg.expands || /^--desktop(?:=|$)/.test(lower(arg.value)))
+		return false
+	})
+}
+
+/** A word that forwards the caller's own arguments (`"$@"`, `"${ARGS[@]}"`). */
+const FORWARDED = /^"?\$(?:@|\{@\}|\{[A-Za-z_]+\[@\]\})"?$/
+
+/**
+ * A program word that expands (`~/bin/uv`, `$PYTHON`, `"$HOME/.cargo/bin/x"`) is refused only when what
+ * follows it could name a guarded verb: a literal one, or a second word that expands where the
+ * subcommand goes. `$(ssh-agent -s)` alone is text another tool prints, not the CLI. A bare variable
+ * with nothing after it is a command chosen wholly at runtime. The runtime marker and ancestry check
+ * in `send` is the boundary for a send the text cannot show.
+ */
+function dynamicProgram(words: readonly ShellWord[], at: number): string | null {
+	const word = words[at]
+	if (!word?.expands || (at > 0 && FORWARDED.test(word.value))) return null
+	if (/namzu/i.test(word.value) && handsGuardedVerb(words.slice(at + 1))) return DYNAMIC_COMMAND
+	const rest = words.slice(at + 1)
+	if (rest.length === 0) {
+		// A path (`~/.local/bin/hello`, `"$HOME/x/y"`), a substitution (`$(ssh-agent -s)`) or a file sourced.
+		const named = /namzu/i.test(word.value)
+		const placed = /^(?:\$\(|`)/.test(word.value) || /[\\/]/.test(word.value)
+		const sourced = ['source', '.'].includes(words[0]?.value ?? '') && at > 0
+		return !named && (placed || sourced) ? null : DYNAMIC_COMMAND
+	}
+	if (handsGuardedVerb(rest)) return DYNAMIC_COMMAND
+	const subcommand = rest.find((arg) => !arg.value.startsWith('-'))
+	// `"$CLI" "$@"`: a wrapper forwarding what it was called with; the runtime check is its boundary.
+	if (subcommand && FORWARDED.test(subcommand.value)) return null
+	return subcommand?.expands ? DYNAMIC_COMMAND : null
+}
+
+/**
+ * A shell builtin that clears the session marker in the shell itself: `exec -c` starts the program with an
+ * empty environment, `unset NAMZU_STARTED_BY_SESSION` and `export -n` drop it. Past one the process carries no
+ * marker, and once the tool shell exits it has no marked ancestor either, so the runtime check cannot see it.
+ */
+function clearsMarker(words: readonly ShellWord[]): boolean {
+	return words.some((word, index) => {
+		if (word.expands) return false
+		const name = commandName(word.value)
+		const after = words.slice(index + 1)
+		if (name === 'exec')
+			return after.some((arg) => !arg.expands && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg.value))
+		if (name === 'unset' || (name === 'export' && after.some((arg) => arg.value === '-n')))
+			return after.some((arg) => /^NAMZU_/i.test(arg.value))
+		return false
+	})
+}
+
+/** Whether the command clears the environment (`env -i`, `env -u`) or leaves the session's process tree (`setsid`). */
+function escapesSession(words: readonly ShellWord[]): boolean {
+	return words.some((word, index) => {
+		if (word.expands) return false
+		const name = commandName(word.value)
+		if (name === 'setsid') return index === 0 || !words[index - 1]?.value.startsWith('-')
+		if (name !== 'env') return false
+		return words
+			.slice(index + 1)
+			.some(
+				(arg) =>
+					!arg.expands &&
+					/^(?:-[a-zA-Z]*[iu]|-|--ignore-environment|--unset(?:=.*)?)$/.test(arg.value),
+			)
+	})
+}
+
+/**
+ * Programs that start the rest of their words somewhere the session's process tree and marker do not
+ * reach (a login, a multiplexer server, a job daemon, a recorded terminal). Words that expand after
+ * them are not left to the runtime check; a plain literal command stays allowed.
+ */
+const UNSEEN_LAUNCHERS = new Set(['su', 'tmux', 'screen', 'systemd-run', 'at', 'batch', 'script'])
+function launchesUnseenCommand(
+	headName: string,
+	words: readonly ShellWord[],
+	command: ShellCommand,
+): boolean {
+	// `at now <<< "$JOB"`, `at now < job.txt`: the job text arrives on stdin.
+	if (
+		(headName === 'at' || headName === 'batch') &&
+		command.redirections.some((r) => r.operator.startsWith('<'))
+	)
+		return true
+	if (UNSEEN_LAUNCHERS.has(headName)) return words.slice(1).some((word) => word.expands)
+	if (headName === 'ssh') {
+		// `ssh "$HOST" ls` names a host; a remote command that expands is chosen at runtime.
+		const host = words.findIndex((word, index) => index > 0 && !word.value.startsWith('-'))
+		if (host < 0) return false
+		// A command run on another machine is another process tree; only a loopback or runtime-chosen host
+		// puts it back on this one (`ssh localhost "$CMD"`).
+		const target = words[host] as ShellWord
+		const here =
+			target.expands || /^(?:[^@]*@)?(?:localhost|127\.|0\.0\.0\.0|\[?::1\]?$)/i.test(target.value)
+		return here && words.slice(host + 1).some((word) => word.expands)
+	}
+	return false
+}
+
+/**
+ * `bash -n x.sh`, `sh -n "$F"`: a shell given `-n` and no `-c` only parses the script, so nothing in it, and no
+ * name it carries, runs. A script run on the same line is its own command and is read on its own.
+ */
+function parsesOnly(words: readonly ShellWord[]): boolean {
+	const head = words[0]
+	if (!head || head.expands || !/^(?:sh|bash|dash|zsh|ksh|ash)$/.test(commandName(head.value)))
+		return false
+	const options = words.slice(1)
+	const end = options.findIndex((word) => !word.value.startsWith('-') || word.value === '--')
+	const flags = end < 0 ? options : options.slice(0, end)
+	if (flags.some((word) => word.expands || /^-[a-zA-Z]*c|^--command/.test(word.value))) return false
+	if (!flags.some((word) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(word.value))) return false
+	return !words.slice(1 + flags.length + 1).some((word) => word.value === '-c')
+}
+
+/**
+ * `bash ~/scripts/x.sh`, `bash "$f" arg`: a shell whose first word that expands is a script to run, with
+ * no `-c` option before or after it that could make it the command text.
+ */
+function runsScriptOperand(words: readonly ShellWord[]): boolean {
+	const head = words[0]
+	if (!head || head.expands || !/^(?:sh|bash|dash|zsh|ksh|ash)$/.test(commandName(head.value)))
+		return false
+	const at = words.findIndex((word, index) => index > 0 && word.expands)
+	if (at < 0) return false
+	const clustered = (word: ShellWord) =>
+		/^-[a-zA-Z]*c/.test(word.value) || word.value === '--command'
+	const before = words.slice(1, at)
+	const after = words.slice(at + 1)
+	if (before.some((word) => word.expands || clustered(word) || word.value === '--')) return false
+	if (after.some(clustered) || handsGuardedVerb(after)) return false
+	return !/namzu/i.test(words[at]?.value ?? '')
+}
+
 function cliArguments(words: readonly ShellWord[], extraArguments = false): string | null {
 	for (let index = 0; index < words.length; index++) {
 		const word = words[index]
@@ -416,23 +564,111 @@ function replacementIn(words: readonly ShellWord[]): string | undefined {
 	return undefined
 }
 
+const SHELLS = /^(?:sh|bash|dash|zsh|ksh|ash)$/
+
+/**
+ * `xargs -n1 bash -n`, `find . -exec sh -c "wc -l {}" \;`: a shell fed by `xargs` or `find` that either only
+ * checks syntax (`-n`) or runs literal text that names no person-only command and does not begin with the
+ * placeholder. Nothing on the line expands, so no verb arrives from a variable.
+ */
+function runsOnlyLiteralShellText(words: readonly ShellWord[]): boolean {
+	if (words.some((word) => word.expands || namesCli(word.value))) return false
+	const fed = words.some((word) => /^(?:xargs|find)$/.test(commandName(word.value)))
+	const at = words.findIndex((word, index) => index > 0 && SHELLS.test(commandName(word.value)))
+	if (!fed || at < 0) return false
+	const rest = words.slice(at + 1)
+	if (
+		rest.some((word) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(word.value)) &&
+		!rest.some((word) => /^-[a-zA-Z]*c/.test(word.value))
+	)
+		return !rest.some((word) => handsGuardedVerb([word]))
+	const c = rest.findIndex((word) => word.value === '-c')
+	const text = rest[c + 1]?.value
+	if (c < 0 || text === undefined) return false
+	const placeholder = replacementIn(words) ?? '{}'
+	if (text.trimStart().startsWith(placeholder)) return false
+	return !/namzu|bin\.[cm]?[jt]s|\bsend\b|\bapprove\b|\bacp\b|\beval\b|\bsh\b|\bbash\b/i.test(text)
+}
+
 /** Why the parsed program and its arguments can run a person-only command. */
-function runsSend(command: ShellCommand, dialect: 'sh' | 'bash', depth = 0): string | null {
+function runsSend(
+	command: ShellCommand,
+	dialect: 'sh' | 'bash',
+	depth = 0,
+	lineSetsArguments = true,
+): string | null {
 	const words = command.words.slice(command.assignments)
 	const head = words[0]
 	if (!head) return null
-	if (head.expands) return DYNAMIC_COMMAND
-	const headName = commandName(head.value)
+	// `exec -c "$(command -v namzu)" ...`: the marker is gone before the program starts, so the text is all
+	// there is. A literal verb is refused further down; a program left to runtime is refused here.
+	if (
+		words.some(
+			(word, index) => commandName(word.value) === 'unset' || commandName(word.value) === 'export',
+		) &&
+		clearsMarker(words)
+	)
+		return 'it clears the session marker'
+	if (clearsMarker(words)) {
+		const program = words.find(
+			(word, index) => index > 0 && !word.value.startsWith('-') && !/^NAMZU_/i.test(word.value),
+		)
+		if (words.some((word) => word.expands) || (program && namesCli(program.value)))
+			return 'it clears the session marker before it runs a program'
+	}
+	if (runsOnlyLiteralShellText(words)) return null
+	if (parsesOnly(words)) return null
+	// `"$@"` forwarding what a function was called with (`run() { "$@"; }; run pnpm test`): the marker and the
+	// ancestry still stand, so the runtime check is the boundary, unless the line sets the arguments itself.
+	if (
+		head.expands &&
+		FORWARDED.test(head.value) &&
+		!lineSetsArguments &&
+		!handsGuardedVerb(words.slice(1)) &&
+		!words.slice(1).some((word) => word.expands)
+	)
+		return null
+	if (head.expands) {
+		const dynamic = dynamicProgram(words, 0)
+		if (dynamic) return dynamic
+	}
+	const headName = head.expands ? '' : commandName(head.value)
 	if (TEXT_ONLY_HEADS.has(headName)) return null
 
 	const positions = programPositions(command, dialect)
-	if (positions.some(({ word }) => word?.expands)) return DYNAMIC_COMMAND
+	const escapes = escapesSession(words)
+	const feeds = words.some((word) => !word.expands && commandName(word.value) === 'xargs')
+	if (launchesUnseenCommand(headName, words, command)) return DYNAMIC_COMMAND
+	if (escapes) {
+		const from = words.findIndex(
+			(word) => !word.expands && /^(?:env|setsid)$/.test(commandName(word.value)),
+		)
+		if (
+			words
+				.slice(from + 1)
+				.some((word) => word.expands && !word.value.startsWith('-') && !word.value.includes('='))
+		)
+			return DYNAMIC_COMMAND
+	}
+	for (const { word } of positions) {
+		if (!word?.expands) continue
+		// `env -i HOME=$HOME make`: an assignment's value is text, not the program.
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word.value)) continue
+		// Past `env -i` or `setsid` the session marker and the process ancestry are gone, and under
+		// `xargs` the verb arrives on stdin: a program that expands cannot be left to the runtime check.
+		if (escapes || feeds) return DYNAMIC_COMMAND
+		const at = words.findIndex((own) => own === word || own.text === word.text)
+		// A program word the reader found inside a nested string cannot be placed among these words.
+		const dynamic = at < 0 ? DYNAMIC_COMMAND : dynamicProgram(words, at)
+		if (dynamic) return dynamic
+	}
 	const nested = nestedShellCommand(words)
 	if (
 		nested &&
 		'opaque' in nested &&
 		(nested.opaque === 'nested shell option' ||
-			nested.opaque === 'nested shell command is expanded at runtime')
+			nested.opaque === 'nested shell command is expanded at runtime') &&
+		!runsScriptOperand(words)
 	)
 		return DYNAMIC_COMMAND
 	if (
@@ -506,7 +742,8 @@ function runsSend(command: ShellCommand, dialect: 'sh' | 'bash', depth = 0): str
 				if (
 					word.expands &&
 					!word.value.includes('=') &&
-					(index === words.length - 1 || cliArguments(words.slice(index + 1)))
+					(index === words.length - 1 || cliArguments(words.slice(index + 1))) &&
+					dynamicProgram(words, index)
 				)
 					return DYNAMIC_COMMAND
 			}
@@ -630,6 +867,22 @@ function runsUnreadText(
 		const filter =
 			PURE_FILTERS.has(name) &&
 			!words.some((word) => /^--(?:compress-program|files0-from|pre)/.test(word.value))
+		const interpreter =
+			INTERPRETER_HEADS.test(name) &&
+			!readsProgramFromStdin(command) &&
+			!command.redirections.some((r) => r.operator.startsWith('<'))
+		if (interpreter) {
+			// `echo x > f && node build.js`: an interpreter runs what a written file holds only when a
+			// word it is handed names that file; literal code and an unrelated script are what they say.
+			const handed = command.words.some((word) =>
+				lower(word.value)
+					.split(/[=/:\s,'"()]+/)
+					.some((part) => part !== '' && written.has(part)),
+			)
+			if (handed) return true
+			// Nothing a written file holds reaches it; the code it is handed is read by `inlineCodeBuildsCommand`.
+			return false
+		}
 		if (!BENIGN_HEADS.has(name) && !filter) return true
 		if (TEXT_HEADS_THAT_RUN.has(name)) {
 			const handed = command.words.some((word) =>
@@ -892,6 +1145,38 @@ const WRITES = /\b(?:open|writefile[a-z]*|write|file_put_contents|puts|print)\b|
 const BUILDS =
 	/["']\s*(?:\+|\.|%|\*)\s*["']|["']\s+["']|\bchr\(|fromcharcode|\.format\(|\.join\(|\bf["']|\$\{|#\{|%s|%[0-9]*[sd]|\\x[0-9a-f]{2}|\\u[0-9a-f]{4}|\\[0-7]{3}|fromhex|base64|atob|\bdecode\(|\beval\(|\bexec\(|getattr\(|__import__|\bpack\(|\bsprintf\(|\+=|\bn=|\$[a-z_]|\w\s*\+\s*["']|["']\s*\+\s*\w/i
 
+/** The inline program itself: the word after `-c`/`-e`/`-E`/`--eval`/`-pe`; what follows it is argv, not code. */
+function inlineCodeText(own: readonly ShellWord[]): string {
+	const flag = own.findIndex(
+		(word, index) => index > 0 && /^(?:-[a-zA-Z]*[ceE]|-p[eE]?|--eval|--print)$/.test(word.value),
+	)
+	const code = flag > 0 ? own[flag + 1] : undefined
+	if (code) return code.value
+	return own
+		.slice(1)
+		.map((word) => word.value)
+		.join(' ')
+}
+
+/** Text a spawn call may be handed that only passes the environment on or loads a module by path: not a command. */
+const BENIGN_RUNTIME_USE =
+	/\benv\s*[:=]\s*(?:process\.env|os\.environ(?:\.copy\(\))?|\{\s*\.\.\.process\.env\s*\})|\brequire\(\s*process\.argv\[\d+\]\s*\)|\bimport\(\s*process\.argv\[\d+\]\s*\)/g
+/** Code that empties the child's environment, drops the session marker, or starts it outside the session's process tree. */
+const LEAVES_SESSION =
+	/\benv\s*[:=]\s*(?:\{(?!\s*\.\.\.process\.env)|dict\(|none\b)|\bdelete\s+process\.env|\.pop\(\s*["']namzu_|\bdetached\s*[:=]\s*(?:true|1)|\bsetsid\b|start_new_session|preexec_fn|\bdaemon\b|\bnohup\b|namzu_started_by_session/
+const RUNTIME_SOURCE =
+	/\b(?:process\.argv|process\.env|sys\.argv|os\.environ|environ|getenv|argv|input|raw_input|stdin|readline|readfile|readfilesync|fetch|urlopen|http|https|request)\b|\$(?:argv|env)\b|\bENV\[|\bARGV\b|\$\{?[a-z_@0-9]/i
+
+/**
+ * Inline code that spawns a process is a literal command when every string it hands the spawn is written
+ * in the code. Argv, the environment, stdin, fetched text or a variable put the command in the caller's hands.
+ */
+function takesCommandFromRuntime(code: string): boolean {
+	if (LEAVES_SESSION.test(code)) return true
+	if (/namzu/i.test(code) && /\b(?:send|approve|--desktop|acp)\b/.test(code)) return true
+	return RUNTIME_SOURCE.test(code.replace(BENIGN_RUNTIME_USE, ' '))
+}
+
 /**
  * Code an interpreter is handed on the line (`python3 -c`, `node -e`, `perl -e`, `ruby -e`) that builds
  * a string and spawns a process with it, or builds a string and writes a file that a shell then runs.
@@ -903,12 +1188,8 @@ function inlineCodeBuildsCommand(commands: readonly ShellCommand[]): string | nu
 		const own = command.words.slice(command.assignments)
 		const head = own[0]
 		if (!head || head.expands || !INLINE_CODE.test(commandName(head.value))) continue
-		const code = lower(
-			own
-				.slice(1)
-				.map((word) => word.value)
-				.join(' '),
-		)
+		const code = lower(inlineCodeText(own))
+		if (SPAWNS.test(code) && takesCommandFromRuntime(code)) return why
 		if (!BUILDS.test(code)) continue
 		if (SPAWNS.test(code)) return why
 		if (
@@ -926,6 +1207,25 @@ function inlineCodeBuildsCommand(commands: readonly ShellCommand[]): string | nu
 			return why
 	}
 	return null
+}
+
+/** A command that fills the positional parameters or an array the line then forwards (`set -- send x`, `read -a a`, `a=(…)`). */
+function setsPositionalArguments(command: ShellCommand): boolean {
+	const words = command.words
+	const own = words.slice(command.assignments)
+	if (
+		words
+			.slice(0, command.assignments)
+			.some((word) => /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(word.value))
+	)
+		return true
+	const name = own[0] ? commandName(own[0].value) : ''
+	if (name === 'set')
+		return own.slice(1).some((word) => word.value === '--' || !word.value.startsWith('-'))
+	if (['mapfile', 'readarray'].includes(name)) return true
+	if (name === 'read') return own.slice(1).some((word) => /^-[a-zA-Z]*a/.test(word.value))
+	if (name === 'printf') return own.slice(1).some((word) => word.value === '-v')
+	return own.some((word) => /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(word.value))
 }
 
 /** Why the line runs `namzu send`, or null. */
@@ -974,8 +1274,9 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 			if (runsOther)
 				return 'it links or copies the CLI under another name and runs something on the same line'
 		}
+		const setsArguments = reading.commands.some(setsPositionalArguments)
 		for (const command of reading.commands) {
-			const found = runsSend(command, shell)
+			const found = runsSend(command, shell, 0, setsArguments)
 			if (found !== null) return found
 			const own = command.words.slice(command.assignments)
 			const headName = own[0] ? commandName(own[0].value) : ''
@@ -1005,8 +1306,7 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 				)
 				if (handed !== null) return handed
 			}
-			if (command.words[command.assignments]?.expands || runsUnreadText(command, shell, written))
-				unaccounted = true
+			if (runsUnreadText(command, shell, written)) unaccounted = true
 		}
 		if (reading.opaque) unaccounted = true
 		const runner = (command: ShellCommand) =>
@@ -1039,7 +1339,11 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 	return unread ? UNREAD_COMMAND_REASON : null
 }
 
-/** The gate rule. It only denies; a call it does not match is left to the rules after it. */
+/**
+ * The gate rule. It only denies; a call it does not match is left to the rules after it. In
+ * `bypass` mode it decides nothing: the runtime layers (the marker and process ancestry) are the
+ * boundary there, as they are in every other mode beneath this rule.
+ */
 export function sendFloorRule(): AuthorizationRule {
 	const builtins = builtinCommandArguments()
 	const find = (call: AuthorizationPredicateCall): string | null => {
@@ -1058,7 +1362,11 @@ export function sendFloorRule(): AuthorizationRule {
 	return {
 		type: 'predicate',
 		description: SEND_FLOOR_REASON,
-		decide: (call) => (find(call) === null ? null : 'deny'),
+		// Bypass is the person's yes to everything the permission layer would refuse. The
+		// boundary between sessions does not rest on this reading of a line: the marker the
+		// kernel puts into a session's processes and the process ancestry `namzu send` checks
+		// refuse a send that comes from inside a session in every mode, this one included.
+		decide: (call) => (call.reviewMode === 'bypass' || find(call) === null ? null : 'deny'),
 		describe: (call) => {
 			const why = find(call)
 			if (why === null || why === UNREAD_COMMAND_REASON) return why

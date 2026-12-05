@@ -48,8 +48,14 @@
  *     `matrix.gates` only in a job whose OWN `strategy.matrix.include` has an
  *     entry setting `gates: true` — in any other job the expression is empty
  *     and the step is skipped, and a skipped step is green;
- *   - no `ci.yml` job that runs a gate carries a job-level `if:`: a skipped
- *     job does not fail the run either;
+ *   - a `ci.yml` job that runs a gate carries no job-level `if:` except the
+ *     tier guard `needs.plan.outputs.<name> == 'true'` with <name> one of
+ *     `PLAN_OUTPUTS`, together with `plan` in its own `needs`. A skipped job does
+ *     not fail the run, so the guard is only safe because `validated-tree`
+ *     waits on every gate job under `success()`: a skipped dependency makes
+ *     that false, a light or draft run leaves no record, and release.yml then
+ *     runs its full inline gates. The `plan` job itself runs no gate (its steps
+ *     are named `Run ...`) and `validated-tree` lists it in `needs` too;
  *   - `validated-tree`'s own `if:` is exactly `success() && (pull_request or
  *     merge_group)`, so a skipped or failed gate job leaves no record — a
  *     spelling such as `!failure()` would write one over a skipped job;
@@ -80,7 +86,7 @@ const DIRECT_PUSH_EXEMPT = new Map([
 	['Process-level regression tests', 'spawns real processes one at a time, deliberately unparallelised'],
 	['Pre-publish consumer install check', 'already runs in release.yml, gated to the version commit'],
 	['Build the Windows helper', 'needs a windows-latest runner and builds two targets; release.yml is one ubuntu job, and the Rust format, lint and test gates above do run on both paths'],
-	['Desktop end-to-end flows', 'drives the real Electron app on a virtual display in four shards, about the cost of the CLI suite; a push the validated-tree record does not cover still runs the unit suites and every other gate here'],
+	['Desktop end-to-end flows', 'drives the real Electron app on a virtual display in four shards, about the cost of the CLI suite; ci.yml runs it on the merge queue and desktop-e2e.yml after merge and nightly, and a push the validated-tree record does not cover still runs the unit suites and every other gate here'],
 	['Test the Windows helper', 'runs the helper on a windows-latest runner; same reason as the build'],
 ])
 
@@ -95,6 +101,14 @@ const SKIP_GUARD = `steps.${SKIP_STEP_ID}.outputs.skip != 'true'`
 const isGuarded = (step) => step.if?.includes(`steps.${SKIP_STEP_ID}.outputs.skip`) ?? false
 /** release.yml steps that must run whatever the skip says. */
 const ALWAYS_RUNS = new Set(['Install', 'Build', 'Pre-publish consumer install check', 'Create Release Pull Request or Publish'])
+/** The job in ci.yml that decides the tier. It runs no gate. */
+const PLAN_JOB = 'plan'
+/**
+ * The outputs of `plan` a gate job may be guarded by: `gate` (the light tier),
+ * `sdk`, `cli`, `rust` (affected suites) and `full` (merge queue only).
+ */
+const PLAN_OUTPUTS = new Set(['gate', 'sdk', 'cli', 'rust', 'full'])
+const PLAN_GUARD = /^needs\.plan\.outputs\.([a-z_]+) == 'true'$/
 /** The one condition a ci.yml gate may carry. */
 const CI_GATE_CONDITION = 'matrix.gates'
 
@@ -304,14 +318,28 @@ for (const job of new Set(ciSteps.filter((step) => step.if === CI_GATE_CONDITION
 	)
 }
 // A job skipped by its own condition does not fail the run: its gates did not
-// run, and the run, and so the validated-tree record, still read as success.
+// run, and the run would still read as success. The one admitted condition is
+// the plan-tier guard; with it the record job (below) still cannot be written,
+// because a skipped needed job makes `success()` false.
 for (const job of new Set(ciSteps.map((step) => step.job))) {
-	const condition = jobIf(ciJobBlocks.get(job) ?? [])
+	const block = ciJobBlocks.get(job) ?? []
+	const condition = jobIf(block)
 	if (condition === undefined) continue
+	const output = condition.match(PLAN_GUARD)?.[1]
+	if (output !== undefined && PLAN_OUTPUTS.has(output)) {
+		if (!jobNeeds(block).includes(PLAN_JOB)) {
+			problems.push(
+				`The ci.yml job \`${job}\` is guarded by \`needs.plan.outputs.${output}\` and does not list \`${PLAN_JOB}\` in its \`needs\`.`,
+				'    Without the dependency the output is empty, the guard is false, and the job never runs.',
+			)
+		}
+		continue
+	}
 	problems.push(
 		`The ci.yml job \`${job}\` runs gates under a job-level \`if: ${condition}\`.`,
-		'    A skipped job leaves the run green, so the validated-tree record and the skip in',
-		'    release.yml would trust gates that never ran. Drop the condition.',
+		`    The only job-level condition a gate job may carry is \`needs.plan.outputs.<name> == 'true'\``,
+		`    with <name> one of ${[...PLAN_OUTPUTS].join(', ')}. Any other condition can skip the gates while`,
+		'    the run stays green.',
 	)
 }
 
@@ -392,6 +420,14 @@ if (!new RegExp(`^ {2}${RECORD_JOB}:\\s*$`, 'm').test(ciText)) {
 			'    keeps a failed, cancelled or skipped gate job from leaving a record; any other',
 			'    spelling (`!failure()`, `always()`, a missing event filter) is one this check cannot vouch for.',
 		)
+	}
+	const guardedJobs = [...new Set(ciSteps.map((step) => step.job))].filter((job) => jobIf(ciJobBlocks.get(job) ?? []) !== undefined)
+	if (guardedJobs.length > 0) {
+		if (!ciJobBlocks.has(PLAN_JOB)) {
+			problems.push(`ci.yml guards gate jobs with \`needs.plan.outputs.*\` and has no \`${PLAN_JOB}\` job.`)
+		} else if (!needed.has(PLAN_JOB)) {
+			problems.push(`\`${RECORD_JOB}\` does not list \`${PLAN_JOB}\` in \`needs\`; list it beside the gate jobs it decides.`)
+		}
 	}
 	for (const job of new Set(ciSteps.map((step) => step.job))) {
 		if (needed.has(job)) continue

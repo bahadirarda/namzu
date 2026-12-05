@@ -1,5 +1,17 @@
 # @namzu/browser
 
+## 3.4.0
+
+### Minor Changes
+
+- 5f76bfe: Browser actions return the type and message of a pending page dialog so the model can answer it directly. Action effects report input dispatch, navigation commits and whether the page is paused, quiet or still changing.
+
+### Patch Changes
+
+- 5f76bfe: Return `browser_human_required` with reason `http-auth` and the login command when an HTTP Basic challenge prevents navigation from loading the page.
+- 5f76bfe: Report rejected browser navigations as failures, including when the tab still shows a previous page. Require confirmation of the requested page before reporting it open or asking for sign-in.
+- 5f76bfe: Fix Browser pane reads timing out after Hand back when you navigated to a new page during Take over. Popups opened while you have control stay yours. The driver can initialize new child frames as soon as they are announced.
+
 ## 3.3.0
 
 ### Minor Changes

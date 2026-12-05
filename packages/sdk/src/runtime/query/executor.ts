@@ -35,6 +35,7 @@ import {
 	toolRoots,
 } from '../../tools/paths.js'
 import { resolveRetainedOutput } from '../../tools/retained-output.js'
+import { toolImageReferences, toolShowsImages } from '../../tools/tool-images.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
 import type { ToolManager } from '../../toolsets/manager.js'
 import type { ToolSourceRef } from '../../toolsets/types.js'
@@ -1425,6 +1426,12 @@ export class ToolExecutor {
 		)
 	}
 
+	/** The review mode the turn is decided under, for the gate to read; empty when the turn names none. */
+	private reviewModeFor(): { readonly reviewMode?: string } {
+		const mode = this.config.reviewMode?.()
+		return mode === undefined ? {} : { reviewMode: mode }
+	}
+
 	/** Evaluate the turn's operator policy against one already-prepared value. */
 	private evaluatePreparedAuthorizationIn(toolName: string, input: unknown) {
 		return this.config.authorizationGate?.evaluate({
@@ -1433,6 +1440,7 @@ export class ToolExecutor {
 			toolDef: this.config.tools.get(toolName),
 			commandDialect: this.commandDialect(toolName),
 			toolSource: this.toolSource(toolName),
+			...this.reviewModeFor(),
 		})
 	}
 
@@ -2459,6 +2467,7 @@ export class ToolExecutor {
 			toolDef: this.config.tools.get(name),
 			commandDialect: this.commandDialect(name),
 			toolSource: this.toolSource(name),
+			...this.reviewModeFor(),
 		})
 		// A tool that declares `requiresApproval` for this input needs a person's
 		// yes for every call, and no rule outranks that. An operator review cannot
@@ -3375,12 +3384,14 @@ export class ToolExecutor {
 		// ignored because close() also revokes the publisher.
 		await settleProgress()
 		if (this.config.abortSignal.aborted) structuredResultJson = undefined
+		const attachments = toolShowsImages(toolName) ? toolImageReferences(modelContent) : []
 		await this.emitEvent({
 			type: 'tool_completed',
 			turnId: this.config.turnId,
 			toolUseId: toolCall.id,
 			toolName,
 			result: output,
+			...(attachments.length ? { attachments } : {}),
 			// The result view only describes an output the host will show as is; the
 			// saved label never depended on the output, so it is kept regardless.
 			...this.resultPresentation(

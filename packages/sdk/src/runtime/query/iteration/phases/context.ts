@@ -209,6 +209,13 @@ export interface IterationContext {
 	readonly skillGrants?: SkillGrantSet
 	/** See `QueryParams.reviewAllowedCalls`. Absent: allowed and granted batches skip review. */
 	readonly reviewAllowedCalls?: () => boolean
+	/**
+	 * The review mode the turn is decided under right now (the approval policy's
+	 * name, which a host sets to the mode it implements). The authorization gate
+	 * reads it, so a rule about what a person already accepted follows a mode
+	 * switch. Absent: the mode is unknown to the gate.
+	 */
+	readonly reviewMode?: () => string | undefined
 	/** See `QueryParams.perCallReview`. Absent: a batch is reviewed as a unit. */
 	readonly perCallReview?: import('../../../../types/hitl/index.js').PerCallReviewConfig
 	/**
@@ -538,10 +545,14 @@ export async function awaitDecisionOrAbort(
 				if (settled) return
 				settled = true
 				signal.removeEventListener('abort', onAbort)
-				resolve({
-					action: 'abort',
-					reason: err instanceof Error ? err.message : 'resume handler failed',
+				const reason = err instanceof Error ? err.message : 'resume handler failed'
+				// The turn ends as cancelled with nobody having pressed Stop. Nothing else says why, so the
+				// log does: a host that reads "Stopped." with no stop request finds this line.
+				ctx.log?.error('The approval request failed, so the turn was stopped', {
+					[NAMZU.TURN_ID]: ctx.recorder.turnId,
+					'exception.message': reason,
 				})
+				resolve({ action: 'abort', reason })
 			},
 		)
 	})

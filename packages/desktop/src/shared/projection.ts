@@ -44,6 +44,7 @@ export interface TurnState {
 	recordedDurationMs?: number
 	turnId?: string
 	stopReason?: string
+	error?: string
 	reason?: string
 	result?: string
 	/** What the turn changed and what checked it, as the kernel recorded it; absent until it says. */
@@ -124,6 +125,8 @@ export interface ThreadState {
 	retryUnknownUsage?: number
 	/** A tool paused the turn for the person (a sign-in, a check); the card offers Continue and Stop. */
 	handoff?: DesktopTurnHandoff
+	/** What the engine is waiting on between steps, and since when. */
+	activity?: { phase: Extract<DesktopEvent, { kind: 'activity' }>['phase']; at: number }
 	/**
 	 * The provider asked to be tried again later. Held only until the next thing happens in the
 	 * turn, so a wait that is over never lingers on screen.
@@ -230,10 +233,13 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 		liveInputSupported: false,
 		turns: {},
 		tools: {},
+		activity: undefined,
 		activeToolIds: [],
 		reasoning: {},
 		activeReasoningId: undefined,
 		responding: false,
+		error: undefined,
+		retryLastTurnUnavailable: undefined,
 		stopReason: undefined,
 		reason: undefined,
 		result: undefined,
@@ -514,7 +520,7 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
 	if (event.kind === 'prompt') return { ...next, compaction: undefined }
-	if (event.kind === 'update' && next.compaction.state === 'done')
+	if ((event.kind === 'update' || event.kind === 'activity') && next.compaction.state === 'done')
 		return { ...next, compaction: undefined }
 	return next
 }
@@ -652,6 +658,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			retryClosable: undefined,
 			retryUnknownUsage: undefined,
 			handoff: undefined,
+			activity: undefined,
 			activeToolIds: [],
 			activeReasoningId: undefined,
 			responding: false,
@@ -759,6 +766,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					...thread.turns[Number(turn)],
 					turnId: event.turnId,
 					endedAt: undefined,
+					error: undefined,
 					stopReason: undefined,
 					reason: undefined,
 					result: undefined,
@@ -773,6 +781,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			retryClosable: undefined,
 			retryUnknownUsage: undefined,
 			handoff: undefined,
+			activity: undefined,
 			activeToolIds: [],
 			activeReasoningId: undefined,
 			responding: false,
@@ -782,12 +791,17 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		return {
 			...thread,
 			running: event.running,
+			turns:
+				event.error && thread.stopReason === 'error' && !thread.turns[thread.turn]?.error
+					? { ...thread.turns, [thread.turn]: { ...thread.turns[thread.turn], error: event.error } }
+					: thread.turns,
 			retryLastTurnUnavailable: event.retryLastTurnUnavailable,
 			// A settled turn has nothing left to confirm; pending/unknown stay visible.
 			liveInputs: event.running
 				? thread.liveInputs
 				: thread.liveInputs.filter((item) => item.status !== 'delivered'),
 			liveInputSupported: event.liveInputSupported === true,
+			activity: event.running ? thread.activity : undefined,
 			providerWait: event.running ? thread.providerWait : undefined,
 			activeToolIds: event.running ? thread.activeToolIds : [],
 			activeReasoningId: event.running ? thread.activeReasoningId : undefined,
@@ -796,6 +810,14 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			queuedItems: event.queuedItems ?? [],
 			...(event.error ? { error: event.error } : event.clearError ? { error: undefined } : {}),
 		}
+	if (event.kind === 'activity') {
+		if (!thread.running || thread.stopReason !== undefined) return thread
+		return {
+			...thread,
+			activity: { phase: event.phase, at: event.at },
+			...(event.phase === 'model' ? { activeReasoningId: undefined, responding: false } : {}),
+		}
+	}
 	if (event.kind === 'computer-backend') return { ...thread, computerBackend: event.backend }
 	if (event.kind === 'computer-frame')
 		return { ...thread, computerFrames: keepFrames(thread.computerFrames ?? [], event.frame) }
@@ -1045,6 +1067,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				...thread.turns[turn],
 				...(at === undefined || thread.turns[turn]?.endedAt !== undefined ? {} : { endedAt: at }),
 				stopReason: update.stopReason,
+				...(update.error ? { error: update.error } : {}),
 				...(update.reason === undefined ? {} : { reason: update.reason }),
 				...(update.result === undefined ? {} : { result: update.result }),
 			},
@@ -1055,6 +1078,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 					liveInputSupported: false,
 					reason: update.reason,
 					result: update.result,
+					activity: undefined,
 					activeToolIds: [],
 					activeReasoningId: undefined,
 					responding: false,

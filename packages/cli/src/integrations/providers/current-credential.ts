@@ -33,6 +33,12 @@ export function createCurrentCredentialReader() {
 						)
 			signal?.throwIfAborted()
 			if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
+				// A sign-in Namzu keeps itself that did not renew has not been withdrawn: the renewal
+				// did not get an answer (offline, a timeout, a server error). Say that, not "sign in again".
+				if (origin !== 'keychain')
+					throw new Error(
+						'Namzu could not renew your Claude sign-in just now. Check your connection and try again.',
+					)
 				throw new CredentialWithdrawnError(
 					'The subscription credential is still expired after renewal. Retry when its owner has refreshed it, or sign in with /login.',
 				)

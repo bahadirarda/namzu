@@ -545,7 +545,7 @@ export interface SubagentRuntimeOptions {
 	 * out a branch since it started. A string captured at startup would hand
 	 * every later sub-agent a confident, stale answer.
 	 */
-	readonly readEnvironment?: (cwd: string) => Promise<string>
+	readonly readEnvironment?: (cwd: string, tools: readonly string[]) => Promise<string>
 	/** Receives the child's session events (lineage-stamped) — for the tree view. */
 	readonly onEvent?: (event: SessionEvent) => void
 	/**
@@ -1066,6 +1066,29 @@ export async function createSubagentRuntime(
 		if (dropped) agentNames.forget(dropped.publicTaskId)
 		conversations.delete(viewId)
 		for (const [taskId, owner] of taskViews) if (owner === viewId) taskViews.delete(taskId)
+	}
+	/**
+	 * Every row id a child turn was given a job owner for. A turn that is bound
+	 * to a named owner does not stop that owner's jobs when it ends, so this
+	 * runtime does: a command handed to the background must not outlive the run
+	 * that started it, nor the session.
+	 */
+	const jobOwnedViews = new Set<string>()
+	const childJobFields = (viewId: string) => {
+		if (!opts.backgroundJobs) return {}
+		jobOwnedViews.add(viewId)
+		return {
+			backgroundJobs: opts.backgroundJobs,
+			backgroundJobOwner: childJobOwner(viewId),
+			// The registry is here so a message can move a running command; a
+			// command past its timeout is still killed, as it was before this
+			// child had a registry at all.
+			backgroundJobAdoptOnTimeout: false,
+		}
+	}
+	const stopChildJobs = (viewId: string): void => {
+		if (!opts.backgroundJobs) return
+		void opts.backgroundJobs.killOwner(childJobOwner(viewId)).catch(() => undefined)
 	}
 	const parents = new Map<TurnId, Promise<ParentRuntime>>()
 	// Status reads must not await another turn's admission. Before a gateway
@@ -1983,16 +2006,7 @@ export async function createSubagentRuntime(
 			// enough, and a message to this child moves it before the message is
 			// queued, so the child reads it at its next turn rather than after
 			// the command returns.
-			...(opts.backgroundJobs
-				? {
-						backgroundJobs: opts.backgroundJobs,
-						backgroundJobOwner: childJobOwner(tracker.viewId),
-						// The registry is here so a message can move a running command;
-						// a command past its timeout is still killed, as it was before
-						// this child had a registry at all.
-						backgroundJobAdoptOnTimeout: false,
-					}
-				: {}),
+			...childJobFields(tracker.viewId),
 			// The parent turn's tool-result screens, so a sub-agent judges a
 			// connected answer the way the turn that asked for the work
 			// does. Without it the child's executor installs the shipped
@@ -2109,11 +2123,13 @@ export async function createSubagentRuntime(
 					tracker.settle(task)
 				},
 				onSettled: (completed) => {
+					stopChildJobs(tracker.viewId)
 					if (retained) retained.task = completed
 					tracker.settle(completed)
 					if (retained?.teammate) teammateSettled(retained, completed)
 				},
 				onFailed: (error) => {
+					stopChildJobs(tracker.viewId)
 					tracker.fail(error)
 					if (retained?.teammate) teammateFailed(retained, error)
 				},
@@ -3731,13 +3747,7 @@ export async function createSubagentRuntime(
 						workspace: { mode: 'shared' },
 						configOverrides: {
 							...owned.config,
-							...(opts.backgroundJobs
-								? {
-										backgroundJobs: opts.backgroundJobs,
-										backgroundJobOwner: childJobOwner(viewId),
-										backgroundJobAdoptOnTimeout: false,
-									}
-								: {}),
+							...childJobFields(viewId),
 							...turnConfigFields(resolveTurnGuards(opts, opts.resolveLimits?.(turnId)), {
 								detectChanges: changeDetectorFor(opts.cwd, {
 									active: opts.sandboxProvider !== undefined,
@@ -3770,11 +3780,13 @@ export async function createSubagentRuntime(
 				if (owned.teammate) teamRunner?.turnStarted(owned.teammate.team, owned.teammate.name)
 				void gateway.waitForTask(task.taskId).then(
 					(result) => {
+						stopChildJobs(viewId)
 						if (owned.task.taskId === result.taskId) owned.task = result
 						tracker.settle(result)
 						if (owned.teammate) teammateSettled(owned, result)
 					},
 					(error) => {
+						stopChildJobs(viewId)
 						tracker.fail(error)
 						if (owned.teammate) teammateFailed(owned, error)
 					},
@@ -4543,6 +4555,8 @@ export async function createSubagentRuntime(
 				[...sessions.values()].map(async (entry) => (await entry.ready).manager.dispose()),
 			)
 			sessions.clear()
+			for (const viewId of jobOwnedViews) stopChildJobs(viewId)
+			jobOwnedViews.clear()
 			for (const conversation of conversations.values()) {
 				if (conversation.dynamic) registry.unregister(conversation.agentId)
 			}
@@ -5005,7 +5019,6 @@ function buildDefinition(
 			// since the parent started, and a sub-agent asserting the stale answer
 			// is worse than one that was never told.
 			const childCwd = options.workingDirectory ?? opts.cwd
-			const environment = opts.readEnvironment ? await opts.readEnvironment(childCwd) : null
 			// AgentManager supplies the actual parent turn before it stamps the child's
 			// own Session ID. All delegated work shares that invoking conversation's
 			// upstream billing session, even after the TUI moves to another one.
@@ -5023,6 +5036,10 @@ function buildDefinition(
 			const resolvedToolsets = webSearch
 				? toolsets.map((ts) => filtered(ts, (tool) => tool.name !== 'web_search'))
 				: toolsets
+			const environment = await opts.readEnvironment?.(
+				childCwd,
+				resolvedToolsets.flatMap((ts) => ts.tools().map((tool) => tool.name)),
+			)
 			return {
 				// Lifecycle hooks name this agent by what it is called, not by the
 				// host class that runs it.

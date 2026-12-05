@@ -15,9 +15,11 @@ import { type IterationContext, awaitDecisionOrAbort } from './context.js'
 function ctxWith(opts: {
 	controller?: AbortController
 	resumeHandler: IterationContext['resumeHandler']
+	log?: unknown
 }): IterationContext {
 	return {
 		abortController: opts.controller,
+		...(opts.log ? { log: opts.log } : {}),
 		resumeHandler: opts.resumeHandler,
 		recorder: { id: 'b076643e-3ff2-4dc9-a900-cd70719be051' as TurnId },
 	} as unknown as IterationContext
@@ -72,6 +74,23 @@ describe('awaitDecisionOrAbort (C12 — cancellable HITL park)', () => {
 		})
 		const decision = await awaitDecisionOrAbort(ctx, REVIEW_REQUEST)
 		expect(decision.action).toBe('reject_tools')
+	})
+
+	it('says why in the log when the resume handler rejects, so a stop nobody asked for has a cause', async () => {
+		const errors: { message: string; attributes: unknown }[] = []
+		const ctx = ctxWith({
+			controller: new AbortController(),
+			log: {
+				error: (message: string, attributes: unknown) => errors.push({ message, attributes }),
+			},
+			resumeHandler: async () => {
+				throw new Error('client said no')
+			},
+		})
+		await awaitDecisionOrAbort(ctx, REVIEW_REQUEST)
+		expect(errors).toHaveLength(1)
+		expect(errors[0]?.message).toContain('approval request failed')
+		expect(JSON.stringify(errors[0]?.attributes)).toContain('client said no')
 	})
 
 	it('fails closed to abort when the resume handler rejects', async () => {

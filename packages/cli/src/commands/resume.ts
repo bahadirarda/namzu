@@ -45,7 +45,61 @@ import {
 	loadResumableConversation,
 } from '../integrations/sessions/store.js'
 
-import { parseConversationId } from './conversation-id.js'
+import { FULL_CONVERSATION_ID, parseConversationId } from './conversation-id.js'
+
+const CONVERSATION_ID = FULL_CONVERSATION_ID
+/** A value made only of what an id is made of: hex digits and dashes. */
+const ID_SHAPED = /^[0-9a-f-]+$/i
+/** The shortest id prefix that is taken as an address. */
+export const MIN_ID_PREFIX = 8
+const MAX_LISTED_CANDIDATES = 10
+
+export type ConversationRefMatch =
+	| { readonly kind: 'one'; readonly id: string }
+	| { readonly kind: 'many'; readonly rows: readonly RecentConversation[] }
+	| { readonly kind: 'none' }
+
+/**
+ * Find the conversations in this folder a short address names: an id prefix of
+ * at least eight characters, or an exact title. Never guesses: the caller
+ * decides what several matches mean.
+ */
+export async function findConversationRef(
+	sessions: CliSessions,
+	value: string,
+): Promise<ConversationRefMatch> {
+	const wanted = value.trim()
+	const prefix = wanted.toLowerCase()
+	const byPrefix = ID_SHAPED.test(prefix) && prefix.length >= MIN_ID_PREFIX
+	const rows = await listRecent(sessions, 1000)
+	const hits = rows.filter((c) => c.title === wanted || (byPrefix && c.id.startsWith(prefix)))
+	const only = hits.length === 1 ? hits[0] : undefined
+	if (only) return { kind: 'one', id: only.id }
+	return hits.length === 0 ? { kind: 'none' } : { kind: 'many', rows: hits }
+}
+
+/** Up to ten of the matches, one per line, for a refusal that lists what it would not guess. */
+export function describeCandidates(rows: readonly RecentConversation[]): string {
+	const lines = rows
+		.slice(0, MAX_LISTED_CANDIDATES)
+		.map((c) => `  ${c.id}  ${JSON.stringify(c.title)}  last active ${c.updatedAt}`)
+	if (rows.length > MAX_LISTED_CANDIDATES)
+		lines.push(`  ... and ${rows.length - MAX_LISTED_CANDIDATES} more`)
+	return lines.join('\n')
+}
+
+/** The refusal for a value that names no conversation: bad shape, or well-formed and absent. */
+function unknownRef(value: string, cwd: string): string {
+	const wanted = value.trim()
+	if (ID_SHAPED.test(wanted) && wanted.length >= MIN_ID_PREFIX)
+		return `No conversation with id ${JSON.stringify(wanted)} in ${cwd}`
+	try {
+		parseConversationId(wanted)
+	} catch (error) {
+		return (error as Error).message
+	}
+	return `No conversation with id ${JSON.stringify(wanted)} in ${cwd}`
+}
 
 export interface ResumeRequest {
 	/** `--continue`: the most recent conversation in this directory. */
@@ -79,6 +133,10 @@ export async function resolveResume(
 				'--continue and --resume ask for different conversations: --continue takes the most recent, --resume takes the one you named. Pass one.',
 		}
 	}
+	const shortAddress = request.sessionId !== null && !CONVERSATION_ID.test(request.sessionId.trim())
+	if (!sessions && shortAddress) {
+		return { kind: 'error', message: unknownRef(request.sessionId as string, cwd) }
+	}
 	if (!sessions) {
 		return {
 			kind: 'error',
@@ -109,7 +167,28 @@ export async function resolveResume(
 		return await load(sessions, latest.id, cwd)
 	}
 
-	const wanted = request.sessionId as string
+	let wanted = request.sessionId as string
+	if (shortAddress && sessions) {
+		let match: ConversationRefMatch
+		try {
+			match = await findConversationRef(sessions, wanted)
+		} catch (err) {
+			return {
+				kind: 'error',
+				message: `conversations in ${cwd} cannot be searched: ${err instanceof Error ? err.message : String(err)}`,
+			}
+		}
+		if (match.kind === 'none') return { kind: 'error', message: unknownRef(wanted, cwd) }
+		if (match.kind === 'many') {
+			return {
+				kind: 'error',
+				message: `${JSON.stringify(wanted.trim())} matches ${match.rows.length} conversations in ${cwd}; none was resumed. Pass the full id of one:\n${describeCandidates(match.rows)}`,
+			}
+		}
+		wanted = match.id
+	} else {
+		wanted = wanted.trim().toLowerCase()
+	}
 	// An exact id is not a request for a row in the recent picker. The previous
 	// implementation searched a 50-row list, so the 51st valid conversation was
 	// reported missing even though its durable record was intact.
@@ -155,15 +234,15 @@ export type TuiResumeOutcome =
 	| { readonly kind: 'picker'; readonly query?: string; readonly pr?: PullRequestFilter }
 	| { readonly kind: 'error'; readonly message: string }
 
-const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 /**
  * Resolve the interactive `--continue` / `--resume [value]`.
  *
  * The rule: no value opens the picker; a value shaped
  * like a conversation id resumes that conversation or fails; any other value
- * resumes the one conversation whose title it matches exactly, and otherwise
- * opens the picker with the value as the search term. `--continue` takes the
+ * resumes the one conversation whose title it matches exactly or whose id it
+ * starts (eight characters at least), and otherwise opens the picker with the
+ * value as the search term. With no terminal to answer a picker, several
+ * matches are refused with the candidates listed. `--continue` takes the
  * most recent conversation in this project and fails when there is none.
  *
  * Unlike `exec`, the picker is a legitimate answer here: a person is looking
@@ -176,6 +255,8 @@ export async function resolveTuiResume(
 		readonly resume: string | true | null
 		/** `--from-pr [value]`: the picker, narrowed to conversations linked to a pull request. */
 		readonly fromPr?: string | true | null
+		/** Whether a person can answer a picker. Defaults to true; an ambiguous value is refused without one. */
+		readonly terminal?: boolean
 	},
 	cwd: string,
 ): Promise<TuiResumeOutcome> {
@@ -218,14 +299,19 @@ export async function resolveTuiResume(
 	const term = (resume as string).trim()
 	if (term === '') return { kind: 'picker' }
 	if (!sessions) return { kind: 'picker', query: term }
-	let recent: RecentConversation[] = []
+	let match: ConversationRefMatch
 	try {
-		recent = await listRecent(sessions, 100)
+		match = await findConversationRef(sessions, term)
 	} catch {
 		// The picker lists the same conversations and reports its own failure.
 		return { kind: 'picker', query: term }
 	}
-	const named = recent.filter((c) => c.title === term)
-	const only = named.length === 1 ? named[0] : undefined
-	return only ? { kind: 'open', sessionId: only.id } : { kind: 'picker', query: term }
+	if (match.kind === 'one') return { kind: 'open', sessionId: match.id }
+	if (match.kind === 'many' && request.terminal === false) {
+		return {
+			kind: 'error',
+			message: `${JSON.stringify(term)} matches ${match.rows.length} conversations in ${cwd}; none was resumed. Pass the full id of one:\n${describeCandidates(match.rows)}`,
+		}
+	}
+	return { kind: 'picker', query: term }
 }

@@ -1,5 +1,12 @@
 # @namzu/google
 
+## 2.0.1
+
+### Patch Changes
+
+- 5f76bfe: Classify errors sent during streaming and preserve the provider's message. Use the retry delay from `RetryInfo` when the response omits `Retry-After`.
+- 5f76bfe: Report credential resolution failures as non-retryable authentication errors and retain the recovery guidance with secrets redacted.
+
 ## 2.0.0
 
 ### Major Changes

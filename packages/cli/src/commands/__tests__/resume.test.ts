@@ -94,14 +94,107 @@ describe('--continue', () => {
 })
 
 describe('--resume <id>', () => {
-	it('reports an invalid id without calling the session store', async () => {
+	it('reports a value that is neither an id, a prefix nor a title without loading anything', async () => {
+		recent()
 		expect(
 			await resolveResume(sessions, { continueLast: false, sessionId: 'nonexist' }, CWD),
 		).toEqual({
 			kind: 'error',
-			message: `No conversation with id "nonexist" in ${CWD}`,
+			message: '"nonexist" is not a conversation ID. Use the full UUID.',
 		})
 		expect(loadResumableConversation).not.toHaveBeenCalled()
+	})
+
+	it('refuses a prefix shorter than eight characters with the existing message', async () => {
+		recent('11de68ce-02f2-49e4-a7e4-7f29355d7aaf')
+		expect(
+			await resolveResume(sessions, { continueLast: false, sessionId: '11de68c' }, CWD),
+		).toEqual({
+			kind: 'error',
+			message: '"11de68c" is not a conversation ID. Use the full UUID.',
+		})
+		expect(loadResumableConversation).not.toHaveBeenCalled()
+	})
+
+	it('resumes the one conversation a unique prefix starts', async () => {
+		recent('11de68ce-02f2-49e4-a7e4-7f29355d7aaf', '16209b19-849b-4d93-a8f9-eca83fa41092')
+		vi.mocked(loadResumableConversation).mockResolvedValue([
+			{ role: 'user', content: 'hi', timestamp: 0 },
+		] as never)
+		const out = await resolveResume(
+			sessions,
+			{ continueLast: false, sessionId: '11DE68CE-02' },
+			CWD,
+		)
+		expect(out).toMatchObject({
+			kind: 'resumed',
+			sessionId: '11de68ce-02f2-49e4-a7e4-7f29355d7aaf',
+		})
+	})
+
+	it('refuses an ambiguous prefix and lists the candidates, resuming none', async () => {
+		recent('11de68ce-02f2-49e4-a7e4-7f29355d7aaf', '11de68ce-aaaa-49e4-a7e4-7f29355d7aaf')
+		const out = await resolveResume(sessions, { continueLast: false, sessionId: '11de68ce' }, CWD)
+		expect(out.kind).toBe('error')
+		const message = out.kind === 'error' ? out.message : ''
+		expect(message).toContain('matches 2 conversations')
+		expect(message).toContain('11de68ce-02f2-49e4-a7e4-7f29355d7aaf')
+		expect(message).toContain('11de68ce-aaaa-49e4-a7e4-7f29355d7aaf')
+		expect(loadResumableConversation).not.toHaveBeenCalled()
+	})
+
+	it('lists at most ten candidates', async () => {
+		recent(
+			...Array.from(
+				{ length: 12 },
+				(_, i) => `11de68ce-${String(i).padStart(4, '0')}-49e4-a7e4-7f29355d7aaf`,
+			),
+		)
+		const out = await resolveResume(sessions, { continueLast: false, sessionId: '11de68ce' }, CWD)
+		const message = out.kind === 'error' ? out.message : ''
+		expect(message.split('\n').filter((l) => l.startsWith('  11de68ce'))).toHaveLength(10)
+		expect(message).toContain('... and 2 more')
+	})
+
+	it('resumes the conversation whose title is exactly the value', async () => {
+		vi.mocked(listRecent).mockResolvedValue([
+			{
+				id: '11de68ce-02f2-49e4-a7e4-7f29355d7aaf' as never,
+				title: 'billing fix',
+				named: true,
+				updatedAt: 'x',
+				count: 2,
+			},
+			{
+				id: '16209b19-849b-4d93-a8f9-eca83fa41092' as never,
+				title: 'other',
+				named: true,
+				updatedAt: 'y',
+				count: 2,
+			},
+		])
+		vi.mocked(loadResumableConversation).mockResolvedValue([
+			{ role: 'user', content: 'hi', timestamp: 0 },
+		] as never)
+		const out = await resolveResume(
+			sessions,
+			{ continueLast: false, sessionId: 'billing fix' },
+			CWD,
+		)
+		expect(out).toMatchObject({
+			kind: 'resumed',
+			sessionId: '11de68ce-02f2-49e4-a7e4-7f29355d7aaf',
+		})
+	})
+
+	it('names a well-formed prefix nothing starts as missing', async () => {
+		recent('11de68ce-02f2-49e4-a7e4-7f29355d7aaf')
+		expect(
+			await resolveResume(sessions, { continueLast: false, sessionId: 'deadbeef' }, CWD),
+		).toEqual({
+			kind: 'error',
+			message: `No conversation with id "deadbeef" in ${CWD}`,
+		})
 	})
 
 	it('takes the conversation it was given, not the most recent', async () => {
@@ -277,6 +370,28 @@ describe('interactive --continue / --resume', () => {
 		expect(
 			await resolveTuiResume(sessions, { continueLast: false, resume: 'billing fix' }, CWD),
 		).toEqual({ kind: 'open', sessionId: ID })
+	})
+
+	it('--resume with a unique id prefix opens that conversation', async () => {
+		recent(ID, '16209b19-849b-4d93-a8f9-eca83fa41092')
+		expect(
+			await resolveTuiResume(sessions, { continueLast: false, resume: ID.slice(0, 10) }, CWD),
+		).toEqual({ kind: 'open', sessionId: ID })
+	})
+
+	it('--resume with an ambiguous prefix opens the picker with a terminal, refuses without one', async () => {
+		recent(ID, `${ID.slice(0, 12)}ffff-49e4-a7e4-7f29355d7aaf`)
+		const prefix = ID.slice(0, 10)
+		expect(await resolveTuiResume(sessions, { continueLast: false, resume: prefix }, CWD)).toEqual({
+			kind: 'picker',
+			query: prefix,
+		})
+		const out = await resolveTuiResume(
+			sessions,
+			{ continueLast: false, resume: prefix, terminal: false },
+			CWD,
+		)
+		expect(out).toMatchObject({ kind: 'error', message: expect.stringContaining(ID) })
 	})
 
 	it('--resume with an ambiguous or unknown title opens the picker with that search', async () => {

@@ -42,8 +42,9 @@ registerMock()
 
 /**
  * Creating or deleting a top-level entry of the home folder or the filesystem
- * root is a question in every mode, `bypass` included, and a refusal when
- * nobody can be asked. Inside an existing top-level folder nothing changes.
+ * root is a question in every mode but `bypass` (which answers it itself, see
+ * bypass-runs-what-it-does-not-keep.test.ts), and a refusal when nobody can be
+ * asked. Inside an existing top-level folder nothing changes.
  * The home folder is a temporary one (`HOME`), so no real folder is touched.
  */
 
@@ -130,9 +131,9 @@ describe('a shell line that creates or deletes a top-level entry of the home fol
 		['mv an existing folder away', 'mv ~/olddir ~/projects/x/'],
 		['mv into a new top-level name', 'mv ~/projects/x/a ~/moved'],
 		['cp into a new top-level name', 'cp -r ~/projects/x ~/copy'],
-	])('is asked about in bypass mode: %s', async (_name, command) => {
+	])('is asked about in auto mode: %s', async (_name, command) => {
 		const prompt = reject()
-		await run({ tool: 'bash', args: { command }, prompt })
+		await run({ tool: 'bash', args: { command }, mode: 'auto', prompt })
 		expect(prompt).toHaveBeenCalledTimes(1)
 		expect(
 			prompt.mock.calls[0]?.[0].toolCalls[0]?.escalation?.protectedPaths?.length,
@@ -147,13 +148,17 @@ describe('a shell line that creates or deletes a top-level entry of the home fol
 		'is asked about from a working folder that is the home folder, relative: %s',
 		async (command) => {
 			const prompt = reject()
-			await run({ tool: 'bash', args: { command }, cwd: home, prompt })
+			await run({ tool: 'bash', args: { command }, cwd: home, mode: 'auto', prompt })
 			expect(prompt).toHaveBeenCalledTimes(1)
 		},
 	)
 
 	it('is refused with nobody to ask, and nothing runs', async () => {
-		const { text } = await run({ tool: 'bash', args: { command: 'mkdir ~/newthing' } })
+		const { text } = await run({
+			tool: 'bash',
+			args: { command: 'mkdir ~/newthing' },
+			mode: 'auto',
+		})
 		expect(text).toContain(PROTECTED_PATH_UNATTENDED_REFUSAL)
 		expect(text).toContain('top-level entry')
 		expect(existsSync(join(home, 'newthing'))).toBe(false)
@@ -222,6 +227,7 @@ describe('a file tool that creates a top-level entry of the home folder', () => 
 			tool: 'write',
 			args: { path: join(home, 'new.txt'), content: 'x' },
 			cwd: home,
+			mode: 'auto',
 			prompt,
 		})
 		expect(prompt).toHaveBeenCalledTimes(1)
@@ -230,7 +236,13 @@ describe('a file tool that creates a top-level entry of the home folder', () => 
 
 	it('is asked about with a relative path from a home working folder', async () => {
 		const prompt = reject()
-		await run({ tool: 'write', args: { path: 'new.txt', content: 'x' }, cwd: home, prompt })
+		await run({
+			tool: 'write',
+			args: { path: 'new.txt', content: 'x' },
+			cwd: home,
+			mode: 'auto',
+			prompt,
+		})
 		expect(prompt).toHaveBeenCalledTimes(1)
 	})
 
@@ -239,6 +251,7 @@ describe('a file tool that creates a top-level entry of the home folder', () => 
 			tool: 'write',
 			args: { path: 'new.txt', content: 'x' },
 			cwd: home,
+			mode: 'auto',
 		})
 		expect(text).toContain(PROTECTED_PATH_UNATTENDED_REFUSAL)
 		expect(existsSync(join(home, 'new.txt'))).toBe(false)
@@ -257,15 +270,25 @@ describe('a file tool that creates a top-level entry of the home folder', () => 
 })
 
 describe('a shell line that creates a top-level entry of the filesystem root', () => {
-	it('is asked about, even in bypass mode', async () => {
+	it('is asked about in auto mode', async () => {
 		const prompt = reject()
-		await run({ tool: 'bash', args: { command: 'mkdir /namzu-top-level-test' }, prompt })
+		await run({
+			tool: 'bash',
+			args: { command: 'mkdir /namzu-top-level-test' },
+			mode: 'auto',
+			prompt,
+		})
 		expect(prompt).toHaveBeenCalledTimes(1)
 	})
 
 	it('is asked about for a new file at the root', async () => {
 		const prompt = reject()
-		await run({ tool: 'bash', args: { command: 'echo x > /namzu-top-level-test.txt' }, prompt })
+		await run({
+			tool: 'bash',
+			args: { command: 'echo x > /namzu-top-level-test.txt' },
+			mode: 'auto',
+			prompt,
+		})
 		expect(prompt).toHaveBeenCalledTimes(1)
 	})
 

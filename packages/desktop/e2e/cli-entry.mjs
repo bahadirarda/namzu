@@ -57,6 +57,10 @@ if (process.env.NAMZU_E2E_HANDOFF_WINDOW === "pane") {
 
 // A flow about time (an idle conversation, an expiry) moves the engine's clock with a preload of its
 // own, named here, instead of waiting. Nothing else changes; without the variable the clock is real.
+// A flow about a restart whose first read of a stored credential fails: the file is read at a bad
+// moment (a lock, a scan) and the sign-in looks missing. Named here, it fails the first reads of
+// that file in this process and then lets them through.
+if (process.env.NAMZU_E2E_FS_PRELOAD) createRequire(import.meta.url)(process.env.NAMZU_E2E_FS_PRELOAD);
 if (process.env.NAMZU_E2E_CLOCK_PRELOAD) createRequire(import.meta.url)(process.env.NAMZU_E2E_CLOCK_PRELOAD);
 // A flow that needs a Pal computer on a machine with no container engine asks for a stand-in:
 // the optional sandbox package is answered by a small module whose guest is a recorder. Nothing
@@ -127,6 +131,22 @@ if (hang) {
 			hung = true;
 			unlinkSync(hang);
 			return true;
+		}
+		return emit(event, ...args);
+	};
+}
+// A flow can withdraw the chosen route between a catalogue read and model selection.
+const withdrawRoute = process.env.NAMZU_E2E_WITHDRAW_ROUTE_FILE;
+if (withdrawRoute) {
+	const emit = process.stdin.emit.bind(process.stdin);
+	process.stdin.emit = (event, ...args) => {
+		if (event === "data" && existsSync(withdrawRoute)) {
+			const text = String(args[0]);
+			const refused = text.replace(
+				/("method":"namzu\/providers\/select","params":\{[^\n]*?"provider":)"[^"]*"/g,
+				'$1"withdrawn-provider"',
+			);
+			if (refused !== text) args[0] = Buffer.isBuffer(args[0]) ? Buffer.from(refused) : refused;
 		}
 		return emit(event, ...args);
 	};

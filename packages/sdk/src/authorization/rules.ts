@@ -23,6 +23,12 @@ export interface EvaluateRuleOptions {
 	 * caller with no manager to ask.
 	 */
 	readonly toolSource?: ToolSourceRef
+	/**
+	 * The review mode the turn is decided under (`bypass`, `prompt`, ...), when
+	 * the caller knows it. The dangerous-command floor reads it: in `bypass` it
+	 * keeps only the irreversible removals.
+	 */
+	readonly reviewMode?: string
 }
 
 /**
@@ -121,6 +127,11 @@ export function evaluateRule(
 				strict: rule.strict === true,
 			})
 			if (finding === undefined) return null
+			// In bypass the person chose to run without being asked: only the
+			// irreversible removals stay refused, and nothing here is a question.
+			if (options.reviewMode === 'bypass') {
+				return finding.tier === 'stop' && finding.kind === 'removal' ? 'deny' : null
+			}
 			// A `stop` is refused in every mode. An `ask` is a question: the gate
 			// answers `review`, which the modes that ask put to the person and
 			// bypass and auto lift like any other.
@@ -273,6 +284,7 @@ export function evaluateRule(
 					toolInput,
 					toolDef,
 					commandDialect: dialect,
+					...(options.reviewMode !== undefined ? { reviewMode: options.reviewMode } : {}),
 				})
 			} catch {
 				return 'deny'

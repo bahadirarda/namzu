@@ -19,7 +19,7 @@
 
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { parseConversationId } from './conversation-id.js'
+import { FULL_CONVERSATION_ID, parseConversationId } from './conversation-id.js'
 
 import { DEFAULT_GATE_MAX_RETRIES, createCommandGate } from '@namzu/sdk'
 import type { AccountRegistry, ReasoningEffort, ReviewAnswer } from '@namzu/sdk'
@@ -274,6 +274,22 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 		}
 		return false
 	}
+	const takeNonBlank = (
+		a: string,
+		name: string,
+		set: (v: string) => void,
+		i: { v: number },
+	): boolean =>
+		take(
+			a,
+			name,
+			(value) => {
+				const trimmedValue = value.trim()
+				if (!trimmedValue) throw new ExecFlagUsageError(`--${name} takes a non-empty value`)
+				set(trimmedValue)
+			},
+			i,
+		)
 	const trimmed = (assign: (v: string | null) => void) => (v: string) => assign(v.trim() || null)
 	for (const idx = { v: 0 }; idx.v < rawArgs.length; idx.v++) {
 		const a = rawArgs[idx.v]
@@ -334,23 +350,23 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			break
 		}
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'cwd',
-				trimmed((v) => {
+				(v) => {
 					out.cwd = v
-				}),
+				},
 				idx,
 			)
 		)
 			continue
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'permission-mode',
-				trimmed((v) => {
+				(v) => {
 					out.permissionMode = v
-				}),
+				},
 				idx,
 			)
 		)
@@ -491,12 +507,12 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 			continue
 		}
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'output-schema',
-				trimmed((v) => {
+				(v) => {
 					out.outputSchema = v
-				}),
+				},
 				idx,
 			)
 		)
@@ -527,11 +543,11 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 		)
 			continue
 		if (
-			take(
-				a === '-r' ? '--resume' : a,
+			takeNonBlank(
+				a === '-r' || a.startsWith('-r=') ? `--resume${a.slice(2)}` : a,
 				'resume',
 				(value) => {
-					out.resume = value.trim()
+					out.resume = value
 				},
 				idx,
 			)
@@ -549,23 +565,23 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 		)
 			continue
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'model',
-				trimmed((v) => {
+				(v) => {
 					out.model = v
-				}),
+				},
 				idx,
 			)
 		)
 			continue
 		if (
-			take(
+			takeNonBlank(
 				a,
 				'provider',
-				trimmed((v) => {
+				(v) => {
 					out.provider = v
-				}),
+				},
 				idx,
 			)
 		)
@@ -646,7 +662,10 @@ export function parseExecFlags(rawArgs: readonly string[]): ExecFlags {
 	if (out.inputFormat === 'stream-json' && !out.json) {
 		throw new Error('--input-format stream-json requires --json or --output-format stream-json')
 	}
-	if (out.resume !== null && !out.json) out.resume = parseConversationId(out.resume)
+	// A full id is checked here, before anything opens. Anything else may be an
+	// id prefix or a title, which only the conversation store can answer.
+	if (out.resume !== null && !out.json && FULL_CONVERSATION_ID.test(out.resume.trim()))
+		out.resume = parseConversationId(out.resume.trim())
 	return out
 }
 
@@ -687,6 +706,7 @@ export function resolveWorkingDirectory(raw: string | null): { cwd: string } | {
 export function resolveAddDirs(
 	raw: readonly string[],
 	cwd: string,
+	launchCwd = process.cwd(),
 ): { dirs: string[] } | { error: string } {
 	const dirs: string[] = []
 	let realCwd: string
@@ -696,7 +716,7 @@ export function resolveAddDirs(
 		realCwd = resolve(cwd)
 	}
 	for (const entry of raw) {
-		const absolute = resolve(process.cwd(), entry)
+		const absolute = resolve(launchCwd, entry)
 		let real: string
 		try {
 			if (!statSync(absolute).isDirectory())
@@ -931,6 +951,7 @@ export function launchMcpServers(
 	strict = false,
 	refuseLaunchSources = false,
 	strictConfig = false,
+	launchCwd = process.cwd(),
 ): { readonly servers: McpServersConfig | undefined } | { readonly error: string } {
 	if (refuseLaunchSources && files.length > 0)
 		return { error: '--mcp-config is turned off by your organization settings.' }
@@ -946,7 +967,7 @@ export function launchMcpServers(
 			servers: mergeLaunchMcpServers(
 				strict ? undefined : configured,
 				files,
-				(file) => resolve(process.cwd(), file),
+				(file) => resolve(launchCwd, file),
 				strictConfig,
 			),
 		}

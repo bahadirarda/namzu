@@ -34,7 +34,7 @@ import {
  * Two floors and one boundary, through `query()`:
  *
  * - a write to a protected path (a git hook, a shell rc file, editor or tool
- *   configuration, the project's `.namzu`) is a question in every mode, `auto`
+ *   configuration, the project's `.namzu`) is a question in every mode but `bypass`, `auto`
  *   and a rule that allows the tool included, and a refusal with nobody to ask;
  * - a shell line that removes something catastrophic is the same, whatever
  *   order its flags are in;
@@ -476,14 +476,14 @@ describe('a shell line that names a path outside the roots', () => {
 
 describe('carried bash cwd authorization', () => {
 	it.skipIf(process.platform === 'win32')(
-		'refuses a relative protected write from the carried cwd even in bypass',
+		'refuses a relative protected write from the carried cwd when nobody can be asked',
 		async () => {
 			const cwd = await project()
 			const carriedDirectory = join(cwd, '.git', 'hooks')
 			const result = await runCall({
 				tool: 'bash',
 				args: { command: 'echo planted > pre-commit' },
-				mode: 'bypass',
+				mode: 'auto',
 				cwd,
 				carriedDirectory,
 			})
@@ -564,7 +564,8 @@ describe('a write to a folder skills, agents or commands load from', () => {
 
 describe('a write into an added directory that is itself protected', () => {
 	const kinds = ['.namzu', '.git', '.vscode', '.ssh'] as const
-	const modes: readonly ReviewMode[] = ['prompt', 'accept-edits', 'bypass']
+	// `bypass` is not here: it answers a protected write itself (bypass-runs-what-it-does-not-keep.test.ts).
+	const modes: readonly ReviewMode[] = ['prompt', 'accept-edits']
 
 	for (const kind of kinds) {
 		for (const mode of modes) {

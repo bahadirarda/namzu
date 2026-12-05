@@ -320,6 +320,20 @@ export interface ToolCallSummary {
 		 */
 		askRule?: true
 		/**
+		 * The review came from a default the host supplied when the person wrote no
+		 * rule for the call (`ArgumentPattern.fallback`), so it is an {@link askRule}
+		 * only for the modes that keep every question; `bypass` lifts it.
+		 */
+		defaultAsk?: true
+		/**
+		 * The dangerous-command floor found that this call brings software onto the machine
+		 * and runs it (an install, an installer, a download that is run). `prompt` and
+		 * `accept-edits` ask about it every time: no remembered "approve all", rule, grant or
+		 * skill answers it. Unlike {@link askRule}, `bypass`, `classify` and the unattended mode
+		 * lift it, as they lift any other question of the floor.
+		 */
+		installs?: true
+		/**
 		 * How wide the `allow` rule that settled this call is. `tool` means the
 		 * rule names the whole tool, a category, a tier or a source, or its
 		 * pattern matches every input; `pattern` means it matches some inputs

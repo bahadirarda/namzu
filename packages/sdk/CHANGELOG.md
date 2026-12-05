@@ -1,5 +1,60 @@
 # Changelog
 
+## 77.1.0
+
+### Minor Changes
+
+- d123dd0: `bypass` (`--dangerously-skip-permissions`, Full access in Desktop) now runs what the other modes ask about or refuse, and keeps only what you wrote and what cannot be undone. Before, it still asked about a write to a protected path, leaving the sandbox and a top-level folder of your home, and still refused a file system made on a device, a raw device write, a fork bomb, a world-writable root and a command line that runs `namzu send`.
+
+  What `bypass` now lets through without a question and without a refusal: a write to a protected path (a git hook, a shell rc file, editor or tool configuration, the project's `.namzu` folder); creating or deleting a top-level entry of the home folder or the filesystem root; leaving the sandbox (`dangerously_disable_sandbox`, confirmed by the mode, also when nobody can be asked); the first look at the screen in a session; a site you did not list under `browser.sites` (the default `*: ask`); `mkfs`, `dd` onto a device, a fork bomb, `chmod 777 /`; and a command line that runs `namzu send`, `namzu mcp approve` or `namzu acp --desktop`. A send from inside a session is still refused when `namzu send` runs, by the session marker and process ancestry, in every mode.
+
+  What still stops in `bypass`: a `deny` rule (including a `deny` under `browser.sites`) and a hook that denies; an `ask` rule or a hook's `ask` you wrote, and a `*: ask` you wrote under `browser.sites`; the irreversible removals of the file system root, the home folder and a top-level directory; a catastrophic removal (asked; refused when nobody can be asked); a call whose safety checks did not finish; a tool's own `requiresApproval` (a plan for you to approve, a command marked confirm, a change of the engine's own settings, a message to a Pal); and the settings you wrote to keep something shut (`permissions.outsideRoot: refuse`, `sandbox.allowEscape: false`, `permissions.disableBypassMode`). `prompt`, `accept-edits`, `plan`, `strict` and `auto` are unchanged.
+
+  For SDK hosts: the authorization gate now reads the review mode a turn is decided under (`ToolCallContext.reviewMode`, `AuthorizationPredicateCall.reviewMode`; the approval policy's name, so name yours `bypass` for the mode that runs without asking). A turn whose approval policy is not named `bypass` behaves as before. New fields: `ToolCallSummary.authorization.defaultAsk` (a question the host supplied as a default), the `argument_pattern` rule's `fallback` (set it on a default review rule so `bypass` can answer it), `DangerousFinding.kind: 'removal'`, and `mustAskPerson(call, mode)`. To keep the old strictness in a host, do not name its policy `bypass`.
+
+## 77.0.0
+
+### Major Changes
+
+- 5f76bfe: A `tools/call` that a 2026-07-28 tool server answers with a task no longer holds the turn open. The task is registered in the background job registry before the call returns, so nothing waits inside the call and the call's deadline no longer cancels the server's work. The model is told the task's result through the job's exit notice (or reads it with `job`), and stopping the job sends `tasks/cancel`.
+
+  **Breaking.** The MCP adapter and the CLI change what a task-answering call returns: the completed tool result becomes the id of a background job whose result arrives later. A host that reads the result from the call itself must set `tasks: "inline"` on that server entry, or `NAMZU_MCP_TASKS=inline` for every server, to keep the previous behaviour. A caller of `MCPClient.callTool` that passes no `onTask` is unaffected: it still waits inside the call.
+
+  - `BackgroundJobRegistry.registerExternal`, and `startExternal` on an owner-bound `BackgroundJobRegistryRef`, hold work the host runs itself with the same id, output, exit notice and owner teardown as a process job.
+  - `MCPRequestOptions.onTask` and `MCPIssuedTask` let a host take a task the server issued, follow it under its own signal, and cancel it.
+  - To keep the in-call wait, set `tasks: "inline"` on a server entry, `MCPClientConfig.tasks: "inline"` for one client, or `NAMZU_MCP_TASKS=inline` for every server. `tasks: false` still declares no tasks extension, so a server never returns a task.
+
+### Minor Changes
+
+- 5f76bfe: Browser actions return the type and message of a pending page dialog so the model can answer it directly. Action effects report input dispatch, navigation commits and whether the page is paused, quiet or still changing.
+- 036a558: After you allow clicking and typing in an open browser window, Namzu now acts in that window by computer use when its browser tool is not attached to it, instead of refusing and sending you to Settings. Loading the browser tools no longer loses which window you meant. The grant is now per window (the approval card names it) rather than per browser. `createComputerUseTool` gains an optional `browserAttachedToWindow` check; when a host reports the browser tool is attached to that window, the tool points to the browser tool. No action is required to upgrade.
+- 5f76bfe: Window-input verdicts can include a tree observation sequence. When the final
+  batch step verifies an effect through its window tree, the tool can reuse that
+  tree for the diff and still report newly opened windows.
+- 5f76bfe: Pick a model in Desktop while a reply runs. The pick is saved for the next message and stays visible if the engine cannot apply it. The model settings response now advertises supported speed tiers and their cost, so Desktop can offer them before you send.
+- 5f76bfe: Expand completed searches to open a sample of matching files. Tool result images can be opened, copied and retried from their rows. SDK hosts can use the optional search sample and image descriptors on completed tool calls when they want to show these result views.
+- 5f76bfe: `BaseAgentConfig` gains optional `backgroundJobs` and `backgroundJobOwner`, and `QueryAgent` forwards both to the turn, so a delegated run can be given the host's job registry under the owner the host names.
+
+  A message sent to a running sub-agent now hands that agent's open foreground command to the background first: the command keeps running as a job instead of holding the message until it returns, and the agent reads the message at its next turn. The `send_message` reply says the command was moved, not stopped; a message to an agent with no command open behaves as before.
+
+  A command a sub-agent hands to the background belongs to that agent: it is stopped when the agent's run ends or the session closes, and the agent's own turn hears when it exits. Sub-agent commands that run past their time limit can now continue as jobs the same way, instead of being killed.
+
+### Patch Changes
+
+- 717f6bf: In `prompt` and `accept-edits`, a command that installs software or downloads a file and runs it is now asked about every time. Before, one "Allow for this conversation" (Desktop) or "approve all" (terminal) on any earlier command let a later web search, download, `chmod +x` and run, or a `pip install`, `npm install` or `winget install`, go through with no question; a saved `pip install *` rule did the same for any package. The dangerous-command floor, which is read before every rule, now marks these calls (`DangerousFinding.kind: 'install'`, `ToolCallSummary.authorization.installs`), and `mustAskPerson` treats the mark like a rule's ask, so no remembered answer, rule, whole-shell allow or skill `allowed-tools` covers it and the card carries `alwaysAsk`. Covered: package-manager installs and installers (pip, npm, pnpm, yarn, cargo, go, winget, choco, scoop, brew, apt, msiexec and the rest), a download that is run in the same line, a download of a file that is not plainly data, the next call that runs a file an earlier call downloaded, PowerShell and `cmd` lines, `-EncodedCommand`, here-documents and inline Python or Node scripts. `bypass`, `auto` and unattended runs lift it like any other question of the floor; `plan` and `strict` refuse it as they refuse any call that would prompt.
+
+  What changes for you: an allow rule you wrote for an install (`pip install *`, `npm install *`) no longer silences the question in `prompt` and `accept-edits`; to run installs unasked, use `bypass`, `auto` or an unattended run. A remembered "don't ask again" for a command that starts with an interpreter or launcher (`python`, `node`, `npx`, `uvx`, `start`) or a program named by a path is now the exact command, not a `<word> <word> *` prefix.
+
+- 5f76bfe: Browser-window approval now distinguishes a question Desktop could not show from a person's refusal. The assistant points to the browser-window approval card and can retry the request on a later turn.
+- 5f76bfe: Skip the decision model when `ui_do` finds a unique exact control name, and resolve the chosen ref through the usual delivery checks. The CLI can rank a lone exact match locally. Pal guidance asks for a fresh control tree when available and a screenshot when the task needs pixels.
+- e8bcc00: A reply that Namzu's engine ends as stopped while nobody pressed Stop no longer reads "Stopped." with no answer. Desktop shows "Namzu stopped this reply by itself; nothing you did caused it", keeps the conversation, and records an `unasked-stop` diagnostic; "Stopped." stays for a stop you, the working pill, your voice or Send now asked for. The SDK writes an error line to the log when an approval request fails and so stops a turn, so such a stop has a named cause. Nothing a caller does has to change.
+- 5f76bfe: Show how to supply missing insert text in `edit` and recover unambiguous insert calls with a misplaced text field so read-only targets report a permission error. Include the failure reason in the final `exec --json` result when a turn stops without an answer and no output schema was requested.
+- 5f76bfe: Send WebSocket close code 1009 when a monitor receives an oversized frame. Make SDK and CLI test fixtures portable across macOS and Linux.
+- 5f76bfe: Preserve line endings when `edit` deletes a line suffix. Whole-line deletions remove their trailing line ending, `replace_all` deletes every match, and single deletions reject ambiguous text.
+- 5f76bfe: When `edit` or `notebook_edit` refuses a file because it is not UTF-8 (a UTF-16 or UTF-32 body, or an invalid byte sequence), the message now names the file and points at `bash` for a conversion such as `iconv -f UTF-16 -t UTF-8`, and the file is left untouched. No file that could be edited before is refused now, so nothing needs changing on upgrade; code that matched the old "not readable as text" wording for these two tools should match `is not UTF-8 text` instead.
+- 5f76bfe: Report stdio MCP startup failures as soon as the transport detects a closed pipe, even if the process can still accept input.
+- 5f76bfe: Fix native macOS `mktemp`, `mktemp -d` and `mktemp -t` under Seatbelt. The sandbox policy allows generated names in the current user's system temporary directory without changing the SDK API. Commands own cleanup for results placed there. Use a template under the default `TMPDIR` for automatic cleanup.
+
 ## 76.0.0
 
 ### Major Changes
