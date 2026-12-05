@@ -207,7 +207,9 @@ requires the matched text to be unique before extending the span.
 `edit` and `write` treat every file as text, so for a path ending in `.ipynb` (any letter case) the body about to be
 written is checked first: it must parse as JSON and be an object with a `cells` list, a numeric `nbformat` and a
 `metadata` object, and every cell needs a `cell_type` of `code`, `markdown` or `raw` and a `source` that is a string or
-a list of strings. A notebook in a format before 4 keeps its cells inside `worksheets`, so for those only the envelope
+a list of strings. A cell's fields must also suit its type: a `code` cell cannot carry `attachments`, and a `markdown`
+or `raw` cell cannot carry `outputs` or `execution_count`, so a type change that keeps the old type's fields is refused
+and named. A notebook in a format before 4 keeps its cells inside `worksheets`, so for those only the envelope
 is checked (`nbformat`, `metadata`, a `worksheets` list). A body that fails is refused with `Not written: <path> is a
 notebook, and after this change it would no longer open because <reason>. ... The file is unchanged.` When the file
 on disk already failed the check, `edit` says so instead (`... a notebook that already does not open ...`): such a file

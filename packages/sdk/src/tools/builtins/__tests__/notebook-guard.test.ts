@@ -205,6 +205,67 @@ describe('notebook-safe edits', () => {
 		)
 	})
 
+	it('refuses a change from a markdown cell to code while it keeps attachments, writing nothing', async () => {
+		const body = `${JSON.stringify(
+			{
+				cells: [
+					{
+						cell_type: 'markdown',
+						source: 'a pasted picture',
+						metadata: {},
+						attachments: { 'a.png': { 'image/png': 'AAAA' } },
+					},
+				],
+				metadata: {},
+				nbformat: 4,
+				nbformat_minor: 5,
+			},
+			null,
+			1,
+		)}\n`
+		const { dir, path } = scratch('a.ipynb', body)
+		const result = await EditTool.execute(
+			{ path, old_string: '"cell_type": "markdown"', new_string: '"cell_type": "code"' },
+			ctx(dir),
+		)
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('cell 0 is a code cell')
+		expect(result.error).toContain('cannot have "attachments"')
+		expect(result.error).toContain('The file is unchanged')
+		expect(readFileSync(path, 'utf-8')).toBe(body)
+	})
+
+	it('refuses a change from a code cell to markdown while it keeps outputs, writing nothing', async () => {
+		const body = `${JSON.stringify(
+			{
+				cells: [
+					{
+						cell_type: 'code',
+						source: ['print("hi")\n'],
+						metadata: {},
+						execution_count: 1,
+						outputs: [{ output_type: 'stream', name: 'stdout', text: ['hi\n'] }],
+					},
+				],
+				metadata: {},
+				nbformat: 4,
+				nbformat_minor: 5,
+			},
+			null,
+			1,
+		)}\n`
+		const { dir, path } = scratch('a.ipynb', body)
+		const result = await EditTool.execute(
+			{ path, old_string: '"cell_type": "code"', new_string: '"cell_type": "markdown"' },
+			ctx(dir),
+		)
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('cell 0 is a markdown cell')
+		expect(result.error).toContain('"outputs"')
+		expect(result.error).toContain('"execution_count"')
+		expect(readFileSync(path, 'utf-8')).toBe(body)
+	})
+
 	it('says so when the notebook was already broken, instead of asking to keep a structure it never had', async () => {
 		const broken = '{"cells": [], "nbformat": 4'
 		const { dir, path } = scratch('broken.ipynb', broken)

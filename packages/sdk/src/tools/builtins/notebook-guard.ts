@@ -35,6 +35,18 @@ function shapeProblem(parsed: unknown): string | undefined {
 			typeof source === 'string' ||
 			(Array.isArray(source) && source.every((line) => typeof line === 'string'))
 		if (!sourceOk) return `cell ${index} needs a "source" that is a string or a list of strings`
+		// Fields belong to one type: a type change can leave a field the new type forbids,
+		// which is what makes notebook programs refuse a body the envelope check accepted.
+		if (cell.cell_type === 'code') {
+			if (cell.attachments !== undefined) {
+				return `cell ${index} is a code cell and cannot have "attachments", which only markdown and raw cells have`
+			}
+			continue
+		}
+		const forbidden = ['outputs', 'execution_count'].filter((field) => cell[field] !== undefined)
+		if (forbidden.length > 0) {
+			return `cell ${index} is a ${cell.cell_type} cell and cannot have "${forbidden.join('" or "')}", which only a code cell has`
+		}
 	}
 	return undefined
 }
