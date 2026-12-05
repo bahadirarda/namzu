@@ -1,5 +1,18 @@
 # @namzu/desktop
 
+## 0.8.32
+
+### Patch Changes
+
+- b4ff0f5: The composer's speed choice is now a lightning-bolt button just before the model name, shown only where the model offers a faster speed. It opens Standard, Fast and Ultrafast (where offered) with the cost of each and a check on the one in use. The model menu no longer has a Speed section. The choice still applies to your next message.
+
+  The model menu's rows are as they were before, with the name, its line, the check and the shortcut number and no favourite or hide buttons. Favouriting and hiding a model are now in **Manage models**, which lists the models with a star and a hide button each.
+
+- 24baa67: A turn's plan now shows as one card at the top of the turn: a check for done steps, a spinner on the working step (in its present-tense wording), dashed circles for waiting steps, muted text for all but the working step. The card stays after the turn ends with its final states, and the plan is no longer repeated inside the work block. Nothing to do on upgrade.
+- 32d291f: A slow engine no longer shows the red "Namzu did not answer" banner in Desktop. A request that takes over 30 seconds shows a quiet "Still working on it" notice and is still answered; an engine that says nothing for two minutes is restarted and reconnected by the app, and the conversation continues. On Windows, a settings save waits for its permission checks at most 6 seconds in all (3 per helper program) and no longer re-checks a folder it already could not narrow, and ending a tool's process tree waits at most 5 seconds. Desktop also says plainly when `NAMZU_HOME` was changed in Windows after the app started. No change is needed from callers.
+- Updated dependencies [32d291f]
+  - @namzu/sdk@77.2.1
+
 ## 0.8.31
 
 ### Patch Changes
