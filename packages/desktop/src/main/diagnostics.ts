@@ -30,6 +30,7 @@ const EVENTS = {
 	cli_stderr: 'Desktop CLI wrote diagnostic output',
 	cli_notice: 'Desktop CLI reported an unavailable capability',
 	cli_request_failed: 'Desktop CLI request failed',
+	cli_request_slow: 'Desktop CLI request is slow',
 	engine_timing: 'Desktop engine start timings',
 	engine_resolve: 'Desktop engine chosen and its files checked',
 	cli_turn_failed: 'Desktop CLI turn failed',
@@ -422,7 +423,10 @@ export function desktopFailure(
 			reason = 'storage-permission-denied'
 		else if (/credential|unauthorized|authentication|invalid api key|\b401\b/i.test(message))
 			reason = 'authentication-failed'
-		else if (/did not answer|timeout|timed out/i.test(message)) reason = 'request-timeout'
+		else if (
+			/did not answer|stopped responding|taking longer than usual|timeout|timed out/i.test(message)
+		)
+			reason = 'request-timeout'
 		else if (
 			/invalid (?:Namzu )?protocol (?:response|frame)|oversized (?:Namzu )?protocol frame|more data than it could handle|reply it couldn’t read|malformed (?:JSON|protocol)|JSON (?:parse|parsing) (?:error|failed)|parsing JSON (?:failed|error)|(?:not valid|invalid) JSON|(?:Unexpected token|Unexpected end|Expected property name|Expected .*delimiter).*JSON/i.test(
 				message,

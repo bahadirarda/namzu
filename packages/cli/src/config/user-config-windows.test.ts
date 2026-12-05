@@ -97,6 +97,46 @@ describe('the user config write on Windows', () => {
 		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
 	})
 
+	it('does not ask Windows again about a folder it already refused, save after save', () => {
+		const dir = home()
+		const file = join(dir, 'config.yaml')
+		let calls = 0
+		const refuse = io({
+			restrict: () => {
+				calls += 1
+				throw new CredentialStoreError('the folder grants Users (BU) access')
+			},
+		})
+		writePrivateUserConfigWith(file, doc(), refuse)
+		const first = calls
+		writePrivateUserConfigWith(file, doc(), refuse)
+		expect(first).toBe(1)
+		expect(calls).toBe(first)
+		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
+	})
+
+	it('stops asking Windows once a save has spent its time, and still saves', () => {
+		vi.useFakeTimers()
+		try {
+			const dir = home()
+			const file = join(dir, 'config.yaml')
+			let calls = 0
+			const slow = io({
+				restrict: () => {
+					calls += 1
+					// Each answer took longer than the whole budget of a save.
+					vi.setSystemTime(Date.now() + 7_000)
+					throw new CredentialStoreError('icacls.exe timed out', { transient: true })
+				},
+			})
+			writePrivateUserConfigWith(file, doc(), slow)
+			expect(calls).toBe(1)
+			expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
 	it('saves when the file itself cannot be made private', () => {
 		const dir = home()
 		const file = join(dir, 'config.yaml')

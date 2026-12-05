@@ -667,6 +667,13 @@
 	height: 1px;
 	background: var(--border);
 }
+/* More sits outside the padded list, so it takes the menu's own padding to line up with the
+   rows above it and keep clear of the popup's bottom edge. */
+.model-picker-more {
+	width: calc(100% - 2 * var(--menu-padding));
+	margin-inline: var(--menu-padding);
+	margin-block-end: var(--menu-padding);
+}
 .model-picker-more > span:first-child {
 	/* The words after "More" are cut short instead of setting the menu's width. */
 	flex: 1 1 0;
@@ -752,7 +759,32 @@
 	color: var(--muted-foreground);
 	cursor: default;
 }
+.model-picker-managed-actions {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+}
 .model-picker-managed-row {
 	justify-content: space-between;
 	padding-inline: var(--menu-text-inset);
+}
+
+/* The speed bolt sits before the model name; quiet at rest, in the accent colour while a faster speed is on. */
+.composer-row .model-speed-trigger {
+	color: var(--muted-foreground);
+}
+.model-speed-trigger[data-active] {
+	color: var(--primary);
+}
+.model-speed-popup {
+	width: min(300px, calc(100vw - 16px));
+}
+.model-speed-list {
+	display: flex;
+	flex-direction: column;
+	padding: var(--menu-separator-space);
+}
+.model-speed-row {
+	align-items: flex-start;
 }

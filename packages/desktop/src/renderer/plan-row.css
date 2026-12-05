@@ -91,7 +91,7 @@
 	}
 }
 /*
- * The plan while the turn runs: one box under the person's message, outside the fold. A hairline edge, the page's own
+ * The plan of a turn: one card at the top of it, outside the fold. A hairline edge, the page's own
  * fill, rows on a fixed pitch. When the answer lands the plan folds into the work block (the rules above).
  */
 .plan-box {
@@ -100,27 +100,6 @@
 	border: 1px solid var(--turn-edge);
 	border-radius: var(--turn-plan-radius);
 	background: var(--background);
-}
-.plan-box-title {
-	display: flex;
-	align-items: baseline;
-	justify-content: space-between;
-	gap: 12px;
-	margin: 0 0 4px;
-	font-size: var(--text-interface);
-	line-height: var(--leading-interface);
-	font-weight: var(--weight-control);
-	color: var(--foreground);
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.plan-box-count {
-	flex: none;
-	font-weight: var(--weight-text);
-	color: var(--muted-foreground);
-	font-variant-numeric: tabular-nums;
 }
 .plan-box-steps {
 	display: block;
@@ -139,8 +118,12 @@
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
 }
-.plan-box-steps > li[data-status="completed"] {
+.plan-box-steps > li[data-status="completed"],
+.plan-box-steps > li[data-status="pending"] {
 	color: var(--muted-foreground);
+}
+.plan-box-steps > li[data-status="in_progress"] {
+	color: var(--foreground);
 }
 .plan-box-mark {
 	flex: none;

@@ -2955,16 +2955,27 @@ export function App({
 				upsertConversation(event.view)
 				return
 			}
+			if (event.kind === 'home-notice') {
+				notify(event.text, { tone: 'warning', timeoutMs: 0 })
+				return
+			}
 			if (event.kind === 'project-request-timeout') {
-				if (activeProjectId.current === event.projectId) {
-					const id = event.projectId
-					const notice = notify(`The engine for “${event.projectName}” did not answer.`, {
-						tone: 'error',
-						action: { label: 'Restart engine', onClick: () => restartProject(id) },
-						onClose: () => engineTimeoutNotices.current.delete(id),
-					})
-					engineTimeoutNotices.current.set(id, notice)
+				const shown = engineTimeoutNotices.current.get(event.projectId)
+				if (event.state === 'slow') {
+					// Quiet: nothing failed. Namzu is still waiting for its engine and carries on by itself.
+					if (!shown && activeProjectId.current === event.projectId) {
+						const id = event.projectId
+						const notice = notify('Still working on it. This is taking longer than usual.', {
+							tone: 'neutral',
+							timeoutMs: 0,
+							onClose: () => engineTimeoutNotices.current.delete(id),
+						})
+						engineTimeoutNotices.current.set(id, notice)
+					}
+					return
 				}
+				if (shown) dismissNotice(shown)
+				engineTimeoutNotices.current.delete(event.projectId)
 				return
 			}
 			if (event.kind === 'connection') {
@@ -2982,6 +2993,15 @@ export function App({
 				if (event.project.lost) {
 					updateProject(event.project)
 					return
+				}
+				// A conversation that could not be opened while its engine was away is opened again now
+				// that the engine is back, as if the person had pressed Retry setup.
+				if (event.project.status === 'ready' && missingActivation.current !== null) {
+					activation.current = null
+					missingActivation.current = null
+					setCatalogueReady(false)
+					setError('')
+					setTabRestoreAttempt((attempt) => attempt + 1)
 				}
 				const ids = new Set(
 					catalogueRows.current.conversations
@@ -3163,7 +3183,6 @@ export function App({
 		upsertConversation,
 		attached.reload,
 		api,
-		restartProject,
 		invalidateComputerInput,
 		showError,
 		setLimitsView,
@@ -4308,6 +4327,9 @@ export function App({
 				setRestoringTabs(false)
 				return
 			}
+			// Its engine dropped or is being restarted: the conversation is not missing, its project is
+			// away. Nothing is said and nothing is latched; the way back (a ready project) opens it.
+			if (savedOwner && (savedOwner.lost || savedOwner.reconnecting)) return
 			if (loading || operations.current.size > 0) return
 			if (missingActivation.current === target) return
 			// Its project is connected but its list has not been answered yet (a refused first read is
@@ -6442,7 +6464,7 @@ export function App({
 			(!capabilities || (speedTiers && !speedTiers.some(({ tier }) => tier === settings.speed)))
 		)
 			throw new Error(
-				'This speed is unavailable for the selected model. Choose Standard speed or wait for model settings.',
+				'This speed is unavailable for the selected model. Choose Standard from the lightning-bolt menu, or wait for model settings.',
 			)
 		const options = {
 			...settings,

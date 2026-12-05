@@ -21,6 +21,10 @@ The transcript can also be opened after restarting Desktop. **Stop** cancels
 the selected child and leaves the parent's reply running. These controls
 require an engine that advertises the three delegated-work methods.
 
+## The plan card
+
+When the model writes a plan in a turn, Desktop shows it as one bordered card at the top of that turn, above the turn's step groups. Each step is a row: a filled check for a done step, a spinner for the step being worked on, a dashed circle for a step still waiting. Done and waiting steps read muted; the working step reads in normal text and, when the model gave one, in its present-tense wording ("Creating the file" rather than "Create the file"). The card has no title, count or state words and updates live as the plan changes. A turn has one card; a later plan update in the same turn changes that card. When the turn ends the card stays with its final states, and a step left unfinished shows as not done, never as spinning. A turn with no plan has no card, and the work block no longer repeats the plan. Plans longer than six steps show six rows and a "+N more" link to the full task list. The rows are drawn by `PlanBox` in `packages/desktop/src/renderer/plan-row-view.tsx`.
+
 ## Local Turkish speech
 
 **Settings ▸ Speech** (see [Settings](#settings)) offers Turkish playback through EMA Lightning
@@ -1153,6 +1157,14 @@ A folder that vanishes while its project is open gets the same screen (“*name*
 Main answers a draft (attached files, saved message choices, text draft) only for a project it has registered, and the start opens projects one at a time, so a project the window is told about first is still `connecting`. The pane reads none of its drafts until its project has connected (it shows the connecting stage meanwhile), so no read is made that cannot succeed and no banner is drawn for it; a read that fails after that shows **Saved message settings could not be loaded** with **Retry setup** at once. A conversation list that is refused is read once more before anything is said, and a restored tab waits for its project's list.
 
 A restored tab whose project folder is gone shows that project's own page (its name, **Locate folder…**, **Remove project…**) and keeps its own title; no "could not be loaded" banner sits over another project's page.
+
+## A slow or stuck engine
+
+A request to the engine is never turned into a red banner by a clock alone. `RuntimeClient.request` (`main/rpc-client.ts`) waits in two stages. After 30 seconds the request is **slow**: nothing failed, the window shows a quiet "Still working on it. This is taking longer than usual." notice, and the answer is still taken when it arrives (the notice goes away by itself). After 90 more seconds it is given up, and the engine's own traffic decides what that means. If the engine sent anything at all in that time it is only slow: the caller gets "Namzu is taking longer than usual. Try again in a moment." and nothing is restarted, so work is not lost. If it sent nothing, it is stuck: the caller gets "Namzu stopped responding, so it is reconnecting. Your conversation is safe.", and the app restarts that project's engine by itself (the same path as **Restart engine**), reconnects, and opens the conversation again without a message about it; the engine that holds the app-wide settings and sign-ins is replaced the same way. While it restarts the conversation shows "Namzu is restarting its engine. Your conversation is safe." Only a restart that fails leaves the existing "reconnecting" state with its button on screen. A request a caller gave a limit under 30 seconds keeps that one limit, and a turn (`session/prompt`) has none.
+
+The engine keeps its loop free on Windows. A settings save proves each folder and file private with Windows helper programs (`icacls`, `whoami`), and the engine waits for them on its one loop, so the save is bounded: each helper is waited for 3 seconds, all the proofs of one save share 6 seconds, and a folder the machine refused to narrow is not asked about again for five minutes. When the time is spent the settings are still saved (the proof is best effort for preferences; credential files keep their strict proof). Ending a tool's process tree on Windows (`taskkill`) is bounded to 5 seconds for the same reason.
+
+The Namzu folder (`NAMZU_HOME`) is read once, when the app starts, and its engine inherits it. A value set afterwards in Windows' account settings (by a person, or by a command run from a conversation) changes nothing for a running app. After the app restarts an engine by itself it compares its value with the account's (`main/home-change.ts`, `reg query`) and, if they differ, shows "The Namzu folder was changed to …, but Namzu is still using …. Restart Namzu to use the new one."
 
 ## Errors that reach the screen
 
@@ -5586,10 +5598,13 @@ In an ordinary conversation, you can pick a model while a reply runs. The compos
 sending with the new model. If the engine refuses the pick, Desktop shows why and keeps both the
 pick and your draft so you can try again or choose a different model.
 
-The model menu shows **Speed** when the engine confirms a faster tier for the selected model.
-It shows the cost before you choose a tier. Your choice applies from the next message in that
-conversation. Start at **Standard speed**, return to it any time, or pick a different model to
-reset speed. Auto chooses its own route and uses standard speed.
+A lightning-bolt button sits just before the model name in the composer footer. It shows when the
+engine confirms a faster tier for the selected model, and not otherwise. It opens a small menu with
+**Standard** (default speed), **Fast** and, where the provider offers it, **Ultrafast**, each with
+its cost beside it and a check on the one in use. The bolt is filled while Fast or Ultrafast is on.
+Your choice applies from the next message in that conversation. Return to **Standard** any time, or
+pick a different model to reset speed. Auto chooses its own route and uses standard speed. The model
+menu itself no longer carries a speed section.
 
 A choice saved under the retired `preset: 'default'` is resolved once to the row the engine flags
 and is an ordinary choice from the next save.
@@ -5598,9 +5613,10 @@ to keep it in Favourites. Recent keeps the last five distinct model picks, newes
 Each entry belongs to its engine and provider. If a saved model disappears, its row is dimmed
 and explains why it cannot be chosen. The current model stays visible while its list is stale.
 
-Use **Hide model** on a row to remove it from browsing and ordinary searches. The selected model
-stays visible, including when hidden. Open **Manage models** to search the hidden list and unhide
-a model. Desktop stores the three lists in `model-memory.json` in its app data folder.
+The model rows carry no favourite or hide buttons: a row shows the name, its line, the check
+and the shortcut number. Open **Manage models** to star a model (**Favourite**) or take it off
+browsing and ordinary searches (**Hide model**), to search the list, and to unhide a hidden model.
+The selected model stays visible, including when hidden. Desktop stores the three lists in `model-memory.json` in its app data folder.
 
 By default, a new ordinary conversation starts with the last model picked on that engine.
 Choose a fixed model in **Settings → Models → Model for new conversations** to keep that
