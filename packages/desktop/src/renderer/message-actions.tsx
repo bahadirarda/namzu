@@ -97,6 +97,18 @@ export function RewindMessageAction({
 	/** Why rewinding is unavailable now, shown in the tooltip. */
 	reason?: string
 }) {
+	// A disabled button gets no hover or focus, so its reason would never show: keep it reachable and say why.
+	if (disabled)
+		return (
+			<MessageActionButton
+				label="Rewind to here"
+				reason={reason ?? 'Not available right now.'}
+				onClick={() => {}}
+				className="message-rewind-action"
+			>
+				<RewindIcon aria-hidden="true" />
+			</MessageActionButton>
+		)
 	return (
 		<Menu.Root>
 			<Tooltip>

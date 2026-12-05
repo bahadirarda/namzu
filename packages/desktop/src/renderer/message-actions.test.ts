@@ -82,3 +82,16 @@ it("puts the person's own row as the time, Fork, Rewind, Edit and Copy", () => {
 	expect(order.every((index) => index >= 0)).toBe(true)
 	expect([...order].sort((a, b) => a - b)).toEqual(order)
 })
+
+it('keeps a disabled Rewind reachable, so its reason can show on hover and focus', () => {
+	const html = renderToStaticMarkup(
+		createElement(RewindMessageAction, {
+			onRestore: () => {},
+			disabled: true,
+			reason: 'Namzu is working.',
+		}),
+	)
+	expect(html).toContain('aria-label="Rewind to here"')
+	expect(html).toContain('aria-disabled="true"')
+	expect(html).not.toMatch(/ disabled(=|>)/)
+})
