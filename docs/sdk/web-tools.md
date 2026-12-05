@@ -119,6 +119,10 @@ backend that can filter natively. A filtered search can still return fewer than
 A response that is not 2xx reports `The server returned HTTP <status> <text>`
 without its body. An `offset` past the end of the page says how long the page is.
 
+## A refused or unreadable answer is the tool's result
+
+A site that turns programs away can answer with a status outside the HTTP range (a social network answers `999`). `web_fetch` returns that as a result, in words: "www.example.com refused the request (status 999). The page needs a signed-in browser, so open it with the browser tools instead of retrying web_fetch." A status in the HTTP range that is not a success (403, 404, 429, 5xx) comes back as "The server returned HTTP <status>". A connection that fails, a body that cannot be decoded, a timeout and a refused redirect come back as the tool's own error. None of them throws past the tool, ends the host or touches another tool running in the same batch.
+
 ## Pages are cached for fifteen minutes
 
 A fetched page is kept for 15 minutes under the URL that was asked for, up to

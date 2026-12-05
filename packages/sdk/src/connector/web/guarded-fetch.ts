@@ -279,6 +279,25 @@ export function pinnedLookup(
 	}
 }
 
+/**
+ * A `Response` for any status a server may send. The platform constructor
+ * accepts 200 to 599 only, and a throw from it inside the request callback is
+ * an uncaught exception that ends the process (LinkedIn answers bots with 999).
+ * Outside that range the response is built with a valid status and the real
+ * one is read back from `status`, so the caller sees what the server said.
+ */
+function responseWithStatus(
+	body: ConstructorParameters<typeof Response>[0],
+	status: number,
+	headers: Headers,
+): Response {
+	if (status >= 200 && status <= 599) return new Response(body, { status, headers })
+	const response = new Response(body, { status: 200, headers })
+	Object.defineProperty(response, 'status', { value: status, enumerable: true })
+	Object.defineProperty(response, 'ok', { value: false, enumerable: true })
+	return response
+}
+
 export interface PinnedRequest {
 	readonly method?: string
 	readonly headers?: Readonly<Record<string, string>>
@@ -318,38 +337,46 @@ export function pinnedFetch(
 				...(init.signal ? { signal: init.signal } : {}),
 			},
 			(res) => {
-				const answered = new Headers()
-				for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
-					answered.append(res.rawHeaders[i] as string, res.rawHeaders[i + 1] as string)
+				try {
+					const answered = new Headers()
+					for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
+						answered.append(res.rawHeaders[i] as string, res.rawHeaders[i + 1] as string)
+					}
+					const status = res.statusCode ?? 502
+					if (status < 200 || status === 204 || status === 205 || status === 304) {
+						res.resume()
+						resolve(responseWithStatus(null, status, answered))
+						return
+					}
+					const encoding = (res.headers['content-encoding'] ?? '').toLowerCase().trim()
+					const decoder =
+						encoding === 'gzip' || encoding === 'x-gzip'
+							? createGunzip()
+							: encoding === 'deflate'
+								? createInflate()
+								: encoding === 'br'
+									? createBrotliDecompress()
+									: undefined
+					let source: Readable = res
+					if (decoder) {
+						answered.delete('content-encoding')
+						answered.delete('content-length')
+						res.on('error', (error) => decoder.destroy(error))
+						source = res.pipe(decoder)
+					}
+					resolve(
+						responseWithStatus(
+							Readable.toWeb(source) as unknown as ReadableStream<Uint8Array>,
+							status,
+							answered,
+						),
+					)
+				} catch (error) {
+					// Nothing may throw out of this callback: it runs on the socket's
+					// stack, where an exception ends the process, not just the call.
+					res.destroy()
+					reject(error instanceof Error ? error : new Error(String(error)))
 				}
-				const status = res.statusCode ?? 502
-				if (status < 200 || status === 204 || status === 205 || status === 304) {
-					res.resume()
-					resolve(new Response(null, { status, headers: answered }))
-					return
-				}
-				const encoding = (res.headers['content-encoding'] ?? '').toLowerCase().trim()
-				const decoder =
-					encoding === 'gzip' || encoding === 'x-gzip'
-						? createGunzip()
-						: encoding === 'deflate'
-							? createInflate()
-							: encoding === 'br'
-								? createBrotliDecompress()
-								: undefined
-				let source: Readable = res
-				if (decoder) {
-					answered.delete('content-encoding')
-					answered.delete('content-length')
-					res.on('error', (error) => decoder.destroy(error))
-					source = res.pipe(decoder)
-				}
-				resolve(
-					new Response(Readable.toWeb(source) as unknown as ReadableStream<Uint8Array>, {
-						status,
-						headers: answered,
-					}),
-				)
 			},
 		)
 		req.on('error', reject)

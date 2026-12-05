@@ -177,6 +177,14 @@ function isPdf(contentType: string | undefined, body: string): boolean {
 	return (contentType?.toLowerCase().includes('pdf') ?? false) || body.startsWith('%PDF-')
 }
 
+function refusingHost(url: string): string {
+	try {
+		return new URL(url).hostname
+	} catch {
+		return 'The server'
+	}
+}
+
 function statusText(status: number): string {
 	return STATUS_CODES[status] ?? 'Unknown Status'
 }
@@ -264,6 +272,16 @@ export const WebFetchTool = defineTool({
 					}
 				}
 				if (result.status < 200 || result.status >= 300) {
+					if (result.status > 599 || result.status < 100) {
+						// A status outside the HTTP range is a site's way of turning a
+						// program away (a social network answers 999). Said plainly, so
+						// the model stops retrying and reaches for the browser.
+						return {
+							success: true,
+							output: `${refusingHost(input.url)} refused the request (status ${result.status}). The page needs a signed-in browser, so open it with the browser tools instead of retrying web_fetch.`,
+							data: { url: result.url, status: result.status },
+						}
+					}
 					return {
 						success: true,
 						output: `The server returned HTTP ${result.status} ${statusText(result.status)}.\n\nThe response body was not retrieved. If this URL requires authentication, open the page with the browser tools instead of web_fetch. A 403, or a page that comes back empty or as script only, also needs the browser.`,
