@@ -217,7 +217,11 @@ function readApiKeyDocument(home?: string): Record<string, string> {
 		const entry = lstatSync(path)
 		if (!entry.isFile() || entry.isSymbolicLink()) return {}
 		restrictToOwner(path)
-		const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+		// A read that fails for a moment (a lock, a rename in flight) is tried again, not taken
+		// for a missing key.
+		const read = readCredentialFile(path)
+		if (read.kind !== 'parsed') return {}
+		const parsed = read.value
 		if (typeof parsed !== 'object' || parsed === null) return {}
 		const record = parsed as { version?: unknown; keys?: unknown }
 		if (record.version !== 1 || typeof record.keys !== 'object' || record.keys === null) return {}
@@ -446,19 +450,93 @@ function readCredentialDocument(home?: string): CredentialDocument | null {
 	return readCredentialDocumentAt(credentialsPath(home))
 }
 
-function readCredentialDocumentAt(path: string): CredentialDocument | null {
+/**
+ * One read of a credential file. `absent`: there is no such file. `unreadable`: the file is
+ * there but could not be read or parsed right now (a lock held by another process or a scan,
+ * a rename in flight, a half-written file). A caller that treats `unreadable` as `absent`
+ * reports a sign-in that exists as missing.
+ */
+type CredentialFileRead =
+	| { readonly kind: 'absent' }
+	| { readonly kind: 'unreadable' }
+	| { readonly kind: 'parsed'; readonly value: unknown }
+
+/** Waits between the reads of a file that failed for a reason that may pass. */
+export const CREDENTIAL_READ_RETRY_MS: readonly number[] = [15, 40, 100]
+
+function pauseSync(ms: number): void {
+	try {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+	} catch {
+		// A thread that may not block simply reads again at once.
+	}
+}
+
+function readCredentialFileOnce(path: string): CredentialFileRead {
 	let raw: string
 	try {
 		raw = readFileSync(path, 'utf8')
-	} catch {
-		return null
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code
+		return code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'absent' } : { kind: 'unreadable' }
 	}
-	let parsed: unknown
 	try {
-		parsed = JSON.parse(raw)
+		return { kind: 'parsed', value: JSON.parse(raw) }
 	} catch {
-		return null
+		// An empty file is a store with nothing in it; any other text that does not parse is a
+		// write caught half way.
+		return raw.trim() === '' ? { kind: 'absent' } : { kind: 'unreadable' }
 	}
+}
+
+function readCredentialFile(path: string): CredentialFileRead {
+	let result = readCredentialFileOnce(path)
+	for (const wait of CREDENTIAL_READ_RETRY_MS) {
+		if (result.kind !== 'unreadable') break
+		pauseSync(wait)
+		result = readCredentialFileOnce(path)
+	}
+	return result
+}
+
+/**
+ * Whether the sign-in `key` is usable, absent, or may exist but cannot be read right now. Only
+ * `absent` may be reported as "not set up".
+ */
+function inspectCredential(key: CredentialKey, home?: string): 'usable' | 'unreadable' | 'absent' {
+	const paths = [credentialsPath(home)]
+	if (home === undefined) {
+		const paired = desktopCredentialsPath()
+		if (paired !== null) paths.push(paired)
+	}
+	let state: 'usable' | 'unreadable' | 'absent' = 'absent'
+	for (const path of paths) {
+		const read = readCredentialFile(path)
+		if (read.kind === 'unreadable') state = 'unreadable'
+		else if (read.kind === 'parsed') {
+			const document = readCredentialDocumentAt(path)
+			if (document?.[key]) return 'usable'
+			const record = (read.value as Record<string, unknown> | null)?.[key]
+			if (typeof record === 'object' && record !== null && state === 'absent') state = 'unreadable'
+		}
+	}
+	return state
+}
+
+/** The state of the stored Claude sign-in: usable, absent, or present but unreadable now. */
+export function inspectStoredSubscriptionCredential(home?: string) {
+	return inspectCredential('subscription', home)
+}
+
+/** The state of the stored Codex sign-in. */
+export function inspectStoredCodexCredential(home?: string) {
+	return inspectCredential('codexSubscription', home)
+}
+
+function readCredentialDocumentAt(path: string): CredentialDocument | null {
+	const read = readCredentialFile(path)
+	if (read.kind !== 'parsed') return null
+	const parsed = read.value
 	if (typeof parsed !== 'object' || parsed === null) return null
 	const root = parsed as {
 		subscription?: unknown

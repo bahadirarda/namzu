@@ -1422,6 +1422,15 @@ window, so the composer follows without a restart. The host methods are `namzu/p
 `save_key`, `remove_key`, `test` and `refresh`; a host without them reads "Update Namzu to connect
 providers here."
 
+## After a restart
+
+Quitting and opening Namzu keeps the chosen model. When the engine answers a model list, the
+message settings or the provider status with "not configured", Desktop asks it once, quietly, to look
+for credentials again (`namzu/providers/refresh`) and repeats the read; only a second failure reaches
+the screen. The banner "This model is not set up yet" is for a provider with no credential. A stored
+sign-in that could not be read says "Your sign-in could not be read right now. Choose Retry setup, or
+sign in again." See [Credentials](credentials.md#after-a-restart).
+
 ## What a failed reply says
 
 The runtime words its failures for engineers (status codes, receipts, accounting, vendor bodies). The

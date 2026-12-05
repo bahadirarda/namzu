@@ -13,6 +13,7 @@ export type NamedFailureReason =
 	| 'undo-status-unavailable'
 	| 'settings-unavailable'
 	| 'provider-not-configured'
+	| 'provider-sign-in-unreadable'
 	| 'provider-setup-unavailable'
 
 export const NAMED_FAILURE_SENTENCES: Record<NamedFailureReason, string> = {
@@ -22,6 +23,8 @@ export const NAMED_FAILURE_SENTENCES: Record<NamedFailureReason, string> = {
 	'settings-unavailable': 'Saved message settings could not be loaded. Try again.',
 	'provider-not-configured':
 		'This model is not set up yet. Open the model list to set it up, or choose another model.',
+	'provider-sign-in-unreadable':
+		'Your sign-in could not be read right now. Choose Retry setup, or sign in again.',
 	'provider-setup-unavailable':
 		'The models could not be loaded. Choose Try again, or they load again when Namzu reconnects.',
 }
@@ -30,6 +33,7 @@ export const NAMED_FAILURE_SENTENCES: Record<NamedFailureReason, string> = {
 const BY_MESSAGE: { match: RegExp; reason: NamedFailureReason }[] = [
 	{ match: /invalid undo status/i, reason: 'undo-status-invalid' },
 	{ match: /provider.*not configured/i, reason: 'provider-not-configured' },
+	{ match: /sign-in could not be read right now/i, reason: 'provider-sign-in-unreadable' },
 ]
 
 const UNDO_OPERATIONS = new Set(['undoStatus', 'namzu/turns/undo-status'])

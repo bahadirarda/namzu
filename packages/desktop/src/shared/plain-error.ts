@@ -121,6 +121,10 @@ const KNOWN: { match: RegExp; text: string }[] = [
 		text: NAMED_FAILURE_SENTENCES['provider-not-configured'],
 	},
 	{
+		match: /sign-in could not be read right now/i,
+		text: NAMED_FAILURE_SENTENCES['provider-sign-in-unreadable'],
+	},
+	{
 		match: /\bENOENT\b|no such file or directory|file not found|ERR_FILE_NOT_FOUND/i,
 		text: 'That file or folder no longer exists. Choose another one.',
 	},
