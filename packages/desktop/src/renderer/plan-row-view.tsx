@@ -54,36 +54,39 @@ export function BoxMark({ status }: { status: AcpTask['status'] }) {
 	)
 }
 
+/** The words a step reads in: the working step in its present tense, every other one by its subject. */
+export function stepText(task: AcpTask, working: boolean): string {
+	return working && task.activeForm ? task.activeForm : task.subject
+}
+
 /**
- * The plan while the turn runs: one box in the flow under the person's message, outside the fold. When the
- * answer lands the plan folds into the work block as a row (PlanRow).
+ * The plan of one turn: a card at the top of it, one row per step. Done steps and waiting steps read muted,
+ * the working step reads in normal text with a spinner. Once the turn has ended nothing spins: a step left
+ * unfinished shows as not done.
  */
 export function PlanBox({
 	tasks,
+	turnLive = true,
 	onOpenTasks,
 }: {
 	tasks: readonly AcpTask[]
+	turnLive?: boolean
 	onOpenTasks?: () => void
 }) {
 	if (!planSummary(tasks).total) return null
 	const { shown, more } = planVisibleTasks(tasks)
-	const summary = planSummary(tasks)
 	return (
-		<section className="plan-box" aria-label="Plan">
-			<h3 className="plan-box-title">
-				{summary.current ? summary.current.subject : 'Plan'}
-				<span className="plan-box-count">
-					{summary.done} of {summary.total}
-				</span>
-			</h3>
+		<section className="plan-box" aria-label="Plan" data-live={turnLive ? '' : undefined}>
 			<ul className="plan-box-steps">
-				{shown.map((task) => (
-					<li key={task.taskId} data-status={task.status}>
-						<BoxMark status={task.status} />
-						<span className="plan-subject">{task.subject}</span>
-						<span className="plan-state">{stateText[task.status]}</span>
-					</li>
-				))}
+				{shown.map((task) => {
+					const status = task.status === 'in_progress' && !turnLive ? 'pending' : task.status
+					return (
+						<li key={task.taskId} data-status={status}>
+							<BoxMark status={status} />
+							<span className="plan-subject">{stepText(task, status === 'in_progress')}</span>
+						</li>
+					)
+				})}
 			</ul>
 			{more > 0 && onOpenTasks && (
 				<button type="button" className="plan-more" onClick={onOpenTasks}>
