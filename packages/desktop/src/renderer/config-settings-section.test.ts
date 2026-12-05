@@ -120,8 +120,11 @@ describe('engine settings in the page', () => {
 
 	it('offers to go back to the default only for a saved value', () => {
 		const out = html('agent')
-		expect(out.match(/Use the default for/g)?.length).toBe(1)
-		expect(out).toContain('Use the default for Most steps per task')
+		// A row with nothing saved keeps the button's place but hides it and takes it out of reach.
+		const live = out.match(/<button(?![^>]*data-idle)[^>]*aria-label="Use the default for[^"]*"/g)
+		expect(live?.length).toBe(1)
+		expect(live?.[0]).toContain('Use the default for Most steps per task')
+		expect(out).toContain('data-idle')
 	})
 
 	it('shows the engine error under the field that caused it', () => {

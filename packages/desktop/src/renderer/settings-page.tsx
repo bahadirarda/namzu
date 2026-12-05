@@ -45,6 +45,7 @@ import type {
 } from '../shared/settings-protocol.js'
 import { DICTATION_CHOICES } from '../shared/shortcuts.js'
 import type { UpdateInfo, UpdateState } from '../shared/update-protocol.js'
+import { AppSwitch } from './app-switch.js'
 import { CodePreview } from './code-preview.js'
 import { OWN_ROW_CONFIG_PATHS, configSearchEntries } from './config-settings-model.js'
 import { ConfigSettingsGroup } from './config-settings-section.js'
@@ -104,7 +105,7 @@ import {
 	updateStatusView,
 	visibleNavGroups,
 } from './settings-model.js'
-import { Row, SegmentedControl, SelectControl, Switch } from './settings-row.js'
+import { Row, SegmentedControl, SelectControl } from './settings-row.js'
 import { CommandShortcutsSection } from './settings-shortcut.js'
 import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
@@ -680,7 +681,9 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 	return (
 		<>
 			<CatalogueRow id="browser-auto-open">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="autoOpenFiles"
 					label={labelOf('browser-auto-open')}
 					checked={saved?.autoOpenFiles ?? true}
 					disabled={!saved}
@@ -718,7 +721,9 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 				</SelectControl>
 			</CatalogueRow>
 			<CatalogueRow id="open-links-in-browser">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="openLinksInBrowser"
 					label={labelOf('open-links-in-browser')}
 					checked={saved?.openLinksInBrowser ?? true}
 					disabled={!saved}
@@ -726,7 +731,9 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 				/>
 			</CatalogueRow>
 			<CatalogueRow id="always-use-bundled-node">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="alwaysUseBundledNode"
 					label={labelOf('always-use-bundled-node')}
 					checked={saved?.alwaysUseBundledNode ?? false}
 					disabled={!saved}
@@ -944,7 +951,9 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 		<>
 			<h2 className="settings-section-title">On this computer</h2>
 			<CatalogueRow id="attention-signals">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="attentionSignals"
 					label={labelOf('attention-signals')}
 					checked={saved?.attentionSignals ?? true}
 					disabled={!ready}
@@ -1105,7 +1114,9 @@ export function TerminalSettings({
 				</CatalogueRow>
 			)}
 			<CatalogueRow id="terminal-restore">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="restoreTerminals"
 					label={labelOf('terminal-restore')}
 					checked={settings.settings?.restoreTerminals ?? true}
 					disabled={!settings.settings}
@@ -1209,7 +1220,9 @@ export function DesktopSection({
 	return (
 		<>
 			<CatalogueRow id="hardware-acceleration">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="hardwareAcceleration"
 					label={labelOf('hardware-acceleration')}
 					checked={saved?.hardwareAcceleration ?? true}
 					disabled={off}
@@ -1221,7 +1234,9 @@ export function DesktopSection({
 					id="run-on-startup"
 					below={os.loginItem.problem ? <RowLine>{os.loginItem.problem}</RowLine> : undefined}
 				>
-					<Switch
+					<AppSwitch
+						settings={settings}
+						settingKey="runOnStartup"
 						label={labelOf('run-on-startup')}
 						checked={os.loginItem.enabled}
 						disabled={off}
@@ -1289,7 +1304,9 @@ export function DesktopSection({
 						os.tray.problem && saved?.systemTray ? <RowLine>{os.tray.problem}</RowLine> : undefined
 					}
 				>
-					<Switch
+					<AppSwitch
+						settings={settings}
+						settingKey="systemTray"
 						label={trayName(os.platform)}
 						checked={saved?.systemTray ?? true}
 						disabled={off}
@@ -1298,7 +1315,9 @@ export function DesktopSection({
 				</CatalogueRow>
 			)}
 			<CatalogueRow id="keep-awake">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="keepAwakeAppOpen"
 					label={labelOf('keep-awake')}
 					checked={saved?.keepAwakeAppOpen ?? false}
 					disabled={off}
@@ -1310,7 +1329,9 @@ export function DesktopSection({
 					id="pause-on-metered"
 					below={<RowLine>{meteredLine(os.metered.state)}</RowLine>}
 				>
-					<Switch
+					<AppSwitch
+						settings={settings}
+						settingKey="pauseOnMetered"
 						label={labelOf('pause-on-metered')}
 						checked={saved?.pauseOnMetered ?? true}
 						disabled={off}
@@ -1399,7 +1420,9 @@ export function AgentSleepRows({ settings }: Pick<SectionProps, 'settings'>) {
 	return (
 		<>
 			<CatalogueRow id="keep-awake-working">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="keepAwakeWhileWorking"
 					label={labelOf('keep-awake-working')}
 					checked={saved?.keepAwakeWhileWorking ?? true}
 					disabled={!saved}
@@ -1407,7 +1430,9 @@ export function AgentSleepRows({ settings }: Pick<SectionProps, 'settings'>) {
 				/>
 			</CatalogueRow>
 			<CatalogueRow id="keep-awake-battery" child>
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="keepAwakeOnBattery"
 					label={labelOf('keep-awake-battery')}
 					checked={saved?.keepAwakeOnBattery ?? true}
 					disabled={!saved || !saved.keepAwakeWhileWorking}
@@ -1439,7 +1464,9 @@ function ProjectsSection({
 			<h2 className="settings-section-title">Your projects</h2>
 			<CatalogueRow id="retrust">
 				<div ref={switchRow}>
-					<Switch
+					<AppSwitch
+						settings={settings}
+						settingKey="retrustOnConfigChange"
 						label={labelOf('retrust')}
 						checked={settings.settings?.retrustOnConfigChange ?? true}
 						disabled={!settings.settings}
@@ -1596,7 +1623,9 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 				/>
 			</CatalogueRow>
 			<CatalogueRow id="conversation-tabs">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="showConversationTabs"
 					label={labelOf('conversation-tabs')}
 					checked={saved?.showConversationTabs ?? false}
 					disabled={!ready}
@@ -1661,7 +1690,9 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 			</CatalogueRow>
 			<h2 className="settings-section-title">Accessibility</h2>
 			<CatalogueRow id="auto-dismiss-popups">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="autoDismissPopups"
 					label={labelOf('auto-dismiss-popups')}
 					checked={saved?.autoDismissPopups ?? true}
 					disabled={!ready}
@@ -1669,7 +1700,9 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 				/>
 			</CatalogueRow>
 			<CatalogueRow id="virtualize-conversations">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="virtualizeConversations"
 					label={labelOf('virtualize-conversations')}
 					checked={saved?.virtualizeConversations ?? true}
 					disabled={!ready}
@@ -1746,7 +1779,9 @@ function UpdatesSection({
 			</div>
 			{hasAppUpdater && (
 				<CatalogueRow id="auto-download">
-					<Switch
+					<AppSwitch
+						settings={settings}
+						settingKey="autoDownloadUpdates"
 						label={labelOf('auto-download')}
 						checked={settings.settings?.autoDownloadUpdates ?? true}
 						disabled={!settings.settings}
@@ -1806,7 +1841,9 @@ function EngineDeliveryRows({ settings, now }: { settings: DesktopSettingsContro
 				)}
 			</div>
 			<CatalogueRow id="keep-engine">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="keepEngineUpToDate"
 					label={labelOf('keep-engine')}
 					checked={enabled}
 					disabled={!settings.settings}
@@ -1843,7 +1880,9 @@ function PrivacySection({ settings }: SettingsPageProps) {
 				))}
 			</ul>
 			<CatalogueRow id="screen-recording">
-				<Switch
+				<AppSwitch
+					settings={settings}
+					settingKey="screenRecording"
 					label={labelOf('screen-recording')}
 					checked={settings.settings?.screenRecording ?? true}
 					disabled={!settings.settings}

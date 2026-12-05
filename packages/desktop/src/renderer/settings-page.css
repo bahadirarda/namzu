@@ -855,6 +855,22 @@
 	min-width: 0;
 	max-width: 100%;
 }
+/* Beside a switch or a field the default button keeps its place: a value that moves never changes
+   the height or the width of its row. */
+.settings-config-control[data-inline] {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.settings-config-control[data-inline] > .settings-error {
+	flex-basis: 100%;
+	text-align: right;
+}
+.settings-config-control > button[data-idle] {
+	visibility: hidden;
+}
 .settings-config-locked {
 	display: contents;
 	border: 0;

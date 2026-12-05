@@ -190,7 +190,7 @@ describe('changing an engine setting', () => {
 		expect((await settings.change('w1', { path: 'web.search' })).status).toBe('confirm')
 	})
 
-	it('does not ask on a clear that puts a switch back to the side that never asks, and asks when the default is the risky side', async () => {
+	it('never asks when a switch goes back to the value Namzu ships with, and asks only toward the risky side', async () => {
 		const toggle = (path: string, confirmWhen: 'on' | 'off', fallback: boolean) => ({
 			path,
 			label: path,
@@ -201,21 +201,50 @@ describe('changing an engine setting', () => {
 			confirmWhen,
 			default: fallback,
 		})
-		const wide: ConfigSettingsView = {
-			file: '/f',
-			descriptors: [
-				toggle('closingSummary', 'on', false),
-				toggle('limits.doneGate', 'off', true),
-				toggle('sandbox.enabled', 'off', false),
-			],
-			settings: [],
+		const conditional = {
+			...toggle('sandbox.enabled', 'off', false),
+			defaultWhen: [{ path: 'sandbox.requireIsolation', is: 'non-empty', value: true }],
 		}
-		const write = vi.fn(async () => wide)
-		const settings = new ConfigSettings({ read: async () => wide, write, validate: async () => {} })
-		expect((await settings.change('w1', { path: 'closingSummary' })).status).toBe('saved')
-		expect((await settings.change('w1', { path: 'limits.doneGate' })).status).toBe('saved')
-		// Its default is the side that asks, so the clear asks too.
-		expect((await settings.change('w1', { path: 'sandbox.enabled' })).status).toBe('confirm')
+		const make2 = (settings: ConfigSettingsView['settings']) => {
+			const wide: ConfigSettingsView = {
+				file: '/f',
+				descriptors: [
+					toggle('closingSummary', 'on', false),
+					toggle('limits.doneGate', 'off', true),
+					toggle('web.fetch', 'on', true),
+					toggle('permissions.disableAutoMode', 'off', false),
+					conditional,
+				],
+				settings,
+			}
+			const write = vi.fn(async () => wide)
+			return new ConfigSettings({ read: async () => wide, write, validate: async () => {} })
+		}
+		const held = make2([
+			{ path: 'web.fetch', set: true, value: false },
+			{ path: 'permissions.disableAutoMode', set: true, value: true },
+			{ path: 'sandbox.enabled', set: true, value: true },
+			{ path: 'closingSummary', set: true, value: true },
+		])
+		// A clear to a default that is the risky side, where that default is fixed: no dialog.
+		expect((await held.change('w1', { path: 'web.fetch' })).status).toBe('saved')
+		expect((await held.change('w1', { path: 'web.fetch', value: true })).status).toBe('saved')
+		expect((await held.change('w1', { path: 'permissions.disableAutoMode' })).status).toBe('saved')
+		expect(
+			(await held.change('w1', { path: 'permissions.disableAutoMode', value: false })).status,
+		).toBe('saved')
+		// A switch that asks for the opposite side was never asked for going back.
+		expect((await held.change('w1', { path: 'closingSummary' })).status).toBe('saved')
+		expect((await held.change('w1', { path: 'limits.doneGate' })).status).toBe('saved')
+		// Going toward the risky side from a different value still asks.
+		expect((await held.change('w1', { path: 'closingSummary', value: false })).status).toBe('saved')
+		// A default that depends on other settings asks only when a clear leaves the safe side.
+		expect((await held.change('w1', { path: 'sandbox.enabled' })).status).toBe('confirm')
+		const off = make2([{ path: 'sandbox.enabled', set: true, value: false }])
+		expect((await off.change('w1', { path: 'sandbox.enabled' })).status).toBe('saved')
+		expect((await off.change('w1', { path: 'sandbox.enabled', value: false })).status).toBe('saved')
+		// Moving off the default toward the risky side still asks.
+		expect((await off.change('w1', { path: 'closingSummary', value: true })).status).toBe('confirm')
 	})
 
 	it('refuses a bad value before it shows a dialog', async () => {
