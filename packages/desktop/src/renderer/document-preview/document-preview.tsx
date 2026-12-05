@@ -86,11 +86,15 @@ export function DocumentPreview({
 
 	useEffect(() => {
 		if (state.status !== 'frame') return
+		let handedOver = false
 		const listener = (event: MessageEvent) => {
 			if (!isFromFrame(event.source, frame.current)) return
 			const message = readFromViewer(event.data)
 			if (!message) return
 			if (message.type === 'ready') {
+				// The bytes go to the page once; a frame that was sent elsewhere and says ready again gets nothing.
+				if (handedOver) return
+				handedOver = true
 				const copy = new ArrayBuffer(state.bytes.byteLength)
 				new Uint8Array(copy).set(state.bytes)
 				const open: ToViewer = {

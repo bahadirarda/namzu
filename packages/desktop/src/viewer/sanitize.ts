@@ -53,7 +53,15 @@ export function sanitizeTree(root: Element): void {
 		}
 		for (const attribute of Array.from(element.attributes)) {
 			const name = attribute.name.toLowerCase()
-			if (name.startsWith('on') || (LINK_ATTRS.has(name) && !isLocalAddress(attribute.value)))
+			// A link may only point inside the page: a data address in `href` would navigate the frame
+			// to a document of the file's own making.
+			const onlyFragment = name === 'href' || name === 'xlink:href'
+			const allowed = onlyFragment
+				? element.tagName.toLowerCase() !== 'a' && isLocalAddress(attribute.value)
+					? true
+					: attribute.value.trim().startsWith('#')
+				: isLocalAddress(attribute.value)
+			if (name.startsWith('on') || (LINK_ATTRS.has(name) && !allowed))
 				element.removeAttribute(attribute.name)
 			else if (name === 'target') element.removeAttribute(attribute.name)
 			else if (name === 'style' && /url\s*\(\s*['"]?\s*(?!data:|blob:|#)/i.test(attribute.value))
