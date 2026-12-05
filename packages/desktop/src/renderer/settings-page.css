@@ -952,8 +952,8 @@ input.settings-config-number {
 	cursor: default;
 }
 .settings-config-input:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	outline: none;
+	border-color: var(--field-focus-border);
 }
 .settings-config-list {
 	display: flex;
