@@ -9,7 +9,7 @@
 import { createServer } from "node:http";
 import { failureHeaders } from "./fake-failure.mjs";
 
-/** @typedef {{ text: string } | { tool: string, args: object | ((messages: object[]) => object) }} Step */
+/** @typedef {{ text: string | ((messages: object[]) => string) } | { tool: string, args: object | ((messages: object[]) => object) }} Step */
 
 export async function startFakeModel(rules = [], options = {}) {
 	const requests = [];
@@ -216,6 +216,8 @@ function pick(rules, messages) {
 				const step = rule.steps[Math.min(toolResults, rule.steps.length - 1)];
 				// A step's arguments may be a function of the conversation so far, for a call that needs
 				// something an earlier answer made (the id a task tool returned).
+				// A closing text may read the same way: a reply that names what a tool call found.
+				if (typeof step.text === "function") return { ...step, text: step.text(messages) };
 				return typeof step.args === "function" ? { ...step, args: step.args(messages) } : step;
 			}
 		}

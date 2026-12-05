@@ -287,7 +287,7 @@ import { scrub } from './kernel/log.js'
 import { type MadeFile, madeSince, scanFolder } from './made-files.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
 import { ModelMemoryStore } from './model-memory-store.js'
-import { isNormalChatWorkspace, normalChatWorkspace } from './normal-chat-workspace.js'
+import { isNormalChatWorkspace } from './normal-chat-workspace.js'
 import type { OpenIn, OpenTarget } from './open-in.js'
 import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
@@ -304,6 +304,7 @@ import {
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
 import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
+import { createScratchWorkspace, isScratchWorkspace } from './scratch-workspace.js'
 import {
 	type OutputAccess,
 	type OutputDetail,
@@ -3355,7 +3356,16 @@ export class Operator {
 			throw new ExpectedHostAnswer('The native chat workspace is unavailable.')
 		if (this.chatStarting) return this.chatStarting
 		const operation = (async () => {
-			const path = await normalChatWorkspace(this.registryDirectory as string)
+			// A chat that has not been written in yet keeps its folder, so opening "New chat" over and
+			// over does not leave a folder (and an engine) behind for each click.
+			const idle = [...this.projects.values()].find(
+				({ view }) =>
+					view.scratch === true &&
+					view.status === 'ready' &&
+					!this.projectHasConversations(view.id),
+			)
+			const path =
+				idle?.view.path ?? (await createScratchWorkspace(this.registryDirectory as string))
 			const view = await this.openProject(path)
 			if (view.palId) throw new Error('A Pal workspace cannot become a normal conversation.')
 			if (view.status !== 'ready') return view
@@ -3367,6 +3377,21 @@ export class Operator {
 		} finally {
 			if (this.chatStarting === operation) this.chatStarting = undefined
 		}
+	}
+	/** True when any conversation, open or saved, belongs to this project. */
+	projectHasConversations(projectId: string): boolean {
+		return (
+			[...this.conversations.values()].some((item) => item.view.projectId === projectId) ||
+			(this.savedDesktop?.conversations ?? []).some((item) => item.view.projectId === projectId)
+		)
+	}
+	/** Paths of the chat folders something still uses: an open chat project or one with conversations. */
+	scratchPathsInUse(): Set<string> {
+		const used = new Set<string>()
+		for (const { view } of this.projects.values()) if (view.scratch) used.add(view.path)
+		for (const saved of this.savedDesktop?.projects ?? [])
+			if (this.projectHasConversations(saved.id)) used.add(saved.path)
+		return used
 	}
 	/** A folder that vanished or cannot be read is said once, plainly, instead of as an operating-system code. */
 	private async reachableFolder<T>(read: () => Promise<T>): Promise<T> {
@@ -3459,8 +3484,9 @@ export class Operator {
 			this.projects.delete(existing.view.id)
 		}
 		// Read together, so noticing an empty folder adds no step to opening a project.
-		const [isChat, noWork] = await Promise.all([
+		const [isChat, isScratch, noWork] = await Promise.all([
 			isNormalChatWorkspace(cwd, this.registryDirectory),
+			isScratchWorkspace(cwd, this.registryDirectory),
 			ownedPalCanonical ? Promise.resolve(false) : folderHasNoWork(cwd),
 		])
 		const emptyFolder = !isChat && noWork
@@ -3473,6 +3499,7 @@ export class Operator {
 			path: cwd,
 			name: isChat ? 'Chat' : (this.options.projectNames?.get(cwd) ?? basename(cwd)),
 			...(isChat ? { isChat: true } : {}),
+			...(isScratch ? { scratch: true } : {}),
 			...(emptyFolder ? { emptyFolder: true as const } : {}),
 			trusted: false,
 			status: 'connecting',

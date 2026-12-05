@@ -339,6 +339,8 @@ export interface ProjectView {
 	permissionModes?: ('bypass' | 'classify')[]
 	/** App-created ordinary chat context, not a user project or Pal workspace. */
 	isChat?: boolean
+	/** The chat's own temporary folder (one per chat), as opposed to the shared folder older chats use. */
+	scratch?: boolean
 	/**
 	 * The folder is gone (moved, renamed or deleted). The project stays listed, without a
 	 * connection, so the person can point Namzu at the new place (`locateProject`) or remove it.

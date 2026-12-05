@@ -39,9 +39,9 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { type as osType, release } from 'node:os'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { hostGitEnv } from '@namzu/sdk'
 import {
@@ -237,6 +237,8 @@ export interface EnvironmentFacts {
 	readonly wsl?: WslFacts
 	/** The application the session runs in, when it is the desktop one: it shows files in its Browser and Files panes. */
 	readonly host?: 'desktop'
+	/** The working directory is a chat's temporary folder made by the desktop application (it carries its marker). */
+	readonly temporaryFolder?: boolean
 	/**
 	 * `branch` when on one, `null` when the working directory is not a
 	 * repository, `'detached'` when it is one with no branch checked out.
@@ -317,6 +319,19 @@ export interface EnvironmentProbe {
 	readonly osVersion?: () => string
 	readonly executionShell?: () => CommandShell
 	readonly nodeDirectory?: () => string | undefined
+	readonly temporaryFolder?: (cwd: string) => boolean
+}
+
+/** The file the desktop application puts in the temporary folder it makes for a chat. */
+export const TEMPORARY_FOLDER_MARKER = '.desktop-scratch.json'
+
+function hasTemporaryFolderMarker(cwd: string): boolean {
+	try {
+		const entry = lstatSync(join(cwd, TEMPORARY_FOLDER_MARKER))
+		return entry.isFile() && !entry.isSymbolicLink()
+	} catch {
+		return false
+	}
 }
 
 export async function readEnvironmentFacts(
@@ -352,6 +367,7 @@ export async function readEnvironmentFacts(
 		osVersion: (probe.osVersion ?? (() => `${osType()} ${release()}`))(),
 		executionShell: (probe.executionShell ?? hostCommandShell)(),
 		...nodeDirectoryFact((probe.nodeDirectory ?? ownNodeDirectory)()),
+		...((probe.temporaryFolder ?? hasTemporaryFolderMarker)(cwd) ? { temporaryFolder: true } : {}),
 	}
 }
 
@@ -429,6 +445,10 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 /** What the desktop application does with a file a turn writes: one line, the same every turn. */
 export const DESKTOP_PREVIEW_FACT =
 	'Desktop shows the .html page you write in its Browser pane, and the .md and image files you write in its Files pane: to show a page or document, write the file and name it. Start a server only when the project has its own dev or start script and the person asked to run the app.'
+
+/** Said once, the same every turn, to a chat that works in the temporary folder the desktop application made for it. */
+export const TEMPORARY_FOLDER_FACT =
+	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
 
 const FACTS_FRAMING =
 	'These are facts about right now. Prefer them over any date or branch you would otherwise assume. Do not narrate them unless asked or relevant.'
@@ -512,6 +532,7 @@ export function composeEnvironmentPrompt(
 		lines.push(...boundaryLines(facts.boundary, stable, shellOffered, filesOffered))
 	if (facts.wsl && shellOffered) lines.push(...wslLines(facts.wsl, facts.boundary, filesOffered))
 	if (facts.host === 'desktop' && (shellOffered || fileWriter)) lines.push(DESKTOP_PREVIEW_FACT)
+	if (facts.temporaryFolder) lines.push(TEMPORARY_FOLDER_FACT)
 	if (facts.skills && facts.tools?.length !== 0) lines.push(...skillFactLines(facts.skills.save))
 	if (toolOnOffer(facts.tools, 'wait_for_job')) {
 		if (facts.monitorOff) lines.push(MONITOR_OFF_FACT)

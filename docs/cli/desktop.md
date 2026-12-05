@@ -1926,7 +1926,7 @@ says the trust entry was left as it was.
 
 **New conversation** opens an ordinary conversation, including when a Pal or its
 computer is selected. It reuses the current or last available trusted ordinary
-project, never a Pal control directory. With no such project, the native host
+project, never a Pal control directory or another chat's temporary folder. With no such project, the native host
 creates a private normal chat context beneath its application data directory.
 Only an app-created, unredirected directory with its exact ownership marker can
 receive implicit folder trust. This context is not listed under Projects; its
@@ -2008,6 +2008,28 @@ the Pal's conversation is on screen, not when every background read behind it ha
 created, but it could not start." with the reason, **Retry** and **Dismiss**, and nothing stays
 busy. The e2e flows hold or fail the start with a gate in the main process
 (`e2e/pals-create.test.mjs`), so none of them waits on the clock.
+
+### A temporary folder for each chat
+
+A chat without a project works in a folder of its own, `scratch/<date>-<6 hex>/`
+under the application data directory (for example `2026-12-06-a1b2c3`), made
+private to the person and holding a `.desktop-scratch.json` marker. The folder is
+made when the chat is opened and an unwritten one is reused, so opening **New
+conversation** again does not leave a folder per click. It is the engine's working
+directory, not a project and not a git repository, and it carries the same implicit
+trust as the shared chat folder, but only for a direct child of `scratch/` whose marker is
+valid (a regular file with one link that names its own folder). Chats made before this
+change keep the shared `chats` folder; nothing is moved or deleted. The model's context
+carries one short block saying it is in a temporary folder made for this chat, that it
+should work in a project folder the person names instead, and that it can offer to copy
+what is worth keeping into a folder the person chooses.
+
+The app tidies these folders once at start and then daily. A folder is removed only when
+its marker is valid, nothing but the marker is inside, nothing in it changed for 7 days,
+and no conversation or open chat uses it; removal is the marker file and then an empty
+folder, never a recursive delete. A folder that holds any file is never deleted. When
+such a folder is 30 days old it is marked once as noticed (the marker's `noticedAt`).
+Moving a chat into a project is not built yet.
 
 ### Starting a Pal for a waiting message
 
