@@ -6418,7 +6418,7 @@ export function App({
 			(!capabilities || (speedTiers && !speedTiers.some(({ tier }) => tier === settings.speed)))
 		)
 			throw new Error(
-				'This speed is unavailable for the selected model. Choose Standard speed or wait for model settings.',
+				'This speed is unavailable for the selected model. Choose Standard from the lightning-bolt menu, or wait for model settings.',
 			)
 		const options = {
 			...settings,
