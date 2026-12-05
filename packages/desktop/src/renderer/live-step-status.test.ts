@@ -105,7 +105,8 @@ describe('engine activity', () => {
 			},
 			START + 1_000,
 		)
-		expect(liveStep(thread, thread.timeline)?.label).toBe('Loading tools')
+		// Owner decision (2026-12-06): loading deferred tools is engine bookkeeping, so no live step names it.
+		expect(liveStep(thread, thread.timeline)).toBeUndefined()
 		thread = update(
 			thread,
 			{
