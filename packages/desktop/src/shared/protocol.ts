@@ -1196,6 +1196,8 @@ export interface DesktopApi {
 	openExternal?(url: string): Promise<void>
 	/** Explicit plain-text copy; bounded to 4 MiB UTF-8 and never truncated. */
 	copyText?(text: string): Promise<void>
+	/** Copy a reply in two formats at once: rendered HTML and plain text without Markdown marks. */
+	copyRich?(payload: { text: string; html: string }): Promise<void>
 	/** The visible project's folders to watch in this window. An absent project clears the watch. */
 	watchProjectFiles?(projectId?: string, folders?: readonly string[]): Promise<void>
 	pasteTerminal?(): Promise<void>

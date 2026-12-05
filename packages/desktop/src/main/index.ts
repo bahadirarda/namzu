@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
 	net,
 	BrowserWindow,
+	ClipboardItem,
 	Menu,
 	Notification,
 	Tray,
@@ -1555,7 +1556,13 @@ async function openDataFolder(kind: unknown): Promise<void> {
 }
 function register(): void {
 	let sequence = 0
-	const clipboardWriter = new ClipboardTextWriter((text) => clipboard.writeText(text))
+	const clipboardWriter = new ClipboardTextWriter(
+		(text) => clipboard.writeText(text),
+		(payload) =>
+			clipboard.write([
+				new ClipboardItem({ 'text/plain': payload.text, 'text/html': payload.html }),
+			]),
+	)
 	// In-memory partition (no `persist:`): isolated from the app's cookies and cache.
 	const linkPreview = createLinkPreviewService({
 		network: electronLinkPreviewNetwork(session.fromPartition('namzu-link-preview')),
@@ -2204,6 +2211,7 @@ function register(): void {
 	// registerHandler authenticates the exact owned main frame before this
 	// narrow write-only capability; no browser permission or read API is added.
 	handle('copyText', (text: unknown) => clipboardWriter.copy(text))
+	handle('copyRich', (payload: unknown) => clipboardWriter.copyRich(payload))
 	handleWindow('pasteTerminal', ({ window }) => {
 		if (window.isFocused()) window.webContents.paste()
 	})

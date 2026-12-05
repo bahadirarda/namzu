@@ -137,7 +137,7 @@ export function MessageActions({
 					</Tooltip>
 				)
 			)}
-			<CopyButton text={text} label={copyLabel} />
+			<CopyButton text={text} label={copyLabel} markdown />
 			{after}
 			{retryUnavailable && <span className="message-actions-text">{retryUnavailable}</span>}
 		</div>
