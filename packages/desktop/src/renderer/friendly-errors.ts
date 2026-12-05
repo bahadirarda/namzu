@@ -448,6 +448,14 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			},
 			message,
 		)
+	// Namzu restarting its own engine (by itself after it stopped answering, or by Restart engine) is
+	// not a failed reply: the conversation is kept and carries on.
+	if (/restarting the project engine/i.test(message))
+		return {
+			kind: 'lost-connection',
+			text: 'Namzu is restarting its engine. Your conversation is safe.',
+			actions: [],
+		}
 	if (
 		/connection (?:to namzu )?closed|not connected|did not answer|stopped responding|reopen (?:this|the) project/i.test(
 			message,

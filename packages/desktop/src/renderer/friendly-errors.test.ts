@@ -164,6 +164,20 @@ describe('describeFailure', () => {
 		expect(failure.actions).toEqual(['settings'])
 	})
 
+	it('says Namzu is restarting its engine, not that a reply failed', () => {
+		const failure = describeFailure('Restarting the project engine…')
+		expect(failure.kind).toBe('lost-connection')
+		expect(failure.text).toBe('Namzu is restarting its engine. Your conversation is safe.')
+		expect(failure.actions).toEqual([])
+	})
+
+	it('words an engine that stopped answering as a reconnect, not as a red failure', () => {
+		const failure = describeFailure(
+			'Namzu stopped responding, so it is reconnecting. Your conversation is safe.',
+		)
+		expect(failure.kind).toBe('lost-connection')
+	})
+
 	it('describes a lost connection without naming a folder', () => {
 		const failure = describeFailure('The Namzu connection closed.')
 		expect(failure.kind).toBe('lost-connection')

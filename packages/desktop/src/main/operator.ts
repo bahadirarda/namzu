@@ -1170,6 +1170,12 @@ export class Operator {
 			client.on('closed', () => {
 				if (this.registryClient === client) this.registryClient = undefined
 			})
+			// The engine that holds the app-wide settings and sign-ins is restarted too when it
+			// says nothing for the whole wait, so Settings is not left waiting on it.
+			client.on('request-timeout', (detail?: { alive?: boolean }) => {
+				if (detail?.alive === false && this.registryClient === client)
+					void this.recoverStuckRegistry(client)
+			})
 			// The engine that runs an extension tells the app each time its mark changes.
 			client.on('frame', (frame: { method?: string; params?: unknown }) => {
 				if (this.closing) return
@@ -1202,6 +1208,20 @@ export class Operator {
 			return await operation
 		} finally {
 			if (this.registryStarting === operation) this.registryStarting = undefined
+		}
+	}
+	private recoveringRegistry = false
+	/** Replaces the app-wide engine that stopped answering, and starts it again so the scheduler runs. */
+	private async recoverStuckRegistry(client: RuntimeClient): Promise<void> {
+		if (this.recoveringRegistry || this.closing) return
+		this.recoveringRegistry = true
+		try {
+			await this.closeClient(client)
+			if (this.registryClient === client) this.registryClient = undefined
+			if (!this.closing) await this.startRegistry().catch(() => undefined)
+			void this.sayIfHomeChanged()
+		} finally {
+			this.recoveringRegistry = false
 		}
 	}
 	async startSchedulerHost(): Promise<void> {
