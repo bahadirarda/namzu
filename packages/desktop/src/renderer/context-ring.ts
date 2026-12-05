@@ -82,7 +82,9 @@ export function contextRingModel(usage: ThreadUsage | undefined): ContextRingMod
 		tone,
 		label: `${percent}% of this conversation’s memory used, ${size}.${cost !== undefined ? ` Cost so far ${cost}.` : ''}`,
 		lines,
-		readout: `${percent}%${usage?.cost !== undefined ? ` · ${formatCostShort(usage.cost)}` : cost ? ` · ${cost}` : ''}`,
+		// Owner decision (2026-12-06): the footer shows the percentage only; cost and plan wording
+		// stay in the tooltip lines and the context panel.
+		readout: `${percent}%`,
 	}
 }
 

@@ -443,21 +443,17 @@ flow(
 		});
 		await acceptUntil(w, /The held file is written\./);
 
-		// 2. A running step has its own seconds beside the total, and the last two steps stay in view.
+		// 2. A running step is named beside the turn total, and the last two steps stay in view.
 		await w.page.getByRole("button", { name: "New conversation" }).first().click();
 		await ask(w, "do the five steps now");
 		await card(w).waitFor({ timeout: T });
 		await card(w).getByRole("button", { name: "Accept", exact: true }).click();
 		await only(async () => {
-			const stepClock = w.page.locator("[data-live-step-clock]").first();
-			await expect(stepClock).toBeVisible({ timeout: T });
+			// Owner decision (2026-12-06): the line carries the turn's total only, no step clock.
 			await w.page.clock.fastForward(12_000);
-			await expect
-				.poll(async () => seconds((await stepClock.textContent()) ?? ""), { timeout: T })
-				.toBeGreaterThanOrEqual(12);
 			const header = await w.page.locator(".activity-trigger[data-live]").first().innerText();
 			assert.match(header, /Running/, "the step is named in words");
-			assert.match(header, /\d+s/, "with its own seconds");
+			assert.equal(await w.page.locator("[data-live-step-clock]").count(), 0, "no clock of its own");
 			const steps = w.page.locator(".live-steps");
 			await expect(steps).toBeVisible();
 			await expect(steps.getByRole("button", { name: "2 more steps" })).toBeVisible();

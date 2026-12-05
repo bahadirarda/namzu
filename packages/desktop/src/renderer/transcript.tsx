@@ -573,11 +573,8 @@ function TurnActivity({
 							/>
 						)}
 						<PhaseLabel label={label} animate={animate} />
-						{stepMs !== undefined && elapsedLabel(stepMs) !== elapsed && (
-							<span className="turn-activity-step" data-live-step-clock="">
-								{elapsedLabel(stepMs)}
-							</span>
-						)}
+						{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
+						    step has no clock of its own. */}
 						{elapsed && (
 							<span className="turn-activity-elapsed">
 								{liveLine ? `· ${elapsed}` : `for ${elapsed}`}
@@ -724,12 +721,6 @@ function LiveStatus({
 		if (label) retained.current = label
 	}, [label])
 	const total = turnActiveMs(thread, thread.turn, now)
-	// While the first step is the whole turn so far, its clock is the total's twin: show one.
-	const stepClock =
-		stepMs === undefined ||
-		(showElapsed && total !== undefined && elapsedLabel(stepMs) === elapsedLabel(total))
-			? undefined
-			: elapsedLabel(stepMs)
 	if (wait)
 		return (
 			<output className="working working-wait" aria-live="polite" data-transcript-phase="working">
@@ -757,11 +748,6 @@ function LiveStatus({
 			<span className="working-label transcript-phase-label" aria-hidden="true">
 				<span className="transcript-phase-text">{label ?? retained.current}</span>
 			</span>
-			{stepClock !== undefined && !visuallyHidden && (
-				<span className="working-step" aria-hidden="true" data-live-step-clock="">
-					{stepClock}
-				</span>
-			)}
 			{total !== undefined && showElapsed && !visuallyHidden && (
 				<span className="working-elapsed" aria-hidden="true">
 					{elapsedLabel(total)}
