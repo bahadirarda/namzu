@@ -150,7 +150,7 @@ describe.skipIf(process.platform === 'win32')('package manager invocation on Lin
 		},
 	)
 
-	it('prefers the running Node with npm\'s JavaScript entry point, then the npm script beside it', () => {
+	it("prefers the running Node with npm's JavaScript entry point, then the npm script beside it", () => {
 		const { linux, bin, node, mountInfo } = linuxFixture()
 		const args = ['--version']
 		const npm = join(bin, 'npm')
@@ -168,7 +168,7 @@ describe.skipIf(process.platform === 'win32')('package manager invocation on Lin
 		expect(resolve()).toEqual({ executable: node, args: [npmCli, ...args] })
 	})
 
-	it('puts the running Node first on the package manager\'s PATH, and leaves Windows alone', () => {
+	it("puts the running Node first on the package manager's PATH, and leaves Windows alone", () => {
 		const env = { PATH: ['/mnt/c/Program Files/nodejs', '/usr/bin'].join(delimiter), HOME: '/h' }
 		expect(npmInvocation.packageManagerEnv(env, 'linux', '/opt/node/bin/node')).toEqual({
 			PATH: ['/opt/node/bin', '/mnt/c/Program Files/nodejs', '/usr/bin'].join(delimiter),
