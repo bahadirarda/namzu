@@ -180,12 +180,12 @@ Both acts on the person's home only: a project's own files cannot set either, an
   repository's and Desktop never writes them.
 - Before writing, the value is checked against its control and then the loader's own reader for the whole
   top-level block, so a write cannot make the next launch fail. The loader's sentence is shown under the field.
-- **Use default** removes the key.
+- **Use default** removes the key. It sits beside the control and keeps its place when there is nothing to put back (hidden, out of reach), so a row never changes size when a value moves. The Desktop app's own switches (system tray, keep awake, metered downloads, hardware acceleration and the rest) carry the same button, which writes the value Namzu ships with.
 - Desktop main asks first for a setting whose descriptor carries a `confirm` sentence (permissions,
   sandbox, extra folders, plugins, web access, anything that sends text out or removes a check): the
   in-app dialog, with a one-time token bound to that window and that exact change. `confirmWhen`
   (`on`, `off`, `zero`) narrows it to the direction that widens, so turning a sandbox on does not warn
-  about having none; **Use default** on a confirmed setting always asks. The engine checks the value
+  about having none. A switch with a `confirmWhen` never asks when it goes back to the value Namzu ships with, by the switch or by **Use default**; only a move toward the risky side from another value asks. A default that depends on other settings (`defaultWhen`, such as the sandbox) asks on **Use default** only when it leaves the safe side. The engine checks the value
   first (`dryRun` on `namzu/config/set`), so a refused value never shows a dialog. `namzu/config/get`
   and `set` both refuse a Pal.
 - A running conversation may keep the values it started with; a new one reads the saved file.
