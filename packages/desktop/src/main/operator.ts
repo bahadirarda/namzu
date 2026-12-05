@@ -7421,6 +7421,12 @@ export class Operator {
 		}
 		// Only what a person looks at again is worth keeping, and only a bounded amount of it.
 		if (url.length <= PICTURE_CACHE_BYTES / 4) {
+			// A second read of the same picture may have finished first; count the key once.
+			const earlier = this.pictureCache.get(key)
+			if (earlier !== undefined) {
+				this.pictureCache.delete(key)
+				this.pictureCacheBytes -= earlier.length
+			}
 			this.pictureCache.set(key, url)
 			this.pictureCacheBytes += url.length
 			for (const [oldKey, value] of this.pictureCache) {

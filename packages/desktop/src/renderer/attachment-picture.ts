@@ -39,7 +39,10 @@ const MAX_REMEMBERED = 64
 const remembered = new Map<string, string>()
 const rememberedKey = (sessionId: string, source: { messageId: string; index: number }) =>
 	`${sessionId}\u0000${source.messageId}\u0000${source.index}`
+/** A copy larger than this is shown but not kept, so 64 of them cannot hold hundreds of MiB. */
+const MAX_REMEMBERED_CHARS = 1024 * 1024
 function remember(key: string, url: string) {
+	if (url.length > MAX_REMEMBERED_CHARS) return
 	remembered.delete(key)
 	remembered.set(key, url)
 	while (remembered.size > MAX_REMEMBERED) {
