@@ -40,6 +40,7 @@ import {
 	SCHEDULE_FILTERS,
 	SCHEDULE_SORTS,
 	SCHEDULE_TEMPLATES,
+	SERVICE_SWITCH_LABEL,
 	type ScheduleFilter,
 	type ScheduleSort,
 	type ScheduleTemplate,
@@ -59,12 +60,17 @@ import {
 	statusChip,
 	templateCommand,
 } from './schedule-model.js'
-import { runScheduleAction, useSchedule } from './schedule-store.js'
+import { runScheduleAction, setScheduleService, useSchedule } from './schedule-store.js'
 import './schedule-page.css'
 
 type Bridge = Pick<
 	DesktopApi,
-	'scheduleJobs' | 'scheduleJob' | 'scheduleHistory' | 'scheduleService' | 'scheduleAction'
+	| 'scheduleJobs'
+	| 'scheduleJob'
+	| 'scheduleHistory'
+	| 'scheduleService'
+	| 'scheduleAction'
+	| 'scheduleServiceSet'
 >
 
 /** What the terminal-text dialog shows: a command to copy, and the sentence that says why. */
@@ -175,6 +181,13 @@ export function SchedulePage({
 
 	const view = listView(jobs, { query, filter, sort, showCompleted })
 	const service = serviceLine(schedule.service)
+	const [serviceBusy, setServiceBusy] = useState(false)
+	const flipService = async (enabled: boolean) => {
+		setServiceBusy(true)
+		const result = await setScheduleService(api, enabled)
+		setServiceBusy(false)
+		notify(result.message, { tone: result.ok ? 'success' : 'warning' })
+	}
 
 	return (
 		<main className="schedule-page" aria-label="Scheduled tasks" data-schedule-page>
@@ -332,15 +345,14 @@ export function SchedulePage({
 						{service && (
 							<p className="schedule-service" data-tone={service.tone}>
 								<span className="schedule-dot" aria-hidden="true" />
-								<span>
-									{service.text}
-									{service.command && (
-										<span className="schedule-command-line">
-											<code>{service.command}</code>
-											<CopyButton text={service.command} label="Copy command" />
-										</span>
-									)}
-								</span>
+								<span>{service.text}</span>
+								<Switch
+									on={service.on}
+									disabled={serviceBusy}
+									label={SERVICE_SWITCH_LABEL}
+									title={serviceBusy ? 'Working on it…' : SERVICE_SWITCH_LABEL}
+									onChange={() => void flipService(!service.on)}
+								/>
 							</p>
 						)}
 						{tab === 'templates' ? (

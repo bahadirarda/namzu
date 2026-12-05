@@ -1657,6 +1657,7 @@ function register(): void {
 		'completeProviderSignIn',
 		'setSettings',
 		'scheduleAction',
+		'scheduleServiceSet',
 		'removeProject',
 		'renameProject',
 		'locateProject',
@@ -2457,6 +2458,7 @@ function register(): void {
 	handle('scheduleHistory', (id: unknown, limit?: unknown) => operator.scheduleHistory(id, limit))
 	handle('scheduleService', () => operator.scheduleService())
 	handle('scheduleAction', (action: unknown, id: unknown) => operator.scheduleAction(action, id))
+	handle('scheduleServiceSet', (enabled: unknown) => operator.scheduleServiceSet(enabled))
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever
 	// the file the person picked in the native dialog, never a path the page names.
 	handle('extensionsCall', (method: string, params?: Record<string, unknown>) => {

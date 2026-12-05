@@ -96,6 +96,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleView: Object.values(SCHEDULE_METHODS),
 	/** Pause, resume, run now and delete go through the engine's own lifecycle functions; the app starts no scheduler. */
 	scheduleActions: Object.values(SCHEDULE_ACTION_METHODS),
+	/** The switch that installs or removes the optional schedule service, through the engine's own service code. */
+	scheduleService: ['namzu/schedule/service/set'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],
 	savedMemory: [
 		'namzu/memory/list',

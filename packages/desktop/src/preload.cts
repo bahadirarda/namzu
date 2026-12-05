@@ -307,6 +307,7 @@ const api: DesktopApi = {
 	scheduleHistory: (id, limit) => invoke('scheduleHistory', id, limit),
 	scheduleService: () => invoke('scheduleService'),
 	scheduleAction: (action, id) => invoke('scheduleAction', action, id),
+	scheduleServiceSet: (enabled) => invoke('scheduleServiceSet', enabled),
 	extensionsCall: (method, params) => invoke('extensionsCall', method, params),
 	extensionsAddFromFile: (locale) => invoke('extensionsAddFromFile', locale),
 	extensionPageShow: (extensionId, pageId, bounds) =>

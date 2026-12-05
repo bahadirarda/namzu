@@ -16,7 +16,10 @@ import { viewState } from './view-state.js'
  * engine and then reads again. Nothing here starts a scheduler.
  */
 
-type Bridge = Pick<DesktopApi, 'scheduleJobs' | 'scheduleService' | 'scheduleAction'>
+type Bridge = Pick<
+	DesktopApi,
+	'scheduleJobs' | 'scheduleService' | 'scheduleAction' | 'scheduleServiceSet'
+>
 
 export interface ScheduleSnapshot {
 	/** Undefined until the first answer; false when the engine cannot say (no screen, no mark). */
@@ -114,6 +117,26 @@ export async function runScheduleAction(
 		return { ok: answer.ok, message: answer.message }
 	} catch (failure) {
 		return { ok: false, message: plainErrorText(failure, 'change the scheduled task') }
+	}
+}
+
+/** Turns the optional schedule service on or off through the engine, then reads again. A refusal is a result. */
+export async function setScheduleService(
+	bridge: Partial<Bridge> | undefined,
+	enabled: boolean,
+): Promise<ActionResult> {
+	const unsupported = {
+		ok: false,
+		message: 'This version of Namzu cannot change the schedule service from here.',
+	}
+	if (!bridge?.scheduleServiceSet) return unsupported
+	try {
+		const answer = await bridge.scheduleServiceSet(enabled)
+		if (!answer) return unsupported
+		await refreshSchedule(bridge)
+		return { ok: answer.ok, message: answer.message }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'change the schedule service') }
 	}
 }
 

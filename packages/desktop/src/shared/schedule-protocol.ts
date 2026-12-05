@@ -530,6 +530,9 @@ export const SCHEDULE_ACTION_METHODS = {
 	delete: 'namzu/schedule/delete',
 } as const
 
+/** The switch that installs or removes the optional schedule service. */
+export const SCHEDULE_SERVICE_SET_METHOD = 'namzu/schedule/service/set'
+
 export type ScheduleActionName = keyof typeof SCHEDULE_ACTION_METHODS
 
 export const SCHEDULE_ACTION_NAMES: readonly ScheduleActionName[] = [

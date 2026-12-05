@@ -183,6 +183,9 @@
       "namzu/schedule/run",
       "namzu/schedule/delete"
     ],
+    "scheduleService": [
+      "namzu/schedule/service/set"
+    ],
     "standingInstructions": [
       "namzu/instructions/get",
       "namzu/instructions/set"

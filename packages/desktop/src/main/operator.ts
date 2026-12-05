@@ -228,6 +228,7 @@ import { isReviewModeId } from '../shared/review-modes.js'
 import {
 	SCHEDULE_ACTION_METHODS,
 	SCHEDULE_METHODS,
+	SCHEDULE_SERVICE_SET_METHOD,
 	type ScheduleActionAnswer,
 	type ScheduleHistoryAnswer,
 	type ScheduleJobAnswer,
@@ -4847,6 +4848,18 @@ export class Operator {
 		const answer = readScheduleAction(await client.request(SCHEDULE_ACTION_METHODS[action], { id }))
 		if (!answer)
 			throw new Error('Namzu answered the scheduled job action in a way this app cannot read.')
+		return answer
+	}
+	/** Turns the optional schedule service on or off. Only a boolean is sent; the engine does the work and answers in one line. */
+	async scheduleServiceSet(enabled: unknown): Promise<ScheduleActionAnswer | null> {
+		if (typeof enabled !== 'boolean') throw new Error('Invalid schedule service request.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleServiceSwitch()) return null
+		const answer = readScheduleAction(
+			await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled }),
+		)
+		if (!answer)
+			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
 		return answer
 	}
 	async hooksView(projectId?: unknown): Promise<HooksView | null> {

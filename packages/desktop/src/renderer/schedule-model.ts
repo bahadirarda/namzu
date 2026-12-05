@@ -35,7 +35,8 @@ export const editTaskCommand = (name: string): string =>
 export function templateCommand(t: ScheduleTemplate): string {
 	return `namzu schedule add ${t.id} --prompt ${quoteArg(t.prompt)} --when ${quoteArg(t.cron)} --permissions read-only`
 }
-export const SERVICE_INSTALL_COMMAND = 'namzu schedule service install'
+/** The label of the switch that keeps tasks running while Namzu is closed. */
+export const SERVICE_SWITCH_LABEL = 'Also run tasks when Namzu is closed'
 
 /** The one status chip of a job. */
 export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
@@ -320,8 +321,8 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 export interface ServiceLine {
 	tone: 'good' | 'warn' | 'plain'
 	text: string
-	/** A command to copy, shown in mono after the text. */
-	command?: string
+	/** Whether the optional service is on; the switch beside the text shows it and flips it. */
+	on: boolean
 }
 export function serviceLine(
 	service: ScheduleServiceAnswer | null | undefined,
@@ -331,16 +332,18 @@ export function serviceLine(
 		return {
 			tone: 'good',
 			text: 'Schedule service running on this computer. Tasks run while it is on, with Namzu open or closed.',
+			on: true,
 		}
 	if (service.status === 'installed')
 		return {
 			tone: 'warn',
 			text: 'The schedule service is installed but not answering. Tasks run while Namzu is open, including in the tray.',
+			on: true,
 		}
 	return {
 		tone: 'plain',
-		text: 'Tasks run while Namzu is open, including in the tray. To also run tasks when Namzu is closed, you can set up the optional schedule service.',
-		command: SERVICE_INSTALL_COMMAND,
+		text: 'Tasks run while Namzu is open, including in the tray. Turn the switch on to also run them when Namzu is closed.',
+		on: false,
 	}
 }
 

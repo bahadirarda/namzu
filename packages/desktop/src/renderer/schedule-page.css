@@ -723,3 +723,11 @@
 	vertical-align: baseline;
 	margin-block: 0;
 }
+/* The switch beside the service line sits at the far end, level with the first line of text. */
+.schedule-service {
+	align-items: center;
+}
+.schedule-service > span:nth-child(2) {
+	flex: 1;
+	min-width: 0;
+}
