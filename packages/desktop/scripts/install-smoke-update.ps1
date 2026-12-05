@@ -1,57 +1,277 @@
-# Upgrade over a copy whose file is held open: the installer must fail in a way a person can read
-# (non-zero exit, the old copy still starts) and must never touch the person's data. It installs the
-# old installer silently, holds one file of the install folder open, runs the new installer silently,
-# and compares the listing of the per-user data folder and of the Namzu home before and after.
-# Run it only in a throwaway Windows user or Sandbox. The file is ASCII on purpose (see install-smoke.ps1).
+# An update over a running copy, the way the updater does it, and what happens when it goes wrong.
+# The installer of the previous release is installed and started; then the new installer runs with
+# the same flags electron-updater gives it (--updated /S --force-run). The update must never leave
+# the person without a working Namzu and must never touch their data.
+#
+#   success  the update finishes: the new copy starts, no "<folder>.old" is left, the data is
+#            byte-identical, a helper that ran from the old folder is gone.
+#   locked   a file of the old copy is held open for the whole update: the installer must stop with
+#            a non-zero exit code and a plain line in installer.log, the old copy must be whole and
+#            running again, nothing may change; once the lock is released the same installer succeeds.
+#   killed   the installer is killed after it moved the old folder aside: "<folder>.old" must hold the
+#            whole old copy and the data must be intact; running the installer again must recover.
+#
+# Run it only in a throwaway Windows user or Sandbox, never on a person's own desktop: it installs,
+# starts and kills Namzu and the installer. It never reaches a network on purpose (NAMZU_NETWORK=off
+# for what it starts itself; the copy the installer starts with --force-run has the account's own
+# environment). Everything it saw is written to -Out: smoke.log, result.json, installer.log, the
+# app's logs.
+#
+# The file is ASCII on purpose: Windows PowerShell 5.1 reads a file without a byte order mark in the
+# system code page.
+[CmdletBinding()]
 param(
 	[Parameter(Mandatory = $true)][string]$OldInstaller,
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
-	[Parameter(Mandatory = $true)][string]$Out
+	[Parameter(Mandatory = $true)][string]$Out,
+	[ValidateSet('success', 'locked', 'killed')][string]$Scenario = 'success',
+	[string]$Work = '',
+	[int]$InstallTimeoutSec = 600,
+	[int]$UpdateTimeoutSec = 300,
+	[int]$ReadyTimeoutSec = 240
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$LogFile = Join-Path $Out 'smoke.log'
+$OldInstaller = (Resolve-Path -LiteralPath $OldInstaller).Path
+$NewInstaller = (Resolve-Path -LiteralPath $NewInstaller).Path
+if (-not $Work) { $Work = Join-Path $env:TEMP 'namzu-update-smoke' }
 $failures = New-Object System.Collections.ArrayList
 
-function Get-Listing([string]$Path) {
-	if (-not (Test-Path -LiteralPath $Path)) { return @() }
-	@(Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue |
-		Where-Object { $_.FullName -notmatch '\\(logs|Cache|Code Cache|GPUCache|Crashpad)\\' } |
-		Sort-Object FullName | ForEach-Object { '{0}|{1}' -f $_.FullName.Substring($Path.Length), $_.Length })
+function Log([string]$Message) {
+	$line = '[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $Message
+	Write-Host $line
+	[IO.File]::AppendAllText($LogFile, $line + [Environment]::NewLine, (New-Object Text.UTF8Encoding($false)))
+}
+function Fail([string]$Message) { [void]$failures.Add($Message); Log ('CHECK FAILED: ' + $Message) }
+function Check([bool]$Condition, [string]$Message) { if (-not $Condition) { Fail $Message } }
+
+$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+$appData = [Environment]::GetFolderPath('ApplicationData')
+$installDir = Join-Path $localAppData 'Programs\Namzu'
+$oldDir = $installDir + '.old'
+$exe = Join-Path $installDir 'Namzu.exe'
+$userData = Join-Path $appData 'Namzu'
+$updaterDir = Join-Path $localAppData 'namzu-updater'
+$installerLog = Join-Path $updaterDir 'installer.log'
+$appLog = Join-Path $userData 'logs\desktop.ndjson'
+$namzuHome = Join-Path $Work 'namzu-home'
+$project = Join-Path $Work 'project'
+$uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+
+function Version-Of([string]$Installer) {
+	if ((Split-Path -Leaf $Installer) -match '(\d+\.\d+\.\d+)') { return $Matches[1] }
+	return ''
+}
+$oldVersion = Version-Of $OldInstaller
+$newVersion = Version-Of $NewInstaller
+
+function Get-DisplayVersion() {
+	$entry = @(Get-ChildItem $uninstallRoot -ErrorAction SilentlyContinue |
+		Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath).DisplayName -eq 'Namzu' }) | Select-Object -First 1
+	if (-not $entry) { return '' }
+	return [string](Get-ItemProperty -LiteralPath $entry.PSPath).DisplayVersion
+}
+function Get-ExeVersion() {
+	if (-not (Test-Path -LiteralPath $exe)) { return '' }
+	return [string](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
 }
 
-$userData = Join-Path $env:APPDATA 'Namzu'
-$home2 = if ($env:NAMZU_HOME) { $env:NAMZU_HOME } else { Join-Path $env:USERPROFILE '.namzu' }
-$installDir = Join-Path $env:LOCALAPPDATA 'Programs\Namzu'
+# Every process that runs from the install folder (the app, its engine, a helper), by executable path.
+function Get-InstallProcesses() {
+	@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installDir + '\', [StringComparison]::OrdinalIgnoreCase) })
+}
+function Stop-InstallProcesses() {
+	foreach ($p in @(Get-InstallProcesses)) {
+		$previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+		try { & taskkill.exe /PID $p.ProcessId /T /F 2>&1 | Out-Null } finally { $ErrorActionPreference = $previous }
+	}
+	$until = [DateTime]::UtcNow.AddSeconds(30)
+	while (@(Get-InstallProcesses).Count -gt 0 -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 300 }
+}
 
+# What the app has written to its own log so far, as event names.
+function Read-EventNames() {
+	if (-not (Test-Path -LiteralPath $appLog)) { return @() }
+	$stream = [IO.File]::Open($appLog, 'Open', 'Read', 'ReadWrite')
+	try { $text = (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
+	$names = @()
+	foreach ($raw in ($text -split "`n")) {
+		if ($raw -match '"eventName":"namzu\.desktop\.([a-z_]+)"') { $names += $Matches[1] }
+	}
+	return @($names)
+}
+function Count-Event([string]$Name) { @(Read-EventNames | Where-Object { $_ -eq $Name }).Count }
+
+# Waits (bounded, on the log, never a fixed sleep) until an event was logged more often than before.
+function Wait-Event([string]$Name, [int]$Before, [int]$Seconds) {
+	$until = [DateTime]::UtcNow.AddSeconds($Seconds)
+	while ([DateTime]::UtcNow -lt $until) {
+		if ((Count-Event $Name) -gt $Before) { return $true }
+		Start-Sleep -Milliseconds 500
+	}
+	return $false
+}
+
+# The seeded data: a conversation folder under the Namzu home and a state file under the user data.
+$seeded = @()
+function Seed-Data() {
+	$session = Join-Path $namzuHome 'projects\smoke\session-1'
+	New-Item -ItemType Directory -Force -Path $session, $project, $userData | Out-Null
+	[IO.File]::WriteAllText((Join-Path $session 'messages.jsonl'), ('{"role":"user","text":"update smoke"}' + "`n"), (New-Object Text.UTF8Encoding($false)))
+	[IO.File]::WriteAllText((Join-Path $userData 'terminal-tabs.json'), '[]', (New-Object Text.UTF8Encoding($false)))
+	[IO.File]::WriteAllText((Join-Path $userData 'projects.json'), (ConvertTo-Json -InputObject @($project) -Compress), (New-Object Text.UTF8Encoding($false)))
+	$script:seeded = @((Join-Path $session 'messages.jsonl'), (Join-Path $userData 'terminal-tabs.json'))
+}
+function Get-DataHashes() {
+	$map = @{}
+	foreach ($file in $seeded) {
+		$map[$file] = if (Test-Path -LiteralPath $file) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash } else { 'missing' }
+	}
+	return $map
+}
+function Check-Data($Before, [string]$When) {
+	$after = Get-DataHashes
+	foreach ($file in $seeded) { Check ($after[$file] -eq $Before[$file]) ('data changed ' + $When + ': ' + $file) }
+}
+
+# The installer, started the way electron-updater starts it.
+function Start-Update() {
+	return Start-Process -FilePath $NewInstaller -ArgumentList @('--updated', '/S', '--force-run') -PassThru
+}
+function Wait-Installer($Process, [int]$Seconds) {
+	if (-not $Process.WaitForExit($Seconds * 1000)) { try { $Process.Kill() } catch { }; Fail ('the installer did not finish within ' + $Seconds + ' seconds'); return $null }
+	return $Process.ExitCode
+}
+
+function Start-OldApp() {
+	$env:NAMZU_HOME = $namzuHome
+	$env:NAMZU_NETWORK = 'off'
+	$before = Count-Event 'engine_ready'
+	$script:app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru
+	if (-not (Wait-Event 'engine_ready' $before $ReadyTimeoutSec)) { throw 'the app did not log engine_ready' }
+}
+
+# A helper that runs from the install folder, which the installer has to end.
+function Start-Helper() {
+	$helper = Join-Path $installDir 'resources\helper.exe'
+	Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe') -Destination $helper -Force
+	$script:helperProc = Start-Process -FilePath $helper -ArgumentList '/c', 'ping -n 600 127.0.0.1 > nul' -PassThru -WindowStyle Hidden
+}
+
+# What must hold after an update that finished.
+function Check-Updated([string]$When) {
+	Check (Test-Path -LiteralPath $exe) ('Namzu.exe is missing ' + $When)
+	if (Test-Path -LiteralPath $exe) { Check ((Get-Item -LiteralPath $exe).Length -gt 50MB) ('Namzu.exe is too small ' + $When) }
+	foreach ($need in @('resources\app.asar', 'resources\app-update.yml', 'Uninstall Namzu.exe')) {
+		Check (Test-Path -LiteralPath (Join-Path $installDir $need)) ($need + ' is missing ' + $When)
+	}
+	Check (-not (Test-Path -LiteralPath $oldDir)) ($oldDir + ' is still there ' + $When)
+	Check ((Get-DisplayVersion) -eq $newVersion) ('DisplayVersion is "' + (Get-DisplayVersion) + '", expected ' + $newVersion + ' ' + $When)
+	Check ((Get-ExeVersion) -like ($newVersion + '*')) ('Namzu.exe is version "' + (Get-ExeVersion) + '", expected ' + $newVersion + ' ' + $When)
+}
+# What must hold after an update that stopped before it changed anything.
+function Check-Untouched([string]$When) {
+	Check (Test-Path -LiteralPath $exe) ('the old Namzu.exe is gone ' + $When)
+	Check ((Get-ExeVersion) -like ($oldVersion + '*')) ('Namzu.exe is version "' + (Get-ExeVersion) + '", expected the old ' + $oldVersion + ' ' + $When)
+	Check ((Get-DisplayVersion) -eq $oldVersion) ('DisplayVersion is "' + (Get-DisplayVersion) + '", expected the old ' + $oldVersion + ' ' + $When)
+	Check (-not (Test-Path -LiteralPath $oldDir)) ($oldDir + ' is there ' + $When)
+}
+
+$app = $null
+$helperProc = $null
 $held = $null
+$installed = $false
 try {
-	Start-Process -FilePath $OldInstaller -ArgumentList '/S' -Wait
-	if (-not (Test-Path -LiteralPath $installDir)) { throw 'the old installer did not install' }
-	# Data the person would have: one conversation folder and one state file.
-	New-Item -ItemType Directory -Force -Path (Join-Path $home2 'projects\smoke\session-1') | Out-Null
-	New-Item -ItemType Directory -Force -Path $userData | Out-Null
-	Set-Content -LiteralPath (Join-Path $userData 'terminal-tabs.json') -Value '[]'
-	$before = @((Get-Listing $userData) + (Get-Listing $home2))
+	if (@(Get-Process -Name 'Namzu' -ErrorAction SilentlyContinue).Count -gt 0) { throw 'a Namzu process is already running on this machine; the smoke needs a clean one' }
+	Log ('scenario {0}: {1} -> {2}' -f $Scenario, $oldVersion, $newVersion)
+	if ($oldVersion -eq $newVersion) { throw 'the old and the new installer have the same version' }
 
-	$target = Get-ChildItem -LiteralPath (Join-Path $installDir 'resources') -Recurse -File | Select-Object -First 1
-	if (-not $target) { throw 'no file under resources to hold' }
-	$held = [System.IO.File]::Open($target.FullName, 'Open', 'Read', 'None')
+	# --- the previous release, installed and running ------------------------------------------------
+	$setup = Start-Process -FilePath $OldInstaller -ArgumentList '/S' -PassThru
+	if (-not $setup.WaitForExit($InstallTimeoutSec * 1000)) { try { $setup.Kill() } catch { }; throw 'the old installer did not finish' }
+	if ($setup.ExitCode -ne 0) { throw ('the old installer exited with ' + $setup.ExitCode) }
+	$installed = $true
+	Check ((Get-DisplayVersion) -eq $oldVersion) ('the old installer registered "' + (Get-DisplayVersion) + '", expected ' + $oldVersion)
+	Seed-Data
+	Start-OldApp
+	Start-Helper
+	$data = Get-DataHashes
+	Log 'old copy installed and running with a helper under its folder'
 
-	$proc = Start-Process -FilePath $NewInstaller -ArgumentList '/S' -PassThru
-	if (-not $proc.WaitForExit(300000)) { [void]$failures.Add('the new installer did not finish'); $proc.Kill() }
-	elseif ($proc.ExitCode -eq 0) { [void]$failures.Add('the installer reported success over a held file') }
-
-	$held.Dispose(); $held = $null
-	$after = @((Get-Listing $userData) + (Get-Listing $home2))
-	$diff = Compare-Object $before $after
-	if ($diff) { [void]$failures.Add('data changed: ' + (($diff | ForEach-Object { $_.InputObject }) -join '; ')) }
-	if (-not (Test-Path -LiteralPath (Join-Path $installDir 'Namzu.exe'))) { [void]$failures.Add('the old copy is no longer installed') }
+	switch ($Scenario) {
+		'success' {
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			Log ('installer exited with ' + $code)
+			Check ($code -eq 0) ('the installer exited with ' + $code)
+			Check (-not (Get-Process -Id $helperProc.Id -ErrorAction SilentlyContinue)) 'the helper of the old folder is still running'
+			Check-Updated 'after the update'
+			# --force-run starts the new copy; it must come up on its own.
+			$ok = Wait-Event 'engine_ready' 0 $ReadyTimeoutSec
+			Check $ok 'the new copy did not log engine_ready'
+			Check ((Count-Event 'window_shown') -gt 0) 'the new copy did not log window_shown'
+		}
+		'locked' {
+			# The app and the helper stop first, as they do before a hand-over; then one file is held.
+			Stop-InstallProcesses
+			$held = [IO.File]::Open((Join-Path $installDir 'resources\app.asar'), 'Open', 'Read', 'None')
+			$startedBefore = Count-Event 'started'
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			Log ('installer exited with ' + $code + ' while a file was held')
+			Check ($code -ne 0 -and $null -ne $code) 'the installer reported success over a held file'
+			$tail = if (Test-Path -LiteralPath $installerLog) { Get-Content -LiteralPath $installerLog -Tail 6 | Out-String } else { '' }
+			Check ($tail -match 'in use') 'installer.log has no plain line about a file in use'
+			Check-Untouched 'after the failed update'
+			Check-Data $data 'after the failed update'
+			$back = Wait-Event 'started' $startedBefore 60
+			Check $back 'the old app was not started again'
+			Stop-InstallProcesses
+			# Released: the same installer now finishes.
+			$held.Dispose(); $held = $null
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' once the file was released')
+			Check-Updated 'after the second try'
+		}
+		'killed' {
+			Stop-InstallProcesses
+			$update = Start-Update
+			# Bounded poll for the moment the old folder has been moved aside, then the installer is killed.
+			$until = [DateTime]::UtcNow.AddSeconds(120)
+			$seen = $false
+			while ([DateTime]::UtcNow -lt $until -and -not $update.HasExited) {
+				if (Test-Path -LiteralPath (Join-Path $oldDir 'Namzu.exe')) { $seen = $true; break }
+				Start-Sleep -Milliseconds 50
+			}
+			if (-not $seen) { throw 'the installer never moved the old folder aside before it ended' }
+			try { $update.Kill() } catch { }
+			[void]$update.WaitForExit(30000)
+			Start-Sleep -Seconds 2
+			Stop-InstallProcesses
+			Check (Test-Path -LiteralPath (Join-Path $oldDir 'Namzu.exe')) 'the whole old copy is not in .old after the installer was killed'
+			if (Test-Path -LiteralPath (Join-Path $oldDir 'Namzu.exe')) { Check ((Get-Item -LiteralPath (Join-Path $oldDir 'Namzu.exe')).Length -gt 50MB) '.old\Namzu.exe is too small' }
+			Check-Data $data 'after the installer was killed'
+			# Any later run of the installer recovers.
+			$update = Start-Update
+			$code = Wait-Installer $update $UpdateTimeoutSec
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' on the run after the kill')
+			Check-Updated 'after the recovery run'
+		}
+	}
+	Stop-InstallProcesses
+	Check-Data $data 'at the end'
 } catch {
-	[void]$failures.Add($_.Exception.Message)
+	Fail $_.Exception.Message
 } finally {
 	if ($held) { $held.Dispose() }
+	try { Stop-InstallProcesses } catch { }
+	foreach ($copy in @(@($installerLog, 'installer.log'), @($appLog, 'desktop.ndjson'))) {
+		if (Test-Path -LiteralPath $copy[0]) { Copy-Item -LiteralPath $copy[0] -Destination (Join-Path $Out $copy[1]) -Force }
+	}
 	$un = Join-Path $installDir 'Uninstall Namzu.exe'
 	if (Test-Path -LiteralPath $un) { Start-Process -FilePath $un -ArgumentList '/S' -Wait }
 }
-@{ ok = ($failures.Count -eq 0); failures = @($failures) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Out 'upgrade-result.json')
-if ($failures.Count -gt 0) { $failures | ForEach-Object { Write-Error $_ }; exit 1 }
+@{ scenario = $Scenario; old = $oldVersion; new = $newVersion; ok = ($failures.Count -eq 0); failures = @($failures) } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Out 'result.json')
+if ($failures.Count -gt 0) { exit 1 }

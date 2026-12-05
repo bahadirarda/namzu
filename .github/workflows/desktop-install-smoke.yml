@@ -18,6 +18,11 @@
 # the installer carries the manifest only, and the app downloads the archive on first use, which
 # this smoke never reaches). It publishes
 # nothing and has a read-only token. The checks themselves are in packages/desktop/scripts/install-smoke.ps1.
+# update-smoke (Windows, one fresh machine per scenario) installs the newest published installer,
+# starts it, and updates it with the installer built here the way the updater does
+# (--updated /S --force-run): the update must finish (success), stop with the old copy whole and
+# running when a file is held (locked), and be recoverable when the installer is killed after it moved
+# the old folder aside (killed). The script is packages/desktop/scripts/install-smoke-update.ps1.
 # Not part of the ci.yml/release.yml gate parity. Actions are pinned to the same commit SHAs as
 # desktop-release.yml.
 name: Desktop install smoke
@@ -34,6 +39,11 @@ on:
       - 'scripts/kernel/**'
       - '.github/workflows/desktop-install-smoke.yml'
   workflow_dispatch:
+    inputs:
+      old_installer_url:
+        description: 'Optional. The installer the update starts from, instead of the newest one on the update feed (for example a release whose installer has no update hooks). Its hash is not checked.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -187,5 +197,81 @@ jobs:
         with:
           name: install-smoke-${{ matrix.account }}
           path: C:\smoke\out
+          retention-days: 7
+          if-no-files-found: warn
+
+  update-smoke:
+    name: Update over a running copy (${{ matrix.scenario }})
+    needs: [stage, package]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [success, locked, killed]
+    env:
+      VERSION: ${{ needs.stage.outputs.version }}
+      OLD_URL: ${{ inputs.old_installer_url }}
+      FEED: https://github.com/${{ github.repository }}/releases/download/desktop-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: packages/desktop/scripts
+          sparse-checkout-cone-mode: true
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: smoke-installer
+          path: ${{ runner.temp }}/installer
+
+      # The installer the update starts from: the newest one on the update feed, checked against the
+      # sha512 in latest.yml, or the one named in the dispatch input.
+      - name: Fetch the previous installer
+        id: previous
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\previous"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          if ($env:OLD_URL) {
+            $name = [IO.Path]::GetFileName(([Uri]$env:OLD_URL).AbsolutePath)
+            Invoke-WebRequest -Uri $env:OLD_URL -OutFile "$dir\$name"
+            Write-Host "using $name from the dispatch input (hash not checked)"
+          } else {
+            $yml = (Invoke-WebRequest -Uri "$env:FEED/latest.yml").Content
+            $name = [regex]::Match($yml, '(?m)^path:\s*(\S+)').Groups[1].Value
+            $sha = [regex]::Match($yml, '(?m)^sha512:\s*(\S+)').Groups[1].Value
+            if (-not $name -or -not $sha) { throw "latest.yml names no installer: $yml" }
+            Invoke-WebRequest -Uri "$env:FEED/$name" -OutFile "$dir\$name"
+            $stream = [IO.File]::OpenRead("$dir\$name")
+            try { $actual = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash($stream)) } finally { $stream.Dispose() }
+            if ($actual -ne $sha) { throw "the downloaded $name does not match the sha512 in latest.yml" }
+            Write-Host "using $name from the update feed, sha512 verified"
+          }
+          $found = [regex]::Match($name, '(\d+\.\d+\.\d+)').Groups[1].Value
+          if ($found -eq $env:VERSION) {
+            Write-Host "::notice::the previous installer is $found, the same as the one under test; this scenario is skipped"
+            "skip=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "skip=false" >> $env:GITHUB_OUTPUT
+            "installer=$dir\$name" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Update the previous copy with the new installer
+        if: steps.previous.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File packages\desktop\scripts\install-smoke-update.ps1 `
+            -OldInstaller "${{ steps.previous.outputs.installer }}" `
+            -NewInstaller "$env:RUNNER_TEMP\installer\Namzu-Setup-$env:VERSION.exe" `
+            -Scenario ${{ matrix.scenario }} -Out C:\smoke\update
+          if ($LASTEXITCODE -ne 0) { throw "the update smoke (${{ matrix.scenario }}) failed ($LASTEXITCODE)" }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: update-smoke-${{ matrix.scenario }}
+          path: C:\smoke\update
           retention-days: 7
           if-no-files-found: warn
