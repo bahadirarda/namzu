@@ -437,6 +437,37 @@ it('records engine start timings as numbers only, with the engine and step, and 
 	expect(JSON.stringify(second)).not.toContain('Private')
 })
 
+it('records how the engine was chosen with its time and check mode, and a provider id but never a token', () => {
+	const { sink } = create()
+	sink.record('engine_resolve', {
+		durationMs: 812,
+		checkMode: 'remembered',
+		engineSource: 'managed',
+		files: 5063,
+		passed: true,
+		provider: 'anthropic',
+	})
+	sink.record('cli_request_failed', {
+		operation: 'models',
+		provider: 'sk-ant-api03-secret token' as never,
+	})
+	const [first, second] = records(sink)
+	expect(first).toMatchObject({
+		eventName: 'namzu.desktop.engine_resolve',
+		severityText: 'info',
+		attributes: {
+			'namzu.desktop.durationMs': 812,
+			'namzu.desktop.files': 5063,
+			'namzu.desktop.engine.check': 'remembered',
+			'namzu.desktop.engine.source': 'managed',
+			'namzu.desktop.engine.passed': 1,
+			'namzu.desktop.provider': 'anthropic',
+		},
+	})
+	expect(second.attributes).not.toHaveProperty('namzu.desktop.provider')
+	expect(JSON.stringify(second)).not.toContain('secret')
+})
+
 it('names the wslc engine and classifies its setup failures without keeping their text', () => {
 	const { sink } = create()
 	sink.record('started', { engine: 'wslc', platform: 'win32' })

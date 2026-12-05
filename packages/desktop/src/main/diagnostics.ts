@@ -31,6 +31,7 @@ const EVENTS = {
 	cli_notice: 'Desktop CLI reported an unavailable capability',
 	cli_request_failed: 'Desktop CLI request failed',
 	engine_timing: 'Desktop engine start timings',
+	engine_resolve: 'Desktop engine chosen and its files checked',
 	cli_turn_failed: 'Desktop CLI turn failed',
 	cli_transport_failed: 'Desktop CLI transport failed',
 	cli_closed: 'Desktop CLI connection closed',
@@ -70,6 +71,14 @@ export interface DesktopDiagnosticContext {
 	column?: number
 	/** window_shown, engine_ready, conversations_listed, quit_requested: milliseconds since the process started. */
 	elapsedMs?: number
+	/** engine_resolve: milliseconds the choice took, the files in the engine, how they were checked, which engine, and for the background pass whether it ended well. */
+	durationMs?: number
+	files?: number
+	checkMode?: 'full' | 'remembered' | 'quick' | 'background' | 'none'
+	engineSource?: 'bundled' | 'managed' | 'override'
+	passed?: boolean
+	/** A failure record: which provider the call was about (an id such as `zen`, never a key or token). */
+	provider?: string
 	/** update_cache_cleared: how many leftover installer files were removed. */
 	count?: number
 	/** update_handover, update_sessions_checked: conversations counted before the hand-over and after the restart. */
@@ -156,6 +165,7 @@ const OPERATIONS = new Set([
 	'setSidebarFilter',
 	'setSidebarSectionCollapsed',
 	'setSidebarSnapshot',
+	'setTranscriptSnapshot',
 	'acknowledgeNotice',
 	'palUnread',
 	'setPalUnread',
@@ -597,6 +607,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				'sessionsAfter',
 				'survivors',
 				'killed',
+				'durationMs',
+				'files',
 			] as const) {
 				const value = context[key]
 				if (typeof value === 'number' && Number.isSafeInteger(value))
@@ -604,6 +616,25 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 			}
 			if (event === 'cli_closed' && typeof context.detail === 'string' && context.detail)
 				attributes['namzu.desktop.detail'] = context.detail.slice(0, 600)
+			if (event === 'engine_resolve') {
+				if (
+					context.checkMode &&
+					['full', 'remembered', 'quick', 'background', 'none'].includes(context.checkMode)
+				)
+					attributes['namzu.desktop.engine.check'] = context.checkMode
+				if (
+					context.engineSource &&
+					['bundled', 'managed', 'override'].includes(context.engineSource)
+				)
+					attributes['namzu.desktop.engine.source'] = context.engineSource
+				if (typeof context.passed === 'boolean')
+					attributes['namzu.desktop.engine.passed'] = context.passed ? 1 : 0
+			}
+			if (
+				typeof context.provider === 'string' &&
+				/^[a-z0-9][a-z0-9._-]{0,39}$/u.test(context.provider)
+			)
+				attributes['namzu.desktop.provider'] = context.provider
 			if (context.engineId && ['codex-cli', 'claude-code'].includes(context.engineId))
 				attributes['namzu.desktop.engine.id'] = context.engineId
 			if (context.step && ['open', 'models'].includes(context.step))
@@ -648,6 +679,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'conversations_listed' ||
 							event === 'quit_requested' ||
 							event === 'cli_started' ||
+							event === 'engine_resolve' ||
 							event === 'cli_closed' ||
 							event === 'engine_timing'
 						? 'info'

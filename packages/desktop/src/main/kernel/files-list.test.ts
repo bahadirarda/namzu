@@ -103,4 +103,32 @@ describe('hashing a folder', () => {
 		expect(problem).toMatch(/package\.json does not match its hash/)
 		expect(peak).toBeGreaterThan(1)
 	})
+
+	it('walks a folder side by side and names a file nobody listed or a link, earliest in listing order', async () => {
+		const { walkFolder } = await import('./files-list.js')
+		let linked = true
+		const tree: Record<string, string[]> = {
+			'/k': ['a', 'files.json', 'z'],
+			'/k/a': ['one.js', 'extra.js'],
+			'/k/z': ['two.js'],
+		}
+		const fs = {
+			readdir: async (path: string) => tree[path] ?? [],
+			stat: async (path: string) => {
+				const name = path.split(/[\\/]/).pop() as string
+				if (name === 'a' || name === 'z') return { type: 'directory', size: 0 }
+				if (name === 'two.js' && linked) return { type: 'other', size: 0 }
+				return { type: 'file', size: 1, mtimeMs: 5 }
+			},
+		} as unknown as Parameters<typeof walkFolder>[0]
+		const list = {
+			files: ['a/one.js', 'z/two.js'].map((path) => ({ path, size: 1, sha256: '0'.repeat(64) })),
+		} as unknown as Parameters<typeof walkFolder>[2]
+		// A link is refused during the walk; a file nobody listed once the walk is done.
+		expect(await walkFolder(fs, '/k', list)).toEqual({ problem: 'z/two.js is not a plain file' })
+		linked = false
+		expect(await walkFolder(fs, '/k', list)).toEqual({ problem: 'a/extra.js is not listed' })
+		tree['/k/a'] = ['one.js']
+		expect(await walkFolder(fs, '/k', list)).toMatchObject({ stats: expect.any(Map) })
+	})
 })

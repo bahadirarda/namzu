@@ -175,35 +175,66 @@ async function checkOne(
 	return undefined
 }
 
+/** What the disk says about one file without reading it: the part a later start can compare. */
+export interface FolderStat {
+	size: number
+	/** Undefined on a file system that does not say; such a folder is never remembered. */
+	mtimeMs: number | undefined
+}
+
+/**
+ * Walks the folder and returns every file with its size and time, or the first problem: a link,
+ * a file that vanished, a file nobody listed. Reads no file content.
+ */
+export async function walkFolder(
+	fs: KernelFs,
+	folder: string,
+	list: FilesList,
+): Promise<{ problem: string } | { stats: Map<string, FolderStat> }> {
+	const expected = new Set<string>([FILES_LIST_NAME, ...list.files.map((file) => file.path)])
+	const found = new Map<string, FolderStat>()
+	// Each folder's entries are looked at side by side (a disk with a scanner answers many at once as
+	// fast as one), and the first problem in listing order is the one reported.
+	async function walk(relative: string): Promise<string | undefined> {
+		const here = relative === '' ? folder : inFolder(folder, relative)
+		const names = await fs.readdir(here)
+		const children = names.map((name) => (relative === '' ? name : `${relative}/${name}`))
+		const infos = await Promise.all(children.map((child) => fs.stat(inFolder(folder, child))))
+		const folders: string[] = []
+		for (let index = 0; index < children.length; index++) {
+			const child = children[index] as string
+			const info = infos[index]
+			if (!info) return `${child} vanished`
+			if (info.type === 'directory') folders.push(child)
+			else if (info.type === 'file') found.set(child, { size: info.size, mtimeMs: info.mtimeMs })
+			else return `${child} is not a plain file`
+		}
+		const problems = await Promise.all(folders.map((child) => walk(child)))
+		return problems.find((problem) => problem !== undefined)
+	}
+	const walked = await walk('')
+	if (walked) return { problem: walked }
+	for (const path of found.keys())
+		if (!expected.has(path)) return { problem: `${path} is not listed` }
+	return { stats: found }
+}
+
 /**
  * The full check after extraction: the folder holds exactly the listed files (and
  * files.json), every one with its size and hash, and nothing else, no link included.
- * Returns the first problem, or undefined.
+ * Returns the first problem, or undefined. `onWalked` gets the sizes and times read before
+ * any file is hashed, so a record made from them can only be older than the bytes it vouches
+ * for, never newer.
  */
 export async function verifyFolderFully(
 	fs: KernelFs,
 	folder: string,
 	list: FilesList,
+	onWalked?: (stats: Map<string, FolderStat>) => void,
 ): Promise<string | undefined> {
-	const expected = new Set<string>([FILES_LIST_NAME, ...list.files.map((file) => file.path)])
-	const found: string[] = []
-	async function walk(relative: string): Promise<string | undefined> {
-		const here = relative === '' ? folder : inFolder(folder, relative)
-		for (const name of await fs.readdir(here)) {
-			const child = relative === '' ? name : `${relative}/${name}`
-			const info = await fs.stat(inFolder(folder, child))
-			if (!info) return `${child} vanished`
-			if (info.type === 'directory') {
-				const problem = await walk(child)
-				if (problem) return problem
-			} else if (info.type === 'file') found.push(child)
-			else return `${child} is not a plain file`
-		}
-		return undefined
-	}
-	const walked = await walk('')
-	if (walked) return walked
-	for (const path of found) if (!expected.has(path)) return `${path} is not listed`
+	const walked = await walkFolder(fs, folder, list)
+	if ('problem' in walked) return walked.problem
+	onWalked?.(walked.stats)
 	return firstProblem(fs, folder, list.files)
 }
 

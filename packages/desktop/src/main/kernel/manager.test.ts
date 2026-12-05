@@ -133,9 +133,11 @@ describe('choosing the engine', () => {
 				'51.4.0',
 				'51.4.0.manifest.json',
 				'51.4.0.manifest.json.sig',
+				'51.4.0.verified.json',
 				'51.5.0',
 				'51.5.0.manifest.json',
 				'51.5.0.manifest.json.sig',
+				'51.5.0.verified.json',
 			].sort(),
 		)
 	})
@@ -532,6 +534,7 @@ describe('deleting', () => {
 			'51.3.0',
 			'51.3.0.manifest.json',
 			'51.3.0.manifest.json.sig',
+			'51.3.0.verified.json',
 		])
 	})
 })

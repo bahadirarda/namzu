@@ -127,6 +127,7 @@ import type {
 	TerminalOpenResult,
 	TerminalShellChoice,
 } from './terminal-view.js'
+import type { TranscriptSnapshot } from './transcript-snapshot.js'
 import type {
 	UpdateInfo,
 	UpdateInstallResult,
@@ -534,6 +535,10 @@ export interface ProviderView {
 	 * whether Auto is what this conversation runs on now.
 	 */
 	auto?: { active: boolean }
+	/** Set only on a list kept from the last run: the engine has not answered yet, so no send may use it. */
+	checking?: true
+	/** Set on a live list that no longer has a provider the kept list had: what the person should be told. */
+	dropped?: { id: string; label: string; reason?: string }[]
 }
 /** One provider in Settings ▸ Models. Never carries a key. */
 export interface ProviderConnectionView {
@@ -1134,6 +1139,10 @@ export interface DesktopBoot {
 	launch: boolean
 	/** How the sidebar looked when the app last closed, for its first frame only; absent on a fresh profile. */
 	sidebar?: SidebarSnapshot
+	/** The last messages of the conversation in front when the app closed, for the first screen only. */
+	transcript?: TranscriptSnapshot
+	/** The provider list the engine last answered with; the first screen shows it marked as being checked. */
+	providers?: ProviderView
 	/** The sections the person folded, so the first frame already shows them folded. */
 	collapsedSections?: SidebarSectionId[]
 	sidebarFilter?: SidebarFilter
@@ -1509,6 +1518,7 @@ export interface DesktopApi {
 	setSidebarSectionCollapsed?(id: SidebarSectionId, collapsed: boolean): Promise<SidebarSectionId[]>
 	/** Reports how the sidebar looks now; main keeps it for the next start's first frame. */
 	setSidebarSnapshot?(snapshot: SidebarSnapshot): Promise<void>
+	setTranscriptSnapshot?(snapshot: TranscriptSnapshot): Promise<void>
 	/** The person has seen the start-up notice in `boot`; main stops handing it out. */
 	acknowledgeNotice?(id: string): Promise<void>
 	/** Ids of the Pals with an unread "New message" marker; kept by main across restarts. */
