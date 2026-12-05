@@ -45,48 +45,57 @@
 		opacity: 0.5;
 	}
 }
+/* The saved view reuses the live lane, transcript column and box; these rules only place the pieces
+   that the live view gets from its parents (the pane's positioned area, the dock's space) and size
+   what is still waiting for the engine. */
 .restore-transcript {
+	position: relative;
 	flex: 1;
 	min-height: 0;
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
-	align-items: center;
-	padding: 24px 16px;
-	gap: 12px;
+	--composer-height: 72px;
 }
-.restore-transcript-note {
-	font-size: 12px;
-	opacity: 0.6;
-}
-.restore-transcript-lane {
-	flex: 1;
-	min-height: 0;
-	width: 100%;
-	max-width: var(--frame-column-width, 768px);
-	overflow-y: auto;
+.restore-transcript-dock {
+	pointer-events: none;
+	position: absolute;
+	inset: 0;
+	z-index: 20;
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
+	justify-content: flex-end;
 }
-.restore-transcript-message {
-	margin: 0;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
-	opacity: 0.85;
+.restore-transcript-dock > * {
+	pointer-events: none;
 }
-.restore-transcript-message[data-role="user"] {
-	align-self: flex-end;
-	max-width: 80%;
-	padding: 8px 12px;
-	border-radius: var(--radius-panel);
+.restore-transcript-composer-text {
+	display: block;
+	min-height: 28px;
+	padding: 3px 0;
+	font-size: var(--text-reading);
+	line-height: var(--leading-reading);
+	color: var(--muted-foreground);
+}
+.restore-transcript-chip {
+	display: inline-block;
+	height: var(--frame-below-height);
+	border-radius: var(--radius-chip);
+	position: relative;
+}
+.restore-transcript-chip::before {
+	content: "";
+	position: absolute;
+	inset: 7px 8px;
+	border-radius: var(--radius-chip);
 	background: color-mix(in srgb, currentColor 8%, transparent);
 }
-.restore-transcript-composer {
-	width: 100%;
-	max-width: var(--frame-column-width, 768px);
-	margin-top: 0;
-	display: flex;
-	align-items: center;
-	padding: 0 16px;
-	opacity: 0.6;
+.restore-transcript-chip[data-width="mode"] {
+	width: 66px;
+}
+.restore-transcript-chip[data-width="model"] {
+	width: 74px;
+}
+.restore-transcript-chip[data-width="ring"] {
+	width: 56px;
 }
