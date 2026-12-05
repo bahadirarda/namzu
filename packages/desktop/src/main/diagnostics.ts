@@ -83,6 +83,8 @@ export interface DesktopDiagnosticContext {
 		| 'unhandled-rejection'
 		| 'process-ended'
 		| 'turn-failed'
+		/** The engine ended a reply as cancelled that nobody had asked to stop. */
+		| 'unasked-stop'
 		/** The window stopped answering and was ended by Namzu after a grace period. */
 		| 'renderer-hung'
 		/** A saved file could not be read and was set aside. */
@@ -611,6 +613,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					'unhandled-rejection',
 					'process-ended',
 					'turn-failed',
+					'unasked-stop',
 					'renderer-hung',
 					'file-damaged',
 				].includes(context.reason)

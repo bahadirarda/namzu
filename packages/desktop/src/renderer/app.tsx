@@ -16,6 +16,7 @@ import {
 } from '../shared/commands.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
+import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
@@ -2270,28 +2271,32 @@ export function App({
 		}
 	})
 	const surfaceEngine = permissionEngine ?? harnessView?.selected ?? 'namzu'
-	const surfaceReason = !terminalReady
-		? 'Open a trusted project to run this in a terminal.'
-		: thread.messages.length > 0 || thread.running
-			? 'Start a new conversation to open this engine’s command line.'
+	const startedConversation = thread.messages.length > 0 || thread.running
+	const surfaceReason = project?.palId
+		? 'This Pal runs in Desktop.'
+		: !terminalReady
+			? 'Open a trusted project to run this in a terminal.'
 			: undefined
-	const cliSurface = surfacePref === 'cli' && !surfaceReason && !pal
-	const surfaceControl: EngineSurfaceControl | undefined =
-		terminalReady && !pal
-			? {
-					value: cliSurface ? 'cli' : 'desktop',
-					onChange: (value) => {
-						setSurfacePref(value)
-						try {
-							viewState.setItem('namzu.surface', value)
-						} catch {
-							/* The choice lasts for this window. */
-						}
-					},
-					disabled: Boolean(surfaceReason),
-					reason: surfaceReason,
-				}
-			: undefined
+	const cliSurface = surfacePref === 'cli' && !surfaceReason && !startedConversation
+	const surfaceControl: EngineSurfaceControl = {
+		value: cliSurface ? 'cli' : 'desktop',
+		onChange: (value) => {
+			if (surfaceReason) return
+			if (startedConversation) {
+				if (value === 'cli') void act(() => openEngineTerminal())
+				return
+			}
+			setSurfacePref(value)
+			try {
+				viewState.setItem('namzu.surface', value)
+			} catch {
+				/* The choice lasts for this window. */
+			}
+		},
+		disabled: Boolean(surfaceReason),
+		reason: surfaceReason,
+		opensImmediately: startedConversation,
+	}
 	// A tab that opens beside or below the pane, or in a window of its own, joins this pane first,
 	// then leaves as a move; the tab that was in front stays in front where it was.
 	// The tab in front now: a terminal when one is, else the pane's active conversation.
@@ -2395,7 +2400,7 @@ export function App({
 	const togglePaneRef = useRef(togglePaneKind)
 	togglePaneRef.current = togglePaneKind
 	const headerActionsVisibleRef = useRef(false)
-	const openEngineTerminal = async () => {
+	const openEngineTerminal = async (prompt = '') => {
 		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
 		const engine = surfaceEngine
 		const request = engineTerminalRequest({
@@ -2407,7 +2412,7 @@ export function App({
 			modelIsDefault: choice.preset === 'default',
 			effort: effortToSend(capabilities, settings.effort),
 			permissionMode: settings.permissionMode,
-			draft,
+			draft: prompt,
 		})
 		const result = await window.namzu.openTerminal(request)
 		if (request.kind === 'engine' && request.prompt && !result.omitted.includes(PROMPT_NOT_PASSED))
@@ -6285,8 +6290,13 @@ export function App({
 	const failedProviderLabel = activeProviders.available.find(
 		(item) => item.id === choice.provider,
 	)?.label
+	const replyError =
+		thread.error ??
+		(thread.stopReason === 'error'
+			? (thread.turns[thread.turn]?.error ?? unfinishedReply)
+			: undefined)
 	const replyFailures = combineStopped(
-		thread.error ? describeFailure(thread.error, failedProviderLabel) : undefined,
+		replyError ? describeFailure(replyError, failedProviderLabel) : undefined,
 		thread.retryNotice ? describeBlockedRetry(thread.retryNotice) : undefined,
 	)
 	// Retry runs on the model selected now. When that is not the one that stopped, say which.
@@ -6305,6 +6315,7 @@ export function App({
 	// carries the time the reply stopped; the reply's own turn then draws no second clock above it.
 	const stopShownBelow = replyFailures.length > 0 || Boolean(api.retryTurn && thread.retry)
 	const retrySavedMessage =
+		thread.stopReason === 'error' &&
 		replyFailures.some((failure) => failure.actions.includes('try-again')) &&
 		!thread.retry &&
 		!thread.retryNotice
@@ -6365,7 +6376,7 @@ export function App({
 	const send = async (delivery: 'current' | 'queue' = 'current') => {
 		if (context.current.frozen) return
 		if (cliSurface) {
-			await openEngineTerminal()
+			await openEngineTerminal(draft)
 			return
 		}
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
@@ -9082,6 +9093,7 @@ export function App({
 									? 'Its automatic settings changed since you last trusted it.'
 									: 'Review the folder before allowing access.'}
 							</EmptyDescription>
+							{surfaceReason && <EmptyDescription>{surfaceReason}</EmptyDescription>}
 						</EmptyHeader>
 						<Button
 							type="button"

@@ -90,7 +90,7 @@ export type EngineControl = {
 	onSelect: (engine: HarnessView['selected']) => void
 	/** Reads the list of engines again, so a program installed since is picked up. */
 	onRecheck?: () => Promise<void>
-	/** The "Desktop | CLI" switch beside the engine chip; absent where a CLI tab cannot be opened. */
+	/** The "Desktop | CLI" switch in More, including its unavailable state. */
 	surface?: EngineSurfaceControl
 }
 /** A list longer than this gets a search icon; a shorter one is read at a glance. */
@@ -107,6 +107,7 @@ export function ModelPicker({
 	providers,
 	choice,
 	disabled,
+	browseWhileDisabled = false,
 	onChange,
 	auto,
 	projectId,
@@ -139,6 +140,8 @@ export function ModelPicker({
 	providers: ProviderView
 	choice: ModelChoice
 	disabled: boolean
+	/** Keep More reachable while model changes are locked during a reply. */
+	browseWhileDisabled?: boolean
 	/** `source: 'person'` marks a model picked by hand, as opposed to the picker settling or refreshing a label. */
 	onChange: (choice: ModelChoice, source?: 'person') => void
 	/**
@@ -176,16 +179,19 @@ export function ModelPicker({
 	/** No provider is connected: the trigger says so rather than naming a model nothing can answer with. */
 	unconnected?: boolean
 }) {
+	const pickerDisabled = disabled && !browseWhileDisabled
+	const surface = engineControl?.surface
+	const canOpenCli = surface?.opensImmediately && !surface.disabled
 	const [open, setOpen] = useState(false)
 	const seenRequest = useRef(openRequest)
 	useEffect(() => {
 		if (seenRequest.current === openRequest) return
 		seenRequest.current = openRequest
-		if (!disabled) {
+		if (!pickerDisabled) {
 			setView('models')
 			setOpen(true)
 		}
-	}, [openRequest, disabled])
+	}, [openRequest, pickerDisabled])
 	const [view, setView] = useState<View>('models')
 	// Set when the person steps back from More, so focus lands on the "More" row they came from.
 	const returnToMore = useRef(false)
@@ -272,8 +278,8 @@ export function ModelPicker({
 	const shownEffort = onEffortChange ? resolveEffort(settings, effort) : undefined
 	const effortChoices = shownEffort?.levels.length ?? 0
 	useEffect(() => {
-		if (disabled) setOpen(false)
-	}, [disabled])
+		if (pickerDisabled) setOpen(false)
+	}, [pickerDisabled])
 	// A choice that follows the engine's default, or whose saved label went stale, is brought up to
 	// date once the catalogue is known. Each correction is sent once, however often it re-renders.
 	const scope = `${projectId}:${sessionId ?? ''}`
@@ -369,7 +375,7 @@ export function ModelPicker({
 	const { resize, measured, resizeStyle } = useAnimatedHeight(open)
 	return (
 		<Popover
-			open={open && previousScope.current === scope && !disabled}
+			open={open && previousScope.current === scope && !pickerDisabled}
 			onOpenChange={(next, details) => {
 				// Escape goes back one step: from More to the list; a second one closes the popup.
 				if (!next && stepBackOnEscape(view, details.reason)) {
@@ -390,7 +396,8 @@ export function ModelPicker({
 					<ComposerControl
 						className="model-picker-trigger"
 						disabled={
-							disabled || (!canManageModels && (unconnected || providers.available.length === 0))
+							pickerDisabled ||
+							(!canManageModels && !canOpenCli && (unconnected || providers.available.length === 0))
 						}
 						aria-label={accessibleName}
 					/>
@@ -507,6 +514,7 @@ export function ModelPicker({
 									settingsNotice={settings?.notice}
 									personalEngine={personalModels ? (catalogueHarnessScope ?? engine) : undefined}
 									onChoose={choose}
+									disabled={disabled}
 									auto={auto && { active: auto.active, onSelect: chooseAuto }}
 								/>
 								{onSpeedChange &&
@@ -698,6 +706,7 @@ function ModelBrowser({
 	displayCache,
 	settingsNotice,
 	personalEngine,
+	disabled,
 	auto,
 }: {
 	providers: ProviderView
@@ -712,6 +721,7 @@ function ModelBrowser({
 	onChoose: (choice: ModelChoice) => void
 	settingsNotice?: string
 	personalEngine?: string
+	disabled: boolean
 	/** The Auto row, first in the list, when Auto is offered. */
 	auto?: { active: boolean; onSelect: () => void }
 }) {
@@ -1318,6 +1328,7 @@ function ModelBrowser({
 						<RadioGroup
 							aria-label={searching ? 'Search results' : `${active?.label ?? ''} models`}
 							value={auto?.active ? AUTO_KEY : selectedKey}
+							disabled={disabled}
 							// Arrow keys only move the highlight; a choice is made by click, Enter or Space.
 							onValueChange={() => {}}
 						>
