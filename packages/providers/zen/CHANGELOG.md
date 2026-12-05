@@ -1,5 +1,12 @@
 # @namzu/zen
 
+## 5.2.3
+
+### Patch Changes
+
+- 5f76bfe: Restore Go catalogue refreshes when the Endpoints section links to the console. Refreshes read the native routes from the Go model list and use its base text rates when the page omits token prices.
+- 5f76bfe: Report malformed streaming JSON as a server failure without exposing the response frame in the error.
+
 ## 5.2.2
 
 ### Patch Changes

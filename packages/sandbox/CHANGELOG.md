@@ -1,5 +1,29 @@
 # @namzu/sandbox
 
+## 52.0.0
+
+### Patch Changes
+
+- 5f76bfe: Run sandbox test fixtures in short, canonical temporary directories, use the macOS loopback addresses for the transport DNS test, and gate the real-agent owned-session quiesce case on Linux procfs.
+- Updated dependencies [717f6bf]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [036a558]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [e8bcc00]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+  - @namzu/sdk@77.0.0
+
 ## 51.0.0
 
 ### Patch Changes

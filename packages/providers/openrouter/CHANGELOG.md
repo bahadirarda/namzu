@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.2
+
+### Patch Changes
+
+- 5f76bfe: Record trailing token usage when a streaming endpoint sends an empty or omitted `choices` field. This allows a run to finish with the reported token totals.
+
 ## 4.0.1
 
 ### Patch Changes

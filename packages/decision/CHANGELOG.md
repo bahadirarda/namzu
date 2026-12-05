@@ -1,5 +1,11 @@
 # @namzu/decision
 
+## 0.4.2
+
+### Patch Changes
+
+- 5f76bfe: Keep language-server replies separate from incoming requests with the same ID. Reject invalid decision answers and return an unavailable result after five seconds. Normalize OTLP endpoint paths, throw at start for an unsupported `exporterType` (JavaScript callers only; it used to print spans to the console, so use `'console'` to keep that), and document session export wiring. Cancel queued speech on barge-in after a turn completes. Update AG-UI requirements and document the file storage and HTTP exports.
+
 ## 0.4.1
 
 ### Patch Changes

@@ -1,5 +1,112 @@
 # @namzu/cli
 
+## 66.0.0
+
+### Major Changes
+
+- 5f76bfe: `namzu exec` and `namzu -p` now exit 64 before starting a model session when `--permission-mode`, `--output-schema`, `--resume` (`-r`), `--model`, `--provider`, or `--cwd` is given an empty or whitespace-only value. Before, such a value was silently ignored and the run started with the default (for example an unset `--permission-mode "$MODE"` fell back to the unattended default). If a script passes a possibly-empty variable, omit the option when it is empty instead of passing `""`.
+- 5f76bfe: `namzu eval --timeout-ms` now exits 3 (usage error) before loading suites unless the value is a whole number from 1 to 2147483647. Before, `0`, a negative number or text was accepted and ran with a meaningless limit (or failed with "did not finish within NaNms"). Pass a positive whole number of milliseconds, or omit the option for the 300000 ms default.
+- 5f76bfe: A `tools/call` that a 2026-07-28 tool server answers with a task no longer holds the turn open. The task is registered in the background job registry before the call returns, so nothing waits inside the call and the call's deadline no longer cancels the server's work. The model is told the task's result through the job's exit notice (or reads it with `job`), and stopping the job sends `tasks/cancel`.
+
+  **Breaking.** The MCP adapter and the CLI change what a task-answering call returns: the completed tool result becomes the id of a background job whose result arrives later. A host that reads the result from the call itself must set `tasks: "inline"` on that server entry, or `NAMZU_MCP_TASKS=inline` for every server, to keep the previous behaviour. A caller of `MCPClient.callTool` that passes no `onTask` is unaffected: it still waits inside the call.
+
+  - `BackgroundJobRegistry.registerExternal`, and `startExternal` on an owner-bound `BackgroundJobRegistryRef`, hold work the host runs itself with the same id, output, exit notice and owner teardown as a process job.
+  - `MCPRequestOptions.onTask` and `MCPIssuedTask` let a host take a task the server issued, follow it under its own signal, and cancel it.
+  - To keep the in-call wait, set `tasks: "inline"` on a server entry, `MCPClientConfig.tasks: "inline"` for one client, or `NAMZU_MCP_TASKS=inline` for every server. `tasks: false` still declares no tasks extension, so a server never returns a task.
+
+### Minor Changes
+
+- 5f76bfe: Use `namzu archive active` to list full conversation IDs and titles for the current project. Add `--format json` before `archive` for scripts. Use `namzu archive add <conversation-id>` to archive a conversation from the shell and `namzu archive restore <conversation-id>` to reopen it.
+- 5f76bfe: Add named custom model endpoints to Desktop and the CLI settings. Save an endpoint and choose its models from the picker. Desktop can check the connection and stores the credential privately. The HTTP driver can disable redirects and omit remote error details for private endpoints.
+- 5f76bfe: Authorize HTTP tool servers from Desktop Settings. Failed rows offer a connection test and retry, and signed-in rows let you remove the saved authorization. Project and plugin servers still require approval before these actions are available.
+- 5f76bfe: Pick a model in Desktop while a reply runs. The pick is saved for the next message and stays visible if the engine cannot apply it. The model settings response now advertises supported speed tiers and their cost, so Desktop can offer them before you send.
+- 5f76bfe: Desktop can redo an undone reply while its saved file versions are available and the files have stayed as Undo left them. The Rewind menu on a prompt can restore covered files, fork the conversation from before that prompt, or do both. Update the Desktop app and its CLI together to see these controls.
+- 5f76bfe: Find older and archived conversations by title or indexed content, open archived history in read-only mode, and page through the Archived view. Permanently delete an idle archived conversation and its saved session data from that view while keeping project files and worktrees intact.
+- 5f76bfe: `BaseAgentConfig` gains optional `backgroundJobs` and `backgroundJobOwner`, and `QueryAgent` forwards both to the turn, so a delegated run can be given the host's job registry under the owner the host names.
+
+  A message sent to a running sub-agent now hands that agent's open foreground command to the background first: the command keeps running as a job instead of holding the message until it returns, and the agent reads the message at its next turn. The `send_message` reply says the command was moved, not stopped; a message to an agent with no command open behaves as before.
+
+  A command a sub-agent hands to the background belongs to that agent: it is stopped when the agent's run ends or the session closes, and the agent's own turn hears when it exits. Sub-agent commands that run past their time limit can now continue as jobs the same way, instead of being killed.
+
+- 1a06009: `namzu exec -r <value>` (and `-p -r`, and the interactive `namzu -r <value>`) now also accepts a unique conversation id prefix of at least eight characters, or an exact conversation title, from the current folder. A full id behaves as before. A prefix or title that matches several conversations, or none, exits 64 and lists up to ten candidates (id, title, last active) instead of resuming a guess; interactively, an ambiguous prefix opens the `/resume` picker filtered by it. Nothing breaks for existing callers.
+
+### Patch Changes
+
+- 717f6bf: In `prompt` and `accept-edits`, a command that installs software or downloads a file and runs it is now asked about every time. Before, one "Allow for this conversation" (Desktop) or "approve all" (terminal) on any earlier command let a later web search, download, `chmod +x` and run, or a `pip install`, `npm install` or `winget install`, go through with no question; a saved `pip install *` rule did the same for any package. The dangerous-command floor, which is read before every rule, now marks these calls (`DangerousFinding.kind: 'install'`, `ToolCallSummary.authorization.installs`), and `mustAskPerson` treats the mark like a rule's ask, so no remembered answer, rule, whole-shell allow or skill `allowed-tools` covers it and the card carries `alwaysAsk`. Covered: package-manager installs and installers (pip, npm, pnpm, yarn, cargo, go, winget, choco, scoop, brew, apt, msiexec and the rest), a download that is run in the same line, a download of a file that is not plainly data, the next call that runs a file an earlier call downloaded, PowerShell and `cmd` lines, `-EncodedCommand`, here-documents and inline Python or Node scripts. `bypass`, `auto` and unattended runs lift it like any other question of the floor; `plan` and `strict` refuse it as they refuse any call that would prompt.
+
+  What changes for you: an allow rule you wrote for an install (`pip install *`, `npm install *`) no longer silences the question in `prompt` and `accept-edits`; to run installs unasked, use `bypass`, `auto` or an unattended run. A remembered "don't ask again" for a command that starts with an interpreter or launcher (`python`, `node`, `npx`, `uvx`, `start`) or a program named by a path is now the exact command, not a `<word> <word> *` prefix.
+
+- 5f76bfe: Browser-window approval now distinguishes a question Desktop could not show from a person's refusal. The assistant points to the browser-window approval card and can retry the request on a later turn.
+- 036a558: After you allow clicking and typing in an open browser window, Namzu now acts in that window by computer use when its browser tool is not attached to it, instead of refusing and sending you to Settings. Loading the browser tools no longer loses which window you meant. The grant is now per window (the approval card names it) rather than per browser. `createComputerUseTool` gains an optional `browserAttachedToWindow` check; when a host reports the browser tool is attached to that window, the tool points to the browser tool. No action is required to upgrade.
+- 5f76bfe: Discard the new, unchanged Git worktree and its branch when `exec -w` or `-p -w` exits before starting a turn. Existing named worktrees are kept.
+- 5f76bfe: `namzu exec` now exits 78 when it cannot load `preferences.json`. The diagnostic names the file and explains the problem. With `--json` or `--output-format stream-json`, stdout carries an `error` event followed by `done`. With `--output-format json`, the JSON diagnostic goes to stderr.
+- 5f76bfe: `namzu --version` and `namzu --help` start faster. The text-width tables and the grapheme splitter are now built the first time a string needs them, and plain text is measured without them. The output of `--version`, `--help` and every command's help is unchanged, byte for byte, including the alignment of Turkish letters, emoji and wide characters. Nothing to do on upgrade.
+- 381864a: Use Linux npm or pnpm for updates and migrations under WSL. When the required Linux package manager is missing, Namzu reports it and keeps the existing installation in place.
+- 5f76bfe: Keep the focused plan approval choice and key hints on screen in short terminals. The choices scroll when they cannot all fit, and the plan pages independently.
+- 381864a: Keep subscription sign-ins working when another process rotates the refresh grant. Pick up the newer credential from the sign-in source before renewing and recheck that source if a grant is refused.
+- 5f76bfe: Keep the focused question option visible after resizing a terminal. When the options overflow, scroll the list and show how many choices are above or below it. Keep the model picker title, provider action, search field and focused model on separate rows in short terminals.
+- 5f76bfe: Fix TUI `/diff` to display non-ASCII filenames correctly and keep their hunks under the right file. Git prefix and color settings no longer hide the patch. The command also reports changes before the first commit and lists all untracked files with repository-relative paths when run from a subfolder.
+- 5f76bfe: Resolve relative paths for additional directories, tool server config, output schemas, prompt files and plugin directories from the launch folder when running `exec -w` or `-p -w`.
+- 5f76bfe: Restore Zsh file and directory completion for positional arguments and option values such as `--cwd` and `--output-schema`.
+- 5f76bfe: Report rejected browser navigations as failures, including when the tab still shows a previous page. Require confirmation of the requested page before reporting it open or asking for sign-in.
+- cc5568e: `namzu cost` shows each large conversation's whole id instead of its last eight characters, so the id can be given to `namzu exec -r` or `namzu archive add`.
+- 5f76bfe: Skip the decision model when `ui_do` finds a unique exact control name, and resolve the chosen ref through the usual delivery checks. The CLI can rank a lone exact match locally. Pal guidance asks for a fresh control tree when available and a screenshot when the task needs pixels.
+- 381864a: Keep failed replies readable in Desktop after reopening a conversation, reconnecting, or sending another message. Restore the saved error when available and show a plain fallback when the journal has no message.
+- 5f76bfe: Show what Desktop is waiting on after a tool finishes. The activity line names model replies and computer helper startup, and calls out steps that are still running after one minute. Desktop explains when a model reply times out.
+- f9c3f5f: Scheduled tasks run while Namzu Desktop is open, including in the tray. The schedule service is optional and can run tasks while Desktop is closed. Task proposals in Desktop can open their confirmation card without waiting for provider discovery again.
+- 5f76bfe: Expand completed searches to open a sample of matching files. Tool result images can be opened, copied and retried from their rows. SDK hosts can use the optional search sample and image descriptors on completed tool calls when they want to show these result views.
+- 5f76bfe: Keep environment prompts and reminders aligned with the tools offered by `--tools`, including an empty list.
+- 5f76bfe: Run saved slash commands such as `/Review` and `/plán` when their exact spelling differs from a built-in. Slash help uses the same lookup order.
+- 5f76bfe: Show how to supply missing insert text in `edit` and recover unambiguous insert calls with a misplaced text field so read-only targets report a permission error. Include the failure reason in the final `exec --json` result when a turn stops without an answer and no output schema was requested.
+- 5f76bfe: Send WebSocket close code 1009 when a monitor receives an oversized frame. Make SDK and CLI test fixtures portable across macOS and Linux.
+- 85d7ff4: A stored Claude, ChatGPT or key sign-in is no longer reported as "not configured" after a restart because one read of its file failed. Credential files are read again when another process holds them, the engine repeats a provider discovery that missed a provider a request names, and a stored sign-in that cannot be read says "could not be read right now" instead of "not set up". Nothing to change on your side.
+- 5f76bfe: Show `0/0` in the `/resume` picker when no conversations match the search.
+- 5f76bfe: The command-line gate again lets ordinary shell lines through: a program named through `~` or a variable (`~/.local/bin/uv sync`, `$PYTHON -m pytest`), `source ~/.cargo/env`, `bash ~/x.sh`, `eval "$(ssh-agent -s)"`, and an interpreter run after the line wrote a file it is not handed (`echo x > f && node build.js`, `python3 -c '...'`). Lines that name the CLI's `send`, `mcp approve` or `acp --desktop`, or hand a written script to an interpreter, are still refused. Nothing to change on your side; a line you had worked around can be written as it was.
+- Updated dependencies [717f6bf]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [036a558]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [e8bcc00]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [1a06009]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [cc5568e]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+  - @namzu/sdk@77.0.0
+  - @namzu/browser@3.4.0
+  - @namzu/computer-use@4.9.0
+  - @namzu/http@6.1.0
+  - @namzu/files@1.1.5
+  - @namzu/google@2.0.1
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@52.0.0
+  - @namzu/openai@5.0.2
+  - @namzu/deepseek@2.5.5
+  - @namzu/zen@5.2.3
+  - @namzu/anthropic@7.3.2
+  - @namzu/ollama@2.4.1
+
 ## 65.1.1
 
 ### Patch Changes
