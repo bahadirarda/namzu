@@ -1319,7 +1319,7 @@ export function PermissionRulesEditor({
 					</DialogField>
 				</SettingsDialog>
 			)}
-			<LocalError text={local} />
+			<LocalError text={adding ? '' : local} />
 		</div>
 	)
 }
@@ -1587,7 +1587,7 @@ export function PermissionChecksEditor({
 					</DialogField>
 				</SettingsDialog>
 			)}
-			<LocalError text={local} />
+			<LocalError text={adding ? '' : local} />
 		</div>
 	)
 }
@@ -1739,7 +1739,7 @@ export function SitesEditor({
 					</DialogField>
 				</SettingsDialog>
 			)}
-			<LocalError text={local} />
+			<LocalError text={adding ? '' : local} />
 		</div>
 	)
 }

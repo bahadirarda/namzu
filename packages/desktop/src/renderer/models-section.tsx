@@ -81,7 +81,6 @@ function ProviderRow({
 	connections,
 }: { row: ProviderConnectionView; connections: ProviderConnectionsControls }) {
 	const inputId = useId()
-	const messageId = useId()
 	const input = useRef<HTMLInputElement>(null)
 	const opener = useRef<HTMLButtonElement>(null)
 	const [editing, setEditing] = useState(false)
@@ -166,7 +165,7 @@ function ProviderRow({
 							aria-label={`Check the connection to ${row.label}`}
 							onClick={() => void check()}
 						>
-							{busy ? (
+							{busy && !editing ? (
 								<LoaderCircle
 									aria-hidden="true"
 									className="animate-spin motion-reduce:animate-none"
@@ -273,7 +272,6 @@ function ProviderRow({
 							value={draft}
 							disabled={busy}
 							aria-invalid={problem ? true : undefined}
-							aria-describedby={problem ? messageId : undefined}
 							placeholder="Paste your API key"
 							onChange={(event) => {
 								setDraft(event.target.value)

@@ -69,9 +69,10 @@ export function useCustomEndpoints(): CustomEndpointsControls | undefined {
 		view,
 		editing,
 		pending,
-		status,
+		status: editing ? undefined : status,
 		error: editing ? undefined : error,
-		formError: editing ? error : undefined,
+		// A refusal or a failed check is told inside the open dialog, not on the page behind it.
+		formError: editing ? (error ?? status) : undefined,
 		perform,
 		open: (target) => {
 			setError(undefined)
