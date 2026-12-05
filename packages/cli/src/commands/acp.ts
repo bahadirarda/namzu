@@ -1273,7 +1273,11 @@ export function createCliAcpRuntime(
 		const saved = probe.preferences
 		// A saved default that discovery no longer finds (a sign-in that expired) must not be what a
 		// conversation opens on: it opens on the first service that is there, and the status says so.
-		const gone = fallback && saved ? savedProviderGone(probe, saved) : undefined
+		// Only the desktop app shows the notice that says so; any other client keeps the refusal.
+		const gone =
+			fallback && runtimeOptions.computerUse === true && saved
+				? savedProviderGone(probe, saved)
+				: undefined
 		const base = gone ? defaultPrefs(probe.detected) : (saved ?? defaultPrefs(probe.detected))
 		const binding = sessionId ? await deps.palBinding?.(cwd, sessionId) : null
 		if (!binding?.definition.model) return base
@@ -2864,7 +2868,9 @@ export function createCliAcpRuntime(
 			const probe = await sharedProbe()
 			const choice = (await preferencesFor(sessionId, probe, undefined, true))?.providers[0]
 			const replacedId =
-				probe.preferences && !(sessionId && selections.has(sessionId))
+				probe.preferences &&
+				runtimeOptions.computerUse === true &&
+				!(sessionId && selections.has(sessionId))
 					? savedProviderGone(probe, probe.preferences)
 					: undefined
 			const replaced = replacedId

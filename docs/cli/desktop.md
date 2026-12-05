@@ -1488,7 +1488,9 @@ sits on a missing service is not sent that model; it opens on what the engine ru
 model label is always the model the conversation really uses. Above the conversation one line says
 what happened, for example "Anthropic needs signing in again on this computer, so this conversation
 uses GPT-6.1 Terra.", with **Sign in** and **Switch model** (both open Settings, Models) and a close
-button; it is not the red "This model is not set up yet" banner and has no Retry setup.
+button; it is not the red "This model is not set up yet" banner and has no Retry setup. The saved
+default is never overwritten, so signing in again restores it. Only the desktop app does this: any
+other client of the engine has no such line, so it keeps the refusal rather than switch silently.
 
 ## What a failed reply says
 

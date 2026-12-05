@@ -7,7 +7,7 @@ import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 const formatter = { name: 'text', print: () => {}, info: () => {}, error: () => {} }
 
 // The saved default is the first service, whose sign-in expired, so discovery finds only Zen.
-function build() {
+function build(desktop = true) {
 	const sessionId = asSessionId(fixtureUuid('default-fallback-owner'))
 	const createSession = vi.fn(
 		async (_preferences: unknown, _detected: unknown, _options: AgentSessionOptions) => ({
@@ -40,6 +40,7 @@ function build() {
 			resolveProjectContext: (ctx: unknown) => ctx,
 			resolveSession: async () => ({ sessionId }),
 		} as unknown as AcpRuntimeDependencies,
+		{ computerUse: desktop },
 	)
 	return { runtime, sessionId, createSession }
 }
@@ -72,6 +73,16 @@ it('opens a conversation on the first available service, never on the missing on
 		})
 		const preferences = createSession.mock.calls[0]?.[0] as { providers: { id: string }[] }
 		expect(preferences.providers[0]?.id).toBe('zen')
+	} finally {
+		await runtime.close?.()
+	}
+})
+
+it('keeps the refusal for a client that is not the desktop app, which shows no notice', async () => {
+	const { runtime, sessionId } = build(false)
+	try {
+		const status = (await runtime.providerStatus(sessionId)) as { selected: { id: string } }
+		expect(status.selected.id).toBe('anthropic')
 	} finally {
 		await runtime.close?.()
 	}
