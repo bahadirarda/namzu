@@ -49,6 +49,13 @@ describe('newProjectFailure', () => {
 		)
 		expect(newProjectFailure('plain').message).toBe('Couldn’t create the new project. Try again.')
 	})
+	it('drops the invoke wrapper from a disconnected-engine failure', () => {
+		const wrapped = new Error(
+			"Error invoking remote method 'namzu:createProject': Error: cli-disconnected",
+		)
+		const message = newProjectFailure(wrapped).message
+		expect(message).not.toMatch(/Error invoking/)
+	})
 	it('lets a sentence the product wrote through', () => {
 		expect(newProjectFailure(new Error('Restart the desktop app, then try again.')).message).toBe(
 			'Restart the desktop app, then try again.',

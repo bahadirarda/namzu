@@ -121,7 +121,7 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
-import { createNewProject } from './new-project.js'
+import { createNewProject, discardNewProject } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -2603,9 +2603,15 @@ function register(): void {
 	})
 	handle('createProject', async () => {
 		const path = await createNewProject({ documents: documentsFolder() })
-		const project = await folderAccess.created(path)
-		saveProjects()
-		return project
+		try {
+			const project = await folderAccess.created(path)
+			saveProjects()
+			return project
+		} catch (failure) {
+			// The project never got registered (the host is away, say): do not leave its folder behind.
+			await discardNewProject(path)
+			throw failure
+		}
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
 		const project = await folderAccess.admit(windowId, token)

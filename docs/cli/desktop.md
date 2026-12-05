@@ -1065,12 +1065,12 @@ again on its next connect; see
 menu), the File menu, the welcome screen, the composer's
 project chooser and the command palette. **Start from scratch** has main create
 `Documents/Namzu/New project` (`New project 2`, `New project 3`… when the name is
-taken; the folder is made without `recursive`, so two windows cannot share one),
+taken; the folder is made without `recursive`, so two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a create that never registered its project is taken over so the numbering does not skip it, and a folder with anything else in it is passed over),
 run `git init` there when git is on the PATH (a missing or failing git never
 fails the creation), trust it (a folder main created is its own consent) and open
 it, and a one-line notice says where ("Created “New project” in ~/Documents/Namzu.", the
 home folder as `~`, a long middle cut with an ellipsis and the full path as the tooltip) with
-**Show in folder**. A failure reads "Couldn't create a new project: *message*". The
+**Show in folder**. When the project cannot be opened (the engine is away, say), the folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed create leaves nothing behind and the project list unchanged. A failure reads "Couldn't create a new project: *message*". The
 folder is named after its leaf. A project's **…** menu has **Rename project…**: it changes the name Namzu
 shows (kept in `project-names.json` in the profile folder, by folder path; an empty name brings the
 folder's own name back) and never the folder, so rename the folder itself in the file manager and use
