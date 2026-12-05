@@ -864,6 +864,21 @@ call `window.namzu.diagnostics()` to inspect the exact file paths and whether
 storage is available. This method is absent in the browser design preview.
 No log destination override is taken from the renderer.
 
+When the CLI host ends with a non-zero exit code, the connection error says so:
+`The Namzu connection closed: the host exited with code 1: <last lines it wrote>`. The
+tail is the last 300 characters of what the host wrote to stderr, with every absolute path
+replaced by `<path>`. It is still read as a dropped connection (`cli-disconnected`). The
+`cli_closed` record carries the exit code and a `namzu.desktop.detail` attribute: the program
+and its arguments, then the same scrubbed tail (a zero exit carries neither). The same text
+becomes the reason stored for an engine that was marked bad (`host failed (...)`, up to 300
+characters), and Settings shows it beside "it did not start". Other `cli_stderr` records still
+keep only a byte count.
+
+If the background host exits at once three times in a row, Desktop stops starting it for five
+minutes, records one `host_unavailable` event, and answers every request meanwhile with a
+sentence that gives the reason and says to open the log folder, update Namzu or reinstall it.
+A start that succeeds resets the count.
+
 Each NDJSON record has a fixed event/body, severity, timestamp, process
 instance and namespaced attributes. CLI request failures include the fixed
 method, connection and request correlation, numeric RPC code when supplied,

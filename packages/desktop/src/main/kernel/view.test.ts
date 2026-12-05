@@ -68,6 +68,21 @@ describe('the engine status', () => {
 		expect(JSON.stringify(buildEngineView(state))).not.toContain('person')
 	})
 
+	it('carries how the host ended when the stored reason has an exit code', () => {
+		const state = withState((s) => {
+			s.updatedAt = NOW - 5000
+			s.bad['52.0.0'] = {
+				reason: 'host failed (The Namzu connection closed: the host exited with code 1: boom)',
+				at: NOW - 1000,
+			}
+		})
+		expect(engineStatus(state)).toMatchObject({
+			kind: 'went-back',
+			problem: 'did-not-start',
+			detail: 'exited with code 1: boom',
+		})
+	})
+
 	it('does not say it went back for a give-up that is older than the engine in use, withdrawn, or chosen by the person', () => {
 		const state = withState((s) => {
 			s.updatedAt = NOW

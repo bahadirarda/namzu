@@ -15,7 +15,7 @@ import {
 	manifestObject,
 	signPair,
 } from './kernel-test-support.js'
-import { startWithFallback } from './manager.js'
+import { HOST_FAILED_REASON_CAP, startWithFallback } from './manager.js'
 import { pairPaths } from './state.js'
 
 const open: Harness[] = []
@@ -288,6 +288,24 @@ describe('going back at a spawn', () => {
 		expect(outcome).toMatchObject({ value: 'host', retried: true, kernel: { version: '51.3.0' } })
 		expect(outcome.kernel.wentBack?.[0]?.version).toBe('51.4.0')
 		expect(h.store.snapshot().bad['51.4.0']?.reason).toMatch(/lacks namzu\/tasks/u)
+	})
+
+	it('keeps the exit code and the last lines the host wrote in the stored reason, up to the cap', async () => {
+		const h = await harness()
+		const feed = makeFeed()
+		await activate(h, feed, '51.3.0', 1)
+		await activate(h, feed, '51.4.0', 2)
+		await startWithFallback(h.manager, async (kernel) => {
+			if (kernel.version === '51.4.0')
+				throw new Error(
+					`The Namzu connection closed: the host exited with code 1: Cannot find module ${'x'.repeat(600)}`,
+				)
+			return 'host'
+		})
+		const reason = h.store.snapshot().bad['51.4.0']?.reason ?? ''
+		expect(reason).toContain('exited with code 1')
+		expect(reason).toContain('Cannot find module')
+		expect(reason.length).toBeLessThanOrEqual('host failed ()'.length + HOST_FAILED_REASON_CAP + 1)
 	})
 
 	it('goes back at most through the previous engine to the bundled one, which ends the chain', async () => {

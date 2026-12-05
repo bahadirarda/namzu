@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { RememberedModel } from '../shared/model-memory.js'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
-import { Operator } from './operator.js'
+import { HOST_RETRY_LIMIT, Operator, hostUnavailableText } from './operator.js'
 import { RuntimeClient } from './rpc-client.js'
 const operators: Operator[] = []
 afterEach(async () => {
@@ -934,4 +934,31 @@ it('prefers an available fixed model for new drafts and falls back to the last m
 	expect(await owner.readDraftSettings(second.id)).toEqual({
 		choice: { provider: 'fixture', model: 'fixture-base' },
 	})
+})
+
+it('stops starting a background host that keeps exiting at once, and says why once', async () => {
+	const recorded: string[] = []
+	const diagnostics = {
+		record: (event: string) => {
+			recorded.push(event)
+		},
+	}
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: ['-e', "process.stderr.write('boom\\n');process.exit(1)"],
+		},
+		() => undefined,
+		undefined,
+		diagnostics,
+	)
+	operators.push(owner)
+	for (let attempt = 0; attempt < HOST_RETRY_LIMIT; attempt++)
+		await expect(owner.startSchedulerHost()).rejects.toThrow('exited with code 1')
+	const spawned = recorded.filter((event) => event === 'cli_started').length
+	// Every call after the limit gets the one answer, with a next step, and starts nothing.
+	for (let attempt = 0; attempt < 3; attempt++)
+		await expect(owner.startSchedulerHost()).rejects.toThrow(hostUnavailableText('').slice(0, 40))
+	expect(recorded.filter((event) => event === 'host_unavailable')).toHaveLength(1)
+	expect(recorded.filter((event) => event === 'cli_started')).toHaveLength(spawned)
 })

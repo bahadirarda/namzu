@@ -46,6 +46,7 @@ const EVENTS = {
 	engine_ready: 'Desktop first project connected',
 	conversations_listed: 'Desktop first conversation list read',
 	quit_requested: 'Desktop quit requested',
+	host_unavailable: 'Desktop stopped starting the CLI after repeated early exits',
 	rate_limited: 'Desktop diagnostics were rate limited',
 } as const
 export type DesktopDiagnosticEvent = keyof typeof EVENTS
@@ -58,6 +59,8 @@ export interface DesktopDiagnosticContext {
 	request?: number
 	bytes?: number
 	exitCode?: number | null
+	/** cli_closed after a non-zero exit only: the program, its arguments and the last lines the host wrote, scrubbed by the caller. */
+	detail?: string
 	rpcCode?: number
 	engine?: 'default-docker' | 'docker' | 'podman' | 'wslc' | 'invalid'
 	platform?: 'win32' | 'linux' | 'darwin' | 'other'
@@ -587,6 +590,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				if (typeof value === 'number' && Number.isSafeInteger(value))
 					attributes[`namzu.desktop.${key}`] = value
 			}
+			if (event === 'cli_closed' && typeof context.detail === 'string' && context.detail)
+				attributes['namzu.desktop.detail'] = context.detail.slice(0, 600)
 			if (context.engineId && ['codex-cli', 'claude-code'].includes(context.engineId))
 				attributes['namzu.desktop.engine.id'] = context.engineId
 			if (context.step && ['open', 'models'].includes(context.step))
