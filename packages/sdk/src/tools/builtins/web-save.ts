@@ -112,7 +112,9 @@ function leafOf(url: string): { stem: string; ext: string } {
 		.replace(/[^A-Za-z0-9_-]+/g, '-')
 		.replace(/^-+|-+$/g, '')
 		.slice(0, 60)
-	return { stem: stem === '' ? 'download' : stem, ext }
+	// A Windows device name (`CON`, `nul`, `COM1`) cannot be a file name there, with or without an extension.
+	const reserved = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(stem)
+	return { stem: stem === '' || reserved ? 'download' : stem, ext }
 }
 
 /**

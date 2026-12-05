@@ -243,7 +243,7 @@ async function saveDownload(
 	const bytes = result.bytes
 	if (bytes === undefined || directory === undefined) return undefined
 	if (looksLikeHtml(bytes)) {
-		const text = await htmlToMarkdown(new TextDecoder().decode(bytes))
+		const text = await htmlToMarkdown(new TextDecoder().decode(bytes.subarray(0, 2 * 1024 * 1024)))
 		return {
 			success: true,
 			output: `This URL returned a web page, not the file the content type (${clip(contentType, 100)}) says. Nothing was saved. This is the page (a sign-in or error page, usually):\n\n${clip(text, 4000)}`,

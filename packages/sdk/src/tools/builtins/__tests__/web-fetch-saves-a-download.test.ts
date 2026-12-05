@@ -183,6 +183,15 @@ describe('a download that is not text is saved byte for byte', () => {
 		expect(await readdir(dir)).toHaveLength(2)
 	})
 
+	it('does not name a file after a Windows device', async () => {
+		const origin = await serve({ '/CON.pdf': { type: 'application/pdf', body: PDF } })
+		const dir = await folder()
+
+		const result = await call(context(dir), `${origin}/CON.pdf`)
+
+		expect((result.data as { path: string }).path).toBe(join(dir, 'download.pdf'))
+	})
+
 	it('says a sign-in page sent as an image is a page and saves nothing', async () => {
 		const origin = await serve({
 			'/img.png': {
