@@ -210,10 +210,12 @@ import {
 	effortToSend,
 	followsPalModel,
 	isUnchosen,
+	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
 	staleEffort,
 } from './model-choice.js'
+import { ModelReplacedNotice } from './model-replaced-notice.js'
 import { NavigationRail, ScheduledSidebarRow, SidebarFoot } from './navigation-rail.js'
 import {
 	type NewTabActionId,
@@ -2207,6 +2209,11 @@ export function App({
 	})
 	const composerModel =
 		choice.provider && choice.model ? { provider: choice.provider, model: choice.model } : undefined
+	const [replacedDismissed, setReplacedDismissed] = useState('')
+	const replacedNotice =
+		providerReady && !pal && permissionEngine === 'namzu'
+			? replacedModelNotice(activeProviders, savedSettings.value.choice, choice)
+			: undefined
 	const autoRouting = resolveAutoRouting({
 		providers: activeProviders,
 		saved: savedSettings.value.autoRouting,
@@ -8932,6 +8939,14 @@ export function App({
 					/>
 				)}
 
+				{replacedNotice && !error && replacedDismissed !== replacedNotice.text && (
+					<ModelReplacedNotice
+						text={replacedNotice.text}
+						onSignIn={() => openSettings('models', 'models')}
+						onSwitch={() => openSettings('models', 'models')}
+						onDismiss={() => setReplacedDismissed(replacedNotice.text)}
+					/>
+				)}
 				{/* A trust dialog for the folder is the explanation; the banner behind it would repeat it. */}
 				{!folderAccess &&
 					!project?.missing &&

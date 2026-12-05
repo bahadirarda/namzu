@@ -12,6 +12,7 @@ import {
 	modelSections,
 	pickOfferedPalModel,
 	recommendedRow,
+	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
 	resolveEffort,
@@ -579,5 +580,49 @@ describe('resolveAutoRouting', () => {
 		expect(
 			resolveAutoRouting({ providers: withAuto(true), saved: true, ...base, engine: 'codex-cli' }),
 		).toEqual({ available: false, active: false })
+	})
+})
+
+describe('a saved model whose service is gone', () => {
+	const live: ProviderView = {
+		available: [{ id: 'codex', label: 'ChatGPT', defaultModel: 'gpt-6.1-terra' }],
+		selected: {
+			id: 'codex',
+			model: 'gpt-6.1-terra',
+			replaced: { id: 'anthropic', label: 'Claude' },
+		},
+	}
+	const saved = { provider: 'anthropic', model: 'claude-sonnet-5-5' }
+
+	it('shows the model the conversation really runs on, not the saved one', () => {
+		expect(
+			resolveComposerModelChoice({ providers: live, draftChoice: saved, sessionId: 's1' }),
+		).toEqual({ provider: 'codex', model: 'gpt-6.1-terra' })
+	})
+
+	it('keeps a saved model whose service is listed, and an outside engine own choice', () => {
+		const choice = { provider: 'codex', model: 'gpt-6.1-terra' }
+		expect(
+			resolveComposerModelChoice({ providers: live, draftChoice: choice, sessionId: 's1' }),
+		).toBe(choice)
+		const engine = { provider: 'codex-cli', model: 'x' }
+		expect(
+			resolveComposerModelChoice({ providers: live, draftChoice: engine, sessionId: 's1' }),
+		).toBe(engine)
+	})
+
+	it('says once, in plain words, what happened and which model is used', () => {
+		const shown = { provider: 'codex', model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }
+		expect(replacedModelNotice(live, saved, shown)).toEqual({
+			text: 'Claude needs signing in again on this computer, so this conversation uses GPT-6.1 Terra.',
+			signIn: true,
+		})
+		expect(
+			replacedModelNotice(
+				{ available: live.available, selected: { id: 'codex' } },
+				undefined,
+				shown,
+			),
+		).toBeUndefined()
 	})
 })

@@ -5801,7 +5801,7 @@ export class Operator {
 		const selectionRevision = session.selectionRevision ?? 0
 		const engine = requested?.engine ?? session.view.harness
 		const draftChoice = session.draftSettings?.choice
-		const choice =
+		const chosen =
 			requested !== undefined
 				? requested.model
 					? {
@@ -5815,6 +5815,18 @@ export class Operator {
 								!['codex-cli', 'claude-code'].includes(draftChoice.provider)))
 					? draftChoice
 					: session.providerSelection
+		// A saved model on a service the live list no longer has (a sign-in that expired) is not
+		// sent to the engine: it would refuse it. The conversation opens on what the engine runs now.
+		const live = session.providers ?? project.providers
+		const choice =
+			requested === undefined &&
+			chosen &&
+			live &&
+			live.available.length > 0 &&
+			!['codex-cli', 'claude-code'].includes(chosen.provider) &&
+			!live.available.some((item) => item.id === chosen.provider)
+				? undefined
+				: chosen
 		const stillOwned = () => {
 			if ((session.selectionRevision ?? 0) !== selectionRevision)
 				throw new SupersededConversationSettingsError()
