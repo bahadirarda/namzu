@@ -473,8 +473,8 @@ it('retains the chooser owner while another conversation is displayed', async ()
 	expect(f.render('previous', false).files).toEqual([file('previous-owner')])
 })
 
-it.each(['pick', 'drop'] as const)('resizes a 3.6 MB screenshot on %s', async (route) => {
-	const bytes = new Uint8Array(Math.round(3.59 * 1024 * 1024))
+it.each(['pick', 'drop'] as const)('resizes a 9 MB screenshot on %s', async (route) => {
+	const bytes = new Uint8Array(9 * 1024 * 1024)
 	bytes.set([137, 80, 78, 71, 13, 10, 26, 10])
 	const screenshot = new File([bytes], 'screenshot.png', { type: 'image/png' })
 	const addAttachments = vi.fn<DesktopApi['addAttachments']>().mockResolvedValue([])
@@ -497,7 +497,7 @@ it.each(['pick', 'drop'] as const)('resizes a 3.6 MB screenshot on %s', async (r
 		} as unknown as DesktopApi)
 		if (route === 'pick') await draft.pick()
 		else await draft.add([screenshot])
-		expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0, 2000, 1500)
+		expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0, 4000, 3000)
 		expect(addAttachments).toHaveBeenCalledExactlyOnceWith('session', [
 			{ name: 'screenshot.jpg', bytes: encoded },
 		])
@@ -507,21 +507,53 @@ it.each(['pick', 'drop'] as const)('resizes a 3.6 MB screenshot on %s', async (r
 	}
 })
 
-it('names the 20 MB image limit before decoding or uploading an oversized file', async () => {
-	const bytes = new Uint8Array(30 * 1024 * 1024)
+it('names the 50 MB picture limit before decoding or uploading an oversized file', async () => {
+	const bytes = new Uint8Array(60 * 1024 * 1024)
 	bytes.set([137, 80, 78, 71, 13, 10, 26, 10])
 	const image = new File([bytes], 'ekran-📷-画面.png', { type: 'image/png' })
 	const addAttachments = vi.fn<DesktopApi['addAttachments']>()
 	const decode = vi.fn()
 	vi.stubGlobal('createImageBitmap', decode)
 	try {
-		const draft = fixture().render('session', false, { addAttachments } as unknown as DesktopApi)
-		await expect(draft.add([image])).rejects.toThrow(
-			'“ekran-📷-画面.png” is 30 MB. Images can be up to 20 MB. Choose a smaller file.',
+		const f = fixture()
+		const attachments = vi.fn().mockResolvedValue([])
+		const draft = f.render('session', false, {
+			addAttachments,
+			attachments,
+		} as unknown as DesktopApi)
+		await draft.add([image])
+		expect(f.report).toHaveBeenCalledWith(
+			new Error(
+				'“ekran-📷-画面.png” is 60 MB. Pictures can be up to 50 MB. Choose a smaller file.',
+			),
 		)
 		expect(decode).not.toHaveBeenCalled()
 		expect(addAttachments).not.toHaveBeenCalled()
 	} finally {
 		vi.unstubAllGlobals()
 	}
+})
+
+it('adds the files that fit and names the ones left out, in one message', async () => {
+	const f = fixture()
+	const pdf = new File([new Uint8Array([37, 80, 68, 70, 45, 49])], 'report.pdf')
+	const note = new File([new Uint8Array([104, 105])], 'note.txt')
+	const huge = new File([new Uint8Array(1)], 'huge.png', { type: 'image/png' })
+	Object.defineProperty(huge, 'size', { value: 60 * 1024 * 1024 })
+	Object.defineProperty(huge, 'slice', {
+		value: () => new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])]),
+	})
+	const draft = f.render('session', false)
+	await draft.add([pdf, huge, note])
+	expect(f.report).toHaveBeenCalledOnce()
+	expect(String(f.report.mock.calls[0]?.[0]?.message)).toContain('“huge.png” is 60 MB.')
+})
+it('sends twenty files at once and names the ones past the twentieth', async () => {
+	const f = fixture()
+	const many = Array.from(
+		{ length: 23 },
+		(_, index) => new File([new Uint8Array([65])], `f${index}.txt`),
+	)
+	await f.render('session', false).add(many)
+	expect(f.report.mock.calls[0]?.[0]?.message).toContain('3 files weren’t added.')
 })

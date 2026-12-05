@@ -962,7 +962,7 @@ finish.", "That conversation is not open.", "Stop this conversation's active wor
 workspace refusals while a tab moves or a window closes; every confirmation that expired; the Pal
 communication refresh prompts; the terminal ones ("That terminal is not open."); a folder that has gone;
 the limits a person reaches in normal use (a message that is too long, a full queue or draft store, more
-than eight attachments, a file that is empty, too big or cannot be attached); what this computer lacks
+than twenty attachments, a file that is empty, too big or cannot be attached); what this computer lacks
 (no editor, browser pane, terminal or program for a file); a Pal computer's setup preconditions; a
 project that is still connecting or has background work when it is removed; the voice and listening
 preconditions (consent, setup, a closed session); and a missing engine capability ("Update Namzu ...").
@@ -1166,7 +1166,7 @@ Every error a person reads goes through one function, `plainError(error, context
 
 Picking a folder that is gone says "That folder no longer exists. Choose another folder." and opens no tab; a folder Namzu cannot read says so with the next step.
 
-Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.txt” is 6 MB. Text files can be up to 128 KB. Choose a smaller file.", "“bin.dat” can’t be attached. Namzu reads images and text files.", "You can attach up to 8 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
+Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.zip” is 30 MB. Files can be up to 20 MB. Choose a smaller file.", "You can attach up to 20 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
 
 A model or engine list read that a newer choice overtook is never an error and never leaves the model button on "Not available": the main process waits for the choice to settle and reads again against the current selection (`readCurrent`, `Operator.rereadCurrent`), a read whose connection was replaced runs once more against the new one, and a choice that a later choice replaced answers with what is selected now. The window has no message matching and no retry loop of its own.
 
@@ -6379,3 +6379,18 @@ The app used to read every file of the installed engine (about 5,000 files, 150 
 - **Later work waits.** The engine feed check, the idle watch of the Pal computer, the full hash and the second engine connection (the scheduler host) start after the conversation list arrives, or after 8 seconds if it never does.
 - **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
 
+
+## Attaching several files at once
+
+Each file stands on its own. When you pick, drop or paste several files, the ones that can be attached are added and each one that cannot gets its own plain sentence in one note (too large, empty, a HEIC photo, past the twentieth file, a message already full); one bad file never turns the others away (`renderer/prepare-attachments.ts`, `renderer/use-attachments.ts`, `main/operator.ts` `addAttachments`, `readChosenFiles`). A picked file that cannot be read arrives as an entry with `skipped` set, which carries the reason and no bytes.
+
+| What | Limit |
+|---|---|
+| Files per message | 20 |
+| One picture sent to the engine | 8 MB; a larger picture (up to 50 MB) is scaled down in steps (4000, 2400, 1600, 1000 px on the long edge) and sent as JPEG until it fits |
+| Pictures per message together | 24 MB |
+| Text put into the message | 128 KB a file, 256 KB together; bytes that are not UTF-8 are read as Windows Turkish or Western text, and ANSI colour codes are allowed |
+| Anything else: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, notebooks, archives, long text | 20 MB a file, 40 MB together |
+| All drafts and queued messages held in memory | 96 MB |
+
+A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.

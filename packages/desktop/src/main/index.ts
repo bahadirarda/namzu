@@ -2866,8 +2866,14 @@ function register(): void {
 				properties: ['openFile', 'multiSelections'],
 				filters: [
 					{
-						name: 'Images and text',
+						name: 'Pictures, documents and text',
 						extensions: [
+							'pdf',
+							'docx',
+							'pptx',
+							'xlsx',
+							'odt',
+							'rtf',
 							'png',
 							'jpg',
 							'jpeg',

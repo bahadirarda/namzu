@@ -684,9 +684,9 @@ it('bounds retained queued image bytes and releases their budget on queue remova
 	const review = permission()
 	owner.send(session.id, 'Wait')
 	await review
-	const image = Buffer.alloc(3 * 1024 * 1024)
+	const image = Buffer.alloc(7 * 1024 * 1024)
 	Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(image)
-	for (let index = 0; index < 8; index += 1) {
+	for (let index = 0; index < 13; index += 1) {
 		const files = owner.addAttachments(session.id, [{ name: 'image.png', bytes: image }])
 		owner.send(session.id, `Queued ${index}`, { attachmentIds: files.map((file) => file.id) })
 	}
@@ -694,7 +694,7 @@ it('bounds retained queued image bytes and releases their budget on queue remova
 		owner.addAttachments(session.id, [{ name: 'over-budget.png', bytes: image }]),
 	).toThrow('storage is full')
 	const queue = (await owner.openConversation(project.id, session.id)).thread?.queuedItems ?? []
-	expect(queue).toHaveLength(8)
+	expect(queue).toHaveLength(13)
 	owner.removeQueued(session.id, queue[0]?.id ?? '')
 	expect(owner.addAttachments(session.id, [{ name: 'room-again.png', bytes: image }])).toHaveLength(
 		1,
@@ -961,4 +961,26 @@ it('stops starting a background host that keeps exiting at once, and says why on
 		await expect(owner.startSchedulerHost()).rejects.toThrow(hostUnavailableText('').slice(0, 40))
 	expect(recorded.filter((event) => event === 'host_unavailable')).toHaveLength(1)
 	expect(recorded.filter((event) => event === 'cli_started')).toHaveLength(spawned)
+})
+
+it('adds the files that can be attached and leaves out the one that cannot', async () => {
+	const { owner } = harness()
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	const heic = Buffer.concat([
+		Buffer.from([0, 0, 0, 24]),
+		Buffer.from('ftypheic'),
+		Buffer.alloc(32),
+	])
+	const files = owner.addAttachments(session.id, [
+		{ name: 'a.txt', bytes: Buffer.from('one') },
+		{ name: 'phone.heic', bytes: heic },
+		{ name: 'report.pdf', bytes: Buffer.from('%PDF-1.7 body') },
+		{ name: 'old.txt', bytes: Buffer.from([0xfd, 0xfe]) },
+	])
+	expect(files.map((file) => file.name)).toEqual(['a.txt', 'report.pdf', 'old.txt'])
+	expect(files[1]?.mediaType).toBe('application/pdf')
+	expect(() => owner.addAttachments(session.id, [{ name: 'phone.heic', bytes: heic }])).toThrow(
+		'HEIC picture',
+	)
 })

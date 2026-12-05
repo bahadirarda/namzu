@@ -210,6 +210,8 @@ export interface AttachmentView {
 export interface AttachmentInput {
 	name: string
 	bytes: Uint8Array
+	/** A file that could not be read: the plain reason. It carries no bytes and is never attached. */
+	skipped?: string
 }
 export interface DesktopSendOptions {
 	attachmentIds?: string[]

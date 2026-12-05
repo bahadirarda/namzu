@@ -353,7 +353,7 @@ describe('durable desktop conversation schema', () => {
 	})
 	it('checks per-message attachment count and duplicate attachment identities', () => {
 		const count = snapshot()
-		count.attachments = Array.from({ length: 9 }, () => text())
+		count.attachments = Array.from({ length: 21 }, () => text())
 		expect(parseDesktopConversationSnapshot(count)).toBeNull()
 		const duplicate = snapshot()
 		const file = text()
