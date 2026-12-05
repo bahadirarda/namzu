@@ -1036,7 +1036,7 @@ const TurnGroupView = memo(function TurnGroupView({
 						}
 					/>
 				)}
-				{abandoned && !failure && <p className="notice">{terminalNotice('abandoned')}</p>}
+				{abandoned && <p className="notice">{terminalNotice('abandoned')}</p>}
 			</div>
 		</ActivityActionsContext.Provider>
 	)

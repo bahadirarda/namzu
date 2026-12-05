@@ -72,11 +72,12 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		await expect(composer).toBeFocused();
 		const rename = page.getByRole("dialog", { name: "Rename conversation" });
 		await expect(rename).toBeHidden();
-		await filesTile.locator("[data-pane-close]").focus();
 		// A conversation action is dropped while the window is still opening or reading a conversation,
 		// which the sidebar and the composer show: wait for them instead of pressing into that gap.
+		// Focus is placed only after that, since the window may move it while it settles.
 		await expect(page.getByRole("button", { name: "New conversation" }).first()).toBeEnabled();
 		await expect(composer).toBeEnabled();
+		await filesTile.locator("[data-pane-close]").focus();
 		await expect(filesTile.locator("[data-pane-close]")).toBeFocused();
 		await page.keyboard.press("Control+F10");
 		await expect(rename).toBeVisible();
