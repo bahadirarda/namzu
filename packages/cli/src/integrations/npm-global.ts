@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { dirname, join, posix, win32 } from 'node:path'
 
-import { resolveNpmInvocation } from './npm-invocation.js'
+import { packageManagerEnv, resolveNpmInvocation } from './npm-invocation.js'
 
 export interface NpmUpdateRequest {
 	readonly executable: string
@@ -126,7 +126,7 @@ export function runNpmUpdate(request: NpmUpdateRequest): Promise<number> {
 		try {
 			child = spawn(invocation.executable, [...invocation.args], {
 				cwd: request.prefix,
-				env: process.env,
+				env: packageManagerEnv(),
 				stdio: request.background
 					? logFd !== undefined
 						? ['ignore', logFd, logFd]
