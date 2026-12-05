@@ -26,6 +26,7 @@ function AttachmentItem({
 	onRemove,
 	disabled,
 	card,
+	tile,
 	delivering,
 }: {
 	attachment: AttachmentView
@@ -34,6 +35,8 @@ function AttachmentItem({
 	disabled: boolean
 	/** A sent image shows as a thumbnail card rather than a chip. */
 	card: boolean
+	/** A picture in the composer shows as a large square thumbnail. */
+	tile: boolean
 	/** The preview is still on its way; its box is held so nothing moves when it lands. */
 	delivering: boolean
 }) {
@@ -52,13 +55,21 @@ function AttachmentItem({
 	const withoutPreview =
 		attachment.kind === 'image' && !shown && picture.status === 'none' && !waiting
 	const asCard = card && attachment.kind === 'image'
+	const asTile =
+		tile && attachment.kind === 'image' && Boolean(shown || waiting || loading) && !unavailable
 	useLayoutEffect(() => {
 		if (!shown) setOpen(false)
 	}, [shown])
 	return (
 		<li
 			ref={row}
-			className={asCard ? 'attachment-item attachment-card' : 'attachment-item'}
+			className={
+				asCard
+					? 'attachment-item attachment-card'
+					: asTile
+						? 'attachment-item attachment-tile'
+						: 'attachment-item'
+			}
 			data-attachment-id={attachment.id}
 			data-attachment-state={
 				waiting || loading
@@ -81,14 +92,20 @@ function AttachmentItem({
 			}
 		>
 			{waiting || loading ? (
-				<span className="attachment-card-box attachment-card-pending">
+				<span className="attachment-card-box attachment-card-pending attachment-tile-box">
 					<LoaderCircleIcon aria-hidden="true" />
 				</span>
 			) : attachment.kind === 'image' ? (
 				<Dialog.Root open={open && Boolean(shown)} onOpenChange={setOpen}>
 					{shown ? (
 						<Dialog.Trigger
-							className={asCard ? 'attachment-image attachment-card-box' : 'attachment-image'}
+							className={
+								asCard
+									? 'attachment-image attachment-card-box'
+									: asTile
+										? 'attachment-image attachment-tile-box'
+										: 'attachment-image'
+							}
 							aria-label={`Preview ${attachment.name}`}
 						>
 							<img src={shown} alt={attachment.name} />
@@ -181,12 +198,16 @@ export function AttachmentList({
 	disabled?: boolean
 	/** Where focus goes when the last chip is removed. */
 	fallbackFocus?: RefObject<HTMLElement | null>
-	/** `cards` is the sent-message layout: image thumbnails above the bubble. */
-	layout?: 'chips' | 'cards'
+	/** `cards` is the sent-message layout: image thumbnails above the bubble. `tray` is the composer's: one row that scrolls sideways. */
+	layout?: 'chips' | 'cards' | 'tray'
 	/** The message is still being delivered, so missing previews are loading, not lost. */
 	delivering?: boolean
 }) {
-	const list = useRef<HTMLUListElement>(null)
+	const list = useRef<HTMLUListElement | null>(null)
+	const scroller = useRef<HTMLUListElement | null>(null)
+	// The row fades at the edge that still has more to show.
+	const [fade, setFade] = useState(false)
+	const [fadeStart, setFadeStart] = useState(false)
 	const pending = useRef<{
 		removed: string
 		target?: string
@@ -217,6 +238,23 @@ export function AttachmentList({
 			: undefined
 		;(next ?? fallbackFocus?.current)?.focus()
 	})
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-measured whenever the files change
+	useEffect(() => {
+		const node = scroller.current
+		if (!node || layout !== 'tray') return
+		const measure = () => {
+			setFade(node.scrollLeft + node.clientWidth < node.scrollWidth - 1)
+			setFadeStart(node.scrollLeft > 1)
+		}
+		measure()
+		node.addEventListener('scroll', measure, { passive: true })
+		const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
+		observer?.observe(node)
+		return () => {
+			node.removeEventListener('scroll', measure)
+			observer?.disconnect()
+		}
+	}, [layout, attachments.length])
 	if (attachments.length === 0) return null
 	const renderItem = (attachment: AttachmentView) => (
 		<AttachmentItem
@@ -240,10 +278,30 @@ export function AttachmentList({
 			}
 			disabled={disabled}
 			card={layout === 'cards'}
+			tile={layout === 'tray'}
 			delivering={delivering}
 		/>
 	)
 	const label = onOpen ? 'Line references' : onRemove ? 'Attached files' : 'Message attachments'
+	if (layout === 'tray')
+		return (
+			<div
+				className="attachment-tray"
+				data-fade-end={fade ? '' : undefined}
+				data-fade-start={fadeStart ? '' : undefined}
+			>
+				<ul
+					ref={(node) => {
+						list.current = node
+						scroller.current = node
+					}}
+					className="attachment-list attachment-tray-row"
+					aria-label={label}
+				>
+					{attachments.map(renderItem)}
+				</ul>
+			</div>
+		)
 	if (layout !== 'cards')
 		return (
 			<ul ref={list} className="attachment-list" aria-label={label}>

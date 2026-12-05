@@ -6380,6 +6380,14 @@ The app used to read every file of the installed engine (about 5,000 files, 150 
 - **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
 
 
+## Dropping files anywhere in the window
+
+Files dragged over any part of the window (the transcript, the side panel, the sidebar) are taken wherever they are let go (`renderer/window-drop.ts`, `renderer/window-drop-overlay.tsx`). While a drag that carries files is over the window, the content behind it is blurred and dimmed, a thin rounded frame in the accent colour runs round the window, and a pill that reads "Drop files here" follows the pointer. A drag of text or a link shows nothing. The overlay goes away when the drag leaves the window, ends or Escape is pressed, and the window never opens the dropped file in its own place.
+
+The files go to the open conversation's message box through the same path as the file picker, so each file is added or gets its own note. When files cannot be attached (no conversation open, Namzu not connected, a message still being sent, an engine that takes no attachments) the pill says why while the drag is over the window, and a drop says the same sentence once and attaches nothing. A drop that arrives while an earlier one is still being prepared (a large picture being scaled) waits its turn and is added after it; it is no longer ignored.
+
+In the message box, attached pictures show as a row of 118 px rounded square thumbnails above the input. The row scrolls sideways with a thin scrollbar and fades at the edge that has more; other files stay compact chips in the same row. A thumbnail's remove button shows on hover and on keyboard focus.
+
 ## Attaching several files at once
 
 Each file stands on its own. When you pick, drop or paste several files, the ones that can be attached are added and each one that cannot gets its own plain sentence in one note (too large, empty, a HEIC photo, past the twentieth file, a message already full); one bad file never turns the others away (`renderer/prepare-attachments.ts`, `renderer/use-attachments.ts`, `main/operator.ts` `addAttachments`, `readChosenFiles`). A picked file that cannot be read arrives as an entry with `skipped` set, which carries the reason and no bytes.

@@ -557,3 +557,35 @@ it('sends twenty files at once and names the ones past the twentieth', async () 
 	await f.render('session', false).add(many)
 	expect(f.report.mock.calls[0]?.[0]?.message).toContain('3 files weren’t added.')
 })
+
+it('takes a second drop that arrives while the first is still being added, in order', async () => {
+	const f = fixture()
+	const first = deferred<AttachmentView[]>()
+	const added: string[][] = []
+	const addAttachments = vi
+		.fn<DesktopApi['addAttachments']>()
+		.mockImplementationOnce(async (_owner, files) => {
+			added.push(files.map(({ name }) => name))
+			return first.promise
+		})
+		.mockImplementation(async (_owner, files) => {
+			added.push(files.map(({ name }) => name))
+			return files.map(({ name }) => file(name))
+		})
+	const draft = f.render('session', true, {
+		addAttachments,
+		attachments: vi.fn().mockResolvedValue([]),
+	} as unknown as DesktopApi)
+	const one = new File(['a'], 'a.txt', { type: 'text/plain' })
+	const two = new File(['b'], 'b.txt', { type: 'text/plain' })
+	const firstDrop = draft.add([one])
+	const secondDrop = draft.add([two])
+	// Let the first add reach the bridge; the second must still be waiting behind it.
+	await new Promise((done) => setImmediate(done))
+	expect(draft.isBusy('session')).toBe(true)
+	expect(added).toEqual([['a.txt']])
+	first.resolve([file('a.txt')])
+	await Promise.all([firstDrop, secondDrop])
+	expect(added).toEqual([['a.txt'], ['b.txt']])
+	expect(draft.isBusy('session')).toBe(false)
+})

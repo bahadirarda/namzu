@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- **Update** [Desktop](cli/desktop.md#dropping-files-anywhere-in-the-window): files dragged over any part of the window are attached to the open conversation, with a blurred and dimmed window, a frame and a "Drop files here" pill; several pictures dropped one after another all attach (a drop during a running add used to be ignored); pictures in the message box show as large scrolling thumbnails. `.changeset/desktop-window-drop.md`.
 - **Update** [Desktop](cli/desktop.md#when-the-saved-default-is-not-on-this-computer): a saved default model on a service the live list no longer has (an expired sign-in) no longer opens every conversation on a red "not set up" banner; the conversation opens on the first available service, the composer shows that model, and one quiet line with Sign in and Switch model says why. `.changeset/default-model-fallback.md`.
 - **Update** [Permission layers](cli/permission-layers.md#a-command-line-that-sends-as-the-person): the send floor no longer refuses a package manager line that only lists, shows, installs or updates `@namzu/cli` (`npm list -g @namzu/cli --depth=0`); lines that run the CLI are still refused. `.changeset/send-floor-readonly-lines.md`.
 - **Update** [Desktop settings](cli/desktop-settings.md): a switch asks for a confirmation only when it moves toward the risky side, never on going back to the value Namzu ships with; **Use default** keeps its place beside the control so rows do not change height, and the Desktop app's own switches have it too. `.changeset/settings-toggles.md`.
