@@ -135,3 +135,26 @@ it('says the sign-in could not be read when a stored one is there but unreadable
 	)
 	expect((failure as Error).message).not.toMatch(/not configured|not set up/i)
 })
+
+it('looks once more, and never says "not set up", when a stored sign-in reads fine but discovery missed it', async () => {
+	writeFileSync(
+		join(home, 'credentials.json'),
+		JSON.stringify({
+			version: 1,
+			subscription: {
+				accessToken: 'fixture-access',
+				refreshToken: 'fixture-refresh',
+				expiresAt: Date.now() + 3_600_000,
+				scopes: ['user:inference'],
+			},
+		}),
+		{ mode: 0o600 },
+	)
+	const late = runtimeAnswering([[], [], [], [claude]])
+	await expect(late.runtime.models('anthropic')).resolves.toBeDefined()
+	expect(late.probe).toHaveBeenCalledTimes(4)
+
+	const never = runtimeAnswering([[]])
+	const failure = await never.runtime.models('anthropic').catch((error: Error) => error)
+	expect((failure as Error).message).not.toMatch(/not configured|not set up/i)
+})

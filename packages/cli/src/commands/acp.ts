@@ -1138,6 +1138,12 @@ export function createCliAcpRuntime(
 	// stands for a while so a provider that is really absent does not cost a discovery per call.
 	const PROBE_RECHECK_COOLDOWN_MS = 5_000
 	const probeRechecked = new Map<string, number>()
+	const storedSignInState = (provider: string) =>
+		provider === 'anthropic'
+			? inspectStoredSubscriptionCredential()
+			: provider === 'codex'
+				? inspectStoredCodexCredential()
+				: 'absent'
 	const probeFor = async (provider: string) => {
 		let probe = await sharedProbe()
 		if (hasProvider(probe, provider)) return probe
@@ -1159,19 +1165,29 @@ export function createCliAcpRuntime(
 				return probe
 			}
 		}
+		// A stored sign-in that is there (or may be) while discovery still misses it: the read that
+		// failed may have been the last one to fail. One more fresh discovery, then the answer stands.
+		if (storedSignInState(provider) !== 'absent' && !closed) {
+			probePromise = undefined
+			catalogueRequests.clear()
+			try {
+				probe = await sharedProbe()
+			} catch {
+				// The answer already held stands.
+			}
+			if (hasProvider(probe, provider)) {
+				probeRechecked.delete(provider)
+				return probe
+			}
+		}
 		probeRechecked.set(provider, Date.now())
 		return probe
 	}
 	// "Not set up" is for a provider with no credential at all. A stored sign-in that is there
 	// but cannot be read right now says so, so the person tries again rather than signing up anew.
 	const providerMissing = (provider: string): Error => {
-		const state =
-			provider === 'anthropic'
-				? inspectStoredSubscriptionCredential()
-				: provider === 'codex'
-					? inspectStoredCodexCredential()
-					: 'absent'
-		if (state === 'unreadable') {
+		// A sign-in that reads fine now but that discovery still missed is not "not set up" either.
+		if (storedSignInState(provider) !== 'absent') {
 			const name = provider === 'anthropic' ? 'Claude' : 'ChatGPT'
 			return new Error(
 				`Your ${name} sign-in could not be read right now. Try again, or sign in again.`,
