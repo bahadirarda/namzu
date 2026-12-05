@@ -269,6 +269,16 @@ export class UpdateController {
 			this.downloadedFile = info.downloadedFile
 			this.staged = false
 			this.set({ status: 'ready', version, staged: false })
+			// The library adds its quit handler right after this event, and only when the flag is
+			// on at that moment. Staging has not finished yet, so the flag would be off and the
+			// handler never added: "Later" would never install. The handler reads the flag again
+			// at quit time, so it is switched on for this instant and put back at once.
+			try {
+				updater.autoInstallOnAppQuit = true
+			} catch {
+				// The flag is only a hint to the library.
+			}
+			void Promise.resolve().then(() => this.syncQuitInstall())
 			void this.stageDownloaded(version)
 		}) as never)
 		updater.on('error', ((error: unknown) => this.failed(error)) as never)

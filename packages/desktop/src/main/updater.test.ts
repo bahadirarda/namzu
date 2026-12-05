@@ -714,12 +714,23 @@ describe('staging the downloaded update', () => {
 	})
 
 	it('arms install on quit only while a staged update is ready', async () => {
-		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: true }))
+		let finish: (outcome: StageOutcome) => void = () => undefined
+		const stage = vi.fn(
+			() =>
+				new Promise<StageOutcome>((resolve) => {
+					finish = resolve
+				}),
+		)
 		const { updater, controller } = build({ stage })
 		controller.start()
 		expect(updater.autoInstallOnAppQuit).toBe(false)
 		updater.emit('update-downloaded', downloaded)
+		// On for the instant the library adds its quit handler (it adds it only when the flag is on
+		// right after the event), and off again while the copy is not staged.
+		expect(updater.autoInstallOnAppQuit).toBe(true)
+		await vi.advanceTimersByTimeAsync(0)
 		expect(updater.autoInstallOnAppQuit).toBe(false)
+		finish({ ok: true })
 		await vi.advanceTimersByTimeAsync(0)
 		expect(updater.autoInstallOnAppQuit).toBe(true)
 		await controller.install()
