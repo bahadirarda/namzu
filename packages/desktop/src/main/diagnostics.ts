@@ -234,6 +234,7 @@ const OPERATIONS = new Set([
 	'trustFolder',
 	'reconnectProject',
 	'restartProject',
+	'restartIdleProjects',
 	'trustProject',
 	'conversations',
 	'newConversation',

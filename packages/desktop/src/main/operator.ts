@@ -6026,6 +6026,33 @@ export class Operator {
 			: { project: await confirm() }
 	}
 
+	/**
+	 * The engine files were found changed after the first screen: every project that is not in the
+	 * middle of a reply or a question is restarted now (the launcher then picks the built-in engine).
+	 * One that is busy keeps its run and is returned, so the caller can tell the person to restart.
+	 */
+	async restartIdleProjects(): Promise<{ restarted: number; busy: number }> {
+		let restarted = 0
+		let busy = 0
+		for (const [id, project] of [...this.projects]) {
+			if (project.view.status === 'connecting') continue
+			const sessions = [...this.conversations.values()].filter(
+				(session) => session.view.projectId === id,
+			)
+			if (sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0)) {
+				busy++
+				continue
+			}
+			try {
+				await this.restartConnection(project)
+				restarted++
+			} catch {
+				busy++
+			}
+		}
+		return { restarted, busy }
+	}
+
 	private async restartConnection(project: Project): Promise<ProjectView> {
 		const { id } = project.view
 		const pending = this.restartingProjects.get(id)
@@ -6125,20 +6152,21 @@ export class Operator {
 			const { checking: _checking, dropped: _dropped, ...plain } = live
 			observer.remember(plain)
 		}
-		const named: NonNullable<ProviderView['dropped']> = []
-		for (const row of gone.slice(0, 3)) {
-			let reason: string | undefined
-			try {
-				await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)
-			} catch (error) {
-				const text = error instanceof Error ? error.message : String(error)
-				if (/sign-in on this computer has expired/i.test(text))
-					reason = 'The Claude sign-in on this computer has expired'
-				else if (/sign-in could not be read/i.test(text)) reason = 'Its sign-in could not be read'
-			}
-			named.push({ id: row.id, label: row.label, ...(reason ? { reason } : {}) })
-		}
-		return named
+		// Side by side: this runs before the list is handed to a send, so it waits one read, not three.
+		return Promise.all(
+			gone.slice(0, 3).map(async (row) => {
+				let reason: string | undefined
+				try {
+					await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)
+				} catch (error) {
+					const text = error instanceof Error ? error.message : String(error)
+					if (/sign-in on this computer has expired/i.test(text))
+						reason = 'The Claude sign-in on this computer has expired'
+					else if (/sign-in could not be read/i.test(text)) reason = 'Its sign-in could not be read'
+				}
+				return { id: row.id, label: row.label, ...(reason ? { reason } : {}) }
+			}),
+		)
 	}
 	/**
 	 * A provider read. An engine that answers "not configured" may have looked at its credential

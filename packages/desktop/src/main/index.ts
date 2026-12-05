@@ -627,12 +627,17 @@ const engineDelivery = createEngineDelivery({
 			...(info.ok !== undefined ? { passed: info.ok } : {}),
 		}),
 	onBackgroundFailure: () => {
-		// The engine was given up; the settings page shows it went back. Say so once, in words.
+		// The engine was given up, and the one that is running read the changed file: stop it where no
+		// reply is under way, so the next start of each project is the built-in engine.
+		void operator.restartIdleProjects().catch((error: unknown) => {
+			diagnostics.record('ipc_failed', { operation: 'restartIdleProjects', error })
+		})
+		// The settings page shows it went back. Say so once, in words.
 		try {
 			if (Notification.isSupported())
 				new Notification({
 					title: 'Namzu',
-					body: 'A file of the engine Namzu downloaded has changed, so it will not be used. Restart Namzu to go back to the built-in engine.',
+					body: 'A file of the engine Namzu downloaded has changed, so it will not be used. Namzu is going back to the built-in engine; a conversation that is answering keeps its run until you restart Namzu.',
 				}).show()
 		} catch {
 			// A notice that cannot be shown does not undo the give-up.

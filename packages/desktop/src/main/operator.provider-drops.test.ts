@@ -73,3 +73,9 @@ it('says nothing when nothing was kept or nothing is missing, and never keeps a 
 	)
 	expect(same.named).toEqual([])
 })
+
+it('restarts no project when none is open', async () => {
+	const owner = new Operator({ program: process.execPath, args: [], env: {} }, () => {})
+	expect(await owner.restartIdleProjects()).toEqual({ restarted: 0, busy: 0 })
+	await owner.close()
+})
