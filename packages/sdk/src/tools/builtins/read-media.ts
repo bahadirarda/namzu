@@ -31,7 +31,7 @@ const PDF_INFO_TIMEOUT_MS = 10_000
 const RENDER_DPI = '100'
 
 export interface MediaImage {
-	readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp'
+	readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
 	/** Base64 of the image bytes. */
 	readonly data: string
 }
@@ -132,7 +132,57 @@ function run(
 }
 
 const PDF_TOOLS_MISSING =
-	'Page rendering needs pdftoppm, which is not installed. Install poppler-utils (for example `brew install poppler` or `apt-get install poppler-utils`), or extract the text with another tool.'
+	'Page rendering needs pdftoppm, which is not installed. Install poppler (macOS: `brew install poppler`; Debian and Ubuntu: `apt-get install poppler-utils`; Windows: `scoop install poppler` or `winget install oschwartz10612.Poppler`), or extract the text with another tool.'
+
+/** Characters of PDF text one read returns, about 25,000 tokens. */
+const PDF_TEXT_MAX_CHARS = 100_000
+const PDF_TEXT_TIMEOUT_MS = 10_000
+
+/**
+ * The text layer of pages `first` to `last`, one string per page, or null when
+ * `pdftotext` is not installed or fails (the page pictures are still returned).
+ */
+async function pdfTextLayer(
+	bytes: Buffer,
+	first: number,
+	last: number | undefined,
+	signal: AbortSignal,
+): Promise<string[] | null> {
+	const args = ['-q', '-layout', '-f', String(first)]
+	if (last !== undefined && Number.isFinite(last)) args.push('-l', String(last))
+	args.push('-', '-')
+	const result = await run('pdftotext', args, bytes, signal, PDF_TEXT_TIMEOUT_MS)
+	if (result.missing || result.timedOut || result.code !== 0) return null
+	const pages = result.stdout.split('\f')
+	// pdftotext ends the last page with a form feed, so the split has one extra, empty tail.
+	if (pages.length > 1 && pages[pages.length - 1]?.trim() === '') pages.pop()
+	return pages
+}
+
+/** The text layer as the block the model reads before the page pictures. */
+function describeTextLayer(pages: readonly string[], firstShown: number): string {
+	const filled = pages
+		.map((text, index) => ({ page: firstShown + index, text: text.replace(/\s+$/g, '') }))
+		.filter((entry) => entry.text.trim() !== '')
+	if (filled.length === 0)
+		return 'No text layer: this PDF is scanned or image-only, so the page images are the content.'
+	let remaining = PDF_TEXT_MAX_CHARS
+	const out: string[] = ['Text layer of these pages (the page images follow):']
+	for (const entry of filled) {
+		if (remaining <= 0) {
+			out.push(`[Text cut at ${PDF_TEXT_MAX_CHARS} characters; read fewer pages for the rest.]`)
+			break
+		}
+		const text = entry.text.length > remaining ? entry.text.slice(0, remaining) : entry.text
+		remaining -= text.length
+		out.push(`--- Page ${entry.page} ---\n${text}`)
+	}
+	if (filled.length < pages.length)
+		out.push(
+			`[${pages.length - filled.length} of ${pages.length} pages have no text layer; see their images.]`,
+		)
+	return out.join('\n')
+}
 
 /** The page count, or null when it cannot be read (no pdfinfo, damaged file). */
 async function pdfPageCount(bytes: Buffer, signal: AbortSignal): Promise<number | null> {
@@ -273,6 +323,8 @@ export async function readPdfPages(
 		if (Buffer.byteLength(header + more, 'utf8') > 64 * 1024)
 			return { ok: false, message: 'PDF label exceeds the output budget.' }
 		parts.push({ type: 'text', text: `${header}${more}` })
+		const layer = await pdfTextLayer(bytes, firstShown, lastShown, signal)
+		if (layer) parts.push({ type: 'text', text: describeTextLayer(layer, firstShown) })
 		for (const [index, name] of rendered.names.entries()) {
 			const page = firstShown + index
 			const unusable = `[Page ${page} could not be processed as an image.]`

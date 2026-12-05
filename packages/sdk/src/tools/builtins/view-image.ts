@@ -15,12 +15,24 @@ const READ_CHUNK_BYTES = 1024 * 1024
 const MAX_EDGE = 16_384
 const MAX_PIXELS = 16_000_000
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex')
+/**
+ * A JPEG, WebP or GIF too large for the standard vision size cannot be resized
+ * here (there is no decoder), so it is passed on as it is when a provider will
+ * take it: providers fit a picture to their own limits on their side. 3.75 MB
+ * of bytes is 5 MB once base64 encoded, the most a provider accepts per image.
+ */
+export const PASS_THROUGH_MAX_BYTES = 3_750_000
+/** The longest edge a picture passed on unresized may have. */
+export const PASS_THROUGH_MAX_EDGE = 8000
 const JPEG_FRAME_MARKERS = new Set([
 	0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
 ])
 
 const inputSchema = z.object({
-	path: z.string().min(1).describe("Path to a saved PNG, JPEG or WebP image in this turn's files"),
+	path: z
+		.string()
+		.min(1)
+		.describe("Path to a saved PNG, JPEG, WebP or GIF image in this turn's files"),
 })
 
 /** Host admission for a model which cannot receive image tool results. */
@@ -29,7 +41,7 @@ export interface ViewImageToolOptions {
 }
 
 interface Raster {
-	readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp'
+	readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
 	readonly width: number
 	readonly height: number
 }
@@ -89,8 +101,16 @@ export async function readArtifact(
 	}
 }
 
+function humanSize(bytes: number): string {
+	return bytes >= 1024 * 1024
+		? `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+		: `${Math.round(bytes / 1024)} KiB`
+}
+
 function malformed(): never {
-	throw new Error('Image is malformed or truncated. Export a complete static PNG, JPEG or WebP.')
+	throw new Error(
+		'Image is malformed or truncated. Export a complete static PNG, JPEG, WebP or GIF.',
+	)
 }
 
 function jpegDimensions(bytes: Buffer): Pick<Raster, 'width' | 'height'> {
@@ -184,9 +204,19 @@ export function describeRaster(bytes: Buffer): Raster {
 		bytes.toString('ascii', 8, 12) === 'WEBP'
 	) {
 		raster = { mediaType: 'image/webp', ...webpDimensions(bytes) }
+	} else if (
+		bytes.length >= 14 &&
+		(bytes.toString('ascii', 0, 6) === 'GIF87a' || bytes.toString('ascii', 0, 6) === 'GIF89a')
+	) {
+		raster = {
+			mediaType: 'image/gif',
+			width: bytes.readUInt16LE(6),
+			height: bytes.readUInt16LE(8),
+		}
+		if (raster.width < 1 || raster.height < 1) malformed()
 	} else {
 		throw new Error(
-			'Unsupported image bytes. Export a static PNG, JPEG or WebP; renaming the file does not convert it.',
+			'Unsupported image bytes. Export a static PNG, JPEG, WebP or GIF; renaming the file does not convert it.',
 		)
 	}
 	if (
@@ -344,21 +374,34 @@ export async function inspectImageBytes(
 		image = await fitPng(png, STANDARD_SCREENSHOT_LIMITS)
 	} else {
 		const target = screenshotTargetSize(source.width, source.height)
-		if (target.width !== source.width || target.height !== source.height)
+		const oversized = target.width !== source.width || target.height !== source.height
+		if (artifact.bytes.length > PASS_THROUGH_MAX_BYTES)
 			throw new Error(
-				`This ${source.mediaType} image needs resizing. JPEG/WebP decoding and resizing are unavailable here; export a PNG (or a smaller JPEG/WebP) and inspect that file.`,
+				`This ${source.mediaType} image is ${humanSize(artifact.bytes.length)}, over the 3.75 MB a provider accepts for one picture, and it cannot be resized here. Shrink it first, for example with \`magick in.jpg -resize 2000x2000 -quality 85 out.jpg\` or \`sips -Z 2000 in.jpg --out out.jpg\`, then read that file.`,
+			)
+		if (oversized && Math.max(source.width, source.height) > PASS_THROUGH_MAX_EDGE)
+			throw new Error(
+				`This ${source.mediaType} image is ${source.width}x${source.height}, over the ${PASS_THROUGH_MAX_EDGE} pixel edge a provider accepts, and it cannot be resized here. Shrink it first, for example with \`magick in.jpg -resize 4000x4000 out.jpg\` or \`sips -Z 4000 in.jpg --out out.jpg\`, then read that file.`,
 			)
 	}
 	signal.throwIfAborted()
 	const validation = source.mediaType === 'image/png' ? 'decoded' : 'container'
+	const resized =
+		source.mediaType === 'image/png' &&
+		(image.width !== source.width || image.height !== source.height)
 	const output = `Image artifact: ${artifact.path} (${source.width}x${source.height}, ${source.mediaType}); shown at ${image.width}x${image.height}.`
+	const resizeNote = resized
+		? `[Image: original ${source.width}x${source.height}, displayed at ${image.width}x${image.height}. Multiply coordinates by ${(source.width / image.width).toFixed(2)} to map to the original image.]\n`
+		: ''
+	const gifNote =
+		source.mediaType === 'image/gif' ? 'Only the first frame of this GIF is shown. ' : ''
 	return {
 		success: true,
 		output,
 		content: [
 			{
 				type: 'text',
-				text: `${output}\n${validation === 'container' ? 'The complete container and dimensions were validated; compressed JPEG/WebP pixels were not decoded by this tool. ' : ''}Inspect these pixels for visual evidence. This saved artifact is not a current computer_use screenshot; capture the application before GUI input.`,
+				text: `${output}\n${resizeNote}${gifNote}${validation === 'container' ? 'The complete container and dimensions were validated; compressed pixels were not decoded by this tool. ' : ''}Inspect these pixels for visual evidence. This saved artifact is not a current computer_use screenshot; capture the application before GUI input.`,
 			},
 			{
 				type: 'image',
@@ -392,7 +435,7 @@ export function createViewImageTool(
 	const unavailableReason = options.unavailableReason
 	return defineTool({
 		name: 'view_image',
-		description: `Visually inspect a saved PNG, JPEG or WebP reference, render or exported image. Reads this turn's files and returns actual image pixels to the model, with source dimensions. PNGs are decoded and fitted; JPEG/WebP containers are checked and must already fit standard vision size. File pixels are not a live desktop screenshot and cannot authorize mouse coordinates.${unavailableReason ? ` Unavailable: ${unavailableReason} Do not retry; tell the user.` : ''}`,
+		description: `Visually inspect a saved PNG, JPEG, WebP or GIF reference, render or exported image. Reads this turn's files and returns actual image pixels to the model, with source dimensions. PNGs are decoded and fitted; JPEG, WebP and GIF files are checked and passed on as they are when under 3.75 MB and 8000 pixels on the long edge (a GIF shows its first frame). File pixels are not a live desktop screenshot and cannot authorize mouse coordinates.${unavailableReason ? ` Unavailable: ${unavailableReason} Do not retry; tell the user.` : ''}`,
 		inputSchema,
 		category: 'filesystem',
 		pathArgument: 'path',
