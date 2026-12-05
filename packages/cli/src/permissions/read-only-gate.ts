@@ -26,6 +26,15 @@ const SEND_FLOOR = sendFloorRule()
 const SEARCH_ALLOWANCE: AuthorizationRule = { type: 'allow_by_name', toolNames: ['web_search'] }
 
 /**
+ * Loading a skill hands the model written instructions and nothing else: no file is changed, no host
+ * is reached. The commands a skill's text holds and every call the model makes after reading it are
+ * each gated on their own, so a question at the load protected nothing and read as "Allow Namzu to
+ * skill?" in front of a person who asked for a Word file. Placed after the operator's rules, so a
+ * `deny` or `ask` written for the tool still decides first.
+ */
+const SKILL_ALLOWANCE: AuthorizationRule = { type: 'allow_by_name', toolNames: ['skill'] }
+
+/**
  * The gate for a session, with the operator's rules in it.
  *
  * The dangerous-pattern denial is the floor and outranks everything; the
@@ -41,6 +50,6 @@ export function cliGate(rules: readonly AuthorizationRule[] | undefined): Author
 		logDecisions: false,
 		// First, and deny-only: a command line a session runs may not run `namzu send`, in every permission
 		// mode and whatever a rule says. See `send-floor.ts`.
-		rules: [SEND_FLOOR, ...(rules ?? []), SEARCH_ALLOWANCE],
+		rules: [SEND_FLOOR, ...(rules ?? []), SEARCH_ALLOWANCE, SKILL_ALLOWANCE],
 	}
 }

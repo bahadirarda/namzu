@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-06
+
+- **Update** [Built-in skills](cli/skills.md): the `document` skill makes real Word, Excel and PowerPoint files with bundled helpers that need nothing installed, checks each file, and edits the same file on later requests; loading a skill no longer asks, and a skill card in Desktop reads "Let Namzu use the “document” skill?". `.changeset/document-office-files.md`.
+
 ## 2026-12-05
 
 - **Update** [Desktop](cli/desktop.md): Reconnect and Try again after a failed project open keep the failure text when the reconnect ends in the same failure, the failed tab's project is selected so its page with Try again shows, and a repeated failure says "Still couldn’t connect" with the next step. `.changeset/desktop-reconnect-keeps-the-error.md`.

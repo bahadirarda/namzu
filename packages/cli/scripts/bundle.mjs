@@ -118,6 +118,30 @@ for (const path of Object.keys(result.metafile.outputs)) {
 	)
 	rewritten++
 }
+// The document helpers the `document` skill runs by path (`node dist/office/word.mjs ...`): three
+// self-contained files, one per format, so a machine with no extra installs can make a Word,
+// spreadsheet or slide file with the Node the engine already runs on. Their libraries are bundled
+// in; nothing here is resolved from node_modules at run time.
+await build({
+	entryPoints: {
+		word: join(srcDir, 'office/entry-word.ts'),
+		sheet: join(srcDir, 'office/entry-sheet.ts'),
+		slides: join(srcDir, 'office/entry-slides.ts'),
+	},
+	outdir: join(outDir, 'office'),
+	outExtension: { '.js': '.mjs' },
+	bundle: true,
+	format: 'esm',
+	platform: 'node',
+	target: 'node22',
+	minify: true,
+	logLevel: 'warning',
+	absWorkingDir: pkgDir,
+	banner: {
+		js: "import { createRequire as __namzuCreateRequire } from 'node:module';\nconst require = __namzuCreateRequire(import.meta.url);",
+	},
+	tsconfig: join(pkgDir, 'tsconfig.json'),
+})
 mkdirSync(outDir, { recursive: true })
 const files = Object.keys(result.metafile.outputs).filter((p) => p.endsWith('.js')).length
 process.stdout.write(`bundled ${files} files (${rewritten} resolve their dist root)\n`)

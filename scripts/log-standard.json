@@ -18,6 +18,18 @@
 	],
 	"streamWriteAllowlist": [
 		{
+			"file": "packages/cli/src/office/common.ts",
+			"symbol": "process.stdout.write",
+			"count": 1,
+			"reason": "the Word, spreadsheet and slide helpers run as their own small programs under the model's shell: their one-line answer on stdout is the command's output, not a log."
+		},
+		{
+			"file": "packages/cli/src/office/common.ts",
+			"symbol": "process.stderr.write",
+			"count": 1,
+			"reason": "the same helpers print the plain sentence saying what is wrong on stderr and exit 1; it is the command's error output, not a log."
+		},
+		{
 			"file": "packages/cli/src/integrations/auto-update/start-check.ts",
 			"symbol": "process.stdout.write",
 			"count": 1,

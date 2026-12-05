@@ -1,0 +1,115 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { OfficeError, writeAtomic } from './common.js'
+import { replaceInParts } from './common.js'
+import { buildSheet, checkSheet, readSheet, setCell } from './sheet.js'
+import { buildSlides, checkSlides, readSlides } from './slides.js'
+import { buildWord, checkWord, readWord } from './word.js'
+
+let dir: string
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), 'office-'))
+})
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+describe('a Word file', () => {
+	it('is made, read back, edited in place and checked', async () => {
+		const path = join(dir, 'a.docx')
+		writeAtomic(
+			path,
+			await buildWord({
+				title: 'Plan',
+				blocks: [
+					{ type: 'heading', text: 'Özet' },
+					{ type: 'paragraph', text: 'Bu **önemli** bir belge' },
+					{ type: 'table', header: ['A', 'B'], rows: [['1', '2']] },
+				],
+			}),
+		)
+		expect(readFileSync(path).subarray(0, 2).toString()).toBe('PK')
+		expect(await readWord(path)).toContain('Bu önemli bir belge')
+		const n = await replaceInParts(path, /^word\/document\.xml$/, 'w', 'belge', 'rapor')
+		expect(n).toBe(1)
+		expect(await readWord(path)).toContain('Bu önemli bir rapor')
+		expect(await checkWord(path)).toMatch(/^ok: .*1 tables/)
+	})
+
+	it('refuses a table whose rows differ in width, in plain words', async () => {
+		await expect(
+			buildWord({ blocks: [{ type: 'table', header: ['A', 'B'], rows: [['1']] }] }),
+		).rejects.toThrow(/every row needs 2 cells/)
+	})
+
+	it('says so when a file is not an Office file', async () => {
+		const path = join(dir, 'x.docx')
+		writeFileSync(path, 'plain text')
+		await expect(checkWord(path)).rejects.toBeInstanceOf(OfficeError)
+	})
+})
+
+describe('a spreadsheet', () => {
+	it('keeps formulas, changes one cell and checks references', async () => {
+		const path = join(dir, 'a.xlsx')
+		writeAtomic(
+			path,
+			await buildSheet({
+				sheets: [
+					{
+						name: 'Gider',
+						columns: [{ header: 'Kalem' }, { header: 'Tutar' }],
+						rows: [
+							['Kira', 1000],
+							['Su', 50],
+							['Toplam', '=SUM(B2:B3)'],
+						],
+					},
+				],
+			}),
+		)
+		expect(await checkSheet(path)).toMatch(/1 formula/)
+		await setCell(path, 'Gider!B3', '75')
+		const lines = await readSheet(path)
+		expect(lines).toContain('3\tSu\t75')
+		expect(lines.some((l) => l.includes('=SUM(B2:B3)'))).toBe(true)
+	})
+
+	it('refuses functions older Excel lacks and bad sheet names', async () => {
+		await expect(
+			buildSheet({ sheets: [{ name: 'A', rows: [['=XLOOKUP(1,A1:A2,B1:B2)']] }] }),
+		).rejects.toThrow(/older Excel/)
+		await expect(buildSheet({ sheets: [{ name: 'a/b', rows: [] }] })).rejects.toThrow(/not allowed/)
+	})
+
+	it('finds a formula that points at a missing sheet', async () => {
+		const path = join(dir, 'b.xlsx')
+		writeAtomic(path, await buildSheet({ sheets: [{ name: 'A', rows: [['=Missing!A1']] }] }))
+		await expect(checkSheet(path)).rejects.toThrow(/does not exist: Missing/)
+	})
+})
+
+describe('a presentation', () => {
+	it('is made with each layout, read back and edited in place', async () => {
+		const path = join(dir, 'a.pptx')
+		writeAtomic(
+			path,
+			await buildSlides({
+				slides: [
+					{ layout: 'title', title: 'Merhaba', subtitle: 'Alt' },
+					{ title: 'Maddeler', bullets: ['a', 'b'], notes: 'not' },
+					{ layout: 'text', title: 'Metin', text: 'uzun metin' },
+					{ layout: 'table', title: 'Tablo', header: ['x', 'y'], rows: [['1', '2']] },
+				],
+			}),
+		)
+		expect(await checkSlides(path)).toBe(`ok: ${path} opens, 4 slides`)
+		const n = await replaceInParts(path, /^ppt\/slides\/slide\d+\.xml$/, 'a', 'Maddeler', 'Liste')
+		expect(n).toBe(1)
+		expect(await readSlides(path)).toContain('Liste')
+	})
+
+	it('refuses a slide with no title', async () => {
+		await expect(buildSlides({ slides: [{ bullets: ['a'] }] })).rejects.toThrow(/needs a title/)
+	})
+})
