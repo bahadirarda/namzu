@@ -23,12 +23,13 @@
 name: Desktop install smoke
 
 on:
+  # On a pull request only for what Desktop owns. A change to sdk or cli alone
+  # is smoked once, on the push that lands it on main (below), and again by
+  # desktop-release.yml before an installer is published.
   pull_request:
     branches: [main]
     paths:
       - 'packages/desktop/**'
-      - 'packages/sdk/**'
-      - 'packages/cli/**'
       - 'packages/computer-use/**'
       - 'pnpm-lock.yaml'
       - 'scripts/kernel/**'
