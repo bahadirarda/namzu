@@ -36,7 +36,9 @@ test("the model picker remembers picks and keeps a fixed model for new conversat
 		await expect(recent.getByRole("radio")).toHaveCount(2);
 		await expect(recent.getByRole("radio").first()).toHaveAccessibleName(new RegExp(third));
 		await expect(recent.getByRole("radio").last()).toHaveAccessibleName(new RegExp(second));
+		await picker.getByRole("button", { name: "Manage models" }).click();
 		await action("Favourite", second).click();
+		await picker.getByRole("button", { name: "Back to models" }).click();
 		await page.keyboard.press("Escape");
 		await trigger.click();
 		const favourites = picker.getByRole("group", { name: "Favourites", exact: true });
@@ -44,7 +46,9 @@ test("the model picker remembers picks and keeps a fixed model for new conversat
 		await expect(trigger).toHaveAccessibleName(new RegExp(second));
 
 		await trigger.click();
+		await picker.getByRole("button", { name: "Manage models" }).click();
 		await action("Hide", second).click();
+		await picker.getByRole("button", { name: "Back to models" }).click();
 		await expect(row(second, favourites)).toBeVisible();
 		await row(first).click();
 		await trigger.click();
@@ -53,7 +57,7 @@ test("the model picker remembers picks and keeps a fixed model for new conversat
 		await picker.getByRole("searchbox", { name: "Search models" }).fill(second);
 		await expect(row(second)).toHaveCount(0);
 		await picker.getByRole("button", { name: "Manage models" }).click();
-		await picker.getByRole("searchbox", { name: "Search hidden models" }).fill(second);
+		await picker.getByRole("searchbox", { name: "Search models to manage" }).fill(second);
 		await action("Unhide", second).click();
 		await picker.getByRole("button", { name: "Back to models" }).click();
 		await expect(row(second, favourites)).toBeVisible();

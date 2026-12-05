@@ -5586,10 +5586,13 @@ In an ordinary conversation, you can pick a model while a reply runs. The compos
 sending with the new model. If the engine refuses the pick, Desktop shows why and keeps both the
 pick and your draft so you can try again or choose a different model.
 
-The model menu shows **Speed** when the engine confirms a faster tier for the selected model.
-It shows the cost before you choose a tier. Your choice applies from the next message in that
-conversation. Start at **Standard speed**, return to it any time, or pick a different model to
-reset speed. Auto chooses its own route and uses standard speed.
+A lightning-bolt button sits just before the model name in the composer footer. It shows when the
+engine confirms a faster tier for the selected model, and not otherwise. It opens a small menu with
+**Standard** (default speed), **Fast** and, where the provider offers it, **Ultrafast**, each with
+its cost beside it and a check on the one in use. The bolt is filled while Fast or Ultrafast is on.
+Your choice applies from the next message in that conversation. Return to **Standard** any time, or
+pick a different model to reset speed. Auto chooses its own route and uses standard speed. The model
+menu itself no longer carries a speed section.
 
 A choice saved under the retired `preset: 'default'` is resolved once to the row the engine flags
 and is an ordinary choice from the next save.
@@ -5598,9 +5601,10 @@ to keep it in Favourites. Recent keeps the last five distinct model picks, newes
 Each entry belongs to its engine and provider. If a saved model disappears, its row is dimmed
 and explains why it cannot be chosen. The current model stays visible while its list is stale.
 
-Use **Hide model** on a row to remove it from browsing and ordinary searches. The selected model
-stays visible, including when hidden. Open **Manage models** to search the hidden list and unhide
-a model. Desktop stores the three lists in `model-memory.json` in its app data folder.
+The model rows carry no favourite or hide buttons: a row shows the name, its line, the check
+and the shortcut number. Open **Manage models** to star a model (**Favourite**) or take it off
+browsing and ordinary searches (**Hide model**), to search the list, and to unhide a hidden model.
+The selected model stays visible, including when hidden. Desktop stores the three lists in `model-memory.json` in its app data folder.
 
 By default, a new ordinary conversation starts with the last model picked on that engine.
 Choose a fixed model in **Settings → Models → Model for new conversations** to keep that
