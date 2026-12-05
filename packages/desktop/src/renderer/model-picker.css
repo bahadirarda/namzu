@@ -667,6 +667,13 @@
 	height: 1px;
 	background: var(--border);
 }
+/* More sits outside the padded list, so it takes the menu's own padding to line up with the
+   rows above it and keep clear of the popup's bottom edge. */
+.model-picker-more {
+	width: calc(100% - 2 * var(--menu-padding));
+	margin-inline: var(--menu-padding);
+	margin-block-end: var(--menu-padding);
+}
 .model-picker-more > span:first-child {
 	/* The words after "More" are cut short instead of setting the menu's width. */
 	flex: 1 1 0;
