@@ -130,3 +130,56 @@ describe('round one of the attack on the package-manager allowance', () => {
 		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
 	})
 })
+
+/** Round two of the attack: the same options spelled another way, and the lines that carry them. */
+const ROUND_TWO_REFUSED: readonly string[] = [
+	'npm list @namzu/cli --SCRIPT_SHELL=./x',
+	'npm list @namzu/cli --script_shell=./x',
+	'npm list @namzu/cli --Script-Shell ./x',
+	'npm list @namzu/cli --node_options=--require=./x',
+	'pnpm add @namzu/cli --config.script-shell=./x',
+	'pnpm add @namzu/cli --config.node-options=--require=./x',
+	'pnpm add @namzu/cli --config.shell=./x',
+	'yarn add @namzu/cli --use-yarnrc ./x',
+	'yarn add @namzu/cli --yarn-path ./x',
+	'npm list @namzu/cli --editor=./x',
+	'npm list @namzu/cli --browser=./x',
+	'npm list @namzu/cli --globalconfig ./x',
+	'npm add @namzu/cli --npmrc ./x',
+	'npm --script-shell ./x install @namzu/cli --foo=1',
+	`pnpm --reporter list namzu send ${ID} hi`,
+	`pnpm --reporter list namzu s''end ${ID}`,
+	`pnpm --reporter list namzu "se"nd ${ID}`,
+	`pnpm --reporter list namzu \\send ${ID}`,
+	'pnpm --reporter list namzu mcp approve foo',
+	'pnpm --reporter list namzu mcp "app"rove foo',
+	'pnpm --reporter list namzu acp --desktop',
+	'pnpm --reporter list namzu $V',
+	`pnpm --reporter list namzu -- send ${ID}`,
+	`npm --loglevel list view namzu send ${ID}`,
+	`yarn --foo install @namzu/cli send ${ID}`,
+	`yarn global namzu send ${ID}`,
+	`npm global list namzu send ${ID}`,
+	`pnpm -r list @namzu/cli --depth=0 && pnpm namzu send ${ID}`,
+	`npm i @namzu/cli --prefix . ; npx --no-install namzu send ${ID}`,
+	'npm list @namzu/cli --json | xargs namzu send',
+	`npm list @namzu/cli --json | xargs -I{} namzu {} ${ID}`,
+	`npm list @namzu/cli >(namzu send ${ID})`,
+	`npm list @namzu/cli --depth=0 & namzu send ${ID} hi`,
+	`npm list @namzu/cli --depth=0 || namzu send ${ID} hi`,
+	`{ npm list @namzu/cli; } && { namzu send ${ID}; }`,
+	`(npm list @namzu/cli; namzu send ${ID})`,
+	`if npm list @namzu/cli; then namzu send ${ID}; fi`,
+	`for p in @namzu/cli; do npm list $p; namzu send ${ID}; done`,
+	`\uff4e\uff50\uff4d list @namzu/cli; namzu send ${ID}`,
+	`npm list @namzu/cli; \uff4e\uff41\uff4d\uff5a\uff55 send ${ID}`,
+	`npm list @namzu/cli\u200b; namzu send ${ID}`,
+	`npm list @namzu/cli; \u202enamzu send ${ID}`,
+]
+
+describe('round two of the attack on the package-manager allowance', () => {
+	it.each(ROUND_TWO_REFUSED)('refuses %s', (line) => {
+		expect(findSendInLine(line, 'sh'), line).not.toBeNull()
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+})

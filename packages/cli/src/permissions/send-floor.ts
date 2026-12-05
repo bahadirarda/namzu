@@ -208,6 +208,9 @@ const MANAGER_PROGRAM_OPTIONS = new Set([
 	'globalconfig',
 	'npmrc',
 	'config',
+	'use-yarnrc',
+	'yarn-path',
+	'yarnrc',
 ])
 /** Options that take the next word as their value, so that word is not the subcommand. */
 const MANAGER_VALUE_OPTIONS = new Set([
@@ -244,7 +247,10 @@ function managerReadsPackage(words: readonly ShellWord[], runtime: ShellWord | u
 		const word = own[at] as string
 		if (word === '--') return false
 		if (word.startsWith('-')) {
-			const name = word.replace(/^-+/, '').split('=')[0] as string
+			// `--script_shell` and pnpm's `--config.script-shell` name the same option as `--script-shell`.
+			const name = (word.replace(/^-+/, '').split('=')[0] as string)
+				.replace(/^config\./, '')
+				.replace(/_/g, '-')
 			if (MANAGER_PROGRAM_OPTIONS.has(name)) return false
 			if (!word.includes('=') && MANAGER_VALUE_OPTIONS.has(name)) at++
 			continue
