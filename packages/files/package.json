@@ -29,6 +29,7 @@
 	},
 	"files": [
 		"dist",
+		"LICENSE.md",
 		"!dist/**/*.test.*",
 		"!dist/**/*.proc-test.*",
 		"!dist/**/__tests__",
@@ -42,7 +43,7 @@
 		"lint": "biome check src/"
 	},
 	"sideEffects": false,
-	"license": "MIT",
+	"license": "FSL-1.1-MIT",
 	"engines": {
 		"node": ">=20.0.0"
 	},

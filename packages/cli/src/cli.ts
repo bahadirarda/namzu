@@ -1117,6 +1117,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 							continueLast: launchOpts.continue === true,
 							resume: launchOpts.resume ?? null,
 							fromPr: launchOpts.fromPr ?? null,
+							terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
 						},
 						process.cwd(),
 					)

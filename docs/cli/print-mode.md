@@ -34,7 +34,7 @@ Without `-p` the prompt is the first message of the interactive session, sent on
 | `--max-budget-usd <n>` | stop when the priced spend reaches n dollars |
 | `--mcp-config <file>` | add tool servers for this run |
 | `--add-dir <path>` | another folder the file tools may reach for this run, repeatable ([Adding a directory](add-dir.md#headless-runs)) |
-| `-c`, `--continue`; `-r`, `--resume <id>` | carry on an earlier conversation |
+| `-c`, `--continue`; `-r`, `--resume <id>` | carry on an earlier conversation, named by its id, an id prefix of eight characters or more, or its exact title ([Launch flags](launch-flags.md#picking-up-a-conversation--c-and--r)) |
 | `--model`, `--provider`, `--effort`, `--fallback-model` | what answers |
 | `--permission-mode`, `--allowed-tools`, `--disallowed-tools` | what may run |
 | `--append-system-prompt`, `--system-prompt`, `--tools`, `--max-output-tokens`, `--no-session-persistence` | per-run settings ([Launch flags](launch-flags.md#shaping-one-launch)) |

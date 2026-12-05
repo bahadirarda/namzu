@@ -132,4 +132,4 @@ turn that cannot produce a conforming answer within its retries stops with
 (`namzu --output-schema f exec …`) the option is refused, because there it
 belongs to the interactive TUI.
 
-`exec --resume` takes a full conversation UUID and accepts uppercase letters. Malformed IDs and the all-zero UUID exit 64 with a conversation error.
+`exec --resume` takes a full conversation UUID (uppercase letters accepted), an id prefix of at least eight characters, or an exact conversation title, all within the current folder's conversations. A prefix or title that matches several conversations exits 64 and lists up to ten of them (id, title, last active) without resuming any; one that matches none, a prefix shorter than eight characters, a malformed ID and the all-zero UUID exit 64 with a conversation error.
