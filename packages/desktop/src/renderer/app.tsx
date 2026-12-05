@@ -2010,9 +2010,24 @@ export function App({
 					},
 					() => {},
 				),
+			// Refresh asks every account again at once (the host still answers a repeat within seconds from
+			// its last reading).
+			onRefresh: async () => {
+				const view = await api.refreshLimits?.(projectId ?? '', true).catch(() => null)
+				if (view) setLimitsView(view)
+			},
+			onSignIn: () => openSettingsRef.current('models', 'models'),
 			now: Date.now,
 		}),
-		[limitsView, activeProviders.selected?.id, budgets, limitsRefresher, setLimitsView],
+		[
+			limitsView,
+			activeProviders.selected?.id,
+			budgets,
+			limitsRefresher,
+			setLimitsView,
+			api,
+			projectId,
+		],
 	)
 	const usageLimits = useMemo<UsageLimitsControl | undefined>(
 		() =>

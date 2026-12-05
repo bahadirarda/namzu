@@ -20,7 +20,21 @@ The indicator beside the model in Namzu Desktop opens **Your usage limits**. It 
 | OpenRouter | Credit used of the key's limit, or use alone for a key without a cap; a budget the vendor names in dollars is preferred | One `GET /key`, read as `data.limit`, `data.limit_remaining`, `data.usage` and `data.effective_budget` (checked against the vendor's public API reference). |
 | DeepSeek | The account balance with its currency | One `GET /user/balance` to the vendor's own host, read as `balance_infos[].total_balance` (a decimal string) and `currency` (checked against the vendor's public API reference). The key is never sent to another host. |
 | Any provider with an API key not listed above | A spend estimate over the last 30 days at list prices, labelled as an estimate; "of $X budget" when the person set a budget | The local record of the conversations on this machine ([Spend by day and model](cost.md)). Nothing is requested. |
+| Anthropic or Codex, signed in, on the Usage page | The windows the vendor's own usage answer gives, see [Asking each subscription](#asking-each-subscription-settings-usage) | One read-only request per subscription, at most once a minute |
 | Everything else (a subscription that sends no numbers, Google, Bedrock, a local server) | Nothing: no row, no header and no sentence about what is missing | None. |
+
+## Asking each subscription (Settings, Usage)
+
+Opening **Settings, Usage**, and the **Refresh** button on it, make the engine ask each subscription signed in on this machine for its current usage, so the page is filled before any reply and after every restart. Two read-only requests, made with the stored sign-in and never carrying a message:
+
+| Subscription | Request | Read as |
+| --- | --- | --- |
+| Anthropic | `GET https://api.anthropic.com/api/oauth/usage` with the sign-in as a bearer token | `five_hour` ("Current session"), `seven_day` ("Current week (all models)"), `seven_day_sonnet` and `seven_day_opus` (one row per model), and `limits[]` entries that name a model; each has `utilization` (a percent) and `resets_at` |
+| Codex | `GET /backend-api/wham/usage` on the Codex service's own host, with the sign-in and its account id | `plan_type`, and `rate_limit.primary_window` / `secondary_window` (`used_percent` as a 0-100 percent that may exceed 100 and is clamped, `limit_window_seconds`, `reset_after_seconds`, `reset_at` in Unix seconds), the path and headers (`Authorization: Bearer`, `chatgpt-account-id`) as the public Codex client sends them, named by length: five hours is "Current session", a week is "Current week (all models)" |
+
+Each account is its own block: its name and plan, then a row per window with the percent used and "Resets in 2 h 14 min (at 14:30)" (beyond a day, "Resets in 3 d 4 h (Wed 16:30)"). A key account shows its spend over the last 30 days at list prices, from the local record. An account whose usage cannot be read says why in one line: an expired sign-in ("Your Codex sign-in has expired, so its usage cannot be read.", with **Sign in**), no connection, or a sign-in the vendor does not share usage for. Numbers that rode on replies stay as the fallback when the question gets no answer, except for an expired sign-in, which is said and not covered with old numbers.
+
+The engine remembers an answer for a minute, so opening the page again is instant; **Refresh** asks again after five seconds. The `namzu/limits/refresh` request takes an optional `force: true`. An answer is held in memory only; the sign-in and the answer are never written to a log. `NAMZU_USAGE_CLAUDE_URL` and `NAMZU_USAGE_CODEX_URL` point the two requests at another origin (a proxy or a test server).
 
 ## What the popover looks like
 
@@ -30,7 +44,7 @@ At the right of the title is **See all →**, which closes the popover and opens
 
 ## Settings, Usage
 
-**Usage** is the section after Models in Settings (`settings/usage`, found by searching usage, limits, quota, resets, credit, spend or budget). It lists every provider that reported something, the conversation's provider first, each under its name with the plan beside it ("Anthropic · Team") when the vendor gave one. Under a name are the same rows as the popover: a window's name and percent, the reset line or "Starts with your first message", a thin bar and the age of an old reading, and the credit or spend lines. The two are drawn from one reading, so they never disagree. A provider that reports nothing has no heading and no sentence, and with nothing reported the section is just its title. Opening the section asks a vendor that has to be asked, at most once a minute like the popover.
+**Usage** is the section after Models in Settings (`settings/usage`, found by searching usage, limits, quota, resets, credit, spend or budget). It lists every provider that reported something, the conversation's provider first, each under its name with the plan beside it ("Anthropic · Team") when the vendor gave one. Under a name are the same rows as the popover: a window's name and percent, the reset line or "Starts with your first message", a thin bar and the age of an old reading, and the credit or spend lines. The two are drawn from one reading, so they never disagree. A provider that reports nothing has no heading and no sentence, except a signed-in subscription whose usage could not be read, which says why. With nothing at all the section says to sign in to a subscription or add a key. Opening the section asks a vendor that has to be asked, at most once a minute like the popover.
 
 A provider that has a spend estimate also has the optional **Spending budget** field, in US dollars: a positive number sets it, empty clears it, anything else is refused and the stored value stays. It used to sit under the spend row in the popover; it now lives only here, and a budget set before the move is read from the same place and kept.
 

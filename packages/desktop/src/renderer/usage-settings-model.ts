@@ -1,3 +1,4 @@
+import type { LimitsUnavailableReason } from '../shared/limits-protocol.js'
 import {
 	type LimitRow,
 	type UsageLimitsInput,
@@ -12,6 +13,8 @@ export interface UsageSettingsSection {
 	/** The plan the vendor named; absent when it named none. */
 	plan?: string
 	rows: LimitRow[]
+	/** Why this account's usage could not be read, when it could not. */
+	unavailable?: LimitsUnavailableReason
 	/** Present only where a spend estimate is shown, the one thing a budget can be set against. */
 	budget?: { provider: string; usd?: number }
 }
@@ -29,15 +32,17 @@ export interface UsageSettingsModel {
  */
 export function usageSettingsModel(input: UsageLimitsInput): UsageSettingsModel {
 	const limits = usageLimitsModel(input)
+	const listed = usageLimitsModel({ ...input, includeUnavailable: true })
 	return {
 		limits,
-		sections: limits.sections.map((section) => {
+		sections: listed.sections.map((section) => {
 			const spend = section.rows.find((row) => row.shape === 'spend')
 			return {
 				provider: section.provider,
 				label: section.label,
 				...(section.plan ? { plan: section.plan } : {}),
 				rows: section.rows,
+				...(section.unavailable ? { unavailable: section.unavailable } : {}),
 				...(spend && spend.shape === 'spend'
 					? {
 							budget: {

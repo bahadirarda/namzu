@@ -12,6 +12,9 @@
 .usage-section > .usage-provider:first-child > .settings-section-title:first-child {
 	margin-top: 0;
 }
+.usage-toolbar + .usage-provider > .settings-section-title:first-child {
+	margin-top: 4px;
+}
 .usage-plan {
 	color: var(--muted-foreground);
 	font-weight: var(--weight-text);
@@ -98,4 +101,20 @@
 	.usage-rows .limits-row[data-row="window"] .limits-note {
 		margin-top: 0;
 	}
+}
+
+.usage-toolbar {
+	display: flex;
+	justify-content: flex-end;
+	margin-bottom: 4px;
+}
+.usage-unavailable {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin: 0 0 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
 }

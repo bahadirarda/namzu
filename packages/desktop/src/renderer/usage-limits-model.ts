@@ -1,6 +1,7 @@
 import {
 	type LimitsNotification,
 	type LimitsProviderNotice,
+	type LimitsUnavailableReason,
 	type LimitsWindowNotice,
 	readLimitsNotice,
 } from '../shared/limits-protocol.js'
@@ -46,6 +47,31 @@ export function resetText(resetsAt: number, now: number, timeZone?: string): str
 	return `Resets ${day} ${time}`
 }
 
+/**
+ * How long until a window resets, for the Usage page: "Resets in 2 h 14 min (at 14:30)", and beyond a
+ * day "Resets in 3 d 4 h (Sat 14:30)". `timeZone` is for tests.
+ */
+export function resetInText(resetsAt: number, now: number, timeZone?: string): string {
+	const zone = timeZone ? { timeZone } : {}
+	const clock = new Intl.DateTimeFormat('en-GB', {
+		hour: '2-digit',
+		minute: '2-digit',
+		hourCycle: 'h23',
+		...zone,
+	}).format(resetsAt)
+	const minutes = Math.max(1, Math.round((resetsAt - now) / 60000))
+	if (minutes < 60) return `Resets in ${minutes} min (at ${clock})`
+	if (minutes < 24 * 60) {
+		const hours = Math.floor(minutes / 60)
+		const rest = minutes % 60
+		return `Resets in ${hours} h${rest > 0 ? ` ${rest} min` : ''} (at ${clock})`
+	}
+	const days = Math.floor(minutes / (24 * 60))
+	const hours = Math.floor((minutes % (24 * 60)) / 60)
+	const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', ...zone }).format(resetsAt)
+	return `Resets in ${days} d${hours > 0 ? ` ${hours} h` : ''} (${day} ${clock})`
+}
+
 /** "as of 12 min ago", only for a reading older than {@link STALE_AFTER_MS}. */
 export function asOfText(asOf: number | undefined, now: number): string | undefined {
 	if (asOf === undefined || now - asOf <= STALE_AFTER_MS) return undefined
@@ -64,6 +90,8 @@ export interface WindowRow {
 	/** "27%". A window that has reset since the reading reads 0%, the number of a window not yet begun. */
 	percent: string
 	fraction: number
+	/** The same moment as a countdown for the Usage page: "Resets in 2 h 14 min (at 14:30)". */
+	resetIn?: string
 	/** "Resets Sat 2:00 PM", or "Starts with your first message" while the window has not begun. */
 	reset?: string
 	tone: LimitTone
@@ -100,6 +128,8 @@ export interface LimitSection {
 	plan?: string
 	title: string
 	rows: LimitRow[]
+	/** The usage could not be read: why, so the page says it in one line instead of showing nothing. */
+	unavailable?: LimitsUnavailableReason
 }
 
 export interface UsageLimitsModel {
@@ -141,7 +171,7 @@ function windowRow(
 		...(fresh
 			? { reset: FRESH_WINDOW }
 			: reset !== undefined
-				? { reset: resetText(reset, now, timeZone) }
+				? { reset: resetText(reset, now, timeZone), resetIn: resetInText(reset, now, timeZone) }
 				: {}),
 		tone,
 		// A window used up is reached whether or not the vendor has refused a request yet.
@@ -229,6 +259,8 @@ export interface UsageLimitsInput {
 	/** Optional budgets in US dollars the person set, by provider. */
 	budgets?: Readonly<Record<string, number>>
 	timeZone?: string
+	/** The Usage page lists an account whose usage cannot be read, with the reason; the popover does not. */
+	includeUnavailable?: boolean
 }
 
 /** Everything the popover and the indicator say, from one reading. Pure; nothing is requested. */
@@ -251,7 +283,19 @@ export function usageLimitsModel(input: UsageLimitsInput): UsageLimitsModel {
 				critical = `${row.label} is at ${row.percent ?? '100%'}${row.reset ? `, ${row.reset.charAt(0).toLowerCase()}${row.reset.slice(1)}` : ''}`
 		}
 		// A provider with nothing to say has no section: the popover never explains an absence.
-		if (rows.length === 0) return []
+		if (rows.length === 0) {
+			if (!input.includeUnavailable || !notice.unavailable) return []
+			return [
+				{
+					provider: notice.provider,
+					label: notice.label,
+					...(notice.plan ? { plan: notice.plan } : {}),
+					title: notice.plan ? `${notice.label} · ${notice.plan}` : notice.label,
+					rows,
+					unavailable: notice.unavailable.reason,
+				},
+			]
+		}
 		return [
 			{
 				provider: notice.provider,
@@ -259,6 +303,9 @@ export function usageLimitsModel(input: UsageLimitsInput): UsageLimitsModel {
 				...(notice.plan ? { plan: notice.plan } : {}),
 				title: notice.plan ? `${notice.label} · ${notice.plan}` : notice.label,
 				rows,
+				...(input.includeUnavailable && notice.unavailable
+					? { unavailable: notice.unavailable.reason }
+					: {}),
 			},
 		]
 	})
@@ -390,6 +437,8 @@ export function mergeLimits(
 	return {
 		providers: live.providers.map((notice) => {
 			if (notice.windows?.length || notice.credit) return notice
+			// A sign-in that has expired is said so; the numbers it had are not shown in its place.
+			if (notice.unavailable?.reason === 'expired') return notice
 			const old = before.providers.find((entry) => entry.provider === notice.provider)
 			if (!old || !(old.windows?.length || old.credit)) return notice
 			return {

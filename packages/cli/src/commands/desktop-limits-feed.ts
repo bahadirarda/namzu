@@ -1,5 +1,6 @@
 import type { ProviderLimits } from '@namzu/sdk'
 import type { LimitsKind, LimitsSource } from '../integrations/limits/sources.js'
+import type { ProbedAccounts, UsageUnavailableReason } from '../integrations/limits/usage-probe.js'
 
 /**
  * The desktop's view of what each provider in use says about the account behind it: usage windows,
@@ -11,6 +12,9 @@ import type { LimitsKind, LimitsSource } from '../integrations/limits/sources.js
  */
 export const LIMITS_NOTIFICATION = 'namzu/limits'
 export const LIMITS_REFRESH_METHOD = 'namzu/limits/refresh'
+
+/** A Refresh the person asked for is answered from the last reading when it is younger than this. */
+const FORCE_FLOOR_MS = 5_000
 
 /** A provider that has to be asked is asked at most this often. */
 export const LIMITS_MIN_REFRESH_MS = 60_000
@@ -42,6 +46,8 @@ export interface LimitsProviderNotice {
 	/** An estimate at list prices from the local record, for a key the vendor reports nothing about. */
 	readonly spend?: { readonly usd: number; readonly days: number; readonly partial: boolean }
 	readonly asOf?: number
+	/** The account's usage could not be read; the reason is one word the page turns into a sentence. */
+	readonly unavailable?: { readonly reason: UsageUnavailableReason }
 }
 
 export interface LimitsNotification {
@@ -66,11 +72,16 @@ export interface LimitsFeedOptions {
 	readonly minRefreshMs?: number
 	/** Provider ids whose limits cost no request to read; defaults to {@link PASSIVE_PROVIDERS}. */
 	readonly passive?: ReadonlySet<string>
+	/** Asks each signed-in subscription for its current usage; absent where the host does not. */
+	readonly probe?: () => Promise<ProbedAccounts>
 }
 
 export interface LimitsFeed {
-	/** Reads again (a provider that must be asked only once a minute) and returns what is known. */
-	refresh(): Promise<LimitsNotification>
+	/**
+	 * Reads again and returns what is known. Subscriptions are asked at most once a minute, so opening
+	 * the page again is instant; `force` (the Refresh button) asks again after a few seconds.
+	 */
+	refresh(options?: { readonly force?: boolean }): Promise<LimitsNotification>
 	/** After a turn: the readings that cost no request are re-read, and said if they changed. */
 	noteTurnEnd(): Promise<void>
 }
@@ -140,10 +151,78 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 		})
 	}
 
+	/** The last answer from asking the subscriptions, and when it was asked. */
+	let probed: { at: number; result: ProbedAccounts } | undefined
+	let probing: Promise<void> | undefined
+
+	const readProbe = async (force: boolean): Promise<void> => {
+		if (!options.probe) return
+		const age = probed ? options.now() - probed.at : Number.POSITIVE_INFINITY
+		if (probed && age < (force ? FORCE_FLOOR_MS : minimum)) return
+		if (!probing) {
+			const asked = options.probe
+			probing = asked()
+				.then((result) => {
+					// An ask that could not reach the vendor keeps the account's last good reading (offline, the
+					// page still shows what it last knew, dated by its own asOf).
+					const before = probed?.result.subscriptions ?? []
+					const subscriptions = result.subscriptions.map((account) => {
+						const reason = account.unavailable?.reason
+						if (reason !== 'offline' && reason !== 'failed') return account
+						const old = before.find((item) => item.provider === account.provider)
+						return old?.windows && old.windows.length > 0 ? old : account
+					})
+					probed = { at: options.now(), result: { ...result, subscriptions } }
+				})
+				.catch(() => {
+					/* A failed ask keeps the last answer; the page says nothing worse than before. */
+				})
+				.finally(() => {
+					probing = undefined
+				})
+		}
+		await probing
+	}
+
 	const build = async (): Promise<LimitsNotification> => {
+		const entries: { source: LimitsSource; notice: Partial<LimitsProviderNotice> }[] = options
+			.sources()
+			.map((source) => ({ source, notice: { ...(readings.get(source.id)?.notice ?? {}) } }))
+		for (const account of probed?.result.subscriptions ?? []) {
+			let entry = entries.find((item) => item.source.id === account.provider)
+			if (!entry) {
+				entry = {
+					source: { id: account.provider, label: account.label, kind: account.kind },
+					notice: {},
+				}
+				entries.push(entry)
+			}
+			if (account.windows && account.windows.length > 0) {
+				// What the vendor says now replaces what the last replies carried.
+				const { unavailable: _cleared, ...kept } = entry.notice
+				entry.notice = {
+					...kept,
+					windows: account.windows.map((window) => ({ ...window })),
+					...(account.plan ? { plan: account.plan } : {}),
+					asOf: account.asOf,
+				}
+			} else if (account.unavailable && !entry.notice.windows) {
+				entry.notice = {
+					...entry.notice,
+					unavailable: account.unavailable,
+					...(account.plan ? { plan: account.plan } : {}),
+				}
+			}
+		}
+		for (const account of probed?.result.keys ?? []) {
+			if (entries.some((item) => item.source.id === account.provider)) continue
+			entries.push({
+				source: { id: account.provider, label: account.label, kind: 'key' },
+				notice: {},
+			})
+		}
 		const providers: LimitsProviderNotice[] = []
-		for (const source of options.sources()) {
-			const notice = readings.get(source.id)?.notice ?? {}
+		for (const { source, notice } of entries) {
 			let spend: LimitsProviderNotice['spend']
 			if (source.kind === 'key' && !notice.credit && !notice.windows && options.spend) {
 				try {
@@ -152,11 +231,13 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 					spend = undefined
 				}
 			}
+			const { unavailable, ...rest } = notice
 			providers.push({
 				provider: source.id,
 				label: source.label,
 				kind: source.kind,
-				...notice,
+				...rest,
+				...(unavailable ? { unavailable } : {}),
 				...(spend && spend.usd > 0 ? { spend } : {}),
 			})
 		}
@@ -164,9 +245,12 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 	}
 
 	return {
-		async refresh() {
+		async refresh(request = {}) {
 			const sources = options.sources()
-			await Promise.all(sources.map((source) => readOne(source, false)))
+			await Promise.all([
+				...sources.map((source) => readOne(source, false)),
+				readProbe(request.force === true),
+			])
 			const view = await build()
 			lastSent = JSON.stringify(view)
 			return view

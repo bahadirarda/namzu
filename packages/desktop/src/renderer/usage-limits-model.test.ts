@@ -9,6 +9,7 @@ import {
 	mergeLimits,
 	readBudgets,
 	readStoredLimits,
+	resetInText,
 	resetText,
 	usageLimitsModel,
 	writeBudgets,
@@ -404,5 +405,22 @@ describe('the last known limits', () => {
 			usageLimitsModel({ view: mergeLimits(before, quiet), now: NOW, timeZone: ZONE }).sections[0]
 				?.rows[0],
 		).toMatchObject({ asOf: 'as of 1 hour ago' })
+	})
+})
+
+describe('resetInText', () => {
+	const now = Date.UTC(2026, 11, 6, 12, 16)
+	it('counts down within a day and names the clock time', () => {
+		expect(resetInText(Date.UTC(2026, 11, 6, 14, 30), now, 'UTC')).toBe(
+			'Resets in 2 h 14 min (at 14:30)',
+		)
+		expect(resetInText(Date.UTC(2026, 11, 6, 12, 58), now, 'UTC')).toBe(
+			'Resets in 42 min (at 12:58)',
+		)
+	})
+	it('counts days beyond a day', () => {
+		expect(resetInText(Date.UTC(2026, 11, 9, 16, 30), now, 'UTC')).toBe(
+			'Resets in 3 d 4 h (Wed 16:30)',
+		)
 	})
 })
