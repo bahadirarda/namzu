@@ -41,6 +41,8 @@ const EVENTS = {
 	renderer_load_failed: 'Desktop renderer could not load',
 	renderer_process_gone: 'Desktop renderer process ended',
 	project_restore_failed: 'Desktop project restoration failed',
+	update_handover: 'Desktop handed over to the installer',
+	update_sessions_checked: 'Desktop compared its conversations before and after an update',
 	update_cache_cleared: 'Desktop removed an installed update from its cache',
 	window_shown: 'Desktop window shown',
 	engine_ready: 'Desktop first project connected',
@@ -67,6 +69,12 @@ export interface DesktopDiagnosticContext {
 	elapsedMs?: number
 	/** update_cache_cleared: how many leftover installer files were removed. */
 	count?: number
+	/** update_handover, update_sessions_checked: conversations counted before the hand-over and after the restart. */
+	sessionsBefore?: number
+	sessionsAfter?: number
+	/** update_handover: helpers of the install that outlived the shutdown, and how many had to be ended. */
+	survivors?: number
+	killed?: number
 	/** engine_timing: which external engine, which step, and what it cost in milliseconds. */
 	engineId?: 'codex-cli' | 'claude-code'
 	step?: 'open' | 'models'
@@ -582,6 +590,10 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				'column',
 				'elapsedMs',
 				'count',
+				'sessionsBefore',
+				'sessionsAfter',
+				'survivors',
+				'killed',
 			] as const) {
 				const value = context[key]
 				if (typeof value === 'number' && Number.isSafeInteger(value))
@@ -625,6 +637,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					: event === 'started' ||
 							event === 'window_shown' ||
 							event === 'update_cache_cleared' ||
+							event === 'update_handover' ||
+							event === 'update_sessions_checked' ||
 							event === 'engine_ready' ||
 							event === 'conversations_listed' ||
 							event === 'quit_requested' ||

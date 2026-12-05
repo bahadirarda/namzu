@@ -369,6 +369,29 @@ shutdown fails the update stays `ready` and nothing is installed; if the install
 to start after the runtime stopped, the app relaunches itself. Tabs, drafts and settings
 come back from the profile after the restart.
 
+Between the shutdown and `quitAndInstall` the app hands over (`beforeHandover`,
+`src/main/update-attempt.ts`): it writes `update-attempt.json` in the profile (`{from, to, at,
+sessions}`), copies (never moves) `desktop-settings.json`, `trusted-folders.json` and
+`terminal-tabs.json` into `update-snapshot/`, waits up to five seconds for every helper that runs
+from the install's `resources` folder (the engine, terminal shells, the Pal computer helper) to
+exit, ends the rest with `taskkill /F /T` and records `update_handover` with how many survived. A
+helper holding a file open is what makes the installer fail with "Failed to uninstall old
+application files", exit code -1, and leave the old version in place. After the app quits nothing
+of it is left to report that, so the next start reads the marker: a running version below `to`
+means the installer did not finish. The update is then `ready` again with "The installer could not
+replace the old files. Close other Namzu windows and retry." (the dialog's **Retry**), the downloaded
+installer stays in the cache, a diagnostic is written (`update_failed`, operation `installUpdate`),
+and **Retry** fetches the update again (the cached installer is reused when its checksum matches)
+before it restarts. A running version at or above `to` removes the marker and compares the number of
+conversations under the Namzu home with the count taken at the hand-over (`update_sessions_checked`);
+if it dropped, a dialog names the folder. The updater never changes conversations or settings.
+The installer side is `build/installer.nsh` (`nsis.include`): it ends programs left running from the
+previous install folder before any file is replaced and, when the old copy's uninstaller still fails,
+says so in plain words and keeps the data, instead of an error number. While installing, the dialog
+reads "Namzu closes while the update installs. Namzu will restart when installation finishes."
+`scripts/install-smoke-upgrade.ps1` upgrades over a copy with a file held open and checks that the
+installer fails readably and that the profile and the Namzu home are unchanged.
+
 When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
 the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
 "Update ready — restart to install"; one polite announcement when it first appears).

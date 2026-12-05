@@ -202,6 +202,17 @@ import { paintTestMark } from './tray-mark.js'
 import { EngineTrustList } from './trust-list.js'
 import { TrustedFolderStore, createFolderTrustGuard } from './trusted-folders.js'
 import { unsentOfTab } from './unsent-tab.js'
+import {
+	clearUpdateAttempt,
+	countSessions,
+	judgeUpdateAttempt,
+	readUpdateAttempt,
+	snapshotStateFiles,
+	sweepSurvivors,
+	windowsKill,
+	windowsSurvivorList,
+	writeUpdateAttempt,
+} from './update-attempt.js'
 import { clearInstalledPending } from './updater-cache.js'
 import {
 	type AutoUpdaterLike,
@@ -3168,6 +3179,10 @@ function bakedUpdateConfig(): string | undefined {
 		return undefined
 	}
 }
+/** The last hand-over to the installer, judged now: did the new version actually start? */
+const updateAttemptDir = app.getPath('userData')
+const lastUpdateAttempt = readUpdateAttempt(updateAttemptDir)
+const lastUpdateOutcome = judgeUpdateAttempt(lastUpdateAttempt, app.getVersion())
 const appCanUpdate =
 	updateFeed !== undefined || (app.isPackaged && bakedFeedDeclared(bakedUpdateConfig()))
 const updates = new UpdateController({
@@ -3195,6 +3210,34 @@ const updates = new UpdateController({
 		return operator.updateBlockers()
 	},
 	shutdown,
+	failedAttempt:
+		lastUpdateOutcome === 'failed' && lastUpdateAttempt ? { to: lastUpdateAttempt.to } : undefined,
+	beforeHandover: async (to) => {
+		const sessions = countSessions(namzuHome())
+		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), sessions })
+		snapshotStateFiles(
+			[
+				join(updateAttemptDir, 'desktop-settings.json'),
+				join(updateAttemptDir, 'trusted-folders.json'),
+				join(updateAttemptDir, 'terminal-tabs.json'),
+			],
+			join(updateAttemptDir, 'update-snapshot'),
+		)
+		// The installer replaces files under the install folder; a helper holding one open fails it.
+		const sweep =
+			process.platform === 'win32'
+				? await sweepSurvivors({
+						list: windowsSurvivorList(process.resourcesPath, process.pid),
+						kill: windowsKill,
+						sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+					})
+				: { survivors: [], killed: [] }
+		diagnostics.record('update_handover', {
+			sessionsBefore: sessions,
+			survivors: sweep.survivors.length,
+			killed: sweep.killed.length,
+		})
+	},
 	relaunch: () => {
 		app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
 		app.exit(0)
@@ -3208,12 +3251,39 @@ const updates = new UpdateController({
 			severity: 'warn',
 			// Which half failed: finding or fetching the update, or handing over to the installer.
 			operation:
-				details?.stage === 'shutdown' || details?.stage === 'install'
+				details?.stage === 'shutdown' ||
+				details?.stage === 'install' ||
+				details?.stage === 'handover' ||
+				details?.stage === 'install-after-quit'
 					? 'installUpdate'
 					: 'checkForUpdate',
 			error: details?.error,
 		}),
 })
+/**
+ * After a restart that followed a hand-over: a version that reached the target ends the record, and
+ * a conversation count that dropped is said out loud (the data is never touched by the updater).
+ */
+function settleUpdateAttempt(): void {
+	if (lastUpdateOutcome !== 'done' || !lastUpdateAttempt) return
+	clearUpdateAttempt(updateAttemptDir)
+	if (lastUpdateAttempt.sessions === undefined) return
+	const sessionsAfter = countSessions(namzuHome())
+	const dropped = sessionsAfter < lastUpdateAttempt.sessions
+	diagnostics.record('update_sessions_checked', {
+		sessionsBefore: lastUpdateAttempt.sessions,
+		sessionsAfter,
+		...(dropped ? { severity: 'warn' as const } : {}),
+	})
+	if (!dropped) return
+	void dialog.showMessageBox({
+		type: 'warning',
+		title: 'Namzu',
+		message: 'Some conversations are not listed after the update.',
+		detail: `Your conversations are kept in ${namzuHome()}. Nothing was removed by the update; if they are missing, open that folder or contact support with it.`,
+		buttons: ['OK'],
+	})
+}
 /** The project an update's terminal tab starts in: the one asked for if it can run one, else any that can. */
 function updateTerminalProject(preferred: string | undefined): string {
 	const usable = operator
@@ -3615,6 +3685,7 @@ void app
 		register()
 		palComputerIdle.start()
 		updates.start()
+		settleUpdateAttempt()
 		engineUpdates.start()
 		engineDelivery?.start()
 		void operator.startSchedulerHost().catch((error: unknown) => {
