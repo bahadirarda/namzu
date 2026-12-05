@@ -26,13 +26,17 @@ test("Desktop applies a pending model after the reply and offers speed only wher
 		const { page } = world;
 		const picker = page.getByRole("button", { name: /^Model:/ });
 		const menu = page.getByRole("dialog", { name: "Model picker" });
-		const speed = menu.getByRole("group", { name: "Speed" });
+		// Owner decision (2026-12-06): speed is a lightning-bolt button before the model name, not a section of the model menu.
+		const speed = page.getByRole("button", { name: /^Speed:/ });
+		const speedMenu = page.getByRole("dialog", { name: "Speed" });
 		const stop = page.getByRole("button", { name: "Stop reply" });
-		await picker.click();
-		await expect(speed.getByText("Billed at 2.5 times the standard rate.")).toBeVisible();
-		await expect(speed.getByRole("button", { name: "Fast", exact: true })).toHaveAttribute("aria-pressed", "false");
-		await speed.getByRole("button", { name: "Fast", exact: true }).click();
-		await page.keyboard.press("Escape");
+		await expect(speed).toHaveAccessibleName("Speed: Standard");
+		await speed.click();
+		await expect(speedMenu.getByText("Default speed")).toBeVisible();
+		await expect(speedMenu.getByText("Billed at 2.5 times the standard rate.")).toBeVisible();
+		await expect(speedMenu.getByRole("radio", { name: /^Fast/ })).not.toBeChecked();
+		await speedMenu.getByRole("radio", { name: /^Fast/ }).click();
+		await expect(speed).toHaveAccessibleName("Speed: Fast");
 
 		await send(world, "hold this reply");
 		await expect(stop).toBeVisible();
@@ -50,6 +54,7 @@ test("Desktop applies a pending model after the reply and offers speed only wher
 		await picker.click();
 		await expect(menu.getByRole("radio", { name: new RegExp(standardModel) }).first()).toBeChecked();
 		await expect(menu.getByText("Loading effort levels…")).toHaveCount(0);
+		await expect(page.getByRole("dialog", { name: "Model picker" }).getByRole("group", { name: "Speed" })).toHaveCount(0);
 		await expect(speed).toHaveCount(0);
 		await page.keyboard.press("Escape");
 

@@ -5572,10 +5572,13 @@ In an ordinary conversation, you can pick a model while a reply runs. The compos
 sending with the new model. If the engine refuses the pick, Desktop shows why and keeps both the
 pick and your draft so you can try again or choose a different model.
 
-The model menu shows **Speed** when the engine confirms a faster tier for the selected model.
-It shows the cost before you choose a tier. Your choice applies from the next message in that
-conversation. Start at **Standard speed**, return to it any time, or pick a different model to
-reset speed. Auto chooses its own route and uses standard speed.
+A lightning-bolt button sits just before the model name in the composer footer. It shows when the
+engine confirms a faster tier for the selected model, and not otherwise. It opens a small menu with
+**Standard** (default speed), **Fast** and, where the provider offers it, **Ultrafast**, each with
+its cost beside it and a check on the one in use. The bolt is filled while Fast or Ultrafast is on.
+Your choice applies from the next message in that conversation. Return to **Standard** any time, or
+pick a different model to reset speed. Auto chooses its own route and uses standard speed. The model
+menu itself no longer carries a speed section.
 
 A choice saved under the retired `preset: 'default'` is resolved once to the row the engine flags
 and is an ordinary choice from the next save.

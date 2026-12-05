@@ -1,7 +1,7 @@
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import type { ReasoningEffort } from '@namzu/sdk'
-import { ChevronRight, EyeOff } from 'lucide-react'
+import { ChevronRight, EyeOff, Zap } from 'lucide-react'
 import {
 	type CSSProperties,
 	Fragment,
@@ -102,6 +102,91 @@ const AUTO_KEY = JSON.stringify(['auto'])
 /** The one sentence said where hypermode cannot be turned on. */
 export const HYPERMODE_BLOCKED =
 	'Hypermode needs dynamic workflows, and they are off. Turn them on in Settings (Dynamic workflows) first.'
+
+type SpeedChoice = 'fast' | 'ultrafast' | undefined
+const SPEED_NAMES = { fast: 'Fast', ultrafast: 'Ultrafast' } as const
+
+/**
+ * The speed control: a lightning bolt before the model name. It opens three plain rows (Standard,
+ * Fast, Ultrafast), a check on the one in use; the choice applies to the next message. The bolt is
+ * drawn only where the model offers a faster speed.
+ */
+function ModelSpeedButton({
+	tiers,
+	speed,
+	disabled,
+	onChange,
+}: {
+	tiers: NonNullable<ComposerModelSettings['speedTiers']>
+	speed: SpeedChoice
+	disabled: boolean
+	onChange: (speed: SpeedChoice) => void
+}) {
+	const [open, setOpen] = useState(false)
+	const rows: { id: SpeedChoice; name: string; note: string }[] = [
+		{ id: undefined, name: 'Standard', note: 'Default speed' },
+		...tiers.map(({ tier, cost }) => ({ id: tier, name: SPEED_NAMES[tier], note: cost })),
+	]
+	const active = speed !== undefined
+	const current = speed ? SPEED_NAMES[speed] : 'Standard'
+	return (
+		<Popover open={open && !disabled} onOpenChange={setOpen}>
+			<PopoverTrigger
+				render={
+					<ComposerControl
+						className="model-speed-trigger"
+						disabled={disabled}
+						data-active={active ? '' : undefined}
+						aria-label={`Speed: ${current}`}
+						title={`Speed: ${current}. Applies to your next message`}
+					/>
+				}
+			>
+				<Zap
+					aria-hidden="true"
+					data-composer-control-icon
+					fill={active ? 'currentColor' : 'none'}
+				/>
+			</PopoverTrigger>
+			<PopoverPopup
+				side="top"
+				align="start"
+				sideOffset={MENU_OFFSET}
+				padding="none"
+				aria-label="Speed"
+				className="model-picker-popup model-speed-popup"
+			>
+				<RadioGroup
+					className="model-speed-list"
+					aria-label="Speed"
+					value={speed ?? 'standard'}
+					onValueChange={(value) => {
+						onChange(value === 'standard' ? undefined : (value as 'fast' | 'ultrafast'))
+						setOpen(false)
+					}}
+				>
+					{rows.map((row) => (
+						<Radio.Root
+							key={row.id ?? 'standard'}
+							value={row.id ?? 'standard'}
+							className="model-picker-row model-speed-row"
+						>
+							<span className="model-picker-name">
+								{row.name}
+								<small>{row.note}</small>
+							</span>
+							<span className="model-picker-selection" aria-hidden="true">
+								<Radio.Indicator className="model-picker-checked">
+									<CheckIcon aria-hidden="true" />
+								</Radio.Indicator>
+							</span>
+						</Radio.Root>
+					))}
+				</RadioGroup>
+			</PopoverPopup>
+		</Popover>
+	)
+}
 
 export function ModelPicker({
 	providers,
@@ -374,225 +459,205 @@ export function ModelPicker({
 	].filter((word): word is string => word !== undefined)
 	const { resize, measured, resizeStyle } = useAnimatedHeight(open)
 	return (
-		<Popover
-			open={open && previousScope.current === scope && !pickerDisabled}
-			onOpenChange={(next, details) => {
-				// Escape goes back one step: from More to the list; a second one closes the popup.
-				if (!next && stepBackOnEscape(view, details.reason)) {
-					details.cancel()
-					setView('models')
-					returnToMore.current = true
-					return
-				}
-				if (next) {
-					setView('models')
-					setBrowseProvider(choice.provider)
-				}
-				setOpen(next)
-			}}
-		>
-			<PopoverTrigger
-				render={
-					<ComposerControl
-						className="model-picker-trigger"
-						disabled={
-							pickerDisabled ||
-							(!canManageModels && !canOpenCli && (unconnected || providers.available.length === 0))
-						}
-						aria-label={accessibleName}
-					/>
-				}
+		<>
+			{onSpeedChange && settings?.speedTiers && (settings.speedTiers.length > 0 || speed) ? (
+				<ModelSpeedButton
+					tiers={settings.speedTiers}
+					speed={speed}
+					disabled={running || disabled}
+					onChange={onSpeedChange}
+				/>
+			) : null}
+			<Popover
+				open={open && previousScope.current === scope && !pickerDisabled}
+				onOpenChange={(next, details) => {
+					// Escape goes back one step: from More to the list; a second one closes the popup.
+					if (!next && stepBackOnEscape(view, details.reason)) {
+						details.cancel()
+						setView('models')
+						returnToMore.current = true
+						return
+					}
+					if (next) {
+						setView('models')
+						setBrowseProvider(choice.provider)
+					}
+					setOpen(next)
+				}}
 			>
-				{engine !== 'namzu' && (
-					<span className="model-picker-trigger-engine">
-						<HarnessMark engine={engine} />
-					</span>
-				)}
-				{triggerText ? (
-					<span className="model-picker-trigger-model truncate">{triggerText}</span>
-				) : unconnected ? (
-					<span className="model-picker-trigger-model truncate">No provider connected</span>
-				) : startingText ? (
-					<span className="model-picker-trigger-model model-picker-trigger-starting truncate">
-						{startingText}
-					</span>
-				) : engineUnavailable ? (
-					<span className="model-picker-trigger-model truncate">{engineUnavailableText}</span>
-				) : triggerPending && startFailed ? (
-					// The engine did not start (signed out, say): a word, never a grey bar that waits forever.
-					<span
-						className="model-picker-trigger-model model-picker-trigger-starting truncate"
-						title={unavailableReason}
-					>
-						Not available
-					</span>
-				) : triggerPending ? (
-					<span
-						className="model-picker-trigger-model model-picker-trigger-skeleton"
-						aria-hidden="true"
-					/>
-				) : (
-					<span className="model-picker-trigger-model truncate">{label || 'Select model'}</span>
-				)}
-				{(shownEffort?.value || (hypermode?.on && !settings?.workflowsOff)) && (
-					<span className="model-picker-trigger-effort" aria-hidden="true">
-						{[
-							shownEffort?.value ? effortLabel(shownEffort.value) : undefined,
-							hypermode?.on && !settings?.workflowsOff ? 'Hypermode' : undefined,
-						]
-							.filter(Boolean)
-							.join(' · ')}
-					</span>
-				)}
-				<ComposerControlChevron />
-			</PopoverTrigger>
-			<PopoverPopup
-				side="top"
-				align="end"
-				sideOffset={MENU_OFFSET}
-				padding="none"
-				aria-label={
-					view === 'more' ? 'More model options' : view === 'engine' ? 'Engine' : 'Model picker'
-				}
-				className="model-picker-popup"
-				data-view={view}
-				positionerClassName={positionerClassName}
-			>
-				<div
-					className="model-picker-resize"
-					ref={resize}
-					style={{
-						...resizeStyle,
-						// One width for every step of the popup and for every engine, so the popup never
-						// jumps sideways as a person moves between them. Without an engine choice the width
-						// follows the provider list.
-						width: `min(${engineControl ? 340 : 320}px, calc(100vw - 16px))`,
-					}}
+				<PopoverTrigger
+					render={
+						<ComposerControl
+							className="model-picker-trigger"
+							disabled={
+								pickerDisabled ||
+								(!canManageModels &&
+									!canOpenCli &&
+									(unconnected || providers.available.length === 0))
+							}
+							aria-label={accessibleName}
+						/>
+					}
 				>
-					<div className="model-picker-body" ref={measured}>
-						{view === 'engine' && engineControl ? (
-							<EnginePanel
-								view={engineControl.view}
-								selectedEngine={engineControl.selected}
-								backLabel="More"
-								busy={engineControl.busy}
-								disabled={engineControl.disabled}
-								onRecheck={engineControl.onRecheck}
-								onBack={() => setView('more')}
-								onSelect={(next) => {
-									setOpen(false)
-									engineControl.onSelect(next)
-								}}
-							/>
-						) : view === 'more' ? (
-							<ModelMore
-								engine={engineEntry}
-								providers={multipleProviders ? providers.available : undefined}
-								shownProvider={browseProvider}
-								inUseProvider={choice.provider}
-								onPickProvider={(id) => {
-									setBrowseProvider(id)
-									setView('models')
-								}}
-								onBack={() => {
-									returnToMore.current = true
-									setView('models')
-								}}
-							/>
-						) : (
-							<>
-								<ModelBrowser
-									key={`${projectId}:${sessionId ?? ''}`}
-									providers={providers}
-									providerId={browseProvider}
-									choice={choice}
-									projectId={projectId}
-									sessionId={sessionId}
-									loadCatalogue={loadCatalogue}
-									catalogueHarnessScope={catalogueHarnessScope}
-									displayCache={displayCache}
-									settingsNotice={settings?.notice}
-									personalEngine={personalModels ? (catalogueHarnessScope ?? engine) : undefined}
-									onChoose={choose}
-									disabled={disabled}
-									auto={auto && { active: auto.active, onSelect: chooseAuto }}
+					{engine !== 'namzu' && (
+						<span className="model-picker-trigger-engine">
+							<HarnessMark engine={engine} />
+						</span>
+					)}
+					{triggerText ? (
+						<span className="model-picker-trigger-model truncate">{triggerText}</span>
+					) : unconnected ? (
+						<span className="model-picker-trigger-model truncate">No provider connected</span>
+					) : startingText ? (
+						<span className="model-picker-trigger-model model-picker-trigger-starting truncate">
+							{startingText}
+						</span>
+					) : engineUnavailable ? (
+						<span className="model-picker-trigger-model truncate">{engineUnavailableText}</span>
+					) : triggerPending && startFailed ? (
+						// The engine did not start (signed out, say): a word, never a grey bar that waits forever.
+						<span
+							className="model-picker-trigger-model model-picker-trigger-starting truncate"
+							title={unavailableReason}
+						>
+							Not available
+						</span>
+					) : triggerPending ? (
+						<span
+							className="model-picker-trigger-model model-picker-trigger-skeleton"
+							aria-hidden="true"
+						/>
+					) : (
+						<span className="model-picker-trigger-model truncate">{label || 'Select model'}</span>
+					)}
+					{(shownEffort?.value || (hypermode?.on && !settings?.workflowsOff)) && (
+						<span className="model-picker-trigger-effort" aria-hidden="true">
+							{[
+								shownEffort?.value ? effortLabel(shownEffort.value) : undefined,
+								hypermode?.on && !settings?.workflowsOff ? 'Hypermode' : undefined,
+							]
+								.filter(Boolean)
+								.join(' · ')}
+						</span>
+					)}
+					<ComposerControlChevron />
+				</PopoverTrigger>
+				<PopoverPopup
+					side="top"
+					align="end"
+					sideOffset={MENU_OFFSET}
+					padding="none"
+					aria-label={
+						view === 'more' ? 'More model options' : view === 'engine' ? 'Engine' : 'Model picker'
+					}
+					className="model-picker-popup"
+					data-view={view}
+					positionerClassName={positionerClassName}
+				>
+					<div
+						className="model-picker-resize"
+						ref={resize}
+						style={{
+							...resizeStyle,
+							// One width for every step of the popup and for every engine, so the popup never
+							// jumps sideways as a person moves between them. Without an engine choice the width
+							// follows the provider list.
+							width: `min(${engineControl ? 340 : 320}px, calc(100vw - 16px))`,
+						}}
+					>
+						<div className="model-picker-body" ref={measured}>
+							{view === 'engine' && engineControl ? (
+								<EnginePanel
+									view={engineControl.view}
+									selectedEngine={engineControl.selected}
+									backLabel="More"
+									busy={engineControl.busy}
+									disabled={engineControl.disabled}
+									onRecheck={engineControl.onRecheck}
+									onBack={() => setView('more')}
+									onSelect={(next) => {
+										setOpen(false)
+										engineControl.onSelect(next)
+									}}
 								/>
-								{onSpeedChange &&
-								browseProvider === choice.provider &&
-								settings?.speedTiers &&
-								(settings.speedTiers.length > 0 || speed) ? (
-									<fieldset className="space-y-1 border-t px-3 py-2 text-xs" disabled={running}>
-										<legend>Speed</legend>
-										<p className="text-muted-foreground">Applies to your next message</p>
-										<Button
+							) : view === 'more' ? (
+								<ModelMore
+									engine={engineEntry}
+									providers={multipleProviders ? providers.available : undefined}
+									shownProvider={browseProvider}
+									inUseProvider={choice.provider}
+									onPickProvider={(id) => {
+										setBrowseProvider(id)
+										setView('models')
+									}}
+									onBack={() => {
+										returnToMore.current = true
+										setView('models')
+									}}
+								/>
+							) : (
+								<>
+									<ModelBrowser
+										key={`${projectId}:${sessionId ?? ''}`}
+										providers={providers}
+										providerId={browseProvider}
+										choice={choice}
+										projectId={projectId}
+										sessionId={sessionId}
+										loadCatalogue={loadCatalogue}
+										catalogueHarnessScope={catalogueHarnessScope}
+										displayCache={displayCache}
+										settingsNotice={settings?.notice}
+										personalEngine={personalModels ? (catalogueHarnessScope ?? engine) : undefined}
+										onChoose={choose}
+										disabled={disabled}
+										auto={auto && { active: auto.active, onSelect: chooseAuto }}
+									/>
+									{/* The control belongs to the model in use; beside another provider's list it would read as theirs, so it is left out. */}
+									{(onEffortChange || hypermode) &&
+										browseProvider === choice.provider &&
+										(settings === null || effortChoices >= 2 || hypermode) && (
+											<ComposerEffortPanel
+												variant="inline"
+												scope={JSON.stringify([projectId, sessionId, choice.provider, modelId])}
+												modelLabel={label}
+												levels={shownEffort?.levels ?? []}
+												value={shownEffort?.value}
+												defaultValue={settings?.effortDefault}
+												loading={settings === null}
+												disabled={disabled || running}
+												onChange={onEffortChange ?? (() => {})}
+												{...(hypermode
+													? {
+															hypermode: {
+																...hypermode,
+																...(settings?.workflowsOff ? { blocked: HYPERMODE_BLOCKED } : {}),
+															},
+														}
+													: {})}
+											/>
+										)}
+									{hasMore && (
+										<button
+											ref={moreRow}
 											type="button"
-											size="sm"
-											variant={!speed ? 'outline' : 'ghost'}
-											aria-pressed={!speed}
-											onClick={() => onSpeedChange(undefined)}
+											className="model-picker-more"
+											onClick={() => setView('more')}
 										>
-											Standard speed
-										</Button>
-										{settings.speedTiers.map(({ tier, cost }) => (
-											<div key={tier} className="flex flex-wrap items-center gap-x-2">
-												<Button
-													type="button"
-													size="sm"
-													variant={speed === tier ? 'outline' : 'ghost'}
-													aria-pressed={speed === tier}
-													onClick={() => onSpeedChange(tier)}
-												>
-													{tier === 'fast' ? 'Fast' : 'Ultrafast'}
-												</Button>
-												<p className="text-muted-foreground">{cost}</p>
-											</div>
-										))}
-									</fieldset>
-								) : null}
-								{/* The control belongs to the model in use; beside another provider's list it would read as theirs, so it is left out. */}
-								{(onEffortChange || hypermode) &&
-									browseProvider === choice.provider &&
-									(settings === null || effortChoices >= 2 || hypermode) && (
-										<ComposerEffortPanel
-											variant="inline"
-											scope={JSON.stringify([projectId, sessionId, choice.provider, modelId])}
-											modelLabel={label}
-											levels={shownEffort?.levels ?? []}
-											value={shownEffort?.value}
-											defaultValue={settings?.effortDefault}
-											loading={settings === null}
-											disabled={disabled || running}
-											onChange={onEffortChange ?? (() => {})}
-											{...(hypermode
-												? {
-														hypermode: {
-															...hypermode,
-															...(settings?.workflowsOff ? { blocked: HYPERMODE_BLOCKED } : {}),
-														},
-													}
-												: {})}
-										/>
+											<span>
+												More
+												<small>: {moreWords.join(', ')}</small>
+											</span>
+											<ChevronRight aria-hidden="true" />
+										</button>
 									)}
-								{hasMore && (
-									<button
-										ref={moreRow}
-										type="button"
-										className="model-picker-more"
-										onClick={() => setView('more')}
-									>
-										<span>
-											More
-											<small>: {moreWords.join(', ')}</small>
-										</span>
-										<ChevronRight aria-hidden="true" />
-									</button>
-								)}
-							</>
-						)}
+								</>
+							)}
+						</div>
 					</div>
-				</div>
-			</PopoverPopup>
-		</Popover>
+				</PopoverPopup>
+			</Popover>
+		</>
 	)
 }
 

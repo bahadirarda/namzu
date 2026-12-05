@@ -756,3 +756,22 @@
 	justify-content: space-between;
 	padding-inline: var(--menu-text-inset);
 }
+
+/* The speed bolt sits before the model name; quiet at rest, in the accent colour while a faster speed is on. */
+.composer-row .model-speed-trigger {
+	color: var(--muted-foreground);
+}
+.model-speed-trigger[data-active] {
+	color: var(--primary);
+}
+.model-speed-popup {
+	width: min(300px, calc(100vw - 16px));
+}
+.model-speed-list {
+	display: flex;
+	flex-direction: column;
+	padding: var(--menu-separator-space);
+}
+.model-speed-row {
+	align-items: flex-start;
+}
