@@ -16,6 +16,7 @@ import {
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { OPTIONAL_EXTENSION_GROUPS, type OptionalExtensionGroup } from './extension-groups.js'
 import type { HostLauncher, HostRun } from './host-launcher.js'
+import { scrub } from './kernel/log.js'
 import { REQUIRED_EXTENSIONS, desktopInitializeParams } from './required-extensions.js'
 
 const MAX_FRAME = 8 * 1024 * 1024
@@ -342,6 +343,26 @@ export class RuntimeClient extends EventEmitter {
 			this.stderrBuffer = ''
 		}
 	}
+	/** The last of what the host wrote to stderr, with paths taken out. */
+	private stderrTail(): string {
+		const lines = this.diagnostic
+			.slice(-1_200)
+			.split(/\r?\n/)
+			.map((line) => scrub(line.trim(), [], 300))
+			.filter(Boolean)
+		let tail = ''
+		for (let i = lines.length - 1; i >= 0; i--) {
+			const next = tail ? `${lines[i]} | ${tail}` : lines[i]
+			if (next.length > 300) break
+			tail = next
+		}
+		return tail || (lines.at(-1) ?? '').slice(-300)
+	}
+	/** Which program ran with which arguments, and what it said last; paths are scrubbed. */
+	private closeDetail(command: RuntimeCommand, tail: string): string {
+		const run = scrub([command.program, ...command.args].join(' '), [], 250)
+		return `${run}${tail ? ` :: ${tail}` : ''}`
+	}
 	private flushStderr(): void {
 		const line = this.stderrBuffer.trim()
 		this.stderrBuffer = ''
@@ -459,8 +480,18 @@ export class RuntimeClient extends EventEmitter {
 			if (generation !== this.generation) return
 			finishStderr()
 			this.processClosed = true
-			this.report('cli_closed', { exitCode })
-			this.fail(new Error('The Namzu connection closed.'))
+			const tail = exitCode === 0 ? '' : this.stderrTail()
+			this.report('cli_closed', {
+				exitCode,
+				...(exitCode === 0 ? {} : { detail: this.closeDetail(command, tail) }),
+			})
+			this.fail(
+				new Error(
+					exitCode === null || exitCode === 0
+						? 'The Namzu connection closed.'
+						: `The Namzu connection closed: the host exited with code ${exitCode}${tail ? `: ${tail}` : ''}`,
+				),
+			)
 			this.reportExit()
 		})
 		const result = (await this.request(

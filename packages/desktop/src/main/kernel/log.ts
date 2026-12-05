@@ -24,7 +24,7 @@ export interface KernelLogOptions {
 const ESCAPE = /[.*+?^${}()|[\]\\]/g
 
 /** Text with the given folders, any other absolute path, and control characters taken out. */
-export function scrub(text: string, hide: readonly string[] = []): string {
+export function scrub(text: string, hide: readonly string[] = [], max = MAX_TEXT): string {
 	let out = text
 	for (const folder of hide) {
 		if (folder.length < 3) continue
@@ -39,7 +39,7 @@ export function scrub(text: string, hide: readonly string[] = []): string {
 		const code = char.charCodeAt(0)
 		clean += code < 32 || code === 127 ? ' ' : char
 	}
-	return clean.length > MAX_TEXT ? `${clean.slice(0, MAX_TEXT)}…` : clean
+	return clean.length > max ? `${clean.slice(0, max)}…` : clean
 }
 
 function plain(value: unknown, hide: readonly string[]): unknown {

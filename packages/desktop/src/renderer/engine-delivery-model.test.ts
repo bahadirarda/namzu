@@ -30,6 +30,14 @@ describe('the engine row words', () => {
 		expect(
 			text({ kind: 'went-back', version: '52.0.0', problem: 'did-not-start', to: '51.1.0' }),
 		).toBe('Couldn’t use the newer version 52.0.0 (it did not start). Namzu went back to 51.1.0.')
+		expect(
+			text({
+				kind: 'went-back',
+				version: '52.0.0',
+				problem: 'did-not-start',
+				detail: 'exited with code 1: boom',
+			}),
+		).toBe('Couldn’t use the newer version 52.0.0 (it did not start; exited with code 1: boom).')
 		expect(text({ kind: 'went-back', version: '52.0.0', problem: 'ended-early' })).toBe(
 			'Couldn’t use the newer version 52.0.0 (it kept stopping).',
 		)

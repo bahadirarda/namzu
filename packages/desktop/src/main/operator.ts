@@ -266,6 +266,7 @@ import {
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { jobRows, jobTail } from './job-view.js'
+import { scrub } from './kernel/log.js'
 import { type MadeFile, madeSince, scanFolder } from './made-files.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
 import { ModelMemoryStore } from './model-memory-store.js'
@@ -616,6 +617,14 @@ const STOPPED_BY_ITSELF_TEXT =
 const NOT_SHOWN_FEEDBACK =
 	"[Tool call not completed: the approval request for this call could not be shown, so the call did not run. Nobody refused it, so this is not the user's decision. Ask again if the action is still needed.]"
 
+/** After this many starts in a row that ended at once, the background host is not started again for a while. */
+export const HOST_RETRY_LIMIT = 3
+export const HOST_RETRY_PAUSE_MS = 5 * 60_000
+/** The single answer once the limit is reached: what happened and what to do next. */
+export function hostUnavailableText(reason: string): string {
+	return `Namzu's engine keeps closing right after it starts${reason ? ` (${reason})` : ''}. Open the log folder, update Namzu or reinstall it.`
+}
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -687,6 +696,12 @@ export class Operator {
 	private closing = false
 	private registryClient?: RuntimeClient
 	private registryStarting?: Promise<RuntimeClient>
+	/** Starts of the background host that failed one after another; see `HOST_RETRY_LIMIT`. */
+	private registryFailures: { count: number; at: number; reason: string } = {
+		count: 0,
+		at: 0,
+		reason: '',
+	}
 	private chatStarting?: Promise<ProjectView>
 	/** Retain shutdown authority even when a disconnected client leaves its UI slot. */
 	private readonly ownedClients = new Set<RuntimeClient>()
@@ -1121,6 +1136,9 @@ export class Operator {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		if (this.registryClient) return this.registryClient
 		if (this.registryStarting) return this.registryStarting
+		const stuck = this.registryFailures
+		if (stuck.count >= HOST_RETRY_LIMIT && Date.now() - stuck.at < HOST_RETRY_PAUSE_MS)
+			throw new ExpectedHostAnswer(hostUnavailableText(stuck.reason))
 		const operation = (async () => {
 			const cwd = this.registryDirectory ?? process.cwd()
 			await mkdir(cwd, { recursive: true, mode: 0o700 })
@@ -1149,9 +1167,18 @@ export class Operator {
 				await client.start()
 				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 				this.registryClient = client
+				this.registryFailures = { count: 0, at: 0, reason: '' }
 				return client
 			} catch (error) {
 				await this.closeClient(client)
+				if (!(error instanceof ExpectedHostAnswer) && !this.closing) {
+					const count = this.registryFailures.count + 1
+					const reason = scrub(error instanceof Error ? error.message : String(error), [], 300)
+					this.registryFailures = { count, at: Date.now(), reason }
+					// Said once, when the limit is reached; later calls get the same answer without a start.
+					if (count === HOST_RETRY_LIMIT)
+						this.diagnostics?.record('host_unavailable', { severity: 'error', error })
+				}
 				throw error
 			}
 		})()
