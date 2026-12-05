@@ -239,7 +239,9 @@ jobs:
             Invoke-WebRequest -Uri $env:OLD_URL -OutFile "$dir\$name"
             Write-Host "using $name from the dispatch input (hash not checked)"
           } else {
-            $yml = (Invoke-WebRequest -Uri "$env:FEED/latest.yml").Content
+            # A release asset comes back as application/octet-stream, which Invoke-WebRequest hands over as bytes.
+            Invoke-WebRequest -Uri "$env:FEED/latest.yml" -OutFile "$dir\latest.yml"
+            $yml = Get-Content -Raw -Encoding utf8 "$dir\latest.yml"
             $name = [regex]::Match($yml, '(?m)^path:\s*(\S+)').Groups[1].Value
             $sha = [regex]::Match($yml, '(?m)^sha512:\s*(\S+)').Groups[1].Value
             if (-not $name -or -not $sha) { throw "latest.yml names no installer: $yml" }
