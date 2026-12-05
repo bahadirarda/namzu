@@ -3384,6 +3384,20 @@ the latest unsent draft and the exact selected model, with no replay or reported
 errors. The [completed-history cold-start receipt](../../research/runtime-desktop-20260930/artifacts/workspace-running-cold-safe-20261004.json)
 records this separately from the earlier empty-conversation restoration.
 
+## Copying a reply
+
+The Copy button under a reply puts two formats on the clipboard in one write: the reply rendered as HTML (bold,
+italics, headings, lists, links, tables, inline code and code blocks in a monospace face, all styled inline so Word,
+Google Docs, Outlook and Teams keep them) and the same reply as plain text with no Markdown marks. In the plain text a
+list bullet is a bullet dot or its number, a link is `text (address)`, a table is tab-separated rows and a code block is its
+code. A plain paste target therefore never shows `**` or `#`. The HTML carries no scripts, event handlers, remote
+images or `javascript:` links; a picture in a reply is copied as its alt text. Both halves come from the same Markdown
+pipeline as the transcript (`renderer/copy-rich.ts`) and go through the `copyRich` bridge call
+(`main/clipboard-text.ts`, bounded to 4 MiB each and refused if the HTML could execute). A code block's own Copy button
+still copies its raw code, and the conversation menu's "as Markdown" copy still writes Markdown source. The error
+row's Copy writes its text as shown, never rendered. A reply over 100,000 characters is copied as written, because
+rendering it would hold the window for seconds; if only the HTML half outgrows the 4 MiB limit, the plain text is copied.
+
 ## Transcript activity and timing
 
 ### The transcript follows the engine

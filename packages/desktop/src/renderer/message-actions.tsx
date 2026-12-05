@@ -80,6 +80,7 @@ export function MessageActions({
 	after,
 	lead,
 	className,
+	markdown = true,
 }: {
 	text: string
 	children?: ReactNode
@@ -99,6 +100,8 @@ export function MessageActions({
 	/** Leads the row, as a settled reply's time does. */
 	lead?: ReactNode
 	className?: string
+	/** The text is a reply's Markdown source (the default); false copies it exactly as given. */
+	markdown?: boolean
 }) {
 	return (
 		<div className={className ? `message-actions ${className}` : 'message-actions'}>
@@ -137,7 +140,7 @@ export function MessageActions({
 					</Tooltip>
 				)
 			)}
-			<CopyButton text={text} label={copyLabel} />
+			<CopyButton text={text} label={copyLabel} markdown={markdown} />
 			{after}
 			{retryUnavailable && <span className="message-actions-text">{retryUnavailable}</span>}
 		</div>

@@ -21,3 +21,24 @@ export function copyTextPayload(value: unknown): string {
 		throw new Error('That is too large to copy. The limit is 4 MB.')
 	return value
 }
+
+/** A reply copied in two spellings at once: the rendered HTML and the same text with no marks. */
+export interface RichCopyPayload {
+	readonly text: string
+	readonly html: string
+}
+
+/** Both halves obey the plain-text bounds; the HTML half is never an executable document. */
+export function copyRichPayload(value: unknown): RichCopyPayload {
+	if (typeof value !== 'object' || value === null) throw new Error('Copy requires text and HTML.')
+	const { text, html } = value as { text?: unknown; html?: unknown }
+	const plain = copyTextPayload(text)
+	const markup = copyTextPayload(html)
+	if (
+		/<\s*(?:script|iframe|object|embed|img|link|style)\b|<[^>]*\son[a-z]+\s*=|href\s*=\s*"\s*javascript:/i.test(
+			markup,
+		)
+	)
+		throw new Error('This text cannot be copied as formatted text.')
+	return { text: plain, html: markup }
+}
