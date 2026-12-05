@@ -134,7 +134,7 @@ import {
 	ConversationTabs,
 } from './conversation-tabs.js'
 import { useConversationUnread } from './conversation-unread-store.js'
-import { copyPlainText } from './copy-button.js'
+import { CopyButton, copyPlainText } from './copy-button.js'
 import type { CustomizeTab } from './customize-model.js'
 import { CustomizePage } from './customize-page.js'
 import { DelegationPane, useBackgroundAgents } from './delegation-pane.js'
@@ -201,7 +201,12 @@ import {
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
 import { requestAddConnector } from './mcp-servers-model.js'
-import { ForkMessageAction, MessageActions, RewindMessageAction } from './message-actions.js'
+import {
+	EditMessageAction,
+	ForkMessageAction,
+	MessageActions,
+	RewindMessageAction,
+} from './message-actions.js'
 import {
 	invalidateModelCatalogueDisplayCache,
 	modelCatalogueDisplayCacheForApi,
@@ -307,6 +312,8 @@ import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
 import { createReplaceHold } from './replace-hold.js'
+import { replyUndoRows } from './reply-undo-model.js'
+import { ReplyUndo } from './reply-undo.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
 import { RestoreTranscript } from './restore-transcript.js'
 import { retryableReply } from './retry-reply.js'
@@ -4810,11 +4817,15 @@ export function App({
 			else notify('That file is not in this project.', { tone: 'warning' })
 		})
 	}
-	const openFork = async (view: ConversationView, before?: ForkPrompt) => {
+	const openFork = async (
+		view: ConversationView,
+		before?: ForkPrompt,
+		options: { draft?: boolean } = {},
+	) => {
 		const copy = await api.forkConversation?.(view.id, before)
 		if (!copy) return
 		const { composerText, ...fork } = copy
-		if (composerText !== undefined) {
+		if (composerText !== undefined && options.draft !== false) {
 			draftsRef.current[fork.id] = composerText
 			setDrafts((all) => ({ ...all, [fork.id]: composerText }))
 		}
@@ -6385,15 +6396,25 @@ export function App({
 		(forkBlockedReason(promptForkInput) ??
 			(promptForkInput.permissions ? 'Answer the pending approval first.' : undefined) ??
 			(promptForkInput.queued ? 'Clear the queued messages first.' : undefined))
-	const renderPromptAction =
+	const canForkHere =
 		conversation &&
 		promptForkInput?.can.fork &&
 		!promptForkInput.isPal &&
 		(!conversation.harness || conversation.harness === 'namzu')
-			? ({ messageId }: ChatMessage, userOrdinal: number) => (
+	// Editing puts the message back in the message box; it never replaces a draft the person has typed.
+	const promptEditReason = thread.running
+		? 'Editing is unavailable while Namzu is working.'
+		: draft.trim()
+			? 'Send or clear the message box first.'
+			: undefined
+	const renderPromptAction = canForkHere
+		? (message: ChatMessage, userOrdinal: number) => {
+				const { messageId } = message
+				return (
 					<Fragment key={`${userOrdinal}:${messageId}`}>
 						<ForkMessageAction
 							reason={promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)}
+							description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
 							onFork={() => {
 								if (messageId) void act(() => openFork(conversation, { userOrdinal, messageId }))
 							}}
@@ -6401,6 +6422,7 @@ export function App({
 						{canRewind && (
 							<RewindMessageAction
 								disabled={Boolean(promptForkReason || !messageId)}
+								reason={promptForkReason}
 								onRestore={(choice) => {
 									if (!messageId) return
 									const before = { userOrdinal, messageId }
@@ -6409,9 +6431,42 @@ export function App({
 								}}
 							/>
 						)}
+						<EditMessageAction
+							reason={promptEditReason}
+							onEdit={() => {
+								draftsRef.current[sessionId] = message.text
+								setDrafts((all) => ({ ...all, [sessionId]: message.text }))
+								requestAnimationFrame(() => input.current?.focus())
+							}}
+						/>
+						<CopyButton text={message.text} label="Copy message" />
 					</Fragment>
 				)
-			: undefined
+			}
+		: undefined
+	// A reply's Branch starts a new conversation that ends at this reply: before the next message the
+	// person sent, or a whole copy when this is the last reply.
+	const renderReplyBranch = canForkHere
+		? (message: ChatMessage) => {
+				const at = thread.messages.indexOf(message)
+				if (at < 0) return null
+				const userOrdinal = thread.messages
+					.slice(0, at)
+					.filter((item) => item.role === 'user').length
+				const next = thread.messages.slice(at + 1).find((item) => item.role === 'user')
+				const before = next?.messageId ? { userOrdinal, messageId: next.messageId } : undefined
+				return (
+					<ForkMessageAction
+						label="Branch from here"
+						description="Starts a new conversation from this reply. This one stays as it is."
+						reason={
+							promptForkReason ?? (next && !before ? 'Open the conversation again.' : undefined)
+						}
+						onFork={() => void act(() => openFork(conversation, before, { draft: false }))}
+					/>
+				)
+			}
+		: undefined
 	const putMessageBack = (text: string) => {
 		draftsRef.current[sessionId] = text
 		setDrafts((all) => ({ ...all, [sessionId]: text }))
@@ -7776,6 +7831,20 @@ export function App({
 								)
 							}
 							dark={darkTheme}
+							top={
+								<ReplyUndo
+									rows={replyUndoRows(
+										thread,
+										api.undoPreview && api.undoTurn
+											? (turnId) => setUndoingTurn({ sessionId, turnId })
+											: undefined,
+										undoKept,
+										canRedo && api.undoPreview && api.undoTurn
+											? (turnId) => setUndoingTurn({ sessionId, turnId, redo: true })
+											: undefined,
+									)}
+								/>
+							}
 						/>
 					</LineFeedback.Provider>
 				),
@@ -9418,6 +9487,7 @@ export function App({
 																					: undefined
 																			}
 																		>
+																			{renderReplyBranch?.(message)}
 																			<LocalSpeechReadAloud
 																				speech={speech}
 																				messageId={key}

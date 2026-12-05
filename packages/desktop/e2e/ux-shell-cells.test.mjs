@@ -29,6 +29,12 @@ const shot = async (w, name) => {
 	await w.page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
 const row = (w, text) => w.page.locator(".tool[data-tool-call-id]", { hasText: text }).first();
+/** A step that succeeded is closed; opening it shows its command and its output. A failed one is already open. */
+const opened = async (step) => {
+	const trigger = step.locator(".tool-trigger").first();
+	if ((await trigger.getAttribute("aria-expanded")) === "false") await trigger.click();
+	return step;
+};
 
 test("commands show their output, how they ended once, and background ones say so", { timeout: 280000 }, async () => {
 	const world = await createWorld({
@@ -59,34 +65,36 @@ test("commands show their output, how they ended once, and background ones say s
 		await w.page.getByRole("alertdialog", { name: "Allow Namzu full access?" }).getByRole("button", { name: "Enable full access" }).click();
 		await expect(w.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 		await send(w, "komutlar");
-		await expect(w.page.locator("[data-shell-cell]")).toHaveCount(4, { timeout: T });
+		// The failed step opens by itself and the background one is a line; the two that succeeded are closed steps.
+		await expect(w.page.locator("[data-shell-cell]")).toHaveCount(2, { timeout: T });
 		// While the reply is still running the group says what is true about its commands.
 		const group = w.page.locator(".tool-run-trigger, [data-run-summary]").first();
 		const text = (await w.page.locator(".normal-transcript").innerText()).replace(/\s+/g, " ");
 		assert.match(text, /commands?, 1 failed, 1 in the background/i, `the run header: ${text.slice(0, 400)}`);
 		void group;
 		await shot(w, "shell-running");
-		// First three lines, then how many more.
-		const seq = row(w, "for i in");
-		await expect(seq.locator(".shell-cell-line")).toHaveCount(3);
-		await expect(seq.getByRole("button", { name: "+37 lines" })).toBeVisible();
-		// The failure: headline without a repeat, stderr in the error tone, "Exit code 3" once.
+		// A step that succeeded is closed; opened, it shows the command and every line it printed, with no fold.
+		const seq = await opened(row(w, "for i in"));
+		await expect(seq.locator("[data-command-input]")).toContainText("seq 1 40");
+		await expect(seq.locator(".shell-cell-line")).toHaveCount(40);
+		// The failure opens by itself: the command, "Exit code 3" once in red, the output in one colour, "Failed" on the row.
 		const bad = row(w, "hata-mesaji");
-		await expect(bad.locator(".shell-cell-err").first()).toContainText("hata-mesaji");
-		await bad.hover();
-		await bad.getByRole("button", { name: "Copy error", exact: true }).click();
+		await expect(bad.locator(".command-exit")).toHaveText("Exit code 3");
+		await expect(bad.locator(".shell-cell-line").first()).toContainText("hata-mesaji");
+		await expect(bad.locator(".tool-status")).toHaveText("Failed");
+		await bad.locator(".command-output").hover();
+		await bad.getByRole("button", { name: "Copy output", exact: true }).click();
 		await expect.poll(() => w.app.evaluate(({ clipboard }) => clipboard.readText())).toBe("hata-mesaji");
-		// The words for a failed command are plain: no "exit code" jargon, and said once.
-		assert.equal((await bad.innerText()).match(/Didn’t finish \(code 3\)/g)?.length, 1);
+		// The words for a failed command are plain: no "exit code" jargon beside the headline, and said once.
+		assert.equal((await bad.innerText()).match(/Exit code 3/g)?.length, 1);
+		assert.ok(!(await bad.innerText()).includes("Didn’t finish"), "the code is its own line, not a second note");
 		assert.ok(!(await bad.innerText()).includes("failed (exit"), "the headline does not repeat the failure");
-		await expect(row(w, "Ran true")).toContainText("(No output)");
+		await expect(await opened(row(w, "Ran true"))).toContainText("(No output)");
 		const background = row(w, "sleep 300");
 		await expect(background).toContainText("Running in background");
 		await background.getByRole("button", { name: "See it" }).click();
 		await expect(w.page.getByTestId("tasks-pane")).toBeVisible({ timeout: T });
 		await shot(w, "shell-background-panel");
-		await seq.getByRole("button", { name: "+37 lines" }).click();
-		await expect(seq.getByRole("button", { name: "Show less" })).toBeVisible();
 		w.model.release("slow");
 		await expect(w.page.getByText("Bitti.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Background tasks, 1 running" })).toBeVisible({ timeout: T });
@@ -128,7 +136,7 @@ test("follows foreground output until scrolled away and copies the settled lines
 		expect(await output.evaluate((node) => node.scrollTop)).toBe(0);
 		await release("last-gate");
 		await expect(w.page.getByText("Live fixture done.")).toBeVisible({ timeout: T });
-		const done = w.page.locator('.activity-block .tool[data-tool-state="completed"].tool-kind-command');
+		const done = await opened(w.page.locator('.activity-block .tool[data-tool-state="completed"].tool-kind-command'));
 		const settledOutput = done.getByLabel("Command output");
 		const expected = Array.from({ length: 55 }, (_, i) => `İş 😀 東京 ${i + 1}`).join("\n");
 		await expect(settledOutput.locator(".shell-cell-line")).toHaveCount(55);
@@ -143,7 +151,7 @@ test("follows foreground output until scrolled away and copies the settled lines
 			);
 			assert.equal(new Set(leftEdges).size, 1);
 		}
-		await done.hover();
+		await done.locator(".command-output").hover();
 		await done.getByRole("button", { name: "Copy output", exact: true }).click();
 		await expect.poll(() => w.app.evaluate(({ clipboard }) => clipboard.readText())).toBe(expected);
 		failed = false;
@@ -202,4 +210,7 @@ async function openShellWork(w) {
 	const button = w.page.locator(".turn-activity > .activity-trigger").last();
 	await expect(button).toBeVisible({ timeout: T });
 	if (await button.getAttribute("aria-expanded") === "false") await button.click();
+	// A finished command that succeeded is a closed step; its output is under its row once opened.
+	const closed = w.page.locator('.tool[data-tool-state="completed"].tool-kind-command .tool-trigger[aria-expanded="false"]');
+	while ((await closed.count()) > 0) await closed.first().click();
 }

@@ -696,11 +696,15 @@ describe('the rendered row', () => {
 		)
 		const html = renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
 		expect(plain(html)).toContain('Ran exit 3')
-		// The failure is said once, under the headline, in the cell; the separate badge is for screen readers only.
-		expect(html.match(/Didn’t finish \(code 3\)/g)).toHaveLength(1)
+		// The step opens as input and output: the command box, the code once, then the output.
+		expect(html.match(/Exit code 3/g)).toHaveLength(1)
+		expect(html).not.toContain('Didn’t finish')
 		expect(html).not.toContain('failed (exit 3)')
-		expect(html).toMatch(/class="tool-status transcript-visually-hidden">Failed</)
-		expect(html).not.toMatch(/class="tool-status">Failed</)
+		expect(html).toContain('data-command-input')
+		expect(html).toMatch(/class="tool-status">Failed</)
+		expect(html).not.toMatch(/class="tool-status transcript-visually-hidden">Failed</)
+		expect(html.indexOf('data-command-input')).toBeLessThan(html.indexOf('Exit code 3'))
+		expect(html.indexOf('Exit code 3')).toBeLessThan(html.indexOf('oops'))
 		for (const hidden of ['STDERR', 'NOTE:', 'withheld', 'Error:', 'credential']) {
 			expect(html).not.toContain(hidden)
 		}

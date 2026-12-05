@@ -2,7 +2,7 @@ import { type RefObject, useLayoutEffect, useRef } from 'react'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import { COMPACTING_TEXT, compactedText } from './context-ring.js'
 import { reducedMotion } from './motion-setting.js'
-import { isTaskEntry, latestPlanTurn } from './plan-row.js'
+import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
 import {
 	actionRunLabel,
@@ -222,7 +222,7 @@ export function liveStep(
 function liveStepEntry(thread: ThreadState, entries: TimelineEntry[]): TimelineEntry | undefined {
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index]
-		if (entry?.kind !== 'tool') continue
+		if (entry?.kind !== 'tool' || isToolLoadEntry(thread, entry)) continue
 		const state = toolTranscriptPresentation(thread, entry.id)?.state
 		if (state === 'waiting' || state === 'running') return entry
 	}
@@ -265,7 +265,13 @@ export function turnActivityLabel(thread: ThreadState, turn: number): string {
 export function turnStepCount(thread: ThreadState, turn: number): number {
 	let steps = 0
 	for (const entry of thread.timeline)
-		if (entry.turn === turn && entry.kind === 'tool' && !isTaskEntry(thread, entry)) steps++
+		if (
+			entry.turn === turn &&
+			entry.kind === 'tool' &&
+			!isTaskEntry(thread, entry) &&
+			!isToolLoadEntry(thread, entry)
+		)
+			steps++
 	return steps
 }
 
@@ -288,7 +294,13 @@ export function foldParts(
 	if (completed) {
 		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
 		const actions = thread.timeline.flatMap((entry) => {
-			if (entry.turn !== turn || entry.kind !== 'tool' || isTaskEntry(thread, entry)) return []
+			if (
+				entry.turn !== turn ||
+				entry.kind !== 'tool' ||
+				isTaskEntry(thread, entry) ||
+				isToolLoadEntry(thread, entry)
+			)
+				return []
 			const presentation = toolTranscriptPresentation(thread, entry.id)
 			if (!presentation || presentation.state === 'declined') return []
 			return [runActionOf(presentation)]
@@ -643,7 +655,7 @@ export function liveStepMs(thread: ThreadState, now: number): number | undefined
 	const entries = drawnEntries(thread)
 	for (let index = entries.length - 1; index >= 0 && began === undefined; index--) {
 		const entry = entries[index]
-		if (entry?.kind !== 'tool') continue
+		if (entry?.kind !== 'tool' || isToolLoadEntry(thread, entry)) continue
 		const state = toolTranscriptPresentation(thread, entry.id)?.state
 		if (state === 'running') began = thread.tools[entry.id]?.startedTime?.at
 	}
@@ -693,7 +705,8 @@ export function liveRecentSteps(
 			entry !== named &&
 			entry.kind === 'tool' &&
 			Boolean(thread.tools[entry.id]) &&
-			!isTaskEntry(thread, entry),
+			!isTaskEntry(thread, entry) &&
+			!isToolLoadEntry(thread, entry),
 	)
 	return {
 		shown: steps.slice(-LIVE_STEPS_SHOWN),

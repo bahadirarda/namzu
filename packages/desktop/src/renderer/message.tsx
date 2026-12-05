@@ -6,6 +6,7 @@ import {
 	createContext,
 	memo,
 	useContext,
+	useEffect,
 	useMemo,
 	useState,
 } from 'react'
@@ -29,7 +30,7 @@ import { LinkRouteContext } from './link-route.js'
 import { markdownBlockSources } from './markdown-blocks.js'
 import { COPY_CODE_PROPERTY, markdownCodeCopy, remarkCodeCopy } from './markdown-code-copy.js'
 import { useThrottledText } from './throttled-text.js'
-import { clockLabel, fullTimeLabel } from './time-format.js'
+import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
 import './message-footer.css'
 import {
 	PreviewCard,
@@ -37,6 +38,7 @@ import {
 	PreviewCardPopup,
 	PreviewCardTrigger,
 } from './ui/preview-card.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 
 function externalWebUrl(value: string | undefined): string | undefined {
 	if (!value || value.length > 8192) return undefined
@@ -204,17 +206,66 @@ export function timeRoleOf(from: 'user' | 'assistant'): MessageTimeRole {
 	return from === 'user' ? 'sent' : 'received'
 }
 
+/** Re-reads the clock each half minute while a time is young enough for its words to change. */
+function useRelativeNow(at: number | undefined, on: boolean): number {
+	const [now, setNow] = useState(() => Date.now())
+	const young = on && at !== undefined && Date.now() - at < 90 * 60_000
+	useEffect(() => {
+		if (!young) return
+		setNow(Date.now())
+		const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+		return () => window.clearInterval(timer)
+	}, [young])
+	return now
+}
+
 export function MessageTime({
 	time,
 	focusable = false,
 	direction = 'received',
-}: { time?: ChatMessage['time']; focusable?: boolean; direction?: MessageTimeRole }) {
+	relative = false,
+}: {
+	time?: ChatMessage['time']
+	focusable?: boolean
+	direction?: MessageTimeRole
+	/** Reads "Just now" or "Today" and shows the date and clock in a tooltip, as a message footer does. */
+	relative?: boolean
+}) {
 	const [expanded, setExpanded] = useState(false)
+	const now = useRelativeNow(time?.at, relative)
 	if (!time || !knownMessageTime(time)) return null
 	const date = new Date(time.at)
-	const label = clockLabel(date.getTime())
+	const label = relative ? relativeTimeLabel(date.getTime(), now) : clockLabel(date.getTime())
 	const full = fullTimeLabel(date.getTime())
 	const description = timeDescription(time, direction) ?? full
+	const hover = messageDateLabel(date.getTime())
+	if (relative)
+		return (
+			<Tooltip>
+				<TooltipTrigger
+					render={
+						focusable ? (
+							<button
+								type="button"
+								className="message-time"
+								aria-label={description}
+								aria-pressed={expanded}
+								onClick={() => setExpanded((value) => !value)}
+							/>
+						) : (
+							<time
+								className="message-time"
+								dateTime={date.toISOString()}
+								aria-label={description}
+							/>
+						)
+					}
+				>
+					{focusable ? <time dateTime={date.toISOString()}>{expanded ? full : label}</time> : label}
+				</TooltipTrigger>
+				<TooltipPopup>{hover}</TooltipPopup>
+			</Tooltip>
+		)
 	if (focusable)
 		return (
 			<button
@@ -253,10 +304,13 @@ export function MessageFooter({
 	direction?: MessageTimeRole
 }) {
 	if (!knownMessageTime(time) && !children) return null
+	// A reply's time closes its row, after the buttons; the person's own time leads, before them.
+	const clock = <MessageTime time={time} focusable={focusable} direction={direction} relative />
 	return (
-		<div className="message-footer">
-			<MessageTime time={time} focusable={focusable} direction={direction} />
+		<div className="message-footer" data-footer-side={direction === 'sent' ? 'end' : 'start'}>
+			{direction === 'sent' && clock}
 			{children}
+			{direction !== 'sent' && clock}
 		</div>
 	)
 }

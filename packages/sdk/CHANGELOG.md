@@ -1,5 +1,11 @@
 # Changelog
 
+## 77.3.0
+
+### Minor Changes
+
+- a00da6e: The `bash` tool's call facts now carry the model's `description` of the command (`ToolFacts` command variant, optional `description`), so a host can title the step with it. Nothing breaks: the field is optional and absent when the model gave none.
+
 ## 77.2.1
 
 ### Patch Changes

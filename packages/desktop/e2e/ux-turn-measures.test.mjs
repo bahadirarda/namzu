@@ -5,7 +5,7 @@
 // 13 in with its text 37 in and 4 between items, inline code is a chip 17 high; the folded row is 28 high
 // with its chevron 7 after the last letter, 12 above the answer; the open block is 8 under it, has a
 // hairline edge, rows 36 high and 20 above the answer; the working row is 28 high with a mark of four
-// dots; the plan is one box in the flow under the message; the result line's counts are 13 px; the jump
+// dots; the plan is one box in the flow under the message; a reply that changed files draws no result line; the jump
 // button is a 36 px circle 20 above the dock. Every vertical position is relative to a neighbour (the
 // message's bottom, the row above), never to the window's top. Scripted model, no paid call.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-turn-measures.test.mjs
@@ -120,9 +120,6 @@ const measure = (w) =>
 			planStyle: planBox && { pad: st(planBox, "padding-top"), padx: st(planBox, "padding-left"), radius: st(planBox, "border-top-left-radius"), border: st(planBox, "border-top-width"), edge: st(planBox, "border-top-color"), bg: st(planBox, "background-color"), page: probe("--background"), insideFold: !!planBox.closest(".turn-activity") },
 			planRows: qa(".plan-box-steps > li").map((e) => ({ ...rect(e), fs: st(e, "font-size"), lh: st(e, "line-height"), color: st(e, "color"), mark: rect(e.querySelector(".plan-box-mark")), text: rect(e.querySelector(".plan-subject")), kind: e.dataset.status })),
 			planTrigger: rect(q(".plan-trigger")),
-			result: rect(q(".turn-result")),
-			resultCounts: q(".turn-result-counts") && { fs: st(q(".turn-result-counts"), "font-size"), gap: st(q(".turn-result-counts"), "column-gap") },
-			resultMainGap: st(q(".turn-result-main"), "column-gap"),
 			latest: rect(q(".transcript-latest")),
 			latestStyle: q(".transcript-latest") && { radius: st(q(".transcript-latest"), "border-top-left-radius") },
 		};
@@ -416,7 +413,7 @@ flow(
 	},
 );
 
-// The result line needs a repository with changes; its own repository, as ux-result-line has.
+// The result line needs a repository with changes; its own repository.
 const git = (cwd, ...a) =>
 	execFileSync("git", a, {
 		cwd,
@@ -431,7 +428,7 @@ const seed = (w) => {
 };
 
 flow(
-	"the result line's counts are 13 px with its parts 8 apart, and jump to latest is a 36 px circle on the column's axis 20 above the dock",
+	"a reply that changed files has no result line, and jump to latest is a 36 px circle on the column's axis 20 above the dock",
 	{
 		tabs: "hidden",
 		files: { "src/limits.js": "export const LIMITS = {};\n" },
@@ -452,13 +449,11 @@ flow(
 		await expect(accept).toBeVisible({ timeout: T });
 		await expect(accept).not.toHaveAttribute("aria-disabled", "true", { timeout: T });
 		await accept.click();
-		await expect(w.page.getByRole("region", { name: "Result of this reply" })).toBeVisible({ timeout: T });
+		// Owner decision (2026-12-06): a reply that changed files draws no result line under it.
+		await expect(w.page.getByText("Changed it.").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("region", { name: "Result of this reply" })).toHaveCount(0);
 		await settled(w);
 		let m = await measure(w);
-		assert.equal(m.resultCounts.fs, "13px", "the counts are 13 px");
-		assert.equal(m.resultCounts.gap, "8px", "the added and removed counts are 8 apart");
-		assert.equal(m.resultMainGap, "8px", "the line's parts are 8 apart");
-		near(m.result.h, 32, "the line stays 32 high");
 
 		await newConversation(w);
 		await send(w, "longone");

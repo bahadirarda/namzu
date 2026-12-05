@@ -132,6 +132,7 @@ const OS_CODES = new Set([
 const OPERATIONS = new Set([
 	'openExternal',
 	'copyText',
+	'copyRich',
 	'pasteTerminal',
 	'localSpeechState',
 	'localSpeechConfigure',

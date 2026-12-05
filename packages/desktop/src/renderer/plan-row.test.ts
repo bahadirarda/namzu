@@ -4,6 +4,7 @@ import { applyEvent, emptyThread } from '../shared/projection.js'
 import {
 	isTaskEntry,
 	isTaskTool,
+	isToolLoadEntry,
 	latestPlanTurn,
 	planLabel,
 	planSummary,
@@ -105,4 +106,28 @@ it('folds an engine list tool only once there is a plan to fold it into', () => 
 	expect(isTaskEntry(thread, entry)).toBe(false)
 	expect(latestPlanTurn(thread)).toBeUndefined()
 	expect(isTaskEntry({ ...thread, tasks: [task('a', 'pending')] }, entry)).toBe(true)
+})
+
+// Owner decision (2026-12-06): loading deferred tools is bookkeeping and is not shown or counted.
+it('knows a deferred-tool load and no other tool', async () => {
+	const { turnStepCount } = await import('./transcript-motion.js')
+	let thread = applyEvent(emptyThread(), { kind: 'prompt', sessionId: 's', prompt: 'p' })
+	for (const [id, title] of [
+		['a', 'search_tools'],
+		['b', 'bash'],
+	] as const)
+		thread = applyEvent(thread, {
+			kind: 'update',
+			sessionId: 's',
+			update: {
+				kind: 'tool_call',
+				toolCallId: id,
+				title,
+				status: 'completed',
+				view: { kind: 'generic', label: 'Loaded tools: task_create' },
+			},
+		} as never)
+	const tools = thread.timeline.filter((entry) => entry.kind === 'tool')
+	expect(tools.map((entry) => isToolLoadEntry(thread, entry))).toEqual([true, false])
+	expect(turnStepCount(thread, tools[0]?.turn ?? 0)).toBe(1)
 })

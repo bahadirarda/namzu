@@ -130,53 +130,11 @@ describe('the fold line of a finished turn', () => {
 })
 
 describe('the look of a finished turn, as the styles say it', () => {
-	const line = css('turn-result-line.css')
 	const block = (source: string, selector: string) => {
 		const at = source.indexOf(`${selector} {`)
 		expect(at, selector).toBeGreaterThanOrEqual(0)
 		return source.slice(at, source.indexOf('}', at))
 	}
-
-	it('the result line at rest is one 32 px row of text: no border, fill, or rule', () => {
-		const rest = block(line, '.turn-result')
-		expect(rest).toContain('min-height: 32px')
-		expect(rest).not.toMatch(/border|background:|box-shadow/)
-		expect(line).not.toContain('data-check="error"')
-	})
-
-	it('the row ends at the column edge, so the hover fill stays inside it', () => {
-		expect(block(line, '.turn-result')).toContain('margin: 0 0 16px -8px')
-	})
-
-	it('the reply action row gives the line room without moving when it shows', () => {
-		const row = block(
-			line,
-			'.normal-transcript .message.is-assistant:has(+ .turn-result) > .message-footer',
-		)
-		expect(row).toContain('height: 16px')
-		expect(row).toContain('z-index: 1')
-	})
-
-	it('the whole row takes a soft fill with 8 px corners on hover and on keyboard focus', () => {
-		expect(line).toMatch(
-			/\.turn-result:has\(\.turn-result-more\[data-popup-open\]\) \{\s*border-radius: var\(--radius-control\)/,
-		)
-		expect(line).toMatch(
-			/\.turn-result\[data-opens\]:hover[^{]*\{[^}]*background: var\(--turn-result-fill\)/,
-		)
-		expect(line).toContain('.turn-result:has(.turn-result-main:focus-visible)')
-	})
-
-	it('the menu button is drawn on hover, focus inside or an open menu, and always without hover', () => {
-		expect(block(line, '.turn-result-more')).toContain('opacity: 0')
-		for (const reveal of [
-			'.turn-result:hover .turn-result-more',
-			'.turn-result:focus-within .turn-result-more',
-			'.turn-result-more[data-popup-open]',
-		])
-			expect(line).toContain(reveal)
-		expect(line).toMatch(/@media \(hover: none\) \{\s*\.turn-result-more \{\s*opacity: 1/)
-	})
 
 	it('the closed fold has no rule and the open one is a block with a hairline edge', () => {
 		const motion = css('transcript-motion.css')

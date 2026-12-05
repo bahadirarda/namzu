@@ -101,7 +101,9 @@ export function TurnRecovery({
 			)}
 			<MessageActions
 				className="message-actions-wrap"
+				retryFirst
 				text={copyText}
+				markdown={false}
 				copyLabel="Copy"
 				lead={
 					time ? (
