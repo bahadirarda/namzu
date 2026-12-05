@@ -765,6 +765,18 @@ export class BackgroundJobRegistry {
 	}
 
 	/**
+	 * Every live job, whoever owns it, oldest first.
+	 *
+	 * {@link list} answers for one owner, which is what a turn or a tool
+	 * binding needs. A host that keeps one registry per session also holds the
+	 * jobs of the turns it delegated, each under its own owner, and it is the
+	 * session that must still show and stop them; this is that union.
+	 */
+	listAll(): readonly BackgroundJob[] {
+		return [...this.jobs.values()].map((entry) => entry.record)
+	}
+
+	/**
 	 * Hold work the host runs itself, so the model reads its result the way it
 	 * reads a command's: a job with an id, retained output, an exit notice and
 	 * the same owner teardown. The work is the caller's to start, report and
@@ -1595,6 +1607,13 @@ export function bindOwner(
 		 */
 		readonly monitorTimeoutCapMs?: number
 		/**
+		 * Whether a command past its timeout is kept as a job (the default) or
+		 * killed. See `BackgroundJobRegistryRef.adoptOnTimeout`; `false` is for
+		 * a turn given a registry only so a message can move its running
+		 * command, and that turn keeps the kill it had before it had one.
+		 */
+		readonly adoptOnTimeout?: boolean
+		/**
 		 * Be told that this binding started a monitor. The turn passes its own
 		 * recorder here when the monitor belongs to the turn itself, which is
 		 * what makes the turn stay open for it; a session-owned monitor is not
@@ -1727,6 +1746,7 @@ export function bindOwner(
 			command: string
 			background: (reason: ForegroundHandoffReason) => boolean
 		}) => registry.registerForeground(owner, entry),
+		...(defaults.adoptOnTimeout === false ? { adoptOnTimeout: false } : {}),
 		get: (id: string) => mine(id),
 		awaitStarted: (id: string) => {
 			mine(id)

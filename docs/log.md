@@ -1,6 +1,8 @@
 # Documentation update log
 
 ## 2026-12-05
+- **Update** [Delegated work](cli/delegated-work.md): a message to a running agent moves that agent's open foreground command to the background as a job instead of waiting for it to return, so the agent reads the message at its next turn; the reply says the command was moved, not stopped. A moved command stays a job of the session, listed and stoppable with its other shells, and its exit is announced; the page also says when the hand-over cannot happen. `.changeset/hand-over-command-for-a-message.md`.
+- **Update** [The bash tool](sdk/bash-tool.md#moving-a-running-command-to-the-background): the message reason for hand-over also covers a delegated child, whose turn carries the host's job registry under an owner of its own. A turn can keep the kill on a deadline while still offering the hand-over (`backgroundJobAdoptOnTimeout: false`), which is how a delegated child is wired, so its timeout behaviour is unchanged.
 
 - **Update** [Releasing](cli/releasing.md#how-ci-feeds-a-release): CI is a light gate on ready pull requests (drafts run nothing), the full tier runs on the merge queue and is the only run that leaves a validated-tree record, Desktop e2e runs after merge and nightly, and a nightly workflow runs the full suites on `main`; `release.yml` stays the publish gate.
 - **Update** [Permission layers](cli/permission-layers.md): the send floor lets `bash -n script.sh` and inline interpreter code whose child commands are literals through; code that builds the command at run time, clears the session marker or detaches is still refused. `.changeset/cli-send-floor-parse-only-and-literal-children.md`.
