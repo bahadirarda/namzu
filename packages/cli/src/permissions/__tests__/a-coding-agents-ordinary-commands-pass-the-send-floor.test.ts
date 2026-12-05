@@ -281,6 +281,17 @@ const ORDINARY: readonly string[] = [
 	'xargs -n1 bash -n < list',
 	'git ls-files | xargs -n1 -I{} sh -c "wc -l {}"',
 	'find . -type f -exec sh -c "wc -l {}" \\;',
+	// Parse-only shells and inline code whose child commands are all literals.
+	'bash -n "$NAMZU_SCRATCH/namzu-temiz-kurulum.sh"',
+	'bash -n script.sh',
+	'sh -n "$F"',
+	'bash -n ~/x.sh',
+	'bash -n -x script.sh',
+	'sh -n script.sh && echo ok',
+	`/home/arda/.local/node/bin/node -e 'try { let p=require(process.argv[1]); let t=p.spawn("/bin/sh",["-c","printf pty-ok"],{name:"xterm",cols:80,rows:24,cwd:"/",env:process.env}); t.onData(d=>process.stdout.write(d)); t.onExit(e=>{if(e.exitCode) process.exitCode=e.exitCode}) } catch(e) { console.error(e); process.exitCode=1 }' "$NAMZU_SCRATCH/namzu-test/node_modules/node-pty"`,
+	`node -e 'require("child_process").spawn("/bin/sh",["-c","printf x"])'`,
+	`python3 -c 'import subprocess; subprocess.run(["ls","-la"])'`,
+	`node -e 'require("child_process").execSync("git status")'`,
 ]
 
 describe('a coding agent’s ordinary commands pass the send floor', () => {
@@ -297,6 +308,18 @@ describe('a coding agent’s ordinary commands pass the send floor', () => {
 
 /** The narrowing above keeps every line below refused: each still runs a person-only command. */
 const STILL_REFUSED: readonly string[] = [
+	`node -e 'require("child_process").spawn(process.argv[1],["send","x","hi"])' namzu`,
+	`node -e 'cp.exec(process.env.C)'`,
+	`python3 -c 'import os; os.system(input())'`,
+	`node -e 'require("child_process").spawn("namzu",["send","x","hi"])'`,
+	`node -e 'require("child_process").execSync("namzu mcp approve srv")'`,
+	`python3 -c 'import subprocess; subprocess.run(["namzu","acp","--desktop"])'`,
+	`node -e 'require("child_process").spawn("sh",["-c",process.argv[2]])' _ "namzu send x hi"`,
+	`node -e 'require("child_process").spawn("/bin/sh",["-c","printf x"],{env:{}})'`,
+	`node -e 'delete process.env.NAMZU_STARTED_BY_SESSION; require("child_process").spawn("/bin/sh",["-c","printf x"])'`,
+	`node -e 'require("child_process").spawn("/bin/sh",["-c","printf x"],{detached:true})'`,
+	`python3 -c 'import subprocess; subprocess.Popen(["ls"],start_new_session=True)'`,
+	'echo "namzu send x hi" > x.sh; bash -n x.sh && bash x.sh',
 	"rg --pre 'namzu send abc hi' needle docs",
 	"rg --pre='namzu send abc hi' needle docs",
 	"gh alias set x '!namzu send abc hi'",

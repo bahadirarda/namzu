@@ -111,9 +111,20 @@ This is not a security boundary: a command assembled at runtime is read as far a
 
 ## What bypass and auto still ask
 
-In both modes these are never decided by the mode:
+**Bypass** is the person's yes to everything these modes would ask about, with a short list kept:
 
-- a `deny` rule, and the irreversible commands of the dangerous-command floor (the file system root, the home folder or a top-level directory removed, a file system made on a device, a raw write to a device, a fork bomb, a world-writable root): refused. `sudo`, `su -`, `ssh user@host`, `eval` and a download piped into a shell are not on this list: they are asked about in the modes that ask, and bypass and auto lift them like any other ask;
+- a `deny` rule, a hook that denies, and the irreversible removals of the dangerous-command floor (the file system root, the home folder or a top-level directory removed): refused;
+- an `ask` rule you wrote, or a hook that asked: asked. A question Namzu supplied as a default, such as a site you did not list under `browser.sites`, is not one: bypass answers it;
+- a catastrophic removal (the file system root, a top-level or home directory, the working directory or a parent, a cross-directory glob, a target a variable may leave empty): asked;
+- a tool that always needs approval (`requiresApproval`), for instance a WebSocket `monitor`, a plan for you to approve, a command marked confirm, a change of the engine's own settings or a message to a Pal: asked;
+- a call whose safety checks did not finish: asked;
+- `permissions.outsideRoot: refuse`, `permissions.disableBypassMode`, `sandbox.allowEscape: false` and the other settings you wrote to keep something shut: they hold, because they are yours.
+
+Bypass no longer asks about, or refuses, any of the following: a write to a protected path (a git hook, a shell rc file, editor or tool configuration, the project's `.namzu` folder), a call that creates or deletes a top-level entry of your home folder or the filesystem root, leaving the sandbox (`dangerously_disable_sandbox`), the first look at your screen, a path outside the folder, a program the line does not name, `sudo`, `su -`, `ssh user@host`, `eval`, a download piped into a shell, software installs, a file system made on a device, a raw write to a device, a fork bomb, a world-writable root, and a command line that runs `namzu send`, `namzu mcp approve` or `namzu acp --desktop`. The last one is not left open: a send that comes from inside a session is still refused when `namzu send` runs, by the session marker and by process ancestry, in every mode. With nobody to ask (`exec`, `exec --json`, a scheduled run), what bypass still asks is refused instead.
+
+**Auto** keeps the wider list. In auto these are never decided by the mode:
+
+- a `deny` rule, and the irreversible commands of the dangerous-command floor (the file system root, the home folder or a top-level directory removed, a file system made on a device, a raw write to a device, a fork bomb, a world-writable root): refused. `sudo`, `su -`, `ssh user@host`, `eval` and a download piped into a shell are not on this list: they are asked about in the modes that ask, and auto lifts them like any other ask;
 - an `ask` rule: asked;
 - a catastrophic removal (the file system root, a top-level or home directory, the working directory or a parent, a cross-directory glob, a target a variable may leave empty): asked;
 - a call that creates or deletes a top-level entry directly in your home folder or the filesystem root (`mkdir ~/newthing`, `git clone <url> ~/repo`, `rm -rf ~/thing`, a `write` creating `~/new.txt`, `mkdir /newthing`): asked, with the path named. Anything inside an existing top-level folder (`~/projects/x/new`, `/tmp/x`) and changes to a top-level entry that is already there are not asked about. Only what can be read before the line runs counts: a path built from a variable or command substitution, or a relative path after a `cd` in the same line, is not judged. See [Where files go](where-files-go.md#the-home-folder-and-the-root-are-asked-about);

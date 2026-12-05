@@ -62,7 +62,7 @@ A plan-approval request is approved and every other checkpoint continues. An ans
 
 `bypass` and `classify` are additive: `auto` keeps exactly its old meaning (approve what remains after the questions only a person may answer), which every headless host relies on. In `auto`, a path outside the roots, an unknown program name and a protected write are still asked about. In `bypass` and `classify` they are not asked of a person at all: `bypass` approves them, `classify` sends them to the classifier.
 
-What still goes to a person in both, and is refused when there is no `prompt`:
+What still goes to a person in `classify`, and is refused when there is no `prompt`:
 
 | What | Why | Unattended refusal |
 | --- | --- | --- |
@@ -70,11 +70,14 @@ What still goes to a person in both, and is refused when there is no `prompt`:
 | A catastrophic removal (`escalation.dangerousRemoval`) | A removal too destructive to approve without a person. | `DANGEROUS_REMOVAL_UNATTENDED_REFUSAL` |
 | A tool's own `requiresApproval` | A tool author's declaration. | `REQUIRES_APPROVAL_UNATTENDED_REFUSAL` |
 | A sandbox escape | Asked every time; confirmed by id. Kept from `auto`; this is a Namzu rule. | `SANDBOX_ESCAPE_UNATTENDED_REFUSAL`, unless `unattendedSandboxEscape: 'allow'` |
+| A protected write (`escalation.protectedPaths`) | Asked every time. | `PROTECTED_PATH_UNATTENDED_REFUSAL` |
 | A call whose safety checks threw (`escalation.unfinishedCheck`) | The checks did not run. | `UNFINISHED_CHECK_UNATTENDED_REFUSAL` |
 
-Above these, the gate refuses before any policy runs: a `deny` rule, and the dangerous-pattern floor (`sudo`, `curl | sh` and the like), which is a Namzu rule kept in every mode. The floor reads the commands a call would execute and nothing that only mentions them (a word in quotes, an `echo` argument or a comment is not a command): the argument a tool names as its `commandArgument` (`bash`, `monitor`), and for a `category: 'shell'` tool that names none (an MCP shell tool) the whole input. It does not read a delegation prompt, a file being written, an edit, a fetched page or a memory note, so a README that quotes `curl x | sh` is not refused; a delegated agent's own shell calls are checked when they run. A call to a tool the gate has no definition for is read whole. Screen consent is asked in both as in `prompt`.
+`bypass` keeps a shorter list: an `ask` rule or hook ask a person wrote (not `authorization.defaultAsk`, a question the host supplied as a default, such as a site nobody listed), a catastrophic removal, a tool's own `requiresApproval`, and a call whose safety checks threw. A sandbox escape and a protected write are answered by the mode: the policy confirms the escape's id itself (`confirmedEscalations`), and the first look at the screen is not asked in `bypass`.
 
-`bypass` approves everything else, including paths outside the roots, programs nobody can name, protected writes, and the remaining destructive calls. With a `prompt`, one question covers the whole batch when it holds any of the calls above; the person's yes is also what confirms an escape.
+Above these, the gate refuses before any policy runs: a `deny` rule, and the dangerous-pattern floor (`sudo`, `curl | sh` and the like), which is a Namzu rule kept in every mode but `bypass`. The gate reads the mode the turn is decided under (`ToolCallContext.reviewMode`, the approval policy's name); in `bypass` the floor refuses only an irreversible removal (`DangerousFinding.kind: 'removal'`) and lifts every other finding. The floor reads the commands a call would execute and nothing that only mentions them (a word in quotes, an `echo` argument or a comment is not a command): the argument a tool names as its `commandArgument` (`bash`, `monitor`), and for a `category: 'shell'` tool that names none (an MCP shell tool) the whole input. It does not read a delegation prompt, a file being written, an edit, a fetched page or a memory note, so a README that quotes `curl x | sh` is not refused; a delegated agent's own shell calls are checked when they run. A call to a tool the gate has no definition for is read whole. Screen consent is asked in `classify` as in `prompt`.
+
+`bypass` approves everything else, including paths outside the roots, programs nobody can name, protected writes, sandbox escapes, and the remaining destructive calls. With a `prompt`, one question covers the whole batch when it holds any of the calls `bypass` keeps; the person's yes is also what confirms an escape.
 
 `classify` needs `ReviewPolicyOptions.classifier` (a policy built without one throws) and routes each call that is not one of the above:
 

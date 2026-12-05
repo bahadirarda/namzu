@@ -320,6 +320,12 @@ export interface ToolCallSummary {
 		 */
 		askRule?: true
 		/**
+		 * The review came from a default the host supplied when the person wrote no
+		 * rule for the call (`ArgumentPattern.fallback`), so it is an {@link askRule}
+		 * only for the modes that keep every question; `bypass` lifts it.
+		 */
+		defaultAsk?: true
+		/**
 		 * The dangerous-command floor found that this call brings software onto the machine
 		 * and runs it (an install, an installer, a download that is run). `prompt` and
 		 * `accept-edits` ask about it every time: no remembered "approve all", rule, grant or

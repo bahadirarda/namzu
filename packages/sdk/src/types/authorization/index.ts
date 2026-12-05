@@ -104,6 +104,13 @@ export type AuthorizationRule =
 			 * before `true; git push`.
 			 */
 			decision: 'allow' | 'deny' | 'review'
+			/**
+			 * Set on a rule the host supplied as a default because the person wrote
+			 * none for the call (a site nobody listed). A `review` of such a rule is
+			 * an ordinary question, which a mode that runs without asking lifts; a
+			 * `review` the person wrote is an ask rule, which no mode lifts.
+			 */
+			fallback?: boolean
 	  }
 	| { type: 'allow_by_tier'; tiers: string[] }
 	| {
@@ -155,6 +162,12 @@ export interface AuthorizationPredicateCall {
 	 * is the reading that holds whichever shell runs it.
 	 */
 	readonly commandDialect: ShellDialect
+	/**
+	 * The review mode the turn is decided under, when the caller knows it. A
+	 * rule about what a person has already accepted (the mode that runs without
+	 * asking) reads it; absent, the mode is unknown and the strict reading holds.
+	 */
+	readonly reviewMode?: string
 }
 
 /** The code behind an `AuthorizationRule` of type `predicate`. */
@@ -205,6 +218,7 @@ const ArgumentPatternSchema = z.object({
 	argument: z.string().min(1),
 	pattern: z.string().max(MAX_CUSTOM_PATTERN_LENGTH),
 	decision: z.enum(['allow', 'deny', 'review']),
+	fallback: z.boolean().optional(),
 })
 const AllowByTierSchema = z.object({
 	type: z.literal('allow_by_tier'),
