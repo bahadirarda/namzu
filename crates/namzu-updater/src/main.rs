@@ -1,0 +1,74 @@
+//! `namzu-updater`: swaps a staged Namzu Desktop copy into place after the app
+//! has quit. Exit codes: 0 done (or not applied and said so in
+//! `update-result.json`), 1 rolled back, 2 left for the installer, 3 another
+//! updater is running, 64 bad command line.
+
+// Only the Windows run writes a log; the pruning rule is tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod log;
+#[cfg(windows)]
+mod win;
+
+use std::process::ExitCode;
+
+use namzu_updater_core::args::{self, Command};
+use namzu_updater_core::fs::{RealFs, Sleeper};
+use namzu_updater_core::message::result_path;
+use namzu_updater_core::{PROTOCOL, fs::Fs, gc, swap};
+
+/// Sleeps for real; the core only ever asks through [`Sleeper`].
+pub struct RealSleeper;
+
+impl Sleeper for RealSleeper {
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match args::parse(&argv) {
+        Ok(Command::Selftest) => {
+            println!("{PROTOCOL}");
+            ExitCode::SUCCESS
+        }
+        Ok(Command::Gc { install, version }) => {
+            let report = gc::collect(&mut RealFs, &install, &version);
+            println!(
+                "removed {} skipped {}",
+                report.removed.len(),
+                report.skipped.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(Command::Recover { install, user_data }) => recover(&install, user_data.as_deref()),
+        Ok(Command::Update(update)) => run_update(update),
+        Err(e) => {
+            eprintln!("namzu-updater: {e}");
+            ExitCode::from(64)
+        }
+    }
+}
+
+fn recover(install: &str, user_data: Option<&str>) -> ExitCode {
+    let mut fs = RealFs;
+    let done = swap::recover(&mut fs, &mut RealSleeper, install);
+    println!("{:?}", done.recovery);
+    if let (Some(result), Some(dir)) = (done.result, user_data) {
+        if let Ok(json) = serde_json::to_string(&result) {
+            let _ = fs.write(&result_path(dir), &json);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(windows)]
+fn run_update(update: args::UpdateArgs) -> ExitCode {
+    win::run_update(update)
+}
+
+#[cfg(not(windows))]
+fn run_update(_update: args::UpdateArgs) -> ExitCode {
+    eprintln!("namzu-updater: the update itself runs on Windows only");
+    ExitCode::from(2)
+}

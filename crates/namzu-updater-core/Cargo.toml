@@ -1,0 +1,13 @@
+[package]
+name = "namzu-updater-core"
+description = "The parts of the namzu-updater helper that do not touch Windows: the rename plan, rollback and recovery decisions, path rules, the state file, the command line and the messages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

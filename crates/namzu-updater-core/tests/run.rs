@@ -1,0 +1,250 @@
+//! The whole update over a scripted Host: the order of the steps, what each
+//! failure leaves, and that the old app is started again when the update is not.
+
+use std::collections::BTreeMap;
+
+use namzu_updater_core::args::UpdateArgs;
+use namzu_updater_core::fs::{ALWAYS, Fs, MemFs, Sleeper};
+use namzu_updater_core::message::{Failure, Phase, ResultFile, ResultKind, result_path};
+use namzu_updater_core::run::{Host, Proc, RunOutcome, run};
+
+#[derive(Default)]
+struct Script {
+    now: u64,
+    /// pid -> the time it ends on its own; `u64::MAX` never ends on its own.
+    ends_at: BTreeMap<u32, u64>,
+    /// pids that survive TerminateProcess.
+    unkillable: Vec<u32>,
+    helpers: Vec<Proc>,
+    launches: Vec<String>,
+    launch_fails: bool,
+    /// How long the launched app lives; `None` forever.
+    new_app_lives_ms: Option<u64>,
+    launched_at: u64,
+    terminated: Vec<u32>,
+    phases: Vec<Phase>,
+    log: Vec<String>,
+    versions: Vec<String>,
+}
+
+impl Sleeper for Script {
+    fn sleep_ms(&mut self, ms: u64) {
+        self.now += ms;
+    }
+}
+
+impl Host for Script {
+    fn now_ms(&mut self) -> u64 {
+        self.now
+    }
+    fn progress(&mut self, phase: Phase) {
+        self.phases.push(phase);
+    }
+    fn log(&mut self, line: &str) {
+        self.log.push(line.to_string());
+    }
+    fn alive(&mut self, pid: u32) -> bool {
+        self.ends_at.get(&pid).is_some_and(|t| self.now < *t)
+    }
+    fn processes_in(&mut self, _dir: &str) -> Vec<Proc> {
+        let now = self.now;
+        let ends = self.ends_at.clone();
+        self.helpers
+            .iter()
+            .filter(|p| ends.get(&p.pid).is_some_and(|t| now < *t))
+            .cloned()
+            .collect()
+    }
+    fn terminate(&mut self, pid: u32) {
+        self.terminated.push(pid);
+        if !self.unkillable.contains(&pid) {
+            self.ends_at.insert(pid, 0);
+        }
+    }
+    fn launch(&mut self, exe: &str, _dir: &str, _args: &[String]) -> Result<u32, String> {
+        self.launches.push(exe.to_string());
+        if self.launch_fails {
+            return Err("refused".to_string());
+        }
+        self.launched_at = self.now;
+        Ok(9000)
+    }
+    fn launched_alive(&mut self, _pid: u32) -> bool {
+        self.new_app_lives_ms
+            .is_none_or(|lives| self.now < self.launched_at + lives)
+    }
+    fn record_version(&mut self, _install: &str, version: &str) {
+        self.versions.push(version.to_string());
+    }
+}
+
+const INSTALL: &str = "/p/Namzu";
+const STAGED: &str = "/p/Namzu.update-2.0.0";
+
+fn args() -> UpdateArgs {
+    UpdateArgs {
+        install: INSTALL.into(),
+        staged: STAGED.into(),
+        version: "2.0.0".into(),
+        pid: 100,
+        log: "/l/updater.log".into(),
+        user_data: "/u".into(),
+        relaunch_args: vec![],
+    }
+}
+
+fn host() -> Script {
+    let mut h = Script::default();
+    // The app quits one second after the helper starts.
+    h.ends_at.insert(100, 1_000);
+    h
+}
+
+fn tree() -> MemFs {
+    MemFs::new().app(INSTALL).app(STAGED)
+}
+
+fn result_of(fs: &MemFs) -> Option<ResultFile> {
+    fs.read_to_string(&result_path("/u"))
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+#[test]
+fn a_clean_update() {
+    let (mut fs, mut h) = (tree(), host());
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated);
+    assert_eq!(
+        h.phases,
+        [
+            Phase::Starting,
+            Phase::Closing,
+            Phase::Swapping,
+            Phase::Checking,
+            Phase::Launching
+        ]
+    );
+    assert_eq!(h.launches, ["/p/Namzu/Namzu.exe"]);
+    assert_eq!(h.versions, ["2.0.0"]);
+    assert!(fs.exists("/p/Namzu.old-2.0.0/Namzu.exe"));
+    assert!(result_of(&fs).is_none(), "success leaves no line to show");
+    for step in [
+        "step=wait",
+        "step=swap",
+        "step=verify",
+        "step=launch",
+        "done total=",
+    ] {
+        assert!(
+            h.log.iter().any(|l| l.contains(step)),
+            "{step} in {:?}",
+            h.log
+        );
+    }
+}
+
+#[test]
+fn it_waits_for_the_app_and_helpers_to_end() {
+    let (mut fs, mut h) = (tree(), host());
+    h.helpers.push(Proc {
+        pid: 200,
+        name: "node.exe".into(),
+    });
+    h.ends_at.insert(200, 6_000);
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated);
+    assert!(h.terminated.is_empty(), "it ended inside the grace period");
+    assert!(h.now >= 6_000);
+}
+
+#[test]
+fn a_straggler_is_ended_after_the_grace_period() {
+    let (mut fs, mut h) = (tree(), host());
+    h.helpers.push(Proc {
+        pid: 200,
+        name: "node.exe".into(),
+    });
+    h.ends_at.insert(200, u64::MAX);
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated);
+    assert_eq!(h.terminated, [200]);
+}
+
+#[test]
+fn a_process_that_will_not_end_leaves_the_folder_alone_and_the_old_app_starts() {
+    let (mut fs, mut h) = (tree(), host());
+    h.helpers.push(Proc {
+        pid: 200,
+        name: "node.exe".into(),
+    });
+    h.ends_at.insert(200, u64::MAX);
+    h.unkillable.push(200);
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(
+        out,
+        RunOutcome::NotApplied(Failure::ProcessWontExit("node.exe".into()))
+    );
+    assert!(fs.rename_log.is_empty(), "nothing was renamed");
+    assert_eq!(
+        h.launches,
+        ["/p/Namzu/Namzu.exe"],
+        "the old app starts again"
+    );
+    assert!(h.now <= 30_000 + 1_000, "the wait is bounded: {}", h.now);
+    assert_eq!(result_of(&fs).unwrap().kind, ResultKind::NotApplied);
+}
+
+#[test]
+fn an_incomplete_staged_copy_is_not_applied() {
+    let mut fs = MemFs::new().app(INSTALL).dir(STAGED);
+    let mut h = host();
+    let out = run(&mut fs, &mut h, &args());
+    assert!(matches!(
+        out,
+        RunOutcome::NotApplied(Failure::StagedIncomplete(_))
+    ));
+    assert!(fs.rename_log.is_empty());
+    assert_eq!(h.launches.len(), 1);
+}
+
+#[test]
+fn refused_paths_are_not_applied() {
+    let (mut fs, mut h) = (tree(), host());
+    let mut a = args();
+    a.staged = "D:/other/Namzu.update-2.0.0".into();
+    let out = run(&mut fs, &mut h, &a);
+    assert!(matches!(out, RunOutcome::NotApplied(Failure::BadPaths(_))));
+}
+
+#[test]
+fn a_locked_folder_rolls_back_and_the_old_app_starts() {
+    let (mut fs, mut h) = (tree().busy(STAGED, ALWAYS), host());
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::RolledBack(Failure::PutInPlaceFailed));
+    assert!(fs.exists("/p/Namzu/Namzu.exe"));
+    assert_eq!(h.launches.len(), 1);
+    let shown = result_of(&fs).unwrap();
+    assert_eq!(shown.kind, ResultKind::RolledBack);
+    assert!(shown.message.contains("previous version was restored"));
+}
+
+#[test]
+fn a_new_app_that_dies_within_the_grace_period_is_rolled_back() {
+    let (mut fs, mut h) = (tree(), host());
+    h.new_app_lives_ms = Some(500);
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::RolledBack(Failure::NewAppDied));
+    assert_eq!(h.launches.len(), 2, "the new app, then the old one");
+    assert!(fs.exists("/p/Namzu.failed-2.0.0"));
+    assert!(fs.exists("/p/Namzu/Namzu.exe"));
+    assert_eq!(result_of(&fs).unwrap().message, Failure::NewAppDied.text());
+}
+
+#[test]
+fn a_new_app_that_cannot_start_is_rolled_back() {
+    let (mut fs, mut h) = (tree(), host());
+    h.launch_fails = true;
+    let out = run(&mut fs, &mut h, &args());
+    // The launch fails for the new copy and again for the old one.
+    assert_eq!(out, RunOutcome::RolledBack(Failure::NewAppDied));
+}
