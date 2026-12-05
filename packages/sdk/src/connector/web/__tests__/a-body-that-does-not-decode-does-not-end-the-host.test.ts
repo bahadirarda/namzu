@@ -31,11 +31,14 @@ describe('a server whose compressed body is corrupt', () => {
 		})
 	}
 
-	for (const status of [100, 199, 600, 999]) {
+	// A 1xx is an interim answer: the HTTP client waits past it for the final status, and
+	// a server that never sends one is ended by the fetch deadline, so only final statuses
+	// outside the range are read here.
+	for (const status of [600, 999]) {
 		it(`status ${status} comes back as data`, async () => {
 			process.on('uncaughtException', onUncaught)
 			const server = createServer((_req, res) => {
-				res.writeHead(status === 100 ? 200 : status, { 'content-type': 'text/plain' })
+				res.writeHead(status, { 'content-type': 'text/plain' })
 				res.end('x')
 			})
 			servers.push(server)
@@ -44,7 +47,7 @@ describe('a server whose compressed body is corrupt', () => {
 			const response = await pinnedFetch(new URL(`http://range.invalid:${port}/`), {}, [
 				'127.0.0.1',
 			])
-			expect(response.status).toBe(status === 100 ? 200 : status)
+			expect(response.status).toBe(status)
 			expect(uncaught).toEqual([])
 		})
 	}

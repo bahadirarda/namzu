@@ -73,15 +73,23 @@ export async function createNewProject(deps: NewProjectDeps): Promise<string> {
 	for (let n = 1; n <= SUFFIX_LIMIT; n++) {
 		const path = join(parent, n === 1 ? NEW_PROJECT_NAME : `${NEW_PROJECT_NAME} ${n}`)
 		if (claimed.has(path)) continue
+		// Claimed before the first await: a create running at the same moment must not see
+		// this folder as an empty leftover and take it too.
+		claimed.add(path)
 		try {
 			await make(path, { recursive: false })
 		} catch (failure) {
-			if ((failure as NodeJS.ErrnoException).code !== 'EEXIST') throw failure
+			if ((failure as NodeJS.ErrnoException).code !== 'EEXIST') {
+				claimed.delete(path)
+				throw failure
+			}
 			// A leftover from a create that never registered its project is taken over, so the
 			// numbering heals. A folder with anything else in it is skipped, as before.
-			if (!(await isLeftover(path))) continue
+			if (!(await isLeftover(path))) {
+				claimed.delete(path)
+				continue
+			}
 		}
-		claimed.add(path)
 		try {
 			await (deps.git ?? gitInit)(path)
 		} catch {
