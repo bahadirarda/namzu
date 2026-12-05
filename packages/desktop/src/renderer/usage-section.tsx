@@ -125,8 +125,8 @@ export function UsageSection({ control }: { control: UsageLimitsControl | undefi
 			{/* A page with nothing on it reads as broken: say plainly what would make something appear. */}
 			{model && model.sections.length === 0 && (
 				<p className="settings-note">
-					Nothing to show yet. Sign in to a subscription, or add an API key, and its usage
-					appears here.
+					Nothing to show yet. Sign in to a subscription, or add an API key, and its usage appears
+					here.
 				</p>
 			)}
 			{model?.sections.map((section) => (

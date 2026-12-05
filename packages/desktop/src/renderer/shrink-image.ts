@@ -1,8 +1,8 @@
 import {
 	IMAGE_MANY_SIDE,
-	MAX_ATTACHMENT_BYTES,
 	IMAGE_SHRINK_BYTES,
 	IMAGE_SHRINK_SIDE,
+	MAX_ATTACHMENT_BYTES,
 } from '../shared/attachment-limits.js'
 
 /** Long sides tried in turn, each at these qualities, then a last small step. */
