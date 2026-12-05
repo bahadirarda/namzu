@@ -1,4 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
+import { Plus } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { InstalledSkillsView } from '../shared/config-lists-protocol.js'
 import {
@@ -45,6 +46,7 @@ import {
 } from '../shared/config-settings-values.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import type { ApprovalRuleDraft } from './approval-card-model.js'
+import { DialogField, SettingsDialog } from './settings-dialog.js'
 import { Switch } from './settings-row.js'
 import { NEW_SKILL_EVENT, SKILLS_CHANGED_EVENT } from './skill-create.js'
 import { Button } from './ui/button.js'
@@ -251,7 +253,7 @@ export function LevelsEditor({
 	)
 }
 
-/** Words typed one per entry, each with Remove. */
+/** Words typed one per entry, each with Remove, and an Add button that opens a dialog for the next one. */
 export function ListEditor({
 	label,
 	itemLabel,
@@ -260,6 +262,8 @@ export function ListEditor({
 	disabled,
 	itemText,
 	sentences,
+	inlineAdd,
+	error,
 	onChange,
 	onPending,
 }: {
@@ -272,20 +276,45 @@ export function ListEditor({
 	itemText?: (item: string) => string
 	/** The entries are sentences, not tools, paths or ids: they read in the row's own type, not monospace. */
 	sentences?: boolean
+	/** The box stays in place instead of opening a dialog: for a list that is already inside one. */
+	inlineAdd?: boolean
+	/** Why the engine refused the last change, shown in the dialog. */
+	error?: string | undefined
 	onChange: (next: string[]) => Promise<boolean | undefined> | undefined
 	/** Told what is typed and not yet added, so a form can ask for it to be added or cleared. */
 	onPending?: (text: string) => void
 }) {
 	const [draft, setDraftText] = useState('')
+	const [adding, setAdding] = useState(false)
+	const [busy, setBusy] = useState(false)
+	const [refused, setRefused] = useState(false)
+	const opener = useRef<HTMLButtonElement>(null)
 	const setDraft = (text: string) => {
 		setDraftText(text)
 		onPending?.(text)
 	}
-	const add = async () => {
+	const add = async (): Promise<boolean> => {
 		const word = draft.trim()
-		if (word === '') return
-		if (items.includes(word)) return setDraft('')
-		if ((await onChange([...items, word])) !== false) setDraft('')
+		if (word === '') return false
+		if (items.includes(word)) {
+			setDraft('')
+			return true
+		}
+		if ((await onChange([...items, word])) !== false) {
+			setDraft('')
+			return true
+		}
+		return false
+	}
+	const submitDialog = async () => {
+		setBusy(true)
+		setRefused(false)
+		try {
+			if (await add()) setAdding(false)
+			else setRefused(true)
+		} finally {
+			setBusy(false)
+		}
 	}
 	return (
 		<div className="settings-config-list">
@@ -313,37 +342,88 @@ export function ListEditor({
 					))}
 				</ul>
 			)}
-			<div className="settings-config-add">
-				<span className="settings-config-add-name">
-					<input
-						type="text"
-						className="settings-config-input"
-						aria-label={`Add ${itemLabel}`}
-						value={draft}
-						placeholder={placeholder ?? ''}
-						disabled={disabled}
-						spellCheck={false}
-						onChange={(event) => setDraft(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === 'Enter') {
-								// Inside a form, Enter adds the entry; it must not also submit the form.
-								event.preventDefault()
-								void add()
-							}
-						}}
-					/>
-				</span>
-				<span className="settings-config-field">
+			{inlineAdd ? (
+				<div className="settings-config-add">
+					<span className="settings-config-add-name">
+						<input
+							type="text"
+							className="settings-config-input"
+							aria-label={`Add ${itemLabel}`}
+							value={draft}
+							placeholder={placeholder ?? ''}
+							disabled={disabled}
+							spellCheck={false}
+							onChange={(event) => setDraft(event.target.value)}
+							onKeyDown={(event) => {
+								if (event.key === 'Enter') {
+									// Inside a form, Enter adds the entry; it must not also submit the form.
+									event.preventDefault()
+									void add()
+								}
+							}}
+						/>
+					</span>
+					<span className="settings-config-field">
+						<Button
+							variant="outline"
+							size="xs"
+							disabled={disabled || draft.trim() === ''}
+							onClick={() => void add()}
+						>
+							Add
+						</Button>
+					</span>
+				</div>
+			) : (
+				<div className="settings-config-add-button">
 					<Button
+						ref={opener}
 						variant="outline"
 						size="xs"
-						disabled={disabled || draft.trim() === ''}
-						onClick={() => void add()}
+						disabled={disabled}
+						aria-label={`Add ${itemLabel}`}
+						onClick={() => {
+							setDraft('')
+							setRefused(false)
+							setAdding(true)
+						}}
 					>
-						Add
+						<Plus aria-hidden="true" />
+						Add {itemLabel}
 					</Button>
-				</span>
-			</div>
+				</div>
+			)}
+			{adding && (
+				<SettingsDialog
+					name="list-item"
+					title={`Add ${itemLabel}`}
+					description={`Add one ${itemLabel} to ${label.toLowerCase()}.`}
+					submitLabel="Add"
+					busy={busy}
+					canSubmit={draft.trim() !== ''}
+					error={refused ? (error ?? 'The change was not saved.') : undefined}
+					onSubmit={() => void submitDialog()}
+					onCancel={() => {
+						setDraft('')
+						setAdding(false)
+					}}
+					returnFocus={() => opener.current}
+				>
+					<DialogField label={`New ${itemLabel}`}>
+						<input
+							type="text"
+							className="settings-config-input"
+							value={draft}
+							placeholder={placeholder ?? ''}
+							spellCheck={false}
+							onChange={(event) => {
+								setRefused(false)
+								setDraft(event.target.value)
+							}}
+						/>
+					</DialogField>
+				</SettingsDialog>
+			)}
 		</div>
 	)
 }
@@ -607,6 +687,7 @@ export function TypedList({
 			items={items}
 			// Names of apps are words, not paths or ids: they read in the row's own type.
 			sentences={control.itemLabel === 'app'}
+			error={config.errors[descriptor.path]}
 			onChange={(next) => config.change(descriptor.path, next)}
 		/>
 	)
@@ -670,6 +751,7 @@ export function ScreensEditor({
 					placeholder={control.passthrough.placeholder}
 					items={tools}
 					disabled={!names.includes(screen)}
+					error={config.errors[descriptor.path]}
 					onChange={(next) => save(names, next)}
 				/>
 			</div>
@@ -1123,6 +1205,9 @@ export function PermissionRulesEditor({
 	const [pattern, setPattern] = useState('')
 	const [effect, setEffect] = useState('ask')
 	const [local, setLocal] = useState('')
+	const [adding, setAdding] = useState(false)
+	const [busy, setBusy] = useState(false)
+	const opener = useRef<HTMLButtonElement>(null)
 	const save = async (next: typeof rows): Promise<boolean> => {
 		const built = permissionRulesTable(next)
 		if ('error' in built) {
@@ -1136,9 +1221,15 @@ export function PermissionRulesEditor({
 		)
 	}
 	const add = async () => {
-		if (await save([...rows, { tool, pattern, effect }])) {
-			setTool('')
-			setPattern('')
+		setBusy(true)
+		try {
+			if (await save([...rows, { tool, pattern, effect }])) {
+				setTool('')
+				setPattern('')
+				setAdding(false)
+			}
+		} finally {
+			setBusy(false)
 		}
 	}
 	return (
@@ -1160,59 +1251,75 @@ export function PermissionRulesEditor({
 					))}
 				</ul>
 			)}
-			{/* The add line is the next row of the table: the same left edge, and the answer and button
-			    in the columns the rows above use. */}
-			<div className="settings-config-add">
-				<span className="settings-config-add-name">
-					<input
-						type="text"
-						className="settings-config-input"
-						aria-label="Add a rule: tool"
-						value={tool}
-						placeholder="Tool, such as bash"
-						spellCheck={false}
-						onChange={(event) => setTool(event.target.value)}
-					/>
-					<input
-						type="text"
-						className="settings-config-input"
-						aria-label="Add a rule: pattern"
-						value={pattern}
-						placeholder="Pattern, or empty for every call"
-						spellCheck={false}
-						onChange={(event) => setPattern(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === 'Enter') {
-								event.preventDefault()
-								void add()
-							}
-						}}
-					/>
-				</span>
-				<span className="settings-config-field">
-					<select
-						className="settings-config-input settings-config-answer"
-						aria-label="Add a rule: answer"
-						value={effect}
-						onChange={(event) => setEffect(event.target.value)}
-					>
-						{control.effects.map((option) => (
-							<option key={option.value} value={option.value}>
-								{option.label}
-							</option>
-						))}
-					</select>
-					<Button
-						variant="outline"
-						size="xs"
-						disabled={tool.trim() === ''}
-						onClick={() => void add()}
-					>
-						Add
-					</Button>
-				</span>
+			<div className="settings-config-add-button">
+				<Button
+					ref={opener}
+					variant="outline"
+					size="xs"
+					onClick={() => {
+						setLocal('')
+						setAdding(true)
+					}}
+				>
+					<Plus aria-hidden="true" />
+					Add a rule
+				</Button>
 			</div>
-			<LocalError text={local} />
+			{adding && (
+				<SettingsDialog
+					name="permission-rule"
+					title="Add a rule"
+					description="A rule answers every call of a tool that matches its pattern the same way, without asking."
+					submitLabel="Add rule"
+					busy={busy}
+					canSubmit={tool.trim() !== ''}
+					error={local || config.errors[descriptor.path]}
+					onSubmit={() => void add()}
+					onCancel={() => {
+						setLocal('')
+						setAdding(false)
+					}}
+					returnFocus={() => opener.current}
+				>
+					<DialogField label="Tool">
+						<input
+							type="text"
+							className="settings-config-input"
+							aria-label="Add a rule: tool"
+							value={tool}
+							placeholder="Tool, such as bash"
+							spellCheck={false}
+							onChange={(event) => setTool(event.target.value)}
+						/>
+					</DialogField>
+					<DialogField label="Pattern" hint="Leave it empty to match every call of the tool.">
+						<input
+							type="text"
+							className="settings-config-input"
+							aria-label="Add a rule: pattern"
+							value={pattern}
+							placeholder="Pattern, or empty for every call"
+							spellCheck={false}
+							onChange={(event) => setPattern(event.target.value)}
+						/>
+					</DialogField>
+					<DialogField label="Answer">
+						<select
+							className="settings-config-input settings-config-answer"
+							aria-label="Add a rule: answer"
+							value={effect}
+							onChange={(event) => setEffect(event.target.value)}
+						>
+							{control.effects.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</DialogField>
+				</SettingsDialog>
+			)}
+			<LocalError text={adding ? '' : local} />
 		</div>
 	)
 }
@@ -1357,6 +1464,9 @@ export function PermissionChecksEditor({
 	const [input, setInput] = useState('')
 	const [expect, setExpect] = useState('deny')
 	const [local, setLocal] = useState('')
+	const [adding, setAdding] = useState(false)
+	const [busy, setBusy] = useState(false)
+	const opener = useRef<HTMLButtonElement>(null)
 	const isCommand = control.commandTools.includes(tool.trim())
 	const save = (next: typeof rows) =>
 		config.change(descriptor.path, next.length === 0 ? undefined : next)
@@ -1368,9 +1478,15 @@ export function PermissionChecksEditor({
 		const built = checkInputFromText(tool, input, control.commandTools, control.commandField)
 		if ('error' in built) return setLocal(built.error)
 		setLocal('')
-		if (await save([...rows, { tool: tool.trim(), input: built.value, expect }])) {
-			setTool('')
-			setInput('')
+		setBusy(true)
+		try {
+			if (await save([...rows, { tool: tool.trim(), input: built.value, expect }])) {
+				setTool('')
+				setInput('')
+				setAdding(false)
+			}
+		} finally {
+			setBusy(false)
 		}
 	}
 	const name = (row: (typeof rows)[number]) =>
@@ -1399,59 +1515,79 @@ export function PermissionChecksEditor({
 					))}
 				</ul>
 			)}
-			<div className="settings-config-add">
-				<span className="settings-config-add-name">
-					<input
-						type="text"
-						className="settings-config-input"
-						aria-label="Add a check: tool"
-						value={tool}
-						placeholder="Tool, such as bash"
-						spellCheck={false}
-						onChange={(event) => setTool(event.target.value)}
-					/>
-					<input
-						type="text"
-						className="settings-config-input"
-						aria-label={isCommand ? 'Add a check: command' : 'Add a check: input'}
-						value={input}
-						placeholder={
-							isCommand ? 'Command, such as git status' : 'Input as JSON, such as {"path":"a.txt"}'
-						}
-						spellCheck={false}
-						onChange={(event) => setInput(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === 'Enter') {
-								event.preventDefault()
-								void add()
-							}
-						}}
-					/>
-				</span>
-				<span className="settings-config-field">
-					<select
-						className="settings-config-input settings-config-answer"
-						aria-label="Add a check: expected answer"
-						value={expect}
-						onChange={(event) => setExpect(event.target.value)}
-					>
-						{control.effects.map((option) => (
-							<option key={option.value} value={option.value}>
-								{option.label}
-							</option>
-						))}
-					</select>
-					<Button
-						variant="outline"
-						size="xs"
-						disabled={tool.trim() === ''}
-						onClick={() => void add()}
-					>
-						Add
-					</Button>
-				</span>
+			<div className="settings-config-add-button">
+				<Button
+					ref={opener}
+					variant="outline"
+					size="xs"
+					onClick={() => {
+						setLocal('')
+						setAdding(true)
+					}}
+				>
+					<Plus aria-hidden="true" />
+					Add a check
+				</Button>
 			</div>
-			<LocalError text={local} />
+			{adding && (
+				<SettingsDialog
+					name="permission-check"
+					title="Add a check"
+					description="A check runs a call through your rules and fails if the answer is not the one you expect."
+					submitLabel="Add check"
+					busy={busy}
+					canSubmit={tool.trim() !== ''}
+					error={local || config.errors[descriptor.path]}
+					onSubmit={() => void add()}
+					onCancel={() => {
+						setLocal('')
+						setAdding(false)
+					}}
+					returnFocus={() => opener.current}
+				>
+					<DialogField label="Tool">
+						<input
+							type="text"
+							className="settings-config-input"
+							aria-label="Add a check: tool"
+							value={tool}
+							placeholder="Tool, such as bash"
+							spellCheck={false}
+							onChange={(event) => setTool(event.target.value)}
+						/>
+					</DialogField>
+					<DialogField label={isCommand ? 'Command' : 'Input'}>
+						<input
+							type="text"
+							className="settings-config-input"
+							aria-label={isCommand ? 'Add a check: command' : 'Add a check: input'}
+							value={input}
+							placeholder={
+								isCommand
+									? 'Command, such as git status'
+									: 'Input as JSON, such as {"path":"a.txt"}'
+							}
+							spellCheck={false}
+							onChange={(event) => setInput(event.target.value)}
+						/>
+					</DialogField>
+					<DialogField label="Expected answer">
+						<select
+							className="settings-config-input settings-config-answer"
+							aria-label="Add a check: expected answer"
+							value={expect}
+							onChange={(event) => setExpect(event.target.value)}
+						>
+							{control.effects.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</DialogField>
+				</SettingsDialog>
+			)}
+			<LocalError text={adding ? '' : local} />
 		</div>
 	)
 }
@@ -1475,6 +1611,9 @@ export function SitesEditor({
 	const [site, setSite] = useState('')
 	const [level, setLevel] = useState('ask')
 	const [local, setLocal] = useState('')
+	const [adding, setAdding] = useState(false)
+	const [busy, setBusy] = useState(false)
+	const opener = useRef<HTMLButtonElement>(null)
 	const labelOf = (id: string) => control.levels.find((l) => l.value === id)?.label ?? id
 	const save = async (next: typeof sites, nextOther: string): Promise<boolean> => {
 		const built = sitesValue(next, nextOther)
@@ -1489,7 +1628,15 @@ export function SitesEditor({
 		)
 	}
 	const add = async () => {
-		if (await save([...sites, { site, level }], other)) setSite('')
+		setBusy(true)
+		try {
+			if (await save([...sites, { site, level }], other)) {
+				setSite('')
+				setAdding(false)
+			}
+		} finally {
+			setBusy(false)
+		}
 	}
 	return (
 		<div className="settings-config-list">
@@ -1535,48 +1682,64 @@ export function SitesEditor({
 					</span>
 				</li>
 			</ul>
-			<div className="settings-config-add">
-				<span className="settings-config-add-name">
-					<input
-						type="text"
-						className="settings-config-input"
-						aria-label="Add a site"
-						value={site}
-						placeholder="https://example.com or https://*.example.com"
-						spellCheck={false}
-						onChange={(event) => setSite(event.target.value)}
-						onKeyDown={(event) => {
-							if (event.key === 'Enter') {
-								event.preventDefault()
-								void add()
-							}
-						}}
-					/>
-				</span>
-				<span className="settings-config-field">
-					<select
-						className="settings-config-input settings-config-answer"
-						aria-label="Add a site: level"
-						value={level}
-						onChange={(event) => setLevel(event.target.value)}
-					>
-						{control.levels.map((option) => (
-							<option key={option.value} value={option.value}>
-								{option.label}
-							</option>
-						))}
-					</select>
-					<Button
-						variant="outline"
-						size="xs"
-						disabled={site.trim() === ''}
-						onClick={() => void add()}
-					>
-						Add
-					</Button>
-				</span>
+			<div className="settings-config-add-button">
+				<Button
+					ref={opener}
+					variant="outline"
+					size="xs"
+					onClick={() => {
+						setLocal('')
+						setAdding(true)
+					}}
+				>
+					<Plus aria-hidden="true" />
+					Add a site
+				</Button>
 			</div>
-			<LocalError text={local} />
+			{adding && (
+				<SettingsDialog
+					name="site"
+					title="Add a site"
+					description="Choose how the browser treats one site, or every site under a wildcard."
+					submitLabel="Add site"
+					busy={busy}
+					canSubmit={site.trim() !== ''}
+					error={local || config.errors[descriptor.path]}
+					onSubmit={() => void add()}
+					onCancel={() => {
+						setLocal('')
+						setAdding(false)
+					}}
+					returnFocus={() => opener.current}
+				>
+					<DialogField label="Site">
+						<input
+							type="text"
+							className="settings-config-input"
+							aria-label="Add a site"
+							value={site}
+							placeholder="https://example.com or https://*.example.com"
+							spellCheck={false}
+							onChange={(event) => setSite(event.target.value)}
+						/>
+					</DialogField>
+					<DialogField label="Level">
+						<select
+							className="settings-config-input settings-config-answer"
+							aria-label="Add a site: level"
+							value={level}
+							onChange={(event) => setLevel(event.target.value)}
+						>
+							{control.levels.map((option) => (
+								<option key={option.value} value={option.value}>
+									{option.label}
+								</option>
+							))}
+						</select>
+					</DialogField>
+				</SettingsDialog>
+			)}
+			<LocalError text={adding ? '' : local} />
 		</div>
 	)
 }

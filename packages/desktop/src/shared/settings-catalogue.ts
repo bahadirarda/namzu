@@ -723,7 +723,7 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		section: 'agent',
 		label: 'Instructions',
 		description:
-			'Namzu keeps these in mind in every conversation, here and in the terminal app. Clear the box to remove them.',
+			'Namzu keeps these in mind in every conversation, here and in the terminal app. Empty the text to remove them.',
 		control: panel,
 		appliesWhen: 'next-turn',
 		keywords: [

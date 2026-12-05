@@ -31,29 +31,33 @@ test("adds an endpoint in Settings and gets an answer using a model from the pic
 		await page.getByRole("navigation", { name: "Settings sections" })
 			.getByRole("button", { name: "Models", exact: true }).click();
 		const section = page.getByRole("region", { name: "Custom model endpoints" });
-		const save = section.getByRole("button", { name: "Save endpoint" });
 		const check = section.getByRole("button", { name: "Check endpoint My model server" });
-		const baseUrl = section.getByLabel("Base URL");
-		const credential = section.getByLabel("Credential (optional)", { exact: true });
+		// Owner decision (2026-12-06): Add endpoint sits on the title row and opens a dialog, so the
+		// fields and the refusal are read inside it, and the page grows nothing.
+		const adding = page.getByRole("dialog", { name: "Add endpoint" });
+		const editing = page.getByRole("dialog", { name: "Edit My model server" });
 
-		await section.getByRole("button", { name: "Add endpoint" }).click();
-		await section.getByLabel("Endpoint name").fill("My model server");
-		await baseUrl.fill(endpoint.url.replace("://", "://user:password@"));
-		await section.getByLabel("Model IDs, one per line").fill(model);
-		await save.click();
-		await expect(section.getByRole("alert")).toContainText("without credentials");
+		await page.getByRole("button", { name: "Add endpoint" }).click();
+		await expect(adding.getByLabel("Endpoint name")).toBeFocused();
+		await adding.getByLabel("Endpoint name").fill("My model server");
+		await adding.getByLabel("Base URL").fill(endpoint.url.replace("://", "://user:password@"));
+		await adding.getByLabel("Model IDs, one per line").fill(model);
+		await adding.getByRole("button", { name: "Add endpoint" }).click();
+		await expect(adding.getByRole("alert")).toContainText("without credentials");
 
-		await baseUrl.fill(refused.url);
-		await credential.fill(key);
-		await save.click();
+		await adding.getByLabel("Base URL").fill(refused.url);
+		await adding.getByLabel("Credential (optional)", { exact: true }).fill(key);
+		await adding.getByRole("button", { name: "Add endpoint" }).click();
+		await expect(adding).toBeHidden();
 		await expect(section.getByRole("heading", { name: "My model server" })).toBeVisible();
 		await check.click();
 		await expect(section.getByRole("status")).toHaveText("The endpoint rejected the credential.");
 
 		await section.getByRole("button", { name: "Edit endpoint My model server" }).click();
-		await baseUrl.fill(endpoint.url);
-		await credential.fill(key);
-		await save.click();
+		await editing.getByLabel("Base URL").fill(endpoint.url);
+		await editing.getByLabel("Credential (optional)", { exact: true }).fill(key);
+		await editing.getByRole("button", { name: "Save endpoint" }).click();
+		await expect(editing).toBeHidden();
 		await check.click();
 		await expect(section.getByRole("status")).toHaveText("The endpoint answered.");
 

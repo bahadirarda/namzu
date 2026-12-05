@@ -42,6 +42,7 @@ import {
 } from './config-settings-model.js'
 import { DefaultButton } from './default-button.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
+import { TextSummary } from './settings-dialog.js'
 import { Row, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
@@ -169,7 +170,6 @@ export function ConfigSettingsGroup({
 }
 
 const STACKED_KINDS: readonly string[] = [
-	'json',
 	'checks',
 	'toggle-checks',
 	'levels',
@@ -230,9 +230,7 @@ function ConfigRow({
 		.join(' ')
 	const lockedByLayer = Boolean(state?.layer && state.layer !== 'user')
 	const resettable = !forbidden && descriptor.control.kind !== 'file-only'
-	const stacked =
-		STACKED_KINDS.includes(descriptor.control.kind) ||
-		(descriptor.control.kind === 'text' && descriptor.control.multiline === true)
+	const stacked = STACKED_KINDS.includes(descriptor.control.kind)
 	// Beside a switch or a field the button keeps its place, so the row does not grow when a value
 	// is saved. Under a wide editor it appears only when there is something to put back.
 	const reset =
@@ -576,18 +574,16 @@ function TextInput({
 		if (ok) setDraft(undefined)
 	}
 	if (multiline) {
-		const text = draft ?? saved
 		return (
-			<textarea
-				className="settings-config-input settings-config-area settings-config-prose"
-				aria-label={descriptor.label}
-				value={text}
-				rows={Math.min(8, Math.max(3, text.split('\n').length))}
+			<TextSummary
+				label={descriptor.label}
+				text={saved}
+				description={descriptor.description}
 				placeholder={placeholder ?? ''}
-				onChange={(event) => setDraft(event.target.value)}
-				onBlur={() => void commit()}
-				onKeyDown={(event) => {
-					if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) void commit()
+				error={config.errors[descriptor.path]}
+				saveText={(next) => {
+					config.discard(descriptor.path)
+					return config.change(descriptor.path, next.trim() === '' ? undefined : next)
 				}}
 			/>
 		)
@@ -647,40 +643,19 @@ function JsonEditor({
 	value: unknown
 	config: ConfigSettingsControls
 }) {
-	const saved = jsonText(value)
-	const [draft, setDraft] = useState<string>()
-	const text = draft ?? saved
-	const dirty = draft !== undefined && draft !== saved
 	return (
-		<div className="settings-config-json">
-			<textarea
-				className="settings-config-input settings-config-area"
-				aria-label={descriptor.label}
-				value={text}
-				rows={Math.min(12, Math.max(3, text.split('\n').length))}
-				placeholder={`For example: ${example}`}
-				spellCheck={false}
-				onChange={(event) => setDraft(event.target.value)}
-			/>
-			<span>
-				<Button
-					variant="outline"
-					size="sm"
-					disabled={!dirty}
-					onClick={async () => {
-						if (draft === undefined) return
-						const ok = await config.change(descriptor.path, draft.trim() === '' ? undefined : draft)
-						if (ok) setDraft(undefined)
-					}}
-				>
-					Save
-				</Button>
-				{dirty && (
-					<Button variant="ghost-muted" size="sm" onClick={() => setDraft(undefined)}>
-						Discard
-					</Button>
-				)}
-			</span>
-		</div>
+		<TextSummary
+			label={descriptor.label}
+			text={jsonText(value)}
+			description={descriptor.description}
+			placeholder={`For example: ${example}`}
+			mono
+			rows={10}
+			error={config.errors[descriptor.path]}
+			saveText={(next) => {
+				config.discard(descriptor.path)
+				return config.change(descriptor.path, next.trim() === '' ? undefined : next)
+			}}
+		/>
 	)
 }

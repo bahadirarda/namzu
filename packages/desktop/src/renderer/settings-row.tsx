@@ -12,6 +12,7 @@ export function Row({
 	below,
 	child,
 	badge,
+	action,
 }: {
 	id: string
 	label: string
@@ -29,8 +30,29 @@ export function Row({
 	 * drawn; the full sentence is its tooltip and its accessible name, so it is never ambiguous.
 	 */
 	badge?: { text: string; sentence: string }
+	/** A button for the row as a whole (Add), at the right of its name, on the same line. */
+	action?: ReactNode
 }) {
 	const labelId = `setting-${id}-label`
+	const copy = (
+		<div className="settings-row-copy">
+			<h3 id={labelId}>
+				{label}
+				{badge && (
+					<span
+						className="settings-row-badge"
+						title={badge.sentence}
+						role="img"
+						aria-label={badge.sentence}
+					>
+						{badge.text}
+					</span>
+				)}
+			</h3>
+			{description && <p>{description}</p>}
+			{meta && <p data-settings-meta>{meta}</p>}
+		</div>
+	)
 	return (
 		<div
 			id={`setting-${id}`}
@@ -39,23 +61,14 @@ export function Row({
 			data-below={below ? '' : undefined}
 			data-child={child || undefined}
 		>
-			<div className="settings-row-copy">
-				<h3 id={labelId}>
-					{label}
-					{badge && (
-						<span
-							className="settings-row-badge"
-							title={badge.sentence}
-							role="img"
-							aria-label={badge.sentence}
-						>
-							{badge.text}
-						</span>
-					)}
-				</h3>
-				{description && <p>{description}</p>}
-				{meta && <p data-settings-meta>{meta}</p>}
-			</div>
+			{action ? (
+				<div className="settings-row-head">
+					{copy}
+					<div className="settings-row-action">{action}</div>
+				</div>
+			) : (
+				copy
+			)}
 			{children && <div className="settings-row-control">{children}</div>}
 			{below && <div className="settings-row-below">{below}</div>}
 		</div>
