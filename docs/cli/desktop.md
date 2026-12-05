@@ -1578,6 +1578,14 @@ connection is back the line that said it was lost (the failure shown for a turn 
 and the banner's stale error) is cleared; a failed *first* open still shows the old full-pane
 "Couldn’t open this folder" with **Try again**.
 
+**Reconnect never clears the only diagnostic.** A reconnect (the banner's **Reconnect** or the page's
+**Try again**) that ends in the same failed state keeps the failure text on screen; the host stores that
+failure on the project instead of throwing, and the app reads it back. After a repeated failure the page
+adds "Still couldn’t connect" with the next step: restart the engine, update Namzu, or open the logs.
+When a saved tab's project failed to open, the app selects that project, so its own page with **Try
+again** is shown rather than a banner over another project; the tab restore runs again only after a
+reconnect that returned `ready`.
+
 **An engine stops answering.** Choose **Restart engine** in the project’s actions menu or on the
 notice shown when an engine request times out. If a reply is still running or a permission request
 is waiting for an answer, Namzu asks before stopping that work. **Keep working** cancels the

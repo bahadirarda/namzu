@@ -46,9 +46,12 @@ export function ProjectConnecting({ name }: { name: string }) {
 export function ProjectOpenError({
 	message,
 	onRetry,
+	stillFailing,
 }: {
 	message: string
 	onRetry: () => void
+	/** The last Try again ended in the same failure: say so, and name the next step. */
+	stillFailing?: boolean
 }) {
 	return (
 		<Empty className="welcome project-open-error">
@@ -57,6 +60,12 @@ export function ProjectOpenError({
 					<h1>Couldn’t open this folder</h1>
 				</EmptyTitle>
 				<EmptyDescription>{plainError(message, 'connect to this folder').text}</EmptyDescription>
+				{stillFailing && (
+					<EmptyDescription>
+						Still couldn’t connect. Restart the engine from the project menu, update Namzu, or open
+						the logs to see what failed.
+					</EmptyDescription>
+				)}
 			</EmptyHeader>
 			<Button
 				type="button"
