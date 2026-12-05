@@ -36,8 +36,19 @@ export interface StatusLinePayloadInput {
 	readonly unpricedTokens?: number
 	readonly sessionStartedAt: number
 	readonly now: number
-	/** Tokens in the context now and the model's window; absent before the first answer. */
-	readonly context?: { readonly tokens: number; readonly windowTokens: number } | undefined
+	/**
+	 * Tokens in the context now, the model's window, and the auto-compact size
+	 * the session compacts at when it has one; absent before the first answer.
+	 * The window stays the model's own, while the percentages divide by the
+	 * smaller size `/context` shows.
+	 */
+	readonly context?:
+		| {
+				readonly tokens: number
+				readonly windowTokens: number
+				readonly autoCompactWindowTokens?: number | undefined
+		  }
+		| undefined
 }
 
 /** The review words sent; `merged` has no counterpart among them, so none is sent. */
@@ -53,10 +64,12 @@ export function buildStatusLinePayload(input: StatusLinePayloadInput): Record<st
 	const context = input.context
 	let contextWindow: Record<string, unknown> | undefined
 	if (context && context.windowTokens > 0 && Number.isFinite(context.tokens)) {
-		const used = Math.min(
-			100,
-			Math.max(0, Math.round((context.tokens / context.windowTokens) * 100)),
-		)
+		// The share is measured against what the session actually compacts at,
+		// the same size `/context` names; the full window is still what is sent.
+		let against = context.windowTokens
+		const compact = context.autoCompactWindowTokens
+		if (compact !== undefined && compact > 0 && compact < against) against = compact
+		const used = Math.min(100, Math.max(0, Math.round((context.tokens / against) * 100)))
 		contextWindow = {
 			total_input_tokens: context.tokens,
 			context_window_size: context.windowTokens,

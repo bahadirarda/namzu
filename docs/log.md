@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- **Update** [Custom status line](cli/status-line.md#what-the-command-receives): `context_window.used_percentage` and `remaining_percentage` divide by the auto-compact size when the session has one, so a script and `/context` agree at the same moment; `context_window_size` stays the model's full window. `.changeset/status-line-counts-against-compact-window.md`.
 - **Update** [Desktop](cli/desktop.md#the-plan-card): a turn's plan is one card at the top of the turn (done check, spinner with the step's present-tense wording, dashed circle for waiting steps, no title or count), updated live, kept with its final states when the turn ends, and no longer repeated in the work block. `.changeset/desktop-turn-plan-card.md`.
 - **Update** [Desktop](cli/desktop.md#when-the-saved-default-is-not-on-this-computer): a saved default model on a service the live list no longer has (an expired sign-in) no longer opens every conversation on a red "not set up" banner; the conversation opens on the first available service, the composer shows that model, and one quiet line with Sign in and Switch model says why. `.changeset/default-model-fallback.md`.
 - **Update** [Permission layers](cli/permission-layers.md#a-command-line-that-sends-as-the-person): the send floor no longer refuses a package manager line that only lists, shows, installs or updates `@namzu/cli` (`npm list -g @namzu/cli --depth=0`); lines that run the CLI are still refused. `.changeset/send-floor-readonly-lines.md`.

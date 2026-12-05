@@ -54,6 +54,37 @@ describe('buildStatusLinePayload', () => {
 		expect(over.exceeds_200k_tokens).toBe(true)
 	})
 
+	it('divides by the auto-compact size while the full window is still what is sent', () => {
+		const payload = buildStatusLinePayload({
+			...base,
+			context: {
+				tokens: 40_000,
+				windowTokens: 200_000,
+				autoCompactWindowTokens: 50_000,
+			},
+		})
+		expect(payload.context_window).toEqual({
+			total_input_tokens: 40_000,
+			context_window_size: 200_000,
+			used_percentage: 80,
+			remaining_percentage: 20,
+		})
+		const above = buildStatusLinePayload({
+			...base,
+			context: {
+				tokens: 51_000,
+				windowTokens: 200_000,
+				autoCompactWindowTokens: 500_000,
+			},
+		})
+		expect(above.context_window).toEqual({
+			total_input_tokens: 51_000,
+			context_window_size: 200_000,
+			used_percentage: 26,
+			remaining_percentage: 74,
+		})
+	})
+
 	it('carries effort, agent, permission mode, worktree, repo and the pull request', () => {
 		const payload = buildStatusLinePayload({
 			...base,
