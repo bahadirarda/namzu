@@ -68,8 +68,8 @@
 	overflow-wrap: anywhere;
 }
 .schedule-review-text:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	outline: none;
+	border-color: var(--field-focus-border);
 }
 .schedule-review-full {
 	max-height: 15rem;
