@@ -14,7 +14,7 @@
 	width: 100%;
 	max-width: 960px;
 	margin: 0 auto;
-	padding: 56px 32px 64px;
+	padding: var(--page-title-space) 32px 64px;
 	box-sizing: border-box;
 }
 .schedule-title {
@@ -673,7 +673,7 @@
 /* Narrow main pane: Details move above the sections; cards stack their controls under the text. */
 @container schedule (max-width: 760px) {
 	.schedule-content {
-		padding: 56px 24px 56px;
+		padding: var(--page-title-space) 24px 56px;
 	}
 	.schedule-columns {
 		grid-template-columns: minmax(0, 1fr);
