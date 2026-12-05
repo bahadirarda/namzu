@@ -614,8 +614,10 @@ describe('a saved model whose service is gone', () => {
 	it('says once, in plain words, what happened and which model is used', () => {
 		const shown = { provider: 'codex', model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }
 		expect(replacedModelNotice(live, saved, shown)).toEqual({
-			text: 'Claude needs signing in again on this computer, so this conversation uses GPT-6.1 Terra.',
+			text: 'Switched to GPT-6.1 Terra. Claude needs signing in again.',
 			signIn: true,
+			key: 'anthropic|sign-in',
+			own: true,
 		})
 		expect(
 			replacedModelNotice(
