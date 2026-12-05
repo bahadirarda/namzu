@@ -2,15 +2,15 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Document } from 'yaml'
 
 import { removeTempDir } from '../__fixtures__/temp-dir.js'
 import { CredentialStoreError } from '../integrations/providers/credential-store.js'
 import { explainFailure } from '../tui/plain-failure.js'
 import {
-	UserConfigWriteError,
 	type UserConfigWriteIo,
+	holdsInlineSecret,
 	writePrivateUserConfigWith,
 } from './user-config.js'
 
@@ -67,7 +67,7 @@ describe('the user config write on Windows', () => {
 		expect(fake.pauses).toEqual([100])
 	})
 
-	it('names the cause and the step when Windows never answers, and leaves nothing behind', () => {
+	it('still saves when Windows never answers about the folder, and leaves nothing behind', () => {
 		const dir = home()
 		const file = join(dir, 'config.yaml')
 		writeFileSync(file, 'keep: me\n')
@@ -78,23 +78,13 @@ describe('the user config write on Windows', () => {
 				})
 			},
 		})
-		let thrown: unknown
-		try {
-			writePrivateUserConfigWith(file, doc(), fake)
-		} catch (error) {
-			thrown = error
-		}
-		expect(thrown).toBeInstanceOf(UserConfigWriteError)
-		expect((thrown as UserConfigWriteError).problem).toBe('private-folder')
-		expect(explainFailure(thrown, 'Could not save that setting.')).toMatch(
-			/Windows did not answer.*Try again in a moment/,
-		)
-		expect(readFileSync(file, 'utf8')).toBe('keep: me\n')
+		writePrivateUserConfigWith(file, doc(), fake)
+		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
 		expect(leftovers(dir)).toEqual([])
-		expect(fake.pauses).toHaveLength(2)
+		expect(fake.pauses).toHaveLength(6)
 	})
 
-	it('does not ask twice when another account has access, and says what to do', () => {
+	it('saves when another account has access that cannot be removed, without asking twice', () => {
 		const dir = home()
 		const file = join(dir, 'config.yaml')
 		const fake = io({
@@ -102,32 +92,56 @@ describe('the user config write on Windows', () => {
 				throw new CredentialStoreError('the folder grants Users (BU) access')
 			},
 		})
-		let thrown: unknown
-		try {
-			writePrivateUserConfigWith(file, doc(), fake)
-		} catch (error) {
-			thrown = error
-		}
+		writePrivateUserConfigWith(file, doc(), fake)
 		expect(fake.pauses).toEqual([])
-		const sentence = explainFailure(thrown, 'Could not save that setting.')
-		expect(sentence).toMatch(/gives other accounts access that Namzu cannot remove/)
-		expect(sentence).toMatch(/NAMZU_HOME/)
-		expect(sentence).not.toMatch(/--debug/)
+		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
 	})
 
-	it('reports a file that is not private when the temporary file fails its proof', () => {
+	it('saves when the file itself cannot be made private', () => {
 		const dir = home()
 		const file = join(dir, 'config.yaml')
 		let calls = 0
 		const fake = io({
 			restrict: () => {
 				calls += 1
-				if (calls === 2) throw new CredentialStoreError('the file grants Everyone (WD) access')
+				if (calls >= 2) throw new CredentialStoreError('the file grants Everyone (WD) access')
 			},
 		})
-		expect(() => writePrivateUserConfigWith(file, doc(), fake)).toThrow(/gives other accounts/)
-		expect(existsSync(file)).toBe(false)
+		writePrivateUserConfigWith(file, doc(), fake)
+		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
 		expect(leftovers(dir)).toEqual([])
+	})
+
+	it('says so once when a file that holds a key could not be limited to the account', () => {
+		const dir = home()
+		const file = join(dir, 'config.yaml')
+		const out: string[] = []
+		const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+			out.push(String(chunk))
+			return true
+		})
+		try {
+			const fake = io({
+				restrict: () => {
+					throw new CredentialStoreError('the folder grants Users (BU) access')
+				},
+			})
+			const withKey = () =>
+				new Document({ mcp: { servers: { a: { env: { API_KEY: 'sk-live' } } } } })
+			writePrivateUserConfigWith(file, withKey(), fake)
+			writePrivateUserConfigWith(file, withKey(), fake)
+			writePrivateUserConfigWith(file, doc(), fake)
+		} finally {
+			spy.mockRestore()
+		}
+		expect(out).toHaveLength(1)
+		expect(out[0]).toMatch(/holds a key/)
+	})
+
+	it('does not call a variable reference or a plain setting a key', () => {
+		expect(holdsInlineSecret({ env: { API_KEY: '${OPENAI_KEY}' } })).toBe(false)
+		expect(holdsInlineSecret({ computerUse: { enabled: true } })).toBe(false)
+		expect(holdsInlineSecret({ env: { API_KEY: 'sk-live' } })).toBe(true)
 	})
 
 	it('waits out a file another program is holding, then replaces it', () => {

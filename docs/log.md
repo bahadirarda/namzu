@@ -3,6 +3,7 @@
 ## 2026-12-06
 
 - **Update** [Releasing by hand](cli/releasing.md#how-ci-feeds-a-release): the repository variable `RELEASE_FAST` lets a push to `main` publish after Install and Build without the inline gates, with a warning on the run; deleting the variable brings the gates back.
+- **Update** [Credentials](cli/credentials.md): a settings save on Windows (Desktop Settings, `namzu config set`) is no longer refused when the folder lists accounts Namzu cannot remove; narrowing to your account is best effort and a one-line note is printed once when the file holds a literal key. The credential files also accept the domain and enterprise administrator groups and TrustedInstaller as plain entries. `.changeset/settings-save-on-company-windows.md`.
 
 ## 2026-12-05
 
