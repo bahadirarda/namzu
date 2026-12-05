@@ -3546,9 +3546,7 @@ A chip with nothing to read it from, such as one from an engine that lists no pi
 "No preview for this file". A HEIC photo picked from disk is refused with "Namzu reads PNG, JPEG, GIF and
 WebP pictures. Save this one as JPEG or PNG."
 
-Each reply that completed file edits ends with its own [result line](#the-result-line-at-the-foot-of-a-reply)
-right under its final reply: "Done in 3s", "4 files +32 −1" and what the kernel's record says
-about checking. The pane behind it lists each file with its own totals. A file's numbers are the sum of its edits' own counts, as the engine reported them
+A reply that completed file edits draws no line of its own (see [the foot of a reply](#the-result-line-at-the-foot-of-a-reply)); the top bar's Changes button opens the pane, which lists each file with its own totals. A file's numbers are the sum of its edits' own counts, as the engine reported them
 (`added` and `removed` on each edit's and write's facts), so a file edited twice reads what
 `git diff` reads; only a receipt that arrived without counts (a conversation saved before edits
 carried them, or a change still waiting for approval) is compared from its own two sides. A
@@ -3575,37 +3573,7 @@ conversations keep their own outputs.
 
 ### The result line at the foot of a reply
 
-One 32 px line of text ends a finished turn (no border, no fill, no rule above it; its parts are 8 apart and the counts are 13 px; it starts at the reply's own left edge, the column's edge, and sits about 30 px under the reply's last row: the reply's own hover-only action row keeps 16 px there and its last 8 px lie over the line's empty top), in place of the old "Changed 4 files" card and the
-sentence that used to sit under it: a state mark, "Done in 3s" (how long the turn took; just "Done"
-under a second; "Stopped", "Paused", "Incomplete" or "Failed" when it did not end well; "Finished in 3s"
-when the record's verdict is `failing`, because the turn ended but the kernel did not call it done), the size of
-the change ("4 files +32 −1", the same number the top bar and the pane show) and a segment about
-checking. The segment comes from the kernel's [turn outcome](../sdk/turn-outcome.md) record and from nothing
-else: never from the model's words and never from a guess. It is the record's own sentence after
-"Changed N files ·".
-
-| Verdict | What the row shows |
-|---|---|
-| `checked` | "Tests passed" ("Checks passed" when the command is not a test run), with a green mark; the record's own sentence and the command are in the tooltip |
-| `failing` | "Tests failed" ("Checks failed", or "Some checks failed" when several did), in bold red, with a red mark and no box; this is drawn even when no file changed ("No files changed" is then the record's lead and the row shows no counts) |
-| `stale`, `inconclusive` | "Tests passed, then files changed again", "Couldn’t tell if the checks passed", "Checks didn’t finish" or "Checks passed, but files may have changed after", amber; the record's sentence is in the tooltip |
-| `unchecked` | the counts and no check segment at all; it says nothing about checking |
-| `unknown` | no file counted: nothing about changes, and the old quiet foot, which is the record's own sentence. Files counted from the edit tools: only the counts, no check segment, so the counts read as the whole change. The caveat stays reachable and is never dropped: the counts' tooltip, the row's accessible name and **Copy summary** say "These are the edits made with the edit tools." followed by the record's own sentence ("A command ran that may have changed files · cannot tell here …") |
-| `unchanged` | nothing about changes; a turn with no changed files keeps the old quiet foot |
-
-The chevron sits directly after the text. The row draws nothing round it at rest: on hover and on keyboard focus the whole row takes a soft fill with 8 px corners, and the "..." at its end is drawn only while the pointer is over the row, focus is inside it or its menu is open (always drawn where there is no hover, `@media (hover: none)`). **View changes** and **Undo** are also named at the end of the row, drawn together with the "..." (on hover, in focus, always where there is no hover). View changes does what the row does. Undo shows only while the reply can still be undone and runs the menu's own Undo, so it opens the same confirmation (`TurnResultLine`, `turn-result-line.tsx`). The whole row is one button that opens the changes pane (it never narrows the pane to the reply) and scrolls to the file of that
-reply that changed most; its accessible name reads the same facts ("Done in 3s, 4 files changed, 35
-added, 3 removed, Tests passed. Open changes"). A "..." at its end holds what the old card
-offered: **Undo** (see [Undoing a reply](#undoing-a-reply)), **Open file** (one item per changed file,
-largest change first, the order the pane uses to choose what to open, at most eight, "Open file" when
-there is one), and **Copy summary** (the row's words and the changed paths). A turn that is undone
-shows "Undone at 10:42" in place of the check segment, and its Open items leave out the files that
-reply made, which the undo removed (the files it only edited were restored and are still offered). A
-partly undone one adds "Partly undone, 2 files kept" after the check segment; when the check is
-`failing` it stays where it was, in bold red, and the undo state is said beside it. When the column is under 480 px wide the check segment moves to a line
-of its own below the size, so the row grows to two lines rather than cutting the sentence. A reply
-that failed or was stopped keeps everything main showed for it (the header flags, the error rows and
-banner); the row only adds how it ended.
+A finished reply has no line of its own under it. The line that read "Done in 3m 16s · 1 file +1 −0 ›" is gone (owner decision, 2026-12-06); what it said is said elsewhere: the fold above the answer ends with the green "+N" lines the turn added, the top bar's **Changes** button carries the file count and totals in its accessible name and opens the Changes pane on the session's files, and the Session pane's Changes section lists them. A failing, stale or unreadable check still gets the kernel's own sentence under the reply (the quiet outcome line, `TurnOutcomeLine`); a passing one says nothing. `TurnResultLine` and `turnResultModel` stay in the tree, unused by the transcript, until the place for Undo and Redo of a reply is decided: the line's "..." menu was the only way to start them, so they are not reachable from the transcript meanwhile.
 
 The fold above the answer says what the work was, in the words a group of steps uses
 (`actionRunLabel`): "Searched, read a file, and 2 more · 36s". At most three phrases are named, the
@@ -3620,7 +3588,7 @@ say the same sentence, the rows are drawn directly. The accessible name is the s
 
 ### Undoing a reply
 
-The "..." menu of the [result line](#the-result-line-at-the-foot-of-a-reply) offers Undo when the connected CLI advertises
+The "..." menu of the former result line offered Undo (it is not drawn now, see [the foot of a reply](#the-result-line-at-the-foot-of-a-reply)); it applies when the connected CLI advertises
 `namzu/turns/undo-status`, `namzu/turns/undo-preview` and `namzu/turns/undo` (an older CLI
 shows no button) and the reply has a journal turn id. What the line and its menu show is only ever the
 CLI's `undo-status`, read after a conversation's history loads and after every settled reply
