@@ -21,6 +21,13 @@
 	pointer-events: auto;
 	transition: opacity var(--dur-quick) var(--ease-out) var(--message-actions-delay);
 }
+/* A reply that made files has its action row after the cards, a row apart from the text it belongs to,
+   so the row shows when the pointer is anywhere on the reply, as it does for a reply without cards. */
+.normal-transcript .transcript-turn:hover > .message.reply-footer-below > .message-footer {
+	opacity: 1;
+	pointer-events: auto;
+	transition: opacity var(--dur-quick) var(--ease-out) var(--message-actions-delay);
+}
 /* Keyboard focus and a pressed or copying action show the row at once. */
 .message:focus-within > .message-footer,
 .pal-chat-message:focus-within > .message-footer,

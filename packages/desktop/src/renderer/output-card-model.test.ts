@@ -313,13 +313,12 @@ describe('the group', () => {
 		canSave: true,
 		canShowInFolder: false,
 	})
-	it('labels the group and names it only when it is longer than the cards shown', () => {
-		expect(outputGroupView([card('a.md')], false)).toMatchObject({
-			caption: false,
-			label: '1 output',
-		})
+	it('labels the group and carries no caption', () => {
+		expect(outputGroupView([card('a.md')], false)).toMatchObject({ label: '1 output' })
 		const many = Array.from({ length: 5 }, (_, index) => card(`f${index}.md`))
-		expect(outputGroupView(many, false)).toMatchObject({ caption: true, label: '5 outputs' })
+		expect(outputGroupView(many, false)).toMatchObject({ label: '5 outputs' })
+		// Owner decision (2026-12-06): the "Made in this reply" caption is gone.
+		expect(outputGroupView(many, false)).not.toHaveProperty('caption')
 	})
 	it('shows three, folds the rest, and expands in place', () => {
 		const many = Array.from({ length: 5 }, (_, index) => card(`f${index}.md`))

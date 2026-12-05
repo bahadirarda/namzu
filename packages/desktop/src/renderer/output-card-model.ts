@@ -287,8 +287,6 @@ export function turnOutputCards(
 export interface OutputGroupView {
 	/** "1 output", "3 outputs". */
 	label: string
-	/** The caption over the rows: only a longer block names itself. */
-	caption: boolean
 	rows: OutputCard[]
 	hidden: number
 }
@@ -303,7 +301,6 @@ export function outputGroupView(cards: readonly OutputCard[], expanded: boolean)
 	const shown = expanded ? ordered : ordered.slice(0, CARDS_SHOWN)
 	return {
 		label: cards.length === 1 ? '1 output' : `${cards.length} outputs`,
-		caption: cards.length > CARDS_SHOWN,
 		rows: shown,
 		hidden: cards.length - shown.length,
 	}

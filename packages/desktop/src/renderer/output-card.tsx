@@ -311,7 +311,6 @@ export function OutputGroup({
 }: { view: OutputGroupView; ctx: OutputCardsContextValue; onExpand: () => void }) {
 	return (
 		<section className="output-group" aria-label={view.label} data-output-group>
-			{view.caption && <p className="output-group-caption">Made in this reply</p>}
 			{view.rows.map((card) => (
 				<OutputCardView key={card.key} card={card} ctx={ctx} />
 			))}
@@ -324,21 +323,26 @@ export function OutputGroup({
 	)
 }
 
+/** True when the reply's own words already name the file, so a link in the text is its way in. */
+export function textNamesFile(text: string, card: Pick<OutputCard, 'name' | 'path'>): boolean {
+	if (!text) return false
+	const lower = text.toLowerCase()
+	const base = card.path.replace(/\\/g, '/').split('/').pop() ?? card.name
+	return lower.includes(base.toLowerCase()) || lower.includes(card.name.toLowerCase())
+}
+
 /**
- * The group of cards under one reply. It reads the same receipts and made-file list the Outputs
- * pane does, and draws nothing when the reply made nothing.
+ * The cards one reply shows under its text. A file the reply's text already links or names has no
+ * card of its own: the link opens it. Generated pictures and files still being written, failed or
+ * declined always keep one.
  */
-export function TurnOutputs({
-	thread,
-	turn,
-	changes,
-}: {
-	thread: ThreadState
-	turn: number
-	changes: TurnChanges | undefined
-}) {
+export function useTurnOutputCards(
+	thread: ThreadState,
+	turn: number,
+	changes: TurnChanges | undefined,
+	answerText: string,
+): { ctx: OutputCardsContextValue | undefined; cards: OutputCard[] } {
 	const ctx = useContext(OutputCardsContext)
-	const [expanded, setExpanded] = useState(false)
 	const settled = !(thread.running && thread.turn === turn)
 	const paths = useMemo(
 		() => [
@@ -352,7 +356,7 @@ export function TurnOutputs({
 	)
 	const details = useDetails(ctx, paths, settled)
 	const { timeline, tools, turns, undo, running, activeToolIds } = thread
-	const cards = useMemo(
+	const all = useMemo(
 		() =>
 			turnOutputCards(
 				{ timeline, tools, turns, undo, running, turn: thread.turn, activeToolIds },
@@ -375,6 +379,25 @@ export function TurnOutputs({
 			details,
 		],
 	)
+	const cards = useMemo(
+		() =>
+			all.filter(
+				(card) => card.generated || card.state !== 'done' || !textNamesFile(answerText, card),
+			),
+		[all, answerText],
+	)
+	return { ctx, cards }
+}
+
+/** The group of cards under one reply; nothing when the reply made nothing the text leaves unnamed. */
+export function TurnOutputs({
+	ctx,
+	cards,
+}: {
+	ctx: OutputCardsContextValue | undefined
+	cards: readonly OutputCard[]
+}) {
+	const [expanded, setExpanded] = useState(false)
 	if (!ctx || cards.length === 0) return null
 	return (
 		<OutputGroup

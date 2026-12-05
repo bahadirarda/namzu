@@ -86,13 +86,13 @@ import { automaticChoiceNote } from './first-open-note.js'
 import { type EngineSurfaceControl, engineLabel } from './harness-picker.js'
 import { HomeHeadingName } from './home-heading-name.js'
 import {
-	ArrowUpIcon,
 	FileDiffIcon,
 	ListPlusIcon,
 	ListTodoIcon,
 	LoaderCircleIcon,
 	PaperclipIcon,
 	PlusIcon,
+	ReturnArrowIcon,
 	SearchIcon,
 	TerminalIcon,
 } from './icons.js'
@@ -1559,7 +1559,7 @@ export function Composer({
 													) : cliMode ? (
 														<TerminalIcon className="size-3.5" />
 													) : (
-														<ArrowUpIcon className="size-3.5" strokeWidth={1.8} />
+														<ReturnArrowIcon className="size-3.5" />
 													)}
 												</TooltipTrigger>
 												<TooltipPopup>

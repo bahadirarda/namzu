@@ -1,6 +1,5 @@
-import { Mic } from 'lucide-react'
 import { useEffect, useRef } from 'react'
-import { XIcon } from './icons.js'
+import { MicrophoneIcon, XIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import type { LocalListeningSnapshot } from './use-local-listening.js'
@@ -120,7 +119,7 @@ export function VoiceMicButton({
 					/>
 				}
 			>
-				<Mic aria-hidden="true" />
+				<MicrophoneIcon aria-hidden="true" />
 				{view.phase !== 'off' && <span className="voice-mic-dot" aria-hidden="true" />}
 			</TooltipTrigger>
 			<TooltipPopup>{tip}</TooltipPopup>
