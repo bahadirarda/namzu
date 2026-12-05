@@ -150,7 +150,7 @@ describe.skipIf(process.platform === 'win32')('package manager invocation on Lin
 		},
 	)
 
-	it('prefers npm next to the running Node, then its bundled JavaScript entry point', () => {
+	it("prefers the running Node with npm's JavaScript entry point, then the npm script beside it", () => {
 		const { linux, bin, node, mountInfo } = linuxFixture()
 		const args = ['--version']
 		const npm = join(bin, 'npm')
@@ -162,8 +162,24 @@ describe.skipIf(process.platform === 'win32')('package manager invocation on Lin
 		const resolve = () =>
 			npmInvocation.resolveNpmInvocation('npm', args, 'linux', node, linux, mountInfo)
 		expect(resolve()).toEqual({ executable: node, args: [npmCli, ...args] })
+		// The script beside Node starts with `env node`, which needs Node on PATH: the entry point
+		// run by this Node still wins when both are there.
 		writeFileSync(npm, '', { mode: 0o755 })
-		expect(resolve()).toEqual({ executable: npm, args })
+		expect(resolve()).toEqual({ executable: node, args: [npmCli, ...args] })
+	})
+
+	it("puts the running Node first on the package manager's PATH, and leaves Windows alone", () => {
+		const env = { PATH: ['/mnt/c/Program Files/nodejs', '/usr/bin'].join(delimiter), HOME: '/h' }
+		expect(npmInvocation.packageManagerEnv(env, 'linux', '/opt/node/bin/node')).toEqual({
+			PATH: ['/opt/node/bin', '/mnt/c/Program Files/nodejs', '/usr/bin'].join(delimiter),
+			HOME: '/h',
+		})
+		const first = { PATH: ['/opt/node/bin', '/usr/bin'].join(delimiter) }
+		expect(npmInvocation.packageManagerEnv(first, 'linux', '/opt/node/bin/node')).toBe(first)
+		expect(npmInvocation.packageManagerEnv({}, 'linux', '/opt/node/bin/node')).toEqual({
+			PATH: '/opt/node/bin',
+		})
+		expect(npmInvocation.packageManagerEnv(env, 'win32', 'C:\\node\\node.exe')).toBe(env)
 	})
 
 	it('refuses migration with only Windows npm and leaves the old installation and launcher intact', async () => {

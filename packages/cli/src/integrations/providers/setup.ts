@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { resolveNpmInvocation } from '../npm-invocation.js'
+import { packageManagerEnv, resolveNpmInvocation } from '../npm-invocation.js'
 import { hasApiCredential } from './access.js'
 import type { DetectedProvider, DetectionSource } from './discover.js'
 
@@ -99,6 +99,7 @@ export function runSetupCommand(
 		const invocation = resolveNpmInvocation(command, args)
 		const child = spawn(invocation.executable, [...invocation.args], {
 			cwd: options.cwd,
+			env: packageManagerEnv(),
 			shell: false,
 			detached: process.platform !== 'win32',
 			windowsHide: true,

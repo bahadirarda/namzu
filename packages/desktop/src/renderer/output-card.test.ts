@@ -2,7 +2,12 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { type OutputCard, outputGroupView } from './output-card-model.js'
-import { OutputCardView, type OutputCardsContextValue, OutputGroup } from './output-card.js'
+import {
+	OutputCardView,
+	type OutputCardsContextValue,
+	OutputGroup,
+	textNamesFile,
+} from './output-card.js'
 
 const ctx: OutputCardsContextValue = {
 	api: {
@@ -130,7 +135,8 @@ describe('a group', () => {
 			createElement(OutputGroup, { view: outputGroupView(many, false), ctx, onExpand: () => {} }),
 		)
 		expect(out).toContain('aria-label="5 outputs"')
-		expect(out).toContain('Made in this reply')
+		// Owner decision (2026-12-06): no caption over the cards, however many there are.
+		expect(out).not.toContain('Made in this reply')
 		expect(out).toContain('Show 2 more')
 		expect(out.match(/data-output-card=/g)).toHaveLength(3)
 	})
@@ -141,11 +147,12 @@ describe('the card’s measured shape', () => {
 		const { readFileSync } = await import('node:fs')
 		return readFileSync(new URL('./output-card.css', import.meta.url), 'utf8')
 	}
-	it('is 320 wide and 36 tall, flat, with a 16 px icon', async () => {
+	it('is 384 wide and 48 tall, flat, with a 16 px icon', async () => {
 		const text = await css()
 		const card = /\.output-card \{([^}]*)\}/.exec(text)?.[1] ?? ''
-		expect(card).toMatch(/width:\s*min\(100%,\s*20rem\)/)
-		expect(card).toMatch(/min-height:\s*36px/)
+		// Owner decision (2026-12-06): the card is taller and wider than before.
+		expect(card).toMatch(/width:\s*min\(100%,\s*24rem\)/)
+		expect(card).toMatch(/min-height:\s*48px/)
 		expect(text).not.toMatch(/translateY\(-2px\)/)
 		expect(/\.output-card-icon \{([^}]*)\}/.exec(text)?.[1]).toMatch(/width:\s*16px/)
 	})
@@ -169,5 +176,18 @@ describe('a generated image card', () => {
 		expect(picture).toContain('lucide-image')
 		expect(file).not.toContain('data-generated')
 		expect(file).not.toContain('lucide-image')
+	})
+})
+
+describe('a file the reply names', () => {
+	it('has no card when the reply text already links it', () => {
+		const file = { name: 'notes.docx', path: '/p/notes.docx' }
+		expect(textNamesFile('Done: [Notes](notes.docx) is ready.', file)).toBe(true)
+		expect(textNamesFile('I made the notes for you.', file)).toBe(false)
+		// A name in plain words opens nothing, so the card stays.
+		expect(textNamesFile('I saved notes.docx for you.', file)).toBe(false)
+		expect(textNamesFile('Open `notes.docx` now.', file)).toBe(true)
+		expect(textNamesFile('See [other](other.docx).', file)).toBe(false)
+		expect(textNamesFile('', file)).toBe(false)
 	})
 })

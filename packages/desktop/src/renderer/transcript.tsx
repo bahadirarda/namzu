@@ -21,7 +21,7 @@ import { AttachmentSessionContext } from './attachment-picture.js'
 import { describeFailure, providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
-import { TurnOutputs } from './output-card.js'
+import { TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
@@ -97,6 +97,7 @@ function Entry({
 	action,
 	quiet = false,
 	showTime = true,
+	footerBelow = false,
 	streaming = false,
 }: {
 	entry: TimelineEntry
@@ -109,6 +110,8 @@ function Entry({
 	quiet?: boolean
 	/** A reply shows one clock, under its last answer; the other answer messages leave it out. */
 	showTime?: boolean
+	/** The reply's action row is drawn after the cards the reply made, not here. */
+	footerBelow?: boolean
 }) {
 	if (entry.kind === 'tool') {
 		const tool = thread.tools[entry.id]
@@ -175,13 +178,15 @@ function Entry({
 					<AttachmentList attachments={message.attachments} />
 				</div>
 			)}
-			<MessageFooter
-				time={quiet || !showTime ? undefined : message.time}
-				direction={timeRoleOf(message.role)}
-				focusable
-			>
-				{(message.role === 'user' || (message.text.trim() && settled)) && action}
-			</MessageFooter>
+			{!footerBelow && (
+				<MessageFooter
+					time={quiet || !showTime ? undefined : message.time}
+					direction={timeRoleOf(message.role)}
+					focusable
+				>
+					{(message.role === 'user' || (message.text.trim() && settled)) && action}
+				</MessageFooter>
+			)}
 		</Message>
 	) : null
 }
@@ -923,6 +928,16 @@ const TurnGroupView = memo(function TurnGroupView({
 			: undefined
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
+	const answerText = group.segments
+		.flatMap((segment) => segment.answer)
+		.map((entry) => (entry.kind === 'message' ? (thread.messages[entry.index]?.text ?? '') : ''))
+		.join('\n')
+	const outputs = useTurnOutputCards(thread, group.turn, changes, answerText)
+	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them.
+	const footerBelow = !live && outputs.cards.length > 0 && clock !== undefined
+	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
+	const clockMessage =
+		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
 	return (
 		<ActivityActionsContext.Provider value={actionsValue}>
 			<AttachmentSessionContext.Provider value={sessionId}>
@@ -1005,11 +1020,13 @@ const TurnGroupView = memo(function TurnGroupView({
 										thread={thread}
 										action={actions[entryKey(entry)]}
 										showTime={clock?.at === 'answer' && clock.entry === entry}
+										footerBelow={footerBelow && clockEntry === entry}
 									/>
 								</Fragment>
 							))}
 						</Fragment>
 					))}
+					<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} />
 					{clock?.at === 'turn' &&
 						!clockShownBelow &&
 						!failure &&
@@ -1020,7 +1037,19 @@ const TurnGroupView = memo(function TurnGroupView({
 								<MessageFooter time={clock.time} focusable />
 							</Message>
 						)}
-					<TurnOutputs thread={thread} turn={group.turn} changes={changes} />
+					{footerBelow && clockEntry?.kind === 'message' && clockMessage && (
+						<Message from="assistant" className="message assistant turn-clock reply-footer-below">
+							<MessageFooter
+								time={clockMessage.time}
+								direction={timeRoleOf(clockMessage.role)}
+								focusable
+							>
+								{clockMessage.text.trim() && replySettled(thread, clockEntry, clockMessage)
+									? actions[entryKey(clockEntry)]
+									: null}
+							</MessageFooter>
+						</Message>
+					)}
 					{!live && (
 						<TurnFoot
 							thread={thread}

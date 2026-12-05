@@ -106,6 +106,11 @@ a global npm installation in the Namzu home, which `namzu update` then keeps cur
 `namzu update --migrate` (see [Updates](updates.md#moving-to-a-supported-install)). The
 installer in this page does the same from scratch.
 
+On Linux and WSL the update and the move start npm as the Node that runs Namzu, with npm's
+own entry point and that Node's folder first on npm's PATH, so they work when the only `node`
+or `npm` on PATH is a Windows one. A global install allows node-pty's install script, which
+builds the terminal module.
+
 ## Reopen the same conversation
 
 From its project directory, use `namzu resume <session-id>` on POSIX systems,

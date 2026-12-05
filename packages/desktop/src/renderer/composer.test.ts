@@ -339,7 +339,9 @@ it('keeps the project line out of the row once the conversation has begun, and t
 	expect(permission).toBeGreaterThan(row)
 	expect(model).toBeGreaterThan(permission)
 	expect(context).toBeGreaterThan(model)
-	expect(html.slice(context)).toContain('14% · $0.06')
+	// Owner decision (2026-12-06): the footer read-out is the share only; the cost is in the tooltip.
+	expect(html.slice(context)).toContain('>14%<')
+	expect(html.slice(context)).not.toContain('14% · $0.06')
 	// With no measured context nothing takes the ring's place.
 	expect(render({ connected: true, empty: false, projectName: 'namzu' })).not.toContain(
 		'data-context-ring=',

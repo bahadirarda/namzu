@@ -67,9 +67,9 @@ export function resolveNpmInvocation(
 		const manager = npm ? 'npm' : 'pnpm'
 		const mounts = platform === 'linux' ? windowsMounts(readMountInfo()) : []
 		const bin = dirname(resolve(nodeExecutable))
-		const sibling = join(bin, manager)
-		if (usableFile(sibling, constants.X_OK, mounts)) return { executable: sibling, args }
-
+		// npm's JavaScript entry point run by this Node first: the `npm` script beside it starts
+		// with `#!/usr/bin/env node`, which fails ("env: 'node': No such file or directory") when
+		// this Node's folder is not on PATH, as on WSL with only Windows Node there.
 		if (npm) {
 			const npmCli = join(bin, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
 			if (
@@ -79,6 +79,8 @@ export function resolveNpmInvocation(
 				return { executable: nodeExecutable, args: [npmCli, ...args] }
 			}
 		}
+		const sibling = join(bin, manager)
+		if (usableFile(sibling, constants.X_OK, mounts)) return { executable: sibling, args }
 		for (const directory of searchPath.split(delimiter)) {
 			if (!directory) continue
 			const candidate = resolve(directory, manager)
@@ -98,4 +100,21 @@ export function resolveNpmInvocation(
 	throw new Error(
 		`npm’s JavaScript entry point is unavailable at ${npmCli}. Namzu uses the npm bundled with its Node runtime on Windows. Repair that Node installation or run npm manually; custom PATH wrappers are not used.`,
 	)
+}
+
+/**
+ * The environment for a package manager started by {@link resolveNpmInvocation}: this Node's
+ * folder first on PATH, so npm's lifecycle scripts, pnpm's own launcher and anything else that
+ * asks `env node` get the Node running Namzu rather than none (or a Windows one on WSL).
+ */
+export function packageManagerEnv(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+	nodeExecutable: string = process.execPath,
+): NodeJS.ProcessEnv {
+	if (platform === 'win32') return env
+	const bin = dirname(resolve(nodeExecutable))
+	const current = env.PATH ?? ''
+	if (current.split(delimiter)[0] === bin) return env
+	return { ...env, PATH: current ? `${bin}${delimiter}${current}` : bin }
 }

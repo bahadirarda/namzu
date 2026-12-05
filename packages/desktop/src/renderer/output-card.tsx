@@ -13,6 +13,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import type { ThreadState } from '../shared/projection.js'
 import type { DesktopApi, SessionOutputDetail } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
+import { pathCandidates } from './file-panel/project-refs.js'
 import {
 	type OutputCard,
 	type OutputGroupView,
@@ -311,7 +312,6 @@ export function OutputGroup({
 }: { view: OutputGroupView; ctx: OutputCardsContextValue; onExpand: () => void }) {
 	return (
 		<section className="output-group" aria-label={view.label} data-output-group>
-			{view.caption && <p className="output-group-caption">Made in this reply</p>}
 			{view.rows.map((card) => (
 				<OutputCardView key={card.key} card={card} ctx={ctx} />
 			))}
@@ -325,20 +325,34 @@ export function OutputGroup({
 }
 
 /**
- * The group of cards under one reply. It reads the same receipts and made-file list the Outputs
- * pane does, and draws nothing when the reply made nothing.
+ * True when the reply's text carries a link (or a code span) that the Files pane opens for this file.
+ * A name written in plain words is no way in, so it does not count.
  */
-export function TurnOutputs({
-	thread,
-	turn,
-	changes,
-}: {
-	thread: ThreadState
-	turn: number
-	changes: TurnChanges | undefined
-}) {
+export function textNamesFile(text: string, card: Pick<OutputCard, 'name' | 'path'>): boolean {
+	if (!text) return false
+	const base = (value: string) =>
+		value
+			.replace(/\\/g, '/')
+			.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '')
+			.split('/')
+			.pop()
+			?.toLowerCase()
+	const want = base(card.path) ?? card.name.toLowerCase()
+	return pathCandidates(text).some((ref) => base(ref) === want)
+}
+
+/**
+ * The cards one reply shows under its text. A file the reply's text already links or names has no
+ * card of its own: the link opens it. Generated pictures and files still being written, failed or
+ * declined always keep one.
+ */
+export function useTurnOutputCards(
+	thread: ThreadState,
+	turn: number,
+	changes: TurnChanges | undefined,
+	answerText: string,
+): { ctx: OutputCardsContextValue | undefined; cards: OutputCard[] } {
 	const ctx = useContext(OutputCardsContext)
-	const [expanded, setExpanded] = useState(false)
 	const settled = !(thread.running && thread.turn === turn)
 	const paths = useMemo(
 		() => [
@@ -352,7 +366,7 @@ export function TurnOutputs({
 	)
 	const details = useDetails(ctx, paths, settled)
 	const { timeline, tools, turns, undo, running, activeToolIds } = thread
-	const cards = useMemo(
+	const all = useMemo(
 		() =>
 			turnOutputCards(
 				{ timeline, tools, turns, undo, running, turn: thread.turn, activeToolIds },
@@ -375,6 +389,25 @@ export function TurnOutputs({
 			details,
 		],
 	)
+	const cards = useMemo(
+		() =>
+			all.filter(
+				(card) => card.generated || card.state !== 'done' || !textNamesFile(answerText, card),
+			),
+		[all, answerText],
+	)
+	return { ctx, cards }
+}
+
+/** The group of cards under one reply; nothing when the reply made nothing the text leaves unnamed. */
+export function TurnOutputs({
+	ctx,
+	cards,
+}: {
+	ctx: OutputCardsContextValue | undefined
+	cards: readonly OutputCard[]
+}) {
+	const [expanded, setExpanded] = useState(false)
 	if (!ctx || cards.length === 0) return null
 	return (
 		<OutputGroup

@@ -134,6 +134,7 @@ describe('namzu update', () => {
 					'/opt/namzu',
 					'--no-fund',
 					'--no-audit',
+					'--allow-scripts=node-pty',
 					'--registry',
 					'https://registry.npmjs.org',
 					'--@namzu:registry=https://registry.npmjs.org',

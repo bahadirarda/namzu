@@ -102,6 +102,47 @@ export const ArrowRightIcon = createIcon([
 export const ArrowUpIcon = createIcon([
 	'M13.0001 7.82843V20H11.0001V7.82843L5.63614 13.1924L4.22192 11.7782L12.0001 4L19.7783 11.7782L18.3641 13.1924L13.0001 7.82843Z',
 ])
+/** The send mark: a line that turns back on itself, the shape of the Return key. */
+export function ReturnArrowIcon(props: IconProps) {
+	return (
+		<svg
+			width="24"
+			height="24"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+			{...props}
+		>
+			<path d="M20 5v6a3 3 0 0 1-3 3H5" />
+			<path d="m9 9.5-4.5 4.5L9 18.5" />
+		</svg>
+	)
+}
+/** The microphone: a filled capsule, the cradle round it and a short stem. */
+export function MicrophoneIcon(props: IconProps) {
+	return (
+		<svg
+			width="24"
+			height="24"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+			{...props}
+		>
+			<rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" />
+			<path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+			<path d="M12 17.5V21" />
+		</svg>
+	)
+}
 export const ChevronDownIcon = createIcon([
 	'M11.9999 13.1714L16.9497 8.22168L18.3639 9.63589L11.9999 15.9999L5.63599 9.63589L7.0502 8.22168L11.9999 13.1714Z',
 ])
