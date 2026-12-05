@@ -2739,7 +2739,10 @@ function AppBody({
 		 */
 		context?: {
 			tokens: number
+			/** The size the window is measured against: the auto-compact size when it lowers the model's. */
 			windowTokens: number
+			/** The model's own window, which the status line still reports as `context_window_size`. */
+			modelWindowTokens: number
 			measured: boolean
 			windowAssumed: boolean
 			windowRequested?: number
@@ -8749,7 +8752,10 @@ function AppBody({
 					? {
 							context: {
 								tokens: usage.context.tokens,
-								windowTokens: usage.context.windowTokens,
+								windowTokens: usage.context.modelWindowTokens,
+								...(usage.context.windowTokens < usage.context.modelWindowTokens
+									? { autoCompactWindowTokens: usage.context.windowTokens }
+									: {}),
 							},
 						}
 					: {}),
@@ -12333,6 +12339,7 @@ function AppBody({
 									context: {
 										tokens: event.contextTokens,
 										measured: event.contextMeasuredBy === 'provider',
+										modelWindowTokens: event.contextWindowTokens,
 										...effectiveContextWindow(
 											{
 												windowTokens: event.contextWindowTokens,

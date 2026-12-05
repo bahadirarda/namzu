@@ -50,7 +50,7 @@ One JSON object on stdin, the shell's working directory is the session's, and
 | `workspace` | `{ current_dir, project_dir, added_dirs, git_worktree?, repo? }`; `repo` is `{ host, owner, name }` from `origin` |
 | `version` | the CLI version |
 | `cost` | `{ total_cost_usd?, included_tokens?, unpriced_tokens?, total_duration_ms }` for the saved conversation tree, including sub-agents. Dollar amounts appear when metered usage can be priced. |
-| `context_window` | `{ total_input_tokens, context_window_size, used_percentage, remaining_percentage }`, once a turn has reported its context |
+| `context_window` | `{ total_input_tokens, context_window_size, used_percentage, remaining_percentage }`, once a turn has reported its context. `context_window_size` is the model's own window; the percentages divide by the auto-compact size when the session has one, so they match the figures `/context` shows at the same moment |
 | `exceeds_200k_tokens` | whether the context is past 200,000 tokens, with `context_window` |
 | `effort` | `{ level }` when an effort is set |
 | `agent` | `{ name }` in a Pal conversation |
