@@ -12,11 +12,17 @@ import {
 } from 'node:fs'
 import { dirname } from 'node:path'
 import { temporaryPathFor } from '@namzu/sdk'
-import { parseVersion, versionFromOutput } from '../shared/engine-update-protocol.js'
+import {
+	type RegistryAnswer,
+	parseVersion,
+	versionFromOutput,
+} from '../shared/engine-update-protocol.js'
 import { CHECKED_IDS, type EngineUpdateCache, emptyCache } from './engine-updates.js'
 
 const VERSION_TIMEOUT_MS = 8_000
-const REGISTRY_TIMEOUT_MS = 5_000
+const REGISTRY_TIMEOUT_MS = 8_000
+/** Waits before the second and third attempt at one package. */
+const REGISTRY_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000]
 const MAX_REGISTRY_BYTES = 1024 * 1024
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
 
@@ -97,38 +103,67 @@ export function registryBase(
 export type FetchLike = (
 	url: string,
 	init: { signal: AbortSignal; headers: Record<string, string> },
-) => Promise<{ ok: boolean; text(): Promise<string> }>
+) => Promise<{ ok: boolean; status?: number; text(): Promise<string> }>
 
-/** `GET <registry>/<package>/latest`, and only its `version` is read. Any failure is undefined. */
+/** One attempt: the answer, or the kind of failure. Never throws. */
+async function registryAttempt(
+	base: string,
+	pkg: string,
+	fetcher: FetchLike,
+): Promise<RegistryAnswer> {
+	const controller = new AbortController()
+	const timer = setTimeout(() => controller.abort(), REGISTRY_TIMEOUT_MS)
+	try {
+		const response = await fetcher(`${base}/${pkg}/latest`, {
+			signal: controller.signal,
+			headers: { accept: 'application/json' },
+		})
+		if (!response.ok) return { ok: false, kind: 'http', status: response.status }
+		const text = await response.text()
+		if (text.length > MAX_REGISTRY_BYTES) return { ok: false, kind: 'invalid' }
+		const parsed: unknown = JSON.parse(text)
+		if (!parsed || typeof parsed !== 'object') return { ok: false, kind: 'invalid' }
+		const version = (parsed as { version?: unknown }).version
+		// `latest` is a release; an alpha in its place is not an update to offer.
+		return typeof version === 'string' && /^\d+\.\d+\.\d+$/u.test(version) && parseVersion(version)
+			? { ok: true, version }
+			: { ok: false, kind: 'invalid' }
+	} catch (error) {
+		// Bad JSON is the server's answer; an abort, a DNS failure or a reset is the network's.
+		return error instanceof SyntaxError
+			? { ok: false, kind: 'invalid' }
+			: { ok: false, kind: 'network' }
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
+/** Worth asking again: the network or a busy server, not a 404 or a bad payload. */
+function transient(answer: RegistryAnswer): boolean {
+	if (answer.ok) return false
+	if (answer.kind === 'network') return true
+	return answer.kind === 'http' && (answer.status === 429 || (answer.status ?? 0) >= 500)
+}
+
+/**
+ * `GET <registry>/<package>/latest`, and only its `version` is read. A failure says which kind it
+ * was; the network and a 429 or 5xx answer are tried again after about 1 s and 3 s.
+ */
 export function registryLatest(options: {
 	base: string
 	fetch: FetchLike
-}): (pkg: string) => Promise<string | undefined> {
+	/** Waits between attempts; a test passes its own. */
+	sleep?: (ms: number) => Promise<void>
+}): (pkg: string) => Promise<RegistryAnswer> {
+	const sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
 	return async (pkg) => {
-		const controller = new AbortController()
-		const timer = setTimeout(() => controller.abort(), REGISTRY_TIMEOUT_MS)
-		try {
-			const response = await options.fetch(`${options.base}/${pkg}/latest`, {
-				signal: controller.signal,
-				headers: { accept: 'application/json' },
-			})
-			if (!response.ok) return undefined
-			const text = await response.text()
-			if (text.length > MAX_REGISTRY_BYTES) return undefined
-			const parsed: unknown = JSON.parse(text)
-			if (!parsed || typeof parsed !== 'object') return undefined
-			const version = (parsed as { version?: unknown }).version
-			// `latest` is a release; an alpha in its place is not an update to offer.
-			return typeof version === 'string' &&
-				/^\d+\.\d+\.\d+$/u.test(version) &&
-				parseVersion(version)
-				? version
-				: undefined
-		} catch {
-			return undefined
-		} finally {
-			clearTimeout(timer)
+		let answer = await registryAttempt(options.base, pkg, options.fetch)
+		for (const delay of REGISTRY_RETRY_DELAYS_MS) {
+			if (!transient(answer)) break
+			await sleep(delay)
+			answer = await registryAttempt(options.base, pkg, options.fetch)
 		}
+		return answer
 	}
 }
 
