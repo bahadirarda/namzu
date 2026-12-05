@@ -10,6 +10,7 @@ import {
 	saveState,
 	versionFolder,
 } from './state.js'
+import { verifiedPath } from './verified.js'
 import { isKernelVersion } from './version.js'
 
 /**
@@ -126,6 +127,8 @@ export class KernelStore {
 		const files = pairPaths(this.paths, version)
 		await this.fs.mkdir(this.paths.versions, { recursive: true })
 		await this.fs.rm(target)
+		// A record of a folder that is replaced says nothing about the new one.
+		await this.fs.rm(verifiedPath(this.paths, version))
 		await this.fs.rename(unpackedFolder, target)
 		for (const [path, bytes] of [
 			[files.manifest, pair.manifest],
@@ -145,7 +148,12 @@ export class KernelStore {
 	async removeVersion(version: string): Promise<boolean> {
 		const files = pairPaths(this.paths, version)
 		let ok = true
-		for (const path of [versionFolder(this.paths, version), files.manifest, files.signature]) {
+		for (const path of [
+			versionFolder(this.paths, version),
+			files.manifest,
+			files.signature,
+			verifiedPath(this.paths, version),
+		]) {
 			try {
 				await this.fs.rm(path)
 			} catch (error) {
@@ -199,6 +207,8 @@ function isBad(state: KernelState, version: string | undefined): boolean {
 /** The version a name in versions/ belongs to: the folder, its pair, or the pair's temp file. */
 export function versionOfEntry(name: string): string | undefined {
 	for (const suffix of [
+		'.verified.json.tmp',
+		'.verified.json',
 		'.manifest.json.sig.tmp',
 		'.manifest.json.tmp',
 		'.manifest.json.sig',

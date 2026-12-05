@@ -6361,3 +6361,21 @@ A conversation that has no project runs in Namzu's own chats folder (`<app data>
 - **Older conversations.** One that already has a log and no scratch folder keeps the shared folder and memory it always had; nothing is moved or deleted. Old engines ignore the new subfolders.
 - **Starting one.** The composer's project picker lists "Don’t work in a project" first; with no trusted project open, New conversation does the same. The sidebar keeps its by-day list and labels such a row "No project".
 - **Code.** `packages/cli/src/commands/desktop-chat-workspace.ts` (`isDesktopChatFolder`, `chatConversationScope`), used in `acp.ts` `ensureSession`; `AgentSessionOptions.memoryDirectory`; `SessionPaths.sessionMemoryDir`.
+
+### Engine check at start and an expired sign-in
+
+The first start of an installed engine version in each app run checks every listed file against its size and hash. The files are now hashed 24 at a time instead of one after another, and the verdict is still the first problem in list order, so a cold disk with a scanner no longer pays for each file in turn.
+
+When the sign-in file another program left on the computer exists but holds no access token, the provider read says the sign-in on this computer has expired instead of "This provider is not configured", and Desktop shows its own sentence for it (choose Models in Settings and sign in again, or pick another model). A provider with no sign-in at all still reads "not set up".
+
+### A faster first screen
+
+The app used to read every file of the installed engine (about 5,000 files, 150 MB) before it started any engine process, on every run. It now reaches a usable screen in these steps.
+
+- **A remembered check.** After a full pass the app writes `versions/<version>.verified.json` beside the version folder: each file's size and modification time, the version, and the digest of `files.json`. At the next start, when the folder holds exactly the listed files, each with the recorded size and time, only the files that decide what runs (`dist/bin.js`, `package.json`, `kernel.json` and the native `.node` modules) are hashed before the engine starts. The record is a memory of a check, not proof: the full hash of every file then runs after the first screen on every start that used the record. When it finds a changed or unlisted file the engine version is given up (Settings shows that it went back), a notice says so, every project that is not answering is restarted at once onto the built-in engine (one that is answering keeps its run until Namzu is restarted), and the next start uses the built-in engine. A file changed in place with its size and time kept is therefore caught within seconds of the first screen, not before the first message. A missing, damaged or non-matching record means the old behaviour: hash everything first.
+- **Earlier and once.** The engine is chosen and checked as soon as the app is ready, while the windows are made, and connections that start together share one pass over the files.
+- **Saved messages first.** The last messages of the conversation in front are kept in `transcript-snapshot.json` (up to 30 messages of up to 6,000 characters, readable by your account only). A restored conversation shows them as "Saved messages" with the composer reading "Connecting…" until the engine has answered; the engine's own history replaces them.
+- **The last provider list.** The providers and models the engine last answered with are kept in `provider-snapshot.json` (ids, labels, default models; never a key or token) and shown at once. Nothing is sent from that list: a send waits for the live answer. A provider the live answer no longer has is named, with the engine's reason when it gives one (for example that the sign-in on this computer has expired), instead of vanishing.
+- **Later work waits.** The engine feed check, the idle watch of the Pal computer, the full hash and the second engine connection (the scheduler host) start after the conversation list arrives, or after 8 seconds if it never does.
+- **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
+

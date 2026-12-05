@@ -117,6 +117,10 @@ function validationSentence(message: string): string {
 const KNOWN: { match: RegExp; text: string }[] = [
 	{ match: /invalid undo status/i, text: NAMED_FAILURE_SENTENCES['undo-status-invalid'] },
 	{
+		match: /sign-in on this computer has expired/i,
+		text: NAMED_FAILURE_SENTENCES['provider-sign-in-expired'],
+	},
+	{
 		match: /provider.*not configured/i,
 		text: NAMED_FAILURE_SENTENCES['provider-not-configured'],
 	},

@@ -13,6 +13,7 @@ export type NamedFailureReason =
 	| 'undo-status-unavailable'
 	| 'settings-unavailable'
 	| 'provider-not-configured'
+	| 'provider-sign-in-expired'
 	| 'provider-sign-in-unreadable'
 	| 'provider-setup-unavailable'
 
@@ -23,6 +24,8 @@ export const NAMED_FAILURE_SENTENCES: Record<NamedFailureReason, string> = {
 	'settings-unavailable': 'Saved message settings could not be loaded. Try again.',
 	'provider-not-configured':
 		'This model is not set up yet. Open the model list to set it up, or choose another model.',
+	'provider-sign-in-expired':
+		'Your Claude sign-in on this computer has expired. Sign in to Claude again in Settings, under Models, or choose another model.',
 	'provider-sign-in-unreadable':
 		'Your sign-in could not be read right now. Choose Retry setup, or sign in again.',
 	'provider-setup-unavailable':
@@ -32,6 +35,7 @@ export const NAMED_FAILURE_SENTENCES: Record<NamedFailureReason, string> = {
 /** Names that match a message of one of these failures, whatever read raised it. */
 const BY_MESSAGE: { match: RegExp; reason: NamedFailureReason }[] = [
 	{ match: /invalid undo status/i, reason: 'undo-status-invalid' },
+	{ match: /sign-in on this computer has expired/i, reason: 'provider-sign-in-expired' },
 	{ match: /provider.*not configured/i, reason: 'provider-not-configured' },
 	{ match: /sign-in could not be read right now/i, reason: 'provider-sign-in-unreadable' },
 ]

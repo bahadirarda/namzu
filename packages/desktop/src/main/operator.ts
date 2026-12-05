@@ -6038,6 +6038,33 @@ export class Operator {
 			: { project: await confirm() }
 	}
 
+	/**
+	 * The engine files were found changed after the first screen: every project that is not in the
+	 * middle of a reply or a question is restarted now (the launcher then picks the built-in engine).
+	 * One that is busy keeps its run and is returned, so the caller can tell the person to restart.
+	 */
+	async restartIdleProjects(): Promise<{ restarted: number; busy: number }> {
+		let restarted = 0
+		let busy = 0
+		for (const [id, project] of [...this.projects]) {
+			if (project.view.status === 'connecting') continue
+			const sessions = [...this.conversations.values()].filter(
+				(session) => session.view.projectId === id,
+			)
+			if (sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0)) {
+				busy++
+				continue
+			}
+			try {
+				await this.restartConnection(project)
+				restarted++
+			} catch {
+				busy++
+			}
+		}
+		return { restarted, busy }
+	}
+
 	private async restartConnection(project: Project): Promise<ProjectView> {
 		const { id } = project.view
 		const pending = this.restartingProjects.get(id)
@@ -6091,6 +6118,8 @@ export class Operator {
 		if (project.view.palId) return (await this.openPal(project.view.palId)).project
 		return this.openProject(project.view.path)
 	}
+	/** The provider list of the last run and where to keep this one; set by the app, absent in tests. */
+	providerObserver?: { last(): ProviderView | undefined; remember(view: ProviderView): void }
 	async providers(id: string, sessionId?: string): Promise<ProviderView> {
 		const session = sessionId ? this.draftSession(sessionId) : undefined
 		if (session && session.view.projectId !== id)
@@ -6106,12 +6135,50 @@ export class Operator {
 			...(session ? { sessionId: session.runtimeSessionId } : {}),
 		})) as ProviderView
 		assertCurrent()
+		const dropped = await this.noteProviderDrops(project, result)
+		if (dropped.length > 0) result.dropped = dropped
 		if (session) {
 			this.captureProviderSelection(session, result)
 			session.providers = result
 		} else project.providers = result
 		this.pruneModelLists(project, session, result)
 		return result
+	}
+	/**
+	 * Compares the engine's live answer with the list kept from the last run, keeps the live one for
+	 * the next run, and names each provider the live answer no longer has (with the engine's own reason
+	 * when it gives one, such as an expired sign-in) instead of letting it vanish without a word.
+	 */
+	private async noteProviderDrops(
+		project: Project,
+		live: ProviderView,
+	): Promise<NonNullable<ProviderView['dropped']>> {
+		const observer = this.providerObserver
+		if (!observer || project.view.palId || !Array.isArray(live?.available)) return []
+		const kept = observer.last()
+		const present = new Set(live.available.map((row) => row.id))
+		const gone = (kept?.available ?? []).filter((row) => !row.anonymous && !present.has(row.id))
+		// A live answer with nothing in it is a failed read as often as a real one: never overwrite
+		// what was kept with it.
+		if (live.available.length > 0) {
+			const { checking: _checking, dropped: _dropped, ...plain } = live
+			observer.remember(plain)
+		}
+		// Side by side: this runs before the list is handed to a send, so it waits one read, not three.
+		return Promise.all(
+			gone.slice(0, 3).map(async (row) => {
+				let reason: string | undefined
+				try {
+					await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)
+				} catch (error) {
+					const text = error instanceof Error ? error.message : String(error)
+					if (/sign-in on this computer has expired/i.test(text))
+						reason = 'The Claude sign-in on this computer has expired'
+					else if (/sign-in could not be read/i.test(text)) reason = 'Its sign-in could not be read'
+				}
+				return { id: row.id, label: row.label, ...(reason ? { reason } : {}) }
+			}),
+		)
 	}
 	/**
 	 * A provider read. An engine that answers "not configured" may have looked at its credential
@@ -6134,7 +6201,17 @@ export class Operator {
 			} catch {
 				throw error
 			}
-			return project.client.request(method, params)
+			try {
+				return await project.client.request(method, params)
+			} catch (second) {
+				// The second answer is the real one: say which provider it was about (an id, never a key).
+				this.diagnostics?.record('cli_request_failed', {
+					operation: 'providers',
+					...(typeof params.provider === 'string' ? { provider: params.provider } : {}),
+					error: second,
+				})
+				throw second
+			}
 		}
 	}
 	/** A provider row that left the status (signed out) or changed takes its stored list along. */
@@ -6170,11 +6247,11 @@ export class Operator {
 				void this.readModels(project, session, provider, stored.key).then(
 					(read) => {
 						// The stored rows stay; the failure is only a diagnostics line.
-						if (!read.entry) this.modelReadFailed(stored.key)
+						if (!read.entry) this.modelReadFailed(stored.key, undefined, provider)
 					},
 					(error: unknown) => {
 						if (error instanceof SupersededConversationSettingsError) return
-						this.modelReadFailed(stored.key, error)
+						this.modelReadFailed(stored.key, error, provider)
 					},
 				)
 			return this.storedView(stored.entry, session, provider)
@@ -6200,11 +6277,12 @@ export class Operator {
 				timings: report?.timings,
 			})
 	}
-	private modelReadFailed(key: string, error?: unknown): void {
+	private modelReadFailed(key: string, error?: unknown, provider?: string): void {
 		// A source that keeps failing is tried again after a minute, not on every picker open.
 		this.modelsRetryAt.set(key, Date.now() + MODEL_RETRY_AFTER_MS)
 		this.diagnostics?.record('cli_request_failed', {
 			operation: 'models',
+			...(provider ? { provider } : {}),
 			...(error === undefined ? {} : { error }),
 		})
 	}
@@ -6455,6 +6533,11 @@ export class Operator {
 				})
 			} catch (error) {
 				// The CLI refused this choice, so the list that offered it may be out of date.
+				this.diagnostics?.record('cli_request_failed', {
+					operation: 'selectProvider',
+					provider,
+					error,
+				})
 				if (model?.trim()) this.markModelsStale(session, provider)
 				throw error
 			}

@@ -64,6 +64,12 @@ describe('provider replies', () => {
 		},
 	)
 
+	it('names an expired Claude sign-in rather than a missing API key', () => {
+		const failure = describeFailure(
+			'The Claude sign-in on this computer has expired. This provider is not configured until you sign in to Claude again.',
+		)
+		expect(failure.text).toMatch(/sign-in on this computer has expired/)
+	})
 	it('does not blame the key for a model the account cannot use', () => {
 		const failure = describeFailure(cases[0]?.[0] ?? '')
 		expect(failure.text).not.toMatch(/key/i)

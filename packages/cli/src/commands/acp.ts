@@ -91,6 +91,7 @@ import {
 	discoverProviders,
 	isAnonymousZen,
 } from '../integrations/providers/discover.js'
+import { ownerSignInFileIsBlank } from '../integrations/providers/harness-credentials.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { discoverContextLists, gatherContext } from '../integrations/sessions/context-gather.js'
@@ -1240,6 +1241,10 @@ export function createCliAcpRuntime(
 				`Your ${name} sign-in could not be read right now. Try again, or sign in again.`,
 			)
 		}
+		if (provider === 'anthropic' && ownerSignInFileIsBlank())
+			return new Error(
+				'The Claude sign-in on this computer has expired. This provider is not configured until you sign in to Claude again.',
+			)
 		return new Error('This provider is not configured. Set it up in Namzu first.')
 	}
 	const openReadScope = async (cwd: string, root: string) => {
