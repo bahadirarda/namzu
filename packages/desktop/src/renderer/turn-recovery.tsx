@@ -102,6 +102,7 @@ export function TurnRecovery({
 			<MessageActions
 				className="message-actions-wrap"
 				text={copyText}
+				markdown={false}
 				copyLabel="Copy"
 				lead={
 					time ? (

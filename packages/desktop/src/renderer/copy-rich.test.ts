@@ -1,6 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { copyRichPayload } from '../shared/clipboard-text.js'
-import { copyReplyText, htmlToPlain, markdownToHtml, markdownToRichCopy } from './copy-rich.js'
+import {
+	RICH_COPY_LIMIT,
+	copyReplyText,
+	htmlToPlain,
+	markdownToHtml,
+	markdownToRichCopy,
+} from './copy-rich.js'
 
 const SAMPLE = [
 	'# Title',
@@ -107,4 +113,36 @@ it('copies a reply through the rich bridge, and the plain one when it is absent'
 	vi.stubGlobal('window', { namzu: { copyText } })
 	await copyReplyText('a **b**')
 	expect(copyText).toHaveBeenCalledExactlyOnceWith('a b')
+})
+
+it('copies a very large reply as written instead of rendering it', async () => {
+	const copyRich = vi.fn(async (_p: { text: string; html: string }) => {})
+	const copyText = vi.fn(async (_t: string) => {})
+	vi.stubGlobal('window', { namzu: { copyRich, copyText } })
+	const big = 'word '.repeat(RICH_COPY_LIMIT)
+	await copyReplyText(big)
+	expect(copyRich).not.toHaveBeenCalled()
+	expect(copyText).toHaveBeenCalledExactlyOnceWith(big)
+})
+
+it('falls back to the plain text when the HTML half is refused as too large', async () => {
+	const copyRich = vi.fn(async (_p: { text: string; html: string }) => {
+		throw new Error('That is too large to copy. The limit is 4 MB.')
+	})
+	const copyText = vi.fn(async (_t: string) => {})
+	vi.stubGlobal('window', { namzu: { copyRich, copyText } })
+	await copyReplyText('a **b**')
+	expect(copyText).toHaveBeenCalledExactlyOnceWith('a b')
+})
+
+it('turns a long reply into plain text in linear time', () => {
+	const html =
+		'<p>Some <strong>bold</strong> text <a href="https://x.y/z">a link</a></p><ul><li>a</li></ul>'
+	expect(htmlToPlain(html.repeat(20_000)).length).toBeGreaterThan(400_000)
+}, 30_000) // Vitest's own timeout catches a return to quadratic building, which took minutes at this size.
+
+it('keeps Turkish letters in both halves', () => {
+	const payload = markdownToRichCopy('**İstanbul** ığüşöç')
+	expect(payload.text).toBe('İstanbul ığüşöç')
+	expect(payload.html).toContain('<strong>İstanbul</strong> ığüşöç')
 })

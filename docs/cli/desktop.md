@@ -3382,7 +3382,9 @@ code. A plain paste target therefore never shows `**` or `#`. The HTML carries n
 images or `javascript:` links; a picture in a reply is copied as its alt text. Both halves come from the same Markdown
 pipeline as the transcript (`renderer/copy-rich.ts`) and go through the `copyRich` bridge call
 (`main/clipboard-text.ts`, bounded to 4 MiB each and refused if the HTML could execute). A code block's own Copy button
-still copies its raw code, and the conversation menu's "as Markdown" copy still writes Markdown source.
+still copies its raw code, and the conversation menu's "as Markdown" copy still writes Markdown source. The error
+row's Copy writes its text as shown, never rendered. A reply over 100,000 characters is copied as written, because
+rendering it would hold the window for seconds; if only the HTML half outgrows the 4 MiB limit, the plain text is copied.
 
 ## Transcript activity and timing
 

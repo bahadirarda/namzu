@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import Markdown, { type Components } from 'react-markdown'
 import remarkFrontmatter from 'remark-frontmatter'
 import remarkGfm from 'remark-gfm'
-import { type RichCopyPayload, copyRichPayload } from '../shared/clipboard-text.js'
+import { type RichCopyPayload, copyRichPayload, copyTextPayload } from '../shared/clipboard-text.js'
 
 /**
  * Copying a reply puts two spellings of it on the clipboard: the rendered
@@ -107,30 +107,61 @@ const BLOCKS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', '
 
 /** The rendered text of an HTML fragment made by `markdownToHtml`: no Markdown marks anywhere. */
 export function htmlToPlain(html: string): string {
-	let out = ''
 	const lists: { ordered: boolean; next: number }[] = []
 	const links: { href: string; start: number }[] = []
 	let liDepth = 0
 	let preDepth = 0
 	let firstCell = true
+	// The text is built as parts that are only ever appended to or trimmed at the end. A string
+	// read with `charCodeAt` or `replace(/x+$/)` on every step is flattened or rescanned each time,
+	// which is quadratic on a long reply and froze the window.
+	const parts: string[] = []
+	const add = (text: string) => {
+		if (text) parts.push(text)
+	}
+	const endCode = (back: number): number => {
+		let remaining = back
+		for (let i = parts.length - 1; i >= 0; i--) {
+			const part = parts[i] as string
+			if (remaining <= part.length) return part.charCodeAt(part.length - remaining)
+			remaining -= part.length
+		}
+		return Number.NaN
+	}
+	const trimEnd = (strip: (code: number) => boolean) => {
+		while (parts.length > 0) {
+			const part = parts[parts.length - 1] as string
+			let end = part.length
+			while (end > 0 && strip(part.charCodeAt(end - 1))) end--
+			if (end === part.length) return
+			if (end === 0) parts.pop()
+			else {
+				parts[parts.length - 1] = part.slice(0, end)
+				return
+			}
+		}
+	}
+	const trimBlanks = () => trimEnd((code) => code === 32 || code === 9)
+	const trimNewlines = () => trimEnd((code) => code === 10)
 	const lineBreak = () => {
-		out = out.replace(/[ \t]+$/, '')
-		if (out && !out.endsWith('\n')) out += '\n'
+		trimBlanks()
+		if (parts.length > 0 && endCode(1) !== 10) add('\n')
 	}
 	const blockBreak = () => {
-		out = out.replace(/[ \t]+$/, '')
-		if (!out) return
-		while (!out.endsWith('\n\n')) out += '\n'
+		trimBlanks()
+		if (parts.length === 0) return
+		while (!(endCode(1) === 10 && endCode(2) === 10)) add('\n')
 	}
 	const token = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|([^<]+)/g
 	for (let found = token.exec(html); found; found = token.exec(html)) {
 		if (found[4] !== undefined) {
 			if (preDepth) {
-				out += decode(found[4])
+				add(decode(found[4]))
 				continue
 			}
 			const text = decode(found[4]).replace(/\s+/g, ' ')
-			out += out === '' || /[\n\t]$/.test(out) ? text.replace(/^ /, '') : text
+			const last = endCode(1)
+			add(parts.length === 0 || last === 10 || last === 9 ? text.replace(/^ /, '') : text)
 			continue
 		}
 		const closing = found[1] === '/'
@@ -139,7 +170,7 @@ export function htmlToPlain(html: string): string {
 		if (tag === 'pre') {
 			if (closing) {
 				preDepth = Math.max(0, preDepth - 1)
-				out = out.replace(/\n+$/, '')
+				trimNewlines()
 				blockBreak()
 			} else {
 				blockBreak()
@@ -167,7 +198,7 @@ export function htmlToPlain(html: string): string {
 				lineBreak()
 				const list = lists[lists.length - 1]
 				const marker = list?.ordered ? `${list.next++}. ` : '• '
-				out += '  '.repeat(Math.max(0, lists.length - 1)) + marker
+				add('  '.repeat(Math.max(0, lists.length - 1)) + marker)
 			}
 		} else if (BLOCKS.has(tag)) {
 			if (liDepth > 0 && tag === 'p') lineBreak()
@@ -179,29 +210,31 @@ export function htmlToPlain(html: string): string {
 			firstCell = true
 		} else if (tag === 'th' || tag === 'td') {
 			if (!closing) {
-				if (!firstCell) out += '\t'
+				if (!firstCell) add('\t')
 				firstCell = false
 			}
 		} else if (tag === 'br') {
-			out = `${out.replace(/[ \t]+$/, '')}\n`
+			trimBlanks()
+			add('\n')
 		} else if (tag === 'hr') {
 			blockBreak()
-			out += '─'.repeat(8)
+			add('─'.repeat(8))
 			blockBreak()
 		} else if (tag === 'a') {
 			if (closing) {
 				const link = links.pop()
 				if (link) {
-					const shown = out.slice(link.start).trim()
+					const shown = parts.slice(Math.min(link.start, parts.length)).join('').trim()
 					const bare = link.href.replace(/^mailto:/i, '')
-					if (shown !== link.href && shown !== bare) out += ` (${bare})`
+					if (shown !== link.href && shown !== bare) add(` (${bare})`)
 				}
 			} else {
-				links.push({ href: attribute(attrs, 'href') ?? '', start: out.length })
+				links.push({ href: attribute(attrs, 'href') ?? '', start: parts.length })
 			}
 		}
 	}
-	return out
+	return parts
+		.join('')
 		.replace(/[ \t]+\n/g, '\n')
 		.replace(/\n{3,}/g, '\n\n')
 		.trim()
@@ -213,12 +246,33 @@ export function markdownToRichCopy(markdown: string): RichCopyPayload {
 	return copyRichPayload({ text: htmlToPlain(html), html })
 }
 
+/**
+ * Rendering is synchronous and the Markdown pipeline slows faster than the reply grows (a quarter of a
+ * megabyte took seconds), so a reply past this size is copied as written rather than freezing the window.
+ */
+export const RICH_COPY_LIMIT = 100_000
+
 /** Write a reply's rendered form; a bridge without the rich write gets the plain text only. */
 export async function copyReplyText(markdown: string): Promise<void> {
-	const payload = markdownToRichCopy(markdown)
 	if (typeof window === 'undefined' || !window.namzu)
 		throw new Error('Copy is unavailable in this version of Namzu.')
-	if (window.namzu.copyRich) return window.namzu.copyRich(payload)
-	if (window.namzu.copyText) return window.namzu.copyText(payload.text)
+	const { copyRich, copyText } = window.namzu
+	if (!copyRich && !copyText) throw new Error('Copy is unavailable in this version of Namzu.')
+	if (markdown.length > RICH_COPY_LIMIT) {
+		if (copyText) return copyText(copyTextPayload(markdown))
+		throw new Error('That reply is too large to copy formatted.')
+	}
+	const html = markdownToHtml(markdown)
+	const text = htmlToPlain(html)
+	if (copyRich) {
+		try {
+			return await copyRich(copyRichPayload({ text, html }))
+		} catch (error) {
+			// Markup can outgrow the limit while the text still fits: plain text beats no copy.
+			if (!copyText || !(error instanceof Error) || !/too large|formatted text/.test(error.message))
+				throw error
+		}
+	}
+	if (copyText) return copyText(copyTextPayload(text))
 	throw new Error('Copy is unavailable in this version of Namzu.')
 }
