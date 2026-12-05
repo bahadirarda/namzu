@@ -20,6 +20,20 @@ and signs in only through npm's browser approval (`pnpm release login`, or `pnpm
 Every command takes `--dry-run`, which runs every check and stops before anything is published,
 tagged, uploaded or deleted. Start with one.
 
+## How CI feeds a release
+
+CI is light before a merge and full after it, and `release.yml` is the publish gate throughout.
+
+| Event | What runs |
+|---|---|
+| Draft pull request | Nothing in `ci.yml`; `ready_for_review` starts it. |
+| Ready pull request | `ci.yml` light tier: lint, type check, build, docs, the script gates, publish shape; the SDK suite only if `packages/sdk` or a shared root or workflow file changed; the CLI suite (Node 24) if `packages/cli` or `packages/sdk` changed; Rust and the Windows helper only if `crates/`, Cargo files, `conformance/` or `rust-toolchain` changed. No SDK coverage, no Desktop e2e. Desktop install smoke runs only for Desktop-owned paths. |
+| Merge queue (`merge_group`) | `ci.yml` full tier: everything, both Node legs, coverage, Desktop e2e. The only run that writes the `validated-tree` record. |
+| Push to `main` | `release.yml` (validates inline unless a full-tier record exists for the exact tree, then publishes through changesets); `desktop-e2e.yml`; Desktop install smoke for `sdk`/`cli` changes. |
+| Nightly | `nightly.yml` (both Node legs, SDK coverage and its floor gate, `test:proc`, Rust, Windows helper) and `desktop-e2e.yml`. |
+
+A light or draft run leaves no record, so a tree that never went through the merge queue is validated in full by `release.yml` before anything reaches npm. The nightly and Desktop e2e runs are signals, not gates: they block nothing and a red one is fixed forward.
+
 ## npm packages
 
 1. **Version.** Changes land with a `.changeset/<slug>.md`. Run `pnpm release version`: it runs
