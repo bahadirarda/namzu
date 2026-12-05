@@ -62,7 +62,7 @@
 }
 .commit-message textarea:focus-visible {
 	outline: none;
-	box-shadow: var(--focus-ring);
+	border-color: var(--field-focus-border);
 }
 .commit-lines {
 	list-style: none;

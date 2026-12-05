@@ -38,7 +38,7 @@
 	border-radius: var(--control-radius);
 }
 .usage-budget label:focus-within {
-	box-shadow: var(--focus-ring);
+	border-color: var(--field-focus-border);
 }
 .usage-budget input {
 	width: 10ch;

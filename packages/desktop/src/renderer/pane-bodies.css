@@ -43,7 +43,7 @@
 }
 .browser-address:focus-visible {
 	outline: none;
-	border-color: var(--ring);
+	border-color: var(--field-focus-border);
 }
 .browser-page {
 	position: relative;

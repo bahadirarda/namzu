@@ -2399,10 +2399,11 @@ semantic radii (`--radius-chip`, `--radius-control`, `--radius-card`, `--radius-
 stronger in dark), named layers (`--z-local` to `--z-toast`) and a translucent ink ramp
 (`--ink-1` to `--ink-4`). The older `--motion-duration`, `--motion-ease` and `--control-radius`
 keep their values. In dark, the popover layer sits between the surface and the raised surface
-(`#2a2a2a`), so a menu is never darker than the control that opened it. Every control shows one
-keyboard focus ring, `--focus-ring` (`--focus-ring-inset` inside clipped rows,
+(`#2a2a2a`), so a menu is never darker than the control that opened it. Every button and other
+control shows one keyboard focus ring, `--focus-ring` (`--focus-ring-inset` inside clipped rows,
 `--focus-ring-danger` on an invalid field): a two-pixel gap in the page colour and a two-pixel band in
-the accent. It appears for keyboard focus only, never after a click, and in forced-colors mode
+the accent. A text field (search boxes, inputs, text areas) draws no ring: its border turns to
+`--field-focus-border`, a lighter neutral. The ring appears for keyboard focus only, never after a click, and in forced-colors mode
 the control keeps a system-coloured outline.
 Every surface draws its corners, elevation and stacking from those tokens instead of its own numbers:
 corners fold onto the five radii (plain circles and 1-3 px corners stay), floating menus and the toast
