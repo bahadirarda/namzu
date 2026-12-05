@@ -7,6 +7,8 @@
 
 ## 2026-12-05
 
+- **Update** [Tool execution](sdk/tool-execution.md#exit-status-as-an-answer): a leading `VAR=value` assignment or `env` no longer hides which program ran, so `LC_ALL=C grep -n foo file` and `env LC_ALL=C grep foo file` are read as grep's answer (`No matches found`) rather than a failure. `.changeset/bash-exit-after-a-set-variable.md`.
+
 - **Update** [File tools](sdk/file-tool-limits.md#pictures-pdfs-office-files-and-notebooks): `read` returns the text of a PDF's pages before their pictures (a scanned PDF is said to be scanned), reads Word, Excel, PowerPoint and OpenDocument files as text, passes a large JPEG or WebP on instead of refusing it, reads a GIF, and names archives, executables and HEIC pictures with the command that lists or converts them; a picture over about 3 MB no longer fails with a stack overflow. `.changeset/read-documents.md`.
 - **Update** [The web tools](sdk/web-tools.md): `web_fetch` of a PDF, image, Office file or archive saves the real bytes (up to 100 MiB) in the session's `tool-results` folder and returns the path for the `read` tool, instead of refusing; a sign-in page sent as a file is shown as a page. `.changeset/web-fetch-saves-downloads.md`.
 - **Update** [Desktop](cli/desktop.md#reply-summary-attachments-and-dates): a picture you sent is read back from the conversation's saved record, so its preview survives a restart, reopening the conversation and many pictures in one run; "Preview unavailable" now means the record no longer holds it, a chip with nothing to read from says "No preview for this file", and a HEIC photo is refused with how to convert it. New engine method `namzu/conversations/attachment` and `attachmentRefs` on history rows. `.changeset/desktop-sent-picture-preview.md`.
