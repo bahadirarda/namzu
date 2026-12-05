@@ -66,11 +66,9 @@ export function buildStatusLinePayload(input: StatusLinePayloadInput): Record<st
 	if (context && context.windowTokens > 0 && Number.isFinite(context.tokens)) {
 		// The share is measured against what the session actually compacts at,
 		// the same size `/context` names; the full window is still what is sent.
+		let against = context.windowTokens
 		const compact = context.autoCompactWindowTokens
-		const against =
-			compact !== undefined && Number.isFinite(compact) && compact > 0 && compact < context.windowTokens
-				? compact
-				: context.windowTokens
+		if (compact !== undefined && compact > 0 && compact < against) against = compact
 		const used = Math.min(100, Math.max(0, Math.round((context.tokens / against) * 100)))
 		contextWindow = {
 			total_input_tokens: context.tokens,
