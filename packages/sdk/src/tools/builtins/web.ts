@@ -1,6 +1,8 @@
 import { STATUS_CODES } from 'node:http'
 import { z } from 'zod'
 
+import { DEFAULT_CONNECTOR_MAX_DOWNLOAD_BYTES } from '../../connector/http-operation.js'
+import { isTextContentType } from '../../connector/web/guarded-fetch.js'
 import {
 	type CachedPage,
 	WEB_PAGE_MODEL_MAX_CHARS,
@@ -8,11 +10,12 @@ import {
 	WebPageCache,
 	htmlToMarkdown,
 } from '../../connector/web/page.js'
-import { WebFetchRefusedError } from '../../connector/web/types.js'
-import type { ToolContext } from '../../types/tool/index.js'
+import { WebFetchRefusedError, type WebFetchResult } from '../../connector/web/types.js'
+import type { ToolContext, ToolResult } from '../../types/tool/index.js'
 import { VERSION } from '../../version.js'
 import { defineTool } from '../defineTool.js'
 import { clip } from './classifier-input.js'
+import { fileNameFor, kindOf, looksLikeHtml, saveBinary, sizeText } from './web-save.js'
 
 /**
  * The two web tools, and the reason they are one file.
@@ -184,20 +187,7 @@ function isPdf(contentType: string | undefined, body: string): boolean {
 	return (contentType?.toLowerCase().includes('pdf') ?? false) || body.startsWith('%PDF-')
 }
 
-/** A type whose body is text a model can read; anything else (an image, an archive) is bytes. */
-function isTextType(contentType: string | undefined): boolean {
-	if (contentType === undefined) return true
-	const type = (contentType.split(';', 1)[0] ?? '').trim().toLowerCase()
-	if (type === '') return true
-	return (
-		type.startsWith('text/') ||
-		type.endsWith('+json') ||
-		type.endsWith('+xml') ||
-		/^application\/(json|xml|javascript|x-javascript|ecmascript|x-ndjson|yaml|x-yaml|toml|x-www-form-urlencoded|xhtml)$/.test(
-			type,
-		)
-	)
-}
+const isTextType = isTextContentType
 
 /** How long a refused address is remembered, so a retry of it is answered at once. */
 export const WEB_FAILURE_MEMORY_MS = 5 * 60 * 1000
@@ -224,6 +214,63 @@ function refusingHost(url: string): string {
 		return new URL(url).hostname
 	} catch {
 		return 'The server'
+	}
+}
+
+/**
+ * A response that was not text, written to the session's retained-output
+ * folder, or the tool result that says why it was not. `undefined` means this
+ * is not a download and the text path goes on.
+ */
+async function saveDownload(
+	result: WebFetchResult,
+	directory: string | undefined,
+): Promise<ToolResult | undefined> {
+	const contentType = result.contentType ?? ''
+	if (result.tooLarge === true) {
+		return {
+			success: true,
+			output: `This URL is larger than the ${sizeText(DEFAULT_CONNECTOR_MAX_DOWNLOAD_BYTES)} web_fetch will save (content type ${clip(contentType, 100)}), so nothing was saved. If you need it, download it with a shell command.`,
+			data: {
+				url: result.url,
+				status: result.status,
+				contentType,
+				saved: false,
+				tooLarge: true,
+			},
+		}
+	}
+	const bytes = result.bytes
+	if (bytes === undefined || directory === undefined) return undefined
+	if (looksLikeHtml(bytes)) {
+		const text = await htmlToMarkdown(new TextDecoder().decode(bytes))
+		return {
+			success: true,
+			output: `This URL returned a web page, not the file the content type (${clip(contentType, 100)}) says. Nothing was saved. This is the page (a sign-in or error page, usually):\n\n${clip(text, 4000)}`,
+			data: { url: result.url, status: result.status, contentType, saved: false },
+		}
+	}
+	const kind = kindOf(bytes, contentType, result.url)
+	const path = await saveBinary(directory, fileNameFor(result.url, kind), bytes)
+	const how =
+		kind.label === 'pdf'
+			? 'Read it with the read tool; above 10 pages pass `pages` (at most 20 pages per call).'
+			: kind.label === 'image'
+				? 'The read tool shows it as a picture.'
+				: kind.label === 'office'
+					? 'Extract its text with a shell command, or open it with the read tool if that cannot be done.'
+					: 'Inspect it with a shell command.'
+	return {
+		success: true,
+		output: `Binary content (${kind.mime}, ${sizeText(bytes.byteLength)}) saved to ${path}. ${how}`,
+		data: {
+			url: result.url,
+			status: result.status,
+			path,
+			contentType: kind.mime,
+			bytes: bytes.byteLength,
+			saved: true,
+		},
 	}
 }
 
@@ -317,6 +364,9 @@ export const WebFetchTool = defineTool({
 					...(context.abortSignal ? { signal: context.abortSignal } : {}),
 					redirects: 'same-host',
 					headers: { accept: WEB_FETCH_ACCEPT, 'user-agent': WEB_FETCH_USER_AGENT },
+					...(context.retainedOutputDirectory === undefined
+						? {}
+						: { binary: { maxBytes: DEFAULT_CONNECTOR_MAX_DOWNLOAD_BYTES } }),
 				})
 
 				if (result.redirect) {
@@ -348,6 +398,8 @@ export const WebFetchTool = defineTool({
 					}
 					return { success: true, output, data: { url: result.url, status: result.status } }
 				}
+				const saved = await saveDownload(result, context.retainedOutputDirectory)
+				if (saved !== undefined) return saved
 				if (isPdf(result.contentType, result.body)) {
 					return {
 						success: true,
