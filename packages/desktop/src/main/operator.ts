@@ -583,6 +583,14 @@ function validHandoff(value: unknown): value is DesktopTurnHandoff {
 	)
 }
 
+/**
+ * What the window says when the engine ended a reply as stopped and nobody had asked it to. The app
+ * never ends a reply silently: "Stopped." is for a stop the person (or their message, or their voice)
+ * made, so a stop nobody made is said to be a failure, with the saved conversation and a way forward.
+ */
+const STOPPED_BY_ITSELF_TEXT =
+	'Namzu stopped this reply by itself; nothing you did caused it. Your conversation is saved. Try sending it again.'
+
 /** What the model is told when a request for a call could not be put in front of the person. */
 const NOT_SHOWN_FEEDBACK =
 	"[Tool call not completed: the approval request for this call could not be shown, so the call did not run. Nobody refused it, so this is not the user's decision. Ask again if the action is still needed.]"
@@ -7694,20 +7702,25 @@ export class Operator {
 			)) as AcpSessionPromptResult
 			// Preparation can stop before the runtime emits a terminal update.
 			// Admit the response once so a cancelled/paused turn has a stable end.
+			const unasked = this.stoppedWithoutAsking(session, result.stopReason, result.reason)
+			if (unasked) this.recordUnaskedStop(result.reason ?? result.stopReason)
 			if (!session.projection.stopReason)
 				this.emit({
 					kind: 'update',
 					projectId: session.view.projectId,
 					sessionId: session.view.id,
-					update: {
-						kind: 'turn_ended',
-						stopReason: result.stopReason,
-						...(result.reason ? { reason: result.reason } : {}),
-					},
+					update: unasked
+						? { kind: 'turn_ended', stopReason: 'error', reason: 'stopped_by_engine' }
+						: {
+								kind: 'turn_ended',
+								stopReason: result.stopReason,
+								...(result.reason ? { reason: result.reason } : {}),
+							},
 				})
 			completed = result.stopReason === 'end_turn'
-			failed = result.stopReason === 'error'
-			if (result.stopReason === 'error' && !session.projection.error)
+			failed = result.stopReason === 'error' || unasked
+			if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
+			else if (result.stopReason === 'error' && !session.projection.error)
 				this.state(
 					session,
 					'Namzu couldn’t finish this reply. Your conversation is saved. Try again.',
@@ -7904,8 +7917,36 @@ export class Operator {
 		}
 		return this.sendCurrent(sessionId, text, saved.options ? { ...saved.options } : undefined)
 	}
+	/**
+	 * Whether the engine ended this reply as stopped without anyone asking: the person, the working
+	 * pill, a spoken "stop" and "send now" all go through `cancel`, which notes the request first.
+	 * A pause, an abandoned reply, another engine's own words and an app that is closing are not this.
+	 */
+	private stoppedWithoutAsking(
+		session: Conversation,
+		stopReason: string | undefined,
+		reason: string | undefined,
+	): boolean {
+		if (this.closing) return false
+		if (stopReason !== 'cancelled' && stopReason !== 'canceled' && stopReason !== 'aborted')
+			return false
+		if (reason === 'paused' || reason === 'pause_turn' || reason === 'abandoned') return false
+		if (session.view.harness && session.view.harness !== 'namzu') return false
+		return !session.turn.stopRequested
+	}
+	private recordUnaskedStop(reason: string | undefined): void {
+		this.diagnostics?.record('cli_turn_failed', {
+			severity: 'warn',
+			operation: 'session/prompt',
+			reason: 'unasked-stop',
+			...(reason ? { error: new Error(`The engine ended the reply as ${reason}.`) } : {}),
+		})
+	}
 	async cancel(sessionId: string): Promise<void> {
 		const session = this.session(sessionId)
+		// Written before the request goes, so a stop the engine answers before this call returns is
+		// still known to have been asked for.
+		session.turn.noteStopRequest()
 		await session.client.request('session/cancel', {
 			sessionId: session.runtimeSessionId,
 		})
@@ -8476,12 +8517,21 @@ export class Operator {
 			const params = frame.params as AcpSessionUpdateNotification
 			const session = this.runtimeSession(project, params?.sessionId)
 			if (session?.view.projectId === project.view.id && session.running) {
+				let streamed = params.update
+				const unasked =
+					streamed?.kind === 'turn_ended' &&
+					this.stoppedWithoutAsking(session, streamed.stopReason, streamed.reason)
+				if (unasked && streamed?.kind === 'turn_ended') {
+					this.recordUnaskedStop(streamed.reason ?? streamed.stopReason)
+					streamed = { ...streamed, stopReason: 'error', reason: 'stopped_by_engine' }
+				}
 				this.emit({
 					kind: 'update',
 					projectId: project.view.id,
 					sessionId: session.view.id,
-					update: params.update ? withPlainProgress(params.update) : params.update,
+					update: streamed ? withPlainProgress(streamed) : streamed,
 				})
+				if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 				if (
 					session.turn.liveInputs.size &&
 					[...session.turn.liveInputs.values()].some((item) => item.status === 'pending') &&
