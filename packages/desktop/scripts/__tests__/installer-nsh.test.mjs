@@ -172,3 +172,12 @@ test('the installer jobs patch the template after installing electron-builder', 
 	const release = readFileSync(join(root, 'scripts/release.mjs'), 'utf8')
 	assert.match(release, /patch-installer-template\.mjs tools/)
 })
+
+test('a macro that is expanded in both the installer and the uninstaller defines no label of its own', () => {
+	// makensis 3.0.4.1 cannot resolve a label made from ${__LINE__} in an uninstall section
+	// ("could not resolve label namzuParentLoop_157.4.6"); a LogicLib loop has no label to resolve.
+	const parent = block(/^!macro namzuParent\b/, /^!macroend/)
+	assert.doesNotMatch(parent, /^\s*[A-Za-z_]\w*\$?\{?[\w}]*:\s*$/m)
+	assert.doesNotMatch(parent, /__LINE__/)
+	assert.match(parent, /\$\{Do\}[\s\S]*\$\{Loop\}/)
+})

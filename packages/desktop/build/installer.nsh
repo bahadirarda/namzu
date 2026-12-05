@@ -62,12 +62,17 @@
 ; (no trailing backslash). Uses $R8 and $R9.
 !macro namzuParent OUT PATH
   StrLen $R8 `${PATH}`
-  namzuParentLoop_${__LINE__}:
+  ; LogicLib loop: no label of our own, so every expansion (installer or uninstaller) is unique.
+  ${Do}
     IntOp $R8 $R8 - 1
-    ${If} $R8 > 0
-      StrCpy $R9 `${PATH}` 1 $R8
-      StrCmp $R9 "\" 0 namzuParentLoop_${__LINE__}
+    ${If} $R8 <= 0
+      ${ExitDo}
     ${EndIf}
+    StrCpy $R9 `${PATH}` 1 $R8
+    ${If} $R9 == "\"
+      ${ExitDo}
+    ${EndIf}
+  ${Loop}
   StrCpy ${OUT} `${PATH}` $R8
 !macroend
 
