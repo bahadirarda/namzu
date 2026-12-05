@@ -640,9 +640,9 @@ it('returns a child whose command was moved to its next turn before that command
 			(message) => message.role === 'tool' && message.toolCallId === 'child_hold_1',
 		)
 		expect(String(toolResult?.content)).toContain('still running')
-		expect(
-			turn.childRequests[1]?.messages.some((message) => message.content === CORRECTION),
-		).toBe(true)
+		expect(turn.childRequests[1]?.messages.some((message) => message.content === CORRECTION)).toBe(
+			true,
+		)
 		expect(turn.heldCommand.alive).toBe(true)
 
 		// Only now is the command allowed to end.
