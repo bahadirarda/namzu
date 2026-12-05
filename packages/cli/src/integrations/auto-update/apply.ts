@@ -172,6 +172,9 @@ export function npmInstallArgs(
 		prefix,
 		'--no-fund',
 		'--no-audit',
+		// node-pty builds its terminal module in an install script; npm 11 warns that such
+		// scripts will need an allow entry, and a global install takes it on the command line.
+		'--allow-scripts=node-pty',
 		'--registry',
 		registry,
 		...(tarball ? [`--@namzu:registry=${registry}`] : []),
