@@ -103,7 +103,14 @@ export function installWindowDrop(
 		const event = raw as DragEvent
 		if (!carriesFiles(event.dataTransfer)) return
 		depth = Math.max(0, depth - 1)
-		if (!depth || event.relatedTarget === null) end()
+		// Some engines report no related element when the pointer only crosses into a child, so the
+		// pointer's place decides whether it left the window; the count catches the rest.
+		const outside =
+			event.clientX <= 0 ||
+			event.clientY <= 0 ||
+			event.clientX >= (globalThis.innerWidth ?? Number.POSITIVE_INFINITY) ||
+			event.clientY >= (globalThis.innerHeight ?? Number.POSITIVE_INFINITY)
+		if (!depth || outside) end()
 	}
 	const onDrop = (raw: Event) => {
 		const event = raw as DragEvent

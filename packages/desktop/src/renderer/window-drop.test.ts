@@ -78,6 +78,13 @@ it('goes away when the drag leaves the window or Escape is pressed', () => {
 	win.fire('dragenter', drag(['Files']))
 	win.fire('dragleave', drag(['Files'], [], null))
 	expect(windowDrop.snapshot().active).toBe(false)
+	// Crossing between child elements (leave with no related element, pointer inside) keeps it lit.
+	win.fire('dragenter', drag(['Files']))
+	win.fire('dragenter', drag(['Files']))
+	win.fire('dragleave', drag(['Files'], [], null))
+	expect(windowDrop.snapshot().active).toBe(true)
+	win.fire('dragleave', { ...drag(['Files'], [], null), clientX: -1 })
+	expect(windowDrop.snapshot().active).toBe(false)
 	win.fire('dragenter', drag(['Files']))
 	win.fire('keydown', { key: 'Escape' })
 	expect(windowDrop.snapshot().active).toBe(false)
