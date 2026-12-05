@@ -21,13 +21,20 @@ const norm = (value: string): string =>
 		.replace(/[\\/]+$/u, '')
 		.toLowerCase()
 
+/** The account stores `%NAME%` references unexpanded; the running value is already expanded. */
+const expand = (value: string): string =>
+	value.replace(/%([^%]+)%/gu, (whole, name: string) => process.env[name] ?? whole)
+
 /** The change to name, or `undefined` when the running app and the account agree. */
 export function homeChange(
 	running: string | undefined,
 	saved: string | undefined,
 ): HomeChange | undefined {
 	const was = running ?? ''
-	const now = saved ?? ''
+	// The account holding nothing does not say the running value is wrong: it may come from the
+	// machine's settings or from the program that started the app.
+	const now = expand(saved ?? '')
+	if (!now) return undefined
 	return norm(was) === norm(now) ? undefined : { running: was, saved: now }
 }
 

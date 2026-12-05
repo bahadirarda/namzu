@@ -18,8 +18,7 @@ describe('the folder Namzu keeps its files in, changed under a running app', () 
 		expect(text).toContain('C:\\Users\\ahmet\\AppData\\Local\\NamzuHome')
 		expect(text).toContain('Restart Namzu')
 	})
-	it('says so when the setting was removed', () => {
-		const change = homeChange('D:\\namzu', '')
-		expect(homeChangeText(change as NonNullable<typeof change>)).toContain('D:\\namzu')
+	it('is silent when the account holds nothing, the running value may come from elsewhere', () => {
+		expect(homeChange('D:\\namzu', '')).toBeUndefined()
 	})
 })

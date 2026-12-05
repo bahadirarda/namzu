@@ -649,12 +649,21 @@ describe('a request the engine takes long to answer', () => {
 		expect(alive()).toBe(true)
 	})
 	it('keeps a short limit a caller chose as the only limit, with no slow stage', async () => {
-		const { runtime, events } = silent()
+		const { runtime, events, alive } = silent()
 		const reply = runtime.request('namzu/jobs/list', {}, 8_000)
-		const failed = expect(reply).rejects.toBeInstanceOf(EngineNotAnsweringError)
+		const failed = expect(reply).rejects.toBeInstanceOf(EngineSlowError)
 		await vi.advanceTimersByTimeAsync(8_000)
 		await failed
 		expect(events).toEqual(['timeout'])
+		// A short limit never restarts the engine: a quiet engine may be busy on one slow step.
+		expect(alive()).toBe(true)
+	})
+	it('takes the quiet notice away when the connection closes while a request is slow', async () => {
+		const { runtime, events } = silent()
+		runtime.request('namzu/config/get').catch(() => undefined)
+		await vi.advanceTimersByTimeAsync(30_000)
+		await runtime.close()
+		expect(events).toEqual(['slow', 'recovered'])
 	})
 	it('has a turn with no limit wait as long as it takes', async () => {
 		const { runtime, events } = silent()

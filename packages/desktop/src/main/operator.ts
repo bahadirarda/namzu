@@ -3504,7 +3504,7 @@ export class Operator {
 				})
 		})
 		client.on('request-recovered', () => {
-			if (watching())
+			if (!this.closing && this.projects.get(view.id) === project)
 				this.emit({
 					kind: 'project-request-timeout',
 					projectId: view.id,

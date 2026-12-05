@@ -630,7 +630,9 @@ export class RuntimeClient extends EventEmitter {
 				this.slowRequests.delete(id)
 				// Anything the engine said since the request went out says its loop is alive: the
 				// request is slow, the engine is not gone, and restarting it would lose work.
-				const alive = this.lastInboundAt > startedAt
+				// A caller's own short limit is not evidence of a stuck engine (a quiet engine can be
+				// busy for longer than that on one slow step), so only the staged wait may restart it.
+				const alive = !staged || this.lastInboundAt > startedAt
 				const error = alive ? new EngineSlowError() : new EngineNotAnsweringError()
 				this.report('cli_request_failed', { operation: method, request: id, error })
 				reject(error)
@@ -774,7 +776,11 @@ export class RuntimeClient extends EventEmitter {
 			entry.reject(failure)
 		}
 		this.pending.clear()
-		this.slowRequests.clear()
+		// A quiet "still working" notice must not outlive the connection it was about.
+		if (this.slowRequests.size > 0) {
+			this.slowRequests.clear()
+			this.emit('request-recovered')
+		}
 		if (!this.closed) {
 			this.closed = true
 			// While a start may still be retried on another engine, nobody hears of the failure yet.
