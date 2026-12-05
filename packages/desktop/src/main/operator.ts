@@ -5744,10 +5744,9 @@ export class Operator {
 		const project = this.project(id)
 		if (session?.needsLoad) await this.reattach(session)
 		const assertCurrent = this.metadataRead(project, session)
-		const result = (await project.client.request(
-			'namzu/providers/status',
-			session ? { sessionId: session.runtimeSessionId } : {},
-		)) as ProviderView
+		const result = (await this.askProviders(project, 'namzu/providers/status', {
+			...(session ? { sessionId: session.runtimeSessionId } : {}),
+		})) as ProviderView
 		assertCurrent()
 		if (session) {
 			this.captureProviderSelection(session, result)
@@ -5755,6 +5754,30 @@ export class Operator {
 		} else project.providers = result
 		this.pruneModelLists(project, session, result)
 		return result
+	}
+	/**
+	 * A provider read. An engine that answers "not configured" may have looked at its credential
+	 * files at a bad moment (a restart reads them while other processes write them); it keeps that
+	 * answer until it is told to look again. So the first such answer is followed, quietly and once,
+	 * by a request to look again and the same read. A second failure is the real answer.
+	 */
+	private async askProviders(
+		project: Project,
+		method: 'namzu/providers/status' | 'namzu/providers/models' | 'namzu/providers/settings',
+		params: Record<string, unknown>,
+	): Promise<unknown> {
+		try {
+			return await project.client.request(method, params)
+		} catch (error) {
+			const text = error instanceof Error ? error.message : String(error)
+			if (!/provider.*not configured|sign-in could not be read right now/i.test(text)) throw error
+			try {
+				await project.client.request('namzu/providers/refresh', {}, 10_000)
+			} catch {
+				throw error
+			}
+			return project.client.request(method, params)
+		}
 	}
 	/** A provider row that left the status (signed out) or changed takes its stored list along. */
 	private pruneModelLists(
@@ -5900,7 +5923,7 @@ export class Operator {
 		const operation = (async (): Promise<ModelRead> => {
 			if (session?.needsLoad) await this.reattach(session)
 			const assertCurrent = this.metadataRead(project, session)
-			const view = (await project.client.request('namzu/providers/models', {
+			const view = (await this.askProviders(project, 'namzu/providers/models', {
 				provider,
 				...(session ? { sessionId: session.runtimeSessionId } : {}),
 			})) as ModelCatalogueView
@@ -5974,7 +5997,7 @@ export class Operator {
 			throw new ExpectedHostAnswer('This conversation belongs to another project.')
 		if (session?.needsLoad) await this.reattach(session)
 		const assertCurrent = this.metadataRead(project, session)
-		const result = (await project.client.request('namzu/providers/settings', {
+		const result = (await this.askProviders(project, 'namzu/providers/settings', {
 			provider,
 			model,
 			...(session ? { sessionId: session.runtimeSessionId } : {}),

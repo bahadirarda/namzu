@@ -82,6 +82,10 @@ import {
 	typedKeyProvider,
 } from '../integrations/providers/connections.js'
 import {
+	inspectStoredCodexCredential,
+	inspectStoredSubscriptionCredential,
+} from '../integrations/providers/credential-store.js'
+import {
 	automaticKind,
 	discoverProviders,
 	isAnonymousZen,
@@ -375,6 +379,12 @@ export interface AcpRuntimeDependencies {
 	readonly palBinding?: typeof palConversationBinding
 	readonly palRuntime?: typeof getCliPalRuntime
 	readonly probe: typeof probeAgentSession
+	/**
+	 * Waits, in milliseconds, between the fresh discovery reads made when a provider the person
+	 * has a sign-in or key for is missing from the first one. Absent: 250 and 750. A test passes
+	 * zeros, so the retries cost no time.
+	 */
+	readonly probeRetryDelaysMs?: readonly number[]
 	readonly describeModels?: typeof describeProviderModels
 	readonly verifyKey?: typeof verifyCredential
 	readonly describeReasoning?: typeof describeProviderReasoning
@@ -1119,6 +1129,56 @@ export function createCliAcpRuntime(
 		}
 		return probePromise
 	}
+	const hasProvider = (probe: Awaited<ReturnType<typeof probeAgentSession>>, provider: string) =>
+		probe.detected.some(({ entry }) => entry.id === provider)
+	// A provider missing from a finished discovery is not taken as the answer at once: a
+	// credential file read at a bad moment (locked by another process, caught mid-rename) looks
+	// exactly like a sign-in that is not there. The discovery is made again, a bounded number of
+	// times, and only a provider still missing after that is reported missing. The last answer
+	// stands for a while so a provider that is really absent does not cost a discovery per call.
+	const PROBE_RECHECK_COOLDOWN_MS = 5_000
+	const probeRechecked = new Map<string, number>()
+	const probeFor = async (provider: string) => {
+		let probe = await sharedProbe()
+		if (hasProvider(probe, provider)) return probe
+		const last = probeRechecked.get(provider)
+		if (last !== undefined && Date.now() - last < PROBE_RECHECK_COOLDOWN_MS) return probe
+		for (const wait of deps.probeRetryDelaysMs ?? [250, 750]) {
+			if (closed) return probe
+			if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+			probePromise = undefined
+			catalogueRequests.clear()
+			try {
+				probe = await sharedProbe()
+			} catch {
+				// The answer already held stands; the next call asks again.
+				continue
+			}
+			if (hasProvider(probe, provider)) {
+				probeRechecked.delete(provider)
+				return probe
+			}
+		}
+		probeRechecked.set(provider, Date.now())
+		return probe
+	}
+	// "Not set up" is for a provider with no credential at all. A stored sign-in that is there
+	// but cannot be read right now says so, so the person tries again rather than signing up anew.
+	const providerMissing = (provider: string): Error => {
+		const state =
+			provider === 'anthropic'
+				? inspectStoredSubscriptionCredential()
+				: provider === 'codex'
+					? inspectStoredCodexCredential()
+					: 'absent'
+		if (state === 'unreadable') {
+			const name = provider === 'anthropic' ? 'Claude' : 'ChatGPT'
+			return new Error(
+				`Your ${name} sign-in could not be read right now. Try again, or sign in again.`,
+			)
+		}
+		return new Error('This provider is not configured. Set it up in Namzu first.')
+	}
 	const openReadScope = async (cwd: string, root: string) => {
 		if (deps.openSessionScope)
 			return { state: await deps.openSessionScope(cwd, { stateRoot: root }), close: () => {} }
@@ -1244,15 +1304,23 @@ export function createCliAcpRuntime(
 					)
 				}
 
-				const probe = await sharedProbe()
+				let probe = await sharedProbe()
 				signal.throwIfAborted()
 				if (closed)
 					throw engineFailure(
 						'connection-closed',
 						'Namzu lost its connection while this conversation was opening. Try again.',
 					)
-				const prefs = await preferencesFor(sessionId, probe, cwd)
-				const primary = prefs?.providers[0]
+				let prefs = await preferencesFor(sessionId, probe, cwd)
+				let primary = prefs?.providers[0]
+				// The saved choice names a provider the first discovery did not find: look again
+				// before opening the conversation on something else.
+				if (primary && !hasProvider(probe, primary.id)) {
+					probe = await probeFor(primary.id)
+					signal.throwIfAborted()
+					prefs = await preferencesFor(sessionId, probe, cwd)
+					primary = prefs?.providers[0]
+				}
 				if (!prefs || !primary) {
 					throw engineFailure(
 						'no-provider',
@@ -2436,9 +2504,9 @@ export function createCliAcpRuntime(
 				throw new Error('Invalid conversation id.')
 			if (typeof model !== 'string' || !model.trim() || model.length > 400)
 				throw new Error('Invalid model.')
-			const probe = await sharedProbe()
+			const probe = await probeFor(provider)
 			const detected = probe.detected.find(({ entry }) => entry.id === provider)
-			if (!detected) throw new Error('This provider is not configured. Set it up in Namzu first.')
+			if (!detected) throw providerMissing(provider)
 			const preferences = await preferencesFor(sessionId, probe)
 			const record = sessionId ? records.get(sessionId) : undefined
 			const workflowsOff = hypermodeRefusal(
@@ -2652,10 +2720,10 @@ export function createCliAcpRuntime(
 			if (closed) throw new Error('The connection is closed.')
 			if (sessionId !== undefined && !isEntityId(sessionId, 'session'))
 				throw new Error('Invalid conversation id.')
-			const probe = await sharedProbe()
+			const probe = await probeFor(provider)
 			if (closed) throw new Error('The connection is closed.')
 			const detected = probe.detected.find(({ entry }) => entry.id === provider)
-			if (!detected) throw new Error('This provider is not configured. Set it up in Namzu first.')
+			if (!detected) throw providerMissing(provider)
 			let request = catalogueRequests.get(provider)
 			if (!request) {
 				request = (deps.describeModels ?? describeProviderModels)(
@@ -2687,10 +2755,10 @@ export function createCliAcpRuntime(
 				throw new Error('Wait for this conversation to finish connecting.')
 			selecting.add(sessionId)
 			try {
-				const probe = await sharedProbe()
+				const probe = await probeFor(provider)
 				if (closed) throw new Error('The connection is closed.')
 				const detected = probe.detected.find(({ entry }) => entry.id === provider)
-				if (!detected) throw new Error('This provider is not configured. Set it up in Namzu first.')
+				if (!detected) throw providerMissing(provider)
 				const selectedModel = model ?? detected.entry.defaultModel
 				if (!isOfferableModel(provider, selectedModel))
 					throw new Error('This model has no supported wire format. Choose a listed model.')
