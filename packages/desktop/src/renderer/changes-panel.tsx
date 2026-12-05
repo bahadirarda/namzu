@@ -1,4 +1,5 @@
 import type { AcpSessionUpdate } from '@namzu/sdk'
+import type { ReactNode } from 'react'
 import type { ThreadState } from '../shared/projection.js'
 import { ChangesReview, type WorkingTreeSource } from './changes-review/review.js'
 
@@ -24,6 +25,7 @@ export function ChangesPanel({
 	onOpenWorkingInEditor,
 	onShowInFolder,
 	onCopy,
+	top,
 }: {
 	tools: Record<string, Tool>
 	timeline?: ThreadState['timeline']
@@ -41,6 +43,8 @@ export function ChangesPanel({
 	onOpenWorkingInEditor?: (path: string) => void
 	onShowInFolder?: (path: string) => void
 	onCopy?: (text: string, done: string) => void
+	/** The replies' Undo and Redo, above the files. */
+	top?: ReactNode
 }) {
 	return (
 		<ChangesReview
@@ -59,6 +63,7 @@ export function ChangesPanel({
 			onOpenWorkingInEditor={onOpenWorkingInEditor}
 			onShowInFolder={onShowInFolder}
 			onCopy={onCopy}
+			top={top}
 		/>
 	)
 }

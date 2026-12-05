@@ -349,30 +349,13 @@ flow(
 		await w.page.getByRole("button", { name: "New conversation" }).first().click();
 		await ask(w, "write two notes please");
 		await acceptUntil(w, /Both notes are written\./);
-		const line = w.page.getByRole("region", { name: "Result of this reply" });
-		await expect(line).toBeVisible({ timeout: T });
-		await expect(line.locator(".turn-result-files")).toHaveText("2 files");
-		await expect(line.locator(".turn-result-added")).toContainText("+5");
-		await expect(line.locator(".turn-result-removed")).toContainText("0");
-		await only(async () => {
-			// The line names its two actions; they are drawn while the pointer is over it.
-			await line.hover();
-			await expect(line.getByRole("button", { name: "View changes" })).toBeVisible({ timeout: T });
-			await expect(line.getByRole("button", { name: "Undo", exact: true })).toBeVisible({ timeout: T });
-		});
+		// Owner decision (2026-12-06): no result line under the reply; the changes are one click away in the top bar.
+		await expect(w.page.getByRole("region", { name: "Result of this reply" })).toHaveCount(0);
 		await shot(w, "edit-turn");
 		await only(async () => {
-			// View changes opens the Changes panel on this turn; Undo opens the existing confirmation.
-			await line.getByRole("button", { name: "View changes" }).click();
+			await w.page.getByRole("button", { name: "Changes", exact: true }).click();
 			await expect(w.page.getByRole("region", { name: "Changes", exact: true })).toBeVisible({ timeout: T });
-			await line.hover();
-			await line.getByRole("button", { name: "Undo", exact: true }).click();
-			const dialog = w.page.getByRole("dialog");
-			await expect(dialog.getByRole("button", { name: /^Undo 2 files/ })).toBeVisible({ timeout: T });
-			await shot(w, "edit-turn-undo");
-			await w.page.keyboard.press("Escape");
-			await expect(dialog).toBeHidden({ timeout: T });
-			// Both files are outputs, and the same two files the line counts: the Session pane lists them.
+			// Both files are outputs: the Session pane lists them.
 			await w.page.getByRole("button", { name: "Session", exact: true }).click();
 			await expect(w.page.locator("[data-output-row]")).toHaveCount(2);
 		});

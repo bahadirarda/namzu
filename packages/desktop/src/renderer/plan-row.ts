@@ -39,6 +39,14 @@ function isEngineTaskTool(name: string | undefined): boolean {
 	return engineTools.has(last.toLowerCase().replace(/[^a-z0-9]/g, ''))
 }
 
+/**
+ * Owner decision (2026-12-06): loading deferred tools is the engine's bookkeeping, not work the
+ * person asked for, so no row, count or live step names it. The record keeps it.
+ */
+export function isToolLoadEntry(thread: Tools, entry: TimelineEntry): boolean {
+	return entry.kind === 'tool' && thread.tools[entry.id]?.title === 'search_tools'
+}
+
 export function isTaskEntry(thread: Tools, entry: TimelineEntry): boolean {
 	if (entry.kind !== 'tool') return false
 	const title = thread.tools[entry.id]?.title

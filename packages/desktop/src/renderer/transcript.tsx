@@ -26,7 +26,7 @@ import { PalMessageReceipts } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
-import { isTaskEntry, latestPlanTurn } from './plan-row.js'
+import { isTaskEntry, isToolLoadEntry, latestPlanTurn, planSummary } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
@@ -46,7 +46,6 @@ import {
 	terminalNotice,
 	toolGroupLabel,
 	transcriptTurns,
-	turnDurationMs,
 	turnNotice,
 	workBlockOpen,
 } from './transcript-layout.js'
@@ -67,14 +66,11 @@ import {
 	useTranscriptPhaseMotion,
 } from './transcript-motion.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
-import { type TurnChanges, turnChanges, turnUndo } from './turn-changes.js'
+import { turnChanges } from './turn-changes.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
 import { TurnRecovery } from './turn-recovery.js'
-import { TurnResultLine } from './turn-result-line.js'
-import { turnResultModel } from './turn-result-model.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
-import type { UndoCardView } from './undo-model.js'
 import { type WorkDisclosureChoices, workDisclosureKey } from './workspace-presentation.js'
 import './transcript-motion.css'
 import './transcript-rhythm.css'
@@ -387,7 +383,10 @@ function ActivityEntries({
 		entries.filter(
 			(entry) =>
 				!(entry.kind === 'reasoning' && entry.id === hiddenReasoningId) &&
-				(entry.kind !== 'tool' || (Boolean(thread.tools[entry.id]) && !isTaskEntry(thread, entry))),
+				(entry.kind !== 'tool' ||
+					(Boolean(thread.tools[entry.id]) &&
+						!isTaskEntry(thread, entry) &&
+						!isToolLoadEntry(thread, entry))),
 		),
 	)
 	return parts.map((part, index) => {
@@ -424,7 +423,8 @@ function ActivityEntries({
 
 function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boolean {
 	return entries.some((entry) => {
-		if (entry.kind === 'tool') return Boolean(thread.tools[entry.id])
+		if (entry.kind === 'tool')
+			return Boolean(thread.tools[entry.id]) && !isToolLoadEntry(thread, entry)
 		if (entry.kind === 'reasoning') return Boolean(thread.reasoning[entry.id]?.text.trim())
 		const message = thread.messages[entry.index]
 		return Boolean(message?.text.trim() || message?.attachments?.length)
@@ -810,59 +810,6 @@ function shallowEqual(a: object | undefined, b: object | undefined): boolean {
 }
 
 /**
- * What a finished turn ends with: the result line when it changed files or its record names a
- * failing check, otherwise the record's own sentence if it has one, otherwise nothing.
- */
-function TurnFoot({
-	thread,
-	turn,
-	changes,
-	onOpen,
-	onOpenFile,
-	onCopy,
-	undo,
-	onUndo,
-	onRedo,
-}: {
-	thread: ThreadState
-	turn: number
-	changes?: TurnChanges
-	onOpen?: (path?: string) => void
-	onOpenFile?: (path: string) => void
-	onCopy?: (text: string) => void
-	undo?: UndoCardView
-	onUndo?: () => void
-	onRedo?: () => void
-}) {
-	const outcome = visibleOutcome(thread, turn)
-	const timing = thread.turns[turn]
-	const model = turnResultModel({
-		reason:
-			timing?.reason ??
-			timing?.stopReason ??
-			(turn === thread.turn ? thread.stopReason : undefined),
-		failed: turn === thread.turn && Boolean(thread.error),
-		durationMs: turnDurationMs(thread, turn),
-		changes,
-		outcome,
-		undo,
-	})
-	if (!model) return <TurnOutcomeLine outcome={outcome} />
-	return (
-		<TurnResultLine
-			model={model}
-			changes={changes}
-			onOpen={onOpen}
-			onOpenFile={onOpenFile}
-			undo={undo}
-			onUndo={onUndo}
-			onRedo={onRedo}
-			onCopy={onCopy}
-		/>
-	)
-}
-
-/**
  * A turn that is not being written redraws only when its own rows' data changes, so a streamed
  * delta in the last turn no longer reconciles every earlier turn.
  */
@@ -881,14 +828,10 @@ const TurnGroupView = memo(function TurnGroupView({
 	animate,
 	now,
 	workDisclosures,
-	undoKept,
 	onWorkDisclosureChange,
 	onOpenTurnChanges,
 	onOpenChangedFile,
 	onOpenPalInbox,
-	onUndoTurn,
-	onRedoTurn,
-	onCopySummary,
 	projectRoot,
 	planTurn,
 	onOpenTasks,
@@ -1044,17 +987,7 @@ const TurnGroupView = memo(function TurnGroupView({
 							</MessageFooter>
 						</Message>
 					)}
-					{!live && (
-						<TurnFoot
-							thread={thread}
-							turn={group.turn}
-							changes={onOpenTurnChanges ? changes : undefined}
-							onOpen={actionsValue.onOpenTurnChanges}
-							onOpenFile={onOpenChangedFile}
-							onCopy={onCopySummary}
-							{...turnUndo(thread, group.turn, onUndoTurn, undoKept, onRedoTurn)}
-						/>
-					)}
+					{!live && <TurnOutcomeLine outcome={visibleOutcome(thread, group.turn)} />}
 					{failure && (
 						<TurnRecovery
 							failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}

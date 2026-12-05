@@ -97,7 +97,7 @@ test('Changes isolates conversation edits and restores the review after switchin
 		await expect(alpha).toContainText('Captured alpha')
 		await choose(page, 'Uncommitted changes')
 		await expect(file(page, 'beta.txt')).toBeVisible()
-		await page.getByRole('button', { name: /Open changes$/ }).last().click()
+		await page.getByRole('button', { name: /^Changes/ }).first().click()
 		await expect(chip(page)).toHaveAccessibleName('Diff scope: Conversation edits')
 		await expect(alpha).toContainText('Captured alpha')
 		await expect(alpha.locator('.changes-file-toggle')).toHaveAttribute('aria-expanded', 'true')

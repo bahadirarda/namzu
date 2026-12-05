@@ -48,6 +48,7 @@ import {
 	Plug,
 	Radar,
 	RefreshCw,
+	RotateCcw,
 	Settings,
 	ShieldCheck,
 	SquarePen,
@@ -335,6 +336,8 @@ export const PinOffIcon = createOutlineIcon(PinOff)
 export const CopyIcon = createOutlineIcon(Copy)
 export const ArchiveIcon = createOutlineIcon(Archive)
 export const GitForkIcon = createOutlineIcon(GitFork)
+export const RewindIcon = createOutlineIcon(RotateCcw)
+export const EditIcon = createOutlineIcon(Pencil)
 export const GitBranchIcon = createOutlineIcon(GitBranch)
 export const GitCommitIcon = createOutlineIcon(GitCommitHorizontal)
 export const HashIcon = createOutlineIcon(Hash)

@@ -175,7 +175,7 @@ test("every control in the title band takes the click and empty space still drag
 		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
 		await everyState(w, "conversation");
 		// The Changes pane open beside the conversation.
-		await w.page.getByRole("button", { name: /Open changes$/ }).last().click();
+		await w.page.getByRole("button", { name: /^Changes/ }).first().click();
 		await expect(w.page.getByRole("region", { name: "Changes", exact: true })).toBeVisible({ timeout: T });
 		await settled(w);
 		await everyState(w, "conversation with the Changes pane open");

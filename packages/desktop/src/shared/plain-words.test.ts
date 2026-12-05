@@ -22,7 +22,6 @@ const OWNED = [
 	'renderer/approval-card-model.ts',
 	'renderer/context-ring.ts',
 	'renderer/model-facts.ts',
-	'renderer/turn-result-model.ts',
 	'renderer/tool-transcript-presentation.ts',
 	'renderer/terminal-pane.tsx',
 	'renderer/undo-model.ts',

@@ -2,11 +2,11 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { restoreHistoryWork } from '../shared/history-work.js'
-import { applyEvent, emptyThread } from '../shared/projection.js'
+import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import type { DesktopTurnUndo, DesktopUndoFile, DesktopUndoPreview } from '../shared/protocol.js'
-import { turnChanges, turnUndo } from './turn-changes.js'
-import { TurnResultLine } from './turn-result-line.js'
-import { turnResultModel } from './turn-result-model.js'
+import { replyUndoRows } from './reply-undo-model.js'
+import { ReplyUndo } from './reply-undo.js'
+import { turnUndo } from './turn-changes.js'
 import { UndoPlanBody, UndoResultBody } from './undo-dialog.js'
 import {
 	SHELL_WARNING,
@@ -158,28 +158,36 @@ describe('undo card join', () => {
 		expect(onRedo).toHaveBeenCalledWith('turn-9')
 	})
 
-	it('says the undo state in the result line from that state, and offers Undo only in its menu', () => {
+	it('lists each changed reply in the Changes pane with the state read from the journal', () => {
 		const cold = restoreHistoryWork(emptyThread(), rows, work)
-		const changes = turnChanges(cold).get(1)
-		if (!changes) throw new Error('no changes')
-		const render = (undo: ReturnType<typeof undoCardView>) => {
-			const model = turnResultModel({ reason: 'end_turn', changes, undo })
-			if (!model) throw new Error('no line')
+		const render = (undo: DesktopTurnUndo, redo?: () => void) => {
+			const thread = { ...cold, undo: { 'turn-9': undo } }
 			return renderToStaticMarkup(
-				createElement(TurnResultLine, {
-					model,
-					changes,
-					onOpen: () => undefined,
-					undo,
-					onUndo: () => undefined,
+				createElement(ReplyUndo, {
+					rows: replyUndoRows(thread, () => undefined, undefined, redo),
 				}),
 			)
 		}
-		expect(render({ kind: 'enabled' })).toContain('data-undo="enabled"')
-		expect(render({ kind: 'undone', at: Date.UTC(2026, 9, 7, 10, 42) })).toMatch(/Undone at /)
-		expect(render({ kind: 'undone' })).toContain('data-undo="undone"')
-		expect(render({ kind: 'partial', kept: 2 })).toContain('Partly undone, 2 files kept')
-		expect(render(undefined)).not.toContain('data-undo=')
+		const html = render(row('applied'))
+		expect(html).toContain('data-reply-undo="1"')
+		expect(html).toContain('data-reply-action="undo"')
+		expect(html).toContain('Undo these changes')
+		expect(html).toContain('1 file +1 −1')
+		expect(html).not.toContain('data-reply-action="redo"')
+		const undone = render(row('undone', { redoAvailable: true }), () => undefined)
+		expect(undone).toContain('data-undo="undone"')
+		expect(undone).toContain('Undone')
+		expect(undone).toContain('data-reply-action="redo"')
+		expect(undone).not.toContain('data-reply-action="undo"')
+		expect(render(row('partially_undone'), () => undefined)).toContain('Partly undone')
+	})
+
+	it('has no group for a reply that was not given an id, or for an older CLI', () => {
+		const cold = restoreHistoryWork(emptyThread(), rows, work)
+		const thread = { ...cold, undo: { 'turn-9': row('applied') } }
+		expect(replyUndoRows(thread, undefined)).toEqual([])
+		expect(replyUndoRows({ ...thread, undo: {} }, () => undefined)).toEqual([])
+		expect(renderToStaticMarkup(createElement(ReplyUndo, { rows: [] }))).toBe('')
 	})
 })
 
@@ -276,7 +284,7 @@ describe('undo dialog body', () => {
 })
 
 describe('a reply only commands changed', () => {
-	it('shows the result line and its Undo from the undo row alone', () => {
+	it('gets a group in the Changes pane from the undo row alone', () => {
 		const row: DesktopTurnUndo = {
 			turnId: 't1',
 			status: 'applied',
@@ -286,9 +294,13 @@ describe('a reply only commands changed', () => {
 			uncoveredShell: false,
 			skipped: [],
 		}
-		const undo = undoCardView(row, { busy: false })
-		expect(undo).toEqual({ kind: 'enabled', files: 2 })
-		const model = turnResultModel({ reason: 'end_turn', undo })
-		expect(model?.files).toBe(2)
+		const thread = {
+			...emptyThread(),
+			turns: { 1: { turnId: 't1' } } as unknown as ThreadState['turns'],
+			undo: { t1: row },
+		}
+		const [group] = replyUndoRows(thread, () => undefined)
+		expect(group).toMatchObject({ files: 2, undo: { kind: 'enabled', files: 2 } })
+		expect(group?.added).toBeUndefined()
 	})
 })

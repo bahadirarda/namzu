@@ -414,7 +414,7 @@ test("a side panel starts under the band, so the band runs the whole width and n
 		await expect(card).toBeVisible({ timeout: T });
 		await card.getByRole("button", { name: "Accept", exact: true }).click();
 		await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
-		await w.page.getByRole("button", { name: /Open changes$/ }).last().click();
+		await w.page.getByRole("button", { name: /^Changes/ }).first().click();
 		const side = w.page.getByRole("region", { name: "Changes", exact: true });
 		await expect(side).toBeVisible({ timeout: T });
 		await settled(w);
