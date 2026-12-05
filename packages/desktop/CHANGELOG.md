@@ -1,5 +1,11 @@
 # @namzu/desktop
 
+## 0.8.30
+
+### Patch Changes
+
+- d1e8c88: The approval card for a skill now reads "Let Namzu use the “document” skill?" instead of "Allow Namzu to skill?".
+
 ## 0.8.29
 
 ### Patch Changes

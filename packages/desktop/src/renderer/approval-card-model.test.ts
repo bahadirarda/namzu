@@ -603,3 +603,11 @@ describe('rules from reviewed approvals', () => {
 		).toBeUndefined()
 	})
 })
+
+it('names a skill load in plain words, never "Allow Namzu to skill?"', () => {
+	const named = buildApprovalCard(request([call('skill', { name: 'document' })]))
+	expect(named.title).toBe('Let Namzu use the “document” skill?')
+	expect(named.entries).toEqual([])
+	const bare = buildApprovalCard(request([call('skill', {})]))
+	expect(bare.title).toBe('Let Namzu use a skill?')
+})
