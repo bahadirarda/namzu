@@ -170,7 +170,7 @@ const inputSchema = z.object({
 		.max(200)
 		.optional()
 		.describe(
-			'A short label in plain words (about 5 to 10) for what this command does, such as "Run the full test suite". The person sees it for a background job instead of the command line.',
+			'A short label in plain words (about 5 to 10) for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line.',
 		),
 	run_in_background: z
 		.boolean()
@@ -678,7 +678,13 @@ const BashToolBase = defineTool({
 		return {
 			kind: 'generic',
 			label: genericLabel(input),
-			facts: { kind: 'command', command: input.command },
+			facts: {
+				kind: 'command',
+				command: input.command,
+				...(typeof input.description === 'string' && input.description.trim()
+					? { description: input.description.replace(/\s+/gu, ' ').trim() }
+					: {}),
+			},
 		}
 	},
 
