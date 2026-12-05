@@ -328,6 +328,23 @@ pre {
 	isolation: isolate;
 	/* The sidebar's header draws no line under it: the rows start 8 below the band. It holds the word Namzu and the search. */
 	background: var(--sidebar);
+	/* The room above the word is the window's corner radius, so the word clears the rounded corner and its
+	   top margin matches the inset on its left. Under it the band keeps the gap it always had (the band's
+	   height less the word's line, halved), and the search is centred on the word's line. */
+	--sidebar-brand-top: var(--radius);
+	box-sizing: border-box;
+	padding-top: var(--sidebar-brand-top);
+	height: calc(
+		var(--sidebar-brand-top) +
+		var(--leading-title) +
+		(var(--frame-header-height) - var(--leading-title)) /
+		2
+	);
+}
+:root[data-chrome-platform="darwin"] .sidebar-chrome {
+	/* The traffic lights fix the band's height and line there: nothing is added above the word. */
+	padding-top: 0;
+	height: var(--frame-header-height);
 }
 /* The word Namzu: plain text on the band's left, in the serif cut of the interface family, in the text
    colour, on the left edge of the rows' icon slot below it (x 18). It is text, not a control; the search
