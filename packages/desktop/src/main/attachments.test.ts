@@ -2,6 +2,7 @@ import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { isHeifPicture } from '../shared/attachment-limits.js'
 import { admitAttachment, readChosenFile, validateAttachmentBatch } from './attachments.js'
 
 const png = Buffer.from(
@@ -30,6 +31,19 @@ it('snapshots text bytes, rejects unsupported binary/documents and sanitizes dis
 			'“file” can’t be attached. Namzu reads images and text files.',
 		)
 	}
+})
+it('tells a person who picks a HEIC photo what Namzu reads and what to do, before any size or text message', () => {
+	const heic = Buffer.concat([
+		Buffer.from([0, 0, 0, 24]),
+		Buffer.from('ftypheic'),
+		Buffer.alloc(4 * 1024 * 1024),
+	])
+	expect(() => admitAttachment({ name: 'IMG_0001.HEIC', bytes: heic })).toThrow(
+		'“IMG_0001.HEIC” is a HEIC picture. Namzu reads PNG, JPEG, GIF and WebP pictures. Save this one as JPEG or PNG.',
+	)
+	expect(isHeifPicture(Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypmif1')]))).toBe(true)
+	expect(isHeifPicture(Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypmp42')]))).toBe(false)
+	expect(isHeifPicture(Buffer.from('short'))).toBe(false)
 })
 it('bounds count, individual text bytes and aggregate image/text budgets', () => {
 	expect(() =>

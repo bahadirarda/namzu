@@ -82,6 +82,8 @@ export class RuntimeClient extends EventEmitter {
 	}
 	toolOutput = false
 	toolImage = false
+	/** The engine can hand back a picture a person sent, after a restart. */
+	attachmentImage = false
 	private abandonPaused = false
 	/** An older runtime cannot close a paused turn without repeating it. */
 	supportsAbandonPaused(): boolean {
@@ -550,6 +552,7 @@ export class RuntimeClient extends EventEmitter {
 		this.agents = offers('agents')
 		this.toolOutput = offers('toolOutput')
 		this.toolImage = offers('toolImage')
+		this.attachmentImage = offers('attachmentImage')
 		this.liveInput = offers('liveInput')
 		this.livePermissionMode = offers('livePermissionMode')
 		this.questionAnswer = offers('questionAnswer')

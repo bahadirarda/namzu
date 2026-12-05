@@ -1,7 +1,8 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { formatSize } from '../shared/format-size.js'
 import type { AttachmentView } from '../shared/protocol.js'
+import { AttachmentSessionContext, useFullPicture, usePicture } from './attachment-picture.js'
 import { FileTextIcon, LoaderCircleIcon, XIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import './attachment-list.css'
@@ -38,39 +39,59 @@ function AttachmentItem({
 }) {
 	const row = useRef<HTMLLIElement>(null)
 	const [open, setOpen] = useState(false)
+	const sessionId = useContext(AttachmentSessionContext)
 	const waiting = card && delivering && attachment.kind === 'image' && !attachment.preview
-	const unavailable = attachment.kind === 'image' && !attachment.preview && !waiting
+	const picture = usePicture(sessionId, attachment, !waiting)
+	const full = useFullPicture(sessionId, attachment, open)
+	// A copy that was read back stands in for the one the transcript no longer holds.
+	const shown = attachment.preview ?? (picture.status === 'ready' ? picture.url : undefined)
+	const loading = !waiting && attachment.kind === 'image' && picture.status === 'loading'
+	// The engine no longer holds this picture: the only case that says so.
+	const unavailable = attachment.kind === 'image' && !shown && picture.status === 'gone'
+	// Nothing was kept to show it from; the file is named, with no claim that it is lost.
+	const withoutPreview =
+		attachment.kind === 'image' && !shown && picture.status === 'none' && !waiting
 	const asCard = card && attachment.kind === 'image'
 	useLayoutEffect(() => {
-		if (!attachment.preview) setOpen(false)
-	}, [attachment.preview])
+		if (!shown) setOpen(false)
+	}, [shown])
 	return (
 		<li
 			ref={row}
 			className={asCard ? 'attachment-item attachment-card' : 'attachment-item'}
 			data-attachment-id={attachment.id}
-			data-attachment-state={waiting ? 'pending' : unavailable ? 'unavailable' : undefined}
-			tabIndex={unavailable || waiting ? -1 : undefined}
+			data-attachment-state={
+				waiting || loading
+					? 'pending'
+					: unavailable
+						? 'unavailable'
+						: withoutPreview
+							? 'no-preview'
+							: undefined
+			}
+			tabIndex={unavailable || waiting || loading || withoutPreview ? -1 : undefined}
 			aria-label={
-				waiting
+				waiting || loading
 					? `${attachment.name}: Loading preview`
 					: unavailable
 						? `${attachment.name}: Preview unavailable`
-						: undefined
+						: withoutPreview
+							? `${attachment.name}: No preview for this file`
+							: undefined
 			}
 		>
-			{waiting ? (
+			{waiting || loading ? (
 				<span className="attachment-card-box attachment-card-pending">
 					<LoaderCircleIcon aria-hidden="true" />
 				</span>
 			) : attachment.kind === 'image' ? (
-				<Dialog.Root open={open && Boolean(attachment.preview)} onOpenChange={setOpen}>
-					{attachment.preview ? (
+				<Dialog.Root open={open && Boolean(shown)} onOpenChange={setOpen}>
+					{shown ? (
 						<Dialog.Trigger
 							className={asCard ? 'attachment-image attachment-card-box' : 'attachment-image'}
 							aria-label={`Preview ${attachment.name}`}
 						>
-							<img src={attachment.preview} alt={attachment.name} />
+							<img src={shown} alt={attachment.name} />
 						</Dialog.Trigger>
 					) : (
 						<span className="attachment-file-icon">
@@ -83,7 +104,7 @@ function AttachmentItem({
 							className="attachment-preview"
 							finalFocus={() => {
 								if (!row.current?.isConnected) return false
-								return attachment.preview ? true : row.current
+								return shown ? true : row.current
 							}}
 						>
 							<header>
@@ -95,7 +116,7 @@ function AttachmentItem({
 									<XIcon />
 								</Dialog.Close>
 							</header>
-							{attachment.preview && <img src={attachment.preview} alt={attachment.name} />}
+							{shown && <img src={full ?? shown} alt={attachment.name} />}
 						</Dialog.Popup>
 					</Dialog.Portal>
 				</Dialog.Root>
@@ -120,6 +141,7 @@ function AttachmentItem({
 					<small>
 						{attachment.kind === 'image' ? 'Image' : 'Text file'} · {formatSize(attachment.size)}
 						{unavailable && ' · Preview unavailable'}
+						{withoutPreview && ' · No preview for this file'}
 					</small>
 				</span>
 			)}
@@ -225,7 +247,8 @@ export function AttachmentList({
 		)
 	// Thumbnails and chips sit on their own right-aligned rows, so a 200px image never strands a chip.
 	const isThumb = (attachment: AttachmentView) =>
-		attachment.kind === 'image' && (Boolean(attachment.preview) || delivering)
+		attachment.kind === 'image' &&
+		(Boolean(attachment.preview) || Boolean(attachment.source) || delivering)
 	const groups = [attachments.filter((a) => !isThumb(a)), attachments.filter(isThumb)].filter(
 		(group) => group.length > 0,
 	)
