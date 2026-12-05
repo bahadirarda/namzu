@@ -1,5 +1,18 @@
 # @namzu/desktop
 
+## 0.8.33
+
+### Patch Changes
+
+- f5f6e4d: Copying a reply now pastes it as formatted text (bold, lists, links, tables, code) into Word, Docs, Outlook and Teams, and as clean text without `**` or `#` marks into plain editors. The code block's own Copy button still copies its raw code. Nothing to change on your side.
+- 8e34512: The buttons under a message line up and explain themselves. Under your own message: the time, Fork from here, Rewind to here, Edit message and Copy message, right-aligned. Under a reply: Copy reply, Branch from here, Read aloud, Retry and the time, aligned with the reply text. Every button has a two-line tooltip, and a message's time reads "Just now" or "Today" with the full date on hover. Nothing to change on your side.
+
+  Two things are no longer shown in a reply: the "Done in 3m 16s · 1 file +1 −0" line under it (the Changes button in the top bar opens the same files), and rows like "Loaded tools: task_create, task_update", which were the app loading tools for the model. Undo and Redo of a whole reply, which were in that line, are now at the top of the Changes pane: each reply that changed files has a group there with "Undo these changes" and, after an undo, "Redo", with the same preview and confirmation as before.
+
+- a00da6e: A finished command in a Desktop conversation opens as an input and an output: the step's own title, **Failed** in red with the step already open, the command in a dark box, the exit code on its own line, then what it printed.
+- Updated dependencies [a00da6e]
+  - @namzu/sdk@77.3.0
+
 ## 0.8.32
 
 ### Patch Changes
