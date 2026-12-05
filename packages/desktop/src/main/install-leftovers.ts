@@ -1,0 +1,85 @@
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+
+/**
+ * The Windows installer renames the old install folder to `<folder>.old` before it writes the new
+ * copy, and removes it once the new copy is complete (`<folder>.failed` is where a half-written
+ * copy is put when it could not be deleted at once). If the removal did not happen, the app
+ * removes the folder after its first project is connected. Only these two exact siblings of the
+ * running install folder are ever touched.
+ */
+export const installLeftoverSuffixes = ['.old', '.failed'] as const
+
+export interface InstallLeftoverInput {
+	execPath: string
+	platform: NodeJS.Platform
+	packaged: boolean
+}
+
+/** `<install folder>.old` and `<install folder>.failed`, or none when this is not an installed Windows copy. */
+export function installLeftoverPaths(input: InstallLeftoverInput): string[] {
+	if (input.platform !== 'win32' || !input.packaged) return []
+	// path.win32 is not assumed: the paths come from the running process and use backslashes.
+	const parts = input.execPath.split(/[\\/]/)
+	if (parts.length < 4) return []
+	const installDir = parts.slice(0, -1).join('\\')
+	const root = parts[parts.length - 3] ?? ''
+	// <...>\Programs\<name>\Namzu.exe, the per-user install location.
+	if (root.toLowerCase() !== 'programs' || !(parts[parts.length - 2] ?? '')) return []
+	return installLeftoverSuffixes.map((suffix) => `${installDir}${suffix}`)
+}
+
+export interface InstallLeftoverIo {
+	exists: (path: string) => boolean
+	remove: (path: string) => void
+}
+
+const realIo: InstallLeftoverIo = {
+	exists: existsSync,
+	remove: (path) => rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }),
+}
+
+/** Removes what a finished update left next to the install folder. Never throws; a locked folder stays and is tried at the next start. */
+export function removeInstallLeftovers(
+	input: InstallLeftoverInput,
+	io: InstallLeftoverIo = realIo,
+): { removed: string[]; failed: string[] } {
+	const removed: string[] = []
+	const failed: string[] = []
+	for (const path of installLeftoverPaths(input)) {
+		try {
+			if (!io.exists(path)) continue
+			io.remove(path)
+			if (io.exists(path)) failed.push(path)
+			else removed.push(path)
+		} catch {
+			failed.push(path)
+		}
+	}
+	return { removed, failed }
+}
+
+export const installerLogFile = 'installer.log'
+
+/** The last lines the installer wrote (`%LOCALAPPDATA%\namzu-updater\installer.log`), or undefined when there is no log. */
+export function readInstallerLogTail(
+	updaterDir: string,
+	lines = 12,
+	read: (path: string) => string = (path) => readFileSync(path, 'utf8'),
+): string | undefined {
+	try {
+		const text = read(join(updaterDir, installerLogFile))
+			.split(/\r?\n/)
+			.filter((line) => line.trim() !== '')
+		if (text.length === 0) return undefined
+		return text.slice(-lines).join('\n')
+	} catch {
+		return undefined
+	}
+}
+
+/** True when the last installer run said it put the previous copy back. */
+export function installerRolledBack(tail: string | undefined): boolean {
+	if (!tail) return false
+	return tail.split('\n').some((line) => /rolled back|gave up|not enough free space/.test(line))
+}

@@ -110,6 +110,11 @@ import { FolderAccessTokens, canonicalFolder } from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { humanComputer } from './host-computer.js'
+import {
+	installerRolledBack,
+	readInstallerLogTail,
+	removeInstallLeftovers,
+} from './install-leftovers.js'
 import { electronLinkPreviewNetwork } from './link-preview-electron.js'
 import { createLinkPreviewService } from './link-preview.js'
 import {
@@ -3206,6 +3211,30 @@ function bakedUpdateConfig(): string | undefined {
 const updateAttemptDir = app.getPath('userData')
 const lastUpdateAttempt = readUpdateAttempt(updateAttemptDir)
 const lastUpdateOutcome = judgeUpdateAttempt(lastUpdateAttempt, app.getVersion())
+// The installer's own log is the only record of what a silent update did; keep its end in the diagnostic log.
+if (process.platform === 'win32' && process.env.LOCALAPPDATA && app.isPackaged) {
+	const tail = readInstallerLogTail(join(process.env.LOCALAPPDATA, 'namzu-updater'), 6)
+	if (tail)
+		diagnostics.record('update_installer_log', {
+			detail: tail,
+			severity: installerRolledBack(tail) ? 'warn' : 'info',
+		})
+}
+/** The old install folder an update leaves aside is removed once, after the first project is connected. */
+let installLeftoversChecked = false
+function removeInstallLeftoversOnce(): void {
+	if (installLeftoversChecked) return
+	installLeftoversChecked = true
+	const result = removeInstallLeftovers({
+		execPath: process.execPath,
+		platform: process.platform,
+		packaged: app.isPackaged,
+	})
+	if (result.removed.length > 0)
+		diagnostics.record('install_leftover_removed', { count: result.removed.length })
+	if (result.failed.length > 0)
+		diagnostics.record('install_leftover_removed', { count: 0, severity: 'warn' })
+}
 const appCanUpdate =
 	updateFeed !== undefined || (app.isPackaged && bakedFeedDeclared(bakedUpdateConfig()))
 const updates = new UpdateController({
@@ -3775,6 +3804,7 @@ void app
 			open: async (path) => {
 				await operator.openProject(path)
 				recordOnce('engine_ready')
+				removeInstallLeftoversOnce()
 			},
 			settle: (path) => operator.settleExpectedProject(path),
 			failed: (error) => diagnostics.record('project_restore_failed', { error }),

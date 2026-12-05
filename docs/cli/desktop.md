@@ -385,12 +385,40 @@ and **Retry** fetches the update again (the cached installer is reused when its 
 before it restarts. A running version at or above `to` removes the marker and compares the number of
 conversations under the Namzu home with the count taken at the hand-over (`update_sessions_checked`);
 if it dropped, a dialog names the folder. The updater never changes conversations or settings.
-The installer side is `build/installer.nsh` (`nsis.include`): it ends programs left running from the
-previous install folder before any file is replaced and, when the old copy's uninstaller still fails,
-says so in plain words and keeps the data, instead of an error number. While installing, the dialog
+The installer side is `build/installer.nsh` (`nsis.include`). An update never leaves the person
+without a working copy, in this order:
+
+1. Every program that runs from the previous install folder is ended.
+2. The install folder is renamed to `<folder>.old` (up to five tries, a second apart, ending
+   leftovers between tries) and the uninstall entry's `UninstallString` is set aside, so the old
+   copy's own uninstaller, which deletes the folder, is never started. At least 600 MB must be free
+   on the install drive. If the rename keeps failing, or there is too little space, nothing was
+   changed: a plain message is shown (silent installs exit with code 2), and an update started by the
+   updater starts the old copy again.
+3. The new files are written into a fresh folder, then checked: `Namzu.exe` above 50 MB,
+   `resources\app.asar`, `resources\app-update.yml` and `Uninstall Namzu.exe`. Only then is
+   `<folder>.old` deleted.
+4. If the check fails, or the installer stops on an error, the half-written folder is removed (or
+   renamed to `<folder>.failed`), `<folder>.old` is renamed back, the uninstall entry is restored and
+   the old copy is started. An installer that is killed outright leaves `<folder>.old` whole; the next
+   run of any Namzu installer recovers it (a complete new copy only has `.old` removed, a broken one is
+   replaced by the old copy).
+
+Every step is appended to `%LOCALAPPDATA%\namzu-updater\installer.log`, which a silent installer has
+no other way to show. At the next start the app records the last lines as `update_installer_log`, and
+after its first project is connected it removes `<install folder>.old` and `<install folder>.failed`
+(only those two exact siblings, only for a per-user `Programs\<name>` install; recorded as
+`install_leftover_removed`; a locked folder is left for the next start, `src/main/install-leftovers.ts`).
+Because the installer's own code does this, a copy installed before it existed is protected by the
+first update that brings it. While installing, the dialog
 reads "Namzu closes while the update installs. Namzu will restart when installation finishes."
-`scripts/install-smoke-upgrade.ps1` upgrades over a copy with a file held open and checks that the
-installer fails readably and that the profile and the Namzu home are unchanged.
+`scripts/install-smoke-update.ps1 -Scenario success|locked|killed` (the `update-smoke` job of
+`desktop-install-smoke.yml`) installs the newest published installer, starts it, and updates it with
+the installer under test the way the updater does (`--updated /S --force-run`): `success` checks the new
+copy starts, no `.old` is left and the data is byte-identical; `locked` holds a file open and checks the
+installer fails readably, the old copy is whole and running again and the same installer succeeds once
+the file is released; `killed` kills the installer after the old folder was moved aside and checks
+`.old` is whole and the next run recovers. Run it only in a throwaway Windows user or Sandbox.
 
 When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
 the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
