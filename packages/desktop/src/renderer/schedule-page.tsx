@@ -335,11 +335,10 @@ export function SchedulePage({
 								<span>
 									{service.text}
 									{service.command && (
-										<>
-											{' '}
+										<span className="schedule-command-line">
 											<code>{service.command}</code>
 											<CopyButton text={service.command} label="Copy command" />
-										</>
+										</span>
 									)}
 								</span>
 							</p>
@@ -825,8 +824,11 @@ function DetailPage({
 					<TriangleAlertIcon aria-hidden="true" />
 					<span>
 						A file in the folder that runs code changed. Confirm the task again in the terminal
-						before it runs: <code>{confirmCommand(job.name)}</code>
-						<CopyButton text={confirmCommand(job.name)} label="Copy command" />
+						before it runs.
+						<span className="schedule-command-line">
+							<code>{confirmCommand(job.name)}</code>
+							<CopyButton text={confirmCommand(job.name)} label="Copy command" />
+						</span>
 					</span>
 				</output>
 			)}
@@ -834,9 +836,11 @@ function DetailPage({
 				<output className="schedule-banner">
 					<TriangleAlertIcon aria-hidden="true" />
 					<span>
-						Nobody has confirmed this task yet. Confirm it in the terminal:{' '}
-						<code>{confirmCommand(job.name)}</code>
-						<CopyButton text={confirmCommand(job.name)} label="Copy command" />
+						Nobody has confirmed this task yet. Confirm it in the terminal.
+						<span className="schedule-command-line">
+							<code>{confirmCommand(job.name)}</code>
+							<CopyButton text={confirmCommand(job.name)} label="Copy command" />
+						</span>
 					</span>
 				</output>
 			)}

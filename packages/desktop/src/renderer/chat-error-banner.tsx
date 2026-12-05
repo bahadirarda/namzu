@@ -31,15 +31,42 @@ export function ChatErrorBanner({
 	const shown = plain.text
 	const more = details ?? plain.details
 	const [open, setOpen] = useState(false)
+	const hasActions = Boolean((signIn && onOpenTerminal) || onRetry || onDismiss)
 	return (
 		<div className="flex w-full justify-center" role="alert">
-			<div className="error-banner flex w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2">
-				<div className="flex min-w-0 flex-1 items-start gap-2 text-base text-foreground">
-					<InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-error-foreground" />
-					<div className="min-w-0">
-						<div className="whitespace-pre-wrap break-words">{shown}</div>
+			<div className="notice-card error-banner">
+				<div className="notice-card-head">
+					<InfoIcon aria-hidden="true" className="notice-card-icon text-error-foreground" />
+					<div className="notice-card-title">{shown}</div>
+					{hasActions && (
+						<div className="notice-card-actions">
+							{signIn && onOpenTerminal && (
+								<Button variant="outline" size="sm" onClick={onOpenTerminal}>
+									Open terminal
+								</Button>
+							)}
+							{onRetry && (
+								<Button variant="outline" size="sm" onClick={onRetry}>
+									{retryLabel}
+								</Button>
+							)}
+							{onDismiss && (
+								<Button
+									variant="ghost"
+									size="icon-xs"
+									aria-label="Dismiss error"
+									onClick={onDismiss}
+								>
+									<XIcon />
+								</Button>
+							)}
+						</div>
+					)}
+				</div>
+				{(more || signIn) && (
+					<div className="notice-card-body">
 						{more && (
-							<div className="mt-1">
+							<div>
 								<button
 									type="button"
 									className="text-xs text-muted-foreground underline-offset-2 hover:underline"
@@ -52,30 +79,15 @@ export function ChatErrorBanner({
 							</div>
 						)}
 						{signIn && (
-							<div className="mt-1 grid gap-1.5 text-muted-foreground">
+							<>
 								<p>
 									Sign in to {signIn.name} in a terminal first. {signIn.hint} Then choose Retry
 									setup.
 								</p>
 								<CopyableCommand command={signIn.command} label="Run this" />
-							</div>
+							</>
 						)}
 					</div>
-				</div>
-				{signIn && onOpenTerminal && (
-					<Button variant="outline" size="sm" onClick={onOpenTerminal}>
-						Open terminal
-					</Button>
-				)}
-				{onRetry && (
-					<Button variant="outline" size="sm" onClick={onRetry}>
-						{retryLabel}
-					</Button>
-				)}
-				{onDismiss && (
-					<Button variant="ghost" size="icon-xs" aria-label="Dismiss error" onClick={onDismiss}>
-						<XIcon />
-					</Button>
 				)}
 			</div>
 		</div>
