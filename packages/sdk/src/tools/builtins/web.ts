@@ -10,6 +10,7 @@ import {
 } from '../../connector/web/page.js'
 import { WebFetchRefusedError } from '../../connector/web/types.js'
 import type { ToolContext } from '../../types/tool/index.js'
+import { VERSION } from '../../version.js'
 import { defineTool } from '../defineTool.js'
 import { clip } from './classifier-input.js'
 
@@ -118,6 +119,12 @@ export const WEB_SEARCH_TOOL_NAME = 'web_search'
 
 /** A server that can answer in markdown is asked to; HTML is the usual reply. */
 export const WEB_FETCH_ACCEPT = 'text/markdown, text/html, */*'
+/**
+ * Who is asking. A request with no user agent at all is refused by many sites
+ * (Wikipedia answers 403), so the fetch names the program and says it acts for
+ * a person, the way a browser names itself.
+ */
+export const WEB_FETCH_USER_AGENT = `Mozilla/5.0 (compatible; Namzu-User/${VERSION}; +https://github.com/bahadirarda/namzu)`
 /** Longest URL accepted; a longer one is a mistake, not an address. */
 const MAX_URL_CHARS = 2000
 /** Longest redirect target relayed to the model. */
@@ -309,7 +316,7 @@ export const WebFetchTool = defineTool({
 					url: input.url,
 					...(context.abortSignal ? { signal: context.abortSignal } : {}),
 					redirects: 'same-host',
-					headers: { accept: WEB_FETCH_ACCEPT },
+					headers: { accept: WEB_FETCH_ACCEPT, 'user-agent': WEB_FETCH_USER_AGENT },
 				})
 
 				if (result.redirect) {

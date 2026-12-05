@@ -102,7 +102,9 @@ backend that can filter natively. A filtered search can still return fewer than
 
 ## What it returns
 
-1. The request asks for `Accept: text/markdown, text/html, */*`.
+1. The request asks for `Accept: text/markdown, text/html, */*` and names itself with
+   `User-Agent: Mozilla/5.0 (compatible; Namzu-User/<version>; +https://github.com/bahadirarda/namzu)`.
+   Many sites refuse a request that carries no user agent at all (Wikipedia answers 403).
 2. A page whose content type is `text/html` becomes markdown with
    [turndown](https://github.com/mixmark-io/turndown); `style`, `script`,
    `noscript` and `iframe` elements are dropped, and at most 1 MiB of HTML is
