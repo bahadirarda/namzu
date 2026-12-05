@@ -408,6 +408,16 @@ The installer is **unsigned** (no `publisherName`). Windows SmartScreen shows "W
 protected your PC / Unknown publisher" on the first run; choose *More info*, then *Run
 anyway*. Updates are then checked by sha512 only, not by signature.
 
+### Buttons under a message
+
+Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line).
+
+Under your own message the row is aligned to the right edge of the bubble: the time, **Fork from here**, **Rewind to here**, **Edit message** and **Copy message**. **Fork from here** opens a new conversation from before the message with its text ready to send, and leaves this one as it is. **Rewind to here** opens a small menu: **Restore code**, **Restore conversation** (a new conversation from before the message) or **Both**. **Edit message** puts the message back in the message box to change and send again; it is unavailable while Namzu is working and while the message box already holds a draft, and it never replaces that draft.
+
+Under a reply the row is aligned to the left edge of the reply text, after any file cards: **Copy reply**, **Branch from here** (a new conversation that ends at this reply; a later message you sent is left out and not put in the new conversation's message box), **Read aloud** when voice is on, **Retry** on the newest settled reply, and the time. A stopped reply's own row keeps Retry first.
+
+A message's time reads "Just now" for under five minutes, "Past hour" for under an hour, then "Today", "Yesterday", "Past week", "Past month" and "Past year", and a date after that. Hovering the time shows the date and the clock without seconds (`Dec 6, 2026, 1:53 AM`); the full time with seconds stays in its accessible name ("Sent at ..." or "Received at ..."). There is no Pin button on a message: Namzu keeps no saved flag on a message, and only whole conversations can be pinned.
+
 ### Releasing the installer
 
 Desktop versions come from changesets. A change to the app adds `.changeset/<slug>.md` with

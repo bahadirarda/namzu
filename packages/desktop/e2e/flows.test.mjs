@@ -231,7 +231,7 @@ flow("rewind code and conversation to a prompt", { rules: [WRITE] }, async (w) =
 	await card.getByRole("button", { name: "Accept", exact: true }).click();
 	await expect(w.page.getByText("Wrote out.txt.").first()).toBeVisible({ timeout: T });
 	await w.page.locator('[data-message-role="user"]').first().hover();
-	await w.page.getByRole("button", { name: "Rewind", exact: true }).click();
+	await w.page.getByRole("button", { name: "Rewind to here", exact: true }).click();
 	await expect(w.page.getByRole("menuitem", { name: "Restore code", exact: true })).toBeVisible();
 	await expect(w.page.getByRole("menuitem", { name: "Restore conversation", exact: true })).toBeVisible();
 	await w.page.getByRole("menuitem", { name: "Both", exact: true }).click();

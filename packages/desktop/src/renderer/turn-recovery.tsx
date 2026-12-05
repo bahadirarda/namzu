@@ -101,6 +101,7 @@ export function TurnRecovery({
 			)}
 			<MessageActions
 				className="message-actions-wrap"
+				retryFirst
 				text={copyText}
 				copyLabel="Copy"
 				lead={

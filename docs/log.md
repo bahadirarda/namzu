@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- **Update** [Desktop](cli/desktop.md#buttons-under-a-message): the buttons under a message line up (your own right-aligned: time, Fork from here, Rewind to here, Edit message, Copy message; a reply's left-aligned: Copy reply, Branch from here, Read aloud, Retry, time), each has a two-line tooltip, and a message's time reads "Just now" or "Today" with the date and clock on hover. `.changeset/message-action-rows.md`.
 - **Update** [Desktop](cli/desktop.md#when-the-saved-default-is-not-on-this-computer): a saved default model on a service the live list no longer has (an expired sign-in) no longer opens every conversation on a red "not set up" banner; the conversation opens on the first available service, the composer shows that model, and one quiet line with Sign in and Switch model says why. `.changeset/default-model-fallback.md`.
 - **Update** [Permission layers](cli/permission-layers.md#a-command-line-that-sends-as-the-person): the send floor no longer refuses a package manager line that only lists, shows, installs or updates `@namzu/cli` (`npm list -g @namzu/cli --depth=0`); lines that run the CLI are still refused. `.changeset/send-floor-readonly-lines.md`.
 - **Update** [Desktop settings](cli/desktop-settings.md): a switch asks for a confirmation only when it moves toward the risky side, never on going back to the value Namzu ships with; **Use default** keeps its place beside the control so rows do not change height, and the Desktop app's own switches have it too. `.changeset/settings-toggles.md`.

@@ -8,9 +8,11 @@ import {
 	type LocalSpeechState,
 } from '../shared/local-speech-protocol.js'
 import { ChevronDownIcon, SquareIcon } from './icons.js'
+import { ActionTip } from './message-actions.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import type { LocalSpeechControls } from './use-local-speech.js'
 import './local-speech-settings.css'
 
@@ -316,30 +318,39 @@ export function LocalSpeechReadAloud({
 	if (!speech.supported || !speech.state?.settings.enabled) return null
 	const playing = speech.playingMessageId === messageId
 	const tooLong = text.length > LOCAL_SPEECH_MAX_TEXT
+	const disabled =
+		!playing && (speech.busy || speech.state.installation !== 'ready' || !text.trim() || tooLong)
 	return (
-		<Button
-			size="icon-xs"
-			variant="ghost-muted"
-			className="local-speech-read-aloud"
-			aria-label={playing ? 'Stop reading aloud' : 'Read aloud'}
-			aria-pressed={playing}
-			title={
-				tooLong
-					? 'Read aloud supports replies up to 8,000 characters.'
-					: playing
-						? 'Stop reading aloud'
-						: 'Read aloud · Türkçe'
-			}
-			disabled={
-				!playing &&
-				(speech.busy || speech.state.installation !== 'ready' || !text.trim() || tooLong)
-			}
-			onClick={() => {
-				if (playing) speech.stop()
-				else void speech.readAloud(messageId, text)
-			}}
-		>
-			{playing ? <SquareIcon /> : <Volume2 aria-hidden="true" />}
-		</Button>
+		<Tooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						size="icon-xs"
+						variant="ghost-muted"
+						className="local-speech-read-aloud"
+						aria-label={playing ? 'Stop reading aloud' : 'Read aloud'}
+						aria-pressed={playing}
+						title={tooLong ? 'Read aloud supports replies up to 8,000 characters.' : undefined}
+						disabled={disabled}
+						onClick={() => {
+							if (playing) speech.stop()
+							else void speech.readAloud(messageId, text)
+						}}
+					/>
+				}
+			>
+				{playing ? <SquareIcon /> : <Volume2 aria-hidden="true" />}
+			</TooltipTrigger>
+			<TooltipPopup>
+				<ActionTip
+					title={playing ? 'Stop reading aloud' : 'Read aloud'}
+					description={
+						playing
+							? 'Stops the voice reading this reply.'
+							: 'Plays this reply out loud with the voice on this computer.'
+					}
+				/>
+			</TooltipPopup>
+		</Tooltip>
 	)
 }
