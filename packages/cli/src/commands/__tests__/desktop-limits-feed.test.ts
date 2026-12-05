@@ -250,3 +250,41 @@ describe('the limits feed', () => {
 		}
 	})
 })
+
+describe('limits feed probe', () => {
+	const account = (extra: Record<string, unknown>) => ({
+		provider: 'codex',
+		label: 'OpenAI (Codex subscription)',
+		kind: 'sign-in' as const,
+		asOf: 1,
+		...extra,
+	})
+
+	it('keeps the last good reading when a later ask cannot reach the vendor', async () => {
+		const time = clock()
+		const answers = [
+			{
+				subscriptions: [account({ windows: [{ label: 'Current session', usedFraction: 0.5 }] })],
+				keys: [],
+			},
+			{ subscriptions: [account({ unavailable: { reason: 'offline' } })], keys: [] },
+			{ subscriptions: [account({ unavailable: { reason: 'expired' } })], keys: [] },
+		]
+		const feed = createLimitsFeed({
+			sources: () => [],
+			notify: vi.fn(),
+			now: time.now,
+			probe: async () => answers.shift() as never,
+		})
+		const first = await feed.refresh()
+		expect(first.providers[0]?.windows?.[0]?.usedFraction).toBe(0.5)
+		time.advance(LIMITS_MIN_REFRESH_MS + 1)
+		const offline = await feed.refresh()
+		expect(offline.providers[0]?.windows?.[0]?.usedFraction).toBe(0.5)
+		expect(offline.providers[0]?.unavailable).toBeUndefined()
+		time.advance(LIMITS_MIN_REFRESH_MS + 1)
+		const expired = await feed.refresh()
+		expect(expired.providers[0]?.windows).toBeUndefined()
+		expect(expired.providers[0]?.unavailable?.reason).toBe('expired')
+	})
+})

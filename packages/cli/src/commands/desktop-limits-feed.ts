@@ -163,7 +163,16 @@ export function createLimitsFeed(options: LimitsFeedOptions): LimitsFeed {
 			const asked = options.probe
 			probing = asked()
 				.then((result) => {
-					probed = { at: options.now(), result }
+					// An ask that could not reach the vendor keeps the account's last good reading (offline, the
+					// page still shows what it last knew, dated by its own asOf).
+					const before = probed?.result.subscriptions ?? []
+					const subscriptions = result.subscriptions.map((account) => {
+						const reason = account.unavailable?.reason
+						if (reason !== 'offline' && reason !== 'failed') return account
+						const old = before.find((item) => item.provider === account.provider)
+						return old?.windows && old.windows.length > 0 ? old : account
+					})
+					probed = { at: options.now(), result: { ...result, subscriptions } }
 				})
 				.catch(() => {
 					/* A failed ask keeps the last answer; the page says nothing worse than before. */

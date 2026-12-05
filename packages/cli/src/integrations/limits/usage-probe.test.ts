@@ -58,6 +58,11 @@ describe('parseCodexUsage', () => {
 			['Current week (all models)', 0.12],
 		])
 		expect(planName('pro')).toBe('Pro')
+		const relative = parseCodexUsage(
+			{ rate_limit: { primary_window: { used_percent: 1, reset_after_seconds: 90 } } },
+			1_000_000,
+		)
+		expect(relative.windows[0]?.resetsAt).toBe(1_090_000)
 	})
 })
 

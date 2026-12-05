@@ -1,8 +1,13 @@
 import { codexCredentialIsDue, ensureFreshStoredCodexCredential } from '../providers/codex-oauth.js'
-import { createCurrentCredentialReader } from '../providers/current-credential.js'
 import { type DetectedProvider, automaticKind, discoverProviders } from '../providers/discover.js'
 import { codexPlanType } from '../providers/harness-credentials.js'
 import { isAnthropicOAuthToken } from '../providers/keychain.js'
+import {
+	CredentialRefreshRejectedError,
+	CredentialWithdrawnError,
+	ensureFreshAnthropicCredential,
+	readSubscriptionCredential,
+} from '../providers/oauth.js'
 
 /**
  * Asking a signed-in subscription how much of its allowance is used. Two read-only requests, one per
@@ -104,7 +109,10 @@ function codexWindowLabel(seconds: unknown, fallback: string): string {
 }
 
 /** The windows and plan a ChatGPT subscription's rate-limit snapshot names. */
-export function parseCodexUsage(body: unknown): {
+export function parseCodexUsage(
+	body: unknown,
+	now: number = Date.now(),
+): {
 	windows: readonly ProbedWindow[]
 	plan?: string
 } {
@@ -120,7 +128,7 @@ export function parseCodexUsage(body: unknown): {
 		const used = fractionOf(raw.used_percent)
 		if (used === undefined) continue
 		const after = finite(raw.reset_after_seconds) ? raw.reset_after_seconds : undefined
-		const resetsAt = momentOf(raw.reset_at) ?? (after === undefined ? undefined : after * 1000)
+		const resetsAt = momentOf(raw.reset_at) ?? (after === undefined ? undefined : now + after * 1000)
 		out.push({
 			label: codexWindowLabel(raw.limit_window_seconds, fallback),
 			usedFraction: used,
@@ -162,6 +170,8 @@ async function getJson(
 
 /** What went wrong, in the three words a person can act on. Nothing of the error text is kept. */
 function reasonOf(error: unknown): UsageUnavailableReason {
+	if (error instanceof CredentialWithdrawnError || error instanceof CredentialRefreshRejectedError)
+		return 'expired'
 	if (error instanceof Refused) {
 		if (error.status === 401 || error.status === 403) return 'expired'
 		if (error.status === 404 || error.status === 405) return 'unsupported'
@@ -189,11 +199,27 @@ async function probeClaude(
 	const base = { provider: 'anthropic', label, kind: 'sign-in' as const, asOf: deps.now() }
 	let token = found.apiKey ?? ''
 	try {
-		// The same renewal a turn makes: a lapsed access token is replaced from its refresh token first.
-		const current = await createCurrentCredentialReader()(found, deps.signal)
-		token = current?.apiKey ?? token
-	} catch {
-		return { ...base, unavailable: { reason: 'expired' } }
+		const origin = found.oauth?.origin ?? 'keychain'
+		if (found.oauth) {
+			const stored = readSubscriptionCredential(origin, found.oauth.sourcePath)
+			if (!stored) return { ...base, unavailable: { reason: 'expired' } }
+			let current = stored
+			if (origin === 'stored') {
+				// Only the sign-in Namzu keeps itself is renewed here, through the locked renewal a turn uses.
+				current = await ensureFreshAnthropicCredential(
+					stored.accessToken,
+					{ ...found.oauth, ...stored, origin },
+					deps.signal,
+				)
+			}
+			// Another product's sign-in is never renewed by a usage read: its refresh token is not ours to spend.
+			if (current.expiresAt !== undefined && current.expiresAt <= deps.now()) {
+				return { ...base, unavailable: { reason: 'expired' } }
+			}
+			token = current.accessToken
+		}
+	} catch (error) {
+		return { ...base, unavailable: { reason: reasonOf(error) } }
 	}
 	if (token === '' || !isAnthropicOAuthToken(token)) {
 		return { ...base, unavailable: { reason: 'unsupported' } }
@@ -228,8 +254,8 @@ async function probeCodex(
 			token = fresh.accessToken
 			accountId = fresh.accountId
 		}
-	} catch {
-		return { ...base, unavailable: { reason: 'expired' } }
+	} catch (error) {
+		return { ...base, unavailable: { reason: reasonOf(error) } }
 	}
 	if (token === '' || accountId === '') return { ...base, unavailable: { reason: 'expired' } }
 	try {
@@ -239,7 +265,7 @@ async function probeCodex(
 			deps.fetch,
 			deps.signal,
 		)
-		const read = parseCodexUsage(body)
+		const read = parseCodexUsage(body, deps.now())
 		const plan = read.plan ?? codexPlanType(token)
 		const named = plan ? planName(plan) : ''
 		return read.windows.length > 0
