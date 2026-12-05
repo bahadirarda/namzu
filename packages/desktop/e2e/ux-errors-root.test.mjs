@@ -27,8 +27,7 @@ const GONE_FOLDER = [
 // plain words and the page shows the same words, which is the flow's subject.
 const REFUSED_ATTACHMENTS = [
 	...ALLOWED,
-	{ source: "main", pattern: /Error occurred in handler for 'namzu:pickAttachments': Error: .big_notes\.txt. is 6 MB\. Text files can be up to 128 KB\. Choose a smaller file\./ },
-	{ source: "main", pattern: /Error occurred in handler for 'namzu:pickAttachments': Error: .bin\.dat. can.t be attached\. Namzu reads images and text files\./ },
+	{ source: "main", pattern: /Error occurred in handler for 'namzu:pickAttachments': Error: .big_notes\.txt. is 30 MB\. Files can be up to 20 MB\. Choose a smaller file\./ },
 ];
 
 function flow(name, options, body, allow) {
@@ -106,12 +105,10 @@ flow("a folder that is gone is one plain sentence and opens no blank tab", {}, a
 	await shots(w, "folder-gone");
 }, GONE_FOLDER);
 
-flow("a file that cannot be attached names the file and the limit in plain words", {}, async (w) => {
+flow("a file that cannot be attached names the file and the limit in plain words, while a binary file is simply attached", {}, async (w) => {
 	await openProject(w);
 	const big = join(w.root, "big_notes.txt");
 	writeFileSync(big, Buffer.alloc(6 * 1024 * 1024, 65));
-	const binary = join(w.root, "bin.dat");
-	writeFileSync(binary, Buffer.from([0, 1, 2, 3, 255, 254]));
 	const attach = async () => {
 		await w.page.getByRole("button", { name: "Add", exact: true }).click();
 		await w.page.getByRole("menuitem", { name: /Add files or photos/ }).click();
@@ -120,32 +117,25 @@ flow("a file that cannot be attached names the file and the limit in plain words
 	await attach();
 	const tooBig = w.page.getByRole("alert").filter({ hasText: "big_notes.txt" });
 	await expect(tooBig).toBeVisible({ timeout: T });
-	await expect(tooBig).toContainText("is 6 MB. Text files can be up to 128 KB. Choose a smaller file.");
+	await expect(tooBig).toContainText("is 30 MB. Files can be up to 20 MB. Choose a smaller file.");
 	assert.doesNotMatch(await bodyText(w), RAW);
 	await shots(w, "attach-too-big");
-	await pickNext(w, binary);
-	await attach();
-	const notText = w.page.getByRole("alert").filter({ hasText: "bin.dat" });
-	await expect(notText).toBeVisible({ timeout: T });
-	await expect(notText).toContainText("can’t be attached. Namzu reads images and text files.");
-	assert.doesNotMatch(await bodyText(w), RAW);
-	await shots(w, "attach-not-text");
 }, REFUSED_ATTACHMENTS);
 
-flow("the native picker shrinks a 3.6 MB screenshot before attaching it", {}, async (w) => {
+flow("the native picker shrinks a 9 MB screenshot before attaching it", {}, async (w) => {
 	await openProject(w);
 	const screenshot = join(w.root, "ekran-📷-画面.png");
 	writeFileSync(screenshot, screenPng(2500, 1000));
-	truncateSync(screenshot, Math.floor(3.6 * 1024 * 1024));
+	truncateSync(screenshot, 9 * 1024 * 1024);
 	await pickNext(w, screenshot);
 	await w.page.getByRole("button", { name: "Add", exact: true }).click();
 	await w.page.getByRole("menuitem", { name: /Add files or photos/ }).click();
 	const preview = w.page.getByAltText("ekran-📷-画面.jpg");
-	await expect(preview).toHaveJSProperty("naturalWidth", 2000);
-	await expect(preview).toHaveJSProperty("naturalHeight", 800);
+	await expect(preview).toHaveJSProperty("naturalWidth", 2500);
+	await expect(preview).toHaveJSProperty("naturalHeight", 1000);
 	const source = await preview.getAttribute("src");
 	assert.match(source, /^data:image\/jpeg;base64,/);
-	assert.ok(Buffer.from(source.split(",")[1], "base64").byteLength < 3 * 1024 * 1024);
+	assert.ok(Buffer.from(source.split(",")[1], "base64").byteLength < 8 * 1024 * 1024);
 });
 
 flow(

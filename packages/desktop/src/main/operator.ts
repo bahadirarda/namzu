@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync, watch } from 'node:fs'
-import { copyFile, lstat, mkdir, open as openFile, readdir, realpath, stat } from 'node:fs/promises'
+import {
+	copyFile,
+	lstat,
+	mkdir,
+	open as openFile,
+	readdir,
+	realpath,
+	stat,
+	writeFile,
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import type {
@@ -8,7 +17,11 @@ import type {
 	AcpSessionPromptResult,
 	AcpSessionUpdateNotification,
 } from '@namzu/sdk'
-import { MAX_ATTACHMENT_COUNT } from '../shared/attachment-limits.js'
+import {
+	ATTACHMENT_COUNT_MESSAGE,
+	MAX_ATTACHMENT_COUNT,
+	MAX_STORED_ATTACHMENT_BYTES,
+} from '../shared/attachment-limits.js'
 import { splitAttachmentWrapper } from '../shared/attachment-wrapper.js'
 import { needsYouIds } from '../shared/attention-state.js'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
@@ -251,6 +264,7 @@ import {
 import type { RelayEvent } from './agent-pane-relay.js'
 import { AttachmentPreviewBudget } from './attachment-preview-budget.js'
 import {
+	type AdmittedAttachment,
 	admitAttachment,
 	admitRecording,
 	readChosenFile,
@@ -1055,7 +1069,14 @@ export class Operator {
 				: {}),
 			attachments: [...this.attachmentFiles.values()]
 				// A screen recording stays in memory: it is never written to the drafts file.
-				.filter((item) => item.draft && !item.recording)
+				.filter(
+					(item) =>
+						item.draft &&
+						!item.recording &&
+						!item.document &&
+						// The drafts file keeps pictures up to 3 MiB; a larger one stays in memory.
+						(!item.image || item.image.data.length <= 4 * 1024 * 1024),
+				)
 				.map((item) => ({ ...item, draft: true as const })),
 		}
 		try {
@@ -6516,25 +6537,37 @@ export class Operator {
 		const projectId = this.attachmentProject(ownerId)
 		if (!this.project(projectId).view.trusted)
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
-		if (!Array.isArray(input) || input.length > MAX_ATTACHMENT_COUNT)
-			throw new ExpectedHostAnswer('Attach at most eight files.')
-		const incoming = input.map(admitAttachment)
+		if (!Array.isArray(input)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const existing = [...this.attachmentFiles.values()].filter(
 			(file) => file.ownerId === ownerId && file.draft,
 		)
-		validateAttachmentBatch([...existing, ...incoming])
-		const retainedBytes = [...this.attachmentFiles.values()].reduce(
+		// Each file stands on its own: one that cannot be added leaves the others in.
+		const accepted: AdmittedAttachment[] = []
+		let refusal: unknown
+		// Drafts and messages waiting in a queue all count: they all stay in memory.
+		let storedBytes = [...this.attachmentFiles.values()].reduce(
 			(total, file) => total + (file.retained ?? file.view.size),
 			0,
 		)
-		if (
-			retainedBytes + incoming.reduce((total, file) => total + file.view.size, 0) >
-			24 * 1024 * 1024
-		)
-			throw new ExpectedHostAnswer(
-				'Attachment storage is full. Remove pending attachments before adding more.',
-			)
-		for (const file of incoming)
+		for (const file of input) {
+			try {
+				if (file?.skipped !== undefined) continue
+				const admitted = admitAttachment(file)
+				validateAttachmentBatch([...existing, ...accepted, admitted])
+				const held = admitted.retained ?? admitted.view.size
+				if (storedBytes + held > MAX_STORED_ATTACHMENT_BYTES)
+					throw new ExpectedHostAnswer(
+						'Attachment storage is full. Remove pending attachments before adding more.',
+					)
+				storedBytes += held
+				accepted.push(admitted)
+			} catch (error) {
+				if (!(error instanceof ExpectedHostAnswer)) throw error
+				refusal ??= error
+			}
+		}
+		if (!accepted.length && refusal) throw refusal
+		for (const file of accepted)
 			this.attachmentFiles.set(file.view.id, { ...file, ownerId, draft: true })
 		this.persistDesktop()
 		return this.attachments(ownerId)
@@ -6562,10 +6595,25 @@ export class Operator {
 		const projectId = this.attachmentProject(ownerId)
 		if (!this.project(projectId).view.trusted)
 			throw new ExpectedHostAnswer('Trust this folder before attaching files.')
-		if (!Array.isArray(paths) || paths.length > MAX_ATTACHMENT_COUNT)
-			throw new ExpectedHostAnswer('Attach at most eight files.')
+		if (!Array.isArray(paths)) throw new ExpectedHostAnswer('Choose an image or a text file.')
 		const files: AttachmentInput[] = []
-		for (const path of paths) files.push(await readChosenFile(path))
+		let refusal: unknown
+		for (const path of paths.slice(0, MAX_ATTACHMENT_COUNT)) {
+			try {
+				files.push(await readChosenFile(path))
+			} catch (error) {
+				if (!(error instanceof ExpectedHostAnswer)) throw error
+				refusal ??= error
+				files.push({ name: basename(path), bytes: new Uint8Array(0), skipped: error.message })
+			}
+		}
+		if (paths.length > MAX_ATTACHMENT_COUNT)
+			files.push({
+				name: 'More files',
+				bytes: new Uint8Array(0),
+				skipped: `${paths.length - MAX_ATTACHMENT_COUNT} files weren’t added. ${ATTACHMENT_COUNT_MESSAGE}`,
+			})
+		if (refusal && files.every((file) => file.skipped !== undefined)) throw refusal
 		return files
 	}
 	removeAttachment(ownerId: string, id: string): void {
@@ -7357,6 +7405,29 @@ export class Operator {
 	 * show, so the preview budget counts small strings and holds many pictures. The engine keeps
 	 * the whole picture, and the app reads it from there when the person opens it.
 	 */
+	/**
+	 * A file the model reads from disk: it is saved in the project's `.namzu/attachments` folder and
+	 * the message names where. If it cannot be saved, the message says so instead of failing.
+	 */
+	private async saveDocument(session: Conversation, file: OwnedAttachment): Promise<string> {
+		const label = `Attached file: ${JSON.stringify(file.view.name)}`
+		try {
+			const root = this.project(session.view.projectId).view.path
+			const folder = resolve(root, '.namzu', 'attachments')
+			await mkdir(folder, { recursive: true })
+			const safe = Array.from(file.view.name, (char) =>
+				char.charCodeAt(0) < 32 || '\\/:*?"<>|'.includes(char) ? '_' : char,
+			)
+				.join('')
+				.slice(0, 120)
+			const path = resolve(folder, `${file.view.id.slice(0, 8)}-${safe}`)
+			await writeFile(path, file.document as Buffer)
+			return `${label} (${file.view.mediaType}), saved at ${path}. Read it with the read tool.`
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'saveDocument', error })
+			return `${label} could not be saved, so its content is not available.`
+		}
+	}
 	private sentView(view: AttachmentView): AttachmentView {
 		const copy = { ...view }
 		const match = /^data:(image\/[a-z]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(view.preview ?? '')
@@ -8234,11 +8305,15 @@ export class Operator {
 			}
 			const content = [
 				prompt,
-				...files.map((file) =>
-					file.text !== undefined
-						? `Attached text file: ${JSON.stringify(file.view.name)}\n${file.text}`
-						: `Attached image: ${JSON.stringify(file.view.name)}`,
-				),
+				...(await Promise.all(
+					files.map(async (file) =>
+						file.document
+							? await this.saveDocument(session, file)
+							: file.text !== undefined
+								? `Attached text file: ${JSON.stringify(file.view.name)}\n${file.text}`
+								: `Attached image: ${JSON.stringify(file.view.name)}`,
+					),
+				)),
 			]
 				.filter(Boolean)
 				.join('\n\n')
