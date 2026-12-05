@@ -18,7 +18,6 @@ export async function showPdf(bytes: ArrayBuffer, host: HTMLElement): Promise<st
 			useWorkerFetch: false,
 			useSystemFonts: true,
 			stopAtErrors: false,
-			enableScripting: false,
 		}).promise
 	} catch (error) {
 		const name = (error as { name?: string }).name
