@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createWorld, dispose, expect, launch, openProject, relaunch, send } from "./harness.mjs";
 
+const PROVIDER = "openai";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const NOT_SET_UP = /This model is not set up yet/;
 
@@ -18,7 +20,7 @@ test("a restart with a stored key whose first read fails never says the model is
 		env: { NAMZU_E2E_FS_PRELOAD: join(here, "first-read-fails.cjs") },
 		seed: (w) => {
 			const file = join(w.home, "api-keys.json");
-			writeFileSync(file, JSON.stringify({ version: 1, keys: { openai: "e2e-not-a-secret" } }));
+			writeFileSync(file, JSON.stringify({ version: 1, keys: { [PROVIDER]: "e2e-not-a-secret" } }));
 			chmodSync(file, 0o600);
 		},
 	});

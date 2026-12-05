@@ -189,6 +189,12 @@ export async function* runToolReview(
 	const sourceFor = (toolName: string): { toolSource?: ToolSourceRef } =>
 		ctx.tools.has(toolName) ? { toolSource: ctx.tools.sourceOf(toolName) } : {}
 
+	// The mode the turn is decided under, for the gate: a rule about what a person already accepted follows a switch.
+	const reviewModeNow = (): { reviewMode?: string } => {
+		const mode = ctx.reviewMode?.()
+		return mode === undefined ? {} : { reviewMode: mode }
+	}
+
 	const finish = (decision: ToolReviewDecision): ToolReviewOutcome => ({
 		decision,
 		results: executed,
@@ -674,6 +680,7 @@ export async function* runToolReview(
 				...dialectFor(tc.name),
 				...sourceFor(tc.name),
 				sessionId: ctx.recorder.sessionId,
+				...reviewModeNow(),
 			}),
 		}))
 		for (const gr of gateResults) {
@@ -686,6 +693,12 @@ export async function* runToolReview(
 				gr.gateResult.decision === 'review' &&
 				gr.gateResult.matchedRule !== null &&
 				gr.gateResult.matchedRule.type !== 'deny_dangerous_patterns'
+			// A default the host supplied (a site nobody listed) is asked like a written
+			// rule in every mode but bypass, which answers it itself.
+			const defaultAsk =
+				ruleAsked &&
+				gr.gateResult.matchedRule?.type === 'argument_pattern' &&
+				gr.gateResult.matchedRule.fallback === true
 			// The floor's question about software that installs and runs: no standing
 			// answer covers it (`mustAskPerson`). Read from the same finding the gate
 			// acted on, so the two cannot disagree.
@@ -739,6 +752,7 @@ export async function* runToolReview(
 				...(gateResult.reason ? { reason: gateResult.reason } : {}),
 				...(ruleAsked || hookAsked ? { explicitReview: true as const } : {}),
 				...(ruleAsked || hookAsked ? { askRule: true as const } : {}),
+				...(defaultAsk && !hookAsked ? { defaultAsk: true as const } : {}),
 				...(installs ? { installs: true as const } : {}),
 				...(gateResult.decision === 'allow' && allowRuleScope(gateResult.matchedRule)
 					? { allowScope: allowRuleScope(gateResult.matchedRule) }
@@ -1105,6 +1119,7 @@ export async function* runToolReview(
 					...dialectFor(tc.name),
 					...sourceFor(tc.name),
 					sessionId: ctx.recorder.sessionId,
+					...reviewModeNow(),
 				}).decision,
 		})
 		try {
@@ -1229,6 +1244,7 @@ export async function* runToolReview(
 						...dialectFor(summary.name),
 						...sourceFor(summary.name),
 						sessionId: ctx.recorder.sessionId,
+						...reviewModeNow(),
 					})
 					if (gateResult.decision === 'allow') continue
 					const reason =

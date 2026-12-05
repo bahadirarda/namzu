@@ -99,4 +99,4 @@ export const AUTO_MODE_DEFAULT_NOTICE_BODY =
 /** The words of the question, shared by the launch prompt and the in-terminal one. */
 export const BYPASS_CONSENT_TITLE = 'Run without asking?'
 export const BYPASS_CONSENT_BODY =
-	'In bypass mode Namzu runs commands and edits files anywhere you can, without asking, including outside this folder. It still stops for removing a home or top-level folder, leaving a sandbox, rules that say deny or ask, and a short list of destructive commands. Only use it in a folder and on a machine you trust.'
+	'In bypass mode Namzu runs commands and edits files anywhere you can, without asking, including outside this folder, in protected folders and outside a sandbox. It still stops for removing a home or top-level folder, rules and hooks that say deny or ask, and what only you can answer. Only use it in a folder and on a machine you trust.'

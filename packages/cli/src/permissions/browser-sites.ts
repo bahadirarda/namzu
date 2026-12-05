@@ -135,7 +135,11 @@ const ACT: Record<BrowserSiteLevel, Decision> = {
 	act: 'allow',
 }
 
-function rulesFor(origin: string | undefined, level: BrowserSiteLevel): AuthorizationRule[] {
+function rulesFor(
+	origin: string | undefined,
+	level: BrowserSiteLevel,
+	fallback = false,
+): AuthorizationRule[] {
 	// `*`: any value. `^` alone matches every string the argument can hold.
 	const url = origin === undefined ? '^' : `^${origin}(?:[/?#]|$)`
 	const act = origin === undefined ? '^' : `^${origin}$`
@@ -146,6 +150,7 @@ function rulesFor(origin: string | undefined, level: BrowserSiteLevel): Authoriz
 			argument: 'url',
 			pattern: url,
 			decision: NAVIGATE[level],
+			...(fallback ? { fallback: true } : {}),
 		},
 		{
 			type: 'argument_pattern',
@@ -153,6 +158,7 @@ function rulesFor(origin: string | undefined, level: BrowserSiteLevel): Authoriz
 			argument: 'origin',
 			pattern: act,
 			decision: ACT[level],
+			...(fallback ? { fallback: true } : {}),
 		},
 	]
 }
@@ -255,7 +261,13 @@ export function compileBrowserSites(sites: BrowserSitesConfig | undefined): Comp
 		},
 		...denies.flatMap((site) => rulesFor(originSource(site), 'deny')),
 		...others.flatMap((site) => rulesFor(originSource(site), site.level)),
-		...rulesFor(undefined, normalized.sites['*'] ?? DEFAULT_BROWSER_SITE_LEVEL),
+		// When the person wrote no `*`, the question for an unlisted site is the host's default, not
+		// something they asked to be kept: bypass answers it, every other mode asks it as before.
+		...rulesFor(
+			undefined,
+			normalized.sites['*'] ?? DEFAULT_BROWSER_SITE_LEVEL,
+			!Object.keys(sites ?? {}).some((raw) => raw.trim() === '*'),
+		),
 		...LOOKING,
 	]
 	return { rules, sites: normalized.sites, diagnostics }

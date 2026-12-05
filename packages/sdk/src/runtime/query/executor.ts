@@ -1421,6 +1421,12 @@ export class ToolExecutor {
 		)
 	}
 
+	/** The review mode the turn is decided under, for the gate to read; empty when the turn names none. */
+	private reviewModeFor(): { readonly reviewMode?: string } {
+		const mode = this.config.reviewMode?.()
+		return mode === undefined ? {} : { reviewMode: mode }
+	}
+
 	/** Evaluate the turn's operator policy against one already-prepared value. */
 	private evaluatePreparedAuthorizationIn(toolName: string, input: unknown) {
 		return this.config.authorizationGate?.evaluate({
@@ -1429,6 +1435,7 @@ export class ToolExecutor {
 			toolDef: this.config.tools.get(toolName),
 			commandDialect: this.commandDialect(toolName),
 			toolSource: this.toolSource(toolName),
+			...this.reviewModeFor(),
 		})
 	}
 
@@ -2455,6 +2462,7 @@ export class ToolExecutor {
 			toolDef: this.config.tools.get(name),
 			commandDialect: this.commandDialect(name),
 			toolSource: this.toolSource(name),
+			...this.reviewModeFor(),
 		})
 		// A tool that declares `requiresApproval` for this input needs a person's
 		// yes for every call, and no rule outranks that. An operator review cannot

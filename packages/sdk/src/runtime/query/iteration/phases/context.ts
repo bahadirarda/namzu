@@ -209,6 +209,13 @@ export interface IterationContext {
 	readonly skillGrants?: SkillGrantSet
 	/** See `QueryParams.reviewAllowedCalls`. Absent: allowed and granted batches skip review. */
 	readonly reviewAllowedCalls?: () => boolean
+	/**
+	 * The review mode the turn is decided under right now (the approval policy's
+	 * name, which a host sets to the mode it implements). The authorization gate
+	 * reads it, so a rule about what a person already accepted follows a mode
+	 * switch. Absent: the mode is unknown to the gate.
+	 */
+	readonly reviewMode?: () => string | undefined
 	/** See `QueryParams.perCallReview`. Absent: a batch is reviewed as a unit. */
 	readonly perCallReview?: import('../../../../types/hitl/index.js').PerCallReviewConfig
 	/**

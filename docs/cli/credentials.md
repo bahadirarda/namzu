@@ -429,6 +429,6 @@ behind Desktop keeps one discovery per connection; when a request names a provid
 did not list (a model list, the message settings, a model choice, or the first message with a saved
 model), it makes the discovery again, twice, 250 and 750 ms apart, before it answers. A provider
 still missing is not looked for again for five seconds. Only a provider with no stored credential at
-all is answered with "This provider is not configured. Set it up in Namzu first."; a stored Claude or
-ChatGPT sign-in that exists but cannot be read says "Your Claude sign-in could not be read right now.
-Try again, or sign in again." The files `credentials.json` and `api-keys.json` are read this way.
+all is answered with "This provider is not configured. Set it up in Namzu first."; a stored
+subscription sign-in that exists but cannot be read says that the sign-in could not be read right now,
+with "Try again, or sign in again." The files `credentials.json` and `api-keys.json` are read this way.
