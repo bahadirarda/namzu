@@ -1478,6 +1478,18 @@ the screen. The banner "This model is not set up yet" is for a provider with no 
 sign-in that could not be read says "Your sign-in could not be read right now. Choose Retry setup, or
 sign in again." See [Credentials](credentials.md#after-a-restart).
 
+### When the saved default is not on this computer
+
+A saved default whose service is missing from the live list (a sign-in that expired) is not
+what a conversation opens on. The engine opens a new conversation on the first service that is
+there (best first: a sign-in, a key, a local server, then the free models), and the provider status
+names the one it stands in for (`selected.replaced`). A restored conversation whose saved model
+sits on a missing service is not sent that model; it opens on what the engine runs. The composer's
+model label is always the model the conversation really uses. Above the conversation one line says
+what happened, for example "Anthropic needs signing in again on this computer, so this conversation
+uses GPT-6.1 Terra.", with **Sign in** and **Switch model** (both open Settings, Models) and a close
+button; it is not the red "This model is not set up yet" banner and has no Retry setup.
+
 ## What a failed reply says
 
 The runtime words its failures for engineers (status codes, receipts, accounting, vendor bodies). The

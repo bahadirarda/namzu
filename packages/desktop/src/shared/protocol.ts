@@ -527,7 +527,13 @@ export interface ProviderView {
 		via?: 'sign-in' | 'key' | 'local' | 'free'
 	}[]
 	/** `automatic`: nothing was saved, so this is what Namzu found and picked by itself. */
-	selected: { id: string; model?: string; automatic?: true } | null
+	selected: {
+		id: string
+		model?: string
+		automatic?: true
+		/** The saved default this one stands in for: it is not on this computer's list any more. */
+		replaced?: { id: string; label: string }
+	} | null
 	/**
 	 * Present only when Auto (Namzu picks a model for each task) is available: the user config has a
 	 * `routing` block, and the conversation is not a Pal's or an external engine's. `active` is
