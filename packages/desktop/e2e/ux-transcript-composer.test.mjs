@@ -483,6 +483,12 @@ async function shootTool(w, name, focus) {
 /** The row whose headline starts with this text. */
 const toolRow = (w, text) =>
 	w.page.locator(".tool[data-tool-call-id]").filter({ hasText: text }).first();
+/** A command step that succeeded is closed; opening it shows its command and output. A failed one is already open. */
+const openStep = async (step) => {
+	const trigger = step.locator(".tool-trigger").first();
+	if ((await trigger.getAttribute("aria-expanded")) === "false") await trigger.click();
+	return step;
+};
 
 flow(
 	"every tool row reads as one plain line, and its output as colour, notes or a folded block",
@@ -575,7 +581,7 @@ flow(
 		await expect(toolRow(w, "Ran printf")).toBeVisible();
 		await expect(toolRow(w, "Ran head -c 3000 /dev/urandom")).toBeVisible();
 		await expect(toolRow(w, "Ran seq 1 600")).toBeVisible();
-		await expect(toolRow(w, `Ran ${FAILING}`)).toContainText("Didn’t finish (code 3)");
+		await expect(toolRow(w, `Ran ${FAILING}`)).toContainText("Failed");
 		const transcript = await page.locator(".normal-transcript").innerText();
 		for (const forbidden of [
 			"STDOUT",
@@ -607,7 +613,7 @@ flow(
 		await shootTool(w, "tour-collapsed", work);
 
 		// Output sits under its row: colour drawn, bytes never dumped, a long one folded, an error in the error tone.
-		const printf = toolRow(w, "Ran printf");
+		const printf = await openStep(toolRow(w, "Ran printf"));
 		await expect(printf.locator(".ansi-red")).toHaveText("red");
 		await expect(printf.locator(".ansi-green.ansi-bold")).toHaveText("green");
 		await expect(printf.locator(".ansi-underline")).toHaveText("und");
@@ -617,25 +623,22 @@ flow(
 			"the output is the words, with no escape text left",
 		);
 		await expect(toolRow(w, "Ran head -c 3000")).toContainText("Not text, 3 KB. Not shown.");
-		const seq = toolRow(w, "Ran seq 1 600");
-		await expect(seq.locator(".shell-cell-line")).toHaveCount(3);
-		const more = seq.getByRole("button", { name: /^\+\d+ lines$/ });
-		await expect(more).toBeVisible();
-		assert.ok(
-			!(await seq.innerText()).includes("\n300\n"),
-			"the middle of a long output is folded away",
-		);
+		// A long output is one scrolling block: its head and tail with the middle said to be left out, its height bounded.
+		const seq = await openStep(toolRow(w, "Ran seq 1 600"));
+		await expect(seq.locator("[data-command-input]")).toContainText("seq 1 600");
+		const block = seq.locator(".shell-cell-output");
+		await expect(block).toContainText("lines not shown");
+		await expect(block).toContainText("600");
+		await expect.poll(() => block.evaluate((node) => node.clientHeight)).toBeLessThanOrEqual(400);
 		const failing = toolRow(w, `Ran ${FAILING}`);
-		// Output first, then how it ended: said once, in the error colour, never beside the headline.
+		// The command, then how it ended once in red, then what it printed in one colour.
+		await expect(failing.locator(".command-exit")).toHaveText("Exit code 3");
 		await expect(failing).toContainText("partial");
-		await expect(failing.locator(".shell-cell-err").first()).toContainText("oops");
-		assert.equal((await failing.innerText()).match(/Didn’t finish \(code 3\)/g)?.length, 1);
+		await expect(failing).toContainText("oops");
+		assert.equal((await failing.innerText()).match(/Exit code 3/g)?.length, 1);
 		await expect(failing).not.toContainText("failed (exit 3)");
 		await shootTool(w, "tour-open", failing);
 
-		await more.click();
-		await expect(seq.getByRole("button", { name: "Show less" })).toBeVisible();
-		await expect(seq).toContainText("lines not shown");
 		// No row scrolls sideways: output wraps.
 		const wide = await page.evaluate(
 			() =>
