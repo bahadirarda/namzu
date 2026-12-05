@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	type ExecFileLike,
 	type FetchLike,
@@ -117,10 +117,6 @@ describe('the registry', () => {
 		)
 	})
 
-	const answering =
-		(body: string, ok = true): FetchLike =>
-		async () => ({ ok, text: async () => body })
-
 	it('asks for the package’s latest and reads only its version', async () => {
 		const urls: string[] = []
 		const latest = registryLatest({
@@ -134,7 +130,7 @@ describe('the registry', () => {
 				}
 			},
 		})
-		expect(await latest('@openai/codex')).toBe('0.162.0')
+		expect(await latest('@openai/codex')).toEqual({ ok: true, version: '0.162.0' })
 		expect(urls).toEqual(['https://registry.npmjs.org/@openai/codex/latest'])
 	})
 
@@ -144,24 +140,96 @@ describe('the registry', () => {
 		['not an object', '"0.1.0"'],
 		['not JSON', '<html>'],
 		['a version-looking injection', JSON.stringify({ version: '1.2.3; rm -rf' })],
-	])('gives nothing for %s', async (_name, body) => {
-		expect(await registryLatest({ base: 'http://x', fetch: answering(body) })('p')).toBeUndefined()
+	])('says the answer is invalid for %s, and does not ask again', async (_name, body) => {
+		let asked = 0
+		const fetch: FetchLike = async () => {
+			asked++
+			return { ok: true, text: async () => body }
+		}
+		const answer = await registryLatest({ base: 'http://x', fetch, sleep: async () => {} })('p')
+		expect(answer).toEqual({ ok: false, kind: 'invalid' })
+		expect(asked).toBe(1)
 	})
 
-	it('gives nothing for an error status or a failed request', async () => {
-		expect(
-			await registryLatest({ base: 'http://x', fetch: answering('{"version":"1.0.0"}', false) })(
-				'p',
-			),
-		).toBeUndefined()
-		expect(
-			await registryLatest({
-				base: 'http://x',
-				fetch: async () => {
-					throw new Error('offline')
-				},
-			})('p'),
-		).toBeUndefined()
+	it('says http with the status for an error answer, and stops on a 404', async () => {
+		let asked = 0
+		const fetch: FetchLike = async () => {
+			asked++
+			return { ok: false, status: 404, text: async () => '{"version":"1.0.0"}' }
+		}
+		expect(await registryLatest({ base: 'http://x', fetch, sleep: async () => {} })('p')).toEqual({
+			ok: false,
+			kind: 'http',
+			status: 404,
+		})
+		expect(asked).toBe(1)
+	})
+
+	it('says network for a thrown request, after the whole retry ladder', async () => {
+		const waits: number[] = []
+		let asked = 0
+		const fetch: FetchLike = async () => {
+			asked++
+			throw new Error('getaddrinfo ENOTFOUND')
+		}
+		const answer = await registryLatest({
+			base: 'http://x',
+			fetch,
+			sleep: async (ms) => {
+				waits.push(ms)
+			},
+		})('p')
+		expect(answer).toEqual({ ok: false, kind: 'network' })
+		expect(asked).toBe(3)
+		expect(waits).toEqual([1_000, 3_000])
+	})
+
+	it('says network for a request that outlasts the timeout, on a fake clock', async () => {
+		vi.useFakeTimers()
+		try {
+			const fetch: FetchLike = (_url, init) =>
+				new Promise((_resolve, reject) => {
+					init.signal.addEventListener('abort', () => reject(new Error('aborted')))
+				})
+			const pending = registryLatest({ base: 'http://x', fetch, sleep: async () => {} })('p')
+			await vi.advanceTimersByTimeAsync(3 * 8_000)
+			expect(await pending).toEqual({ ok: false, kind: 'network' })
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('asks again after a 503 or a 429 and returns the answer that follows', async () => {
+		const statuses = [503, 429]
+		const waits: number[] = []
+		const fetch: FetchLike = async () => {
+			const status = statuses.shift()
+			return status
+				? { ok: false, status, text: async () => '' }
+				: { ok: true, text: async () => JSON.stringify({ version: '1.2.3' }) }
+		}
+		const answer = await registryLatest({
+			base: 'http://x',
+			fetch,
+			sleep: async (ms) => {
+				waits.push(ms)
+			},
+		})('p')
+		expect(answer).toEqual({ ok: true, version: '1.2.3' })
+		expect(waits).toEqual([1_000, 3_000])
+	})
+
+	it('asks again after a network failure and gives the second answer', async () => {
+		let asked = 0
+		const fetch: FetchLike = async () => {
+			if (++asked === 1) throw new Error('reset')
+			return { ok: true, text: async () => JSON.stringify({ version: '0.5.0' }) }
+		}
+		expect(await registryLatest({ base: 'http://x', fetch, sleep: async () => {} })('p')).toEqual({
+			ok: true,
+			version: '0.5.0',
+		})
+		expect(asked).toBe(2)
 	})
 })
 

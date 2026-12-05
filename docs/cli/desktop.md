@@ -1310,8 +1310,17 @@ What it holds, and where each value lives (one source of truth per value):
   sign in to *name* in a terminal" with **Open terminal** (the window remembers the engine's own
   "needs an account" error until the same engine connects without it; Namzu never runs an engine's
   login command to find out, because an unknown command could start a chat and spend tokens). A
-  check that could not finish names its cause: one note above the list, "Namzu can't reach the update server. Check your internet connection, then choose Check for updates.", with each installed program reading "Could not check", or
-  "*name* didn't answer when asked for its version". And
+  check that could not finish names its cause: one note above the list worded by what went wrong,
+  "Namzu can't reach the update server. Check your connection and choose Check for updates." when the
+  network failed (a timeout, no DNS, a reset) or "The update server answered with an error. Try
+  again later." when it answered with an error status or something that is not a release, followed
+  by "Last checked *time*." when an earlier check answered. The registry is asked up to three times
+  (about 1 s and 3 s apart) when the network failed or it answered 429 or a 5xx, and once for any
+  other answer. A failed check never erases the previous good answers: a program with a recent
+  answer keeps its state, one whose answer is older than a week reads "Newest known: *version*"
+  with "Last checked *time*" (it is not announced and does not raise a badge), and only a program
+  with no answer at all reads "Could not check" (or
+  "*name* didn't answer when asked for its version"). And
   *Download updates automatically* (default on; not drawn where the app cannot update itself). Where
   the build carries a signing key, the row **Namzu engine** (the engine version when known, its source, one
   sentence about the check, **Use this app's own engine**) and the switch *Keep the engine up to date*

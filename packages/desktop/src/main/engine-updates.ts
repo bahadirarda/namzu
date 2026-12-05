@@ -3,6 +3,7 @@ import {
 	ENGINE_UPDATE_IDS,
 	ENGINE_UPDATE_NAMES,
 	ENGINE_UPDATE_PACKAGES,
+	type EngineCheckFailure,
 	type EngineInstallMethod,
 	type EngineUpdateAnnouncement,
 	type EngineUpdateId,
@@ -14,6 +15,7 @@ import {
 	KERNEL_ENGINE_PACKAGE,
 	type KernelNewer,
 	REGISTRY_STALE_MS,
+	type RegistryAnswer,
 	compareVersions,
 } from '../shared/engine-update-protocol.js'
 import { checkIntervalMs, firstCheckDelayMs } from './updater.js'
@@ -213,8 +215,8 @@ export interface EngineUpdatesDeps {
 	shimText?(path: string): string | undefined
 	/** `--version` of a program, run directly with a short timeout; undefined when it cannot be read. */
 	version(program: { path: string; shim: boolean }): Promise<string | undefined>
-	/** The registry's `latest` for a package; undefined when offline or the answer is not a version. */
-	latest(pkg: string): Promise<string | undefined>
+	/** The registry's `latest` for a package, or why there is none (network, an error status, a bad answer). */
+	latest(pkg: string): Promise<RegistryAnswer>
 	/** The bundled command line's version, when the app carries one. */
 	bundledVersion(): string | undefined
 	/** The engine the bundled command line carries, when it can be read. */
@@ -279,6 +281,7 @@ export class EngineUpdates {
 	private cache: EngineUpdateCache
 	private checking = false
 	private checkedAt?: number
+	private checkFailure?: EngineCheckFailure
 	private cancelFirst?: () => void
 	private cancelEvery?: () => void
 	private started = false
@@ -331,6 +334,7 @@ export class EngineUpdates {
 			kernel: this.kernelNewer(),
 			checking: this.checking,
 			...(this.checkedAt === undefined ? {} : { checkedAt: this.checkedAt }),
+			...(this.checkFailure ? { checkFailure: this.checkFailure } : {}),
 		}
 	}
 
@@ -351,16 +355,23 @@ export class EngineUpdates {
 			await this.inspectAll()
 			const now = this.deps.clock.now()
 			let reached = false
+			let failure: EngineCheckFailure | undefined
+			const failed = (id: CheckedId, kind: EngineCheckFailure['kind'], status?: number) => {
+				this.deps.record('engine_update_check_failed', { id, kind, ...(status ? { status } : {}) })
+				// The first program to fail names the failure; a network failure outranks a server one.
+				if (!failure || (kind === 'network' && failure.kind !== 'network'))
+					failure = { kind, at: now, ...(status ? { status } : {}) }
+			}
 			await Promise.all(
 				CHECKED_IDS.map(async (id) => {
 					try {
-						const version = await this.deps.latest(CHECKED_PACKAGES[id])
-						if (!version) return
+						const answer = await this.deps.latest(CHECKED_PACKAGES[id])
+						if (!answer.ok) return failed(id, answer.kind, answer.status)
 						reached = true
-						this.cache.latest[id] = { version, checkedAt: now }
-					} catch (error) {
-						// Offline is not news: the last answer stays and nothing is shown.
-						this.deps.record('engine_update_check_failed', { id, error })
+						this.cache.latest[id] = { version: answer.version, checkedAt: now }
+					} catch {
+						// A thrown lookup is the network's: the last answer stays.
+						failed(id, 'network')
 					}
 				}),
 			)
@@ -368,6 +379,7 @@ export class EngineUpdates {
 				this.checkedAt = now
 				this.deps.cache.write(this.cache)
 			}
+			this.checkFailure = failure
 			// A program that is current again no longer carries an old failure.
 			for (const id of ENGINE_UPDATE_IDS) {
 				if (this.operations.has(id)) continue
@@ -423,6 +435,11 @@ export class EngineUpdates {
 		})
 	}
 
+	/** The last answer whatever its age, for showing with its date; never for news. */
+	private lastKnownFor(id: CheckedId): { version: string; checkedAt: number } | undefined {
+		return this.cache.latest[id]
+	}
+
 	private latestFor(id: CheckedId): { version: string; checkedAt: number } | undefined {
 		const entry = this.cache.latest[id]
 		if (!entry) return undefined
@@ -446,6 +463,7 @@ export class EngineUpdates {
 	private item(id: EngineUpdateId, ignoreFailure = false): EngineUpdateItem {
 		const inspection = this.inspections.get(id) ?? { method: 'unknown' as const }
 		const latest = this.latestFor(id)
+		const lastKnown = latest ? undefined : this.lastKnownFor(id)
 		const operation = this.operations.get(id)
 		const failure = this.failures.get(id)
 		const { method } = inspection
@@ -483,6 +501,7 @@ export class EngineUpdates {
 			package: ENGINE_UPDATE_PACKAGES[id],
 			...(installed ? { installed } : {}),
 			...(latest ? { latest: latest.version, checkedAt: latest.checkedAt } : {}),
+			...(lastKnown ? { lastKnown, checkedAt: lastKnown.checkedAt } : {}),
 			method,
 			status,
 			...(inspection.missing ? { missing: true } : {}),
