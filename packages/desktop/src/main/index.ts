@@ -20,6 +20,7 @@ import {
 	nativeTheme,
 	powerMonitor,
 	powerSaveBlocker,
+	protocol,
 	screen,
 	session,
 	shell,
@@ -27,6 +28,7 @@ import {
 import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
+import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
 import { readEngineUpdateRequest } from '../shared/engine-update-protocol.js'
 import { ExpectedHostAnswer, answerExpected } from '../shared/expected-host-answer.js'
@@ -71,6 +73,7 @@ import {
 import { hasDisplay, offersAgentPane } from './agent-pane-acp.js'
 import { AgentPaneRelay } from './agent-pane-relay.js'
 import { shrinkImage } from './agent-pane-shrink.js'
+import { shrinkPicture } from './attachment-thumbnail.js'
 import { OVERLAY_SIZE, overlayBitmap } from './attention-overlay.js'
 import { AttentionSignals } from './attention-signals.js'
 import { BringBack } from './bring-back.js'
@@ -121,7 +124,7 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
-import { createNewProject } from './new-project.js'
+import { createNewProject, discardNewProject } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -202,6 +205,17 @@ import { paintTestMark } from './tray-mark.js'
 import { EngineTrustList } from './trust-list.js'
 import { TrustedFolderStore, createFolderTrustGuard } from './trusted-folders.js'
 import { unsentOfTab } from './unsent-tab.js'
+import {
+	clearUpdateAttempt,
+	countSessions,
+	judgeUpdateAttempt,
+	readUpdateAttempt,
+	snapshotStateFiles,
+	sweepSurvivors,
+	windowsKill,
+	windowsSurvivorList,
+	writeUpdateAttempt,
+} from './update-attempt.js'
 import { clearInstalledPending } from './updater-cache.js'
 import {
 	type AutoUpdaterLike,
@@ -211,6 +225,7 @@ import {
 } from './updater.js'
 import { UserMcpServers } from './user-mcp-servers.js'
 import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
+import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceInputManager } from './voice-input.js'
 import {
 	WINDOW_CAPTION_FILL,
@@ -237,7 +252,12 @@ if (process.platform === 'win32') app.setAppUserModelId('com.cogitave.namzu')
 
 const here = dirname(fileURLToPath(import.meta.url))
 // The scheme an extension's page is served from has to be known before the app is ready.
-registerExtensionScheme()
+registerExtensionScheme([
+	{
+		scheme: VIEWER_SCHEME,
+		privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+	},
+])
 let extensionUi: ExtensionUiService | undefined
 // The Pal computer's engine and image are decided before anything reads the environment, so the
 // runtime, the setup commands and the diagnostics all see the same ones.
@@ -907,6 +927,7 @@ const operator = new Operator(
 		},
 		notices,
 		// The agent is never allowed into Namzu's own windows: it could answer its own questions.
+		shrinkPicture,
 		ownAppNames: () => [app.getName(), 'Namzu', basename(process.execPath), 'Electron'],
 		applyPreferences: (patch) => {
 			settingsStore.set(patch)
@@ -1487,6 +1508,7 @@ function register(): void {
 		['turnRestoreSupport', 0],
 		['toolOutput', 0],
 		['readToolImage', 0],
+		['readAttachmentImage', 0],
 		['toolOutputSupported', 0],
 		['models', 2],
 		['modelSettings', 3],
@@ -2446,6 +2468,9 @@ function register(): void {
 	handle('writeProjectFile', (id: string, path: string, contents: string, revision: string) =>
 		operator.writeProjectFile(id, path, contents, revision),
 	)
+	handle('readProjectDocument', (id: string, path: string) =>
+		operator.readProjectDocument(id, path),
+	)
 	handle('readSessionOutput', (id: string, path: string) => operator.readSessionOutput(id, path))
 	handleWindow('browserPane', ({ id }, sessionId: string, request: BrowserPaneRequest) => {
 		const host = browserPanes.get(id)
@@ -2603,9 +2628,15 @@ function register(): void {
 	})
 	handle('createProject', async () => {
 		const path = await createNewProject({ documents: documentsFolder() })
-		const project = await folderAccess.created(path)
-		saveProjects()
-		return project
+		try {
+			const project = await folderAccess.created(path)
+			saveProjects()
+			return project
+		} catch (failure) {
+			// The project never got registered (the host is away, say): do not leave its folder behind.
+			await discardNewProject(path)
+			throw failure
+		}
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
 		const project = await folderAccess.admit(windowId, token)
@@ -2819,6 +2850,9 @@ function register(): void {
 	)
 	handle('readToolImage', (id: string, call: string, index: number) =>
 		operator.readToolImage(id, call, index),
+	)
+	handle('readAttachmentImage', (id: string, messageId: string, index: number, full?: boolean) =>
+		operator.readAttachmentImage(id, messageId, index, full === true),
 	)
 	handle('toolOutputSupported', (id: string) => operator.toolOutputSupported(id))
 	handle('toolOutput', (id: string, turn: string, call: string, offset?: number) =>
@@ -3168,6 +3202,10 @@ function bakedUpdateConfig(): string | undefined {
 		return undefined
 	}
 }
+/** The last hand-over to the installer, judged now: did the new version actually start? */
+const updateAttemptDir = app.getPath('userData')
+const lastUpdateAttempt = readUpdateAttempt(updateAttemptDir)
+const lastUpdateOutcome = judgeUpdateAttempt(lastUpdateAttempt, app.getVersion())
 const appCanUpdate =
 	updateFeed !== undefined || (app.isPackaged && bakedFeedDeclared(bakedUpdateConfig()))
 const updates = new UpdateController({
@@ -3195,6 +3233,34 @@ const updates = new UpdateController({
 		return operator.updateBlockers()
 	},
 	shutdown,
+	failedAttempt:
+		lastUpdateOutcome === 'failed' && lastUpdateAttempt ? { to: lastUpdateAttempt.to } : undefined,
+	beforeHandover: async (to) => {
+		const sessions = countSessions(namzuHome())
+		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), sessions })
+		snapshotStateFiles(
+			[
+				join(updateAttemptDir, 'desktop-settings.json'),
+				join(updateAttemptDir, 'trusted-folders.json'),
+				join(updateAttemptDir, 'terminal-tabs.json'),
+			],
+			join(updateAttemptDir, 'update-snapshot'),
+		)
+		// The installer replaces files under the install folder; a helper holding one open fails it.
+		const sweep =
+			process.platform === 'win32'
+				? await sweepSurvivors({
+						list: windowsSurvivorList(process.resourcesPath, process.pid),
+						kill: windowsKill,
+						sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+					})
+				: { survivors: [], killed: [] }
+		diagnostics.record('update_handover', {
+			sessionsBefore: sessions,
+			survivors: sweep.survivors.length,
+			killed: sweep.killed.length,
+		})
+	},
 	relaunch: () => {
 		app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
 		app.exit(0)
@@ -3208,12 +3274,39 @@ const updates = new UpdateController({
 			severity: 'warn',
 			// Which half failed: finding or fetching the update, or handing over to the installer.
 			operation:
-				details?.stage === 'shutdown' || details?.stage === 'install'
+				details?.stage === 'shutdown' ||
+				details?.stage === 'install' ||
+				details?.stage === 'handover' ||
+				details?.stage === 'install-after-quit'
 					? 'installUpdate'
 					: 'checkForUpdate',
 			error: details?.error,
 		}),
 })
+/**
+ * After a restart that followed a hand-over: a version that reached the target ends the record, and
+ * a conversation count that dropped is said out loud (the data is never touched by the updater).
+ */
+function settleUpdateAttempt(): void {
+	if (lastUpdateOutcome !== 'done' || !lastUpdateAttempt) return
+	clearUpdateAttempt(updateAttemptDir)
+	if (lastUpdateAttempt.sessions === undefined) return
+	const sessionsAfter = countSessions(namzuHome())
+	const dropped = sessionsAfter < lastUpdateAttempt.sessions
+	diagnostics.record('update_sessions_checked', {
+		sessionsBefore: lastUpdateAttempt.sessions,
+		sessionsAfter,
+		...(dropped ? { severity: 'warn' as const } : {}),
+	})
+	if (!dropped) return
+	void dialog.showMessageBox({
+		type: 'warning',
+		title: 'Namzu',
+		message: 'Some conversations are not listed after the update.',
+		detail: `Your conversations are kept in ${namzuHome()}. Nothing was removed by the update; if they are missing, open that folder or contact support with it.`,
+		buttons: ['OK'],
+	})
+}
 /** The project an update's terminal tab starts in: the one asked for if it can run one, else any that can. */
 function updateTerminalProject(preferred: string | undefined): string {
 	const usable = operator
@@ -3454,6 +3547,15 @@ void app
 	.whenReady()
 	.then(async () => {
 		setFileSortLocale(app.getLocale())
+		// The page that draws documents, from the folder the build put it in and nowhere else.
+		const viewerFolder = join(here, '..', 'viewer-app')
+		protocol.handle(VIEWER_SCHEME, async (request) => {
+			const answer = await answerViewerRequest(viewerFolder, request.url)
+			return new Response(answer.body as BodyInit, {
+				status: answer.status,
+				headers: answer.headers,
+			})
+		})
 		const streamPort = await streamProxy.start()
 		page = withStreamRendererPort(page, streamPort)
 		streamProxy.allowRenderer(page)
@@ -3615,6 +3717,7 @@ void app
 		register()
 		palComputerIdle.start()
 		updates.start()
+		settleUpdateAttempt()
 		engineUpdates.start()
 		engineDelivery?.start()
 		void operator.startSchedulerHost().catch((error: unknown) => {

@@ -68,8 +68,11 @@ export interface DangerousFinding {
 	 * `install` when the command brings software onto the machine and runs it (a package
 	 * install, an installer, a download that is run). The review layer asks about such a
 	 * call every time in the modes that ask: no standing answer covers it.
+	 * `removal` when the command irreversibly removes the file system root, the home directory or a
+	 * top-level directory: the one `stop` that bypass mode still refuses, because a person who
+	 * accepted the risk of running anything did not thereby accept that.
 	 */
-	readonly kind?: 'install'
+	readonly kind?: 'install' | 'removal'
 	/** What the command does, as a clause that starts with "it": "it removes the file system root". */
 	readonly reason: string
 }
@@ -293,6 +296,9 @@ function pipesDownloadIntoShell(
 	return next !== undefined && layersOf(next, vars).some((layer) => SHELLS.has(layer.program))
 }
 
+/** The programs whose `stop` is a removal; see {@link DangerousFinding.kind}. */
+const REMOVING_PROGRAMS: ReadonlySet<string> = new Set(['rm', 'rmdir', 'find'])
+
 function hardStop(layer: Layer, options: FindDangerousOptions): string | undefined {
 	const { program, args } = layer
 	if (program === 'rm' || program === 'rmdir') return irreversibleRemoval(args, options)
@@ -484,7 +490,12 @@ function findInRawText(text: string, options: FindDangerousOptions): DangerousFi
 		if (!pattern.test(text)) continue
 		const tier: DangerousTier = options.strict === true || STOP_INDEXES.has(index) ? 'stop' : 'ask'
 		if (found !== undefined && (found.tier === 'stop' || tier === 'ask')) continue
-		found = { tier, reason: DANGEROUS_REASONS[index] ?? 'it matches a pattern this tool refuses' }
+		found = {
+			tier,
+			// Entry 0 is `rm -rf /`.
+			...(index === 0 ? { kind: 'removal' as const } : {}),
+			reason: DANGEROUS_REASONS[index] ?? 'it matches a pattern this tool refuses',
+		}
 	}
 	return found
 }
@@ -520,7 +531,13 @@ export function findDangerousCommand(
 		if (written !== undefined) return { tier: 'stop', reason: written }
 		for (const layer of layers) {
 			const stop = hardStop(layer, options)
-			if (stop !== undefined) return { tier: 'stop', reason: stop }
+			if (stop !== undefined) {
+				return {
+					tier: 'stop',
+					...(REMOVING_PROGRAMS.has(layer.program) ? { kind: 'removal' as const } : {}),
+					reason: stop,
+				}
+			}
 		}
 		install ??= heredocInstall(each, layers, options, depth)
 		if (install === undefined) {

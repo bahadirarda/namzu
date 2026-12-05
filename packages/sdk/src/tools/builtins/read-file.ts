@@ -19,6 +19,12 @@ import {
 	readNotebook,
 	readPdfPages,
 } from './read-media.js'
+import {
+	LEGACY_DOCUMENT_EXTENSIONS,
+	OFFICE_EXTENSIONS,
+	describeLegacyDocument,
+	readOfficeText,
+} from './read-office.js'
 import { type RenderedRead, humanBytes, renderCappedRead } from './read-render.js'
 import { MAX_BYTES as IMAGE_MAX_BYTES, inspectImageBytes } from './view-image.js'
 
@@ -66,7 +72,7 @@ const inputSchema = z.object({
 export const ReadFileTool = defineTool({
 	name: 'read',
 	description:
-		'Reads a file and returns its contents with line numbers: a right-aligned number, an arrow (→) and the line as it is in the file. The number and arrow are not file text; the tabs and spaces after the arrow are. Also reads images (PNG, JPEG, WebP), which come back as pictures; PDFs, whose pages come back as images (pass pages, for example "1-5", at most 20 pages per request; a PDF of more than 10 pages needs it); and Jupyter notebooks (.ipynb), which come back as cells with their outputs. Supports readRange ([start,end], 1-indexed inclusive) or offset (a line number from 1)/limit for large files. Without a window it returns the first 2000 lines and says so — pass offset/limit to continue. A file over 256 KiB is refused unless a window is named, and a result over about 25,000 tokens is cut to a first page that names the next call; pass allow_large only when you need all of it.',
+		'Reads a file and returns its contents with line numbers: a right-aligned number, an arrow (→) and the line as it is in the file. The number and arrow are not file text; the tabs and spaces after the arrow are. Also reads images (PNG, JPEG, WebP, GIF), which come back as pictures; PDFs, whose pages come back as images with the text of each page when it has any (pass pages, for example "1-5", at most 20 pages per request; a PDF of more than 10 pages needs it); Word, Excel, PowerPoint and OpenDocument files (.docx, .xlsx, .pptx, .odt), which come back as their text, sheets and slides; and Jupyter notebooks (.ipynb), which come back as cells with their outputs. Supports readRange ([start,end], 1-indexed inclusive) or offset (a line number from 1)/limit for large files. Without a window it returns the first 2000 lines and says so — pass offset/limit to continue. A file over 256 KiB is refused unless a window is named, and a result over about 25,000 tokens is cut to a first page that names the next call; pass allow_large only when you need all of it.',
 	inputSchema,
 	category: 'filesystem',
 	// Declared so a path outside the turn's roots can be reviewed before the
@@ -131,7 +137,7 @@ export const ReadFileTool = defineTool({
 			}
 			const content = decodeFileText(buffer)
 			if (content === undefined || looksBinary(content))
-				return unreadableAsText(input.path, buffer.length, true, shellAvailable)
+				return unreadableAsText(input.path, buffer, true, shellAvailable)
 			const capped = renderCappedRead(content, buffer.length, input, capOptions(input, context))
 			if (!capped.ok) return refusedRead(input.path, buffer.length, capped.message, true)
 			const rendered = capped.rendered
@@ -189,7 +195,7 @@ export const ReadFileTool = defineTool({
 		}
 		const content = decodeFileText(buffer)
 		if (content === undefined || looksBinary(content))
-			return unreadableAsText(filePath, buffer.length, false, shellAvailable)
+			return unreadableAsText(filePath, buffer, false, shellAvailable)
 		const capped = renderCappedRead(content, buffer.length, input, capOptions(input, context))
 		if (!capped.ok) return refusedRead(filePath, buffer.length, capped.message, false)
 		const rendered = capped.rendered
@@ -214,7 +220,7 @@ export const ReadFileTool = defineTool({
 	},
 })
 
-type MediaKind = 'image' | 'pdf' | 'notebook'
+type MediaKind = 'image' | 'pdf' | 'notebook' | 'office'
 
 /**
  * What a file is by its bytes, never by its name: a text file called `.png` is
@@ -225,14 +231,72 @@ function mediaKindOf(path: string, buffer: Buffer): MediaKind | undefined {
 	if (buffer[0] === 0xff && buffer[1] === 0xd8) return 'image'
 	if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP')
 		return 'image'
+	const head = buffer.toString('ascii', 0, 6)
+	if (head === 'GIF87a' || head === 'GIF89a') return 'image'
 	if (buffer.subarray(0, 4).toString('utf8') === '%PDF') return 'pdf'
-	if (extname(path).toLowerCase() === '.ipynb') return 'notebook'
+	const extension = extname(path).toLowerCase()
+	if (extension === '.ipynb') return 'notebook'
+	// A zip named like an Office file; a text file given that name stays text.
+	if (
+		buffer[0] === 0x50 &&
+		buffer[1] === 0x4b &&
+		(OFFICE_EXTENSIONS as readonly string[]).includes(extension)
+	)
+		return 'office'
 	return undefined
+}
+
+/** What a file is, by its first bytes, when it is not text and not read here. */
+export function detectBinaryKind(buffer: Buffer): string | undefined {
+	const at = (offset: number, text: string): boolean =>
+		buffer.toString('latin1', offset, offset + text.length) === text
+	if (
+		at(4, 'ftyp') &&
+		/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)/.test(buffer.toString('latin1', 8, 12))
+	)
+		return 'heic'
+	if (buffer[0] === 0x50 && buffer[1] === 0x4b && (buffer[2] === 3 || buffer[2] === 5)) return 'zip'
+	if (buffer[0] === 0x1f && buffer[1] === 0x8b) return 'gzip'
+	if (at(0, '7z\xbc\xaf\x27\x1c')) return '7z'
+	if (at(257, 'ustar')) return 'tar'
+	if (at(0, 'BZh')) return 'bzip2'
+	if (at(0, 'Rar!')) return 'rar'
+	if (at(0, 'MZ')) return 'exe'
+	if (at(0, '\x7fELF')) return 'elf'
+	if (
+		buffer.length >= 8 &&
+		buffer.readUInt32BE(0) === 0xd0cf11e0 &&
+		buffer.readUInt32BE(4) === 0xa1b11ae1
+	)
+		return 'ole'
+	return undefined
+}
+
+const BINARY_ADVICE: Record<string, string> = {
+	heic: 'This is a HEIC/HEIF picture, which no tool here can decode. Convert it to JPEG or PNG first (macOS: `sips -s format jpeg in.heic --out out.jpg`; elsewhere: `magick in.heic out.jpg` or `heif-convert in.heic out.jpg`), then read that file.',
+	zip: 'This is a zip archive. List it with `unzip -l <file>` (or `tar -tf <file>`) and extract what you need.',
+	gzip: 'This is gzip data. Inspect it with `gzip -dc <file> | head`, or list a tarball with `tar -tzf <file>`.',
+	'7z': 'This is a 7-Zip archive. List it with `7z l <file>`.',
+	tar: 'This is a tar archive. List it with `tar -tf <file>`.',
+	bzip2: 'This is bzip2 data. Inspect it with `bzip2 -dc <file> | head`.',
+	rar: 'This is a RAR archive. List it with `unrar l <file>`.',
+	exe: 'This is a Windows executable or DLL. Inspect it with `file` or a disassembler, not by reading it.',
+	elf: 'This is a compiled program or library. Inspect it with `file` or `readelf`, not by reading it.',
+	ole: 'This is an old binary Office file (.doc, .xls or .ppt). Convert it first, for example `soffice --headless --convert-to docx <file>`, then read the converted file.',
 }
 
 /** A name that suggests a file the text cap should not judge. */
 function namesMedia(path: string): boolean {
-	return ['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.ipynb'].includes(extname(path).toLowerCase())
+	return [
+		'.png',
+		'.jpg',
+		'.jpeg',
+		'.webp',
+		'.gif',
+		'.pdf',
+		'.ipynb',
+		...OFFICE_EXTENSIONS,
+	].includes(extname(path).toLowerCase())
 }
 
 function inputLimit(path: string, prefix: Buffer): number {
@@ -240,8 +304,13 @@ function inputLimit(path: string, prefix: Buffer): number {
 	return kind ? mediaLimit(kind) : TEXT_MAX_INPUT_BYTES
 }
 
+/** The largest Office package opened; text is the only part of it that is kept. */
+const OFFICE_MAX_BYTES = 50 * 1024 * 1024
+
 function mediaLimit(kind: MediaKind): number {
-	return kind === 'image' ? IMAGE_MAX_BYTES : kind === 'pdf' ? PDF_MAX_BYTES : NOTEBOOK_MAX_BYTES
+	if (kind === 'image') return IMAGE_MAX_BYTES
+	if (kind === 'pdf') return PDF_MAX_BYTES
+	return kind === 'office' ? OFFICE_MAX_BYTES : NOTEBOOK_MAX_BYTES
 }
 
 function mediaFailure(path: string, bytes: number, message: string, sandboxed: boolean) {
@@ -255,13 +324,26 @@ function mediaFailure(path: string, bytes: number, message: string, sandboxed: b
 }
 
 function tooLargeMedia(path: string, bytes: number, kind: MediaKind) {
-	const what = kind === 'image' ? 'Image' : kind === 'pdf' ? 'PDF' : 'Notebook'
+	const what =
+		kind === 'image'
+			? 'Image'
+			: kind === 'pdf'
+				? 'PDF'
+				: kind === 'office'
+					? 'Document'
+					: 'Notebook'
 	return mediaFailure(
 		path,
 		bytes,
 		`${what} file (${humanBytes(bytes)}) exceeds the maximum size this tool can read (${humanBytes(mediaLimit(kind))}).`,
 		false,
 	)
+}
+
+type ReadMediaInput = Parameters<typeof renderCappedRead>[2] & {
+	readonly path: string
+	readonly pages?: string | undefined
+	readonly allow_large?: boolean | undefined
 }
 
 /**
@@ -272,7 +354,7 @@ function tooLargeMedia(path: string, bytes: number, kind: MediaKind) {
 async function readMediaFile(
 	buffer: Buffer,
 	path: string,
-	input: { readonly pages?: string | undefined },
+	input: ReadMediaInput,
 	context: ToolContext,
 	sandboxed: boolean,
 ): Promise<ToolResult | undefined> {
@@ -298,9 +380,40 @@ async function readMediaFile(
 			)
 		}
 	}
+	if (kind === 'office') {
+		const office = readOfficeText(buffer, extname(path))
+		if (!office.ok) return mediaFailure(path, buffer.length, office.message, sandboxed)
+		if (office.text.trim() === '')
+			return {
+				success: true as const,
+				output: `This ${office.format} has no text to show (it may hold only pictures or charts).`,
+				data: { path, ...(sandboxed ? { sandboxed: true } : {}), office: true },
+				facts: { kind: 'read' as const, path, bytes: buffer.length },
+			}
+		const capped = renderCappedRead(
+			office.text,
+			Buffer.byteLength(office.text),
+			input,
+			capOptions(input, context),
+		)
+		if (!capped.ok) return refusedRead(path, buffer.length, capped.message, sandboxed)
+		return {
+			success: true as const,
+			output: `${office.format}, ${humanBytes(buffer.length)}; its text:\n${capped.rendered.output}`,
+			data: {
+				path,
+				...(sandboxed ? { sandboxed: true } : {}),
+				office: true,
+				totalLines: capped.rendered.totalLines,
+				returnedLines: capped.rendered.returnedLines,
+				truncated: capped.rendered.partial,
+			},
+			facts: { kind: 'read' as const, path, bytes: buffer.length },
+		}
+	}
 	const notebookText = kind === 'notebook' ? decodeFileText(buffer) : undefined
 	if (kind === 'notebook' && notebookText === undefined) {
-		return unreadableAsText(path, buffer.length, sandboxed, toolIsAvailable(context, 'bash'))
+		return unreadableAsText(path, buffer, sandboxed, toolIsAvailable(context, 'bash'))
 	}
 	const media: MediaRead =
 		kind === 'pdf'
@@ -352,16 +465,21 @@ function capOptions(
  */
 function unreadableAsText(
 	path: string,
-	bytes: number,
+	buffer: Buffer,
 	sandboxed: boolean,
 	shellAvailable: boolean,
 ) {
+	const bytes = buffer.length
+	const kind = detectBinaryKind(buffer)
+	const advice = kind ? BINARY_ADVICE[kind] : undefined
 	const hint = shellAvailable
 		? ' Inspect it with a shell command such as file or xxd, or use a tool made for its format.'
 		: ''
 	return {
 		success: false as const,
-		output: `This file is not readable as text (${humanBytes(bytes)} of binary or non-UTF-8 data).${hint}`,
+		output: advice
+			? `This file is not readable as text (${humanBytes(bytes)}). ${advice}`
+			: `This file is not readable as text (${humanBytes(bytes)} of binary or non-UTF-8 data).${hint}`,
 		data: { path, binary: true, ...(sandboxed ? { sandboxed: true } : {}) },
 		facts: { kind: 'read' as const, path, binary: true, bytes },
 	}
@@ -486,43 +604,10 @@ function unchangedRead(
 
 function describeStructuredBinaryRead(
 	path: string,
-	sandboxed: boolean,
+	_sandboxed: boolean,
 	shellAvailable: boolean,
 ): string | null {
-	const format = extname(path).slice(1).toUpperCase()
-	const environment = sandboxed ? 'in the sandbox' : 'on the host'
-	let extraction: string
-	switch (format) {
-		case 'DOCX':
-			extraction = pythonExtractorGuidance('python-docx', 'docx', environment)
-			break
-		case 'DOCM':
-			extraction = `Use Python's zipfile and XML tools ${environment} to extract text from word/document.xml without running macros.`
-			break
-		case 'PPTX':
-			extraction = pythonExtractorGuidance('python-pptx', 'pptx', environment)
-			break
-		case 'XLSX':
-		case 'XLSM':
-			extraction = pythonExtractorGuidance('openpyxl', 'openpyxl', environment)
-			break
-		case 'ODT':
-			extraction = pythonExtractorGuidance('odfpy', 'odf', environment)
-			break
-		default:
-			return null
-	}
-	const description = `The file "${path}" is a ${format} document package, not UTF-8 text.`
-	if (!shellAvailable) return description
-	return [
-		description,
-		'Do not use the read/cat tools as evidence for this raw file.',
-		extraction,
-		'Write the extracted text or summary under scratch, then read that text file.',
-		'If extraction fails, report the exact filename and extraction error instead of claiming the attachment is unavailable.',
-	].join('\n')
-}
-
-function pythonExtractorGuidance(pkg: string, module: string, environment: string): string {
-	return `Check for the ${pkg} extractor ${environment} with python3 -c "import ${module}". If the module is missing, you may need python3 -m pip install ${pkg} in that Python environment before extracting text.`
+	const extension = extname(path).toLowerCase()
+	if (extension === '.rtf' || !LEGACY_DOCUMENT_EXTENSIONS.includes(extension)) return null
+	return describeLegacyDocument(extension, path, shellAvailable)
 }

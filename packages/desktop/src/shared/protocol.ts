@@ -63,6 +63,7 @@ import type {
 	SkillScope,
 	SkillStageView,
 } from './customize-protocol.js'
+import type { ProjectDocument } from './document-preview-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
 	EngineUpdateAnnouncement,
@@ -199,6 +200,11 @@ export interface AttachmentView {
 	size: number
 	mediaType: string
 	preview?: string
+	/**
+	 * Where the engine keeps this picture, when it does: the message that carried it and its place
+	 * among that message's attachments. A picture with a source can be shown again after a restart.
+	 */
+	source?: { messageId: string; index: number }
 }
 export interface AttachmentInput {
 	name: string
@@ -505,6 +511,8 @@ export interface ChatMessage {
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
 	attachments?: AttachmentView[]
+	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
+	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 }
 export interface ProviderView {
 	available: {
@@ -1180,6 +1188,8 @@ export interface DesktopApi {
 	projectFileIndex?(projectId: string): Promise<{ paths: string[]; truncated: boolean }>
 	/** A project file as text, image or a size/binary verdict. */
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
+	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
+	readProjectDocument?(projectId: string, path: string): Promise<ProjectDocument>
 	writeProjectFile?(
 		projectId: string,
 		path: string,
@@ -1762,6 +1772,16 @@ export interface DesktopApi {
 	/** Per-reply file undo; absent when the CLI keeps no file history. State arrives as `undo-status` events. */
 	undoStatus?(sessionId: string, turnIds?: string[]): Promise<void>
 	readToolImage?(sessionId: string, toolCallId: string, index: number): Promise<string>
+	/**
+	 * A picture the person sent, read again from the conversation: a small copy by default, the
+	 * whole picture with `full`. Rejects when the engine no longer holds it.
+	 */
+	readAttachmentImage?(
+		sessionId: string,
+		messageId: string,
+		index: number,
+		full?: boolean,
+	): Promise<string>
 	toolOutputSupported?(sessionId: string): Promise<boolean>
 	toolOutput?(
 		sessionId: string,

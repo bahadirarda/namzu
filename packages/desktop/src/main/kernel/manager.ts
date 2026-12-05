@@ -447,6 +447,9 @@ export interface HostToken {
  * The engine of each try is held from the moment it is chosen. On success the hold is handed to
  * the caller as `release`, to be called once the host is registered with `hostStarted`.
  */
+/** Room for an exit code and the last lines the host wrote, which is what makes the reason actionable. */
+export const HOST_FAILED_REASON_CAP = 300
+
 export async function startWithFallback<T>(
 	manager: KernelManager,
 	attempt: (kernel: ResolvedKernel) => Promise<T>,
@@ -468,7 +471,7 @@ export async function startWithFallback<T>(
 			kernel.release?.()
 			if (kernel.source !== 'managed' || !kernel.version) throw error
 			if (options.isKernelFault && !options.isKernelFault(error)) throw error
-			const reason = `host failed (${scrub(messageOf(error)).slice(0, 120)})`
+			const reason = `host failed (${scrub(messageOf(error), [], HOST_FAILED_REASON_CAP)})`
 			wentBack.unshift({ version: kernel.version, reason })
 			await manager.markBad(kernel.version, reason)
 			await manager.cleanup().catch(() => undefined)

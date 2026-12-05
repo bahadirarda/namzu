@@ -96,6 +96,10 @@ export function uiBlockers(reports: Iterable<UpdateUiBusy>): UpdateBlocker[] {
 	return [...found]
 }
 
+/** Shown when the installer ran after the app quit and the old version is still the one running. */
+export const installerLeftOldFiles =
+	'The installer could not replace the old files. Close other Namzu windows and retry.'
+
 export interface UpdateControllerOptions {
 	/** Read lazily: electron-updater is touched only when updates are enabled. */
 	updater: () => AutoUpdaterLike
@@ -108,6 +112,17 @@ export interface UpdateControllerOptions {
 	shutdown: () => Promise<void>
 	/** Starts the app again when the installer could not begin after the runtime was stopped. */
 	relaunch: () => void
+	/**
+	 * Runs after the shutdown and right before the hand-over: writes the attempt marker, keeps a
+	 * copy of the small state files and ends helpers still holding files of the install. It never
+	 * stops the update; a failure is only recorded.
+	 */
+	beforeHandover?: (version: string) => Promise<void>
+	/**
+	 * The last hand-over that did not end in the new version: the installer ran after the app
+	 * quit and the old version is still the one running. The update is offered again.
+	 */
+	failedAttempt?: { to: string }
 	broadcast: (state: UpdateState) => void
 	/** Read each time an update is found; absent means download on its own. */
 	autoDownload?: () => boolean
@@ -132,9 +147,18 @@ export class UpdateController {
 	private installing = false
 	private started = false
 	private lastCheckedAt?: number
+	/** A restart found the downloaded update unusable by this process; Restart fetches it again first. */
+	private needsFetch = false
+	private fetching = false
 
 	constructor(private readonly options: UpdateControllerOptions) {
 		this.current = { status: options.enabled ? 'idle' : 'disabled' }
+		const failed = options.enabled ? options.failedAttempt : undefined
+		if (failed) {
+			this.needsFetch = true
+			this.current = { status: 'ready', version: failed.to, error: installerLeftOldFiles }
+			options.record('update_failed', { stage: 'install-after-quit' })
+		}
 	}
 
 	get state(): UpdateState {
@@ -277,7 +301,34 @@ export class UpdateController {
 			this.scheduleIdleCheck()
 			return { ok: false, blockers }
 		}
+		if (this.needsFetch && !(await this.fetchAgain(state.version)))
+			return { ok: false, error: 'The update could not be downloaded again.' }
 		return this.perform(state.version)
+	}
+
+	/**
+	 * After a restart this process has not downloaded the update, so the updater cannot install it.
+	 * Asking for it again reuses the installer already in the cache when its checksum matches.
+	 */
+	private async fetchAgain(version: string): Promise<boolean> {
+		const updater = this.options.updater()
+		this.fetching = true
+		this.set({ status: 'downloading', percent: 0, bytesPerSecond: 0 })
+		updater.autoDownload = false
+		try {
+			await updater.checkForUpdates()
+			await updater.downloadUpdate()
+			this.needsFetch = false
+			this.set({ status: 'ready', version })
+			return true
+		} catch (error) {
+			this.options.record('update_failed', { stage: 'download', error })
+			this.set({ status: 'ready', version, error: installerLeftOldFiles })
+			return false
+		} finally {
+			updater.autoDownload = this.autoDownload
+			this.fetching = false
+		}
 	}
 
 	/** Later: forget a blocked restart. The update stays ready. */
@@ -341,6 +392,11 @@ export class UpdateController {
 		}
 		this.set({ status: 'installing', version, phase: 'installing' })
 		try {
+			await this.options.beforeHandover?.(version)
+		} catch (error) {
+			this.options.record('update_failed', { stage: 'handover', error })
+		}
+		try {
 			this.options.updater().quitAndInstall(true, true)
 		} catch (error) {
 			this.installerFailed(error)
@@ -357,6 +413,7 @@ export class UpdateController {
 	}
 
 	private failed(error: unknown): void {
+		if (this.fetching) return
 		const status = this.current.status
 		if (status === 'installing') {
 			this.installerFailed(error)

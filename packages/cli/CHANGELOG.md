@@ -1,5 +1,45 @@
 # @namzu/cli
 
+## 66.2.0
+
+### Minor Changes
+
+- 189f293: Additive: `namzu/conversations/history` rows for a message that carried pictures gain an `attachmentRefs` list (`index`, `mediaType`, `bytes`), and a new `namzu/conversations/attachment` method returns one saved picture (up to 4 MiB) from its own conversation. Rows without pictures are unchanged; nothing a caller does needs to change.
+
+### Patch Changes
+
+- 9d38ea3: On a company Windows machine, saving a setting (the Teammates switch in Desktop Settings, `namzu config set`) no longer fails with "gives other accounts access that Namzu cannot remove". Narrowing the settings folder to your account is now best effort; the setting is saved either way, and a one-line note is printed when the file holds a literal key. Credential files also accept the domain and enterprise administrator groups and TrustedInstaller as plain entries.
+- Updated dependencies [7006cbd]
+- Updated dependencies [241ddc7]
+  - @namzu/sdk@77.2.0
+
+## 66.1.1
+
+### Patch Changes
+
+- 7bcc938: `web_fetch` no longer ends the whole process when a site answers with a status outside 200 to 599 (a social network answers bots with 999). Before, the host died, the turn showed "Work incomplete" and every tool of the same batch showed "Interrupted". Now the tool says the site refused the request and that the page needs a signed-in browser. Nothing for a caller to change.
+- Updated dependencies [1eb8fcd]
+- Updated dependencies [7bcc938]
+  - @namzu/sdk@77.1.1
+
+## 66.1.0
+
+### Minor Changes
+
+- d123dd0: `bypass` (`--dangerously-skip-permissions`, Full access in Desktop) now runs what the other modes ask about or refuse, and keeps only what you wrote and what cannot be undone. Before, it still asked about a write to a protected path, leaving the sandbox and a top-level folder of your home, and still refused a file system made on a device, a raw device write, a fork bomb, a world-writable root and a command line that runs `namzu send`.
+
+  What `bypass` now lets through without a question and without a refusal: a write to a protected path (a git hook, a shell rc file, editor or tool configuration, the project's `.namzu` folder); creating or deleting a top-level entry of the home folder or the filesystem root; leaving the sandbox (`dangerously_disable_sandbox`, confirmed by the mode, also when nobody can be asked); the first look at the screen in a session; a site you did not list under `browser.sites` (the default `*: ask`); `mkfs`, `dd` onto a device, a fork bomb, `chmod 777 /`; and a command line that runs `namzu send`, `namzu mcp approve` or `namzu acp --desktop`. A send from inside a session is still refused when `namzu send` runs, by the session marker and process ancestry, in every mode.
+
+  What still stops in `bypass`: a `deny` rule (including a `deny` under `browser.sites`) and a hook that denies; an `ask` rule or a hook's `ask` you wrote, and a `*: ask` you wrote under `browser.sites`; the irreversible removals of the file system root, the home folder and a top-level directory; a catastrophic removal (asked; refused when nobody can be asked); a call whose safety checks did not finish; a tool's own `requiresApproval` (a plan for you to approve, a command marked confirm, a change of the engine's own settings, a message to a Pal); and the settings you wrote to keep something shut (`permissions.outsideRoot: refuse`, `sandbox.allowEscape: false`, `permissions.disableBypassMode`). `prompt`, `accept-edits`, `plan`, `strict` and `auto` are unchanged.
+
+  For SDK hosts: the authorization gate now reads the review mode a turn is decided under (`ToolCallContext.reviewMode`, `AuthorizationPredicateCall.reviewMode`; the approval policy's name, so name yours `bypass` for the mode that runs without asking). A turn whose approval policy is not named `bypass` behaves as before. New fields: `ToolCallSummary.authorization.defaultAsk` (a question the host supplied as a default), the `argument_pattern` rule's `fallback` (set it on a default review rule so `bypass` can answer it), `DangerousFinding.kind: 'removal'`, and `mustAskPerson(call, mode)`. To keep the old strictness in a host, do not name its policy `bypass`.
+
+### Patch Changes
+
+- d123dd0: The send floor no longer refuses commands that send nothing: a shell given `-n` (`bash -n script.sh`) only parses the script, and inline interpreter code (`node -e`, `python3 -c`) whose child commands are all written out in the code, name no CLI and take nothing from argv, the environment or fetched text is no longer treated as a runtime-built command. Code that builds or fetches the command, clears the session marker or detaches is still refused.
+- Updated dependencies [d123dd0]
+  - @namzu/sdk@77.1.0
+
 ## 66.0.0
 
 ### Major Changes

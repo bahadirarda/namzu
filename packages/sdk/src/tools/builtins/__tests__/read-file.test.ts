@@ -178,53 +178,37 @@ describe('ReadFileTool', () => {
 		expect(result.output).toContain('offset: 2001')
 	})
 
-	it.each([
-		['DOCX', 'python3 -c "import docx"', 'pip install python-docx'],
-		['PPTX', 'python3 -c "import pptx"', 'pip install python-pptx'],
-		['XLSX', 'python3 -c "import openpyxl"', 'pip install openpyxl'],
-		['DOCM', 'zipfile', 'word/document.xml'],
-		['XLSM', 'python3 -c "import openpyxl"', 'pip install openpyxl'],
-		['ODT', 'python3 -c "import odf"', 'pip install odfpy'],
-	])(
-		'suggests how to check the %s extractor on the host and in a sandbox',
-		async (format, check, guidance) => {
+	it.each(['doc', 'xls', 'ppt', 'epub'])(
+		'names a .%s file as a document type it does not read and says how to convert it',
+		async (extension) => {
 			const dir = mkdtempSync(join(tmpdir(), 'namzu-read-'))
-			const path = `transcript.${format.toLowerCase()}`
-			const body = 'PK\x03\x04\x00'
-			writeFileSync(join(dir, path), body)
-
-			const host = await ReadFileTool.execute(
+			const path = `old.${extension}`
+			writeFileSync(
+				join(dir, path),
+				Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0]),
+			)
+			const withShell = await ReadFileTool.execute(
 				{ path },
 				makeContext(dir, { toolRegistry: shellTools }),
 			)
-			const guest = await ReadFileTool.execute(
-				{ path },
-				makeContext(dir, { sandbox: sandboxOver(body), toolRegistry: shellTools }),
-			)
-
-			for (const result of [host, guest]) {
-				expect(result.success).toBe(false)
-				expect(result.output).toContain(`${format} document package`)
-				expect(result.output).not.toContain('already available in the sandbox')
-				expect(result.output).toContain(check)
-				expect(result.output).toContain(guidance)
-				expect(result.data).toMatchObject({ binary: true })
-			}
-			expect(host.output).not.toContain('in the sandbox')
-			expect(guest.output).toContain('in the sandbox')
+			expect(withShell.success).toBe(false)
+			expect(withShell.output).toContain('soffice --headless --convert-to')
+			const withoutShell = await ReadFileTool.execute({ path }, makeContext(dir))
+			expect(withoutShell.success).toBe(false)
+			expect(withoutShell.output).not.toContain('soffice')
+			expect(withShell.data).toMatchObject({ binary: true })
 		},
 	)
 
-	it('names no extractor for an Office document when no shell is available', async () => {
+	it('reports a damaged DOCX as damaged instead of sending the model to python', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'namzu-read-'))
 		writeFileSync(join(dir, 'transcript.docx'), Buffer.from('PK\x03\x04binary-docx'))
 
 		const result = await ReadFileTool.execute({ path: 'transcript.docx' }, makeContext(dir))
 
 		expect(result.success).toBe(false)
-		expect(result.output).toContain('DOCX document package')
-		expect(result.output).not.toContain('python-docx')
-		expect(result.data).toMatchObject({ binary: true })
+		expect(result.output).toContain('DOCX file could not be read')
+		expect(result.output).not.toContain('python')
 	})
 
 	it('shows actual image bytes as a picture instead of recording a text observation', async () => {

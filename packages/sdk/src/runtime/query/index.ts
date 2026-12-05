@@ -2099,6 +2099,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			toolGrants: new ToolGrantSet(),
 			skillGrants,
 			...(params.reviewAllowedCalls ? { reviewAllowedCalls: params.reviewAllowedCalls } : {}),
+			reviewMode: () => approvalPolicy.current.name,
 			...(params.perCallReview ? { perCallReview: params.perCallReview } : {}),
 			// Turn-scoped for the same reason. A repeat count carried into a later
 			// run is a claim about work nobody repeated, and a module-level map

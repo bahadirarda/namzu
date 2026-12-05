@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { DesktopApi } from '../../shared/protocol.js'
+import { hasTableView } from '../document-preview/preview-kind.js'
 import { FileTextIcon } from '../icons.js'
 import { LineFeedback } from '../line-feedback.js'
 import { isHtmlPage } from '../outputs-model.js'
@@ -97,6 +98,7 @@ export function FilePanelBody({
 		})
 	}
 	const markdown = path ? isMarkdownPath(path) : false
+	const table = path ? hasTableView(path) : false
 	const [editor] = editors
 	return (
 		<div className="file-panel" data-tree={treeOpen || undefined} data-wide={wide || undefined}>
@@ -114,7 +116,7 @@ export function FilePanelBody({
 					<span className="file-toolbar-hint">Choose a file</span>
 				)}
 				<div className="file-toolbar-actions">
-					{markdown && (
+					{(markdown || table) && (
 						<div className="file-view-toggle">
 							<Button
 								type="button"
@@ -123,7 +125,7 @@ export function FilePanelBody({
 								aria-pressed={!showSource}
 								onClick={() => setShowSource(false)}
 							>
-								Rendered
+								{table ? 'Table' : 'Rendered'}
 							</Button>
 							<Button
 								type="button"
@@ -173,6 +175,7 @@ export function FilePanelBody({
 							editorLabel={editor?.label}
 							onOpenPath={open}
 							onOpenInEditor={() => openIn('editor')}
+							onShowInFolder={() => openIn('file-manager')}
 							refreshToken={previewRefreshToken ?? refreshToken}
 						/>
 					) : (

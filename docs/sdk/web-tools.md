@@ -31,9 +31,21 @@ whose host has no dot (`localhost`, `intranet`) are refused before any request.
 The last message points to a shell command such as `curl` for a local server.
 `web_fetch` is for a URL the person gave or a result returned; its description says not to build one from memory. Reading a page starts with `web_fetch`; the browser tools are for a sign-in, a
 page drawn by script, or a page you must click through. A non-2xx answer, an
-empty body or script-only body points to the browser tools. A PDF (by its
-content type or its first bytes `%PDF-`) is answered with one line saying
-`web_fetch` does not read PDFs and what to do instead, not decoded bytes. In a
+empty body or script-only body points to the browser tools. A response that is not
+text (a PDF, an image, an Office file, an archive) is saved byte for byte, up to
+100 MiB, in the session's own `tool-results` folder, under a name made from the
+URL's last segment and the type of the bytes (`paper.pdf`, `pic.png`; a taken
+name gets `-2`, `-3`). The result reads `Binary content (<type>, <size>) saved
+to <path>` with how to read it: the `read` tool opens a PDF (with `pages` above
+10 pages) or an image from that folder without asking. The first bytes decide the
+type, not the server's label, and a server-chosen file name never picks the
+path. A sign-in or error page sent with a file's content type is shown as the
+page it is and nothing is saved. A body over 100 MiB is cancelled mid-stream,
+nothing is saved, and the result says so. A turn that keeps no tool-results
+folder answers with one line saying `web_fetch` does not read that type, as
+before. The address checks and the 2 MiB text cap are unchanged. `GuardedFetchProvider`
+returns the bytes of a non-text response in `WebFetchResult.bytes` when the
+request sets `binary: { maxBytes }`; `tooLarge` marks a longer body. In a
 session that defers tools, `web_fetch` always rides the request; the agent and
 workflow tools (`wait_for_task`, `agent_task_list`, `send_message`,
 `stop_task`, `workflow`) ride it too while hypermode is on or an agent or
@@ -102,7 +114,9 @@ backend that can filter natively. A filtered search can still return fewer than
 
 ## What it returns
 
-1. The request asks for `Accept: text/markdown, text/html, */*`.
+1. The request asks for `Accept: text/markdown, text/html, */*` and names itself with
+   `User-Agent: Mozilla/5.0 (compatible; Namzu-User/<version>; +https://github.com/bahadirarda/namzu)`.
+   Many sites refuse a request that carries no user agent at all (Wikipedia answers 403).
 2. A page whose content type is `text/html` becomes markdown with
    [turndown](https://github.com/mixmark-io/turndown); `style`, `script`,
    `noscript` and `iframe` elements are dropped, and at most 1 MiB of HTML is
@@ -118,6 +132,12 @@ backend that can filter natively. A filtered search can still return fewer than
 
 A response that is not 2xx reports `The server returned HTTP <status> <text>`
 without its body. An `offset` past the end of the page says how long the page is.
+
+## A refused or unreadable answer is the tool's result
+
+A site that turns programs away can answer with a status outside the HTTP range (a social network answers `999`). `web_fetch` returns that as a result, in words: "www.example.com refused the request (status 999). The page needs a signed-in browser, so open it with the browser tools instead of retrying web_fetch." A status in the HTTP range that is not a success (403, 404, 429, 5xx) comes back as "The server returned HTTP <status>". A connection that fails, a body that cannot be decoded, a timeout and a refused redirect come back as the tool's own error. None of them throws past the tool, ends the host or touches another tool running in the same batch.
+
+An address that answered with a 4xx or an out-of-range status is remembered for five minutes per fetch provider: a second call for the same URL gets the same answer at once, with a line saying it was not asked again (a 5xx is asked again, since it may pass). A content type that is not text (an image, an archive) is named in one line and its bytes are not shown. When no model is wired to read the page, or it cannot answer, the page text itself is returned cut to 48,000 characters, with a line saying no answer was made and the `offset` to read on from. One 30-second deadline covers the whole fetch, redirect hops included.
 
 ## Pages are cached for fifteen minutes
 

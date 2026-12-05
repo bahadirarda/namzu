@@ -42,6 +42,12 @@
 			"reason": "The one line a person is told when Windows keeps the Administrators group on a credential file and namzu accepts it: the command's diagnostic output for the person (stderr, so stdout events stay clean), not a log."
 		},
 		{
+			"file": "packages/cli/src/config/user-config.ts",
+			"symbol": "process.stderr.write",
+			"count": 1,
+			"reason": "The one line a person is told when Windows would not let namzu limit a settings file that holds a literal key to their account: the command's diagnostic output for the person (stderr, so stdout events stay clean), not a log."
+		},
+		{
 			"file": "packages/cli/src/integrations/plugins/runtime.ts",
 			"symbol": "process.stderr.write",
 			"count": 1,

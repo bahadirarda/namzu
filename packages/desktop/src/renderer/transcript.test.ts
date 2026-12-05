@@ -586,15 +586,16 @@ describe('sent attachments and date separators', () => {
 		expect(second).toContain('attachment-cards')
 		expect(second).not.toContain('message-text')
 	})
-	it('holds a spinner box while delivery is pending and keeps Preview unavailable afterwards', () => {
+	it('holds a spinner box while delivery is pending and names the file without a preview afterwards', () => {
 		const pending = render(
 			withMessages([{ role: 'user', text: '', status: 'pending', attachments: [image()] }]),
 		)
 		expect(pending).toContain('data-attachment-state="pending"')
 		expect(pending).toContain('Loading preview')
 		const evicted = render(withMessages([{ role: 'user', text: 'x', attachments: [image()] }]))
-		expect(evicted).toContain('data-attachment-state="unavailable"')
-		expect(evicted).toContain('Preview unavailable')
+		expect(evicted).toContain('data-attachment-state="no-preview"')
+		expect(evicted).toContain('No preview for this file')
+		expect(evicted).not.toContain('Preview unavailable')
 	})
 	it('puts a date separator before the first known time and after a long gap, not for unknown times', () => {
 		const known = (hour: number) => ({

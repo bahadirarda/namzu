@@ -3,6 +3,7 @@ import type {
 	EngineUpdateId,
 	EngineUpdateNotice,
 	EngineUpdatesState,
+	RegistryAnswer,
 } from '../shared/engine-update-protocol.js'
 import {
 	type EngineLaunchSpec,
@@ -212,6 +213,9 @@ interface Fake {
 	changed: EngineUpdateId[]
 	closed: string[]
 	registry: Map<string, string | undefined>
+	/** Answers handed out first for a package, in order, before the registry map is read. */
+	script: Map<string, RegistryAnswer[]>
+	recorded: { name: string; data: unknown }[]
 	versions: Map<string, string | undefined>
 	fetches: string[]
 	cache: { value: EngineUpdateCache; writes: number }
@@ -240,11 +244,15 @@ function setup(
 			['@openai/codex', '0.162.0'],
 			['@anthropic-ai/claude-code', '2.1.295'],
 			['@namzu/cli', '36.0.0'],
+			// The engine is checked too; nothing here is bundled, so it never reads as news.
+			['@namzu/sdk', '1.0.0'],
 		]),
 		versions: new Map([
 			[CODEX.path, '0.154.0'],
 			[SECOND.path, '2.1.290'],
 		]),
+		script: new Map(),
+		recorded: [],
 		fetches: [],
 		cache: { value: cache, writes: 0 },
 		clock: { now: 1_000_000_000 },
@@ -260,7 +268,10 @@ function setup(
 		version: async (program) => fake.versions.get(program.path),
 		latest: async (pkg) => {
 			fake.fetches.push(pkg)
-			return fake.registry.get(pkg)
+			const scripted = fake.script.get(pkg)?.shift()
+			if (scripted) return scripted
+			const version = fake.registry.get(pkg)
+			return version ? { ok: true, version } : { ok: false, kind: 'network' }
 		},
 		bundledVersion: () => '35.0.0',
 		cache: {
@@ -299,7 +310,9 @@ function setup(
 		finished: (tabId) => fake.closed.push(tabId),
 		broadcast: (state) => fake.states.push(state),
 		notice: (windowId, notice) => fake.notices.push({ windowId, notice }),
-		record: () => undefined,
+		record: (name, data) => {
+			fake.recorded.push({ name, data })
+		},
 		...over,
 	})
 	return fake
@@ -442,6 +455,53 @@ describe('checking for newer versions', () => {
 		await fake.updates.check()
 		expect(item(fake, 'codex-cli')).toMatchObject({ status: 'unknown' })
 		expect(item(fake, 'codex-cli').latest).toBeUndefined()
+	})
+
+	it('keeps the last known version with its date when a check fails after a week', async () => {
+		const fake = setup()
+		await fake.updates.check()
+		const answeredAt = fake.clock.now
+		fake.registry.clear()
+		fake.clock.now += 9 * 24 * HOUR
+		await fake.updates.check()
+		const codex = item(fake, 'codex-cli')
+		// Not news: no badge, no announcement. But not blank either.
+		expect(codex.status).toBe('unknown')
+		expect(codex.latest).toBeUndefined()
+		expect(codex.lastKnown).toEqual({ version: '0.162.0', checkedAt: answeredAt })
+		expect(fake.updates.claimAnnouncements()).toEqual([])
+	})
+
+	it('records every failed lookup and keeps the previous answer and time', async () => {
+		const fake = setup()
+		await fake.updates.check()
+		const checkedAt = fake.updates.state().checkedAt
+		const writes = fake.cache.writes
+		fake.registry.clear()
+		fake.clock.now += HOUR
+		for (const pkg of ['@openai/codex', '@anthropic-ai/claude-code', '@namzu/cli', '@namzu/sdk'])
+			fake.script.set(pkg, [{ ok: false, kind: 'http', status: 503 }])
+		await fake.updates.check()
+		const state = fake.updates.state()
+		expect(state.checkFailure).toEqual({ kind: 'http', at: fake.clock.now, status: 503 })
+		expect(state.checkedAt).toBe(checkedAt)
+		expect(fake.cache.writes).toBe(writes)
+		expect(item(fake, 'codex-cli')).toMatchObject({ latest: '0.162.0', status: 'available' })
+		expect(
+			fake.recorded.filter((entry) => entry.name === 'engine_update_check_failed'),
+		).toHaveLength(4)
+		expect(fake.recorded[0]?.data).toMatchObject({ kind: 'http', status: 503 })
+	})
+
+	it('names a network failure first and clears the failure when a check answers', async () => {
+		const fake = setup()
+		fake.script.set('@openai/codex', [{ ok: false, kind: 'invalid' }])
+		fake.script.set('@anthropic-ai/claude-code', [{ ok: false, kind: 'network' }])
+		await fake.updates.check()
+		expect(fake.updates.state().checkFailure?.kind).toBe('network')
+		fake.clock.now += HOUR
+		await fake.updates.check()
+		expect(fake.updates.state().checkFailure).toBeUndefined()
 	})
 
 	it('shows a program that is current as up to date', async () => {

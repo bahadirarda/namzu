@@ -184,3 +184,20 @@ Copyright 2026 The Geist Pixel Project Authors (https://github.com/vercel/geistp
 Source: https://github.com/vercel/geist-font
 Files, unmodified: fonts/Geist-wght.woff2, fonts/Geist-Italic-wght.woff2, fonts/GeistMono-wght.woff2, fonts/GeistPixel-Square.woff2, fonts/GeistSerifVF.woff2
 Used as the typefaces of the interface and of code, (Geist Pixel) for a few large words, and (Geist Serif) for the word Namzu at the top of the sidebar, the title of Customize and the headings of a document page. The copyright notice and the license text travel with the files in fonts/OFL.txt. Full license: licenses/fonts-geist-OFL.txt.
+
+16. pdfjs-dist 6.5.438 — Apache-2.0
+Package: https://github.com/mozilla/pdf.js
+Used by the document viewer to draw PDF files. Full license: licenses/viewer-pdfjs-Apache-2.0.txt.
+
+17. docx-preview 0.4.1 — Apache-2.0
+Package: https://github.com/VolodymyrBaydalka/docxjs
+Used by the document viewer to lay out Word documents as pages. Full license: licenses/viewer-docx-preview-Apache-2.0.txt.
+
+18. JSZip 3.10.2 — MIT (offered under MIT or GPL-3.0-or-later; used under MIT)
+Package: https://github.com/Stuk/jszip
+Used by the document viewer to open Office packages, and by the Word fallback below. Full license: licenses/viewer-jszip-MIT.txt.
+
+19. mammoth 1.13.1 — BSD-2-Clause
+Package: https://github.com/mwilliamson/mammoth.js
+Used by the document viewer to show a plainer view of a Word document that cannot be laid out as pages. Full license: licenses/viewer-mammoth-BSD-2-Clause.txt.
+Bundled with it (the prebuilt browser build): @xmldom/xmldom 0.8.15, base64-js 1.5.1, underscore 1.13.8 and xmlbuilder 10.1.1 (MIT); lop 0.4.2 and dingbat-to-unicode 1.0.2 (BSD-2-Clause). JSZip bundles pako 1.0.11 (MIT and Zlib).

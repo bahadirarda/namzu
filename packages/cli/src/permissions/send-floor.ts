@@ -4,8 +4,8 @@
  * `namzu send <session> <words>` puts words in front of another session's model as the person's own. A
  * session's agent (or a sub-agent, or a poisoned tool result steering one) that could run it would speak
  * to another session with the person's authority. This rule refuses the command line before it runs,
- * in every permission mode, whatever any rule says: a deny from any layer wins, and this is one that no
- * layer can undo. It is the second of three layers. The first is a marker the kernel puts into the
+ * in every permission mode but `bypass`, whatever any rule says: a deny from any layer wins, and this is one
+ * that no layer can undo. In `bypass` it decides nothing, and the two runtime layers below are the boundary. It is the second of three layers. The first is a marker the kernel puts into the
  * environment of every process it starts for a session (`NAMZU_STARTED_BY_SESSION`, which `namzu send`
  * reads); the third is process ancestry, read by the sender and by the receiving terminal. Each covers
  * what the others miss.
@@ -436,6 +436,22 @@ function launchesUnseenCommand(
 }
 
 /**
+ * `bash -n x.sh`, `sh -n "$F"`: a shell given `-n` and no `-c` only parses the script, so nothing in it, and no
+ * name it carries, runs. A script run on the same line is its own command and is read on its own.
+ */
+function parsesOnly(words: readonly ShellWord[]): boolean {
+	const head = words[0]
+	if (!head || head.expands || !/^(?:sh|bash|dash|zsh|ksh|ash)$/.test(commandName(head.value)))
+		return false
+	const options = words.slice(1)
+	const end = options.findIndex((word) => !word.value.startsWith('-') || word.value === '--')
+	const flags = end < 0 ? options : options.slice(0, end)
+	if (flags.some((word) => word.expands || /^-[a-zA-Z]*c|^--command/.test(word.value))) return false
+	if (!flags.some((word) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(word.value))) return false
+	return !words.slice(1 + flags.length + 1).some((word) => word.value === '-c')
+}
+
+/**
  * `bash ~/scripts/x.sh`, `bash "$f" arg`: a shell whose first word that expands is a script to run, with
  * no `-c` option before or after it that could make it the command text.
  */
@@ -601,6 +617,7 @@ function runsSend(
 			return 'it clears the session marker before it runs a program'
 	}
 	if (runsOnlyLiteralShellText(words)) return null
+	if (parsesOnly(words)) return null
 	// `"$@"` forwarding what a function was called with (`run() { "$@"; }; run pnpm test`): the marker and the
 	// ancestry still stand, so the runtime check is the boundary, unless the line sets the arguments itself.
 	if (
@@ -1128,6 +1145,38 @@ const WRITES = /\b(?:open|writefile[a-z]*|write|file_put_contents|puts|print)\b|
 const BUILDS =
 	/["']\s*(?:\+|\.|%|\*)\s*["']|["']\s+["']|\bchr\(|fromcharcode|\.format\(|\.join\(|\bf["']|\$\{|#\{|%s|%[0-9]*[sd]|\\x[0-9a-f]{2}|\\u[0-9a-f]{4}|\\[0-7]{3}|fromhex|base64|atob|\bdecode\(|\beval\(|\bexec\(|getattr\(|__import__|\bpack\(|\bsprintf\(|\+=|\bn=|\$[a-z_]|\w\s*\+\s*["']|["']\s*\+\s*\w/i
 
+/** The inline program itself: the word after `-c`/`-e`/`-E`/`--eval`/`-pe`; what follows it is argv, not code. */
+function inlineCodeText(own: readonly ShellWord[]): string {
+	const flag = own.findIndex(
+		(word, index) => index > 0 && /^(?:-[a-zA-Z]*[ceE]|-p[eE]?|--eval|--print)$/.test(word.value),
+	)
+	const code = flag > 0 ? own[flag + 1] : undefined
+	if (code) return code.value
+	return own
+		.slice(1)
+		.map((word) => word.value)
+		.join(' ')
+}
+
+/** Text a spawn call may be handed that only passes the environment on or loads a module by path: not a command. */
+const BENIGN_RUNTIME_USE =
+	/\benv\s*[:=]\s*(?:process\.env|os\.environ(?:\.copy\(\))?|\{\s*\.\.\.process\.env\s*\})|\brequire\(\s*process\.argv\[\d+\]\s*\)|\bimport\(\s*process\.argv\[\d+\]\s*\)/g
+/** Code that empties the child's environment, drops the session marker, or starts it outside the session's process tree. */
+const LEAVES_SESSION =
+	/\benv\s*[:=]\s*(?:\{(?!\s*\.\.\.process\.env)|dict\(|none\b)|\bdelete\s+process\.env|\.pop\(\s*["']namzu_|\bdetached\s*[:=]\s*(?:true|1)|\bsetsid\b|start_new_session|preexec_fn|\bdaemon\b|\bnohup\b|namzu_started_by_session/
+const RUNTIME_SOURCE =
+	/\b(?:process\.argv|process\.env|sys\.argv|os\.environ|environ|getenv|argv|input|raw_input|stdin|readline|readfile|readfilesync|fetch|urlopen|http|https|request)\b|\$(?:argv|env)\b|\bENV\[|\bARGV\b|\$\{?[a-z_@0-9]/i
+
+/**
+ * Inline code that spawns a process is a literal command when every string it hands the spawn is written
+ * in the code. Argv, the environment, stdin, fetched text or a variable put the command in the caller's hands.
+ */
+function takesCommandFromRuntime(code: string): boolean {
+	if (LEAVES_SESSION.test(code)) return true
+	if (/namzu/i.test(code) && /\b(?:send|approve|--desktop|acp)\b/.test(code)) return true
+	return RUNTIME_SOURCE.test(code.replace(BENIGN_RUNTIME_USE, ' '))
+}
+
 /**
  * Code an interpreter is handed on the line (`python3 -c`, `node -e`, `perl -e`, `ruby -e`) that builds
  * a string and spawns a process with it, or builds a string and writes a file that a shell then runs.
@@ -1139,12 +1188,8 @@ function inlineCodeBuildsCommand(commands: readonly ShellCommand[]): string | nu
 		const own = command.words.slice(command.assignments)
 		const head = own[0]
 		if (!head || head.expands || !INLINE_CODE.test(commandName(head.value))) continue
-		const code = lower(
-			own
-				.slice(1)
-				.map((word) => word.value)
-				.join(' '),
-		)
+		const code = lower(inlineCodeText(own))
+		if (SPAWNS.test(code) && takesCommandFromRuntime(code)) return why
 		if (!BUILDS.test(code)) continue
 		if (SPAWNS.test(code)) return why
 		if (
@@ -1294,7 +1339,11 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 	return unread ? UNREAD_COMMAND_REASON : null
 }
 
-/** The gate rule. It only denies; a call it does not match is left to the rules after it. */
+/**
+ * The gate rule. It only denies; a call it does not match is left to the rules after it. In
+ * `bypass` mode it decides nothing: the runtime layers (the marker and process ancestry) are the
+ * boundary there, as they are in every other mode beneath this rule.
+ */
 export function sendFloorRule(): AuthorizationRule {
 	const builtins = builtinCommandArguments()
 	const find = (call: AuthorizationPredicateCall): string | null => {
@@ -1313,7 +1362,11 @@ export function sendFloorRule(): AuthorizationRule {
 	return {
 		type: 'predicate',
 		description: SEND_FLOOR_REASON,
-		decide: (call) => (find(call) === null ? null : 'deny'),
+		// Bypass is the person's yes to everything the permission layer would refuse. The
+		// boundary between sessions does not rest on this reading of a line: the marker the
+		// kernel puts into a session's processes and the process ancestry `namzu send` checks
+		// refuse a send that comes from inside a session in every mode, this one included.
+		decide: (call) => (call.reviewMode === 'bypass' || find(call) === null ? null : 'deny'),
 		describe: (call) => {
 			const why = find(call)
 			if (why === null || why === UNREAD_COMMAND_REASON) return why

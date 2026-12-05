@@ -1,0 +1,263 @@
+:root {
+	color-scheme: light;
+	--ink: #1f2328;
+	--muted: #6a7078;
+	--paper: #ffffff;
+	--shade: #f3f4f6;
+	--line: #d9dce1;
+	--accent: #2f6fed;
+}
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--ink: #e6e8eb;
+	--muted: #9aa1ab;
+	--paper: #1b1d21;
+	--shade: #25282d;
+	--line: #3a3e45;
+	--accent: #7aa7ff;
+}
+* {
+	box-sizing: border-box;
+}
+html,
+body {
+	height: 100%;
+	margin: 0;
+}
+body {
+	background: var(--paper);
+	color: var(--ink);
+	font: 13px / 1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+	overflow: hidden;
+}
+#host {
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+	padding: 6px 10px;
+	background: var(--shade);
+	border-bottom: 1px solid var(--line);
+	overflow-x: auto;
+	white-space: nowrap;
+}
+.bar .grow {
+	flex: 1;
+}
+.bar button {
+	font: inherit;
+	color: inherit;
+	background: var(--paper);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	padding: 2px 9px;
+	cursor: pointer;
+	min-width: 28px;
+}
+.bar button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.bar button:hover:not(:disabled) {
+	border-color: var(--accent);
+}
+.bar button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.tabs {
+	gap: 4px;
+}
+.tabs button {
+	max-width: 180px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.tabs button[aria-selected="true"] {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #fff;
+}
+.counter,
+.zoom {
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	min-width: 4.5em;
+	text-align: center;
+}
+
+.pages {
+	flex: 1;
+	overflow: auto;
+	padding: 16px;
+	background: var(--shade);
+}
+.page {
+	margin: 0 auto 14px;
+	background: #fff;
+	box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+	max-width: none;
+}
+.page canvas {
+	display: block;
+}
+
+.docx-stage {
+	height: 100%;
+	overflow: auto;
+	background: var(--shade);
+}
+.docx-stage .docx-wrapper {
+	background: var(--shade) !important;
+	padding: 12px !important;
+}
+.docx-stage section.docx {
+	margin-left: auto;
+	margin-right: auto;
+	box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+	background: #fff;
+	color: #000;
+}
+.simplified {
+	height: 100%;
+	overflow: auto;
+	padding: 20px 24px;
+	max-width: 760px;
+	margin: 0 auto;
+}
+.simplified img {
+	max-width: 100%;
+	height: auto;
+}
+.simplified table,
+.docx-stage table {
+	border-collapse: collapse;
+}
+.simplified td,
+.simplified th {
+	border: 1px solid var(--line);
+	padding: 3px 6px;
+}
+
+.grid {
+	flex: 1;
+	overflow: auto;
+	min-height: 0;
+}
+.grid table {
+	border-collapse: separate;
+	border-spacing: 0;
+	font-size: 12.5px;
+}
+.grid th,
+.grid td {
+	border-right: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
+	padding: 2px 8px;
+	max-width: 360px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.grid thead th {
+	position: sticky;
+	top: 0;
+	background: var(--shade);
+	color: var(--muted);
+	font-weight: 500;
+	z-index: 2;
+}
+.grid tbody th {
+	position: sticky;
+	left: 0;
+	background: var(--shade);
+	color: var(--muted);
+	font-weight: 400;
+	text-align: right;
+	z-index: 1;
+}
+.grid thead th.corner {
+	left: 0;
+	z-index: 3;
+}
+.grid td.num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+.empty {
+	padding: 24px;
+	color: var(--muted);
+}
+.note {
+	flex: none;
+	padding: 6px 12px;
+	color: var(--muted);
+	border-top: 1px solid var(--line);
+	background: var(--shade);
+	font-size: 12px;
+}
+.note[hidden] {
+	display: none;
+}
+
+.slides {
+	flex: 1;
+	overflow: auto;
+	padding: 16px;
+	background: var(--shade);
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+.slides figure {
+	margin: 0 auto;
+	width: 100%;
+	max-width: 900px;
+}
+.slides figcaption {
+	color: var(--muted);
+	font-size: 12px;
+	padding-top: 4px;
+}
+.stage {
+	position: relative;
+	width: 100%;
+	background: #fff;
+	color: #000;
+	overflow: hidden;
+	container-type: inline-size;
+	box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+}
+.stage .item {
+	position: absolute;
+	overflow: hidden;
+}
+.stage .item.text p {
+	margin: 0 0 0.3em;
+	line-height: 1.2;
+}
+.stage .item.text {
+	font-size: 2.2cqw;
+}
+.stage .item.picture img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	display: block;
+}
+.stage .item.table table {
+	border-collapse: collapse;
+	width: 100%;
+	font-size: 1.6cqw;
+}
+.stage .item.table td {
+	border: 1px solid #bbb;
+	padding: 0.3cqw 0.6cqw;
+}

@@ -391,10 +391,21 @@ Administrators group is still present on a file after that removal (a policy put
 accepted only as a plain, non-inheriting entry with rights, on a protected list, and namzu prints one
 line naming the path, once per path per run. Members of that group can take ownership of any file,
 so refusing it protected nothing. The directory keeps refusing it. The file's owner is not
-examined. The refusal message names the account in words, such as `Everyone (WD)`, and the remedy
+examined. The same plain entry is accepted for the domain and enterprise administrator groups
+(`DA`, `EA`, or a `-512` or `-519` identifier) and for TrustedInstaller, which every company profile
+already trusts.
+The refusal message names the account in words, such as `Everyone (WD)`, and the remedy
 refers to the file or folder. The folder that holds the installation identity is secured before the
 identity file is created.
 Unsupported or malformed ACL entries cause refusal.
+
+The settings file `config.yaml` is not a credential file. On Windows Namzu narrows its folder and
+the new file to your account and proves it, but a folder that lists other accounts Namzu cannot
+remove (a backup agent, a policy, a deny rule on changing permissions) no longer stops a setting
+from saving: the setting is written and the narrowing is skipped. When the file holds a literal key
+(a setting named like `apiKey`, `token`, `secret` or `password`, not a `${VAR}` reference) and the
+narrowing failed, Namzu prints one line per path per run saying so and pointing at the credential
+store. Keys belong in the credential store, whose strict proof above is unchanged.
 
 A startup error naming `state/` or `cli/` and a Windows account is a
 local state-permission failure. It can occur after a provider credential has
@@ -429,6 +440,6 @@ behind Desktop keeps one discovery per connection; when a request names a provid
 did not list (a model list, the message settings, a model choice, or the first message with a saved
 model), it makes the discovery again, twice, 250 and 750 ms apart, before it answers. A provider
 still missing is not looked for again for five seconds. Only a provider with no stored credential at
-all is answered with "This provider is not configured. Set it up in Namzu first."; a stored Claude or
-ChatGPT sign-in that exists but cannot be read says "Your Claude sign-in could not be read right now.
-Try again, or sign in again." The files `credentials.json` and `api-keys.json` are read this way.
+all is answered with "This provider is not configured. Set it up in Namzu first."; a stored
+subscription sign-in that exists but cannot be read says that the sign-in could not be read right now,
+with "Try again, or sign in again." The files `credentials.json` and `api-keys.json` are read this way.

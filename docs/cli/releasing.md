@@ -34,6 +34,14 @@ CI is light before a merge and full after it, and `release.yml` is the publish g
 
 A light or draft run leaves no record, so a tree that never went through the merge queue is validated in full by `release.yml` before anything reaches npm. The nightly and Desktop e2e runs are signals, not gates: they block nothing and a red one is fixed forward.
 
+**Fast releases.** While the repository variable `RELEASE_FAST` is `true`
+(`gh variable set RELEASE_FAST --body true`), `release.yml`'s `revalidation` step answers skip
+with `path=fast`: a push that can publish runs Install, Build, the pre-publish consumer install
+check (on a version commit) and the publish, without the inline gates, and the run carries a
+warning that says so. It is for a stretch when releases must go out quickly; the gates are then
+run on the merging machine before the merge (lint, type check, the script gates and the test
+files the change touches). `gh variable delete RELEASE_FAST` brings the full inline validation back.
+
 ## npm packages
 
 1. **Version.** Changes land with a `.changeset/<slug>.md`. Run `pnpm release version`: it runs

@@ -301,6 +301,7 @@ import { projectStage } from './project-stage.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
+import { reconnectFailure } from './reconnect-outcome.js'
 import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
 import { createReplaceHold } from './replace-hold.js'
@@ -807,6 +808,8 @@ export function App({
 	const [loading, setLoading] = useState(false)
 	const [, setTabsRestored] = useState(false)
 	const [restoringTabs, setRestoringTabs] = useState(true)
+	// The project whose last Try again ended in the same failed state.
+	const [stillFailingId, setStillFailingId] = useState('')
 	const [tabRestoreAttempt, setTabRestoreAttempt] = useState(0)
 	const restoreNavigation = useRef(-1)
 	const abandonTabRestore = useCallback(() => {
@@ -4293,6 +4296,8 @@ export function App({
 					'This conversation could not be loaded. Reconnect its project or try again.',
 				)
 				setError(failure.message)
+				// Show the failed folder's own page, with Try again, instead of a banner over another project.
+				if (savedOwner?.status === 'error') setProjectId(savedOwner.id)
 				onLoadFailure(target, failure)
 			}
 			return
@@ -8960,8 +8965,27 @@ export function App({
 											? () =>
 													void act(async () => {
 														const generation = navigation.current
-														if (project?.status === 'error')
-															updateProject(await api.reconnectProject(project.id))
+														const failedId =
+															project?.status === 'error'
+																? project.id
+																: projects.find(
+																		(item) =>
+																			item.status === 'error' &&
+																			item.id ===
+																				savedViews.find(
+																					(row) => row.id === context.current.group.activeTabId,
+																				)?.projectId,
+																	)?.id
+														if (failedId) {
+															const next = await api.reconnectProject(failedId)
+															updateProject(next)
+															// Still failed: keep the diagnostic and the way forward, do not retry the restore.
+															const still = reconnectFailure(next)
+															if (still) {
+																setError(still)
+																return
+															}
+														}
 														if (generation === navigation.current) {
 															activation.current = null
 															missingActivation.current = null
@@ -8972,9 +8996,12 @@ export function App({
 													})
 											: project?.status === 'error'
 												? () =>
-														void act(async () =>
-															updateProject(await api.reconnectProject(project.id)),
-														)
+														void act(async () => {
+															const next = await api.reconnectProject(project.id)
+															updateProject(next)
+															const still = reconnectFailure(next)
+															if (still) setError(still)
+														})
 												: savedSettings.error ||
 														(project?.trusted &&
 															(!providerReady || (!pal && api.harnesses && !harnessView)))
@@ -9066,12 +9093,15 @@ export function App({
 				) : stage === 'error' ? (
 					<ProjectOpenError
 						message={project.error || 'Namzu could not connect to this folder.'}
+						stillFailing={stillFailingId === project.id}
 						onRetry={() =>
 							void act(async () => {
 								// Show connecting at once; the answer replaces it.
 								updateProject({ ...project, status: 'connecting', error: undefined })
 								try {
-									updateProject(await api.reconnectProject(project.id))
+									const next = await api.reconnectProject(project.id)
+									setStillFailingId(reconnectFailure(next) ? project.id : '')
+									updateProject(next)
 								} catch (failure) {
 									updateProject(project)
 									throw failure

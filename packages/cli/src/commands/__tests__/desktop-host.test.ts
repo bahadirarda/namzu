@@ -362,12 +362,16 @@ it.each(['slot', 'home'] as const)(
 		}
 	},
 )
-async function seeded(prompt = 'Stored request', id?: ReturnType<typeof generateSessionId>) {
+async function seeded(
+	prompt = 'Stored request',
+	id?: ReturnType<typeof generateSessionId>,
+	attachments?: Parameters<typeof createUserMessage>[1],
+) {
 	const state = await openSessions(cwd)
 	const sessionId = await startConversation(state, id)
 	await drainQuery({
 		provider: new MockLLMProvider({ responseText: 'Stored answer' }),
-		messages: [createUserMessage(prompt)],
+		messages: [createUserMessage(prompt, attachments)],
 		toolsets: [],
 		agentId: 'fixture',
 		agentName: 'Fixture',
@@ -2740,6 +2744,50 @@ it('reads a committed tool image from its own project session only', async () =>
 			mediaType: 'image/png',
 			data: png,
 		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('lists the pictures a saved message holds and reads one back from its own conversation only', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const png =
+		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+	const { state, sessionId } = await seeded(
+		'Look at this\n\nAttached image: "dot.png"',
+		undefined,
+		[{ type: 'image', data: png, mediaType: 'image/png' }],
+	)
+	const plain = await seeded('No pictures here')
+	try {
+		const { messages } = await host['namzu/conversations/history']({ sessionId })
+		const user = messages.find((row: { role: string }) => row.role === 'user')
+		expect(user).toMatchObject({
+			attachmentRefs: [
+				{ index: 0, mediaType: 'image/png', bytes: Buffer.from(png, 'base64').length },
+			],
+		})
+		// A message without pictures carries no new field at all.
+		const quiet = (await host['namzu/conversations/history']({ sessionId: plain.sessionId }))
+			.messages
+		expect(quiet.every((row: object) => !('attachmentRefs' in row))).toBe(true)
+		const read = host['namzu/conversations/attachment']
+		if (!read) throw new Error('Expected attachment handler')
+		const params = { sessionId, messageId: user?.messageId, index: 0 }
+		await expect(read(params)).resolves.toEqual({
+			mediaType: 'image/png',
+			data: png,
+			bytes: Buffer.from(png, 'base64').length,
+		})
+		await expect(read({ ...params, index: 1 })).rejects.toThrow('unavailable')
+		await expect(read({ ...params, messageId: 'no-such-message' })).rejects.toThrow('unavailable')
+		// Another conversation's message id is not readable through this one.
+		await expect(read({ ...params, sessionId: plain.sessionId })).rejects.toThrow('unavailable')
+		await expect(read({ ...params, extra: true })).rejects.toThrow('Invalid')
+		await expect(read({ ...params, index: -1 })).rejects.toThrow('Invalid')
 	} finally {
 		closeSessions(state)
 		await owner.close()

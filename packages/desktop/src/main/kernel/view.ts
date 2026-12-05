@@ -35,17 +35,38 @@ export function problemOf(reason: string): EngineProblem | undefined {
 	return 'failed-checks'
 }
 
+/**
+ * The part of a stored reason that says how the host ended ("exited with code 1: ..."), already
+ * scrubbed when it was stored. A reason without an exit code gives nothing.
+ */
+export function exitDetail(reason: string): string | undefined {
+	const at = reason.indexOf('exited with code')
+	if (at === -1) return undefined
+	return reason.slice(at).replace(/\)$/, '').slice(0, 300)
+}
+
 /** The newest give-up that is later than the engine now in use, if it was a failure. */
-function lastGiveUp(state: KernelState): { version: string; problem: EngineProblem } | undefined {
-	let found: { version: string; problem: EngineProblem; at: number } | undefined
+function lastGiveUp(
+	state: KernelState,
+): { version: string; problem: EngineProblem; detail?: string } | undefined {
+	let found: { version: string; problem: EngineProblem; at: number; detail?: string } | undefined
 	for (const [version, entry] of Object.entries(state.bad)) {
 		if (!isKernelVersion(version)) continue
 		const problem = problemOf(entry.reason)
 		if (!problem) continue
 		if (entry.at <= (state.updatedAt ?? 0)) continue
-		if (!found || entry.at > found.at) found = { version, problem, at: entry.at }
+		if (!found || entry.at > found.at) {
+			const detail = exitDetail(entry.reason)
+			found = { version, problem, at: entry.at, ...(detail ? { detail } : {}) }
+		}
 	}
-	return found ? { version: found.version, problem: found.problem } : undefined
+	return found
+		? {
+				version: found.version,
+				problem: found.problem,
+				...(found.detail ? { detail: found.detail } : {}),
+			}
+		: undefined
 }
 
 export function engineStatus(input: ViewInput): EngineStatus {

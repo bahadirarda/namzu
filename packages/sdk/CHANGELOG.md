@@ -1,5 +1,34 @@
 # Changelog
 
+## 77.2.0
+
+### Minor Changes
+
+- 7006cbd: `read` now opens more kinds of file. A PDF returns the text of the requested pages (when `pdftotext` is installed) before their page pictures, so a model that cannot see images, or a wire that cannot carry them, can still read it; a PDF with no text layer is announced as scanned. Word, Excel, PowerPoint and OpenDocument files (`.docx`, `.xlsx`, `.pptx`, `.odt` and their macro-enabled forms) come back as text, one sheet or slide at a time, with no Python needed. A JPEG or WebP larger than the standard vision size is passed on as it is when it is under 3.75 MB and 8000 pixels (it used to be refused), and a GIF is read as its first frame. An archive, executable or HEIC file is named with the command that lists or converts it.
+
+  Fixed: a picture of about 3 MB or more failed with "Maximum call stack size exceeded" in `read` and `view_image`. Nothing for a caller to change; a caller that matched the old "JPEG/WebP decoding and resizing are unavailable" or Python-extractor messages should match the new text.
+
+- 241ddc7: `web_fetch` of a PDF, image, Office file or archive now saves the file, byte for byte and up to 100 MiB, in the session's tool-results folder and returns its path, so the `read` tool can open it; before, it refused with no file. A sign-in or error page served with a file's content type is shown as a page and nothing is saved. `WebFetchRequest` gains an optional `binary: { maxBytes }` and `WebFetchResult` gains optional `bytes` and `tooLarge`; a custom fetch provider that ignores them keeps the old refusal. Nothing changes for text pages.
+
+## 77.1.1
+
+### Patch Changes
+
+- 1eb8fcd: `web_fetch` is safer and quieter on pages that do not cooperate. A corrupt compressed body can no longer end the process through an unhandled decoder error; a site that refuses with a 4xx or an out-of-range status (such as 999) is not asked again for five minutes, and the model is told so; an image or other non-text type is named as such instead of shown as garbled text; and when no model is wired to read the page, or it fails, the page text is cut to 48,000 characters with a line saying no answer was made and the `offset` to read on from. Requests now carry a user agent (`Namzu-User/<version>`), so sites that refuse a request without one, Wikipedia among them, answer the page instead of 403. Nothing for a caller to change.
+- 7bcc938: `web_fetch` no longer ends the whole process when a site answers with a status outside 200 to 599 (a social network answers bots with 999). Before, the host died, the turn showed "Work incomplete" and every tool of the same batch showed "Interrupted". Now the tool says the site refused the request and that the page needs a signed-in browser. Nothing for a caller to change.
+
+## 77.1.0
+
+### Minor Changes
+
+- d123dd0: `bypass` (`--dangerously-skip-permissions`, Full access in Desktop) now runs what the other modes ask about or refuse, and keeps only what you wrote and what cannot be undone. Before, it still asked about a write to a protected path, leaving the sandbox and a top-level folder of your home, and still refused a file system made on a device, a raw device write, a fork bomb, a world-writable root and a command line that runs `namzu send`.
+
+  What `bypass` now lets through without a question and without a refusal: a write to a protected path (a git hook, a shell rc file, editor or tool configuration, the project's `.namzu` folder); creating or deleting a top-level entry of the home folder or the filesystem root; leaving the sandbox (`dangerously_disable_sandbox`, confirmed by the mode, also when nobody can be asked); the first look at the screen in a session; a site you did not list under `browser.sites` (the default `*: ask`); `mkfs`, `dd` onto a device, a fork bomb, `chmod 777 /`; and a command line that runs `namzu send`, `namzu mcp approve` or `namzu acp --desktop`. A send from inside a session is still refused when `namzu send` runs, by the session marker and process ancestry, in every mode.
+
+  What still stops in `bypass`: a `deny` rule (including a `deny` under `browser.sites`) and a hook that denies; an `ask` rule or a hook's `ask` you wrote, and a `*: ask` you wrote under `browser.sites`; the irreversible removals of the file system root, the home folder and a top-level directory; a catastrophic removal (asked; refused when nobody can be asked); a call whose safety checks did not finish; a tool's own `requiresApproval` (a plan for you to approve, a command marked confirm, a change of the engine's own settings, a message to a Pal); and the settings you wrote to keep something shut (`permissions.outsideRoot: refuse`, `sandbox.allowEscape: false`, `permissions.disableBypassMode`). `prompt`, `accept-edits`, `plan`, `strict` and `auto` are unchanged.
+
+  For SDK hosts: the authorization gate now reads the review mode a turn is decided under (`ToolCallContext.reviewMode`, `AuthorizationPredicateCall.reviewMode`; the approval policy's name, so name yours `bypass` for the mode that runs without asking). A turn whose approval policy is not named `bypass` behaves as before. New fields: `ToolCallSummary.authorization.defaultAsk` (a question the host supplied as a default), the `argument_pattern` rule's `fallback` (set it on a default review rule so `bypass` can answer it), `DangerousFinding.kind: 'removal'`, and `mustAskPerson(call, mode)`. To keep the old strictness in a host, do not name its policy `bypass`.
+
 ## 77.0.0
 
 ### Major Changes

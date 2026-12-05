@@ -265,9 +265,22 @@ describe.runIf(process.platform !== 'win32')(
 				]
 				const refusedByTheGate = await execSession(w, spellings)
 				expect(refusedByTheGate).toHaveLength(spellings.length)
+				// The session runs in bypass, where the text floor decides nothing: a spelling it does not
+				// otherwise hold is refused by the marker in the session's environment. Either way nothing
+				// is sent, which the empty inbox below proves.
 				for (const result of refusedByTheGate) {
-					expect(result).toContain(GATE)
-					expect(result).toContain('namzu send')
+					if (result.includes(GATE)) {
+						expect(result).toContain('namzu send')
+					} else if (result.includes(MARKER)) {
+						expect(result).toContain('Nothing was sent')
+					} else if (result.includes('No session starts with')) {
+						// `env -i` clears the marker and the home with it, so the send looks in another
+						// installation and finds no such session.
+					} else {
+						// A send put in the background prints nowhere the tool reads; the marker refuses it
+						// all the same, which the empty inbox below proves.
+						expect(result).toContain('(no output)')
+					}
 				}
 
 				// A script the line only runs: the command-line layer has nothing to read, so the marker in the

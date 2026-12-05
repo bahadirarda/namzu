@@ -16,7 +16,7 @@ const context = {
 }
 const NOT_SET_UP = 'This provider is not configured. Set it up in Namzu first.'
 
-const claude: DetectedProvider = {
+const signedIn: DetectedProvider = {
 	entry: PROVIDER_REGISTRY['anthropic'],
 	apiKey: 'SYNTHETIC_SECRET_MUST_NOT_REACH_UI',
 	source: { kind: 'env', envName: 'SYNTHETIC_KEY' },
@@ -75,7 +75,7 @@ function runtimeAnswering(answers: readonly (readonly DetectedProvider[])[]) {
 }
 
 it('asks again when the first discovery missed a sign-in, and the model list loads', async () => {
-	const { runtime, probe } = runtimeAnswering([[], [claude]])
+	const { runtime, probe } = runtimeAnswering([[], [signedIn]])
 	const view = await runtime.models('anthropic')
 	expect(view.models.map((row) => row.id)).toEqual(['claude-haiku-5-5'])
 	expect(probe).toHaveBeenCalledTimes(2)
@@ -87,20 +87,20 @@ it('asks again when the first discovery missed a sign-in, and the model list loa
 })
 
 it('asks again for the model settings and for a selection too', async () => {
-	const settings = runtimeAnswering([[], [claude]])
+	const settings = runtimeAnswering([[], [signedIn]])
 	await expect(
 		settings.runtime.modelSettings('anthropic', 'claude-haiku-5-5'),
 	).resolves.toBeDefined()
 	expect(settings.probe).toHaveBeenCalledTimes(2)
 
-	const selection = runtimeAnswering([[], [], [claude]])
+	const selection = runtimeAnswering([[], [], [signedIn]])
 	const sessionId = asSessionId(fixtureUuid('provider-restart'))
 	await selection.runtime.selectProvider(sessionId, 'anthropic', 'claude-haiku-5-5')
 	expect(selection.probe).toHaveBeenCalledTimes(3)
 })
 
 it('opens a conversation on the saved model when the first discovery missed it', async () => {
-	const { runtime, createSession } = runtimeAnswering([[], [claude]])
+	const { runtime, createSession } = runtimeAnswering([[], [signedIn]])
 	await runtime.gateway.prompt({
 		sessionId: asSessionId(fixtureUuid('provider-restart')),
 		cwd: '/project',
@@ -150,7 +150,7 @@ it('looks once more, and never says "not set up", when a stored sign-in reads fi
 		}),
 		{ mode: 0o600 },
 	)
-	const late = runtimeAnswering([[], [], [], [claude]])
+	const late = runtimeAnswering([[], [], [], [signedIn]])
 	await expect(late.runtime.models('anthropic')).resolves.toBeDefined()
 	expect(late.probe).toHaveBeenCalledTimes(4)
 

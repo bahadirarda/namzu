@@ -369,6 +369,29 @@ shutdown fails the update stays `ready` and nothing is installed; if the install
 to start after the runtime stopped, the app relaunches itself. Tabs, drafts and settings
 come back from the profile after the restart.
 
+Between the shutdown and `quitAndInstall` the app hands over (`beforeHandover`,
+`src/main/update-attempt.ts`): it writes `update-attempt.json` in the profile (`{from, to, at,
+sessions}`), copies (never moves) `desktop-settings.json`, `trusted-folders.json` and
+`terminal-tabs.json` into `update-snapshot/`, waits up to five seconds for every helper that runs
+from the install's `resources` folder (the engine, terminal shells, the Pal computer helper) to
+exit, ends the rest with `taskkill /F /T` and records `update_handover` with how many survived. A
+helper holding a file open is what makes the installer fail with "Failed to uninstall old
+application files", exit code -1, and leave the old version in place. After the app quits nothing
+of it is left to report that, so the next start reads the marker: a running version below `to`
+means the installer did not finish. The update is then `ready` again with "The installer could not
+replace the old files. Close other Namzu windows and retry." (the dialog's **Retry**), the downloaded
+installer stays in the cache, a diagnostic is written (`update_failed`, operation `installUpdate`),
+and **Retry** fetches the update again (the cached installer is reused when its checksum matches)
+before it restarts. A running version at or above `to` removes the marker and compares the number of
+conversations under the Namzu home with the count taken at the hand-over (`update_sessions_checked`);
+if it dropped, a dialog names the folder. The updater never changes conversations or settings.
+The installer side is `build/installer.nsh` (`nsis.include`): it ends programs left running from the
+previous install folder before any file is replaced and, when the old copy's uninstaller still fails,
+says so in plain words and keeps the data, instead of an error number. While installing, the dialog
+reads "Namzu closes while the update installs. Namzu will restart when installation finishes."
+`scripts/install-smoke-upgrade.ps1` upgrades over a copy with a file held open and checks that the
+installer fails readably and that the profile and the Namzu home are unchanged.
+
 When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
 the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
 "Update ready — restart to install"; one polite announcement when it first appears).
@@ -864,6 +887,21 @@ call `window.namzu.diagnostics()` to inspect the exact file paths and whether
 storage is available. This method is absent in the browser design preview.
 No log destination override is taken from the renderer.
 
+When the CLI host ends with a non-zero exit code, the connection error says so:
+`The Namzu connection closed: the host exited with code 1: <last lines it wrote>`. The
+tail is the last 300 characters of what the host wrote to stderr, with every absolute path
+replaced by `<path>`. It is still read as a dropped connection (`cli-disconnected`). The
+`cli_closed` record carries the exit code and a `namzu.desktop.detail` attribute: the program
+and its arguments, then the same scrubbed tail (a zero exit carries neither). The same text
+becomes the reason stored for an engine that was marked bad (`host failed (...)`, up to 300
+characters), and Settings shows it beside "it did not start". Other `cli_stderr` records still
+keep only a byte count.
+
+If the background host exits at once three times in a row, Desktop stops starting it for five
+minutes, records one `host_unavailable` event, and answers every request meanwhile with a
+sentence that gives the reason and says to open the log folder, update Namzu or reinstall it.
+A start that succeeds resets the count.
+
 Each NDJSON record has a fixed event/body, severity, timestamp, process
 instance and namespaced attributes. CLI request failures include the fixed
 method, connection and request correlation, numeric RPC code when supplied,
@@ -1065,12 +1103,12 @@ again on its next connect; see
 menu), the File menu, the welcome screen, the composer's
 project chooser and the command palette. **Start from scratch** has main create
 `Documents/Namzu/New project` (`New project 2`, `New project 3`… when the name is
-taken; the folder is made without `recursive`, so two windows cannot share one),
+taken; the folder is made without `recursive`, so two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a create that never registered its project is taken over so the numbering does not skip it, and a folder with anything else in it is passed over),
 run `git init` there when git is on the PATH (a missing or failing git never
 fails the creation), trust it (a folder main created is its own consent) and open
 it, and a one-line notice says where ("Created “New project” in ~/Documents/Namzu.", the
 home folder as `~`, a long middle cut with an ellipsis and the full path as the tooltip) with
-**Show in folder**. A failure reads "Couldn't create a new project: *message*". The
+**Show in folder**. When the project cannot be opened (the engine is away, say), the folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed create leaves nothing behind and the project list unchanged. A failure reads "Couldn't create a new project: *message*". The
 folder is named after its leaf. A project's **…** menu has **Rename project…**: it changes the name Namzu
 shows (kept in `project-names.json` in the profile folder, by folder path; an empty name brings the
 folder's own name back) and never the folder, so rename the folder itself in the file manager and use
@@ -1310,8 +1348,17 @@ What it holds, and where each value lives (one source of truth per value):
   sign in to *name* in a terminal" with **Open terminal** (the window remembers the engine's own
   "needs an account" error until the same engine connects without it; Namzu never runs an engine's
   login command to find out, because an unknown command could start a chat and spend tokens). A
-  check that could not finish names its cause: one note above the list, "Namzu can't reach the update server. Check your internet connection, then choose Check for updates.", with each installed program reading "Could not check", or
-  "*name* didn't answer when asked for its version". And
+  check that could not finish names its cause: one note above the list worded by what went wrong,
+  "Namzu can't reach the update server. Check your connection and choose Check for updates." when the
+  network failed (a timeout, no DNS, a reset) or "The update server answered with an error. Try
+  again later." when it answered with an error status or something that is not a release, followed
+  by "Last checked *time*." when an earlier check answered. The registry is asked up to three times
+  (about 1 s and 3 s apart) when the network failed or it answered 429 or a 5xx, and once for any
+  other answer. A failed check never erases the previous good answers: a program with a recent
+  answer keeps its state, one whose answer is older than a week reads "Newest known: *version*"
+  with "Last checked *time*" (it is not announced and does not raise a badge), and only a program
+  with no answer at all reads "Could not check" (or
+  "*name* didn't answer when asked for its version"). And
   *Download updates automatically* (default on; not drawn where the app cannot update itself). Where
   the build carries a signing key, the row **Namzu engine** (the engine version when known, its source, one
   sentence about the check, **Use this app's own engine**) and the switch *Keep the engine up to date*
@@ -1577,6 +1624,14 @@ notice reads "Namzu couldn't reconnect. Your conversation is safe." with **Recon
 connection is back the line that said it was lost (the failure shown for a turn the crash cut short,
 and the banner's stale error) is cleared; a failed *first* open still shows the old full-pane
 "Couldn’t open this folder" with **Try again**.
+
+**Reconnect never clears the only diagnostic.** A reconnect (the banner's **Reconnect** or the page's
+**Try again**) that ends in the same failed state keeps the failure text on screen; the host stores that
+failure on the project instead of throwing, and the app reads it back. After a repeated failure the page
+adds "Still couldn’t connect" with the next step: restart the engine, update Namzu, or open the logs.
+When a saved tab's project failed to open, the app selects that project, so its own page with **Try
+again** is shown rather than a banner over another project; the tab restore runs again only after a
+reconnect that returned `ready`.
 
 **An engine stops answering.** Choose **Restart engine** in the project’s actions menu or on the
 notice shown when an engine request times out. If a reply is still running or a permission request
@@ -3453,6 +3508,20 @@ planning and delegated-invocation contracts.
 
 ### Reply summary, attachments and dates
 
+A picture you send stays in the conversation's saved record, and Desktop shows it again from there:
+after a restart, after closing and reopening the conversation, and after many more pictures than the
+transcript keeps in memory. A history row for a message that carried pictures lists them as
+`attachmentRefs` (`index`, `mediaType`, `bytes`; never the picture), and `namzu/conversations/attachment`
+(`sessionId`, `messageId`, `index`) returns one inline picture up to 4 MiB from its own conversation.
+An engine that offers it advertises it, and Desktop asks only such an engine. The app keeps a copy of a
+sent picture no longer than 1024 pixels on its long side in the transcript, so the 16 MiB preview budget
+holds many of them. A chip read back from a saved conversation shows a 480 pixel copy while it loads
+(a held box), and the whole picture when you open it; neither stays after the view closes. A chip says
+"Preview unavailable" only when the engine refused the read (the picture is no longer in the saved record).
+A chip with nothing to read it from, such as one from an engine that lists no pictures, says
+"No preview for this file". A HEIC photo picked from disk is refused with "Namzu reads PNG, JPEG, GIF and
+WebP pictures. Save this one as JPEG or PNG."
+
 Each reply that completed file edits ends with its own [result line](#the-result-line-at-the-foot-of-a-reply)
 right under its final reply: "Done in 3s", "4 files +32 −1" and what the kernel's record says
 about checking. The pane behind it lists each file with its own totals. A file's numbers are the sum of its edits' own counts, as the engine reported them
@@ -4230,6 +4299,14 @@ A command the agent starts in the background, and a monitor it starts to watch a
 - **Background tasks**: the short form of [the Background tasks pane](#the-background-tasks-pane). A "N running" line, at most four running rows (each with its own running time and a stop square; a click opens the pane at that task, and a fifth or later shows as "N more running"), and an "N finished" link that opens the pane on its Finished section. Tasks the person cleared in the pane stay out of both counts. "None" when there are none; "Not known" when the host cannot say, with no count. There is no second full list: the output and the finished rows live in the pane.
 
 **The Files pane draws a Markdown file as a document page** (`DocumentPage`, `document-page.tsx`): a 42rem sheet, serif headings, square tables that scroll sideways, the file's pictures and links as the Files pane draws them, and a floating outline button (hidden for a file with no headings). The file's header row holds a Rendered / Source switch; the choice does not carry to the next file. Other files draw as before.
+
+**The Files pane draws documents.** A Word file (`.docx`), a spreadsheet (`.xlsx`), a presentation (`.pptx`) and a PDF open in the Files pane from the same press on a card, and a `.csv` or `.tsv` file has a **Table** view beside its **Source**. The pane asks the host for the file's bytes (`readProjectDocument`, `src/main/document-preview.ts`), which applies the same confinement as every other project file read (inside the folder after symlinks, never `.git`), refuses a file over 25 MiB, an old or password-protected Office file (`D0CF11E0` header, whatever the name), and a file whose first bytes are not the kind its name says. The refusal is a plain sentence with **Show in folder**, never a path.
+
+- **What each kind shows.** A Word file as laid-out pages shrunk to the pane's width (a plainer view marked "Simplified view" when the pages cannot be laid out). A spreadsheet as a grid with row numbers, column letters and one tab per sheet, the first 1,000 rows and 50 columns with a line saying how much more the file has; dates and percentages as the file formats them, formulas as their saved values, no charts. A presentation as its slides one under another with their text, sizes, bullets, colours, pictures and plain tables, no animations. A PDF as pages with a page counter, previous and next, and zoom. A table of delimited text as the same grid as a spreadsheet.
+- **Where it is drawn.** In a separate page served from its own `namzu-viewer://` address (`src/viewer`, built by `vite.viewer.config.ts` into `dist/viewer-app`), embedded as a frame whose `sandbox` is exactly `allow-scripts`, never `allow-same-origin`. The page's own policy is `default-src 'none'` with `connect-src 'none'`, so a document cannot fetch anything, and the window's policy only gained `frame-src namzu-viewer:`. The pane and the page speak by messages: the page says it is ready, the pane sends the bytes once, and the page answers shown or failed; the pane ignores a message that does not come from its own frame. Everything a document brings (scripts, handlers, outside addresses, forms) is removed after it is drawn, and a picture stays only when its data is in the file.
+- **Limits against a hostile file.** A package with more than 5,000 parts, more than 150 MB unpacked or a part over 20 MB is refused before anything reads it; macros are never run; an address outside the file is never followed.
+- **Not covered.** The older `.doc`, `.ppt`, `.xls`, `.odt` and `.rtf` files, which are answered with a sentence and **Show in folder**; chat attachments (the composer still takes text and pictures only); charts in spreadsheets and animations in slides. Whether a file written by an engine inside WSL reaches the pane with a path the host accepts is checked on Windows, not in the Linux test.
+- **Notices.** The pane draws with pdf.js (Apache-2.0), docx-preview (Apache-2.0), JSZip (MIT) and mammoth (BSD-2-Clause); their licences travel in `licenses/` and `THIRD-PARTY-NOTICES.txt`.
 
 It is not drawn for a Pal, a chat has no Tool servers or Changes sections, and below the width where it no longer docks it is a card over the conversation. When the Activity or Changes panel is open as well it sits to its right.
 

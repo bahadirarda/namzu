@@ -15,6 +15,8 @@ const FORBIDDEN_CONNECTOR_INPUT_HEADERS = new Set([
 export const DEFAULT_CONNECTOR_REQUEST_TIMEOUT_MS = 30_000
 export const CONNECTOR_HEALTH_TIMEOUT_MS = 5_000
 export const DEFAULT_CONNECTOR_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+/** Most a non-text download (a PDF, an image, an Office file) may be before it is refused rather than saved. */
+export const DEFAULT_CONNECTOR_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 
 export function validateConnectorTimeoutMs(value: number, label: string): number {
 	if (!Number.isInteger(value) || value < 1 || value > MAX_TIMER_DELAY_MS) {

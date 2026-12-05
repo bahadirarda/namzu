@@ -1,5 +1,37 @@
 # @namzu/desktop
 
+## 0.8.28
+
+### Patch Changes
+
+- 0f2a731: The Files pane now shows Word (.docx), spreadsheet (.xlsx), presentation (.pptx) and PDF files, and a Table view for CSV and TSV files, instead of saying the file is not text. They are drawn in a sandboxed page with no access to the network or to the app; a file that is too large, protected with a password or older than the preview can read gets a plain sentence and Show in folder. Nothing to change on upgrade.
+- d60bf45: The message box footer shows the share of the conversation's memory in use (for example `4%`) and no longer adds the cost or "included in your plan" beside it; the cost stays in the tooltip and the context panel. A working line shows one time, the turn's total, instead of a running step's own seconds beside it.
+- 189f293: A picture you sent no longer turns into "Preview unavailable" after you restart Desktop, reopen the conversation or send many pictures. Desktop reads it back from the conversation's saved record, and a picture that cannot be shown says "No preview for this file" instead. A HEIC photo is refused with how to save it as JPEG or PNG.
+- Updated dependencies [7006cbd]
+- Updated dependencies [241ddc7]
+  - @namzu/sdk@77.2.0
+
+## 0.8.27
+
+### Patch Changes
+
+- cca2ca6: Settings ▸ Updates no longer marks every program "Could not check" after one failed attempt. The update server is asked up to three times when the network fails or it answers 429 or a 5xx; a failed check keeps the earlier answers (an answer older than a week shows as "Newest known" with its date); and the note above the list says whether the network or the update server failed, with the time of the last good answer.
+- 8512a6a: When the engine process ends with an error right after it starts, Desktop now says why: the exit code and the last lines it wrote (with folder paths hidden) appear in the connection error, in the diagnostic log and in the reason shown for a newer engine that was given up. A background engine that keeps exiting at once is no longer restarted without end; after three tries Desktop pauses for five minutes and gives one message that says to open the log folder, update or reinstall.
+- 6cfe673: Start from scratch no longer leaves a stray `New project N` folder when the project cannot be opened (for example while the engine is disconnected), and an empty leftover from an earlier failure is reused, so the next project gets the lowest free number. A folder that holds any of your files is never removed or reused.
+- ebf28b1: Reconnect after a failed project open no longer clears the error and leaves the screen unchanged: a reconnect that ends in the same failure keeps its text, the failed tab's project is shown with Try again, and a repeated failure says what to do next.
+- 6092595: An update that cannot replace the old files no longer fails silently. Before it hands over to the installer the app ends helpers still running from its install folder, and if the old version is still running after the restart it offers the update again with a plain message and a retry. The installer ends leftover programs and says in words when the old files could not be removed. Your conversations and settings are never changed by the updater; the app now compares how many conversations it saw before and after.
+- 7bcc938: `web_fetch` no longer ends the whole process when a site answers with a status outside 200 to 599 (a social network answers bots with 999). Before, the host died, the turn showed "Work incomplete" and every tool of the same batch showed "Interrupted". Now the tool says the site refused the request and that the page needs a signed-in browser. Nothing for a caller to change.
+- Updated dependencies [1eb8fcd]
+- Updated dependencies [7bcc938]
+  - @namzu/sdk@77.1.1
+
+## 0.8.26
+
+### Patch Changes
+
+- Updated dependencies [d123dd0]
+  - @namzu/sdk@77.1.0
+
 ## 0.8.25
 
 ### Patch Changes
