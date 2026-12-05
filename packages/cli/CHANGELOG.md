@@ -1,5 +1,14 @@
 # @namzu/cli
 
+## 66.1.1
+
+### Patch Changes
+
+- 7bcc938: `web_fetch` no longer ends the whole process when a site answers with a status outside 200 to 599 (a social network answers bots with 999). Before, the host died, the turn showed "Work incomplete" and every tool of the same batch showed "Interrupted". Now the tool says the site refused the request and that the page needs a signed-in browser. Nothing for a caller to change.
+- Updated dependencies [1eb8fcd]
+- Updated dependencies [7bcc938]
+  - @namzu/sdk@77.1.1
+
 ## 66.1.0
 
 ### Minor Changes
