@@ -10,7 +10,7 @@ import { ENGINE_CODE_SENTENCES, engineFailureText } from '../shared/plain-error.
 import { type DesktopDiagnosticSink, DesktopDiagnostics, observeDesktopIpc } from './diagnostics.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import type { HostLauncher, SpawnSpec } from './host-launcher.js'
-import { RuntimeClient } from './rpc-client.js'
+import { EngineNotAnsweringError, EngineSlowError, RuntimeClient } from './rpc-client.js'
 vi.mock('node:child_process', async (importOriginal) => {
 	const original = await importOriginal<typeof import('node:child_process')>()
 	return { ...original, spawn: vi.fn(original.spawn), execFile: vi.fn(original.execFile) }
@@ -596,5 +596,70 @@ describe('a host that exits at once', () => {
 		const detail = closed.attributes['namzu.desktop.detail'] as string
 		expect(detail).toContain('boom')
 		expect(detail).not.toContain('secret-person')
+	})
+})
+
+describe('a request the engine takes long to answer', () => {
+	/** A client with a stand-in process, so the clock is the only thing that moves. */
+	function silent() {
+		vi.useFakeTimers()
+		const runtime = client()
+		Object.assign(runtime as unknown as Record<string, unknown>, {
+			child: { stdin: { write: vi.fn() } },
+		})
+		const events: string[] = []
+		let alive: boolean | undefined
+		runtime.on('request-slow', () => events.push('slow'))
+		runtime.on('request-recovered', () => events.push('recovered'))
+		runtime.on('request-timeout', (detail: { alive: boolean }) => {
+			events.push('timeout')
+			alive = detail.alive
+		})
+		const consume = (text: string) =>
+			(runtime as unknown as { consume(text: string): void }).consume(text)
+		return { runtime, events, consume, alive: () => alive }
+	}
+	it('is quiet at first: slow, not failed, and an answer that arrives then still counts', async () => {
+		const { runtime, events, consume } = silent()
+		const reply = runtime.request('namzu/config/get')
+		await vi.advanceTimersByTimeAsync(30_000)
+		expect(events).toEqual(['slow'])
+		consume(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } })}\n`)
+		await expect(reply).resolves.toEqual({ ok: true })
+		expect(events).toEqual(['slow', 'recovered'])
+	})
+	it('says the engine is not answering only when it stayed silent the whole wait', async () => {
+		const { runtime, events, alive } = silent()
+		const reply = runtime.request('namzu/config/set', {})
+		const failed = expect(reply).rejects.toBeInstanceOf(EngineNotAnsweringError)
+		await vi.advanceTimersByTimeAsync(120_000)
+		await failed
+		expect(events).toEqual(['slow', 'timeout'])
+		expect(alive()).toBe(false)
+		await expect(reply).rejects.toThrow('reconnecting')
+	})
+	it('calls it slow, not gone, when the engine kept talking about other things', async () => {
+		const { runtime, consume, alive } = silent()
+		const reply = runtime.request('namzu/config/set', {})
+		const failed = expect(reply).rejects.toBeInstanceOf(EngineSlowError)
+		await vi.advanceTimersByTimeAsync(40_000)
+		consume(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {} })}\n`)
+		await vi.advanceTimersByTimeAsync(80_000)
+		await failed
+		expect(alive()).toBe(true)
+	})
+	it('keeps a short limit a caller chose as the only limit, with no slow stage', async () => {
+		const { runtime, events } = silent()
+		const reply = runtime.request('namzu/jobs/list', {}, 8_000)
+		const failed = expect(reply).rejects.toBeInstanceOf(EngineNotAnsweringError)
+		await vi.advanceTimersByTimeAsync(8_000)
+		await failed
+		expect(events).toEqual(['timeout'])
+	})
+	it('has a turn with no limit wait as long as it takes', async () => {
+		const { runtime, events } = silent()
+		runtime.request('session/prompt', {}, 0).catch(() => undefined)
+		await vi.advanceTimersByTimeAsync(600_000)
+		expect(events).toEqual([])
 	})
 })

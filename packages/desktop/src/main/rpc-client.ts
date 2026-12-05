@@ -20,6 +20,27 @@ import { scrub } from './kernel/log.js'
 import { REQUIRED_EXTENSIONS, desktopInitializeParams } from './required-extensions.js'
 
 const MAX_FRAME = 8 * 1024 * 1024
+/** How long a request may wait before the window shows that Namzu is still working on it. */
+export const SLOW_AFTER_MS = 30_000
+/** After the slow state, how much longer before the request is given up. */
+const NOT_ANSWERING_AFTER_MS = 90_000
+
+/** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
+export class EngineSlowError extends Error {
+	constructor() {
+		super('Namzu is taking longer than usual. Try again in a moment.')
+		this.name = 'EngineSlowError'
+	}
+}
+
+/** The engine said nothing at all for the whole wait: it is stuck, and the app restarts it by itself. */
+export class EngineNotAnsweringError extends Error {
+	constructor() {
+		super('Namzu stopped responding, so it is reconnecting. Your conversation is safe.')
+		this.name = 'EngineNotAnsweringError'
+	}
+}
+
 export interface RuntimeCommand {
 	program: string
 	args: string[]
@@ -297,6 +318,9 @@ export class RuntimeClient extends EventEmitter {
 	private expectedClose = false
 	private processClosed = false
 	private shutdown?: Promise<void>
+	/** When the engine last sent anything at all; a silent loop is the sign of a stuck engine. */
+	private lastInboundAt = 0
+	private readonly slowRequests = new Set<number>()
 	private readonly pending = new Map<
 		number,
 		{
@@ -590,23 +614,38 @@ export class RuntimeClient extends EventEmitter {
 			return Promise.reject(error)
 		}
 		return new Promise((resolve, reject) => {
-			const timer =
-				timeoutMs > 0
-					? setTimeout(() => {
-							this.pending.delete(id)
-							const error = new Error(
-								'Namzu did not answer. Stop the operation or reopen this project.',
-							)
-							this.report('cli_request_failed', {
-								operation: method,
-								request: id,
-								error,
-							})
-							reject(error)
-							this.emit('request-timeout')
-						}, timeoutMs)
-					: undefined
-			this.pending.set(id, { method, resolve, reject, timer })
+			const entry: {
+				method: string
+				resolve(value: unknown): void
+				reject(error: Error): void
+				timer?: ReturnType<typeof setTimeout>
+			} = { method, resolve, reject }
+			const startedAt = Date.now()
+			// A request the engine takes long to answer is first "slow" (a quiet state, nothing
+			// failed) and only after a further wait "not answering". A short caller-chosen limit is
+			// that caller's own and has no slow stage.
+			const staged = timeoutMs >= SLOW_AFTER_MS
+			const give = () => {
+				this.pending.delete(id)
+				this.slowRequests.delete(id)
+				// Anything the engine said since the request went out says its loop is alive: the
+				// request is slow, the engine is not gone, and restarting it would lose work.
+				const alive = this.lastInboundAt > startedAt
+				const error = alive ? new EngineSlowError() : new EngineNotAnsweringError()
+				this.report('cli_request_failed', { operation: method, request: id, error })
+				reject(error)
+				this.emit('request-timeout', { alive })
+			}
+			if (timeoutMs > 0) {
+				entry.timer = setTimeout(() => {
+					if (!staged) return give()
+					this.slowRequests.add(id)
+					this.report('cli_request_slow', { operation: method, request: id })
+					this.emit('request-slow', { operation: method })
+					entry.timer = setTimeout(give, NOT_ANSWERING_AFTER_MS)
+				}, timeoutMs)
+			}
+			this.pending.set(id, entry)
 			this.write({ jsonrpc: '2.0', id, method, params })
 		})
 	}
@@ -651,6 +690,7 @@ export class RuntimeClient extends EventEmitter {
 			rest = rest.slice(newline + 1)
 			try {
 				if (line) {
+					this.lastInboundAt = Date.now()
 					const frame = JSON.parse(line) as Record<string, unknown>
 					if (!frame || frame.jsonrpc !== '2.0')
 						throw new Error(
@@ -662,6 +702,7 @@ export class RuntimeClient extends EventEmitter {
 						if (entry) {
 							clearTimeout(entry.timer)
 							this.pending.delete(frame.id)
+							if (this.slowRequests.delete(frame.id)) this.emit('request-recovered')
 							if (frame.error) {
 								const error = new Error(
 									String((frame.error as { message?: unknown }).message ?? 'Namzu request failed.'),
@@ -733,6 +774,7 @@ export class RuntimeClient extends EventEmitter {
 			entry.reject(failure)
 		}
 		this.pending.clear()
+		this.slowRequests.clear()
 		if (!this.closed) {
 			this.closed = true
 			// While a start may still be retried on another engine, nobody hears of the failure yet.

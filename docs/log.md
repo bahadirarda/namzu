@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- **Update** [Desktop](cli/desktop.md#a-slow-or-stuck-engine): a slow engine answer shows a quiet "Still working on it" notice instead of the red "Namzu did not answer" banner; an engine that said nothing for the whole wait is restarted and reconnected by the app itself; a changed `NAMZU_HOME` is named plainly. On Windows a settings save and a process-tree kill no longer hold the engine for long. `.changeset/engine-not-answering.md`.
 - **Update** [Desktop](cli/desktop.md#outputs-beside-a-conversation): a reply that made files shows taller cards close under its text, with no "Made in this reply" caption and no card for a file the text already links; the reply's action row comes after the cards; the composer's send and microphone marks are a return arrow and a filled microphone. `.changeset/reply-files-layout.md`.
 - **Update** [Installation](cli/installation.md): `namzu update` and `namzu update --migrate` start npm with the Node that runs Namzu and put that Node first on npm's PATH, so they work on WSL where only Windows Node is on PATH; a global install allows node-pty's install script. `.changeset/npm-update-runs-with-its-node.md`.
 - **Update** [Releasing by hand](cli/releasing.md#how-ci-feeds-a-release): a push to `main` no longer runs the Desktop e2e suite or the install smoke; the suite runs nightly and on demand, and every installer is still smoked by the Desktop release before it is published.

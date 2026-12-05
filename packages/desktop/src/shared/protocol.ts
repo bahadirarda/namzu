@@ -985,7 +985,18 @@ export type DesktopEvent = (
 			status: 'pending' | 'delivered' | 'unknown' | 'queued'
 	  }
 	| { kind: 'connection'; project: ProjectView }
-	| { kind: 'project-request-timeout'; projectId: string; projectName: string }
+	/**
+	 * A request to the engine is taking long. `slow`: still waiting, nothing failed (a quiet
+	 * state); `cleared`: it answered; no state: it was given up and the person is told.
+	 */
+	| {
+			kind: 'project-request-timeout'
+			projectId: string
+			projectName: string
+			state?: 'slow' | 'cleared'
+	  }
+	/** The account's Namzu folder changed under the running app; the text says what to do. */
+	| { kind: 'home-notice'; text: string }
 	| { kind: 'workspace'; view: WorkspaceView }
 	/** The terminal tabs changed (one added, ended, renamed, closed or its badge moved). */
 	| { kind: 'terminals'; terminals: TerminalTabView[] }

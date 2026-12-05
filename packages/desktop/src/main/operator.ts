@@ -267,6 +267,7 @@ import {
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { readProjectDocument } from './document-preview.js'
+import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
 import { type MadeFile, madeSince, scanFolder } from './made-files.js'
@@ -3021,6 +3022,7 @@ export class Operator {
 		if (
 			event.kind !== 'connection' &&
 			event.kind !== 'project-request-timeout' &&
+			event.kind !== 'home-notice' &&
 			event.kind !== 'workspace' &&
 			event.kind !== 'terminals' &&
 			event.kind !== 'pal-deleted' &&
@@ -3470,9 +3472,37 @@ export class Operator {
 		client.on('frame', (frame) => {
 			if (!this.closing && this.projects.get(view.id) === project) this.onFrame(project, frame)
 		})
-		client.on('request-timeout', () => {
-			if (!this.closing && this.projects.get(view.id) === project && view.status === 'ready')
-				this.emit({ kind: 'project-request-timeout', projectId: view.id, projectName: view.name })
+		const watching = () =>
+			!this.closing && this.projects.get(view.id) === project && view.status === 'ready'
+		client.on('request-slow', () => {
+			if (watching())
+				this.emit({
+					kind: 'project-request-timeout',
+					projectId: view.id,
+					projectName: view.name,
+					state: 'slow',
+				})
+		})
+		client.on('request-recovered', () => {
+			if (watching())
+				this.emit({
+					kind: 'project-request-timeout',
+					projectId: view.id,
+					projectName: view.name,
+					state: 'cleared',
+				})
+		})
+		client.on('request-timeout', (detail?: { alive?: boolean }) => {
+			if (!watching()) return
+			this.emit({
+				kind: 'project-request-timeout',
+				projectId: view.id,
+				projectName: view.name,
+				state: 'cleared',
+			})
+			// An engine that said nothing for the whole wait is stuck: it is restarted here, by
+			// itself, and the conversation carries on. One that was still talking is only slow.
+			if (detail?.alive === false) void this.recoverStuckEngine(project)
 		})
 		client.on('closed', (error: Error) => {
 			this.releasePanes(client, 'engine-closed')
@@ -5950,6 +5980,28 @@ export class Operator {
 	 * One automatic attempt after the host dropped. It either clears the loss (new connection,
 	 * stale error gone) or leaves the notice with a Reconnect button; it never loops.
 	 */
+	/** Restarts an engine that stopped answering, then reads where the account's folder stands. */
+	private async recoverStuckEngine(project: Project): Promise<void> {
+		const { id } = project.view
+		if (this.restartingProjects.has(id)) return
+		try {
+			await this.restartConnection(project)
+		} catch {
+			// The restart did not finish: the button state is already on screen; try the ordinary
+			// way back once.
+			if (this.options.autoReconnect && this.projects.get(id) === project)
+				await this.reconnectAfterLoss(id)
+		}
+		void this.sayIfHomeChanged()
+	}
+	/** Says plainly when the account's Namzu folder no longer matches the one this app runs with. */
+	private async sayIfHomeChanged(): Promise<void> {
+		const saved = await readSavedHome().catch(() => undefined)
+		if (this.closing || saved === undefined) return
+		const change = homeChange(process.env.NAMZU_HOME, saved)
+		if (change) this.emit({ kind: 'home-notice', text: homeChangeText(change) })
+	}
+
 	private async reconnectAfterLoss(projectId: string): Promise<void> {
 		const lost = this.projects.get(projectId)
 		if (!lost || this.closing) return

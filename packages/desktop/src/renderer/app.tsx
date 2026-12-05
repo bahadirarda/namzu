@@ -2931,16 +2931,27 @@ export function App({
 				upsertConversation(event.view)
 				return
 			}
+			if (event.kind === 'home-notice') {
+				notify(event.text, { tone: 'warning', timeoutMs: 0 })
+				return
+			}
 			if (event.kind === 'project-request-timeout') {
-				if (activeProjectId.current === event.projectId) {
-					const id = event.projectId
-					const notice = notify(`The engine for “${event.projectName}” did not answer.`, {
-						tone: 'error',
-						action: { label: 'Restart engine', onClick: () => restartProject(id) },
-						onClose: () => engineTimeoutNotices.current.delete(id),
-					})
-					engineTimeoutNotices.current.set(id, notice)
+				const shown = engineTimeoutNotices.current.get(event.projectId)
+				if (event.state === 'slow') {
+					// Quiet: nothing failed. Namzu is still waiting for its engine and carries on by itself.
+					if (!shown && activeProjectId.current === event.projectId) {
+						const id = event.projectId
+						const notice = notify('Still working on it. This is taking longer than usual.', {
+							tone: 'neutral',
+							timeoutMs: 0,
+							onClose: () => engineTimeoutNotices.current.delete(id),
+						})
+						engineTimeoutNotices.current.set(id, notice)
+					}
+					return
 				}
+				if (shown) dismissNotice(shown)
+				engineTimeoutNotices.current.delete(event.projectId)
 				return
 			}
 			if (event.kind === 'connection') {
@@ -3139,7 +3150,6 @@ export function App({
 		upsertConversation,
 		attached.reload,
 		api,
-		restartProject,
 		invalidateComputerInput,
 		showError,
 		setLimitsView,
