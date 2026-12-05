@@ -5,6 +5,7 @@
  * it can be tested without a window.
  */
 
+import { NAMED_FAILURE_SENTENCES } from '../shared/named-failures.js'
 import { ENGINE_CODE_SENTENCES, engineCodeFromText, isPlainMessage } from '../shared/plain-error.js'
 
 export type FailureAction =
@@ -435,6 +436,15 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			actions: ['try-again'],
 			details: UNKNOWN_USAGE_DETAIL,
 		}
+	if (/sign-in on this computer has expired/i.test(message))
+		return withDetails(
+			{
+				kind: 'missing-key',
+				text: NAMED_FAILURE_SENTENCES['provider-sign-in-expired'],
+				actions: ['settings'],
+			},
+			message,
+		)
 	if (
 		/no (?:api )?(?:key|credential)|requires a credential|not configured|set it up in namzu/i.test(
 			message,
@@ -448,8 +458,16 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			},
 			message,
 		)
+	// Namzu restarting its own engine (by itself after it stopped answering, or by Restart engine) is
+	// not a failed reply: the conversation is kept and carries on.
+	if (/restarting the project engine/i.test(message))
+		return {
+			kind: 'lost-connection',
+			text: 'Namzu is restarting its engine. Your conversation is safe.',
+			actions: [],
+		}
 	if (
-		/connection (?:to namzu )?closed|not connected|did not answer|reopen (?:this|the) project/i.test(
+		/connection (?:to namzu )?closed|not connected|did not answer|stopped responding|reopen (?:this|the) project/i.test(
 			message,
 		)
 	)

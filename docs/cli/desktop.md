@@ -21,6 +21,10 @@ The transcript can also be opened after restarting Desktop. **Stop** cancels
 the selected child and leaves the parent's reply running. These controls
 require an engine that advertises the three delegated-work methods.
 
+## The plan card
+
+When the model writes a plan in a turn, Desktop shows it as one bordered card at the top of that turn, above the turn's step groups. Each step is a row: a filled check for a done step, a spinner for the step being worked on, a dashed circle for a step still waiting. Done and waiting steps read muted; the working step reads in normal text and, when the model gave one, in its present-tense wording ("Creating the file" rather than "Create the file"). The card has no title, count or state words and updates live as the plan changes. A turn has one card; a later plan update in the same turn changes that card. When the turn ends the card stays with its final states, and a step left unfinished shows as not done, never as spinning. A turn with no plan has no card, and the work block no longer repeats the plan. Plans longer than six steps show six rows and a "+N more" link to the full task list. The rows are drawn by `PlanBox` in `packages/desktop/src/renderer/plan-row-view.tsx`.
+
 ## Local Turkish speech
 
 **Settings ▸ Speech** (see [Settings](#settings)) offers Turkish playback through EMA Lightning
@@ -1039,7 +1043,7 @@ finish.", "That conversation is not open.", "Stop this conversation's active wor
 workspace refusals while a tab moves or a window closes; every confirmation that expired; the Pal
 communication refresh prompts; the terminal ones ("That terminal is not open."); a folder that has gone;
 the limits a person reaches in normal use (a message that is too long, a full queue or draft store, more
-than eight attachments, a file that is empty, too big or cannot be attached); what this computer lacks
+than twenty attachments, a file that is empty, too big or cannot be attached); what this computer lacks
 (no editor, browser pane, terminal or program for a file); a Pal computer's setup preconditions; a
 project that is still connecting or has background work when it is removed; the voice and listening
 preconditions (consent, setup, a closed session); and a missing engine capability ("Update Namzu ...").
@@ -1231,6 +1235,14 @@ Main answers a draft (attached files, saved message choices, text draft) only fo
 
 A restored tab whose project folder is gone shows that project's own page (its name, **Locate folder…**, **Remove project…**) and keeps its own title; no "could not be loaded" banner sits over another project's page.
 
+## A slow or stuck engine
+
+A request to the engine is never turned into a red banner by a clock alone. `RuntimeClient.request` (`main/rpc-client.ts`) waits in two stages. After 30 seconds the request is **slow**: nothing failed, the window shows a quiet "Still working on it. This is taking longer than usual." notice, and the answer is still taken when it arrives (the notice goes away by itself). After 90 more seconds it is given up, and the engine's own traffic decides what that means. If the engine sent anything at all in that time it is only slow: the caller gets "Namzu is taking longer than usual. Try again in a moment." and nothing is restarted, so work is not lost. If it sent nothing, it is stuck: the caller gets "Namzu stopped responding, so it is reconnecting. Your conversation is safe.", and the app restarts that project's engine by itself (the same path as **Restart engine**), reconnects, and opens the conversation again without a message about it; the engine that holds the app-wide settings and sign-ins is replaced the same way. While it restarts the conversation shows "Namzu is restarting its engine. Your conversation is safe." Only a restart that fails leaves the existing "reconnecting" state with its button on screen. A request a caller gave a limit under 30 seconds keeps that one limit, and a turn (`session/prompt`) has none.
+
+The engine keeps its loop free on Windows. A settings save proves each folder and file private with Windows helper programs (`icacls`, `whoami`), and the engine waits for them on its one loop, so the save is bounded: each helper is waited for 3 seconds, all the proofs of one save share 6 seconds, and a folder the machine refused to narrow is not asked about again for five minutes. When the time is spent the settings are still saved (the proof is best effort for preferences; credential files keep their strict proof). Ending a tool's process tree on Windows (`taskkill`) is bounded to 5 seconds for the same reason.
+
+The Namzu folder (`NAMZU_HOME`) is read once, when the app starts, and its engine inherits it. A value set afterwards in Windows' account settings (by a person, or by a command run from a conversation) changes nothing for a running app. After the app restarts an engine by itself it compares its value with the account's (`main/home-change.ts`, `reg query`) and, if they differ, shows "The Namzu folder was changed to …, but Namzu is still using …. Restart Namzu to use the new one."
+
 ## Errors that reach the screen
 
 Every error a person reads goes through one function, `plainError(error, context)` in `shared/plain-error.ts` (`renderer/plain-error.ts` re-exports it, so the main process uses the same mapper): Electron's "Error invoking remote method '…':" prefix, class names such as `TypeError:`, stack lines and operating-system codes never appear. A sentence the product wrote for a person passes through; a known failure becomes one plain sentence with a next step ("That file or folder no longer exists. Choose another one."); anything else becomes "Couldn’t *the action that failed*. Try again." and the cleaned original is reachable only behind **Details** in the banner. The banner (`ChatErrorBanner`) applies the same cleaning to any message it is handed, so a raw error cannot reach it by mistake. Developer sentences thrown in the main process (the runtime connection, terminals, voice installation and cleanup) are written for a person at their source.
@@ -1243,7 +1255,7 @@ Every error a person reads goes through one function, `plainError(error, context
 
 Picking a folder that is gone says "That folder no longer exists. Choose another folder." and opens no tab; a folder Namzu cannot read says so with the next step.
 
-Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.txt” is 6 MB. Text files can be up to 128 KB. Choose a smaller file.", "“bin.dat” can’t be attached. Namzu reads images and text files.", "You can attach up to 8 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
+Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.zip” is 30 MB. Files can be up to 20 MB. Choose a smaller file.", "You can attach up to 20 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
 
 A model or engine list read that a newer choice overtook is never an error and never leaves the model button on "Not available": the main process waits for the choice to settle and reads again against the current selection (`readCurrent`, `Operator.rereadCurrent`), a read whose connection was replaced runs once more against the new one, and a choice that a later choice replaced answers with what is selected now. The window has no message matching and no retry loop of its own.
 
@@ -1554,6 +1566,20 @@ for credentials again (`namzu/providers/refresh`) and repeats the read; only a s
 the screen. The banner "This model is not set up yet" is for a provider with no credential. A stored
 sign-in that could not be read says "Your sign-in could not be read right now. Choose Retry setup, or
 sign in again." See [Credentials](credentials.md#after-a-restart).
+
+### When the saved default is not on this computer
+
+A saved default whose service is missing from the live list (a sign-in that expired) is not
+what a conversation opens on. The engine opens a new conversation on the first service that is
+there (best first: a sign-in, a key, a local server, then the free models), and the provider status
+names the one it stands in for (`selected.replaced`). A restored conversation whose saved model
+sits on a missing service is not sent that model; it opens on what the engine runs. The composer's
+model label is always the model the conversation really uses. Above the conversation one line says
+what happened, for example "Anthropic needs signing in again on this computer, so this conversation
+uses GPT-6.1 Terra.", with **Sign in** and **Switch model** (both open Settings, Models) and a close
+button; it is not the red "This model is not set up yet" banner and has no Retry setup. The saved
+default is never overwritten, so signing in again restores it. Only the desktop app does this: any
+other client of the engine has no such line, so it keeps the refusal rather than switch silently.
 
 ## What a failed reply says
 
@@ -5649,10 +5675,13 @@ In an ordinary conversation, you can pick a model while a reply runs. The compos
 sending with the new model. If the engine refuses the pick, Desktop shows why and keeps both the
 pick and your draft so you can try again or choose a different model.
 
-The model menu shows **Speed** when the engine confirms a faster tier for the selected model.
-It shows the cost before you choose a tier. Your choice applies from the next message in that
-conversation. Start at **Standard speed**, return to it any time, or pick a different model to
-reset speed. Auto chooses its own route and uses standard speed.
+A lightning-bolt button sits just before the model name in the composer footer. It shows when the
+engine confirms a faster tier for the selected model, and not otherwise. It opens a small menu with
+**Standard** (default speed), **Fast** and, where the provider offers it, **Ultrafast**, each with
+its cost beside it and a check on the one in use. The bolt is filled while Fast or Ultrafast is on.
+Your choice applies from the next message in that conversation. Return to **Standard** any time, or
+pick a different model to reset speed. Auto chooses its own route and uses standard speed. The model
+menu itself no longer carries a speed section.
 
 A choice saved under the retired `preset: 'default'` is resolved once to the row the engine flags
 and is an ordinary choice from the next save.
@@ -5661,9 +5690,10 @@ to keep it in Favourites. Recent keeps the last five distinct model picks, newes
 Each entry belongs to its engine and provider. If a saved model disappears, its row is dimmed
 and explains why it cannot be chosen. The current model stays visible while its list is stale.
 
-Use **Hide model** on a row to remove it from browsing and ordinary searches. The selected model
-stays visible, including when hidden. Open **Manage models** to search the hidden list and unhide
-a model. Desktop stores the three lists in `model-memory.json` in its app data folder.
+The model rows carry no favourite or hide buttons: a row shows the name, its line, the check
+and the shortcut number. Open **Manage models** to star a model (**Favourite**) or take it off
+browsing and ordinary searches (**Hide model**), to search the list, and to unhide a hidden model.
+The selected model stays visible, including when hidden. Desktop stores the three lists in `model-memory.json` in its app data folder.
 
 By default, a new ordinary conversation starts with the last model picked on that engine.
 Choose a fixed model in **Settings → Models → Model for new conversations** to keep that
@@ -6424,3 +6454,36 @@ A conversation that has no project runs in Namzu's own chats folder (`<app data>
 - **Older conversations.** One that already has a log and no scratch folder keeps the shared folder and memory it always had; nothing is moved or deleted. Old engines ignore the new subfolders.
 - **Starting one.** The composer's project picker lists "Don’t work in a project" first; with no trusted project open, New conversation does the same. The sidebar keeps its by-day list and labels such a row "No project".
 - **Code.** `packages/cli/src/commands/desktop-chat-workspace.ts` (`isDesktopChatFolder`, `chatConversationScope`), used in `acp.ts` `ensureSession`; `AgentSessionOptions.memoryDirectory`; `SessionPaths.sessionMemoryDir`.
+
+### Engine check at start and an expired sign-in
+
+The first start of an installed engine version in each app run checks every listed file against its size and hash. The files are now hashed 24 at a time instead of one after another, and the verdict is still the first problem in list order, so a cold disk with a scanner no longer pays for each file in turn.
+
+When the sign-in file another program left on the computer exists but holds no access token, the provider read says the sign-in on this computer has expired instead of "This provider is not configured", and Desktop shows its own sentence for it (choose Models in Settings and sign in again, or pick another model). A provider with no sign-in at all still reads "not set up".
+
+### A faster first screen
+
+The app used to read every file of the installed engine (about 5,000 files, 150 MB) before it started any engine process, on every run. It now reaches a usable screen in these steps.
+
+- **A remembered check.** After a full pass the app writes `versions/<version>.verified.json` beside the version folder: each file's size and modification time, the version, and the digest of `files.json`. At the next start, when the folder holds exactly the listed files, each with the recorded size and time, only the files that decide what runs (`dist/bin.js`, `package.json`, `kernel.json` and the native `.node` modules) are hashed before the engine starts. The record is a memory of a check, not proof: the full hash of every file then runs after the first screen on every start that used the record. When it finds a changed or unlisted file the engine version is given up (Settings shows that it went back), a notice says so, every project that is not answering is restarted at once onto the built-in engine (one that is answering keeps its run until Namzu is restarted), and the next start uses the built-in engine. A file changed in place with its size and time kept is therefore caught within seconds of the first screen, not before the first message. A missing, damaged or non-matching record means the old behaviour: hash everything first.
+- **Earlier and once.** The engine is chosen and checked as soon as the app is ready, while the windows are made, and connections that start together share one pass over the files.
+- **Saved messages first.** The last messages of the conversation in front are kept in `transcript-snapshot.json` (up to 30 messages of up to 6,000 characters, readable by your account only). A restored conversation shows them as "Saved messages" with the composer reading "Connecting…" until the engine has answered; the engine's own history replaces them.
+- **The last provider list.** The providers and models the engine last answered with are kept in `provider-snapshot.json` (ids, labels, default models; never a key or token) and shown at once. Nothing is sent from that list: a send waits for the live answer. A provider the live answer no longer has is named, with the engine's reason when it gives one (for example that the sign-in on this computer has expired), instead of vanishing.
+- **Later work waits.** The engine feed check, the idle watch of the Pal computer, the full hash and the second engine connection (the scheduler host) start after the conversation list arrives, or after 8 seconds if it never does.
+- **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
+
+
+## Attaching several files at once
+
+Each file stands on its own. When you pick, drop or paste several files, the ones that can be attached are added and each one that cannot gets its own plain sentence in one note (too large, empty, a HEIC photo, past the twentieth file, a message already full); one bad file never turns the others away (`renderer/prepare-attachments.ts`, `renderer/use-attachments.ts`, `main/operator.ts` `addAttachments`, `readChosenFiles`). A picked file that cannot be read arrives as an entry with `skipped` set, which carries the reason and no bytes.
+
+| What | Limit |
+|---|---|
+| Files per message | 20 |
+| One picture sent to the engine | 8 MB; a larger picture (up to 50 MB) is scaled down in steps (4000, 2400, 1600, 1000 px on the long edge) and sent as JPEG until it fits |
+| Pictures per message together | 24 MB |
+| Text put into the message | 128 KB a file, 256 KB together; bytes that are not UTF-8 are read as Windows Turkish or Western text, and ANSI colour codes are allowed |
+| Anything else: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, notebooks, archives, long text | 20 MB a file, 40 MB together |
+| All drafts and queued messages held in memory | 96 MB |
+
+A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.

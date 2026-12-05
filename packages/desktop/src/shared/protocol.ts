@@ -127,6 +127,7 @@ import type {
 	TerminalOpenResult,
 	TerminalShellChoice,
 } from './terminal-view.js'
+import type { TranscriptSnapshot } from './transcript-snapshot.js'
 import type {
 	UpdateInfo,
 	UpdateInstallResult,
@@ -209,6 +210,8 @@ export interface AttachmentView {
 export interface AttachmentInput {
 	name: string
 	bytes: Uint8Array
+	/** A file that could not be read: the plain reason. It carries no bytes and is never attached. */
+	skipped?: string
 }
 export interface DesktopSendOptions {
 	attachmentIds?: string[]
@@ -527,13 +530,23 @@ export interface ProviderView {
 		via?: 'sign-in' | 'key' | 'local' | 'free'
 	}[]
 	/** `automatic`: nothing was saved, so this is what Namzu found and picked by itself. */
-	selected: { id: string; model?: string; automatic?: true } | null
+	selected: {
+		id: string
+		model?: string
+		automatic?: true
+		/** The saved default this one stands in for: it is not on this computer's list any more. */
+		replaced?: { id: string; label: string }
+	} | null
 	/**
 	 * Present only when Auto (Namzu picks a model for each task) is available: the user config has a
 	 * `routing` block, and the conversation is not a Pal's or an external engine's. `active` is
 	 * whether Auto is what this conversation runs on now.
 	 */
 	auto?: { active: boolean }
+	/** Set only on a list kept from the last run: the engine has not answered yet, so no send may use it. */
+	checking?: true
+	/** Set on a live list that no longer has a provider the kept list had: what the person should be told. */
+	dropped?: { id: string; label: string; reason?: string }[]
 }
 /** One provider in Settings ▸ Models. Never carries a key. */
 export interface ProviderConnectionView {
@@ -985,7 +998,18 @@ export type DesktopEvent = (
 			status: 'pending' | 'delivered' | 'unknown' | 'queued'
 	  }
 	| { kind: 'connection'; project: ProjectView }
-	| { kind: 'project-request-timeout'; projectId: string; projectName: string }
+	/**
+	 * A request to the engine is taking long. `slow`: still waiting, nothing failed (a quiet
+	 * state); `cleared`: it answered; no state: it was given up and the person is told.
+	 */
+	| {
+			kind: 'project-request-timeout'
+			projectId: string
+			projectName: string
+			state?: 'slow' | 'cleared'
+	  }
+	/** The account's Namzu folder changed under the running app; the text says what to do. */
+	| { kind: 'home-notice'; text: string }
 	| { kind: 'workspace'; view: WorkspaceView }
 	/** The terminal tabs changed (one added, ended, renamed, closed or its badge moved). */
 	| { kind: 'terminals'; terminals: TerminalTabView[] }
@@ -1134,6 +1158,10 @@ export interface DesktopBoot {
 	launch: boolean
 	/** How the sidebar looked when the app last closed, for its first frame only; absent on a fresh profile. */
 	sidebar?: SidebarSnapshot
+	/** The last messages of the conversation in front when the app closed, for the first screen only. */
+	transcript?: TranscriptSnapshot
+	/** The provider list the engine last answered with; the first screen shows it marked as being checked. */
+	providers?: ProviderView
 	/** The sections the person folded, so the first frame already shows them folded. */
 	collapsedSections?: SidebarSectionId[]
 	sidebarFilter?: SidebarFilter
@@ -1509,6 +1537,7 @@ export interface DesktopApi {
 	setSidebarSectionCollapsed?(id: SidebarSectionId, collapsed: boolean): Promise<SidebarSectionId[]>
 	/** Reports how the sidebar looks now; main keeps it for the next start's first frame. */
 	setSidebarSnapshot?(snapshot: SidebarSnapshot): Promise<void>
+	setTranscriptSnapshot?(snapshot: TranscriptSnapshot): Promise<void>
 	/** The person has seen the start-up notice in `boot`; main stops handing it out. */
 	acknowledgeNotice?(id: string): Promise<void>
 	/** Ids of the Pals with an unread "New message" marker; kept by main across restarts. */

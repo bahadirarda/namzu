@@ -15,6 +15,12 @@ describe('named failures', () => {
 		for (const sentence of Object.values(NAMED_FAILURE_SENTENCES))
 			expect(sentence).toMatch(/^[A-Z].*\.$/)
 	})
+	it('names an expired Claude sign-in apart from a provider that was never set up', () => {
+		const message =
+			'The Claude sign-in on this computer has expired. This provider is not configured until you sign in to Claude again.'
+		expect(namedFailure(message)).toBe('provider-sign-in-expired')
+		expect(namedFailureSentence(message)).toMatch(/sign-in on this computer has expired/)
+	})
 	it('leaves any other read unnamed', () => {
 		expect(namedFailure('boom', 'send')).toBeUndefined()
 		expect(namedFailureSentence('boom')).toBeUndefined()

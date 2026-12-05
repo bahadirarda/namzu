@@ -176,6 +176,9 @@ export function killTrees(
 	if (tags.length > 0 && process.platform === 'linux') signalTagged(tags, signal)
 }
 
+/** The longest the engine waits for Windows to end one process tree. */
+const TASKKILL_TIMEOUT_MS = 5_000
+
 function killOne(
 	child: { readonly pid?: number | undefined },
 	signal: NodeJS.Signals,
@@ -189,6 +192,8 @@ function killOne(
 			execFileSync(taskkillPath(), ['/pid', String(child.pid), '/t', '/f'], {
 				stdio: 'ignore',
 				windowsHide: true,
+				// A tool kill runs on the engine's one loop; a taskkill that hangs must not freeze it.
+				timeout: TASKKILL_TIMEOUT_MS,
 			})
 		} else {
 			try {

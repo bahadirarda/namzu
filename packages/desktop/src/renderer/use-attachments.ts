@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AttachmentView, DesktopApi } from '../shared/protocol.js'
-import { prepareAttachments } from './prepare-attachments.js'
+import { type PreparedAttachments, prepareAttachments } from './prepare-attachments.js'
 
 /** Draft ownership is captured before a chooser or file read yields. */
 export function useAttachments(
@@ -115,6 +115,28 @@ export function useAttachments(
 			active = false
 		}
 	}, [owner, connected, reload, scope])
+	// What can be attached is added; what cannot is named in one plain note, and never holds back the rest.
+	const admit = async (prepared: PreparedAttachments): Promise<AttachmentView[]> => {
+		const { uploads, notes } = prepared
+		const before = scope.values[owner] ?? []
+		if (!uploads.length) {
+			if (notes.length) report.current(new Error(notes.join(' ')))
+			return api.attachments(owner)
+		}
+		let files: AttachmentView[]
+		try {
+			files = await api.addAttachments(owner, uploads)
+		} catch (error) {
+			if (notes.length && error instanceof Error)
+				throw new Error([...notes, error.message].join(' '))
+			throw error
+		}
+		const known = new Set(before.map((file) => file.id))
+		if (files.filter((file) => !known.has(file.id)).length < uploads.length)
+			notes.push('Some files weren’t added because this message is full.')
+		if (notes.length) report.current(new Error(notes.join(' ')))
+		return files
+	}
 	const change = async (target: string, operation: () => Promise<AttachmentView[]>) => {
 		if (activeOwner.current?.scope !== scope)
 			throw new Error('This conversation’s attachments changed. Try again.')
@@ -143,12 +165,9 @@ export function useAttachments(
 		pick: () =>
 			change(owner, async () => {
 				const files = await api.pickAttachments(owner)
-				return files.length
-					? api.addAttachments(owner, await prepareAttachments(files))
-					: api.attachments(owner)
+				return files.length ? admit(await prepareAttachments(files)) : api.attachments(owner)
 			}),
-		add: (files: File[]) =>
-			change(owner, async () => api.addAttachments(owner, await prepareAttachments(files))),
+		add: (files: File[]) => change(owner, async () => admit(await prepareAttachments(files))),
 		remove: (id: string) =>
 			change(owner, async () => {
 				await api.removeAttachment(owner, id)

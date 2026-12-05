@@ -410,9 +410,9 @@ flow(
 		w.model.release("withplan");
 		await expect(w.page.getByText("Plan done.")).toBeVisible({ timeout: T });
 		await settled(w);
-		// When the answer lands the box is gone and the plan is a row in the work block.
-		await expect(w.page.locator(".plan-box")).toHaveCount(0);
-		await expect(w.page.locator(".plan-trigger")).toHaveCount(1);
+		// When the answer lands the card stays at the top of the turn; the work block holds no second copy.
+		await expect(w.page.locator(".plan-box")).toHaveCount(1);
+		await expect(w.page.locator(".plan-trigger")).toHaveCount(0);
 	},
 );
 

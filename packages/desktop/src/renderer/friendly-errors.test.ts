@@ -64,6 +64,12 @@ describe('provider replies', () => {
 		},
 	)
 
+	it('names an expired Claude sign-in rather than a missing API key', () => {
+		const failure = describeFailure(
+			'The Claude sign-in on this computer has expired. This provider is not configured until you sign in to Claude again.',
+		)
+		expect(failure.text).toMatch(/sign-in on this computer has expired/)
+	})
 	it('does not blame the key for a model the account cannot use', () => {
 		const failure = describeFailure(cases[0]?.[0] ?? '')
 		expect(failure.text).not.toMatch(/key/i)
@@ -162,6 +168,20 @@ describe('describeFailure', () => {
 			'There is no API key for Anthropic. Add one in Settings, then send again.',
 		)
 		expect(failure.actions).toEqual(['settings'])
+	})
+
+	it('says Namzu is restarting its engine, not that a reply failed', () => {
+		const failure = describeFailure('Restarting the project engine…')
+		expect(failure.kind).toBe('lost-connection')
+		expect(failure.text).toBe('Namzu is restarting its engine. Your conversation is safe.')
+		expect(failure.actions).toEqual([])
+	})
+
+	it('words an engine that stopped answering as a reconnect, not as a red failure', () => {
+		const failure = describeFailure(
+			'Namzu stopped responding, so it is reconnecting. Your conversation is safe.',
+		)
+		expect(failure.kind).toBe('lost-connection')
 	})
 
 	it('describes a lost connection without naming a folder', () => {

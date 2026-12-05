@@ -54,6 +54,7 @@ import type {
 	WindowAppearance,
 	WorkspaceAction,
 } from '../shared/protocol.js'
+import { readProviderSnapshot } from '../shared/provider-snapshot.js'
 import { PLAN_APPROVAL_CAPABILITY } from '../shared/question-protocol.js'
 import type { DataFolderKind, DesktopInfo, DesktopSettings } from '../shared/settings-protocol.js'
 import { defineOf } from '../shared/state-registry.js'
@@ -63,6 +64,7 @@ import {
 	readTerminalAttachOptions,
 	readTerminalOpenRequest,
 } from '../shared/terminal-view.js'
+import { readTranscriptSnapshot } from '../shared/transcript-snapshot.js'
 import { readVoiceChunk } from '../shared/voice-input-protocol.js'
 import {
 	type WorkspaceWindowBounds,
@@ -186,6 +188,7 @@ import { runShutdown } from './shutdown-sequence.js'
 import { SidebarSnapshotStore } from './sidebar-snapshot-store.js'
 import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
+import { SnapshotFileStore } from './snapshot-file-store.js'
 import { nodeStateFs } from './state-store/node-fs.js'
 import { StateStore } from './state-store/store.js'
 import {
@@ -292,6 +295,30 @@ function recordOnce(
 	if (timeline.has(event)) return
 	timeline.add(event)
 	diagnostics.record(event, { elapsedMs: Math.round(process.uptime() * 1000) })
+	if (event === 'conversations_listed') releaseFirstScreenWork()
+}
+/**
+ * Work the first screen does not need (the engine feed check, the full check of the engine's files,
+ * the idle watch of the Pal computer) waits for the conversation list, or for this long if it never
+ * comes, so it does not compete with the first screen for the disk and the processor.
+ */
+const FIRST_SCREEN_FALLBACK_MS = 8_000
+const afterFirstScreen: (() => void)[] = []
+let firstScreenWorkReleased = false
+function whenFirstScreenDone(run: () => void): void {
+	if (firstScreenWorkReleased) run()
+	else afterFirstScreen.push(run)
+}
+function releaseFirstScreenWork(): void {
+	if (firstScreenWorkReleased) return
+	firstScreenWorkReleased = true
+	for (const run of afterFirstScreen.splice(0)) {
+		try {
+			run()
+		} catch (error) {
+			diagnostics.record('unhandled_error', { error })
+		}
+	}
 }
 diagnostics.record('started', {
 	engine:
@@ -597,6 +624,31 @@ const engineDelivery = createEngineDelivery({
 		},
 	},
 	enabled: () => settingsStore.get().keepEngineUpToDate && !downloadsPaused(),
+	onResolve: (info) =>
+		diagnostics.record('engine_resolve', {
+			durationMs: info.ms,
+			checkMode: info.mode,
+			engineSource: info.source,
+			...(info.files !== undefined ? { files: info.files } : {}),
+			...(info.ok !== undefined ? { passed: info.ok } : {}),
+		}),
+	onBackgroundFailure: () => {
+		// The engine was given up, and the one that is running read the changed file: stop it where no
+		// reply is under way, so the next start of each project is the built-in engine.
+		void operator.restartIdleProjects().catch((error: unknown) => {
+			diagnostics.record('ipc_failed', { operation: 'restartIdleProjects', error })
+		})
+		// The settings page shows it went back. Say so once, in words.
+		try {
+			if (Notification.isSupported())
+				new Notification({
+					title: 'Namzu',
+					body: 'A file of the engine Namzu downloaded has changed, so it will not be used. Namzu is going back to the built-in engine; a conversation that is answering keeps its run until you restart Namzu.',
+				}).show()
+		} catch {
+			// A notice that cannot be shown does not undo the give-up.
+		}
+	},
 	nodeFlags: () => desktopRuntimeNodeFlags(),
 	publish: (view) => {
 		sendToWindow(undefined, 'namzu:engine-delivery', view)
@@ -992,6 +1044,34 @@ const sidebarSnapshot = new SidebarSnapshotStore(
 			diagnostics.record('ipc_failed', { operation: 'setSidebarSnapshot', error }),
 	},
 )
+const transcriptSnapshot = new SnapshotFileStore(
+	join(app.getPath('userData'), 'transcript-snapshot.json'),
+	readTranscriptSnapshot,
+	{
+		onError: (error) =>
+			diagnostics.record('ipc_failed', { operation: 'setTranscriptSnapshot', error }),
+	},
+)
+const providerSnapshot = new SnapshotFileStore(
+	join(app.getPath('userData'), 'provider-snapshot.json'),
+	readProviderSnapshot,
+	{
+		onError: (error) => diagnostics.record('ipc_failed', { operation: 'providers', error }),
+	},
+)
+operator.providerObserver = {
+	last: () => providerSnapshot.get()?.view,
+	remember: (view) => {
+		const before = providerSnapshot.get()?.view
+		if (
+			before &&
+			JSON.stringify(before) ===
+				JSON.stringify(readProviderSnapshot({ v: 1, savedAt: 0, view })?.view)
+		)
+			return
+		providerSnapshot.set({ v: 1, savedAt: Date.now(), view })
+	},
+}
 /**
  * What each window should look like when it comes back: layout, panes, collapsed sections, and
  * whether a window was maximized. Read once, synchronously, before a window's first paint.
@@ -1766,6 +1846,8 @@ function register(): void {
 				conversations: operator.savedConversationViews(tabs),
 				launch,
 				sidebar: sidebarSnapshot.get(),
+				...(transcriptSnapshot.get() ? { transcript: transcriptSnapshot.get() } : {}),
+				...(providerSnapshot.get() ? { providers: providerSnapshot.get()?.view } : {}),
 				collapsedSections: operator.sidebarCollapsed(),
 				sidebarFilter: operator.sidebarFilter(),
 				notice,
@@ -2245,6 +2327,9 @@ function register(): void {
 	})
 	handle('setSidebarSnapshot', (value: unknown) => {
 		if (!sidebarSnapshot.set(value)) throw new Error('Invalid sidebar snapshot.')
+	})
+	handle('setTranscriptSnapshot', (value: unknown) => {
+		if (!transcriptSnapshot.set(value)) throw new Error('Invalid transcript snapshot.')
 	})
 	handle('setSidebarSectionCollapsed', (id: unknown, collapsed: unknown) =>
 		operator.setSidebarSectionCollapsed(id, collapsed),
@@ -2787,8 +2872,14 @@ function register(): void {
 				properties: ['openFile', 'multiSelections'],
 				filters: [
 					{
-						name: 'Images and text',
+						name: 'Pictures, documents and text',
 						extensions: [
+							'pdf',
+							'docx',
+							'pptx',
+							'xlsx',
+							'odt',
+							'rtf',
 							'png',
 							'jpg',
 							'jpeg',
@@ -3472,7 +3563,11 @@ const recordingGuard = new RecordingQuitGuard(dialog, () => recording.holdsRecor
 const flushForSessionEnd = createSessionEndFlush({
 	// Windows is ending the session: no installer may start while it shuts down.
 	endSession: () => updates.sessionEnd(),
-	flushSidebar: () => sidebarSnapshot.flush(true),
+	flushSidebar: () => {
+		transcriptSnapshot.flush()
+		providerSnapshot.flush()
+		sidebarSnapshot.flush(true)
+	},
 	flushViewState: () => viewState.flush(true),
 	saveWindowBounds: () => {
 		const pending = workspace.pendingNativeWindows()
@@ -3583,6 +3678,8 @@ app.on('before-quit', (event) => {
 void app
 	.whenReady()
 	.then(async () => {
+		// Choose and check the engine now: its files are read while the windows are made.
+		engineDelivery?.warm()
 		setFileSortLocale(app.getLocale())
 		// The page that draws documents, from the folder the build put it in and nowhere else.
 		const viewerFolder = join(here, '..', 'viewer-app')
@@ -3752,14 +3849,20 @@ void app
 		}
 		refreshCommandMenu()
 		register()
-		palComputerIdle.start()
 		updates.start()
 		settleUpdateAttempt()
-		engineUpdates.start()
-		engineDelivery?.start()
-		void operator.startSchedulerHost().catch((error: unknown) => {
-			diagnostics.record('ipc_failed', { operation: 'startSchedulerHost', error })
+		whenFirstScreenDone(() => {
+			palComputerIdle.start()
+			engineUpdates.start()
+			engineDelivery?.start()
+			// Every start that relied on a remembered check now hashes every file.
+			void engineDelivery?.startBackgroundChecks()
+			// The second engine connection (the scheduler host) starts once the first one has served the screen.
+			void operator.startSchedulerHost().catch((error: unknown) => {
+				diagnostics.record('ipc_failed', { operation: 'startSchedulerHost', error })
+			})
 		})
+		setTimeout(releaseFirstScreenWork, FIRST_SCREEN_FALLBACK_MS).unref()
 		const layoutTabs = (): string[] =>
 			workspace
 				.snapshot()

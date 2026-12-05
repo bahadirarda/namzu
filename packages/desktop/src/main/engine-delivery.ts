@@ -16,7 +16,7 @@ import {
 	trustedKeys,
 } from './kernel/keys.js'
 import { createKernelLog } from './kernel/log.js'
-import { KernelManager } from './kernel/manager.js'
+import { KernelManager, type ResolveInfo } from './kernel/manager.js'
 import { type ProbeResult, createProbe, createSelfCheck } from './kernel/self-check.js'
 import { KernelStore } from './kernel/store.js'
 import { isKernelVersion } from './kernel/version.js'
@@ -49,6 +49,10 @@ export interface EngineDeliveryOptions {
 	publish: ConstructorParameters<typeof EngineDelivery>[0]['publish']
 	/** Node flags that must precede the engine's entry file. */
 	nodeFlags: () => string[]
+	/** One line per choice of an engine (how long, how its files were checked). */
+	onResolve?: (info: ResolveInfo) => void
+	/** The full check after the first screen found a changed file: the engine was given up. */
+	onBackgroundFailure?: (info: { version: string; reason: string }) => void
 	/** For tests: replaces the compiled keys. */
 	compiledKeys?: Parameters<typeof trustedKeys>[0]['compiled']
 	firstCheckDelayMs?: number
@@ -159,6 +163,8 @@ function buildEngineDelivery(options: EngineDeliveryOptions): EngineDelivery | u
 		contractRange: KERNEL_CONTRACT_RANGE,
 		enabled: options.enabled,
 		override: () => options.env.NAMZU_DESKTOP_CLI || undefined,
+		...(options.onResolve ? { onResolve: options.onResolve } : {}),
+		...(options.onBackgroundFailure ? { onBackgroundFailure: options.onBackgroundFailure } : {}),
 	})
 	const feed = feedBase({
 		isPackaged: options.isPackaged,

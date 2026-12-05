@@ -85,6 +85,25 @@ export class EngineDelivery {
 		return this.deps.manager
 	}
 
+	/**
+	 * Starts choosing and checking the engine now, so the files are read while the windows are made.
+	 * The hosts that start a moment later join this check (one pass over the files, not one each).
+	 */
+	warm(): void {
+		void this.deps.ready.then(() => this.manager.resolve()).catch(() => undefined)
+	}
+
+	/**
+	 * The full check of the engine's files that a remembered start left for after the first screen.
+	 * When it finds a changed file the engine is given up and the screen is told.
+	 */
+	startBackgroundChecks(): Promise<void> {
+		return this.deps.ready
+			.then(() => this.manager.startBackgroundChecks())
+			.then(() => this.publish())
+			.catch(() => undefined)
+	}
+
 	/** First check shortly after launch, then on a fixed interval. */
 	start(): void {
 		if (this.cancel.length > 0) return

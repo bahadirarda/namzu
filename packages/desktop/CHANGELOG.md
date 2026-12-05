@@ -1,5 +1,28 @@
 # @namzu/desktop
 
+## 0.8.32
+
+### Patch Changes
+
+- b4ff0f5: The composer's speed choice is now a lightning-bolt button just before the model name, shown only where the model offers a faster speed. It opens Standard, Fast and Ultrafast (where offered) with the cost of each and a check on the one in use. The model menu no longer has a Speed section. The choice still applies to your next message.
+
+  The model menu's rows are as they were before, with the name, its line, the check and the shortcut number and no favourite or hide buttons. Favouriting and hiding a model are now in **Manage models**, which lists the models with a star and a hide button each.
+
+- 24baa67: A turn's plan now shows as one card at the top of the turn: a check for done steps, a spinner on the working step (in its present-tense wording), dashed circles for waiting steps, muted text for all but the working step. The card stays after the turn ends with its final states, and the plan is no longer repeated inside the work block. Nothing to do on upgrade.
+- 32d291f: A slow engine no longer shows the red "Namzu did not answer" banner in Desktop. A request that takes over 30 seconds shows a quiet "Still working on it" notice and is still answered; an engine that says nothing for two minutes is restarted and reconnected by the app, and the conversation continues. On Windows, a settings save waits for its permission checks at most 6 seconds in all (3 per helper program) and no longer re-checks a folder it already could not narrow, and ending a tool's process tree waits at most 5 seconds. Desktop also says plainly when `NAMZU_HOME` was changed in Windows after the app started. No change is needed from callers.
+- Updated dependencies [32d291f]
+  - @namzu/sdk@77.2.1
+
+## 0.8.31
+
+### Patch Changes
+
+- 41e137a: A saved default model whose service is no longer on the computer (for example a Claude sign-in that expired) no longer makes every new or restored conversation show "This model is not set up yet". The conversation opens on the first service that is available, the model label shows the model it really uses, and one line says which sign-in is needed with Sign in and Switch model. No action is needed to keep the old behaviour; sign in again to return to the saved model.
+- 7571c5e: Attaching several files at once works: a file that cannot be attached is named in a note and the others still go through, up to 20 files per message. Large pictures are scaled down instead of refused, and PDF, Word, PowerPoint, Excel and long or older-encoded text files can be attached; the model reads them from a copy saved in the project's `.namzu/attachments` folder.
+- d42da64: Desktop reaches a usable screen much sooner after a restart: the engine's file check is remembered between runs (the full hash still runs after the first screen), the engine starts earlier, saved messages and the last provider list show at once, and a Claude sign-in that has expired on this computer is named as expired instead of "not set up".
+- 5eceb69: A command such as `npm list -g @namzu/cli --depth=0` is no longer stopped as "its program or subcommand is selected at runtime". Lines that only list, show, install or update the CLI's package run as before; a line that can run `namzu send` is still refused.
+- 63ce43b: Settings no longer ask for a confirmation when a switch goes back to the value Namzu ships with (for example Read web pages, Plugins, command line updates, Disable auto mode). Only a move toward the risky side asks. The Use default button now keeps its place beside a switch, so a row no longer grows when a value is saved, and the Desktop app's own switches (system tray, keep awake, metered downloads, hardware acceleration and the rest) have it too.
+
 ## 0.8.30
 
 ### Patch Changes

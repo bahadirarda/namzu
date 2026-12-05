@@ -216,6 +216,7 @@ const api: DesktopApi = {
 	setSidebarSectionCollapsed: (id, collapsed) =>
 		invoke('setSidebarSectionCollapsed', id, collapsed),
 	setSidebarSnapshot: (snapshot) => invoke('setSidebarSnapshot', snapshot),
+	setTranscriptSnapshot: (snapshot) => invoke('setTranscriptSnapshot', snapshot),
 	acknowledgeNotice: (id) => invoke('acknowledgeNotice', id),
 	palUnread: () => invoke('palUnread'),
 	setPalUnread: (id, unread) => invoke('setPalUnread', id, unread),

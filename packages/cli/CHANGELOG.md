@@ -1,5 +1,21 @@
 # @namzu/cli
 
+## 66.3.2
+
+### Patch Changes
+
+- 32d291f: A slow engine no longer shows the red "Namzu did not answer" banner in Desktop. A request that takes over 30 seconds shows a quiet "Still working on it" notice and is still answered; an engine that says nothing for two minutes is restarted and reconnected by the app, and the conversation continues. On Windows, a settings save waits for its permission checks at most 6 seconds in all (3 per helper program) and no longer re-checks a folder it already could not narrow, and ending a tool's process tree waits at most 5 seconds. Desktop also says plainly when `NAMZU_HOME` was changed in Windows after the app started. No change is needed from callers.
+- Updated dependencies [32d291f]
+  - @namzu/sdk@77.2.1
+
+## 66.3.1
+
+### Patch Changes
+
+- 41e137a: A saved default model whose service is no longer on the computer (for example a Claude sign-in that expired) no longer makes every new or restored conversation show "This model is not set up yet". The conversation opens on the first service that is available, the model label shows the model it really uses, and one line says which sign-in is needed with Sign in and Switch model. No action is needed to keep the old behaviour; sign in again to return to the saved model.
+- d42da64: Desktop reaches a usable screen much sooner after a restart: the engine's file check is remembered between runs (the full hash still runs after the first screen), the engine starts earlier, saved messages and the last provider list show at once, and a Claude sign-in that has expired on this computer is named as expired instead of "not set up".
+- 5eceb69: A command such as `npm list -g @namzu/cli --depth=0` is no longer stopped as "its program or subcommand is selected at runtime". Lines that only list, show, install or update the CLI's package run as before; a line that can run `namzu send` is still refused.
+
 ## 66.3.0
 
 ### Minor Changes

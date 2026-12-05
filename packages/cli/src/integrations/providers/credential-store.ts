@@ -987,9 +987,25 @@ export function restrictToOwnerOnce(path: string): void {
 	restrictToOwnerWith(path, true)
 }
 
-function restrictToOwnerWith(path: string, once: boolean): void {
+/** The longest one Windows helper process (icacls, whoami) is waited for by the credential proof. */
+const ACL_PROCESS_TIMEOUT_MS = 10_000
+
+/**
+ * `restrictToOwner` for a caller that must not hold the engine's loop for long (the settings
+ * save): each Windows helper process is waited for at most `processTimeoutMs`. A helper that
+ * does not answer in that time is a transient refusal, exactly as a helper that failed.
+ */
+export function restrictToOwnerBounded(path: string, processTimeoutMs: number): void {
+	restrictToOwnerWith(path, false, processTimeoutMs)
+}
+
+function restrictToOwnerWith(
+	path: string,
+	once: boolean,
+	processTimeoutMs = ACL_PROCESS_TIMEOUT_MS,
+): void {
 	if (platform() === 'win32') {
-		restrictToOwnerWindows(path, once)
+		restrictToOwnerWindows(path, once, processTimeoutMs)
 		return
 	}
 	// POSIX. `openSync` already asked for the mode; a umask cannot loosen it,
@@ -1037,10 +1053,10 @@ export function assertOwnerOnlyMode(mode: number, path: string): void {
  * path gets to answer a security question on our behalf, and on a developer
  * machine `PATH` routinely carries a POSIX toolchain that shadows these names.
  */
-function restrictToOwnerWindows(path: string, once: boolean): void {
+function restrictToOwnerWindows(path: string, once: boolean, processTimeoutMs: number): void {
 	const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
 	// `whoami /user /fo csv /nh` prints  "DOMAIN\user","S-1-5-21-…"
-	const sid = currentUserSid()
+	const sid = currentUserSid(processTimeoutMs)
 	if (!sid) {
 		throw new CredentialStoreError(
 			`could not determine the current account’s security identifier, so the protection of ${path} cannot be established.`,
@@ -1057,7 +1073,7 @@ function restrictToOwnerWindows(path: string, once: boolean): void {
 			try {
 				execFileSync(join(system32, 'icacls.exe'), [...args], {
 					encoding: 'utf8',
-					timeout: 10_000,
+					timeout: processTimeoutMs,
 					stdio: ['ignore', 'pipe', 'ignore'],
 					windowsHide: true,
 				})
@@ -1068,7 +1084,7 @@ function restrictToOwnerWindows(path: string, once: boolean): void {
 				)
 			}
 		},
-		readSddl: () => readAclSddl(path),
+		readSddl: () => readAclSddl(path, processTimeoutMs),
 	})
 }
 
@@ -1217,7 +1233,10 @@ const provenPrivateDirectories = createDirectoryProofCache()
  * SDDL names principals by security identifier, so nothing here depends on
  * the machine's display language.
  */
-export function readAclSddl(path: string): string | null {
+export function readAclSddl(
+	path: string,
+	processTimeoutMs = ACL_PROCESS_TIMEOUT_MS,
+): string | null {
 	if (platform() !== 'win32') return null
 	const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
 	const aclPath = join(tmpdir(), `namzu-acl-${randomBytes(6).toString('hex')}`)
@@ -1227,7 +1246,7 @@ export function readAclSddl(path: string): string | null {
 			[toNamespacedPath(path), '/save', toNamespacedPath(aclPath)],
 			{
 				encoding: 'utf8',
-				timeout: 10_000,
+				timeout: processTimeoutMs,
 				stdio: ['ignore', 'pipe', 'ignore'],
 				windowsHide: true,
 			},
@@ -1241,7 +1260,7 @@ export function readAclSddl(path: string): string | null {
 }
 
 /** The current account's security identifier, or `null` off Windows / on failure. */
-export function currentUserSid(): string | null {
+export function currentUserSid(processTimeoutMs = ACL_PROCESS_TIMEOUT_MS): string | null {
 	if (platform() !== 'win32') return null
 	// The account a process runs as does not change while it runs, and asking costs a Windows
 	// process each time. Only an answer is kept; a failure is asked again.
@@ -1250,7 +1269,7 @@ export function currentUserSid(): string | null {
 	try {
 		const out = execFileSync(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
 			encoding: 'utf8',
-			timeout: 10_000,
+			timeout: processTimeoutMs,
 			stdio: ['ignore', 'pipe', 'ignore'],
 			windowsHide: true,
 		})

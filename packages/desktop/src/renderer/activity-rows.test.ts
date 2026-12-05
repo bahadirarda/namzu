@@ -383,8 +383,9 @@ describe('rendered activity', () => {
 		thread = tool(thread, 'k1', 'task_create', generic)
 		thread = tool(thread, 'k2', 'task_update', generic)
 		const html = render(thread)
-		expect(html).toContain('Plan · 1/2')
-		expect(html.match(/class="tool tool-group plan-row/g)).toHaveLength(1)
+		// The turn's plan is one card (plan-box) at the top of the turn, not a folded row in the activity run (feat/turn-plan-card).
+		expect(html).toContain('aria-label="Plan"')
+		expect(html.match(/class="plan-box"/g)).toHaveLength(1)
 		expect(html).not.toContain('data-tool-call-id="k1"')
 		expect(html).not.toContain('data-tool-call-id="k2"')
 		expect(html).toContain('Ran 2 commands, created a file')

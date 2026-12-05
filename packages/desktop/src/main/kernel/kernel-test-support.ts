@@ -9,7 +9,7 @@ import type { ExpectedKernel } from './facts.js'
 import type { FileSink, KernelFs } from './fs.js'
 import { nodeFs } from './fs.js'
 import type { KernelPublicKey } from './keys.js'
-import { KernelManager } from './manager.js'
+import { KernelManager, type ManagerOptions } from './manager.js'
 import { KernelStore } from './store.js'
 
 /**
@@ -492,6 +492,8 @@ export interface HarnessOptions {
 	platform?: string
 	arch?: string
 	contractRange?: readonly [number, number]
+	/** Extra manager options (hooks that report a choice, the wait before the full pass). */
+	manager?: Partial<ManagerOptions>
 }
 
 export interface Harness {
@@ -542,6 +544,7 @@ export async function makeHarness(options: HarnessOptions = {}): Promise<Harness
 			contractRange: options.contractRange ?? [1, 1],
 			enabled: () => flags.enabled,
 			override: () => flags.override,
+			...options.manager,
 		})
 		return { store, manager }
 	}

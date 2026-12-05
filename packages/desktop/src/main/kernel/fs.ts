@@ -23,7 +23,9 @@ export interface KernelFs {
 	mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
 	readdir(path: string): Promise<string[]>
 	/** Information about the path itself (a link is not followed). Undefined when absent. */
-	stat(path: string): Promise<{ type: 'file' | 'directory' | 'other'; size: number } | undefined>
+	stat(
+		path: string,
+	): Promise<{ type: 'file' | 'directory' | 'other'; size: number; mtimeMs?: number } | undefined>
 	openRead(path: string): AsyncIterable<Uint8Array>
 }
 
@@ -71,6 +73,7 @@ export const nodeFs: KernelFs = {
 			return {
 				type: info.isFile() ? 'file' : info.isDirectory() ? 'directory' : 'other',
 				size: info.size,
+				mtimeMs: info.mtimeMs,
 			}
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined

@@ -33,7 +33,7 @@ import { Document, isMap, isScalar, parseDocument } from 'yaml'
 
 import {
 	CredentialStoreError,
-	restrictToOwner,
+	restrictToOwnerBounded,
 } from '../integrations/providers/credential-store.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import {
@@ -190,7 +190,7 @@ export interface UserConfigWriteIo {
 
 const REAL_IO: UserConfigWriteIo = {
 	platform,
-	restrict: restrictToOwner,
+	restrict: (path) => restrictToOwnerBounded(path, ACL_PROCESS_TIMEOUT_MS),
 	rename: renameSync,
 	makeWritable: (file) => chmodSync(file, 0o666),
 	pause: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
@@ -199,6 +199,17 @@ const REAL_IO: UserConfigWriteIo = {
 /** Windows answers these while another program still holds the file; they pass on their own. */
 const HELD = new Set(['EPERM', 'EACCES', 'EBUSY'])
 const ACL_ATTEMPTS = 3
+/**
+ * A settings save runs on the engine's one loop, so every Windows helper process it starts is
+ * waited for briefly, and all the proofs of one save share a budget. When a machine answers
+ * slowly the save carries on without the proof (it is a preference file) instead of holding the
+ * engine for the sum of every retry.
+ */
+const ACL_PROCESS_TIMEOUT_MS = 3_000
+const ACL_SAVE_BUDGET_MS = 6_000
+/** A folder the machine refused to narrow answers the same for a while; it is not asked again each save. */
+const REFUSED_FOR_MS = 5 * 60_000
+const refusedFolders = new Map<string, number>()
 const RENAME_ATTEMPTS = 6
 
 export type UserConfigWriteProblem = 'in-use' | 'read-only'
@@ -248,13 +259,21 @@ function writeSentence(
  * Returns whether the path was proved private. Secrets never live in this file's own protection:
  * the credential files keep their strict proof in `credential-store`.
  */
-function restrictBestEffort(io: UserConfigWriteIo, path: string): boolean {
+function restrictBestEffort(
+	io: UserConfigWriteIo,
+	path: string,
+	deadline: number = Number.POSITIVE_INFINITY,
+	refusal?: { readonly key: string },
+): boolean {
+	if (refusal && (refusedFolders.get(refusal.key) ?? 0) > Date.now()) return false
 	for (let attempt = 1; ; attempt += 1) {
+		if (Date.now() >= deadline) return false
 		try {
 			io.restrict(path)
 			return true
 		} catch (error) {
 			if (!(error instanceof CredentialStoreError)) throw error
+			if (!error.transient && refusal) refusedFolders.set(refusal.key, Date.now() + REFUSED_FOR_MS)
 			// Windows that did not answer is asked again, briefly; one that answered "other accounts
 			// have access" will answer the same again.
 			if (error.transient && attempt < ACL_ATTEMPTS) {
@@ -347,20 +366,21 @@ export function writePrivateUserConfigWith(
 	}
 	// POSIX 0600 has no ACL meaning on Windows. Narrow the folder and the file where the machine
 	// lets us; where it does not, the setting is still saved (see restrictBestEffort).
-	let narrowed = windows ? restrictBestEffort(io, parent) : true
+	const deadline = Date.now() + ACL_SAVE_BUDGET_MS
+	let narrowed = windows ? restrictBestEffort(io, parent, deadline, { key: parent }) : true
 	// The settings as they were, kept in backups/ before they are replaced.
 	backupStateFile(file, { home: parent })
 	const temp = temporaryNameFor(file)
 	let fd: number | undefined
 	try {
 		fd = openSync(temp, 'wx', 0o600)
-		if (windows) narrowed = restrictBestEffort(io, temp) && narrowed
+		if (windows) narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
 		else io.restrict(temp)
 		writeFileSync(fd, doc.toString())
 		fsyncSync(fd)
 		closeSync(fd)
 		fd = undefined
-		if (windows) narrowed = restrictBestEffort(io, temp) && narrowed
+		if (windows) narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
 		else io.restrict(temp)
 		renameIntoPlace(io, temp, file)
 		if (!narrowed) noteUnprotected(file, doc)

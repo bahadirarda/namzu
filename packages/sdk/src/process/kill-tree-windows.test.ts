@@ -29,6 +29,14 @@ describe('killTree on Windows', () => {
 		expect(execFileSync.mock.calls[0]?.[1]).toEqual(['/pid', '4242', '/t', '/f'])
 	})
 
+	it('never waits on taskkill without a limit, so a stuck one cannot freeze the engine', () => {
+		onWindows()
+		killTree({ pid: 4242 } as ReturnType<typeof spawn>, 'SIGTERM')
+		const options = execFileSync.mock.calls[0]?.[2] as { timeout?: number }
+		expect(options.timeout).toBeGreaterThan(0)
+		expect(options.timeout).toBeLessThanOrEqual(10_000)
+	})
+
 	it('first ends what a Git Bash command forked, found by the tag in its environment', () => {
 		onWindows()
 		const child = { pid: 4242 } as ReturnType<typeof spawn>

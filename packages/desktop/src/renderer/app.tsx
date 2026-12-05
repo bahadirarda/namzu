@@ -210,10 +210,12 @@ import {
 	effortToSend,
 	followsPalModel,
 	isUnchosen,
+	replacedModelNotice,
 	resolveAutoRouting,
 	resolveComposerModelChoice,
 	staleEffort,
 } from './model-choice.js'
+import { ModelReplacedNotice } from './model-replaced-notice.js'
 import { NavigationRail, ScheduledSidebarRow, SidebarFoot } from './navigation-rail.js'
 import {
 	type NewTabActionId,
@@ -306,6 +308,7 @@ import { RecordingReview } from './record-review.js'
 import { RenameConversationDialog } from './rename-conversation-dialog.js'
 import { createReplaceHold } from './replace-hold.js'
 import { RestoreSkeleton } from './restore-skeleton.js'
+import { RestoreTranscript } from './restore-transcript.js'
 import { retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
@@ -931,6 +934,16 @@ export function App({
 		selected: null,
 	})
 	const [providerOwner, setProviderOwner] = useState('')
+	// A provider the engine's live answer no longer has: named, so it does not just vanish from the list.
+	const providerDropNotice = providers.dropped?.length
+		? providers.dropped
+				.map((row) =>
+					row.reason
+						? `${row.reason}. ${row.label} is not available until you sign in again.`
+						: `${row.label} is not available on this computer right now.`,
+				)
+				.join(' ')
+		: undefined
 	const providerKey = JSON.stringify([projectId, sessionId])
 	const providerReadOwner = useRef(providerKey)
 	providerReadOwner.current = providerKey
@@ -1849,9 +1862,15 @@ export function App({
 		[sessionPanelOpen, palConversation, thread.messages],
 	)
 	const providerReady = providerOwner === providerKey
+	// Until the engine has answered, the list kept from the last run is shown, marked as being checked.
+	// Nothing is sent from it: a send waits for `providerReady`, which only the live answer sets.
+	const keptProviders = useMemo<ProviderView | undefined>(
+		() => (seed?.providers ? { ...seed.providers, checking: true } : undefined),
+		[seed],
+	)
 	const activeProviders: ProviderView = providerReady
 		? providers
-		: { available: [], selected: null }
+		: (keptProviders ?? { available: [], selected: null })
 	const harnessView = harnessState?.owner === providerKey ? harnessState.view : undefined
 	const permissionEngine = pal
 		? 'namzu'
@@ -2207,6 +2226,11 @@ export function App({
 	})
 	const composerModel =
 		choice.provider && choice.model ? { provider: choice.provider, model: choice.model } : undefined
+	const [replacedDismissed, setReplacedDismissed] = useState('')
+	const replacedNotice =
+		providerReady && !pal && permissionEngine === 'namzu'
+			? replacedModelNotice(activeProviders, savedSettings.value.choice, choice)
+			: undefined
 	const autoRouting = resolveAutoRouting({
 		providers: activeProviders,
 		saved: savedSettings.value.autoRouting,
@@ -2931,16 +2955,27 @@ export function App({
 				upsertConversation(event.view)
 				return
 			}
+			if (event.kind === 'home-notice') {
+				notify(event.text, { tone: 'warning', timeoutMs: 0 })
+				return
+			}
 			if (event.kind === 'project-request-timeout') {
-				if (activeProjectId.current === event.projectId) {
-					const id = event.projectId
-					const notice = notify(`The engine for “${event.projectName}” did not answer.`, {
-						tone: 'error',
-						action: { label: 'Restart engine', onClick: () => restartProject(id) },
-						onClose: () => engineTimeoutNotices.current.delete(id),
-					})
-					engineTimeoutNotices.current.set(id, notice)
+				const shown = engineTimeoutNotices.current.get(event.projectId)
+				if (event.state === 'slow') {
+					// Quiet: nothing failed. Namzu is still waiting for its engine and carries on by itself.
+					if (!shown && activeProjectId.current === event.projectId) {
+						const id = event.projectId
+						const notice = notify('Still working on it. This is taking longer than usual.', {
+							tone: 'neutral',
+							timeoutMs: 0,
+							onClose: () => engineTimeoutNotices.current.delete(id),
+						})
+						engineTimeoutNotices.current.set(id, notice)
+					}
+					return
 				}
+				if (shown) dismissNotice(shown)
+				engineTimeoutNotices.current.delete(event.projectId)
 				return
 			}
 			if (event.kind === 'connection') {
@@ -2958,6 +2993,15 @@ export function App({
 				if (event.project.lost) {
 					updateProject(event.project)
 					return
+				}
+				// A conversation that could not be opened while its engine was away is opened again now
+				// that the engine is back, as if the person had pressed Retry setup.
+				if (event.project.status === 'ready' && missingActivation.current !== null) {
+					activation.current = null
+					missingActivation.current = null
+					setCatalogueReady(false)
+					setError('')
+					setTabRestoreAttempt((attempt) => attempt + 1)
 				}
 				const ids = new Set(
 					catalogueRows.current.conversations
@@ -3139,7 +3183,6 @@ export function App({
 		upsertConversation,
 		attached.reload,
 		api,
-		restartProject,
 		invalidateComputerInput,
 		showError,
 		setLimitsView,
@@ -4284,6 +4327,9 @@ export function App({
 				setRestoringTabs(false)
 				return
 			}
+			// Its engine dropped or is being restarted: the conversation is not missing, its project is
+			// away. Nothing is said and nothing is latched; the way back (a ready project) opens it.
+			if (savedOwner && (savedOwner.lost || savedOwner.reconnecting)) return
 			if (loading || operations.current.size > 0) return
 			if (missingActivation.current === target) return
 			// Its project is connected but its list has not been answered yet (a refused first read is
@@ -6418,7 +6464,7 @@ export function App({
 			(!capabilities || (speedTiers && !speedTiers.some(({ tier }) => tier === settings.speed)))
 		)
 			throw new Error(
-				'This speed is unavailable for the selected model. Choose Standard speed or wait for model settings.',
+				'This speed is unavailable for the selected model. Choose Standard from the lightning-bolt menu, or wait for model settings.',
 			)
 		const options = {
 			...settings,
@@ -7981,6 +8027,37 @@ export function App({
 		rememberSidebar({ snapshot: value })
 		void api.setSidebarSnapshot?.(value).catch(() => undefined)
 	}, [snapshotText, api])
+	// The last messages of the conversation in front are kept for the next start's first screen,
+	// once a reply has settled: the saved picture is drawn while the engine is still connecting.
+	useEffect(() => {
+		if (
+			!api?.setTranscriptSnapshot ||
+			!sessionId ||
+			!project ||
+			palConversation ||
+			historyPending ||
+			restoringTabs ||
+			thread.running ||
+			thread.messages.length === 0
+		)
+			return
+		const timer = setTimeout(() => {
+			const messages = thread.messages
+				.filter((message) => message.text)
+				.map((message) => ({ role: message.role, text: message.text }))
+			if (messages.length === 0) return
+			void api
+				.setTranscriptSnapshot?.({
+					v: 1,
+					sessionId,
+					projectId: project.id,
+					savedAt: Date.now(),
+					messages,
+				})
+				.catch(() => undefined)
+		}, 1500)
+		return () => clearTimeout(timer)
+	}, [api, sessionId, project, palConversation, historyPending, restoringTabs, thread])
 	useEffect(() => rememberSidebar({ projects: projectRecords }), [projectRecords])
 	// A remembered row that is clicked before its project has connected opens once the project
 	// lists it, or says so if it turns out not to be there. A remembered Pal waits the same way.
@@ -8932,6 +9009,14 @@ export function App({
 					/>
 				)}
 
+				{replacedNotice && !error && replacedDismissed !== replacedNotice.text && (
+					<ModelReplacedNotice
+						text={replacedNotice.text}
+						onSignIn={() => openSettings('models', 'models')}
+						onSwitch={() => openSettings('models', 'models')}
+						onDismiss={() => setReplacedDismissed(replacedNotice.text)}
+					/>
+				)}
 				{/* A trust dialog for the folder is the explanation; the banner behind it would repeat it. */}
 				{!folderAccess &&
 					!project?.missing &&
@@ -9046,7 +9131,11 @@ export function App({
 						}
 					/>
 				) : restoreHold ? (
-					<RestoreSkeleton />
+					seed?.transcript && seed.transcript.sessionId === group.activeTabId ? (
+						<RestoreTranscript snapshot={seed.transcript} />
+					) : (
+						<RestoreSkeleton />
+					)
 				) : !project && !projectsLoaded ? (
 					// The list has not been read yet: not knowing is not the same as having none.
 					<div className="welcome" aria-busy="true" />
@@ -9193,6 +9282,12 @@ export function App({
 							{historyDisplay?.sessionId === sessionId && historyDisplay.saved && (
 								<output className="notice conversation-refresh">
 									{historyDisplay.refreshing ? 'Updating conversation…' : 'Saved messages'}
+								</output>
+							)}
+							{providerDropNotice && (
+								<output className="notice" data-provider-dropped="true">
+									{providerDropNotice} Choose another model, or sign in again in Settings, under
+									Models.
 								</output>
 							)}
 							<div
