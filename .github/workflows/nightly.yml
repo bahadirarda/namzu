@@ -45,7 +45,9 @@ jobs:
       - name: Build the packages
         run: pnpm -r build
       - name: Test
-        run: pnpm -r --no-sort test
+        # `!{.}` drops the workspace root, whose own `test` script is `pnpm -r test`
+        # and would run the whole suite a second time.
+        run: pnpm -r --no-sort --filter '!{.}' test
 
   sdk-coverage:
     name: SDK coverage and process tests
