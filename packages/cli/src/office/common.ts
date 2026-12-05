@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 
@@ -23,8 +23,20 @@ export function readSpec(path: string): unknown {
 /** Write through a sibling file and a rename, so a failed run never leaves half a document. */
 export function writeAtomic(path: string, data: Uint8Array): void {
 	const tmp = join(dirname(path), `.${Math.random().toString(36).slice(2)}.tmp`)
-	writeFileSync(tmp, data)
-	renameSync(tmp, path)
+	try {
+		writeFileSync(tmp, data)
+		renameSync(tmp, path)
+	} catch (e) {
+		rmSync(tmp, { force: true })
+		const code = (e as NodeJS.ErrnoException).code
+		if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+			throw new OfficeError(
+				`The file ${path} cannot be changed right now. It may be open in another program: close it and try again.`,
+			)
+		}
+		if (code === 'ENOENT') throw new OfficeError(`The folder for ${path} does not exist.`)
+		throw e
+	}
 }
 
 export async function openZip(path: string): Promise<JSZip> {
@@ -139,6 +151,11 @@ export function say(line: string): void {
 
 /** Run an entry point: print a plain failure instead of a stack, and exit 1. */
 export async function run(main: () => Promise<void>): Promise<void> {
+	// A reader that stops early (`... read f.docx | head`) closes the pipe: end quietly, no stack.
+	process.stdout.on('error', (e: NodeJS.ErrnoException) => {
+		if (e.code === 'EPIPE') process.exit(0)
+		throw e
+	})
 	try {
 		await main()
 	} catch (e) {

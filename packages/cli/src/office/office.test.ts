@@ -14,6 +14,14 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
+describe('writing a file', () => {
+	it('says plainly when the folder is missing, and leaves nothing behind', () => {
+		expect(() => writeAtomic(join(dir, 'nope', 'a.docx'), new Uint8Array([1]))).toThrow(
+			/folder for .* does not exist/,
+		)
+	})
+})
+
 describe('a Word file', () => {
 	it('is made, read back, edited in place and checked', async () => {
 		const path = join(dir, 'a.docx')
@@ -36,6 +44,16 @@ describe('a Word file', () => {
 		expect(await checkWord(path)).toMatch(/^ok: .*1 tables/)
 	})
 
+	it('makes the title as large as asked, and refuses a size nobody could read', async () => {
+		const { default: JSZip } = await import('jszip')
+		const zip = await JSZip.loadAsync(
+			await buildWord({ title: 'Büyük', titleSize: 40, blocks: [] }),
+		)
+		const xml = await zip.file('word/document.xml')?.async('string')
+		expect(xml).toMatch(/<w:sz w:val="80"\/>/)
+		await expect(buildWord({ title: 'x', titleSize: 3, blocks: [] })).rejects.toThrow(/titleSize/)
+	})
+
 	it('refuses a table whose rows differ in width, in plain words', async () => {
 		await expect(
 			buildWord({ blocks: [{ type: 'table', header: ['A', 'B'], rows: [['1']] }] }),
@@ -50,6 +68,14 @@ describe('a Word file', () => {
 })
 
 describe('a spreadsheet', () => {
+	it('asks Excel to work the formulas out when the file is opened', async () => {
+		const { default: JSZip } = await import('jszip')
+		const zip = await JSZip.loadAsync(
+			await buildSheet({ sheets: [{ name: 'A', rows: [[1, 2, '=A1+B1']] }] }),
+		)
+		expect(await zip.file('xl/workbook.xml')?.async('string')).toMatch(/fullCalcOnLoad="1"/)
+	})
+
 	it('keeps formulas, changes one cell and checks references', async () => {
 		const path = join(dir, 'a.xlsx')
 		writeAtomic(

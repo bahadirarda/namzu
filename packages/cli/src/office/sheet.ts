@@ -69,6 +69,7 @@ function toCell(v: Cell): ExcelJS.CellValue {
 export async function buildSheet(specInput: unknown): Promise<Uint8Array> {
 	const spec = validate(specInput)
 	const wb = new ExcelJS.Workbook()
+	wb.calcProperties.fullCalcOnLoad = true
 	wb.creator = 'Namzu'
 	for (const s of spec.sheets) {
 		const ws = wb.addWorksheet(s.name)

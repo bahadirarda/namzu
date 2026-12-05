@@ -7,9 +7,23 @@ invocation: both
 # Writing a document
 
 Markdown is the default document here: Desktop shows it beside the conversation
-as a page, with an outline. When the person asks for Word, Excel or PowerPoint,
-make that real file on this machine with the helpers below. Write the file,
-then say in one reply what you made.
+as a page. For Word, Excel or PowerPoint make the real file with the helpers
+below, then say in one reply what you made.
+
+**For Word, Excel or PowerPoint, make exactly three calls.**
+
+1. `bash`, with only `echo "$NAMZU_SCRATCH"` in it: the real scratch path. The
+   `write` tool and the helper need it spelled out, never the variable.
+2. `write`, the description file in that folder (never a heredoc inside `bash`:
+   a command that writes a file and runs a program in one line is refused).
+3. `bash`, one command that only runs the helper by plain absolute paths:
+   `node /abs/path/word.mjs make /scratch/desc.json /project/name.docx`.
+
+Never run `ls`, `cat`, `find` or `which`, and never look at the helpers' folder
+or code: it is outside the project, so a call that names it as a folder is
+refused, while running a helper with `node` is allowed. After any refusal, make
+the three calls again at once. Never build the file by hand (no zip, XML or
+Python) and never ask the person to start the session differently.
 
 ## Which file
 
@@ -17,24 +31,22 @@ then say in one reply what you made.
 - **A PDF:** use the `pdf` skill. Write and read back the Markdown first when
   the content is yours to write.
 - **Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`):** make the real file
-  with the helpers in "Office files" below. They need nothing installed: they
-  run on the Node this program already runs on. Never install anything, never
-  give a Markdown or CSV file a `.docx`, `.xlsx` or `.pptx` name, and never
-  tell the person to download, convert or install something to get the file.
+  with the helpers in "Office files" below; they need nothing installed. Never
+  install anything, never give a Markdown or CSV file a `.docx`, `.xlsx` or
+  `.pptx` name, and never tell the person to download, convert or install.
 - Ask only when the person did not say which they want, in one short question
-  ("Word or a PDF?"); write the Markdown meanwhile if the choice does not
-  change it.
+  ("Word or a PDF?"); write the Markdown meanwhile.
 
 ## Office files
 
 The helpers are three files in `dist/office` of this program's folder. The
 folder of this skill is two levels below it: `<skill folder>/../../dist/office/`
-(the load result names the skill folder). Run them in the `bash` tool with
-`node`; if `node` is not found, try `node.exe`, and if that fails too say in one
-plain sentence that this machine cannot make the file right now and offer the
-Markdown. Each takes a command and prints one line starting `ok:` when the file
-opens, or one plain sentence saying what is wrong (fix the description and run
-again; never hand over a file without an `ok:`).
+(the load result names the skill folder). Run them with `node`; only if that run
+says `node` is not found, try `node.exe`, and if that fails too say in one plain
+sentence that this machine cannot make the file right now and offer the
+Markdown. Each prints one line starting `ok:` when the file opens, or one plain
+sentence saying what is wrong (fix the description and run again; never hand
+over a file without an `ok:`).
 
 | Format | Helper | Commands |
 |---|---|---|
@@ -42,10 +54,11 @@ again; never hand over a file without an `ok:`).
 | Excel | `sheet.mjs` | `make desc.json out.xlsx`, `read f.xlsx`, `set f.xlsx "Sheet!B4" value`, `check f.xlsx` |
 | PowerPoint | `slides.mjs` | `make desc.json out.pptx`, `read f.pptx`, `replace f.pptx "old" "new"`, `check f.pptx` |
 
-Write the description (`desc.json`) in the session's scratch folder, never in
-the project. Its shape:
+Write the description (`desc.json`) in the session's scratch folder, never in the
+project; the finished Office file itself goes in the project folder, never in
+scratch. The description's shape:
 
-- **Word:** `{"title", "subtitle", "blocks": [...]}` where a block is
+- **Word:** `{"title", "titleSize" (points, to make the title larger or smaller), "subtitle", "blocks": [...]}` where a block is
   `{"type":"heading","level":1,"text"}`, `{"type":"paragraph","text"}`,
   `{"type":"bullets","items":[...]}`, `{"type":"numbered","items":[...]}`,
   `{"type":"table","header":[...],"rows":[[...]]}` or `{"type":"pagebreak"}`.
@@ -63,21 +76,18 @@ the project. Its shape:
 Steps for an Office file:
 
 1. Follow steps 1 to 3 below (who it is for, the name, the folder), with the
-   right extension. Save the file in the project folder itself unless the
-   project already has a documents folder; with no project, the folder this
-   conversation works in.
-2. Write `desc.json`, run `make`, and read the `ok:` line. If it is an error
-   sentence, fix the description and run `make` again; do this up to three
-   times before telling the person plainly what blocked it.
-3. Run `read` on the new file once and check the content is what you meant
-   (numbers, names, order). For a spreadsheet, check that every total is a
-   formula.
-4. **Changing a file later is a change to the same file**, in the same place and
-   under the same name, never a copy. For a small wording change use `replace`
-   (or `set` for a cell). For a bigger change, `read` the file, write the new
-   description, and `make` over the same path: tell the person if something
-   they edited by hand outside this conversation would be lost, and ask first
-   if the file is newer than your last change.
+   right extension. Save the file in the project folder itself unless it
+   already has a documents folder; with no project, in the conversation's folder.
+2. Write `desc.json`, run `make`, read the `ok:` line. On an error sentence fix
+   the description and run `make` again, up to three times, then say plainly
+   what blocked it.
+3. Run `read` on the new file once and check the content (numbers, names,
+   order). In a spreadsheet, every total must be a formula.
+4. **Changing a file later is a change to the same file**, same place and name,
+   never a copy. For a small wording change use `replace` (or `set` for a cell).
+   For a bigger one, `read` the file, write the new description and `make` over
+   the same path; ask first if the file is newer than your last change, since
+   hand edits made outside this conversation would be lost.
 
 ## Steps
 

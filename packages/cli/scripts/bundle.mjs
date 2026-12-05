@@ -122,7 +122,7 @@ for (const path of Object.keys(result.metafile.outputs)) {
 // self-contained files, one per format, so a machine with no extra installs can make a Word,
 // spreadsheet or slide file with the Node the engine already runs on. Their libraries are bundled
 // in; nothing here is resolved from node_modules at run time.
-await build({
+const officeResult = await build({
 	entryPoints: {
 		word: join(srcDir, 'office/entry-word.ts'),
 		sheet: join(srcDir, 'office/entry-sheet.ts'),
@@ -135,6 +135,7 @@ await build({
 	platform: 'node',
 	target: 'node22',
 	minify: true,
+	metafile: true,
 	logLevel: 'warning',
 	absWorkingDir: pkgDir,
 	banner: {
@@ -142,6 +143,29 @@ await build({
 	},
 	tsconfig: join(pkgDir, 'tsconfig.json'),
 })
+// The helpers carry other people's code inside them, so their licence texts travel with them.
+{
+	const packages = new Map()
+	for (const input of Object.keys(officeResult.metafile.inputs)) {
+		const at = input.lastIndexOf('node_modules/')
+		if (at < 0) continue
+		const rest = input.slice(at + 'node_modules/'.length).split('/')
+		const name = rest[0]?.startsWith('@') ? `${rest[0]}/${rest[1]}` : rest[0]
+		if (!name || packages.has(name)) continue
+		packages.set(name, join(pkgDir, input.slice(0, at), 'node_modules', name))
+	}
+	let notices = 'Third-party code bundled into the document helpers (word.mjs, sheet.mjs, slides.mjs).\n'
+	for (const [name, dir] of [...packages].sort(([a], [b]) => a.localeCompare(b))) {
+		let info = {}
+		try {
+			info = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+		} catch {}
+		const licenseFile = readdirSync(dir).find((f) => /^(licen[cs]e|copying)(\.|$)/i.test(f))
+		const text = licenseFile ? readFileSync(join(dir, licenseFile), 'utf8').trim() : ''
+		notices += `\n----\n${name}@${info.version ?? '?'} (${typeof info.license === 'string' ? info.license : 'see package'})\n${text}\n`
+	}
+	writeFileSync(join(outDir, 'office', 'THIRD-PARTY-NOTICES.txt'), notices)
+}
 mkdirSync(outDir, { recursive: true })
 const files = Object.keys(result.metafile.outputs).filter((p) => p.endsWith('.js')).length
 process.stdout.write(`bundled ${files} files (${rewritten} resolve their dist root)\n`)

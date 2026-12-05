@@ -295,6 +295,7 @@ describe('the built-in skills', () => {
 			'save_skill',
 			'skill',
 			'bash',
+			'write',
 			'web_search',
 			'web_fetch',
 			'wait_for_task',

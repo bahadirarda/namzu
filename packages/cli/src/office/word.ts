@@ -34,6 +34,8 @@ type Block =
 interface WordSpec {
 	title?: string
 	subtitle?: string
+	/** Size of the title in points (8 to 96); the style's own size when absent. */
+	titleSize?: number
 	font?: string
 	blocks: Block[]
 }
@@ -71,6 +73,12 @@ function validate(spec: unknown): WordSpec {
 	if (!s || typeof s !== 'object' || !Array.isArray(s.blocks)) {
 		throw new OfficeError('The description needs a "blocks" list.')
 	}
+	if (
+		s.titleSize !== undefined &&
+		(typeof s.titleSize !== 'number' || !(s.titleSize >= 8 && s.titleSize <= 96))
+	) {
+		throw new OfficeError('"titleSize" is a size in points between 8 and 96.')
+	}
 	for (const [i, b] of s.blocks.entries()) {
 		const type = (b as { type?: string })?.type
 		if (
@@ -97,7 +105,15 @@ export async function buildWord(specInput: unknown): Promise<Uint8Array> {
 	const children: (Paragraph | Table)[] = []
 	let listNo = 0
 	if (spec.title) {
-		children.push(new Paragraph({ heading: HeadingLevel.TITLE, children: runs(spec.title) }))
+		children.push(
+			new Paragraph({
+				heading: HeadingLevel.TITLE,
+				children: runs(
+					spec.title,
+					spec.titleSize ? { size: Math.round(spec.titleSize * 2), bold: true } : {},
+				),
+			}),
+		)
 	}
 	if (spec.subtitle) {
 		children.push(new Paragraph({ children: runs(spec.subtitle, {}), spacing: { after: 200 } }))

@@ -3,6 +3,7 @@
 ## 2026-12-06
 
 - **Update** [Built-in skills](cli/skills.md): the `document` skill makes real Word, Excel and PowerPoint files with bundled helpers that need nothing installed, checks each file, and edits the same file on later requests; loading a skill no longer asks, and a skill card in Desktop reads "Let Namzu use the “document” skill?". `.changeset/document-office-files.md`.
+- **Update** [Built-in skills](cli/skills.md): the Word helper takes a title size, spreadsheets are marked to be worked out when opened, a file open in another program is named plainly, a reader that closes the pipe early ends the helper quietly, and the bundled libraries' licence texts ship beside the helpers.
 
 ## 2026-12-05
 
