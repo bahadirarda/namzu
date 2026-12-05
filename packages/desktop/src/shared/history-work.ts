@@ -1,6 +1,7 @@
 import type { ToolCallView, ToolFacts } from '@namzu/sdk'
 import { type TurnOutcomeSummary, readOutcomeSummary } from './outcome-protocol.js'
 import {
+	type ProjectedToolCall,
 	type ThreadState,
 	type ThreadUsage,
 	type TimelineEntry,
@@ -26,6 +27,8 @@ export interface HistoryTurn {
 	status: 'completed' | 'failed' | 'cancelled' | 'paused' | 'interrupted'
 	/** A symbolic runtime classification, never provider/error/guardrail prose. */
 	reason?: string
+	/** Display text from the saved failure. */
+	error?: string
 	/** Recorded runtime duration; not the desktop host's admission clock. */
 	durationMs?: number
 	startedAt?: number
@@ -43,6 +46,7 @@ export interface HistoryTool {
 	presentation?: ToolCallView
 	/** What the call did, as fields; a command's output text is not kept. */
 	facts?: ToolFacts
+	attachments?: ProjectedToolCall['attachments']
 	durationMs?: number
 	detailUnavailable?: true
 	hosted?: true
@@ -212,6 +216,8 @@ function publicView(value: unknown): ToolCallView | undefined {
 	} else return undefined
 	return bytes(JSON.stringify(view)) <= 32 * 1024 ? view : undefined
 }
+
+export const unfinishedReply = 'This reply could not finish.'
 
 /**
  * Restore display receipts only. Live projections win; no permission, retry,
@@ -404,6 +410,9 @@ export function restoreHistoryWork(
 						: 'completed',
 			view,
 			...(facts ? { facts } : {}),
+			...(Array.isArray(tool.attachments) && tool.attachments.length
+				? { attachments: tool.attachments.slice(0, 4) }
+				: {}),
 			...(tool.outputClipped === true ? { outputClipped: true as const } : {}),
 			...(unsaved ? { detailUnavailable: true as const } : {}),
 			...(count(tool.durationMs) ? { durationMs: tool.durationMs } : {}),
@@ -431,7 +440,9 @@ export function restoreHistoryWork(
 		if (!saved) continue
 		const reason =
 			saved.status === 'failed'
-				? 'error'
+				? saved.reason === 'abandoned'
+					? 'abandoned'
+					: 'error'
 				: saved.status === 'cancelled'
 					? 'cancelled'
 					: saved.status === 'paused'
@@ -442,9 +453,14 @@ export function restoreHistoryWork(
 								? saved.reason
 								: undefined
 		const outcome = readOutcomeSummary(saved.outcome)
+		const error =
+			(saved.status === 'failed' || saved.status === 'paused') && typeof saved.error === 'string'
+				? saved.error.slice(0, 4000).trim()
+				: undefined
 		turnStates[turn] = {
 			turnId,
 			...(reason ? { stopReason: reason, reason } : {}),
+			...(error || saved.status === 'failed' ? { error: error || unfinishedReply } : {}),
 			...(outcome ? { outcome } : {}),
 			...(count(saved.durationMs) ? { recordedDurationMs: saved.durationMs } : {}),
 			...(journalTime(saved.startedAt) ? { startedTime: journalTime(saved.startedAt) } : {}),
@@ -461,6 +477,7 @@ export function restoreHistoryWork(
 		permissions: [],
 		stopReason: last?.stopReason,
 		reason: last?.reason,
+		error: last?.reason === 'abandoned' ? undefined : last?.error,
 		partial: restored.partial,
 		historyWorkPartial: work.partial,
 	}

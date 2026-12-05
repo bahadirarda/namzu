@@ -1,5 +1,58 @@
 # @namzu/desktop
 
+## 0.8.25
+
+### Patch Changes
+
+- 5f76bfe: Browser-window approval now distinguishes a question Desktop could not show from a person's refusal. The assistant points to the browser-window approval card and can retry the request on a later turn.
+- 5f76bfe: Browser actions return the type and message of a pending page dialog so the model can answer it directly. Action effects report input dispatch, navigation commits and whether the page is paused, quiet or still changing.
+- 036a558: After you allow clicking and typing in an open browser window, Namzu now acts in that window by computer use when its browser tool is not attached to it, instead of refusing and sending you to Settings. Loading the browser tools no longer loses which window you meant. The grant is now per window (the approval card names it) rather than per browser. `createComputerUseTool` gains an optional `browserAttachedToWindow` check; when a host reports the browser tool is attached to that window, the tool points to the browser tool. No action is required to upgrade.
+- 5f76bfe: Restore keyboard focus after a permission card closes so typing can resume in the message box.
+- 5f76bfe: Fix Browser pane reads timing out after Hand back when you navigated to a new page during Take over. Popups opened while you have control stay yours. The driver can initialize new child frames as soon as they are announced.
+- 5f76bfe: Restore the Browser tabs you opened in each conversation. Tab titles, addresses and the selected tab return on restart, and each page loads when you activate it.
+- 5f76bfe: Fix page clicks and navigation stalling after Take over in the Browser pane. Empty tabs now prompt you to enter an address.
+- 381864a: Open the engine’s command line in a new terminal tab from an existing conversation, even while a reply is running. The model picker explains when CLI is unavailable.
+- 5f76bfe: Add named custom model endpoints to Desktop and the CLI settings. Save an endpoint and choose its models from the picker. Desktop can check the connection and stores the credential privately. The HTTP driver can disable redirects and omit remote error details for private endpoints.
+- 5f76bfe: Show the running Namzu engine version in Settings > Updates so it matches About. If the running engine version is unknown, Updates still shows where the engine came from.
+- 5f76bfe: Edit and save project text files in the Files pane. When a file changes on disk, choose whether to reload it, overwrite that revision, or keep the unsaved draft.
+- 381864a: Keep failed replies readable in Desktop after reopening a conversation, reconnecting, or sending another message. Restore the saved error when available and show a plain fallback when the journal has no message.
+- 5f76bfe: Bring the most recently focused available workspace window forward on another launch. Save sidebar and view state and window bounds when the system signals logoff or shutdown, so the next launch can restore interface choices.
+- 5f76bfe: Improve Default light syntax contrast in diffs, file views, reply code blocks and the Settings sample. Give finished activity times the same size and readable muted colour as their sentence.
+- 5f76bfe: Attach selected lines from Files or Changes to a message. Open the range from the chip or send it as a quoted excerpt.
+- 5f76bfe: Show what Desktop is waiting on after a tool finishes. The activity line names model replies and computer helper startup, and calls out steps that are still running after one minute. Desktop explains when a model reply times out.
+- 5f76bfe: Run Desktop end-to-end tests directly on macOS and report launcher errors. Show macOS shortcut names and use Command for the command palette, sidebar and dictation so Control-based text editing works in the message box. Installer staging rejects targets other than Windows x64 before writing files.
+- 5f76bfe: Authorize HTTP tool servers from Desktop Settings. Failed rows offer a connection test and retry, and signed-in rows let you remove the saved authorization. Project and plugin servers still require approval before these actions are available.
+- 5f76bfe: Pick a model in Desktop while a reply runs. The pick is saved for the next message and stays visible if the engine cannot apply it. The model settings response now advertises supported speed tiers and their cost, so Desktop can offer them before you send.
+- 5f76bfe: Reopen recently closed conversation tabs after a restart. Rename conversations on external engines with a title saved in Desktop.
+- 5f76bfe: Desktop can redo an undone reply while its saved file versions are available and the files have stayed as Undo left them. The Rewind menu on a prompt can restore covered files, fork the conversation from before that prompt, or do both. Update the Desktop app and its CLI together to see these controls.
+- f9c3f5f: Scheduled tasks run while Namzu Desktop is open, including in the tray. The schedule service is optional and can run tasks while Desktop is closed. Task proposals in Desktop can open their confirmation card without waiting for provider discovery again.
+- 5f76bfe: Find older and archived conversations by title or indexed content, open archived history in read-only mode, and page through the Archived view. Permanently delete an idle archived conversation and its saved session data from that view while keeping project files and worktrees intact.
+- 5f76bfe: Open each Desktop Settings section at the top when switching sections. Search results still scroll to the matching setting.
+- 5f76bfe: Filter Recents across projects and select multiple conversations to pin, archive, or restore. A batch archive reports skipped conversations and offers one Undo.
+- e8bcc00: A reply that Namzu's engine ends as stopped while nobody pressed Stop no longer reads "Stopped." with no answer. Desktop shows "Namzu stopped this reply by itself; nothing you did caused it", keeps the conversation, and records an `unasked-stop` diagnostic; "Stopped." stays for a stop you, the working pill, your voice or Send now asked for. The SDK writes an error line to the log when an approval request fails and so stops a turn, so such a stop has a named cause. Nothing a caller does has to change.
+- 5f76bfe: Expand completed searches to open a sample of matching files. Tool result images can be opened, copied and retried from their rows. SDK hosts can use the optional search sample and image descriptors on completed tool calls when they want to show these result views.
+- 5f76bfe: Find scheduled tasks and marketplace plugins regardless of case, accents and Turkish I variants.
+- 85d7ff4: After quitting and opening Namzu the chosen model stays usable: when the engine says a provider is not configured, Desktop asks it once to look for credentials again before showing the "not set up" banner, and a sign-in that could not be read is named as such.
+- Updated dependencies [717f6bf]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [036a558]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [e8bcc00]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+- Updated dependencies [5f76bfe]
+  - @namzu/sdk@77.0.0
+  - @namzu/computer-use@4.9.0
+
 ## 0.8.24
 
 ### Patch Changes

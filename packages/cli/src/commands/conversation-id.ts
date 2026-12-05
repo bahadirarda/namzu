@@ -1,5 +1,9 @@
 import { type SessionId, isEntityId } from '@namzu/sdk'
 
+/** The shape of a whole conversation id, in either case. */
+export const FULL_CONVERSATION_ID =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 
 /** Parse an explicit conversation address before looking up its files. */

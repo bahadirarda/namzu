@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
+import { unfinishedReply } from '../shared/history-work.js'
 import { type ThreadState, type TimelineEntry, threadPhase } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import {
@@ -16,7 +17,7 @@ import {
 	type DelegationActions,
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
-import { providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
+import { describeFailure, providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs } from './output-card.js'
@@ -57,6 +58,7 @@ import {
 	liveStep,
 	liveStepMs,
 	narrationBeingWritten,
+	slowStepLabel,
 	transcriptEntryKey,
 	turnActiveMs,
 	turnActivityLabel,
@@ -66,6 +68,7 @@ import {
 import { attentionFlags, turnAttention } from './turn-attention.js'
 import { type TurnChanges, turnChanges, turnUndo } from './turn-changes.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
+import { TurnRecovery } from './turn-recovery.js'
 import { TurnResultLine } from './turn-result-line.js'
 import { turnResultModel } from './turn-result-model.js'
 import { Button } from './ui/button.js'
@@ -479,7 +482,7 @@ function TurnActivity({
 	const step = liveLine ? liveStep(thread, entries) : undefined
 	// A finished turn's line says what the work was, then the time apart from it.
 	const fold = ownsTurnSummary && !live && !liveLine ? foldParts(thread, turn) : undefined
-	const label = liveLine
+	const baseLabel = liveLine
 		? (step?.label ?? stage?.text ?? 'Working')
 		: ownsTurnSummary
 			? live
@@ -502,6 +505,7 @@ function TurnActivity({
 	const elapsed = activeMs === undefined ? undefined : elapsedLabel(activeMs)
 	// The step on its own clock, beside the total; a wait for the person has none.
 	const stepMs = liveLine && step?.state !== 'waiting' ? liveStepMs(thread, now) : undefined
+	const label = slowStepLabel(baseLabel, stepMs, step?.state === 'running')
 	const savedTime = ownsTurnSummary
 		? (thread.turns[turn]?.startedTime ??
 			(thread.turns[turn]?.startedAt === undefined
@@ -700,13 +704,16 @@ function LiveStatus({
 }) {
 	const phase = threadPhase(thread)
 	// With no work header above it, a running action is named in the status itself.
-	const label =
+	const step =
 		phase === 'tools' && !visuallyHidden
-			? (liveStep(
+			? liveStep(
 					thread,
 					thread.timeline.filter((entry) => entry.turn === thread.turn),
-				)?.label ?? livePhaseLabel(thread))
-			: livePhaseLabel(thread)
+				)
+			: undefined
+	const stepMs = liveStepMs(thread, now)
+	const baseLabel = step?.label ?? livePhaseLabel(thread)
+	const label = baseLabel && slowStepLabel(baseLabel, stepMs, step?.state === 'running')
 	const provider = useContext(ProviderNameContext)
 	const wait = thread.running && thread.stopReason === undefined ? thread.providerWait : undefined
 	const retained = useRef(label)
@@ -716,10 +723,10 @@ function LiveStatus({
 		if (label) retained.current = label
 	}, [label])
 	const total = turnActiveMs(thread, thread.turn, now)
-	const stepMs = liveStepMs(thread, now)
 	// While the first step is the whole turn so far, its clock is the total's twin: show one.
 	const stepClock =
-		stepMs === undefined || (total !== undefined && elapsedLabel(stepMs) === elapsedLabel(total))
+		stepMs === undefined ||
+		(showElapsed && total !== undefined && elapsedLabel(stepMs) === elapsedLabel(total))
 			? undefined
 			: elapsedLabel(stepMs)
 	if (wait)
@@ -764,6 +771,7 @@ function LiveStatus({
 }
 
 interface TurnGroupProps {
+	sessionId?: string
 	readSavedOutput?: ActivityActions['readSavedOutput']
 	thread: ThreadState
 	delegation?: DelegationActions
@@ -791,6 +799,7 @@ interface TurnGroupProps {
 	/** Leads from a "sent to a Pal" line to that Pal's messages; the same function for the life of the transcript. */
 	onOpenPalInbox?: (palName: string) => void
 	onUndoTurn?: (turnId: string) => void
+	onRedoTurn?: (turnId: string) => void
 	/** Copies the result line's summary; the same function for the life of the transcript. */
 	onCopySummary?: (text: string) => void
 	projectRoot?: string
@@ -827,6 +836,7 @@ function TurnFoot({
 	onCopy,
 	undo,
 	onUndo,
+	onRedo,
 }: {
 	thread: ThreadState
 	turn: number
@@ -836,6 +846,7 @@ function TurnFoot({
 	onCopy?: (text: string) => void
 	undo?: UndoCardView
 	onUndo?: () => void
+	onRedo?: () => void
 }) {
 	const outcome = visibleOutcome(thread, turn)
 	const timing = thread.turns[turn]
@@ -859,6 +870,7 @@ function TurnFoot({
 			onOpenFile={onOpenFile}
 			undo={undo}
 			onUndo={onUndo}
+			onRedo={onRedo}
 			onCopy={onCopy}
 		/>
 	)
@@ -871,6 +883,7 @@ function TurnFoot({
 const TurnGroupView = memo(function TurnGroupView({
 	thread,
 	delegation,
+	sessionId,
 	readSavedOutput,
 	group,
 	separators,
@@ -888,6 +901,7 @@ const TurnGroupView = memo(function TurnGroupView({
 	onOpenChangedFile,
 	onOpenPalInbox,
 	onUndoTurn,
+	onRedoTurn,
 	onCopySummary,
 	projectRoot,
 	planTurn,
@@ -902,6 +916,7 @@ const TurnGroupView = memo(function TurnGroupView({
 			onOpenChangedFile,
 			delegation,
 			readSavedOutput,
+			sessionId,
 		}),
 		[
 			changes,
@@ -909,10 +924,17 @@ const TurnGroupView = memo(function TurnGroupView({
 			onOpenTurnChanges,
 			onOpenChangedFile,
 			readSavedOutput,
+			sessionId,
 			group.turn,
 			delegation,
 		],
 	)
+	const turn = thread.turns[group.turn]
+	const failure =
+		!live && !clockShownBelow && (turn?.error || turn?.stopReason === 'error')
+			? describeFailure(turn.error || unfinishedReply)
+			: undefined
+	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
 	return (
 		<ActivityActionsContext.Provider value={actionsValue}>
@@ -996,11 +1018,16 @@ const TurnGroupView = memo(function TurnGroupView({
 						))}
 					</Fragment>
 				))}
-				{clock?.at === 'turn' && !clockShownBelow && (
-					<Message from="assistant" className="message assistant turn-clock">
-						<MessageFooter time={clock.time} focusable />
-					</Message>
-				)}
+				{clock?.at === 'turn' &&
+					!clockShownBelow &&
+					!failure &&
+					!abandoned &&
+					(hasPublicActivity(group.activity, thread) ||
+						hasPublicActivity(group.answer, thread)) && (
+						<Message from="assistant" className="message assistant turn-clock">
+							<MessageFooter time={clock.time} focusable />
+						</Message>
+					)}
 				<TurnOutputs thread={thread} turn={group.turn} changes={changes} />
 				{!live && (
 					<TurnFoot
@@ -1010,7 +1037,17 @@ const TurnGroupView = memo(function TurnGroupView({
 						onOpen={actionsValue.onOpenTurnChanges}
 						onOpenFile={onOpenChangedFile}
 						onCopy={onCopySummary}
-						{...turnUndo(thread, group.turn, onUndoTurn, undoKept)}
+						{...turnUndo(thread, group.turn, onUndoTurn, undoKept, onRedoTurn)}
+					/>
+				)}
+				{failure && (
+					<TurnRecovery
+						failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
+						time={clock?.at === 'turn' ? clock.time : undefined}
+						retrySavedMessage={retry}
+						retryUnavailable={
+							retry ? 'Only the latest failed reply can be tried again.' : undefined
+						}
 					/>
 				)}
 				{abandoned && <p className="notice">{terminalNotice('abandoned')}</p>}
@@ -1030,6 +1067,7 @@ function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): bo
 		previous.changes !== next.changes ||
 		previous.projectRoot !== next.projectRoot ||
 		previous.readSavedOutput !== next.readSavedOutput ||
+		previous.sessionId !== next.sessionId ||
 		previous.workDisclosures !== next.workDisclosures ||
 		// The caller builds this record anew on every render.
 		!shallowEqual(previous.undoKept, next.undoKept) ||
@@ -1038,6 +1076,7 @@ function turnGroupPropsEqual(previous: TurnGroupProps, next: TurnGroupProps): bo
 		previous.onOpenChangedFile !== next.onOpenChangedFile ||
 		previous.onOpenPalInbox !== next.onOpenPalInbox ||
 		previous.onUndoTurn !== next.onUndoTurn ||
+		previous.onRedoTurn !== next.onRedoTurn ||
 		previous.onCopySummary !== next.onCopySummary ||
 		previous.planTurn !== next.planTurn ||
 		previous.onOpenTasks !== next.onOpenTasks ||
@@ -1067,6 +1106,7 @@ export function Transcript({
 	onOpenChangedFile,
 	onOpenPalInbox,
 	onUndoTurn,
+	onRedoTurn,
 	onCopySummary,
 	onOpenTasks,
 	undoKept,
@@ -1096,6 +1136,7 @@ export function Transcript({
 	onOpenPalInbox?: (palName: string) => void
 	/** Opens the undo dialog for a reply by its journal turn id; absent where the CLI cannot undo. */
 	onUndoTurn?: (turnId: string) => void
+	onRedoTurn?: (turnId: string) => void
 	/** Copies a reply's result summary to the clipboard; absent hides "Copy summary". */
 	onCopySummary?: (text: string) => void
 	/** Opens the full task list, for the plan row's "+N more". */
@@ -1138,6 +1179,7 @@ export function Transcript({
 		onOpenChangedFile,
 		onOpenPalInbox,
 		onUndoTurn,
+		onRedoTurn,
 		onCopySummary,
 		onOpenTasks,
 	})
@@ -1147,6 +1189,7 @@ export function Transcript({
 		onOpenChangedFile,
 		onOpenPalInbox,
 		onUndoTurn,
+		onRedoTurn,
 		onCopySummary,
 		onOpenTasks,
 	}
@@ -1159,12 +1202,16 @@ export function Transcript({
 			onOpenChangedFile: (path: string) => handlers.current.onOpenChangedFile?.(path),
 			onOpenPalInbox: (palName: string) => handlers.current.onOpenPalInbox?.(palName),
 			onUndoTurn: (turnId: string) => handlers.current.onUndoTurn?.(turnId),
+			onRedoTurn: (turnId: string) => handlers.current.onRedoTurn?.(turnId),
 			onCopySummary: (text: string) => handlers.current.onCopySummary?.(text),
 			onOpenTasks: () => handlers.current.onOpenTasks?.(),
 		}),
 		[],
 	)
-	const notice = !thread.running ? turnNotice(thread, closedWhileRunning) : undefined
+	const notice =
+		!thread.running && thread.stopReason !== 'abandoned'
+			? turnNotice(thread, closedWhileRunning)
+			: undefined
 	const groups = transcriptTurns(thread)
 	const { timeline, tools } = thread
 	const planTurn = useMemo(() => latestPlanTurn({ timeline, tools }), [timeline, tools])
@@ -1245,6 +1292,7 @@ export function Transcript({
 					<TurnGroupView
 						key={group.turn}
 						readSavedOutput={readSavedOutput}
+						sessionId={sessionId}
 						thread={thread}
 						delegation={delegation}
 						group={group}
@@ -1269,6 +1317,7 @@ export function Transcript({
 						onOpenChangedFile={onOpenChangedFile ? stable.onOpenChangedFile : undefined}
 						onOpenPalInbox={onOpenPalInbox ? stable.onOpenPalInbox : undefined}
 						onUndoTurn={onUndoTurn ? stable.onUndoTurn : undefined}
+						onRedoTurn={onRedoTurn ? stable.onRedoTurn : undefined}
 						onCopySummary={onCopySummary ? stable.onCopySummary : undefined}
 						planTurn={planTurn}
 						onOpenTasks={onOpenTasks ? stable.onOpenTasks : undefined}

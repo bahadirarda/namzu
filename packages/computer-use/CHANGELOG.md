@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.9.0
+
+### Minor Changes
+
+- 5f76bfe: Window-input verdicts can include a tree observation sequence. When the final
+  batch step verifies an effect through its window tree, the tool can reuse that
+  tree for the diff and still report newly opened windows.
+
 ## 4.8.0
 
 ### Minor Changes

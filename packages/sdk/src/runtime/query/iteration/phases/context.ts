@@ -538,10 +538,14 @@ export async function awaitDecisionOrAbort(
 				if (settled) return
 				settled = true
 				signal.removeEventListener('abort', onAbort)
-				resolve({
-					action: 'abort',
-					reason: err instanceof Error ? err.message : 'resume handler failed',
+				const reason = err instanceof Error ? err.message : 'resume handler failed'
+				// The turn ends as cancelled with nobody having pressed Stop. Nothing else says why, so the
+				// log does: a host that reads "Stopped." with no stop request finds this line.
+				ctx.log?.error('The approval request failed, so the turn was stopped', {
+					[NAMZU.TURN_ID]: ctx.recorder.turnId,
+					'exception.message': reason,
 				})
+				resolve({ action: 'abort', reason })
 			},
 		)
 	})

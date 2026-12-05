@@ -1,5 +1,13 @@
 # @namzu/files
 
+## 1.1.5
+
+### Patch Changes
+
+- 5f76bfe: Keep language-server replies separate from incoming requests with the same ID. Reject invalid decision answers and return an unavailable result after five seconds. Normalize OTLP endpoint paths, throw at start for an unsupported `exporterType` (JavaScript callers only; it used to print spans to the console, so use `'console'` to keep that), and document session export wiring. Cancel queued speech on barge-in after a turn completes. Update AG-UI requirements and document the file storage and HTTP exports.
+- 1a06009: Corrects the published licence metadata to match the licence the package was already released under (FSL-1.1-MIT), and ships `LICENSE.md` in the tarball like the sibling packages. No code change.
+- 5f76bfe: Fix path downloads for files stored under a directory prefix. When exact keys miss, the router serves a unique slash-delimited suffix match and returns 404 if multiple records match.
+
 ## 1.1.4
 
 ### Patch Changes

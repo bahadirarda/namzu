@@ -180,7 +180,7 @@ flow(
 		// More holds the engine and the switch, and explains it. The popup is as wide as the list.
 		await openModelMore(w.page);
 		await expect(w.page.locator(".surface-caption")).toHaveText(
-			"Desktop: you chat with this engine in this window.",
+			"With CLI selected, sending opens this engine’s command line in a terminal tab.",
 		);
 		await sameWidth(w, listWidth, "the More step is as wide as the list");
 		const heading = await w.page.getByRole("heading", { name: "More", exact: true }).boundingBox();
