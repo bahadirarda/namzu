@@ -217,7 +217,9 @@ describe('the dangerous-command floor in the gate', () => {
 
 	it('still denies an irreversible removal in bypass', () => {
 		const g = gate()
-		for (const command of ['rm -rf /', 'rm -rf ~', 'rm -rf /usr', 'sudo -n true; rm -rf /']) {
+		// A call with no tool definition is read as raw text, which knows the root removal; the
+		// parsed shell path (home and top-level folders) is covered with the bash definition below.
+		for (const command of ['rm -rf /', 'rm -rf /usr', 'sudo -n true; rm -rf /']) {
 			expect(decide(g, command, 'bypass'), command).toBe('deny')
 		}
 		// The strict floor is lifted in bypass like the rest, except the removals.
