@@ -1711,6 +1711,8 @@ export interface DesktopApi {
 	scheduleService?(): Promise<ScheduleServiceAnswer | null>
 	/** Pause, resume, run now or delete one job; the engine answers whether it was done. Null where the engine cannot. */
 	scheduleAction?(action: ScheduleActionName, id: string): Promise<ScheduleActionAnswer | null>
+	/** Turns the optional schedule service on or off; null where the engine predates the switch. */
+	scheduleServiceSet?(enabled: boolean): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.

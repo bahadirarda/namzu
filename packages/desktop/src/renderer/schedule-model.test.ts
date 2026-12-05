@@ -178,15 +178,17 @@ describe('lines', () => {
 		expect(serviceLine({ v: 1, status: 'running', installed: true })).toMatchObject({
 			tone: 'good',
 			text: expect.stringContaining('with Namzu open or closed'),
+			on: true,
 		})
 		expect(serviceLine({ v: 1, status: 'installed', installed: true })).toMatchObject({
 			tone: 'warn',
 			text: expect.stringContaining('including in the tray'),
+			on: true,
 		})
 		expect(serviceLine({ v: 1, status: 'not-installed', installed: false })).toEqual({
 			tone: 'plain',
-			text: 'Tasks run while Namzu is open, including in the tray. To also run tasks when Namzu is closed, you can set up the optional schedule service.',
-			command: 'namzu schedule service install',
+			text: 'Tasks run while Namzu is open, including in the tray. Turn the switch on to also run them when Namzu is closed.',
+			on: false,
 		})
 	})
 })

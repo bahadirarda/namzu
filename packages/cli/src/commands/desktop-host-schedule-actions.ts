@@ -13,11 +13,14 @@
  */
 
 import { namzuHomePath } from '../integrations/state/home.js'
+import type { Formatter } from '../output/formatter.js'
 import { pauseJob, performRemove, queueRunNow } from '../schedule/commands/lifecycle.js'
+import { installCommand, uninstallCommand } from '../schedule/commands/service.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readJob } from '../schedule/store/jobs.js'
 import { readState } from '../schedule/store/state.js'
 import { SCHEDULE_JOB_ID } from './desktop-host-schedule.js'
+import type { CommandContext } from './types.js'
 
 export interface ScheduleActionAnswer {
 	v: 1
@@ -34,6 +37,9 @@ export const SCHEDULE_ACTION_METHODS = [
 	'namzu/schedule/run',
 	'namzu/schedule/delete',
 ] as const
+
+/** The one switch for the optional schedule service: install it or remove it, through the terminal command's own code. */
+export const SCHEDULE_SERVICE_SET_METHOD = 'namzu/schedule/service/set'
 
 interface ActionDeps {
 	pal: () => boolean
@@ -77,6 +83,64 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 	})
 	return {
 		methods: {
+			/**
+			 * Installs or removes the schedule service for this home. It calls the same `installCommand` and
+			 * `uninstallCommand` the terminal runs, with a formatter that keeps the lines instead of printing
+			 * them, so the service starts this engine's own bundled entry point (never a global namzu) and
+			 * the supervisor rules, refusals and the index stay one piece of code. Removing keeps jobs and history.
+			 */
+			[SCHEDULE_SERVICE_SET_METHOD]: async (
+				params?: Record<string, unknown>,
+			): Promise<ScheduleActionAnswer> => {
+				if (!params || typeof params !== 'object' || Array.isArray(params))
+					throw new Error('Invalid schedule service request.')
+				if (
+					Object.keys(params).some((key) => key !== 'enabled') ||
+					typeof params.enabled !== 'boolean'
+				)
+					throw new Error('Invalid schedule service request.')
+				if (deps.pal()) throw new Error('Pals do not change the host schedule.')
+				const home = namzuHomePath(deps.home)
+				const lines: string[] = []
+				const errors: string[] = []
+				const textOf = (value: unknown): string =>
+					value && typeof value === 'object' && 'text' in value
+						? String((value as { text: unknown }).text)
+						: ''
+				const formatter: Formatter = {
+					name: 'text',
+					print: (data) => {
+						const t = textOf(data)
+						if (t) lines.push(t)
+					},
+					info: (message) => void lines.push(message),
+					error: (payload) => void errors.push(payload.message),
+				}
+				const ctx = { formatter, config: {} } as unknown as CommandContext
+				let code: number
+				try {
+					code = params.enabled
+						? await installCommand(ctx, ['--home', home])
+						: await uninstallCommand(ctx, ['--home', home, '--keep-data', '--interrupt-runs'])
+				} catch (error) {
+					return answer({
+						ok: false,
+						message: `Could not change the schedule service: ${error instanceof Error ? error.message : String(error)}`,
+					})
+				}
+				if (code === 0)
+					return answer({
+						ok: true,
+						message: params.enabled
+							? 'Tasks will now also run when Namzu is closed.'
+							: 'The schedule service is off. Tasks run while Namzu is open.',
+					})
+				const why = (errors[0] ?? lines[0] ?? '').split('\n')[0] ?? ''
+				return answer({
+					ok: false,
+					message: `Could not ${params.enabled ? 'turn on' : 'turn off'} the schedule service${why ? `: ${why}` : '.'}`,
+				})
+			},
 			'namzu/schedule/pause': async (params?: Record<string, unknown>) => {
 				const { paths, job } = target(params)
 				return answer(pauseJob(paths, job, false))
