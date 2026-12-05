@@ -2264,10 +2264,11 @@ export function createDesktopHostExtensions(
 							!params ||
 							typeof params !== 'object' ||
 							Array.isArray(params) ||
-							Object.keys(params).length > 0
+							Object.keys(params).some((key) => key !== 'force') ||
+							(params.force !== undefined && typeof params.force !== 'boolean')
 						)
 							throw new Error('Invalid usage limits request.')
-						return limits.refresh()
+						return limits.refresh(params.force === true ? { force: true } : {})
 					},
 				}
 			: {}),

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { LimitsUnavailableReason } from '../shared/limits-protocol.js'
 import { Row } from './settings-row.js'
 import { Button } from './ui/button.js'
 import { LimitRowView, type UsageLimitsControl } from './usage-limits-popover.js'
@@ -59,6 +60,32 @@ function BudgetRow({
 	)
 }
 
+/** One plain line for an account whose usage could not be read, and whether a sign-in fixes it. */
+export function unavailableLine(
+	label: string,
+	reason: LimitsUnavailableReason,
+): { text: string; signIn: boolean } {
+	switch (reason) {
+		case 'expired':
+			return {
+				text: `Your ${label} sign-in has expired, so its usage cannot be read.`,
+				signIn: true,
+			}
+		case 'offline':
+			return {
+				text: `Could not reach ${label}. Check your connection, then choose Refresh.`,
+				signIn: false,
+			}
+		case 'unsupported':
+			return { text: `${label} does not share usage for this sign-in.`, signIn: false }
+		default:
+			return {
+				text: `Could not read ${label} usage just now. Choose Refresh to try again.`,
+				signIn: false,
+			}
+	}
+}
+
 /**
  * Settings, Usage: every provider's limit windows with the popover's rows, the plan when known, and
  * the optional spending budget. A provider that reports nothing has no heading and no sentence.
@@ -68,6 +95,7 @@ export function UsageSection({ control }: { control: UsageLimitsControl | undefi
 	// Showing the section asks a vendor that has to be asked; the host answers at most once a minute.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: opening the section is the trigger.
 	useEffect(() => onOpen?.(), [])
+	const [refreshing, setRefreshing] = useState(false)
 	const model = control
 		? usageSettingsModel({
 				view: control.view,
@@ -78,10 +106,27 @@ export function UsageSection({ control }: { control: UsageLimitsControl | undefi
 		: undefined
 	return (
 		<div id="setting-usage-limits" className="usage-section">
-			{/* A page with nothing on it reads as broken: say plainly that nothing has come in yet. */}
+			{control?.onRefresh && (
+				<div className="usage-toolbar">
+					<Button
+						type="button"
+						variant="ghost-muted"
+						size="sm"
+						disabled={refreshing}
+						onClick={() => {
+							setRefreshing(true)
+							void control.onRefresh?.().finally(() => setRefreshing(false))
+						}}
+					>
+						{refreshing ? 'Refreshing…' : 'Refresh'}
+					</Button>
+				</div>
+			)}
+			{/* A page with nothing on it reads as broken: say plainly what would make something appear. */}
 			{model && model.sections.length === 0 && (
 				<p className="settings-note">
-					Nothing to show yet. Limits appear here after a reply from an account that shares them.
+					Nothing to show yet. Sign in to a subscription, or add an API key, and its usage
+					appears here.
 				</p>
 			)}
 			{model?.sections.map((section) => (
@@ -90,6 +135,20 @@ export function UsageSection({ control }: { control: UsageLimitsControl | undefi
 						{section.label}
 						{section.plan ? <span className="usage-plan"> · {section.plan}</span> : null}
 					</h2>
+					{section.unavailable &&
+						(() => {
+							const line = unavailableLine(section.label, section.unavailable)
+							return (
+								<p className="usage-unavailable" data-reason={section.unavailable}>
+									<span>{line.text}</span>
+									{line.signIn && control?.onSignIn && (
+										<Button type="button" variant="outline" size="sm" onClick={control.onSignIn}>
+											Sign in
+										</Button>
+									)}
+								</p>
+							)
+						})()}
 					<div className="usage-rows">
 						{section.rows.map((row) => (
 							<LimitRowView key={row.key} row={row} variant="settings" />

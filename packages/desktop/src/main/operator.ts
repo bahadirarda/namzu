@@ -4545,13 +4545,13 @@ export class Operator {
 	 * What each provider in use says about its account. The host makes any request itself and at most
 	 * once a minute per vendor; the answer is read strictly, kept nowhere and logged never.
 	 */
-	async refreshLimits(projectId: string): Promise<LimitsNotification | null> {
+	async refreshLimits(projectId: string, force = false): Promise<LimitsNotification | null> {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsLimits()) return null
 		const client = project.client
 		let result: unknown
 		try {
-			result = await client.request(LIMITS_REFRESH_METHOD, {})
+			result = await client.request(LIMITS_REFRESH_METHOD, force ? { force: true } : {})
 		} catch {
 			return null
 		}

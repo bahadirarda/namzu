@@ -1664,7 +1664,7 @@ export interface DesktopApi {
 	 * What each provider in use says about its account, read again. The host asks a vendor at most once
 	 * a minute; null where the engine cannot say. Account data: never stored or logged.
 	 */
-	refreshLimits?(projectId: string): Promise<LimitsNotification | null>
+	refreshLimits?(projectId: string, force?: boolean): Promise<LimitsNotification | null>
 	/**
 	 * Which of the conversation's changed files would be committed, with a suggested message; null
 	 * where the engine cannot say. Reads only. `paths` are the files the conversation changed.

@@ -83,3 +83,33 @@ describe('Settings, Usage', () => {
 		expect(render(control(view))).toMatch(/<input[^>]*placeholder="No budget"/)
 	})
 })
+
+describe('an account whose usage cannot be read', () => {
+	const expired: LimitsNotification = {
+		providers: [
+			{ provider: 'codex', label: 'Codex', kind: 'sign-in', unavailable: { reason: 'expired' } },
+		],
+	}
+	it('says why in one line and offers to sign in again', () => {
+		const html = render({ ...control(expired), onSignIn: () => {}, onRefresh: async () => {} })
+		expect(html).toContain('Your Codex sign-in has expired')
+		expect(html).toContain('Sign in')
+		expect(html).toContain('Refresh')
+	})
+	it('offers no Sign in for an offline account', () => {
+		const html = render(
+			control({
+				providers: [
+					{
+						provider: 'codex',
+						label: 'Codex',
+						kind: 'sign-in',
+						unavailable: { reason: 'offline' },
+					},
+				],
+			}),
+		)
+		expect(html).toContain('Could not reach Codex')
+		expect(html).not.toContain('>Sign in<')
+	})
+})

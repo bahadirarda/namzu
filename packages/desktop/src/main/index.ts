@@ -2430,7 +2430,9 @@ function register(): void {
 	)
 	handle('conversationMarkdown', (id: string) => operator.conversationMarkdown(id))
 	handle('projectGit', (id: string) => operator.projectGit(id))
-	handle('refreshLimits', (id: string) => operator.refreshLimits(id))
+	handle('refreshLimits', (id: string, force?: boolean) =>
+		operator.refreshLimits(id, force === true),
+	)
 	handle('commitPreview', (id: string, paths: string[]) => operator.commitPreview(id, paths))
 	handle('commit', (id: string, request: CommitRequestView) => operator.commit(id, request))
 	handle('startMcpSignIn', (projectId: string, name: unknown) =>

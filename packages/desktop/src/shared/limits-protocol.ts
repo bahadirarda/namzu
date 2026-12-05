@@ -9,6 +9,9 @@
 export const LIMITS_NOTIFICATION = 'namzu/limits'
 export const LIMITS_REFRESH_METHOD = 'namzu/limits/refresh'
 
+export type LimitsUnavailableReason = 'expired' | 'offline' | 'unsupported' | 'failed'
+const UNAVAILABLE_REASONS: readonly string[] = ['expired', 'offline', 'unsupported', 'failed']
+
 /** How the credential behind a provider was obtained. */
 export type LimitsKind = 'sign-in' | 'key' | 'local'
 
@@ -36,6 +39,8 @@ export interface LimitsProviderNotice {
 	/** An estimate at list prices from the local record, for a key the vendor reports nothing about. */
 	readonly spend?: { readonly usd: number; readonly days: number; readonly partial: boolean }
 	readonly asOf?: number
+	/** The account's usage could not be read, and the one reason why. */
+	readonly unavailable?: { readonly reason: LimitsUnavailableReason }
 }
 
 export interface LimitsNotification {
@@ -121,6 +126,11 @@ function readProvider(value: unknown): LimitsProviderNotice | undefined {
 		if (usd !== undefined && days !== undefined && days > 0)
 			spend = { usd, days, partial: value.spend.partial === true }
 	}
+	const reason = isRecord(value.unavailable) ? value.unavailable.reason : undefined
+	const unavailable =
+		typeof reason === 'string' && UNAVAILABLE_REASONS.includes(reason)
+			? { reason: reason as LimitsUnavailableReason }
+			: undefined
 	const plan = text(value.plan, 40)
 	const asOf = instant(value.asOf)
 	return {
@@ -132,6 +142,7 @@ function readProvider(value: unknown): LimitsProviderNotice | undefined {
 		...(credit ? { credit } : {}),
 		...(spend ? { spend } : {}),
 		...(asOf === undefined ? {} : { asOf }),
+		...(unavailable ? { unavailable } : {}),
 	}
 }
 
