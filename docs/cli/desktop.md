@@ -1146,7 +1146,7 @@ name the person typed is what the sidebar shows, even where the folder name was 
 rename). With a folder added, that folder is used as it is: it is never renamed, moved or given a `.git`,
 and it goes through the same consent as **Use an existing folder**, so a folder that needs the person's
 say (a broad one, or one with settings that can run programs) opens the trust dialog over the form and
-the name and instructions are not applied. When the project cannot be opened (the engine is away, say), the
+the name and instructions are applied once the person answers it. When the project cannot be opened (the engine is away, say), the
 folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed
 create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
 create the new project: *message*".

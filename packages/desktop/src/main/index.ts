@@ -1012,6 +1012,8 @@ operatorReady = true
 /** Documents as the platform names it; the home folder's Documents when the platform has none. */
 /** The folders each window chose for the new-project form, until its create has run. */
 const newProjectFolders = createNewProjectFolders()
+/** What a new-project form asked for, kept while its folder waits for the trust dialog. */
+const pendingNewProjects = new Map<string, { name: string; brief: string }>()
 
 function documentsFolder(): string {
 	try {
@@ -2734,22 +2736,34 @@ function register(): void {
 			if (chosen[0]) {
 				// A folder the person chose is used as it is: the pick is the consent, as for any project.
 				const project = await folderAccess.picked(windowId, chosen[0])
-				if (project.pending || project.alreadyAdded) return project
+				if (project.pending) {
+					// The name and instructions wait for the person's answer; `trustFolder` applies them.
+					const token = project.broadFolder?.token ?? project.riskySettings?.token
+					if (token) {
+						pendingNewProjects.set(token, { name: form.name, brief: form.brief })
+						if (pendingNewProjects.size > 16)
+							pendingNewProjects.delete(pendingNewProjects.keys().next().value as string)
+					}
+					return project
+				}
+				if (project.alreadyAdded) return project
 				saveProjects()
 				await saveInstructions(project.path)
 				return nameNewProject(project)
 			}
 			const path = await createNewProject({ documents: documentsFolder(), name: form.name })
+			let project: ProjectView
 			try {
-				const project = await folderAccess.created(path)
+				project = await folderAccess.created(path)
 				saveProjects()
-				await saveInstructions(path)
-				return nameNewProject(project)
 			} catch (failure) {
 				// The project never got registered (the host is away, say): do not leave its folder behind.
 				await discardNewProject(path)
 				throw failure
 			}
+			// Registered now: a failure past this point never removes the folder.
+			await saveInstructions(path)
+			return nameNewProject(project)
 		} finally {
 			newProjectFolders.forget(windowId, chosen)
 		}
@@ -2770,9 +2784,19 @@ function register(): void {
 		}
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
+		const asked = pendingNewProjects.get(token)
 		const project = await folderAccess.admit(windowId, token)
 		saveProjects()
-		return project
+		if (!asked) return project
+		pendingNewProjects.delete(token)
+		if (asked.brief) {
+			try {
+				await writeProjectInstructions(project.path, asked.brief)
+			} catch (failure) {
+				diagnostics.record('ipc_failed', { operation: 'trustFolder', error: failure })
+			}
+		}
+		return project.name === asked.name ? project : operator.renameProject(project.id, asked.name)
 	})
 	handle('reconnectProject', (id: string) => operator.reconnect(id))
 	handleWindow('restartProject', async ({ window }, id: string) => {
