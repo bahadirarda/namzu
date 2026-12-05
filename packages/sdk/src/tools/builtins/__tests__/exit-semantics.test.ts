@@ -27,6 +27,9 @@ describe('judgeExit', () => {
 		['env -- grep foo f', 'No matches found'],
 		['FOO=1 git diff --quiet', 'Files differ'],
 		['FOO=1 git grep foo', 'No matches found'],
+		['LABEL="two words" grep -q x /dev/null', 'No matches found'],
+		['X="a b" diff a b', 'Files differ'],
+		['LC_ALL=C "grep" x f', 'No matches found'],
 	])('reads exit 1 of %s as an answer', (command, note) => {
 		expect(judgeExit(command, 1)).toEqual({ isError: false, note })
 	})
@@ -44,6 +47,8 @@ describe('judgeExit', () => {
 		expect(judgeExit('FOO=1 npm test', 1)).toEqual({ isError: true })
 		expect(judgeExit('env node x', 1)).toEqual({ isError: true })
 		expect(judgeExit('FOO=grep npm test', 1)).toEqual({ isError: true })
+		expect(judgeExit('LABEL="two grep words" false', 1)).toEqual({ isError: true })
+		expect(judgeExit('"LABEL"=x grep f', 1)).toEqual({ isError: true })
 		expect(judgeExit('/usr/bin/grep x f', 1)).toEqual({ isError: true })
 	})
 
@@ -74,6 +79,13 @@ describe('judgeExit', () => {
 		expect(judgeExit('', 1).isError).toBe(true)
 		expect(judgeExit('FOO=1', 1).isError).toBe(true)
 		expect(judgeExit('env', 1).isError).toBe(true)
+	})
+
+	it('leaves an env whose command is in its own operand unclassified', () => {
+		expect(judgeExit('env -S false grep x f', 1)).toEqual({ isError: true })
+		expect(judgeExit('env -S "false grep" x f', 1)).toEqual({ isError: true })
+		expect(judgeExit('env --split-string=false grep x f', 1)).toEqual({ isError: true })
+		expect(judgeExit('env -u', 1)).toEqual({ isError: true })
 	})
 })
 

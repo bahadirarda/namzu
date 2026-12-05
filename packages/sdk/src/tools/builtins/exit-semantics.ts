@@ -13,6 +13,9 @@
  * `cd`, so the line is judged by the plain rule. Leading `VAR=value`
  * assignments and a leading `env` set the program's environment and do not
  * change which program ran, so they are skipped: `LC_ALL=C grep x f` is grep.
+ * Words are read the way the shell reads them, so `LABEL="two words" grep x f`
+ * is one assignment and then grep. An `env` whose program is not visible on
+ * the line (`env -S 'false; grep x f'`) is left unclassified: the plain rule.
  */
 
 /** What an exit code means for one command line. */
@@ -166,52 +169,140 @@ function gitSubcommand(words: readonly string[]): string | undefined {
 	return undefined
 }
 
-/** A leading `VAR=value` word: a shell name, `=`, then the value. */
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+/** A shell name: what may stand before the `=` of an assignment. */
+const ASSIGNMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-/** `env` options that take the next word as their argument. */
-const ENV_OPTIONS_WITH_ARGUMENT = new Set([
-	'-u',
-	'--unset',
-	'-C',
-	'--chdir',
-	'-S',
-	'--split-string',
-])
+const WHITESPACE = /\s/
+
+/** One word of a command line, with the quoting the shell would remove. */
+interface Word {
+	readonly value: string
+	/** A leading `VAR=value` assignment: its name and `=` are both unquoted. */
+	readonly assignment: boolean
+}
 
 /**
- * Where the program starts: after any leading `VAR=value` assignments and a
- * leading `env` with its own options and assignments. `LC_ALL=C grep x f` and
- * `env LC_ALL=C grep x f` both run grep, so both are judged as grep.
+ * Cut a command into words the way the shell does: on unquoted whitespace,
+ * with quotes removed and a backslash escaping the next character. Undefined
+ * when a quote is left open; the caller then keeps the plain rule.
+ *
+ * An assignment is a word whose unquoted `NAME=` comes first: the value may
+ * be quoted and hold spaces, so `LABEL="two words" grep x f` is an assignment
+ * followed by grep, never a program named `two`.
  */
-function programIndex(words: readonly string[]): number {
-	let index = 0
-	while (index < words.length) {
-		const word = words[index] as string
-		if (ASSIGNMENT.test(word)) {
-			index += 1
-			continue
+function words(command: string): Word[] | undefined {
+	const found: Word[] = []
+	let i = 0
+	while (i < command.length) {
+		while (i < command.length && WHITESPACE.test(command.charAt(i))) i += 1
+		if (i >= command.length) break
+		let value = ''
+		let name = ''
+		let plainName = true
+		let assignment = false
+		while (i < command.length && !WHITESPACE.test(command.charAt(i))) {
+			const ch = command.charAt(i)
+			if (ch === '\\') {
+				const escaped = command.charAt(i + 1)
+				if (escaped === '') return undefined
+				value += escaped
+				plainName = false
+				i += 2
+				continue
+			}
+			if (ch === "'") {
+				const end = command.indexOf("'", i + 1)
+				if (end === -1) return undefined
+				value += command.slice(i + 1, end)
+				plainName = false
+				i = end + 1
+				continue
+			}
+			if (ch === '"') {
+				let j = i + 1
+				let closed = false
+				while (j < command.length) {
+					const inner = command.charAt(j)
+					if (inner === '\\') {
+						value += command.charAt(j + 1)
+						j += 2
+						continue
+					}
+					if (inner === '"') {
+						closed = true
+						j += 1
+						break
+					}
+					value += inner
+					j += 1
+				}
+				if (!closed) return undefined
+				plainName = false
+				i = j
+				continue
+			}
+			value += ch
+			if (ch === '=' && !assignment && plainName && ASSIGNMENT_NAME.test(name)) {
+				assignment = true
+			} else if (!assignment) {
+				name += ch
+			}
+			i += 1
 		}
-		if (word !== 'env') return index
+		found.push({ value, assignment })
+	}
+	return found
+}
+
+/** `env` options that take the next word as their argument. */
+const ENV_OPTIONS_WITH_ARGUMENT = new Set(['-u', '--unset', '-C', '--chdir'])
+
+/**
+ * Where the program starts, or undefined when it is not visible on the line:
+ * after any leading `VAR=value` assignments and a leading `env` with its own
+ * options and assignments. `LC_ALL=C grep x f` and `env LC_ALL=C grep x f`
+ * both run grep, so both are judged as grep.
+ *
+ * `env -S` and `env --split-string` take a command line of their own as the
+ * operand, so the program after them is not the one on the line: the whole
+ * word is left unclassified rather than guessed.
+ */
+function programIndex(words: readonly Word[]): number | undefined {
+	let index = 0
+	while (true) {
+		while (index < words.length && (words[index] as Word).assignment) index += 1
+		if (index >= words.length) return undefined
+		if ((words[index] as Word).value !== 'env') return index
 		index += 1
 		// `env` takes its options, then assignments, then the program.
 		while (index < words.length) {
-			const option = words[index] as string
-			if (ASSIGNMENT.test(option) || !option.startsWith('-')) break
+			const word = words[index] as Word
+			if (word.assignment) {
+				index += 1
+				continue
+			}
+			const option = word.value
+			if (option === '--') {
+				index += 1
+				break
+			}
+			if (!option.startsWith('-') || option === '-') break
+			if (option === '-S' || option.startsWith('--split-string')) return undefined
 			index += 1
-			if (option === '--') break
 			if (ENV_OPTIONS_WITH_ARGUMENT.has(option)) index += 1
 		}
 	}
-	return index
 }
 
 function questionNote(command: string): string | undefined {
-	const words = command.trim().split(/\s+/)
-	const start = programIndex(words)
-	const first = words[start] ?? ''
+	const parsed = words(command)
+	if (!parsed) return undefined
+	const start = programIndex(parsed)
+	if (start === undefined) return undefined
+	const values = parsed.map((word) => word.value)
+	const first = values[start] ?? ''
 	if (first === 'git') {
-		const sub = gitSubcommand(words.slice(start))
+		const sub = gitSubcommand(values.slice(start))
 		if (sub === 'diff') return 'Files differ'
 		if (sub === 'grep') return NO_MATCHES
 		return undefined
@@ -231,7 +322,8 @@ function questionNote(command: string): string | undefined {
  * line, exit 1 is an answer (with a short note) and 2 or more is a failure.
  * Leading `VAR=value` assignments and a leading `env` are skipped before the
  * program is read, so `LC_ALL=C grep x f` is judged as grep. Anything else,
- * or a line the reading cannot follow, fails on any non-zero.
+ * a line the reading cannot follow, or an `env` whose command sits in its own
+ * operand (`-S`, `--split-string`), fails on any non-zero.
  */
 export function judgeExit(command: string, exitCode: number): ExitJudgement {
 	if (exitCode === 0) return { isError: false }
