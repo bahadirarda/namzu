@@ -10,7 +10,9 @@
  * The command is judged by the last command on its line (the one whose status
  * the shell reports), but only when nothing earlier in an `&&` chain could
  * have supplied that status: after `cd missing && grep x f` a 1 may come from
- * `cd`, so the line is judged by the plain rule.
+ * `cd`, so the line is judged by the plain rule. Leading `VAR=value`
+ * assignments and a leading `env` set the program's environment and do not
+ * change which program ran, so they are skipped: `LC_ALL=C grep x f` is grep.
  */
 
 /** What an exit code means for one command line. */
@@ -164,11 +166,52 @@ function gitSubcommand(words: readonly string[]): string | undefined {
 	return undefined
 }
 
+/** A leading `VAR=value` word: a shell name, `=`, then the value. */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/** `env` options that take the next word as their argument. */
+const ENV_OPTIONS_WITH_ARGUMENT = new Set([
+	'-u',
+	'--unset',
+	'-C',
+	'--chdir',
+	'-S',
+	'--split-string',
+])
+
+/**
+ * Where the program starts: after any leading `VAR=value` assignments and a
+ * leading `env` with its own options and assignments. `LC_ALL=C grep x f` and
+ * `env LC_ALL=C grep x f` both run grep, so both are judged as grep.
+ */
+function programIndex(words: readonly string[]): number {
+	let index = 0
+	while (index < words.length) {
+		const word = words[index] as string
+		if (ASSIGNMENT.test(word)) {
+			index += 1
+			continue
+		}
+		if (word !== 'env') return index
+		index += 1
+		// `env` takes its options, then assignments, then the program.
+		while (index < words.length) {
+			const option = words[index] as string
+			if (ASSIGNMENT.test(option) || !option.startsWith('-')) break
+			index += 1
+			if (option === '--') break
+			if (ENV_OPTIONS_WITH_ARGUMENT.has(option)) index += 1
+		}
+	}
+	return index
+}
+
 function questionNote(command: string): string | undefined {
 	const words = command.trim().split(/\s+/)
-	const first = words[0] ?? ''
+	const start = programIndex(words)
+	const first = words[start] ?? ''
 	if (first === 'git') {
-		const sub = gitSubcommand(words)
+		const sub = gitSubcommand(words.slice(start))
 		if (sub === 'diff') return 'Files differ'
 		if (sub === 'grep') return NO_MATCHES
 		return undefined
@@ -186,7 +229,9 @@ function questionNote(command: string): string | undefined {
  * Exit 0 is never a failure. For `grep`, `rg`, `egrep`, `fgrep`, `find`,
  * `diff`, `test`, `[`, `git diff` and `git grep` as the last command of the
  * line, exit 1 is an answer (with a short note) and 2 or more is a failure.
- * Anything else, or a line the reading cannot follow, fails on any non-zero.
+ * Leading `VAR=value` assignments and a leading `env` are skipped before the
+ * program is read, so `LC_ALL=C grep x f` is judged as grep. Anything else,
+ * or a line the reading cannot follow, fails on any non-zero.
  */
 export function judgeExit(command: string, exitCode: number): ExitJudgement {
 	if (exitCode === 0) return { isError: false }

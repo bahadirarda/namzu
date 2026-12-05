@@ -19,6 +19,14 @@ describe('judgeExit', () => {
 		['git diff --quiet', 'Files differ'],
 		['git grep foo', 'No matches found'],
 		['git -C /tmp -c a=b diff', 'Files differ'],
+		['LC_ALL=C grep -n foo file', 'No matches found'],
+		['LC_ALL=C LANG=C rg foo', 'No matches found'],
+		['env LC_ALL=C grep foo f', 'No matches found'],
+		['env -i FOO=1 rg foo', 'No matches found'],
+		['env -u LC_ALL grep foo f', 'No matches found'],
+		['env -- grep foo f', 'No matches found'],
+		['FOO=1 git diff --quiet', 'Files differ'],
+		['FOO=1 git grep foo', 'No matches found'],
 	])('reads exit 1 of %s as an answer', (command, note) => {
 		expect(judgeExit(command, 1)).toEqual({ isError: false, note })
 	})
@@ -33,7 +41,9 @@ describe('judgeExit', () => {
 		expect(judgeExit('npm test', 1)).toEqual({ isError: true })
 		expect(judgeExit('git status', 1)).toEqual({ isError: true })
 		expect(judgeExit('git commit -m x', 1)).toEqual({ isError: true })
-		expect(judgeExit('FOO=1 grep x f', 1)).toEqual({ isError: true })
+		expect(judgeExit('FOO=1 npm test', 1)).toEqual({ isError: true })
+		expect(judgeExit('env node x', 1)).toEqual({ isError: true })
+		expect(judgeExit('FOO=grep npm test', 1)).toEqual({ isError: true })
 		expect(judgeExit('/usr/bin/grep x f', 1)).toEqual({ isError: true })
 	})
 
@@ -53,6 +63,7 @@ describe('judgeExit', () => {
 		expect(judgeExit('make && cat f | grep x', 1).isError).toBe(true)
 		expect(judgeExit('a && b || grep x f', 1).isError).toBe(false)
 		expect(judgeExit('cd d; grep x f', 1).isError).toBe(false)
+		expect(judgeExit('FOO=1 cd missing && grep x f', 1).isError).toBe(true)
 	})
 
 	it('keeps the plain rule for lines it cannot follow', () => {
@@ -61,6 +72,8 @@ describe('judgeExit', () => {
 		expect(judgeExit('cat <<EOF\nhi\nEOF\ngrep x f', 1).isError).toBe(true)
 		expect(judgeExit(`grep ${'a'.repeat(10_001)}`, 1).isError).toBe(true)
 		expect(judgeExit('', 1).isError).toBe(true)
+		expect(judgeExit('FOO=1', 1).isError).toBe(true)
+		expect(judgeExit('env', 1).isError).toBe(true)
 	})
 })
 
