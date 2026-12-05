@@ -2680,11 +2680,17 @@ function register(): void {
 	// Chats without a project keep their files in a folder of their own; the empty ones that
 	// nobody came back to are taken away, once at start and then daily. Nothing with a file in it
 	// is ever deleted.
+	// Paths are compared as the file system does: Windows folds case, so a differently cased
+	// path for an open chat's folder still counts as in use.
+	const folded = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path)
 	const sweepScratch = () =>
 		void sweepScratchFolders({
 			userData: app.getPath('userData'),
 			now: Date.now(),
-			inUse: (path) => operator.scratchPathsInUse().has(path),
+			inUse: (path) => {
+				const target = folded(path)
+				return [...operator.scratchPathsInUse()].some((used) => folded(used) === target)
+			},
 		}).catch((error) => diagnostics.record('ipc_failed', { operation: 'openChat', error }))
 	sweepScratch()
 	setInterval(sweepScratch, 24 * 60 * 60 * 1000).unref()
