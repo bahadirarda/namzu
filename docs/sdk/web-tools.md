@@ -31,9 +31,21 @@ whose host has no dot (`localhost`, `intranet`) are refused before any request.
 The last message points to a shell command such as `curl` for a local server.
 `web_fetch` is for a URL the person gave or a result returned; its description says not to build one from memory. Reading a page starts with `web_fetch`; the browser tools are for a sign-in, a
 page drawn by script, or a page you must click through. A non-2xx answer, an
-empty body or script-only body points to the browser tools. A PDF (by its
-content type or its first bytes `%PDF-`) is answered with one line saying
-`web_fetch` does not read PDFs and what to do instead, not decoded bytes. In a
+empty body or script-only body points to the browser tools. A response that is not
+text (a PDF, an image, an Office file, an archive) is saved byte for byte, up to
+100 MiB, in the session's own `tool-results` folder, under a name made from the
+URL's last segment and the type of the bytes (`paper.pdf`, `pic.png`; a taken
+name gets `-2`, `-3`). The result reads `Binary content (<type>, <size>) saved
+to <path>` with how to read it: the `read` tool opens a PDF (with `pages` above
+10 pages) or an image from that folder without asking. The first bytes decide the
+type, not the server's label, and a server-chosen file name never picks the
+path. A sign-in or error page sent with a file's content type is shown as the
+page it is and nothing is saved. A body over 100 MiB is cancelled mid-stream,
+nothing is saved, and the result says so. A turn that keeps no tool-results
+folder answers with one line saying `web_fetch` does not read that type, as
+before. The address checks and the 2 MiB text cap are unchanged. `GuardedFetchProvider`
+returns the bytes of a non-text response in `WebFetchResult.bytes` when the
+request sets `binary: { maxBytes }`; `tooLarge` marks a longer body. In a
 session that defers tools, `web_fetch` always rides the request; the agent and
 workflow tools (`wait_for_task`, `agent_task_list`, `send_message`,
 `stop_task`, `workflow`) ride it too while hypermode is on or an agent or

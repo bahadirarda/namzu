@@ -29,8 +29,8 @@ CI is light before a merge and full after it, and `release.yml` is the publish g
 | Draft pull request | Nothing in `ci.yml`; `ready_for_review` starts it. |
 | Ready pull request | `ci.yml` light tier: lint, type check, build, docs, the script gates, publish shape; the SDK suite only if `packages/sdk` or a shared root or workflow file changed; the CLI suite (Node 24) if `packages/cli` or `packages/sdk` changed; Rust and the Windows helper only if `crates/`, Cargo files, `conformance/` or `rust-toolchain` changed. No SDK coverage, no Desktop e2e. Desktop install smoke runs only for Desktop-owned paths. |
 | Merge queue (`merge_group`) | `ci.yml` full tier: everything, both Node legs, coverage, Desktop e2e. The only run that writes the `validated-tree` record. |
-| Push to `main` | `release.yml` (validates inline unless a full-tier record exists for the exact tree, then publishes through changesets); `desktop-e2e.yml`; Desktop install smoke for `sdk`/`cli` changes. |
-| Nightly | `nightly.yml` (both Node legs, SDK coverage and its floor gate, `test:proc`, Rust, Windows helper) and `desktop-e2e.yml`. |
+| Push to `main` | `release.yml` (validates inline unless a full-tier record exists for the exact tree or `RELEASE_FAST` is on, then publishes through changesets). Desktop e2e and the install smoke do not run here: the e2e suite runs nightly, and `desktop-release.yml` smokes every installer before it is published. |
+| Nightly | `nightly.yml` (both Node legs, SDK coverage and its floor gate, `test:proc`, Rust, Windows helper) and `desktop-e2e.yml` (also on demand). |
 
 A light or draft run leaves no record, so a tree that never went through the merge queue is validated in full by `release.yml` before anything reaches npm. The nightly and Desktop e2e runs are signals, not gates: they block nothing and a red one is fixed forward.
 

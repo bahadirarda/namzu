@@ -325,6 +325,7 @@ const api: DesktopApi = {
 	readProjectFile: (id, path) => invoke('readProjectFile', id, path),
 	writeProjectFile: (id, path, contents, revision) =>
 		invoke('writeProjectFile', id, path, contents, revision),
+	readProjectDocument: (id, path) => invoke('readProjectDocument', id, path),
 	readSessionOutput: (id, path) => invoke('readSessionOutput', id, path),
 	browserPane: (id, request) => invoke('browserPane', id, request),
 	keepAwake: (id, on) => invoke('keepAwake', id, on),
@@ -370,6 +371,8 @@ const api: DesktopApi = {
 	reopenLastMessage: (id) => invoke('reopenLastMessage', id),
 	undoStatus: (id, turnIds) => invoke('undoStatus', id, turnIds),
 	readToolImage: (id, call, index) => invoke('readToolImage', id, call, index),
+	readAttachmentImage: (id, messageId, index, full) =>
+		invoke('readAttachmentImage', id, messageId, index, full),
 	toolOutputSupported: (id) => invoke('toolOutputSupported', id),
 	toolOutput: (id, turn, call, offset) => invoke('toolOutput', id, turn, call, offset),
 	turnRestoreSupport: (id) => invoke('turnRestoreSupport', id),

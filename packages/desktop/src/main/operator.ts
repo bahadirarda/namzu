@@ -105,6 +105,7 @@ import {
 	readSkillStage,
 	withManifestDetails,
 } from '../shared/customize-protocol.js'
+import type { ProjectDocument } from '../shared/document-preview-protocol.js'
 import { isInRow } from '../shared/event-order.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { EXTENSION_BRIDGE_METHODS, readStateEvent } from '../shared/extensions-view.js'
@@ -265,6 +266,7 @@ import {
 	type SavedLastModel,
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
+import { readProjectDocument } from './document-preview.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
 import { type MadeFile, madeSince, scanFolder } from './made-files.js'
@@ -446,6 +448,12 @@ interface Conversation extends ConversationRecord {
 }
 type ComputerAppsViewResult = import('../shared/computer-protocol.js').ComputerAppsView
 /** A stored model list older than this is read again in the background. */
+/** Longest side of the copy of a sent picture the transcript keeps. */
+const SENT_PREVIEW_EDGE = 1024
+/** Longest side of the small copy shown for a picture read back from a saved conversation. */
+const HISTORY_THUMBNAIL_EDGE = 480
+/** Characters of re-read pictures kept so scrolling back does not ask the engine again. */
+const PICTURE_CACHE_BYTES = 8 * 1024 * 1024
 const MODEL_LIST_MAX_AGE_MS = 6 * 60 * 60 * 1000
 // The CLI's own wording; only this notice describes the list rather than the conversation.
 const MODEL_RETRY_AFTER_MS = 60 * 1000
@@ -821,6 +829,12 @@ export class Operator {
 			 * is never allowed into them, so it cannot answer its own questions.
 			 */
 			ownAppNames?: () => readonly string[]
+			/** A smaller copy of a picture, or undefined to keep it as it is; the app supplies the decoder. */
+			shrinkPicture?: (
+				bytes: Buffer,
+				mediaType: string,
+				longEdge: number,
+			) => { mediaType: string; data: Buffer } | undefined
 			/** Saves preferences the agent changed with the person's yes; the engine has checked, the caller checks again. */
 			applyPreferences?: (patch: Partial<DesktopSettings>) => void
 			/**
@@ -4983,6 +4997,15 @@ export class Operator {
 	async readProjectFile(projectId: string, path: string): Promise<ProjectFileContent> {
 		return this.projectFiles.read((await this.projectRoots(projectId))[0] as string, path)
 	}
+	/** One document of the project as bytes, for the page that draws it; nothing outside the folder. */
+	async readProjectDocument(projectId: string, path: string): Promise<ProjectDocument> {
+		try {
+			return await readProjectDocument((await this.projectRoots(projectId))[0] as string, path)
+		} catch (error) {
+			if (error instanceof ProjectPathError) throw new ExpectedHostAnswer(error.message)
+			throw error
+		}
+	}
 	async writeProjectFile(
 		projectId: string,
 		path: string,
@@ -7329,6 +7352,102 @@ export class Operator {
 			throw new Error('Invalid turns.')
 		await this.refreshUndo(session, turnIds)
 	}
+	/**
+	 * What a sent message keeps of a picture in the transcript: a copy no larger than a screen can
+	 * show, so the preview budget counts small strings and holds many pictures. The engine keeps
+	 * the whole picture, and the app reads it from there when the person opens it.
+	 */
+	private sentView(view: AttachmentView): AttachmentView {
+		const copy = { ...view }
+		const match = /^data:(image\/[a-z]+);base64,([A-Za-z0-9+/]+={0,2})$/.exec(view.preview ?? '')
+		const shrink = this.options.shrinkPicture
+		if (!match?.[1] || !match[2] || !shrink) return copy
+		try {
+			const small = shrink(Buffer.from(match[2], 'base64'), match[1], SENT_PREVIEW_EDGE)
+			if (small) copy.preview = `data:${small.mediaType};base64,${small.data.toString('base64')}`
+		} catch {
+			/* The original preview stays; a picture that cannot be shrunk is still shown. */
+		}
+		return copy
+	}
+	private readonly pictureCache = new Map<string, string>()
+	private pictureCacheBytes = 0
+	async readAttachmentImage(
+		sessionId: string,
+		messageId: string,
+		index: number,
+		full: boolean,
+	): Promise<string> {
+		const session = this.session(sessionId)
+		const { client, runtimeSessionId } = session
+		if (
+			typeof messageId !== 'string' ||
+			!messageId ||
+			messageId.length > 200 ||
+			messageId.startsWith('live:') ||
+			!Number.isSafeInteger(index) ||
+			index < 0
+		)
+			throw new ExpectedHostAnswer('This picture is unavailable.')
+		if (!client.attachmentImage) throw new ExpectedHostAnswer('This picture is unavailable.')
+		const key = `${session.view.id}:${messageId}:${index}:${full ? 'full' : 'small'}`
+		const cached = this.pictureCache.get(key)
+		if (cached !== undefined) {
+			this.pictureCache.delete(key)
+			this.pictureCache.set(key, cached)
+			return cached
+		}
+		const image = (await client.request('namzu/conversations/attachment', {
+			sessionId: runtimeSessionId,
+			messageId,
+			index,
+		})) as { mediaType?: unknown; data?: unknown } | null
+		if (
+			this.session(sessionId) !== session ||
+			session.client !== client ||
+			session.runtimeSessionId !== runtimeSessionId
+		)
+			throw new ExpectedHostAnswer('The connection changed while opening the picture.')
+		if (
+			!image ||
+			typeof image.mediaType !== 'string' ||
+			!/^image\/(?:png|jpeg|webp|gif)$/.test(image.mediaType) ||
+			typeof image.data !== 'string' ||
+			image.data.length > Math.ceil((4 * 1024 * 1024) / 3) * 4 ||
+			!/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
+		)
+			throw new ExpectedHostAnswer('This picture is unavailable.')
+		let url = `data:${image.mediaType};base64,${image.data}`
+		if (!full && this.options.shrinkPicture) {
+			try {
+				const small = this.options.shrinkPicture(
+					Buffer.from(image.data, 'base64'),
+					image.mediaType,
+					HISTORY_THUMBNAIL_EDGE,
+				)
+				if (small) url = `data:${small.mediaType};base64,${small.data.toString('base64')}`
+			} catch {
+				/* The whole picture is shown when it cannot be shrunk. */
+			}
+		}
+		// Only what a person looks at again is worth keeping, and only a bounded amount of it.
+		if (url.length <= PICTURE_CACHE_BYTES / 4) {
+			// A second read of the same picture may have finished first; count the key once.
+			const earlier = this.pictureCache.get(key)
+			if (earlier !== undefined) {
+				this.pictureCache.delete(key)
+				this.pictureCacheBytes -= earlier.length
+			}
+			this.pictureCache.set(key, url)
+			this.pictureCacheBytes += url.length
+			for (const [oldKey, value] of this.pictureCache) {
+				if (this.pictureCacheBytes <= PICTURE_CACHE_BYTES) break
+				this.pictureCache.delete(oldKey)
+				this.pictureCacheBytes -= value.length
+			}
+		}
+		return url
+	}
 	async readToolImage(sessionId: string, toolCallId: string, index: number): Promise<string> {
 		const session = this.session(sessionId)
 		const { client, runtimeSessionId } = session
@@ -8088,7 +8207,7 @@ export class Operator {
 			prompt,
 			...(repeatFailed ? { repeatFailed } : {}),
 			messageId: `live:${randomUUID()}`,
-			...(files.length ? { attachments: files.map((file) => ({ ...file.view })) } : {}),
+			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
 		})
 		this.state(session)
 		let completed = false

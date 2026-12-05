@@ -17,6 +17,7 @@ import {
 	type DelegationActions,
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
+import { AttachmentSessionContext } from './attachment-picture.js'
 import { describeFailure, providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
@@ -572,11 +573,8 @@ function TurnActivity({
 							/>
 						)}
 						<PhaseLabel label={label} animate={animate} />
-						{stepMs !== undefined && elapsedLabel(stepMs) !== elapsed && (
-							<span className="turn-activity-step" data-live-step-clock="">
-								{elapsedLabel(stepMs)}
-							</span>
-						)}
+						{/* Owner decision (2026-12-06): one time on the line, the turn's total; a running
+						    step has no clock of its own. */}
 						{elapsed && (
 							<span className="turn-activity-elapsed">
 								{liveLine ? `· ${elapsed}` : `for ${elapsed}`}
@@ -723,12 +721,6 @@ function LiveStatus({
 		if (label) retained.current = label
 	}, [label])
 	const total = turnActiveMs(thread, thread.turn, now)
-	// While the first step is the whole turn so far, its clock is the total's twin: show one.
-	const stepClock =
-		stepMs === undefined ||
-		(showElapsed && total !== undefined && elapsedLabel(stepMs) === elapsedLabel(total))
-			? undefined
-			: elapsedLabel(stepMs)
 	if (wait)
 		return (
 			<output className="working working-wait" aria-live="polite" data-transcript-phase="working">
@@ -756,11 +748,6 @@ function LiveStatus({
 			<span className="working-label transcript-phase-label" aria-hidden="true">
 				<span className="transcript-phase-text">{label ?? retained.current}</span>
 			</span>
-			{stepClock !== undefined && !visuallyHidden && (
-				<span className="working-step" aria-hidden="true" data-live-step-clock="">
-					{stepClock}
-				</span>
-			)}
 			{total !== undefined && showElapsed && !visuallyHidden && (
 				<span className="working-elapsed" aria-hidden="true">
 					{elapsedLabel(total)}
@@ -938,120 +925,126 @@ const TurnGroupView = memo(function TurnGroupView({
 	const clock = replyClock(thread, group, live)
 	return (
 		<ActivityActionsContext.Provider value={actionsValue}>
-			<div
-				className="transcript-turn"
-				data-transcript-turn={group.turn}
-				data-transcript-live={live ? '' : undefined}
-				data-transcript-deferred={deferred && !live ? '' : undefined}
-			>
-				{group.segments.map((segment, index) => (
-					<Fragment
-						key={
-							segment.user[0]
-								? entryKey(segment.user[0])
-								: segment.activity[0]
-									? entryKey(segment.activity[0])
-									: segment.answer[0]
-										? entryKey(segment.answer[0])
-										: `${group.turn}:${index}`
-						}
-					>
-						{segment.user.map((entry) => (
-							<Fragment key={entryKey(entry)}>
-								{entryKey(entry) in separators && (
-									<DateSeparator at={separators[entryKey(entry)] as number} />
-								)}
-								<Entry entry={entry} thread={thread} action={actions[entryKey(entry)]} />
-							</Fragment>
-						))}
-						{hasPublicActivity(segment.activity, thread) && (
-							<TurnActivity
-								thread={thread}
-								turn={group.turn}
-								entries={segment.activity}
-								disclosureKey={
-									segment.activity[0]
-										? workDisclosureKey(group.turn, entryKey(segment.activity[0]))
-										: undefined
-								}
-								workDisclosures={workDisclosures}
-								onWorkDisclosureChange={onWorkDisclosureChange}
-								ownsTurnSummary={
-									!group.segments
-										.slice(index + 1)
-										.some((later) => hasPublicActivity(later.activity, thread))
-								}
-								answered={hasPublicActivity(segment.answer, thread)}
-								animate={animate}
-								now={now}
-								planTurn={planTurn}
-								onOpenTasks={onOpenTasks}
-							/>
-						)}
-						{segment.activity.map((entry) => {
-							if (entry.kind !== 'tool') return null
-							const view = thread.tools[entry.id]?.view
-							if (view?.kind !== 'terminal' || !view.paneFallback) return null
-							return (
-								<p key={entry.id} className="notice" data-pane-fallback={view.paneFallback.reason}>
-									The Browser pane couldn’t open. Namzu opened its own browser.
-								</p>
-							)
-						})}
-						<PalMessageReceipts
-							entries={segment.activity}
-							thread={thread}
-							onOpen={onOpenPalInbox}
-						/>
-						{segment.answer.map((entry) => (
-							<Fragment key={entryKey(entry)}>
-								{entryKey(entry) in separators && (
-									<DateSeparator at={separators[entryKey(entry)] as number} />
-								)}
-								<Entry
-									entry={entry}
+			<AttachmentSessionContext.Provider value={sessionId}>
+				<div
+					className="transcript-turn"
+					data-transcript-turn={group.turn}
+					data-transcript-live={live ? '' : undefined}
+					data-transcript-deferred={deferred && !live ? '' : undefined}
+				>
+					{group.segments.map((segment, index) => (
+						<Fragment
+							key={
+								segment.user[0]
+									? entryKey(segment.user[0])
+									: segment.activity[0]
+										? entryKey(segment.activity[0])
+										: segment.answer[0]
+											? entryKey(segment.answer[0])
+											: `${group.turn}:${index}`
+							}
+						>
+							{segment.user.map((entry) => (
+								<Fragment key={entryKey(entry)}>
+									{entryKey(entry) in separators && (
+										<DateSeparator at={separators[entryKey(entry)] as number} />
+									)}
+									<Entry entry={entry} thread={thread} action={actions[entryKey(entry)]} />
+								</Fragment>
+							))}
+							{hasPublicActivity(segment.activity, thread) && (
+								<TurnActivity
 									thread={thread}
-									action={actions[entryKey(entry)]}
-									showTime={clock?.at === 'answer' && clock.entry === entry}
+									turn={group.turn}
+									entries={segment.activity}
+									disclosureKey={
+										segment.activity[0]
+											? workDisclosureKey(group.turn, entryKey(segment.activity[0]))
+											: undefined
+									}
+									workDisclosures={workDisclosures}
+									onWorkDisclosureChange={onWorkDisclosureChange}
+									ownsTurnSummary={
+										!group.segments
+											.slice(index + 1)
+											.some((later) => hasPublicActivity(later.activity, thread))
+									}
+									answered={hasPublicActivity(segment.answer, thread)}
+									animate={animate}
+									now={now}
+									planTurn={planTurn}
+									onOpenTasks={onOpenTasks}
 								/>
-							</Fragment>
-						))}
-					</Fragment>
-				))}
-				{clock?.at === 'turn' &&
-					!clockShownBelow &&
-					!failure &&
-					!abandoned &&
-					(hasPublicActivity(group.activity, thread) ||
-						hasPublicActivity(group.answer, thread)) && (
-						<Message from="assistant" className="message assistant turn-clock">
-							<MessageFooter time={clock.time} focusable />
-						</Message>
+							)}
+							{segment.activity.map((entry) => {
+								if (entry.kind !== 'tool') return null
+								const view = thread.tools[entry.id]?.view
+								if (view?.kind !== 'terminal' || !view.paneFallback) return null
+								return (
+									<p
+										key={entry.id}
+										className="notice"
+										data-pane-fallback={view.paneFallback.reason}
+									>
+										The Browser pane couldn’t open. Namzu opened its own browser.
+									</p>
+								)
+							})}
+							<PalMessageReceipts
+								entries={segment.activity}
+								thread={thread}
+								onOpen={onOpenPalInbox}
+							/>
+							{segment.answer.map((entry) => (
+								<Fragment key={entryKey(entry)}>
+									{entryKey(entry) in separators && (
+										<DateSeparator at={separators[entryKey(entry)] as number} />
+									)}
+									<Entry
+										entry={entry}
+										thread={thread}
+										action={actions[entryKey(entry)]}
+										showTime={clock?.at === 'answer' && clock.entry === entry}
+									/>
+								</Fragment>
+							))}
+						</Fragment>
+					))}
+					{clock?.at === 'turn' &&
+						!clockShownBelow &&
+						!failure &&
+						!abandoned &&
+						(hasPublicActivity(group.activity, thread) ||
+							hasPublicActivity(group.answer, thread)) && (
+							<Message from="assistant" className="message assistant turn-clock">
+								<MessageFooter time={clock.time} focusable />
+							</Message>
+						)}
+					<TurnOutputs thread={thread} turn={group.turn} changes={changes} />
+					{!live && (
+						<TurnFoot
+							thread={thread}
+							turn={group.turn}
+							changes={onOpenTurnChanges ? changes : undefined}
+							onOpen={actionsValue.onOpenTurnChanges}
+							onOpenFile={onOpenChangedFile}
+							onCopy={onCopySummary}
+							{...turnUndo(thread, group.turn, onUndoTurn, undoKept, onRedoTurn)}
+						/>
 					)}
-				<TurnOutputs thread={thread} turn={group.turn} changes={changes} />
-				{!live && (
-					<TurnFoot
-						thread={thread}
-						turn={group.turn}
-						changes={onOpenTurnChanges ? changes : undefined}
-						onOpen={actionsValue.onOpenTurnChanges}
-						onOpenFile={onOpenChangedFile}
-						onCopy={onCopySummary}
-						{...turnUndo(thread, group.turn, onUndoTurn, undoKept, onRedoTurn)}
-					/>
-				)}
-				{failure && (
-					<TurnRecovery
-						failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
-						time={clock?.at === 'turn' ? clock.time : undefined}
-						retrySavedMessage={retry}
-						retryUnavailable={
-							retry ? 'Only the latest failed reply can be tried again.' : undefined
-						}
-					/>
-				)}
-				{abandoned && <p className="notice">{terminalNotice('abandoned')}</p>}
-			</div>
+					{failure && (
+						<TurnRecovery
+							failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
+							time={clock?.at === 'turn' ? clock.time : undefined}
+							retrySavedMessage={retry}
+							retryUnavailable={
+								retry ? 'Only the latest failed reply can be tried again.' : undefined
+							}
+						/>
+					)}
+					{abandoned && <p className="notice">{terminalNotice('abandoned')}</p>}
+				</div>
+			</AttachmentSessionContext.Provider>
 		</ActivityActionsContext.Provider>
 	)
 }, turnGroupPropsEqual)

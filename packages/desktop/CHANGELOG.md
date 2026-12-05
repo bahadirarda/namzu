@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.28
+
+### Patch Changes
+
+- 0f2a731: The Files pane now shows Word (.docx), spreadsheet (.xlsx), presentation (.pptx) and PDF files, and a Table view for CSV and TSV files, instead of saying the file is not text. They are drawn in a sandboxed page with no access to the network or to the app; a file that is too large, protected with a password or older than the preview can read gets a plain sentence and Show in folder. Nothing to change on upgrade.
+- d60bf45: The message box footer shows the share of the conversation's memory in use (for example `4%`) and no longer adds the cost or "included in your plan" beside it; the cost stays in the tooltip and the context panel. A working line shows one time, the turn's total, instead of a running step's own seconds beside it.
+- 189f293: A picture you sent no longer turns into "Preview unavailable" after you restart Desktop, reopen the conversation or send many pictures. Desktop reads it back from the conversation's saved record, and a picture that cannot be shown says "No preview for this file" instead. A HEIC photo is refused with how to save it as JPEG or PNG.
+- Updated dependencies [7006cbd]
+- Updated dependencies [241ddc7]
+  - @namzu/sdk@77.2.0
+
 ## 0.8.27
 
 ### Patch Changes

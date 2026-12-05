@@ -8,6 +8,7 @@ import {
 } from './computer-protocol.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
+	AttachmentView,
 	ChatMessage,
 	DesktopEvent,
 	DesktopTurnHandoff,
@@ -215,9 +216,31 @@ export function restoreMessages(thread: ThreadState, input: ChatMessage[]): Thre
 	const messages = input.map((message, index): ChatMessage => {
 		if (message.role !== 'user' || message.attachments?.length) return message
 		const split = splitAttachmentWrapper(message.text, `history-${index}`)
-		return split.attachments.length
-			? { ...message, text: split.text, attachments: split.attachments }
-			: message
+		if (!split.attachments.length) return message
+		// The engine lists the message's pictures in the order the text names them. Only when the
+		// two agree is each chip tied to its picture; otherwise the chips are name-only.
+		const pictures = split.attachments.filter((file) => file.kind === 'image')
+		const refs = message.attachmentRefs
+		const tied =
+			message.messageId !== undefined &&
+			refs !== undefined &&
+			refs.length === pictures.length &&
+			pictures.length > 0
+		let next = 0
+		const attachments = tied
+			? split.attachments.map((file): AttachmentView => {
+					const ref = file.kind === 'image' ? refs[next++] : undefined
+					return ref
+						? {
+								...file,
+								size: ref.bytes,
+								mediaType: ref.mediaType,
+								source: { messageId: message.messageId as string, index: ref.index },
+							}
+						: file
+				})
+			: split.attachments
+		return { ...message, text: split.text, attachments }
 	})
 	let turn = 0
 	const timeline = messages.map((message, index): TimelineEntry => {

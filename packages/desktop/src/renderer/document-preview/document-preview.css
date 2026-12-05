@@ -1,0 +1,32 @@
+.document-preview {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+	height: 100%;
+	flex-direction: column;
+}
+.document-preview-frame {
+	flex: 1;
+	width: 100%;
+	min-height: 0;
+	border: 0;
+	background: transparent;
+	color-scheme: normal;
+}
+.document-preview-frame[data-hidden] {
+	display: none;
+}
+.document-preview-summary {
+	position: absolute;
+	right: 12px;
+	bottom: 8px;
+	padding: 1px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	color: var(--muted-foreground, #6a7078);
+	background: color-mix(in srgb, var(--background, #fff) 85%, transparent);
+	border: 1px solid var(--border, #d9dce1);
+	pointer-events: none;
+}

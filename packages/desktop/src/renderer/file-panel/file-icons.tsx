@@ -9,6 +9,7 @@ import {
 	FolderTree,
 	Globe,
 	Image,
+	Presentation,
 	Table,
 } from 'lucide-react'
 import type { SVGProps } from 'react'
@@ -24,17 +25,19 @@ export function FileTypeIcon({ path, ...props }: IconProps & { path: string }) {
 		? Globe
 		: /^(csv|tsv|xlsx?|ods)$/.test(extension)
 			? Table
-			: /^(md|mdx|txt|rst)$/.test(extension)
-				? FileText
-				: extension === 'json'
-					? FileJson
-					: /^(png|jpe?g|gif|webp|svg|avif)$/.test(extension)
-						? Image
-						: /^(ts|tsx|js|jsx|mjs|cjs|css|py|rs|go|java|c|cc|cpp|h|sh|yml|yaml|toml)$/.test(
-									extension,
-								)
-							? FileCode
-							: File
+			: /^(pptx?|odp)$/.test(extension)
+				? Presentation
+				: /^(md|mdx|txt|rst|pdf|docx?|odt|rtf)$/.test(extension)
+					? FileText
+					: extension === 'json'
+						? FileJson
+						: /^(png|jpe?g|gif|webp|svg|avif)$/.test(extension)
+							? Image
+							: /^(ts|tsx|js|jsx|mjs|cjs|css|py|rs|go|java|c|cc|cpp|h|sh|yml|yaml|toml)$/.test(
+										extension,
+									)
+								? FileCode
+								: File
 	return <Mark aria-hidden="true" {...props} />
 }
 export const FolderTreeIcon = (props: IconProps) => <FolderTree aria-hidden="true" {...props} />
