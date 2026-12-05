@@ -8,6 +8,7 @@ import {
 
 const exe = 'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu\\Namzu.exe'
 const base = { execPath: exe, platform: 'win32' as const, packaged: true }
+const marker = 'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu\\Uninstall Namzu.exe'
 
 function fakeIo(present: string[], locked: string[] = []) {
 	const files = new Set(present)
@@ -52,11 +53,19 @@ describe('removeInstallLeftovers', () => {
 	it('removes the old folder and never the install folder itself', () => {
 		const { io, removedPaths } = fakeIo([
 			'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu',
+			marker,
 			'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.old',
 		])
 		const result = removeInstallLeftovers(base, io)
 		expect(result.removed).toEqual(['C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.old'])
 		expect(removedPaths).toEqual(['C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.old'])
+	})
+
+	it('keeps .old while the running copy lacks the uninstaller the installer writes last', () => {
+		const old = 'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.old'
+		const { io, removedPaths } = fakeIo([old])
+		expect(removeInstallLeftovers(base, io)).toEqual({ removed: [], failed: [] })
+		expect(removedPaths).toEqual([])
 	})
 
 	it('does nothing when there is nothing left over or the install is not a Programs install', () => {
@@ -69,7 +78,7 @@ describe('removeInstallLeftovers', () => {
 
 	it('survives a folder that stays locked', () => {
 		const old = 'C:\\Users\\Ada\\AppData\\Local\\Programs\\Namzu.old'
-		const { io } = fakeIo([old], [old])
+		const { io } = fakeIo([old, marker], [old])
 		expect(removeInstallLeftovers(base, io)).toEqual({ removed: [], failed: [old] })
 		const throwing = {
 			exists: () => true,

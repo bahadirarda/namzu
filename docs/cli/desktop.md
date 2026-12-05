@@ -407,7 +407,7 @@ without a working copy, in this order:
 Every step is appended to `%LOCALAPPDATA%\namzu-updater\installer.log`, which a silent installer has
 no other way to show. At the next start the app records the last lines as `update_installer_log`, and
 after its first project is connected it removes `<install folder>.old` and `<install folder>.failed`
-(only those two exact siblings, only for a per-user `Programs\<name>` install; recorded as
+(only those two exact siblings, only for a per-user `Programs\<name>` install, and `.old` only once the running copy has its `Uninstall <name>.exe`, the last file the installer writes; recorded as
 `install_leftover_removed`; a locked folder is left for the next start, `src/main/install-leftovers.ts`).
 Because the installer's own code does this, a copy installed before it existed is protected by the
 first update that brings it. While installing, the dialog

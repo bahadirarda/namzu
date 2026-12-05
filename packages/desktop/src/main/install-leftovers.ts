@@ -29,6 +29,18 @@ export function installLeftoverPaths(input: InstallLeftoverInput): string[] {
 	return installLeftoverSuffixes.map((suffix) => `${installDir}${suffix}`)
 }
 
+/**
+ * The file the installer writes last; `<folder>.old` may be the only whole copy until it exists.
+ * An installer that was killed after it wrote Namzu.exe but before it finished leaves a copy that
+ * starts yet is incomplete, and its `.old` must stay for the next installer run to put back.
+ */
+export function installFinishMarker(input: InstallLeftoverInput): string | undefined {
+	const parts = input.execPath.split(/[\\/]/)
+	const exe = parts[parts.length - 1] ?? ''
+	if (parts.length < 2 || !exe) return undefined
+	return `${parts.slice(0, -1).join('\\')}\\Uninstall ${exe}`
+}
+
 export interface InstallLeftoverIo {
 	exists: (path: string) => boolean
 	remove: (path: string) => void
@@ -46,9 +58,12 @@ export function removeInstallLeftovers(
 ): { removed: string[]; failed: string[] } {
 	const removed: string[] = []
 	const failed: string[] = []
+	const marker = installFinishMarker(input)
 	for (const path of installLeftoverPaths(input)) {
 		try {
 			if (!io.exists(path)) continue
+			// Keep ".old" until the running copy has its uninstaller, the last file the installer writes.
+			if (path.endsWith('.old') && (!marker || !io.exists(marker))) continue
 			io.remove(path)
 			if (io.exists(path)) failed.push(path)
 			else removed.push(path)

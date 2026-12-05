@@ -201,6 +201,9 @@ try {
 
 	switch ($Scenario) {
 		'success' {
+			# The old copy already logged these; only what the new copy adds counts.
+			$readyBefore = Count-Event 'engine_ready'
+			$shownBefore = Count-Event 'window_shown'
 			$update = Start-Update
 			$code = Wait-Installer $update $UpdateTimeoutSec
 			Log ('installer exited with ' + $code)
@@ -208,9 +211,9 @@ try {
 			Check (-not (Get-Process -Id $helperProc.Id -ErrorAction SilentlyContinue)) 'the helper of the old folder is still running'
 			Check-Updated 'after the update'
 			# --force-run starts the new copy; it must come up on its own.
-			$ok = Wait-Event 'engine_ready' 0 $ReadyTimeoutSec
+			$ok = Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec
 			Check $ok 'the new copy did not log engine_ready'
-			Check ((Count-Event 'window_shown') -gt 0) 'the new copy did not log window_shown'
+			Check ((Count-Event 'window_shown') -gt $shownBefore) 'the new copy did not log window_shown'
 		}
 		'locked' {
 			# The app and the helper stop first, as they do before a hand-over; then one file is held.
