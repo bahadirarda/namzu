@@ -128,7 +128,8 @@ export function parseCodexUsage(
 		const used = fractionOf(raw.used_percent)
 		if (used === undefined) continue
 		const after = finite(raw.reset_after_seconds) ? raw.reset_after_seconds : undefined
-		const resetsAt = momentOf(raw.reset_at) ?? (after === undefined ? undefined : now + after * 1000)
+		const resetsAt =
+			momentOf(raw.reset_at) ?? (after === undefined ? undefined : now + after * 1000)
 		out.push({
 			label: codexWindowLabel(raw.limit_window_seconds, fallback),
 			usedFraction: used,
