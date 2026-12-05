@@ -156,11 +156,32 @@ function attribute(tag: string, name: string): string | undefined {
 	return match ? decodeXml(match[1] as string) : undefined
 }
 
+/**
+ * Every `<tag ...>inner</tag>` in `xml`, found with `indexOf` so that a file
+ * which opens tags it never closes costs one pass, not one pass per tag (a
+ * lazy `[\\s\\S]*?` regex is quadratic on that input). The first tag with no
+ * closing tag ends the walk.
+ */
+function* elements(xml: string, tag: string): Generator<{ open: string; inner: string }> {
+	const opener = new RegExp(`<${tag}(?:\\s[^<>]*)?>`, 'g')
+	const close = `</${tag}>`
+	for (let found = opener.exec(xml); found !== null; found = opener.exec(xml)) {
+		const bodyStart = found.index + found[0].length
+		if (found[0].endsWith('/>')) {
+			yield { open: found[0], inner: '' }
+			continue
+		}
+		const end = xml.indexOf(close, bodyStart)
+		if (end < 0) return
+		yield { open: found[0], inner: xml.slice(bodyStart, end) }
+		opener.lastIndex = end + close.length
+	}
+}
+
 /** The concatenated text of every `<tag>...</tag>` (any prefix) inside `xml`. */
 function runsText(xml: string, tag: string): string {
-	const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g')
 	let out = ''
-	for (const match of xml.matchAll(pattern)) out += decodeXml(match[1] as string)
+	for (const element of elements(xml, tag)) out += decodeXml(element.inner)
 	return out
 }
 
@@ -180,10 +201,15 @@ function docxText(zip: Zip): string {
 	// Table cells are gathered into rows; a paragraph outside a table is a line.
 	let row: string[] | undefined
 	let cell: string[] = []
-	const token =
-		/<w:tr[\s>]|<\/w:tr>|<w:tc[\s>]|<\/w:tc>|<w:p(?:\s[^>]*?)?\/>|<w:p[\s>][\s\S]*?<\/w:p>/g
-	for (const match of xml.matchAll(token)) {
-		const piece = match[0]
+	const token = /<w:tr[\s>]|<\/w:tr>|<w:tc[\s>]|<\/w:tc>|<w:p(?:\s[^<>]*)?\/>|<w:p[\s>]/g
+	for (let match = token.exec(xml); match !== null; match = token.exec(xml)) {
+		let piece = match[0]
+		if (piece.startsWith('<w:p') && !piece.endsWith('/>')) {
+			const end = xml.indexOf('</w:p>', match.index)
+			if (end < 0) break
+			piece = xml.slice(match.index, end + 6)
+			token.lastIndex = end + 6
+		}
 		if (piece.startsWith('<w:tr')) row = []
 		else if (piece === '</w:tr>') {
 			if (row) lines.push(row.join('\t'))
@@ -205,10 +231,17 @@ function docxText(zip: Zip): string {
 
 function paragraphText(paragraph: string): string {
 	let out = ''
-	const token = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>|<w:cr\s*\/>/g
-	for (const match of paragraph.matchAll(token)) {
-		if (match[1] !== undefined) out += decodeXml(match[1])
-		else out += match[0].startsWith('<w:tab') ? '\t' : '\n'
+	const token = /<w:t(?:\s[^<>]*)?>|<w:tab\s*\/>|<w:br\s*\/>|<w:cr\s*\/>/g
+	for (let match = token.exec(paragraph); match !== null; match = token.exec(paragraph)) {
+		if (match[0].startsWith('<w:tab')) out += '\t'
+		else if (match[0].startsWith('<w:br') || match[0].startsWith('<w:cr')) out += '\n'
+		else {
+			const start = match.index + match[0].length
+			const end = paragraph.indexOf('</w:t>', start)
+			if (end < 0) break
+			out += decodeXml(paragraph.slice(start, end))
+			token.lastIndex = end + 6
+		}
 	}
 	return out
 }
@@ -226,7 +259,7 @@ function relationships(zip: Zip, path: string): Map<string, string> {
 	const out = new Map<string, string>()
 	const xml = zip.text(path)
 	if (xml === undefined) return out
-	for (const match of xml.matchAll(/<Relationship\s[^>]*>/g)) {
+	for (const match of xml.matchAll(/<Relationship\s[^<>]*>/g)) {
 		const id = attribute(match[0], 'Id')
 		const target = attribute(match[0], 'Target')
 		if (id && target) out.set(id, target)
@@ -249,10 +282,17 @@ function sharedStrings(zip: Zip): string[] {
 	const xml = zip.text('xl/sharedStrings.xml')
 	if (xml === undefined) return []
 	const out: string[] = []
-	for (const match of xml.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)) {
+	for (const item of elements(xml, 'si')) {
 		// Phonetic guides are not the cell's text.
-		const body = (match[1] as string).replace(/<rPh[\s\S]*?<\/rPh>/g, '')
-		out.push(runsText(body, 't'))
+		let body = ''
+		let rest = item.inner
+		for (let at = rest.indexOf('<rPh'); at >= 0; at = rest.indexOf('<rPh')) {
+			const end = rest.indexOf('</rPh>', at)
+			if (end < 0) break
+			body += rest.slice(0, at)
+			rest = rest.slice(end + 6)
+		}
+		out.push(runsText(body + rest, 't'))
 	}
 	return out
 }
@@ -263,7 +303,7 @@ function xlsxText(zip: Zip): string {
 	const rels = relationships(zip, 'xl/_rels/workbook.xml.rels')
 	const strings = sharedStrings(zip)
 	const sections: string[] = []
-	for (const sheet of workbook.matchAll(/<sheet\s[^>]*>/g)) {
+	for (const sheet of workbook.matchAll(/<sheet\s[^<>]*>/g)) {
 		const name = attribute(sheet[0], 'name') ?? 'Sheet'
 		const id = attribute(sheet[0], 'r:id')
 		const target = id ? rels.get(id) : undefined
@@ -282,19 +322,17 @@ function sheetText(name: string, xml: string, strings: readonly string[]): strin
 	const lines: string[] = []
 	let totalRows = 0
 	let widest = 0
-	for (const rowMatch of xml.matchAll(/<row(?:\s[^>]*)?>([\s\S]*?)<\/row>/g)) {
+	for (const rowElement of elements(xml, 'row')) {
 		const cells: string[] = []
 		let any = false
-		for (const cellMatch of (rowMatch[1] as string).matchAll(
-			/<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g,
-		)) {
-			const attrs = ` ${cellMatch[1] as string}`
+		for (const cellElement of elements(rowElement.inner, 'c')) {
+			const attrs = cellElement.open.slice(2, -1).replace(/\/$/, '')
 			const index = columnIndex(attribute(attrs, 'r') ?? 'A')
 			if (index >= XLSX_MAX_COLUMNS) {
 				widest = Math.max(widest, index + 1)
 				continue
 			}
-			const body = cellMatch[2] ?? ''
+			const body = cellElement.inner
 			const kind = attribute(attrs, 't')
 			const raw = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1]
 			let value = ''
@@ -326,12 +364,21 @@ function sheetText(name: string, xml: string, strings: readonly string[]): strin
 
 function slideParagraphs(xml: string): string[] {
 	const out: string[] = []
-	for (const match of xml.matchAll(/<a:p(?:\s[^>]*)?>([\s\S]*?)<\/a:p>/g)) {
+	for (const paragraph of elements(xml, 'a:p')) {
 		let text = ''
-		for (const piece of (match[1] as string).matchAll(
-			/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>|<a:br\s*\/>/g,
-		))
-			text += piece[1] !== undefined ? decodeXml(piece[1]) : '\n'
+		const inner = paragraph.inner
+		const token = /<a:t(?:\s[^<>]*)?>|<a:br\s*\/>/g
+		for (let piece = token.exec(inner); piece !== null; piece = token.exec(inner)) {
+			if (piece[0].startsWith('<a:br')) {
+				text += '\n'
+				continue
+			}
+			const start = piece.index + piece[0].length
+			const end = inner.indexOf('</a:t>', start)
+			if (end < 0) break
+			text += decodeXml(inner.slice(start, end))
+			token.lastIndex = end + 6
+		}
 		if (text.trim() !== '') out.push(text)
 	}
 	return out
@@ -342,7 +389,7 @@ function pptxText(zip: Zip): string {
 	if (presentation === undefined) throw new ZipError('ppt/presentation.xml is missing')
 	const rels = relationships(zip, 'ppt/_rels/presentation.xml.rels')
 	let slides: string[] = []
-	for (const id of presentation.matchAll(/<p:sldId\s[^>]*>/g)) {
+	for (const id of presentation.matchAll(/<p:sldId\s[^<>]*>/g)) {
 		const target = rels.get(attribute(id[0], 'r:id') ?? '')
 		if (target) slides.push(resolveTarget('ppt/presentation.xml', target))
 	}
@@ -376,14 +423,20 @@ function odtText(zip: Zip): string {
 	const xml = zip.text('content.xml')
 	if (xml === undefined) throw new ZipError('content.xml is missing')
 	const lines: string[] = []
-	for (const match of xml.matchAll(/<text:(h|p)(?:\s[^>]*)?>([\s\S]*?)<\/text:\1>/g)) {
-		const body = (match[2] as string)
+	const opener = /<text:(h|p)(?:\s[^<>]*)?>/g
+	for (let match = opener.exec(xml); match !== null; match = opener.exec(xml)) {
+		const start = match.index + match[0].length
+		const end = xml.indexOf(`</text:${match[1]}>`, start)
+		if (end < 0) break
+		opener.lastIndex = end
+		const body = xml
+			.slice(start, end)
 			.replace(/<text:tab\s*\/>/g, '\t')
 			.replace(/<text:line-break\s*\/>/g, '\n')
 			.replace(/<text:s(?:\s+text:c="(\d+)")?\s*\/>/g, (_, n: string | undefined) =>
 				' '.repeat(Math.min(Number(n ?? 1), 80)),
 			)
-			.replace(/<[^>]+>/g, '')
+			.replace(/<[^<>]*>/g, '')
 		const text = decodeXml(body)
 		const level =
 			match[1] === 'h' ? Number(/text:outline-level="(\d+)"/.exec(match[0])?.[1] ?? 1) : 0

@@ -263,7 +263,12 @@ export function detectBinaryKind(buffer: Buffer): string | undefined {
 	if (at(0, 'Rar!')) return 'rar'
 	if (at(0, 'MZ')) return 'exe'
 	if (at(0, '\x7fELF')) return 'elf'
-	if (buffer.readUInt32BE(0) === 0xd0cf11e0 && buffer.readUInt32BE(4) === 0xa1b11ae1) return 'ole'
+	if (
+		buffer.length >= 8 &&
+		buffer.readUInt32BE(0) === 0xd0cf11e0 &&
+		buffer.readUInt32BE(4) === 0xa1b11ae1
+	)
+		return 'ole'
 	return undefined
 }
 

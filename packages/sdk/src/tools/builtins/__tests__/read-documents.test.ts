@@ -116,6 +116,22 @@ const ODT = zip({
 })
 
 describe('read of an Office document', () => {
+	// A lazy `[\\s\\S]*?` regex is quadratic on tags that are opened and never closed;
+	// the walk must be one pass. A regression here shows as the test timing out.
+	it.each([
+		['.docx', 'word/document.xml', `<w:document>${'<w:p>'.repeat(200_000)}`],
+		['.docx', 'word/document.xml', `<w:document><w:p>${'<w:t>x'.repeat(200_000)}`],
+		['.odt', 'content.xml', `<office:text>${'<text:p>'.repeat(200_000)}`],
+		[
+			'.pptx',
+			'ppt/presentation.xml',
+			'<p:presentation><p:sldIdLst><p:sldId r:id="r1"/></p:sldIdLst>',
+		],
+	])('reads a %s whose tags are never closed without hanging', (extension, name, xml) => {
+		const result = readOfficeText(zip({ [name]: xml }), extension)
+		expect(result.ok === true || result.message.length > 0).toBe(true)
+	})
+
 	it('reads a Word document: headings, paragraphs, entities, tabs and table rows', async () => {
 		const dir = dirWith({ 'report.docx': DOCX })
 		const result = await ReadFileTool.execute({ path: 'report.docx' }, makeContext(dir))
@@ -213,6 +229,13 @@ describe('read of an Office document', () => {
 })
 
 describe('read of a file that is not text', () => {
+	it('says a one-byte non-UTF-8 file is not text instead of throwing', async () => {
+		const dir = dirWith({ 'one.bin': Buffer.from([0xff]) })
+		const result = await ReadFileTool.execute({ path: 'one.bin' }, makeContext(dir))
+		expect(result.success).toBe(false)
+		expect(result.output).toContain('not readable as text')
+	})
+
 	it('names a HEIC picture and how to convert it', async () => {
 		const heic = Buffer.concat([
 			Buffer.from([0, 0, 0, 24]),

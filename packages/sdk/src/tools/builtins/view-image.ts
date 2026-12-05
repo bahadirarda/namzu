@@ -375,7 +375,7 @@ export async function inspectImageBytes(
 	} else {
 		const target = screenshotTargetSize(source.width, source.height)
 		const oversized = target.width !== source.width || target.height !== source.height
-		if (oversized && artifact.bytes.length > PASS_THROUGH_MAX_BYTES)
+		if (artifact.bytes.length > PASS_THROUGH_MAX_BYTES)
 			throw new Error(
 				`This ${source.mediaType} image is ${humanSize(artifact.bytes.length)}, over the 3.75 MB a provider accepts for one picture, and it cannot be resized here. Shrink it first, for example with \`magick in.jpg -resize 2000x2000 -quality 85 out.jpg\` or \`sips -Z 2000 in.jpg --out out.jpg\`, then read that file.`,
 			)
