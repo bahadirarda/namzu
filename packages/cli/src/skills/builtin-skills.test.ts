@@ -108,7 +108,9 @@ describe('the built-in skills', () => {
 		// The rules `skill-creator` gives: one file, a short body, a summary, numbered steps, a "Never" list.
 		const body = skill.body ?? ''
 		// `run` and `run-skill-generator` fold the examples a bundled folder would have held.
-		const allowance = dir === 'schedule-task' ? 200 : dir.startsWith('run') ? 50 : 0
+		// `document` carries the command table and description shapes of its three Office helpers.
+		const allowance =
+			dir === 'schedule-task' ? 200 : dir.startsWith('run') ? 50 : dir === 'document' ? 30 : 0
 		expect(body.split('\n').length).toBeLessThanOrEqual(150 + allowance)
 		if (dir === 'run' || dir === 'review-changes') {
 			expect(body).toMatch(/^# .+\n\n\S/m)
@@ -160,10 +162,14 @@ describe('the built-in skills', () => {
 		// A request for a Word, sheet or slide file must load this skill, or the model improvises a file.
 		expect(doc.skill.metadata.description).toMatch(/Word, sheet or slide file/)
 		const docBody = doc.skill.body ?? ''
-		expect(docBody).toMatch(/^## Which file, and what is possible$/m)
+		expect(docBody).toMatch(/^## Which file$/m)
+		// Office files are made for real by helpers that need nothing installed, then checked.
+		expect(docBody).toMatch(/^## Office files$/m)
+		for (const helper of ['word.mjs', 'sheet.mjs', 'slides.mjs']) expect(docBody).toContain(helper)
+		expect(docBody).toMatch(/never\s+tell the person to download, convert or install/)
+		expect(docBody).toMatch(/without an `ok:`/)
 		expect(docBody).not.toMatch(/cannot be made yet/)
-		expect(docBody).toMatch(/do not give a Markdown or CSV file a `\.docx`/)
-		expect(docBody).toMatch(/another skill or tool in this\s+session makes that format, use it/)
+		expect(docBody).toMatch(/give a Markdown or CSV file a `\.docx`/)
 	})
 
 	it('run and review-changes trigger on what the model is about to do, with quoted examples', async () => {
@@ -289,6 +295,7 @@ describe('the built-in skills', () => {
 			'save_skill',
 			'skill',
 			'bash',
+			'write',
 			'web_search',
 			'web_fetch',
 			'wait_for_task',

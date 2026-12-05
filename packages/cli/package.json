@@ -87,8 +87,12 @@
 		"@namzu/decision": "workspace:*",
 		"@namzu/telemetry": "workspace:*",
 		"@types/react": "^19.2.15",
+		"docx": "^9.16.2",
 		"esbuild": "0.28.1",
+		"exceljs": "^4.4.0",
 		"ink-testing-library": "^4.0.0",
+		"jszip": "^3.10.2",
+		"pptxgenjs": "^4.0.1",
 		"typescript": "^5.5.0",
 		"vitest": "^4.1.11"
 	},

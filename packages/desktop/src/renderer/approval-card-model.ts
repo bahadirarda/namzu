@@ -106,6 +106,7 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
 	consult_advisor: 'ask an advisor',
 	update_goal: 'change the goal',
 	browser: 'use the browser',
+	skill: 'use a skill',
 	computer_use: 'use your computer',
 }
 
@@ -385,6 +386,18 @@ export function buildApprovalCard(
 			title: palMessageTitle(first, palNames),
 			message: body,
 			...(palNameOf(first, palNames) ? { palName: palNameOf(first, palNames) } : {}),
+			previewMissing: false,
+			entries: [],
+			destructive: false,
+			others,
+		}
+	}
+
+	if (name === 'skill') {
+		const skill = typeof input?.name === 'string' ? input.name.trim() : ''
+		return {
+			kind: 'other',
+			title: skill ? `Let Namzu use the \u201c${skill}\u201d skill?` : 'Let Namzu use a skill?',
 			previewMissing: false,
 			entries: [],
 			destructive: false,
