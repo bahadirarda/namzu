@@ -1,0 +1,256 @@
+/* The new-project screen: the form on the left, a picture on the right, centred in the main area. */
+.new-project-page {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	background: var(--background);
+	color: var(--foreground);
+	container: new-project / inline-size;
+	padding-top: var(--frame-header-height, 44px);
+}
+.new-project-layout {
+	margin: auto;
+	width: 100%;
+	max-width: 1040px;
+	box-sizing: border-box;
+	padding: 32px;
+	display: flex;
+	align-items: center;
+	gap: 48px;
+}
+.new-project-form {
+	flex: 1 1 0;
+	min-width: min(360px, 100%);
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+.new-project-mark {
+	width: 28px;
+	height: 28px;
+	color: var(--muted-foreground);
+}
+.new-project-heading {
+	margin: 0;
+	font-family: var(--font-document);
+	font-size: var(--text-display);
+	line-height: var(--leading-display);
+	font-weight: 400;
+	letter-spacing: -0.01em;
+}
+.new-project-lead {
+	margin: -10px 0 4px;
+	color: var(--muted-foreground);
+	font-size: 14px;
+}
+.new-project-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.new-project-field > label,
+.new-project-label {
+	font-size: 13px;
+	font-weight: 500;
+}
+.new-project-input,
+.new-project-brief,
+.new-project-folders {
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--surface);
+	box-sizing: border-box;
+	transition: border-color var(--dur-base, 150ms) ease;
+}
+.new-project-input {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 0 12px;
+	height: 40px;
+}
+.new-project-input svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted-foreground);
+}
+.new-project-input input {
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	border: 0;
+	outline: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: 14px;
+}
+.new-project-input input::placeholder,
+.new-project-brief::placeholder {
+	color: var(--placeholder, var(--muted-foreground));
+}
+.new-project-input:focus-within,
+.new-project-brief:focus,
+.new-project-folders:focus-within {
+	border-color: var(--ring, var(--foreground));
+	box-shadow: var(--focus-ring);
+}
+.new-project-input[data-invalid] {
+	border-color: var(--error);
+}
+.new-project-brief {
+	width: 100%;
+	padding: 10px 12px;
+	resize: vertical;
+	min-height: 92px;
+	outline: none;
+	color: inherit;
+	font: inherit;
+	font-size: 14px;
+	line-height: 1.45;
+}
+.new-project-folders {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 10px 10px 12px;
+	min-height: 52px;
+	border-style: dashed;
+}
+.new-project-folders[data-dragging] {
+	border-style: solid;
+	border-color: var(--foreground);
+	background: var(--accent);
+}
+.new-project-folders-empty {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--muted-foreground);
+	font-size: 13px;
+}
+.new-project-folders-empty svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+}
+.new-project-chip {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 13px;
+}
+.new-project-chip svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted-foreground);
+}
+.new-project-chip-name {
+	flex: none;
+	max-width: 40%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 500;
+}
+.new-project-chip-path {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted-foreground);
+}
+.new-project-chip-remove {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--muted-foreground);
+	cursor: pointer;
+}
+.new-project-chip-remove svg {
+	width: 14px;
+	height: 14px;
+}
+.new-project-chip-remove:hover {
+	background: var(--accent);
+	color: var(--foreground);
+}
+.new-project-add {
+	flex: none;
+}
+.new-project-tip {
+	margin: 0;
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	color: var(--muted-foreground);
+	font-size: 12.5px;
+	line-height: 1.45;
+}
+.new-project-tip svg {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	margin-top: 1px;
+}
+.new-project-problem {
+	margin: 0;
+	color: var(--error);
+	font-size: 12.5px;
+}
+.new-project-failure {
+	margin-top: -6px;
+}
+.new-project-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 4px;
+}
+/* The card stays dark in both themes; its picture fills it. */
+.new-project-card {
+	flex: none;
+	width: 40%;
+	aspect-ratio: 0.73;
+	max-height: calc(100cqh - 120px);
+	border-radius: 24px;
+	background: #1a1a1a;
+	box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
+	overflow: hidden;
+}
+.new-project-card img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	user-select: none;
+}
+@container new-project (max-width: 760px) {
+	.new-project-card {
+		display: none;
+	}
+	.new-project-layout {
+		padding: 24px 20px;
+	}
+}
+
+/* A button that cannot be pressed yet reads as such, whichever colour the primary button has. */
+.new-project-actions button:disabled {
+	opacity: 0.45;
+	filter: saturate(0.6);
+}

@@ -1103,26 +1103,63 @@ A folder that was trusted but whose automatic settings have changed since asks
 again on its next connect; see
 [Trust again when automatic settings change](#trust-again-when-automatic-settings-change).
 
-**Add new project** is a two-item menu in the sidebar (empty state and workspace
-menu), the File menu, the welcome screen, the composer's
-project chooser and the command palette. **Start from scratch** has main create
-`Documents/Namzu/New project` (`New project 2`, `New project 3`… when the name is
-taken; the folder is made without `recursive`, so two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a create that never registered its project is taken over so the numbering does not skip it, and a folder with anything else in it is passed over),
-run `git init` there when git is on the PATH (a missing or failing git never
-fails the creation), trust it (a folder main created is its own consent) and open
-it, and a one-line notice says where ("Created “New project” in ~/Documents/Namzu.", the
-home folder as `~`, a long middle cut with an ellipsis and the full path as the tooltip) with
-**Show in folder**. When the project cannot be opened (the engine is away, say), the folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed create leaves nothing behind and the project list unchanged. A failure reads "Couldn't create a new project: *message*". The
-folder is named after its leaf. A project's **…** menu has **Rename project…**: it changes the name Namzu
-shows (kept in `project-names.json` in the profile folder, by folder path; an empty name brings the
-folder's own name back) and never the folder, so rename the folder itself in the file manager and use
+**New project** (the **+** on the sidebar's Projects heading, the File menu, the
+composer's project chooser, the welcome screen's **Add new project** menu and the
+command palette) opens the new-project screen in the main area; there is no
+Projects page. The view that was open stays under it: **Cancel** and Escape give it back
+unchanged, and any other move (a project, a conversation, a page) leaves the screen.
+**Use an existing folder** is the folder-open button beside the **+**, the folder picker
+above, and Ctrl/⌘+O still opens it.
+
+The screen has two columns, the form on the left and a dark rounded card with a picture on
+the right (the card is hidden below 760 px so the form fills the width; the picture is
+decorative and its source is `src/renderer/assets/new-project-card.webp`, an image made for
+Namzu with no third-party marks). The form, top to bottom:
+
+- **Project name** (required, at most 80 characters, no control characters; placeholder
+  "Copenhagen Trip"; focused on open). **Create project** stays off until the name is valid, and
+  Enter in the field creates. A problem is said in plain words under the field, not only in a toast.
+- **What do you want to work on?** (optional, at most 2000 characters). It is saved as the
+  project's instructions in `AGENTS.md` in the project's folder: a new file when there is none,
+  and added after what an existing file holds, under a blank line, never replacing it; a link in
+  the file's place is refused. If the instructions cannot be saved the project is still made and
+  the message says so.
+- **Source folders**: **Add** opens the folder picker, and a folder dragged from the file manager onto the
+  box is taken too. The box holds one folder today (a new one takes the place of the old); the
+  engine has no second folder to record. A folder reaches main only through `pickProjectFolder`
+  (the dialog, or a dropped path main checks is a folder), and `createProject` accepts only a folder
+  the same window chose that way.
+- an information line saying what a project is for, then **Create project** and **Cancel**.
+
+With no folder, main creates `Documents/Namzu/<name>`: the name made safe for any file
+system (characters a file system refuses and control characters become `-`, runs of spaces
+collapse, trailing dots and spaces go, a Windows device name such as `CON` or `NUL` gets
+" project" after it, at most 60 characters, letters of any alphabet kept, "New project"
+when nothing is left), `<name> 2`, `<name> 3`… when taken (the folder is made without `recursive`, so
+two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a
+create that never registered its project is taken over so the numbering does not skip it, and a
+folder with anything else in it is passed over). It runs `git init` there when git is on the PATH (a missing
+or failing git never fails the creation), trusts it (a folder main created is its own consent) and opens it,
+and a one-line notice says where ("Created “Copenhagen Trip” in ~/Documents/Namzu.", the home folder as
+`~`, a long middle cut with an ellipsis and the full path as the tooltip) with **Show in folder**. The
+name the person typed is what the sidebar shows, even where the folder name was made safe (it is kept like a
+rename). With a folder added, that folder is used as it is: it is never renamed, moved or given a `.git`,
+and it goes through the same consent as **Use an existing folder**, so a folder that needs the person's
+say (a broad one, or one with settings that can run programs) opens the trust dialog over the form and
+the name and instructions are not applied. When the project cannot be opened (the engine is away, say), the
+folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed
+create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
+create the new project: *message*".
+
+A project's **…** menu has **Rename project…**: it changes the name Namzu shows (kept in
+`project-names.json` in the profile folder, by folder path; an empty name brings the folder's own name
+back) and never the folder, so rename the folder itself in the file manager and use
 **Locate folder** on the "Folder not found" row (see
-[A project whose folder is gone](#a-project-whose-folder-is-gone)). **Use an
-existing folder** is the folder picker above, and Ctrl/⌘+O still opens it.
+[A project whose folder is gone](#a-project-whose-folder-is-gone)).
 
 A conversation without a project shows ideas that need no files ("Explain something",
 "Draft a message", "Plan a task"), and once a conversation exists without a project the sidebar's Projects
-section shows an **Add new project** row (the same two choices as the **+**) instead of a bare heading; the
+section shows an **Add new project** row (a menu with **New project** and **Use an existing folder**) instead of a bare heading; the
 chat workspace does not count as a project. A project whose folder held nothing the person made when it
 connected (empty, or only `.git` and files a file manager adds; `ProjectView.emptyFolder`) shows ideas that
 fit an empty folder, "Plan a project", "Create a first file" and "Describe what you want to build", instead
@@ -4399,7 +4436,7 @@ them in the running app at 1280 by 820.
   band, in the place the brand was.
 - **The Menu button** opens one menu with **File**, **Edit**, **View** and **Window** as rows with a chevron;
   a row opens its commands to the side, its top on the row's top and 4 px from the menu. File holds
-  New conversation, Start from scratch and Use an existing folder. Edit, View and Window are the items of
+  New conversation, New project and Use an existing folder. Edit, View and Window are the items of
   the application menu in the main process, read when the menu opens (`windowMenuModel`) and run by id
   (`runWindowMenuItem`), so a row and its accelerator run the same command and the View checkbox shows
   the state Settings keeps; the shortcut is shown at the right of each. Alt on its own opens the menu;
@@ -4802,7 +4839,7 @@ and workspace menus, selects, the composer's popovers) reads them.
   description 13/18 muted). A description keeps its full wording and wraps
   inside the menu's width (at most 320, and never wider than the window less 16): a permission row
   is 46 high when its description fits one line and gains 18 for each further line. The project
-  chooser's three actions (Start from scratch, Use an existing folder, Don't work in a project) are rows of
+  chooser's three actions (New project, Use an existing folder, Don't work in a project) are rows of
   28 with nothing between them, under a separator. A row has corners of 8, and its text starts 10 in; with a 16 px icon the label starts 38 in (10, the
   icon, 12). A group's caption is 12/16 at weight 500 in a 25 px block, muted. A separator is 1 px with 4
   above and 4 below, inset 10.
@@ -5118,7 +5155,7 @@ listed twice: a conversation never written in (a new draft) is not a conversatio
 conversation and terminal, the four split entries, **Find in terminal** (while a terminal is in front),
 rename, pin and archive the conversation in front, **Archived conversations** (switches the sidebar's
 Recents to the archive, and back), **Settings**, **Add
-project: start from scratch** and **Add project: use an existing folder**; Tabs: close, next, previous,
+project: new project** and **Add project: use an existing folder**; Tabs: close, next, previous,
 move left and right. A chord shows as one keycap, written as the menus write it (Ctrl+Shift+backtick). Closing
 the palette puts focus back where it was, or in the composer.
 
@@ -5254,7 +5291,7 @@ session is listening, the button is back, beside Send inside the box.
 Under the box, outside it, as wide as it and about 6 px below, is **one row of the conversation's settings**
 (`data-composer-row`): small quiet buttons, 13 px words, 28 px tall, no fill and no border at rest and the soft hover
 fill. At the left: on the home screen "*project* · This computer" (it opens one menu: the project list, with search,
-start from scratch, an existing folder, no project, and under it the computer the work runs on; there is one computer
+new project, an existing folder, no project, and under it the computer the work runs on; there is one computer
 to choose, so it is shown as the one checked choice), then the **permission mode** ("Ask first" and the others, the same
 menu), then the background-tasks button and the pull request chip when they have something to say. At the right: the
 **model** (with the effort as before, the same popup) and the **context read-out**, a pie with the share and the cost

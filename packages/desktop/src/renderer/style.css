@@ -621,7 +621,12 @@ pre {
 }
 /* Plugins and the Pals page have no top bar of their own; the same line is drawn across the
    pane at the same y, inside the band, over the page. */
-.workspace:is([data-page="customize"], [data-page="scheduled"], [data-page="pals"])::before {
+.workspace:is(
+		[data-page="customize"],
+		[data-page="scheduled"],
+		[data-page="pals"],
+		[data-page="new-project"]
+	)::before {
 	content: "";
 	position: absolute;
 	inset: 0 0 auto;
@@ -1620,6 +1625,9 @@ pre {
 }
 
 .workspace[data-page="pals"] > :not(.pals-page) {
+	display: none;
+}
+.workspace[data-page="new-project"] > :not(.new-project-page, .toast-viewport) {
 	display: none;
 }
 .pal-screen-popup {

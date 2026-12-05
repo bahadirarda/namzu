@@ -51,6 +51,7 @@ import type {
 	PalComputerInput,
 	PalCreateInput,
 	PermissionResponse,
+	ProjectView,
 	WindowAppearance,
 	WorkspaceAction,
 } from '../shared/protocol.js'
@@ -126,6 +127,7 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
+import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
 import { createNewProject, discardNewProject } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
@@ -149,6 +151,7 @@ import { PalStreamProxy } from './pal-stream-proxy.js'
 import { PendingQueue } from './pending-entries.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
+import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectWatch } from './project-watch.js'
 import {
@@ -1007,6 +1010,9 @@ working.pill = new WorkingPill({
 })
 operatorReady = true
 /** Documents as the platform names it; the home folder's Documents when the platform has none. */
+/** The folders each window chose for the new-project form, until its create has run. */
+const newProjectFolders = createNewProjectFolders()
+
 function documentsFolder(): string {
 	try {
 		return app.getPath('documents')
@@ -2711,16 +2717,56 @@ function register(): void {
 		saveProjects()
 		return project
 	})
-	handle('createProject', async () => {
-		const path = await createNewProject({ documents: documentsFolder() })
+	handleWindow('pickProjectFolder', async ({ id: windowId, window }, dropped?: unknown) => {
+		if (dropped !== undefined) return newProjectFolders.remember(windowId, dropped)
+		if (!window) return null
+		const picked = await dialog.showOpenDialog(window, {
+			title: 'Add a folder',
+			properties: ['openDirectory'],
+		})
+		if (picked.canceled || !picked.filePaths[0]) return null
+		return newProjectFolders.remember(windowId, picked.filePaths[0])
+	})
+	handleWindow('createProject', async ({ id: windowId }, input: unknown) => {
+		const form = readNewProjectInput(input)
+		const chosen = newProjectFolders.take(windowId, form.folders)
 		try {
-			const project = await folderAccess.created(path)
-			saveProjects()
-			return project
-		} catch (failure) {
-			// The project never got registered (the host is away, say): do not leave its folder behind.
-			await discardNewProject(path)
-			throw failure
+			if (chosen[0]) {
+				// A folder the person chose is used as it is: the pick is the consent, as for any project.
+				const project = await folderAccess.picked(windowId, chosen[0])
+				if (project.pending || project.alreadyAdded) return project
+				saveProjects()
+				await saveInstructions(project.path)
+				return nameNewProject(project)
+			}
+			const path = await createNewProject({ documents: documentsFolder(), name: form.name })
+			try {
+				const project = await folderAccess.created(path)
+				saveProjects()
+				await saveInstructions(path)
+				return nameNewProject(project)
+			} catch (failure) {
+				// The project never got registered (the host is away, say): do not leave its folder behind.
+				await discardNewProject(path)
+				throw failure
+			}
+		} finally {
+			newProjectFolders.forget(windowId, chosen)
+		}
+		async function saveInstructions(folder: string): Promise<void> {
+			if (!form.brief) return
+			try {
+				await writeProjectInstructions(folder, form.brief)
+			} catch (failure) {
+				diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
+				throw new ExpectedHostAnswer(
+					'The project was created, but its instructions could not be saved. Add them in the project’s AGENTS.md.',
+				)
+			}
+		}
+		function nameNewProject(project: ProjectView): ProjectView {
+			// What the person typed is what the sidebar shows, even where the folder name was made safe.
+			return project.name === form.name ? project : operator.renameProject(project.id, form.name)
 		}
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
@@ -3135,6 +3181,7 @@ async function createWindow(
 	window.webContents.on('will-attach-webview', (event) => event.preventDefault())
 	const abortTransfers = () => {
 		localSpeechRouting.cancelWindow(windowId)
+		newProjectFolders.closeWindow(windowId)
 		voiceInput.stopWindow(windowId)
 		workspace.abortTransfers(windowId)
 		discardAbortedWindows()

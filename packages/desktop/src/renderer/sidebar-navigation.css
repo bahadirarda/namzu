@@ -82,6 +82,7 @@
 .sidebar-project-heading .sidebar-project-more,
 .sidebar-thread-item .sidebar-thread-action,
 .sidebar-section-head .sidebar-add-project,
+.sidebar-section-head .sidebar-open-project,
 .sidebar-recents-head .sidebar-archive-toggle {
 	width: var(--frame-row-action);
 	height: var(--frame-row-action);
@@ -452,7 +453,8 @@
 .sidebar-section-heading {
 	justify-content: space-between;
 }
-.sidebar-section-heading .sidebar-add-project {
+.sidebar-section-heading .sidebar-add-project,
+.sidebar-section-heading .sidebar-open-project {
 	flex: none;
 	color: var(--sidebar-muted-foreground);
 }
