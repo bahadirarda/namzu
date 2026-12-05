@@ -14,7 +14,7 @@ import {
 } from '../shared/attachment-limits.js'
 import { formatSize, shortFileName } from '../shared/format-size.js'
 import type { AttachmentInput } from '../shared/protocol.js'
-import { shrinkPicture } from './shrink-image.js'
+import { isAnimatedPicture, shrinkPicture } from './shrink-image.js'
 
 export interface PreparedAttachments {
 	uploads: AttachmentInput[]
@@ -81,6 +81,14 @@ export async function prepareAttachments(
 				bytes: picked ? file.bytes : new Uint8Array(await file.arrayBuffer()),
 			}
 			const upload = mediaType ? await shrunk(file, whole, picked, mediaType) : whole
+			// A picture kept as it came that the engine would refuse: say so here, in the same words.
+			const tooBig = mediaType
+				? attachmentSizeError(file.name, upload.bytes.byteLength, true)
+				: undefined
+			if (tooBig) {
+				notes.push(tooBig)
+				continue
+			}
 			if (mediaType && total + upload.bytes.byteLength > MAX_TOTAL_IMAGE_BYTES) {
 				notes.push(`“${shortFileName(file.name)}” wasn’t added. ${ATTACHMENT_TOTAL_MESSAGE}`)
 				continue
@@ -116,7 +124,9 @@ async function shrunk(
 		const source = picked
 			? new File([Uint8Array.from(whole.bytes)], file.name, { type: mediaType })
 			: (file as File)
-		return (await shrinkPicture(source, mediaType)) ?? whole
+		return (
+			(await shrinkPicture(source, mediaType, isAnimatedPicture(whole.bytes, mediaType))) ?? whole
+		)
 	} catch {
 		if (whole.bytes.byteLength <= MAX_ATTACHMENT_BYTES) return whole
 		throw new Error(

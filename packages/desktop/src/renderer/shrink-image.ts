@@ -1,5 +1,6 @@
 import {
 	IMAGE_MANY_SIDE,
+	MAX_ATTACHMENT_BYTES,
 	IMAGE_SHRINK_BYTES,
 	IMAGE_SHRINK_SIDE,
 } from '../shared/attachment-limits.js'
@@ -73,6 +74,40 @@ export async function chooseShrink(input: ShrinkInput): Promise<Encoded | undefi
 	return best
 }
 
+/**
+ * Whether a GIF, PNG or WebP holds more than one frame. A canvas keeps only the first frame, so
+ * re-encoding such a picture would silently turn it into a still.
+ */
+export function isAnimatedPicture(bytes: Uint8Array, mediaType: string): boolean {
+	const at = (offset: number, text: string) =>
+		[...text].every((char, index) => bytes[offset + index] === char.charCodeAt(0))
+	if (mediaType === 'image/gif') {
+		// Each frame has its own graphic control block: 0x21 0xF9 0x04.
+		let frames = 0
+		for (let i = 0; i + 2 < bytes.length; i++) {
+			if (bytes[i] === 0x21 && bytes[i + 1] === 0xf9 && bytes[i + 2] === 0x04 && ++frames > 1)
+				return true
+		}
+		return false
+	}
+	if (mediaType === 'image/webp') return at(12, 'VP8X') && ((bytes[20] ?? 0) & 0x02) !== 0
+	if (mediaType === 'image/png') {
+		// The animation control chunk comes before the first image data chunk.
+		let offset = 8
+		while (offset + 8 <= bytes.length) {
+			if (at(offset + 4, 'acTL')) return true
+			if (at(offset + 4, 'IDAT')) return false
+			const length =
+				(bytes[offset] ?? 0) * 2 ** 24 +
+				((bytes[offset + 1] ?? 0) << 16) +
+				((bytes[offset + 2] ?? 0) << 8) +
+				(bytes[offset + 3] ?? 0)
+			offset += 12 + length
+		}
+	}
+	return false
+}
+
 const scaled = (width: number, height: number, side: number) => {
 	const scale = Math.min(1, side / Math.max(width, height))
 	return {
@@ -109,9 +144,17 @@ export interface ShrunkPicture {
 export async function shrinkPicture(
 	file: File,
 	mediaType: string,
+	animated = false,
 ): Promise<ShrunkPicture | undefined> {
-	const bitmap = await createImageBitmap(file)
+	const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
 	try {
+		// An animation goes as it came while a request takes it; shrinking would keep one still frame.
+		if (
+			animated &&
+			file.size <= MAX_ATTACHMENT_BYTES &&
+			Math.max(bitmap.width, bitmap.height) <= IMAGE_MANY_SIDE
+		)
+			return undefined
 		const target = shrinkTarget(mediaType, canEncodeWebp())
 		const chosen = await chooseShrink({
 			width: bitmap.width,
@@ -132,6 +175,9 @@ export async function shrinkPicture(
 				const blob = await new Promise<Blob | null>((resolve) =>
 					canvas.toBlob(resolve, target, quality),
 				)
+				// Up to sixteen tries in a row: free each backing store now rather than at the next collection.
+				canvas.width = 0
+				canvas.height = 0
 				if (!blob || blob.type !== target) return null
 				return { bytes: new Uint8Array(await blob.arrayBuffer()), width, height }
 			},

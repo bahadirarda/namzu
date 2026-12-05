@@ -3,6 +3,7 @@ import {
 	SHRINK_STEPS,
 	type ShrinkStep,
 	chooseShrink,
+	isAnimatedPicture,
 	needsShrink,
 	shrinkTarget,
 	shrinkTargetBytes,
@@ -96,5 +97,55 @@ describe('choosing a result', () => {
 	it('does not keep an original over 3000 px that no request of many pictures takes', async () => {
 		const { result } = await run({ width: 4000, height: 3000, size: 5_000 }, [6_000])
 		expect(result).toBeDefined()
+	})
+})
+
+describe('animated pictures', () => {
+	const gif = (frames: number) =>
+		new Uint8Array([
+			...[71, 73, 70, 56, 57, 97],
+			...Array.from({ length: frames }, () => [0x21, 0xf9, 0x04, 0, 0, 0, 0, 0]).flat(),
+		])
+	it('a GIF with more than one frame is animated, one frame is not', () => {
+		expect(isAnimatedPicture(gif(3), 'image/gif')).toBe(true)
+		expect(isAnimatedPicture(gif(1), 'image/gif')).toBe(false)
+	})
+	it('a PNG with an animation control chunk before its data is animated', () => {
+		const sig = [137, 80, 78, 71, 13, 10, 26, 10]
+		const chunk = (name: string, length: number) => [
+			0,
+			0,
+			0,
+			length,
+			...[...name].map((c) => c.charCodeAt(0)),
+			...new Array(length + 4).fill(0),
+		]
+		expect(
+			isAnimatedPicture(
+				new Uint8Array([...sig, ...chunk('IHDR', 13), ...chunk('acTL', 8)]),
+				'image/png',
+			),
+		).toBe(true)
+		expect(
+			isAnimatedPicture(
+				new Uint8Array([...sig, ...chunk('IHDR', 13), ...chunk('IDAT', 4)]),
+				'image/png',
+			),
+		).toBe(false)
+	})
+	it('a WebP with the animation flag is animated', () => {
+		const webp = new Uint8Array(30)
+		webp.set(
+			[...'RIFF'].map((c) => c.charCodeAt(0)),
+			0,
+		)
+		webp.set(
+			[...'WEBPVP8X'].map((c) => c.charCodeAt(0)),
+			8,
+		)
+		webp[20] = 0x02
+		expect(isAnimatedPicture(webp, 'image/webp')).toBe(true)
+		webp[20] = 0
+		expect(isAnimatedPicture(webp, 'image/webp')).toBe(false)
 	})
 })
