@@ -362,6 +362,11 @@ export function pinnedFetch(
 						answered.delete('content-encoding')
 						answered.delete('content-length')
 						res.on('error', (error) => decoder.destroy(error))
+						// A body that does not decode (a corrupt gzip or brotli stream) makes
+						// the decoder emit `error`. With nobody reading yet that is an unhandled
+						// event on a socket's stack, which ends the process; the reader sees the
+						// same error on its stream, and the socket is let go here.
+						decoder.on('error', () => res.destroy())
 						source = res.pipe(decoder)
 					}
 					resolve(

@@ -177,6 +177,41 @@ function isPdf(contentType: string | undefined, body: string): boolean {
 	return (contentType?.toLowerCase().includes('pdf') ?? false) || body.startsWith('%PDF-')
 }
 
+/** A type whose body is text a model can read; anything else (an image, an archive) is bytes. */
+function isTextType(contentType: string | undefined): boolean {
+	if (contentType === undefined) return true
+	const type = (contentType.split(';', 1)[0] ?? '').trim().toLowerCase()
+	if (type === '') return true
+	return (
+		type.startsWith('text/') ||
+		type.endsWith('+json') ||
+		type.endsWith('+xml') ||
+		/^application\/(json|xml|javascript|x-javascript|ecmascript|x-ndjson|yaml|x-yaml|toml|x-www-form-urlencoded|xhtml)$/.test(
+			type,
+		)
+	)
+}
+
+/** How long a refused address is remembered, so a retry of it is answered at once. */
+export const WEB_FAILURE_MEMORY_MS = 5 * 60 * 1000
+/** Most page text handed to the model when nothing could answer from it (no extractor wired, or it failed). */
+export const WEB_UNANSWERED_MAX_CHARS = 48_000
+
+interface Failure {
+	readonly output: string
+	readonly data: Record<string, unknown>
+	readonly until: number
+}
+const failures = new WeakMap<object, Map<string, Failure>>()
+function failuresFor(provider: object): Map<string, Failure> {
+	let memory = failures.get(provider)
+	if (memory === undefined) {
+		memory = new Map()
+		failures.set(provider, memory)
+	}
+	return memory
+}
+
 function refusingHost(url: string): string {
 	try {
 		return new URL(url).hostname
@@ -251,7 +286,24 @@ export const WebFetchTool = defineTool({
 		let page: CachedPage | undefined = cache.get(input.url)
 		const cached = page !== undefined
 
+		const remembered = failuresFor(fetcher)
+		const earlier = page === undefined ? remembered.get(input.url) : undefined
+		if (earlier !== undefined) {
+			if (earlier.until > Date.now()) {
+				return {
+					success: true,
+					output: `${earlier.output}\n[web_fetch note: this address was tried a moment ago and answered the same way; it is not asked again for a few minutes.]`,
+					data: earlier.data,
+				}
+			}
+			remembered.delete(input.url)
+		}
+
 		if (page === undefined) {
+			const fail = (output: string, data: Record<string, unknown>) => {
+				remembered.set(input.url, { output, data, until: Date.now() + WEB_FAILURE_MEMORY_MS })
+				return { success: true, output, data }
+			}
 			try {
 				const result = await fetcher.fetch({
 					url: input.url,
@@ -276,17 +328,18 @@ export const WebFetchTool = defineTool({
 						// A status outside the HTTP range is a site's way of turning a
 						// program away (a social network answers 999). Said plainly, so
 						// the model stops retrying and reaches for the browser.
-						return {
-							success: true,
-							output: `${refusingHost(input.url)} refused the request (status ${result.status}). The page needs a signed-in browser, so open it with the browser tools instead of retrying web_fetch.`,
-							data: { url: result.url, status: result.status },
-						}
+						return fail(
+							`${refusingHost(input.url)} refused the request (status ${result.status}). The page needs a signed-in browser, so open it with the browser tools instead of retrying web_fetch.`,
+							{ url: result.url, status: result.status },
+						)
 					}
-					return {
-						success: true,
-						output: `The server returned HTTP ${result.status} ${statusText(result.status)}.\n\nThe response body was not retrieved. If this URL requires authentication, open the page with the browser tools instead of web_fetch. A 403, or a page that comes back empty or as script only, also needs the browser.`,
-						data: { url: result.url, status: result.status },
+					const output = `The server returned HTTP ${result.status} ${statusText(result.status)}.\n\nThe response body was not retrieved. If this URL requires authentication, open the page with the browser tools instead of web_fetch. A 403, or a page that comes back empty or as script only, also needs the browser.`
+					// A 5xx may pass on a second try, so only an answer that is the
+					// site's decision (4xx) is remembered.
+					if (result.status >= 400 && result.status < 500) {
+						return fail(output, { url: result.url, status: result.status })
 					}
+					return { success: true, output, data: { url: result.url, status: result.status } }
 				}
 				if (isPdf(result.contentType, result.body)) {
 					return {
@@ -294,6 +347,13 @@ export const WebFetchTool = defineTool({
 						output:
 							'This URL is a PDF, and web_fetch does not read PDFs. Look for an HTML or abstract page for the same document and fetch that, or, if you have a shell, download the file and read it with the read tool.',
 						data: { url: result.url, status: result.status, contentType: 'application/pdf' },
+					}
+				}
+				if (!isTextType(result.contentType)) {
+					return {
+						success: true,
+						output: `This URL is not a text page (content type ${clip(result.contentType ?? '', 100)}), and web_fetch reads text only, so nothing is shown from it. If you need it, download it with a shell command, or open it with the browser tools.`,
+						data: { url: result.url, status: result.status, contentType: result.contentType },
 					}
 				}
 				const content = result.contentType?.includes('text/html')
@@ -349,11 +409,18 @@ export const WebFetchTool = defineTool({
 		}
 
 		const span = windowOf(page.content, offset)
-		const answer = await answerFrom(context, input.url, input.prompt, span.text, offset, page)
+		const { answer, to: coveredTo } = await answerFrom(
+			context,
+			input.url,
+			input.prompt,
+			span,
+			offset,
+			page,
+		)
 		// What the answer did not cover, said where the model can act on it.
 		const unread =
-			span.to < page.content.length
-				? `\n[web_fetch note: this page's text is ${page.content.length} characters long and the answer above covers characters ${span.from} to ${span.to}; the final ${page.content.length - span.to} were not read — to read on, call web_fetch again with the same url and prompt and offset ${span.to}.]`
+			coveredTo < page.content.length
+				? `\n[web_fetch note: this page's text is ${page.content.length} characters long and the answer above covers characters ${span.from} to ${coveredTo}; the final ${page.content.length - coveredTo} were not read — to read on, call web_fetch again with the same url and prompt and offset ${coveredTo}.]`
 				: ''
 		return {
 			success: true,
@@ -368,12 +435,13 @@ async function answerFrom(
 	context: ToolContext,
 	url: string,
 	prompt: string,
-	text: string,
+	span: { readonly text: string; readonly from: number; readonly to: number },
 	offset: number,
 	page: CachedPage,
-): Promise<string> {
+): Promise<{ readonly answer: string; readonly to: number }> {
+	const text = span.text
 	const extractor = context.web?.extract
-	if (!extractor) return text
+	if (!extractor) return unanswered(span, 'no model is wired to read the page for this request')
 	const lead =
 		offset > 0
 			? `The content below is one part of a longer page: it starts ${offset} characters into the page's ${page.content.length}.\n`
@@ -389,11 +457,28 @@ async function answerFrom(
 			sessionId: context.sessionId,
 			turnId: context.turnId,
 		})
-		if (answer !== undefined && answer.trim() !== '') return answer
+		if (answer !== undefined && answer.trim() !== '') return { answer, to: span.to }
 	} catch {
 		// A side job never fails the fetch: the page itself is the answer it had before.
 	}
-	return text
+	return unanswered(span, 'the model that reads the page could not answer')
+}
+
+/**
+ * The page text itself, when nothing answered from it: cut to what a main
+ * model should take in one go, with a line saying the answer step was skipped.
+ */
+function unanswered(
+	span: { readonly text: string; readonly from: number; readonly to: number },
+	why: string,
+): { readonly answer: string; readonly to: number } {
+	const length = span.to - span.from
+	const shown = Math.min(length, WEB_UNANSWERED_MAX_CHARS)
+	const text = shown < length ? span.text.slice(0, shown) : span.text
+	return {
+		answer: `${text}\n\n[web_fetch note: ${why}, so this is the page text itself, not an answer to your prompt.]`,
+		to: span.from + shown,
+	}
 }
 
 function redirectNotice(

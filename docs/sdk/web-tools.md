@@ -123,6 +123,8 @@ without its body. An `offset` past the end of the page says how long the page is
 
 A site that turns programs away can answer with a status outside the HTTP range (a social network answers `999`). `web_fetch` returns that as a result, in words: "www.example.com refused the request (status 999). The page needs a signed-in browser, so open it with the browser tools instead of retrying web_fetch." A status in the HTTP range that is not a success (403, 404, 429, 5xx) comes back as "The server returned HTTP <status>". A connection that fails, a body that cannot be decoded, a timeout and a refused redirect come back as the tool's own error. None of them throws past the tool, ends the host or touches another tool running in the same batch.
 
+An address that answered with a 4xx or an out-of-range status is remembered for five minutes per fetch provider: a second call for the same URL gets the same answer at once, with a line saying it was not asked again (a 5xx is asked again, since it may pass). A content type that is not text (an image, an archive) is named in one line and its bytes are not shown. When no model is wired to read the page, or it cannot answer, the page text itself is returned cut to 48,000 characters, with a line saying no answer was made and the `offset` to read on from. One 30-second deadline covers the whole fetch, redirect hops included.
+
 ## Pages are cached for fifteen minutes
 
 A fetched page is kept for 15 minutes under the URL that was asked for, up to
