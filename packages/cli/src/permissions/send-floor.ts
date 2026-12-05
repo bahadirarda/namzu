@@ -126,6 +126,73 @@ const JS_RUNNERS = new Set([
 	'ts-node',
 ])
 
+/** Package-manager subcommands that read or change what is installed and never start a program. */
+const MANAGER_INERT = new Set([
+	'list',
+	'ls',
+	'll',
+	'la',
+	'view',
+	'info',
+	'show',
+	'v',
+	'install',
+	'i',
+	'add',
+	'update',
+	'up',
+	'upgrade',
+	'outdated',
+	'uninstall',
+	'remove',
+	'rm',
+	'un',
+	'why',
+	'explain',
+	'pack',
+	'search',
+	'audit',
+])
+/** Package-manager words that start a program, whatever else the line says. */
+const MANAGER_RUNS = new Set([
+	'exec',
+	'x',
+	'dlx',
+	'run',
+	'run-script',
+	'start',
+	'test',
+	't',
+	'create',
+	'init',
+	'npx',
+	'pnpx',
+	'node',
+	'bunx',
+	'explore',
+	'rebuild',
+	'restart',
+	'stop',
+	'link',
+	'dev',
+	'rb',
+])
+
+/**
+ * `npm list -g @namzu/cli --depth=0`: a package manager asked about the CLI's package by name, which
+ * lists, shows or installs it and starts no program. Any word that could start one keeps the line read.
+ */
+function managerReadsPackage(words: readonly ShellWord[], runtime: ShellWord | undefined): boolean {
+	if (!runtime || !/^(?:npm|pnpm|yarn)$/.test(commandName(runtime.value))) return false
+	if (
+		words.some((word) => word.expands || (word.value.includes('=') && !word.value.startsWith('-')))
+	)
+		return false
+	const own = words.slice(words.indexOf(runtime) + 1).map((word) => lower(word.value))
+	if (own.some((word) => MANAGER_RUNS.has(word))) return false
+	return own.some((word) => MANAGER_INERT.has(word))
+}
+
 const UNREAD_RUNNERS =
 	/^(?:sh|bash|dash|zsh|ksh|ash|mksh|busybox|fish|csh|tcsh|pwsh|powershell|cmd|wsl|python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|perl[0-9.]*|ruby|php[0-9.]*|lua[0-9.]*|osascript|awk|gawk|mawk|nawk|sed|gsed|tclsh|expect|eval|source|\.|xargs|parallel|watch|su|runuser|ssh|script|flock|at|batch|crontab|trap)$/
 
@@ -729,6 +796,7 @@ function runsSend(
 		.find((word) => word && JS_RUNNERS.has(commandName(word.value)))
 	const candidates =
 		direct.length > 0 ? direct : [unknownProgram || runtime ? words.findIndex(named) : -1]
+	if (direct.length === 0 && !unknownProgram && managerReadsPackage(words, runtime)) return null
 	if (candidates[0] === -1) {
 		if (runtime) {
 			const entry = words.findIndex(
