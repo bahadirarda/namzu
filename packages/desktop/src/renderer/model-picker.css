@@ -759,6 +759,12 @@
 	color: var(--muted-foreground);
 	cursor: default;
 }
+.model-picker-managed-actions {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+}
 .model-picker-managed-row {
 	justify-content: space-between;
 	padding-inline: var(--menu-text-inset);

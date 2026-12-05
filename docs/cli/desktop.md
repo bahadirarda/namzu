@@ -5587,9 +5587,10 @@ to keep it in Favourites. Recent keeps the last five distinct model picks, newes
 Each entry belongs to its engine and provider. If a saved model disappears, its row is dimmed
 and explains why it cannot be chosen. The current model stays visible while its list is stale.
 
-Use **Hide model** on a row to remove it from browsing and ordinary searches. The selected model
-stays visible, including when hidden. Open **Manage models** to search the hidden list and unhide
-a model. Desktop stores the three lists in `model-memory.json` in its app data folder.
+The model rows carry no favourite or hide buttons: a row shows the name, its line, the check
+and the shortcut number. Open **Manage models** to star a model (**Favourite**) or take it off
+browsing and ordinary searches (**Hide model**), to search the list, and to unhide a hidden model.
+The selected model stays visible, including when hidden. Desktop stores the three lists in `model-memory.json` in its app data folder.
 
 By default, a new ordinary conversation starts with the last model picked on that engine.
 Choose a fixed model in **Settings → Models → Model for new conversations** to keep that

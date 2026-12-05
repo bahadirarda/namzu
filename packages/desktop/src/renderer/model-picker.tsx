@@ -1098,6 +1098,13 @@ function ModelBrowser({
 			query.trim(),
 		)
 	})
+	// Manage models lists the visible models with their favourite and hide buttons; the menu rows carry neither.
+	const manageable = managing
+		? models.filter((model) => {
+				if (sections.hidden.has(identity(model.provider.id, model.id))) return false
+				return foldedIncludes(`${model.label} ${model.id} ${model.provider.label}`, query.trim())
+			})
+		: []
 	const loading = shownProviders.some(
 		(provider) => !shownCatalogues.get(provider.id) || shownCatalogues.get(provider.id)?.loading,
 	)
@@ -1250,40 +1257,6 @@ function ModelBrowser({
 							</span>
 						)}
 					</Radio.Root>
-					{memoryApi?.setModelMemory &&
-						personalEngine &&
-						(() => {
-							const item = { engine: personalEngine, ...toChoice(model) }
-							const key = modelIdentityKey(item)
-							const starred = favourites.has(key)
-							const hidden = sections.hidden.has(key)
-							return (
-								<>
-									<Button
-										size="icon-xs"
-										variant="ghost-muted"
-										disabled={memoryBusy}
-										aria-label={`${starred ? 'Remove favourite' : 'Favourite'} ${model.label}`}
-										aria-pressed={starred}
-										onClick={() => void changeMemory('favourites', item, !starred)}
-									>
-										<span aria-hidden="true">{starred ? '★' : '☆'}</span>
-									</Button>
-									{!hidden && (
-										<Button
-											size="icon-xs"
-											variant="ghost-muted"
-											disabled={memoryBusy}
-											aria-label={`Hide ${model.label}`}
-											title="Hide model"
-											onClick={() => void changeMemory('hidden', item, true)}
-										>
-											<EyeOff aria-hidden="true" />
-										</Button>
-									)}
-								</>
-							)
-						})()}
 				</div>
 			</Fragment>
 		)
@@ -1306,8 +1279,8 @@ function ModelBrowser({
 							unstyled
 							ref={search}
 							type="search"
-							aria-label={managing ? 'Search hidden models' : 'Search models'}
-							placeholder={managing ? 'Search hidden models…' : 'Search all models…'}
+							aria-label={managing ? 'Search models to manage' : 'Search models'}
+							placeholder={managing ? 'Search models…' : 'Search all models…'}
 							value={query}
 							onChange={(event) => setQuery(event.target.value)}
 							onKeyDown={(event) => {
@@ -1366,28 +1339,75 @@ function ModelBrowser({
 			</header>
 			<div ref={results} className="model-picker-list">
 				{managing ? (
-					<section aria-label="Hidden models">
-						<h2 className="model-picker-section-title">Hidden models</h2>
-						{sections.managed.length === 0 && (
-							<p className="model-picker-status">No matching hidden models.</p>
+					<>
+						{manageable.length > 0 && (
+							<section aria-label="Models">
+								<h2 className="model-picker-section-title">Models</h2>
+								{manageable.map((model) => {
+									const item = personalEngine
+										? { engine: personalEngine, ...toChoice(model) }
+										: undefined
+									const starred = item ? favourites.has(modelIdentityKey(item)) : false
+									return (
+										<div
+											key={modelKey(model.provider.id, model.id)}
+											className="model-picker-managed-row"
+										>
+											<span className="truncate" title={model.id}>
+												{model.label}
+											</span>
+											{item && (
+												<span className="model-picker-managed-actions">
+													<Button
+														size="icon-xs"
+														variant="ghost-muted"
+														disabled={memoryBusy}
+														aria-label={`${starred ? 'Remove favourite' : 'Favourite'} ${model.label}`}
+														aria-pressed={starred}
+														onClick={() => void changeMemory('favourites', item, !starred)}
+													>
+														<span aria-hidden="true">{starred ? '★' : '☆'}</span>
+													</Button>
+													<Button
+														size="icon-xs"
+														variant="ghost-muted"
+														disabled={memoryBusy}
+														aria-label={`Hide ${model.label}`}
+														title="Hide model"
+														onClick={() => void changeMemory('hidden', item, true)}
+													>
+														<EyeOff aria-hidden="true" />
+													</Button>
+												</span>
+											)}
+										</div>
+									)
+								})}
+							</section>
 						)}
-						{sections.managed.map((item) => (
-							<div key={modelIdentityKey(item)} className="model-picker-managed-row">
-								<span className="truncate" title={item.model}>
-									{item.label ?? item.model} · {item.provider}
-								</span>
-								<Button
-									size="sm"
-									variant="ghost-muted"
-									disabled={memoryBusy}
-									aria-label={`Unhide ${item.label ?? item.model}`}
-									onClick={() => void changeMemory('hidden', item, false)}
-								>
-									Unhide
-								</Button>
-							</div>
-						))}
-					</section>
+						<section aria-label="Hidden models">
+							<h2 className="model-picker-section-title">Hidden models</h2>
+							{sections.managed.length === 0 && (
+								<p className="model-picker-status">No matching hidden models.</p>
+							)}
+							{sections.managed.map((item) => (
+								<div key={modelIdentityKey(item)} className="model-picker-managed-row">
+									<span className="truncate" title={item.model}>
+										{item.label ?? item.model} · {item.provider}
+									</span>
+									<Button
+										size="sm"
+										variant="ghost-muted"
+										disabled={memoryBusy}
+										aria-label={`Unhide ${item.label ?? item.model}`}
+										onClick={() => void changeMemory('hidden', item, false)}
+									>
+										Unhide
+									</Button>
+								</div>
+							))}
+						</section>
+					</>
 				) : (
 					<>
 						<RadioGroup
