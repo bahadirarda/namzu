@@ -76,14 +76,17 @@ export function PlanBox({
 	if (!planSummary(tasks).total) return null
 	const { shown, more } = planVisibleTasks(tasks)
 	return (
-		<section className="plan-box" aria-label="Plan" data-live={turnLive ? '' : undefined}>
+		<section className="plan-box" aria-label="Plan">
 			<ul className="plan-box-steps">
 				{shown.map((task) => {
 					const status = task.status === 'in_progress' && !turnLive ? 'pending' : task.status
 					return (
 						<li key={task.taskId} data-status={status}>
 							<BoxMark status={status} />
-							<span className="plan-subject">{stepText(task, status === 'in_progress')}</span>
+							<span className="plan-subject" title={stepText(task, status === 'in_progress')}>
+								{stepText(task, status === 'in_progress')}
+							</span>
+							<span className="sr-only">{`, ${stateText[status].toLowerCase()}`}</span>
 						</li>
 					)
 				})}
