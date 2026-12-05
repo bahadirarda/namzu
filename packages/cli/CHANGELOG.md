@@ -1,5 +1,18 @@
 # @namzu/cli
 
+## 66.2.0
+
+### Minor Changes
+
+- 189f293: Additive: `namzu/conversations/history` rows for a message that carried pictures gain an `attachmentRefs` list (`index`, `mediaType`, `bytes`), and a new `namzu/conversations/attachment` method returns one saved picture (up to 4 MiB) from its own conversation. Rows without pictures are unchanged; nothing a caller does needs to change.
+
+### Patch Changes
+
+- 9d38ea3: On a company Windows machine, saving a setting (the Teammates switch in Desktop Settings, `namzu config set`) no longer fails with "gives other accounts access that Namzu cannot remove". Narrowing the settings folder to your account is now best effort; the setting is saved either way, and a one-line note is printed when the file holds a literal key. Credential files also accept the domain and enterprise administrator groups and TrustedInstaller as plain entries.
+- Updated dependencies [7006cbd]
+- Updated dependencies [241ddc7]
+  - @namzu/sdk@77.2.0
+
 ## 66.1.1
 
 ### Patch Changes

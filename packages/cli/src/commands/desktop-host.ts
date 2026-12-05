@@ -116,6 +116,7 @@ import {
 import { ANSWER_QUESTION_METHOD } from './acp-desktop-question.js'
 import type { CliHarnessRuntime } from './acp-harness.js'
 import type { CliAcpRuntime } from './acp.js'
+import { historyAttachmentRefs, readHistoryAttachment } from './desktop-attachment-read.js'
 /** Scoped operator methods; ACP owns prompts, cancellation and review. */
 import {
 	COMMIT_METHOD,
@@ -1858,6 +1859,29 @@ export function createDesktopHostExtensions(
 				return { mediaType: image.mediaType, data: image.data }
 			})
 		},
+		'namzu/conversations/attachment': async (params: Record<string, unknown>) => {
+			if (Object.keys(params).some((key) => !['sessionId', 'messageId', 'index'].includes(key)))
+				throw new Error('Invalid attachment parameters.')
+			const messageId = text(params, 'messageId')
+			const { index } = params
+			if (
+				/[\p{Cc}]/u.test(messageId) ||
+				typeof index !== 'number' ||
+				!Number.isSafeInteger(index) ||
+				index < 0
+			)
+				throw new Error('Invalid attachment.')
+			return withReadScope(async (state) => {
+				const id = asSessionId(await ownedSessionIn(params, state))
+				const { messages } = await loadConversationSnapshot(state, id)
+				const found = messages.filter(
+					(message) => message.role === 'user' && message.id === messageId,
+				)
+				const image = readHistoryAttachment(found.length === 1 ? found[0] : undefined, index)
+				if (!image) throw new Error('This attachment is unavailable.')
+				return image
+			})
+		},
 		'namzu/tools/output': async (params: Record<string, unknown>) => {
 			if (
 				Object.keys(params).some(
@@ -1965,6 +1989,7 @@ export function createDesktopHostExtensions(
 					stopReason?: 'cancelled'
 					turnId?: string
 					seq?: number
+					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 				}>((message) => {
 					if (message.role === 'assistant') {
 						if (!ownedPal) {
@@ -1999,6 +2024,7 @@ export function createDesktopHostExtensions(
 								]
 					}
 					if (message.role === 'user') userOrdinal += 1
+					const attachmentRefs = ownedPal ? [] : historyAttachmentRefs(message)
 					return message.role === 'user' &&
 						(!message.source ||
 							(message.source.type === 'runtime-context' && message.source.kind === 'steering'))
@@ -2013,6 +2039,7 @@ export function createDesktopHostExtensions(
 											}
 										: {}),
 									...(includeForkPositions ? { userOrdinal } : {}),
+									...(attachmentRefs.length ? { attachmentRefs } : {}),
 									role: message.role,
 									content: message.content,
 									...(messageTime(message.id, message.role)
@@ -2063,6 +2090,7 @@ export function createDesktopHostExtensions(
 					phase?: 'commentary' | 'final_answer'
 					time?: { at: number; source: 'journal' }
 					stopReason?: 'cancelled'
+					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 				}[] = []
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
@@ -2084,6 +2112,7 @@ export function createDesktopHostExtensions(
 						...(message.phase ? { phase: message.phase } : {}),
 						...(message.time ? { time: message.time } : {}),
 						...(message.stopReason ? { stopReason: message.stopReason } : {}),
+						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
 					})
 				}
 				const stored = ownedPal ? null : storedContext(snapshot.records, messages)

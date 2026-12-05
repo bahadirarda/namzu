@@ -42,3 +42,60 @@ it('restores a reloaded user message as chips and never as file text', () => {
 	expect(thread.messages[0]?.attachments?.[0]?.name).toBe('n.txt')
 	expect(thread.messages[1]?.attachments).toBeUndefined()
 })
+
+it('ties each restored picture chip to the engine copy, with its size, when the engine lists them', () => {
+	const refs = [
+		{ index: 1, mediaType: 'image/jpeg', bytes: 2048 },
+		{ index: 2, mediaType: 'image/webp', bytes: 512 },
+	]
+	const thread = restoreMessages(emptyThread(), [
+		{
+			role: 'user',
+			messageId: 'journal-9',
+			text: 'Compare\n\nAttached image: "a.jpg"\n\nAttached text file: "n.txt"\nbody\n\nAttached image: "b.webp"',
+			attachmentRefs: refs,
+		},
+	])
+	const chips = thread.messages[0]?.attachments
+	expect(chips?.map((chip) => chip.name)).toEqual(['a.jpg', 'n.txt', 'b.webp'])
+	expect(chips?.[0]).toMatchObject({
+		size: 2048,
+		mediaType: 'image/jpeg',
+		source: { messageId: 'journal-9', index: 1 },
+	})
+	expect(chips?.[1]).not.toHaveProperty('source')
+	expect(chips?.[2]).toMatchObject({
+		size: 512,
+		mediaType: 'image/webp',
+		source: { messageId: 'journal-9', index: 2 },
+	})
+	expect(chips?.every((chip) => chip.preview === undefined)).toBe(true)
+})
+
+it('keeps name-only chips when the engine lists nothing, or a different number of pictures', () => {
+	const text = 'Look\n\nAttached image: "a.png"'
+	const plain = restoreMessages(emptyThread(), [{ role: 'user', messageId: 'm', text }])
+	expect(plain.messages[0]?.attachments?.[0]).toEqual({
+		id: 'history-0-0',
+		name: 'a.png',
+		kind: 'image',
+		size: 0,
+		mediaType: 'image/*',
+	})
+	const mismatched = restoreMessages(emptyThread(), [
+		{
+			role: 'user',
+			messageId: 'm',
+			text,
+			attachmentRefs: [
+				{ index: 0, mediaType: 'image/png', bytes: 1 },
+				{ index: 1, mediaType: 'image/png', bytes: 1 },
+			],
+		},
+	])
+	expect(mismatched.messages[0]?.attachments?.[0]).not.toHaveProperty('source')
+	const unidentified = restoreMessages(emptyThread(), [
+		{ role: 'user', text, attachmentRefs: [{ index: 0, mediaType: 'image/png', bytes: 1 }] },
+	])
+	expect(unidentified.messages[0]?.attachments?.[0]).not.toHaveProperty('source')
+})

@@ -54,8 +54,10 @@ afterEach(() => {
 	vi.useRealTimers()
 })
 
+// Owner decision (2026-12-06): the line shows the turn's total only; the step's own time is
+// still measured (liveStepMs) but not drawn.
 describe('the step clock', () => {
-	it('counts the running action from its own start, beside the turn total', () => {
+	it('measures the running action from its own start, and the line shows only the turn total', () => {
 		let thread = command(started(), 'a', 'completed', START + 2_000)
 		thread = command(thread, 'b', 'pending', START + 20_000)
 		expect(liveStepMs(thread, START + 32_000)).toBe(12_000)
@@ -63,7 +65,7 @@ describe('the step clock', () => {
 		vi.setSystemTime(START + 32_000)
 		const html = render(thread)
 		expect(plain(html)).toContain('Running run b')
-		expect(html).toContain('data-live-step-clock="">12s<')
+		expect(html).not.toContain('data-live-step-clock')
 		expect(html).toContain('class="turn-activity-elapsed">· 32s<')
 	})
 
@@ -124,7 +126,7 @@ describe('engine activity', () => {
 		vi.setSystemTime(START + 63_000)
 		const waiting = render(thread)
 		expect(plain(waiting)).toContain('Still waiting for the model reply')
-		expect(waiting).toContain('data-live-step-clock="">1m 0s<')
+		expect(waiting).not.toContain('data-live-step-clock')
 		expect(waiting).not.toContain('Loading tools')
 		vi.setSystemTime(START + 64_000)
 		thread = update(

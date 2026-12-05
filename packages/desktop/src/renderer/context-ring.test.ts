@@ -216,13 +216,22 @@ it('does not reopen a closed tab on a stale compaction note', () => {
 	expect(thread.compaction).toBeUndefined()
 })
 
-it('writes the bar read-out as the share and the cost, short enough to sit beside a title', () => {
+// Owner decision (2026-12-06): the read-out is the share only; the cost lives in the tooltip.
+it('writes the bar read-out as the share only, short enough to sit beside a title', () => {
 	const model = contextRingModel({
 		contextTokens: 28_000,
 		contextWindowTokens: 200_000,
 		cost: 0.06,
 	})
-	expect(model?.readout).toBe('14% · $0.06')
+	expect(model?.readout).toBe('14%')
+	expect(model?.lines).toContain('Cost so far: $0.06')
+	expect(
+		contextRingModel({
+			contextTokens: 28_000,
+			contextWindowTokens: 200_000,
+			costDescription: 'included in your plan (21,353 tokens)',
+		})?.readout,
+	).toBe('14%')
 	expect(contextRingModel({ contextTokens: 28_000, contextWindowTokens: 200_000 })?.readout).toBe(
 		'14%',
 	)
@@ -238,7 +247,8 @@ it('draws the pie from twelve o clock, clockwise, taking the long way past half'
 it('draws the read-out and the Pal ring from the same measured context, and nothing without one', () => {
 	const usage = { contextTokens: 28_000, contextWindowTokens: 200_000, cost: 0.06 }
 	const readout = renderToStaticMarkup(createElement(ContextReadout, { usage }))
-	expect(readout).toContain('14% · $0.06')
+	expect(readout).toContain('>14%<')
+	expect(readout).not.toContain('$0.06<')
 	expect(readout).toContain(
 		'aria-label="14% of this conversation’s memory used, 28k of 200k. Cost so far $0.06."',
 	)

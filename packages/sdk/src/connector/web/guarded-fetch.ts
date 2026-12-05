@@ -678,8 +678,25 @@ export class GuardedFetchProvider implements WebFetchProvider {
 					continue
 				}
 
-				const { body, truncated } = await readCappedResponseText(response, operation, this.maxBytes)
 				const contentType = response.headers.get('content-type') ?? undefined
+				if (
+					request.binary !== undefined &&
+					contentType !== undefined &&
+					!isTextContentType(contentType)
+				) {
+					const read = await readCappedResponseBytes(response, operation, request.binary.maxBytes)
+					operation.throwIfStopped()
+					return {
+						url: current.toString(),
+						status: response.status,
+						contentType,
+						body: '',
+						truncated: false,
+						redirects,
+						...(read === undefined ? { tooLarge: true } : { bytes: read }),
+					}
+				}
+				const { body, truncated } = await readCappedResponseText(response, operation, this.maxBytes)
 				operation.throwIfStopped()
 
 				return {
@@ -695,6 +712,68 @@ export class GuardedFetchProvider implements WebFetchProvider {
 			operation.close()
 		}
 	}
+}
+
+/** A type whose body is text a model can read; anything else (an image, an archive) is bytes. */
+export function isTextContentType(contentType: string | undefined): boolean {
+	if (contentType === undefined) return true
+	const type = (contentType.split(';', 1)[0] ?? '').trim().toLowerCase()
+	if (type === '') return true
+	return (
+		type.startsWith('text/') ||
+		type.endsWith('+json') ||
+		type.endsWith('+xml') ||
+		/^application\/(json|xml|javascript|x-javascript|ecmascript|x-ndjson|yaml|x-yaml|toml|x-www-form-urlencoded|xhtml)$/.test(
+			type,
+		)
+	)
+}
+
+/**
+ * The whole body as bytes, or `undefined` when it is longer than `maxBytes`:
+ * the stream is cancelled at that point, so a hostile server cannot make this
+ * process hold more than the cap plus one chunk.
+ */
+async function readCappedResponseBytes(
+	response: Response,
+	operation: ConnectorHttpOperation,
+	maxBytes: number,
+): Promise<Uint8Array | undefined> {
+	if (!response.body) {
+		const buffer = new Uint8Array(await operation.run(() => response.arrayBuffer()))
+		operation.throwIfStopped()
+		return buffer.byteLength <= maxBytes ? buffer : undefined
+	}
+	const reader = response.body.getReader()
+	const chunks: Uint8Array[] = []
+	let total = 0
+	try {
+		for (;;) {
+			const { done, value } = await operation.run(() => reader.read())
+			if (done) break
+			if (value.byteLength === 0) continue
+			total += value.byteLength
+			if (total > maxBytes) {
+				cancelReader(reader, new Error(`web response exceeded ${maxBytes} bytes`))
+				operation.throwIfStopped()
+				return undefined
+			}
+			chunks.push(value)
+		}
+	} catch (error) {
+		cancelReader(reader, error)
+		throw error
+	} finally {
+		reader.releaseLock()
+	}
+	operation.throwIfStopped()
+	const bytes = new Uint8Array(total)
+	let offset = 0
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset)
+		offset += chunk.byteLength
+	}
+	return bytes
 }
 
 async function readCappedResponseText(
