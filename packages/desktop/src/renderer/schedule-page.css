@@ -699,3 +699,27 @@
 	vertical-align: middle;
 	margin-block: -6px;
 }
+
+/* A command in a banner or the service line: its own block, Copy inside it at the right edge. */
+.schedule-command-line {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 6px;
+	padding: 3px 3px 3px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-chip);
+	background: var(--background);
+}
+.schedule-service .schedule-command-line code,
+.schedule-command-line code {
+	flex: 1;
+	min-width: 0;
+	white-space: normal;
+}
+.schedule-service .schedule-command-line button,
+.schedule-banner .schedule-command-line button {
+	flex: none;
+	vertical-align: baseline;
+	margin-block: 0;
+}

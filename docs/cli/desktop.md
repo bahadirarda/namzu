@@ -21,6 +21,10 @@ The transcript can also be opened after restarting Desktop. **Stop** cancels
 the selected child and leaves the parent's reply running. These controls
 require an engine that advertises the three delegated-work methods.
 
+## Notice cards
+
+A notice or error card has the icon and the title on its first line, with its actions (Open terminal, Retry, Dismiss) at the top right on the same line, the primary one last. Details and any command to run sit below at full width. A command is its own block with its Copy button inside it at the right edge. Long text wraps; below 480 px wide the actions drop under the title. The chat error card, the engine setup help and the scheduled-task banners use this one shape.
+
 ## The plan card
 
 When the model writes a plan in a turn, Desktop shows it as one bordered card at the top of that turn, above the turn's step groups. Each step is a row: a filled check for a done step, a spinner for the step being worked on, a dashed circle for a step still waiting. Done and waiting steps read muted; the working step reads in normal text and, when the model gave one, in its present-tense wording ("Creating the file" rather than "Create the file"). The card has no title, count or state words and updates live as the plan changes. A turn has one card; a later plan update in the same turn changes that card. When the turn ends the card stays with its final states, and a step left unfinished shows as not done, never as spinning. A turn with no plan has no card, and the work block no longer repeats the plan. Plans longer than six steps show six rows and a "+N more" link to the full task list. The rows are drawn by `PlanBox` in `packages/desktop/src/renderer/plan-row-view.tsx`.
