@@ -71,6 +71,7 @@ import {
 import { hasDisplay, offersAgentPane } from './agent-pane-acp.js'
 import { AgentPaneRelay } from './agent-pane-relay.js'
 import { shrinkImage } from './agent-pane-shrink.js'
+import { shrinkPicture } from './attachment-thumbnail.js'
 import { OVERLAY_SIZE, overlayBitmap } from './attention-overlay.js'
 import { AttentionSignals } from './attention-signals.js'
 import { BringBack } from './bring-back.js'
@@ -918,6 +919,7 @@ const operator = new Operator(
 		},
 		notices,
 		// The agent is never allowed into Namzu's own windows: it could answer its own questions.
+		shrinkPicture,
 		ownAppNames: () => [app.getName(), 'Namzu', basename(process.execPath), 'Electron'],
 		applyPreferences: (patch) => {
 			settingsStore.set(patch)
@@ -1498,6 +1500,7 @@ function register(): void {
 		['turnRestoreSupport', 0],
 		['toolOutput', 0],
 		['readToolImage', 0],
+		['readAttachmentImage', 0],
 		['toolOutputSupported', 0],
 		['models', 2],
 		['modelSettings', 3],
@@ -2836,6 +2839,9 @@ function register(): void {
 	)
 	handle('readToolImage', (id: string, call: string, index: number) =>
 		operator.readToolImage(id, call, index),
+	)
+	handle('readAttachmentImage', (id: string, messageId: string, index: number, full?: boolean) =>
+		operator.readAttachmentImage(id, messageId, index, full === true),
 	)
 	handle('toolOutputSupported', (id: string) => operator.toolOutputSupported(id))
 	handle('toolOutput', (id: string, turn: string, call: string, offset?: number) =>

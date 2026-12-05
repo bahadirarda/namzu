@@ -19,15 +19,18 @@ function markup(
 	return renderToStaticMarkup(createElement(AttachmentList, { attachments, ...options }))
 }
 
-it('shows truthful image metadata when preview bytes are unavailable without offering a fake preview action', () => {
+it('names an image that has no copy to show without claiming it is lost or offering a fake preview action', () => {
 	const html = markup([image])
 	expect(html).toContain('aria-label="Message attachments"')
 	expect(html).toContain('Reference.png')
-	expect(html).toContain('Image · 2 KB · Preview unavailable')
+	expect(html).toContain('Image · 2 KB · No preview for this file')
+	expect(html).not.toContain('unavailable')
 	expect(html).not.toContain('<img')
 	expect(html).not.toContain('aria-label="Preview ')
 	expect(html).not.toContain('<button')
-	expect(html).toMatch(/<li[^>]*tabindex="-1"[^>]*aria-label="Reference.png: Preview unavailable"/)
+	expect(html).toMatch(
+		/<li[^>]*data-attachment-state="no-preview"[^>]*tabindex="-1"[^>]*aria-label="Reference.png: No preview for this file"/,
+	)
 })
 
 it('keeps available draft and queued image thumbnails and removal controls', () => {
@@ -45,7 +48,7 @@ it('retains disabled removal semantics even if an image preview is absent', () =
 	const html = markup([image], { onRemove: vi.fn(), disabled: true })
 	expect(html).toContain('aria-label="Remove Reference.png"')
 	expect(html).toMatch(/<button[^>]*disabled=""/)
-	expect(html).toContain('Preview unavailable')
+	expect(html).toContain('No preview for this file')
 	expect(html).not.toContain('aria-label="Preview ')
 })
 

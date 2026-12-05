@@ -112,6 +112,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	abandonPaused: ['namzu/sessions/abandon-paused'],
 	toolOutput: ['namzu/tools/output'],
 	toolImage: ['namzu/tools/image'],
+	attachmentImage: ['namzu/conversations/attachment'],
 	turnRedo: ['namzu/turns/redo-preview', 'namzu/turns/redo'],
 	turnRewind: ['namzu/turns/rewind'],
 	turnUndo: ['namzu/turns/undo-status', 'namzu/turns/undo-preview', 'namzu/turns/undo'],

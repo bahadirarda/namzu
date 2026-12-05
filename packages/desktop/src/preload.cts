@@ -370,6 +370,8 @@ const api: DesktopApi = {
 	reopenLastMessage: (id) => invoke('reopenLastMessage', id),
 	undoStatus: (id, turnIds) => invoke('undoStatus', id, turnIds),
 	readToolImage: (id, call, index) => invoke('readToolImage', id, call, index),
+	readAttachmentImage: (id, messageId, index, full) =>
+		invoke('readAttachmentImage', id, messageId, index, full),
 	toolOutputSupported: (id) => invoke('toolOutputSupported', id),
 	toolOutput: (id, turn, call, offset) => invoke('toolOutput', id, turn, call, offset),
 	turnRestoreSupport: (id) => invoke('turnRestoreSupport', id),

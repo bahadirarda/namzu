@@ -3508,6 +3508,20 @@ planning and delegated-invocation contracts.
 
 ### Reply summary, attachments and dates
 
+A picture you send stays in the conversation's saved record, and Desktop shows it again from there:
+after a restart, after closing and reopening the conversation, and after many more pictures than the
+transcript keeps in memory. A history row for a message that carried pictures lists them as
+`attachmentRefs` (`index`, `mediaType`, `bytes`; never the picture), and `namzu/conversations/attachment`
+(`sessionId`, `messageId`, `index`) returns one inline picture up to 4 MiB from its own conversation.
+An engine that offers it advertises it, and Desktop asks only such an engine. The app keeps a copy of a
+sent picture no longer than 1024 pixels on its long side in the transcript, so the 16 MiB preview budget
+holds many of them. A chip read back from a saved conversation shows a 480 pixel copy while it loads
+(a held box), and the whole picture when you open it; neither stays after the view closes. A chip says
+"Preview unavailable" only when the engine refused the read (the picture is no longer in the saved record).
+A chip with nothing to read it from, such as one from an engine that lists no pictures, says
+"No preview for this file". A HEIC photo picked from disk is refused with "Namzu reads PNG, JPEG, GIF and
+WebP pictures. Save this one as JPEG or PNG."
+
 Each reply that completed file edits ends with its own [result line](#the-result-line-at-the-foot-of-a-reply)
 right under its final reply: "Done in 3s", "4 files +32 −1" and what the kernel's record says
 about checking. The pane behind it lists each file with its own totals. A file's numbers are the sum of its edits' own counts, as the engine reported them

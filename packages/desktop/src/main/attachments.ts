@@ -10,6 +10,7 @@ import {
 	MAX_TOTAL_TEXT_BYTES,
 	attachmentSizeError,
 	imageMediaType,
+	isHeifPicture,
 } from '../shared/attachment-limits.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { formatSize, shortFileName } from '../shared/format-size.js'
@@ -27,6 +28,8 @@ export interface AdmittedAttachment {
 	retained?: number
 }
 const quoted = (name: string) => `“${shortFileName(name)}”`
+const NOT_A_SUPPORTED_PICTURE = (name: string) =>
+	`${quoted(name)} is a HEIC picture. Namzu reads PNG, JPEG, GIF and WebP pictures. Save this one as JPEG or PNG.`
 const NOT_ATTACHABLE = (name: string) =>
 	`${quoted(name)} can’t be attached. Namzu reads images and text files.`
 export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
@@ -41,6 +44,8 @@ export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 	if (!file.bytes.byteLength)
 		throw new ExpectedHostAnswer(`${quoted(name)} is empty. Choose another file.`)
 	const mediaType = imageMediaType(file.bytes)
+	if (!mediaType && isHeifPicture(file.bytes))
+		throw new ExpectedHostAnswer(NOT_A_SUPPORTED_PICTURE(name))
 	const sizeError = attachmentSizeError(name, file.bytes.byteLength, !!mediaType)
 	if (sizeError) throw new ExpectedHostAnswer(sizeError)
 	const bytes = Buffer.from(file.bytes)
@@ -151,6 +156,8 @@ export async function readChosenFile(path: string): Promise<AttachmentInput> {
 		const name = basename(path)
 		const header = Buffer.alloc(12)
 		const { bytesRead } = await file.read(header, 0, header.length, 0)
+		if (isHeifPicture(header.subarray(0, bytesRead)))
+			throw new ExpectedHostAnswer(NOT_A_SUPPORTED_PICTURE(name))
 		const sizeError = attachmentSizeError(
 			name,
 			info.size,

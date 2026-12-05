@@ -19,6 +19,17 @@ export function imageMediaType(bytes: Uint8Array): string | undefined {
 	if (matches([82, 73, 70, 70]) && matches([87, 69, 66, 80], 8)) return 'image/webp'
 }
 
+/** A phone photo in HEIC or HEIF: an ISO media file whose brand names one of those formats. */
+export function isHeifPicture(bytes: Uint8Array): boolean {
+	if (bytes.length < 12) return false
+	const at = (offset: number, text: string) =>
+		[...text].every((char, index) => bytes[offset + index] === char.charCodeAt(0))
+	return (
+		at(4, 'ftyp') &&
+		['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'].some((brand) => at(8, brand))
+	)
+}
+
 export function attachmentSizeError(name: string, size: number, image: boolean, source = false) {
 	const limit = image ? (source ? MAX_SOURCE_IMAGE_BYTES : MAX_ATTACHMENT_BYTES) : MAX_TEXT_BYTES
 	if (size <= limit) return
