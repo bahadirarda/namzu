@@ -64,8 +64,9 @@ test("a plan in a project conversation shows each state, stays open while a step
 		await expect(box).toBeVisible({ timeout: T });
 		// Every step is listed, each with its own mark.
 		await expect(box.locator(".plan-box-steps > li")).toHaveCount(4, { timeout: T });
-		await expect(box.locator(".plan-box-title")).toContainText("Write the parser", { timeout: T });
-		await expect(box.locator(".plan-box-count")).toHaveText("1 of 4");
+		// The working step reads in its present tense; the card has no title, count or state words.
+		await expect(box.locator("li[data-status=in_progress]")).toContainText("Write the parser…", { timeout: T });
+		await expect(box.locator(".plan-box-title, .plan-box-count, .plan-state")).toHaveCount(0);
 		const kinds = await box.locator(".plan-box-steps > li").evaluateAll((els) =>
 			els.map((e) => (e.querySelector(".plan-box-ring") ? "pending" : e.querySelector(".plan-box-arc") ? "running" : e.querySelector("[data-failed]") ? "failed" : e.querySelector(".plan-box-disc") ? "done" : "?")),
 		);
@@ -74,19 +75,18 @@ test("a plan in a project conversation shows each state, stays open while a step
 		w.model.release("mid");
 		await expect(w.page.getByText("Two steps are left.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
-		// The turn is over with steps left: the plan row in the work block stays open.
-		const trigger = w.page.locator(".plan-trigger").first();
-		await expect(trigger).toHaveAttribute("aria-expanded", "true");
-		await expect(trigger).toContainText("Plan · 1/4");
+		// The turn is over with steps left: the card stays, and the working step shows as not done.
+		await expect(w.page.locator(".plan-box")).toHaveCount(1);
+		await expect(w.page.locator(".plan-box .plan-box-arc")).toHaveCount(0);
+		await expect(w.page.locator(".plan-trigger")).toHaveCount(0);
 		await shot(w, "task-card-unfinished");
 		// The plan is not a Pal's: the ordinary title and no "Progress" heading anywhere.
 		await expect(w.page.getByRole("heading", { name: "Progress" })).toHaveCount(0);
-		// Finish: the plan folds to its count once every step is done.
+		// Finish: the card of the latest turn shows every step done.
 		await send(w, "finish the work");
 		await expect(w.page.getByText("All four steps are done.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
-		await expect(w.page.locator(".plan-trigger").last()).toContainText("Plan · 4/4 done");
-		await expect(w.page.locator(".plan-trigger").last()).toHaveAttribute("aria-expanded", "false");
+		await expect(w.page.locator(".plan-box li[data-status=completed]")).toHaveCount(4);
 		await shot(w, "task-card-done");
 		assert.deepEqual(world.faults ?? [], [], "the renderer raised no uncaught errors");
 		failed = false;

@@ -26,7 +26,7 @@ import { PalMessageReceipts } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
-import { isTaskEntry, latestPlanTurn, planSummary } from './plan-row.js'
+import { isTaskEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
@@ -470,13 +470,7 @@ function TurnActivity({
 	const liveLine = live && ownsTurnSummary && !answered
 	const status = liveLine ? liveStatus(thread) : undefined
 	// It stays in the flow until every step is done, so a plan with steps left is not folded away by the reply.
-	const planOutside =
-		live &&
-		ownsTurnSummary &&
-		planAt >= 0 &&
-		planTurn === turn &&
-		thread.tasks.length > 0 &&
-		(!answered || !planSummary(thread.tasks).finished)
+	const planOutside = ownsTurnSummary && planAt >= 0 && planTurn === turn && thread.tasks.length > 0
 	const stage = status?.stage
 	const streamingMessage = status ? narrationBeingWritten(thread) : undefined
 	// Open while the reply is written, folded once it ends; a choice the person made always wins.
@@ -540,7 +534,7 @@ function TurnActivity({
 	const recent = liveLine && !blockOpen ? liveRecentSteps(thread, entries) : undefined
 	return (
 		<>
-			{planOutside && <PlanBox tasks={thread.tasks} onOpenTasks={onOpenTasks} />}
+			{planOutside && <PlanBox tasks={thread.tasks} turnLive={live} onOpenTasks={onOpenTasks} />}
 			<Collapsible
 				className="turn-activity"
 				// Fold when the answer arrives, not after it: folding later shrinks the page under a reader at the end.

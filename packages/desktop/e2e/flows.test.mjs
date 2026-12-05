@@ -423,7 +423,7 @@ const PLAN = {
 };
 
 flow(
-	"the plan row shows the tasks the model created",
+	"the plan card shows the tasks the model created",
 	{ rules: [PLAN] },
 	async (w) => {
 		await openProject(w);
@@ -431,20 +431,8 @@ flow(
 		await expect(w.page.getByText("Plan is ready.")).toBeVisible({
 			timeout: T,
 		});
-		// The plan sits inside the folded work summary of the turn.
-		const worked = w.page.locator(".activity-trigger").first();
-		if ((await worked.getAttribute("aria-expanded")) !== "true")
-			await worked.click();
-		await expect(worked).toHaveAttribute("aria-expanded", "true");
-		const trigger = w.page.locator(".plan-trigger");
-		await expect(trigger).toBeVisible({ timeout: T });
-		assert.match(
-			await trigger.textContent(),
-			/2/,
-			"the plan row counts both tasks",
-		);
-		await trigger.click();
-		const steps = w.page.getByRole("list", { name: "Plan" });
+		// The plan stands as a card at the top of the turn.
+		const steps = w.page.getByRole("region", { name: "Plan" });
 		await expect(steps.getByText("Write the parser")).toBeVisible({
 			timeout: T,
 		});
