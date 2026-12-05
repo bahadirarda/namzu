@@ -26,6 +26,7 @@ files:
   - '!**/*.d.cts'
   - '!**/*.test.*'
   - '!dist/dev/**'
+  - '!dist/viewer/**'
 # node_modules cannot travel through extraResources; this hook adds the CLI's and the pinned npm's (toolchain/npm/node_modules).
 afterPack: installer-after-pack.cjs
 extraResources:

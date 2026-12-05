@@ -10,6 +10,8 @@ import { type CodePrefs, useCodePrefs } from '../code-prefs.js'
 import { CopyButton } from '../copy-button.js'
 import { DIFF_VIEW_UNSAFE_CSS } from '../diff-theme.js'
 import { DocumentPage } from '../document-page.js'
+import { DocumentPreview } from '../document-preview/document-preview.js'
+import { previewKindOf } from '../document-preview/preview-kind.js'
 import { ChevronRightIcon } from '../icons.js'
 import { LineFeedback, revealLine, useLineFeedback } from '../line-feedback.js'
 import { lineReference, referenceRange } from '../line-reference.js'
@@ -278,6 +280,7 @@ export function FileView({
 	editorLabel,
 	onOpenPath,
 	onOpenInEditor,
+	onShowInFolder,
 	refreshToken,
 	edits,
 }: {
@@ -293,6 +296,7 @@ export function FileView({
 	editorLabel?: string
 	onOpenPath: (path: string) => void
 	onOpenInEditor: () => void
+	onShowInFolder?: () => void
 }) {
 	const load = useProjectFile(api, projectId, path, (refreshToken ?? 0) + edits.refresh)
 	const draft = edits.drafts.get(fileDraftKey(projectId, path))
@@ -324,6 +328,22 @@ export function FileView({
 				<img src={content.image} alt={baseNameOf(path)} />
 			</div>
 		)
+	// A document or a table is drawn by the viewer page, from the file's bytes read again by the host.
+	const preview = previewKindOf(path)
+	// A PDF that holds only plain characters reads as text, so the name decides, not the kind.
+	const drawn = preview?.kind === 'document' || (preview?.kind === 'table' && !showSource)
+	if (drawn && api.readProjectDocument) {
+		return (
+			<DocumentPreview
+				key={path}
+				api={api}
+				projectId={projectId}
+				path={path}
+				dark={dark}
+				onFolder={onShowInFolder}
+			/>
+		)
+	}
 	if (content.kind === 'text' && content.text !== undefined) {
 		return (
 			<div className="file-text-preview">

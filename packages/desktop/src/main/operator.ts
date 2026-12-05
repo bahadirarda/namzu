@@ -105,6 +105,7 @@ import {
 	readSkillStage,
 	withManifestDetails,
 } from '../shared/customize-protocol.js'
+import type { ProjectDocument } from '../shared/document-preview-protocol.js'
 import { isInRow } from '../shared/event-order.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { EXTENSION_BRIDGE_METHODS, readStateEvent } from '../shared/extensions-view.js'
@@ -265,6 +266,7 @@ import {
 	type SavedLastModel,
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
+import { readProjectDocument } from './document-preview.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
 import { type MadeFile, madeSince, scanFolder } from './made-files.js'
@@ -4994,6 +4996,15 @@ export class Operator {
 	}
 	async readProjectFile(projectId: string, path: string): Promise<ProjectFileContent> {
 		return this.projectFiles.read((await this.projectRoots(projectId))[0] as string, path)
+	}
+	/** One document of the project as bytes, for the page that draws it; nothing outside the folder. */
+	async readProjectDocument(projectId: string, path: string): Promise<ProjectDocument> {
+		try {
+			return await readProjectDocument((await this.projectRoots(projectId))[0] as string, path)
+		} catch (error) {
+			if (error instanceof ProjectPathError) throw new ExpectedHostAnswer(error.message)
+			throw error
+		}
 	}
 	async writeProjectFile(
 		projectId: string,

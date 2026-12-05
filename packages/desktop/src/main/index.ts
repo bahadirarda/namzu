@@ -20,6 +20,7 @@ import {
 	nativeTheme,
 	powerMonitor,
 	powerSaveBlocker,
+	protocol,
 	screen,
 	session,
 	shell,
@@ -27,6 +28,7 @@ import {
 import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
+import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
 import { readEngineUpdateRequest } from '../shared/engine-update-protocol.js'
 import { ExpectedHostAnswer, answerExpected } from '../shared/expected-host-answer.js'
@@ -223,6 +225,7 @@ import {
 } from './updater.js'
 import { UserMcpServers } from './user-mcp-servers.js'
 import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
+import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceInputManager } from './voice-input.js'
 import {
 	WINDOW_CAPTION_FILL,
@@ -249,7 +252,12 @@ if (process.platform === 'win32') app.setAppUserModelId('com.cogitave.namzu')
 
 const here = dirname(fileURLToPath(import.meta.url))
 // The scheme an extension's page is served from has to be known before the app is ready.
-registerExtensionScheme()
+registerExtensionScheme([
+	{
+		scheme: VIEWER_SCHEME,
+		privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+	},
+])
 let extensionUi: ExtensionUiService | undefined
 // The Pal computer's engine and image are decided before anything reads the environment, so the
 // runtime, the setup commands and the diagnostics all see the same ones.
@@ -2460,6 +2468,9 @@ function register(): void {
 	handle('writeProjectFile', (id: string, path: string, contents: string, revision: string) =>
 		operator.writeProjectFile(id, path, contents, revision),
 	)
+	handle('readProjectDocument', (id: string, path: string) =>
+		operator.readProjectDocument(id, path),
+	)
 	handle('readSessionOutput', (id: string, path: string) => operator.readSessionOutput(id, path))
 	handleWindow('browserPane', ({ id }, sessionId: string, request: BrowserPaneRequest) => {
 		const host = browserPanes.get(id)
@@ -3536,6 +3547,15 @@ void app
 	.whenReady()
 	.then(async () => {
 		setFileSortLocale(app.getLocale())
+		// The page that draws documents, from the folder the build put it in and nowhere else.
+		const viewerFolder = join(here, '..', 'viewer-app')
+		protocol.handle(VIEWER_SCHEME, async (request) => {
+			const answer = await answerViewerRequest(viewerFolder, request.url)
+			return new Response(answer.body as BodyInit, {
+				status: answer.status,
+				headers: answer.headers,
+			})
+		})
 		const streamPort = await streamProxy.start()
 		page = withStreamRendererPort(page, streamPort)
 		streamProxy.allowRenderer(page)

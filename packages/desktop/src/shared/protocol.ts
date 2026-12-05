@@ -63,6 +63,7 @@ import type {
 	SkillScope,
 	SkillStageView,
 } from './customize-protocol.js'
+import type { ProjectDocument } from './document-preview-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
 	EngineUpdateAnnouncement,
@@ -1187,6 +1188,8 @@ export interface DesktopApi {
 	projectFileIndex?(projectId: string): Promise<{ paths: string[]; truncated: boolean }>
 	/** A project file as text, image or a size/binary verdict. */
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
+	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
+	readProjectDocument?(projectId: string, path: string): Promise<ProjectDocument>
 	writeProjectFile?(
 		projectId: string,
 		path: string,
