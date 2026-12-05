@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-06
+
+- **Update** [Releasing by hand](cli/releasing.md#how-ci-feeds-a-release): the repository variable `RELEASE_FAST` lets a push to `main` publish after Install and Build without the inline gates, with a warning on the run; deleting the variable brings the gates back.
+
 ## 2026-12-05
 
 - **Update** [Desktop](cli/desktop.md): Reconnect and Try again after a failed project open keep the failure text when the reconnect ends in the same failure, the failed tab's project is selected so its page with Try again shows, and a repeated failure says "Still couldn’t connect" with the next step. `.changeset/desktop-reconnect-keeps-the-error.md`.
@@ -7,7 +11,6 @@
 - **Update** [Desktop](cli/desktop.md#settings): a failed check of the programs Namzu works with names its cause (network, or an error answer from the update server) and shows the time of the last good answer; the registry is asked up to three times for a network failure or a 429 or 5xx; a failed check keeps the earlier answers, and an answer older than a week shows as "Newest known" with its date instead of "Could not check". `.changeset/desktop-engine-check-failure-kinds.md`.
 - **Update** [Desktop diagnostic logs](cli/desktop.md#diagnostic-logs): a CLI host that exits with a non-zero code now reports the exit code and the last scrubbed lines it wrote in the connection error, in `cli_closed`, and in the reason stored for an engine marked bad; Settings shows it; a background host that exits at once three times in a row is not started again for five minutes. `.changeset/desktop-host-exit-reason.md`.
 - **Update** [Desktop](cli/desktop.md): a new project whose folder cannot be opened no longer leaves the folder behind, and an empty leftover `New project N` is reused, so the visible numbering stops skipping. `.changeset/desktop-new-project-rollback.md`.
-- **Update** [The web tools](sdk/web-tools.md#a-refused-or-unreadable-answer-is-the-tools-result): `web_fetch` remembers a 4xx or out-of-range refusal for five minutes, names a non-text type instead of showing its bytes, cuts an unanswered page to 48,000 characters with a note, and a corrupt compressed body no longer ends the process. `.changeset/web-fetch-failure-memory-and-bounds.md`.
 - **Update** [The web tools](sdk/web-tools.md#a-refused-or-unreadable-answer-is-the-tools-result): `web_fetch` remembers a 4xx or out-of-range refusal for five minutes, names a non-text type instead of showing its bytes, cuts an unanswered page to 48,000 characters with a note, a corrupt compressed body no longer ends the process, and requests carry a `Namzu-User/<version>` user agent so sites that refuse a bare request (Wikipedia, 403) answer. `.changeset/web-fetch-failure-memory-and-bounds.md`.
 - **Update** [The web tools](sdk/web-tools.md#a-refused-or-unreadable-answer-is-the-tools-result): a site that answers with a status outside 200 to 599 (a `999` from a social network) no longer ends the whole process, and with it the other tools of the turn; `web_fetch` says the site refused the request and points at the browser tools. `.changeset/web-fetch-status-outside-range.md`.
 - **Update** [Releasing](cli/releasing.md#how-ci-feeds-a-release): CI is a light gate on ready pull requests (drafts run nothing), the full tier runs on the merge queue and is the only run that leaves a validated-tree record, Desktop e2e runs after merge and nightly, and a nightly workflow runs the full suites on `main`; `release.yml` stays the publish gate.
