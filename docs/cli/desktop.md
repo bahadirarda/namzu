@@ -1508,10 +1508,13 @@ there (best first: a sign-in, a key, a local server, then the free models), and 
 names the one it stands in for (`selected.replaced`). A restored conversation whose saved model
 sits on a missing service is not sent that model; it opens on what the engine runs. The composer's
 model label is always the model the conversation really uses. Above the conversation one line says
-what happened, for example "Anthropic needs signing in again on this computer, so this conversation
-uses GPT-6.1 Terra.", with **Sign in** and **Switch model** (both open Settings, Models) and a close
+what happened, for example "Switched to GPT-6.1 Terra. Anthropic needs signing in again.", with **Sign in** and
+**Switch model** (both open Settings, Models) and a close
 button; it is not the red "This model is not set up yet" banner and has no Retry setup. The saved
-default is never overwritten, so signing in again restores it. Only the desktop app does this: any
+default is never overwritten, so signing in again restores it. The line is quiet: it shows once per
+app run (and again in a conversation that is itself on the missing service), and closing it hides it
+for good under that service and reason (`renderer/model-replaced-memory.ts`, kept in the window's own
+storage) until the service is signed in again, so a new expiry or another service shows it again. Only the desktop app does this: any
 other client of the engine has no such line, so it keeps the refusal rather than switch silently.
 
 ## What a failed reply says

@@ -220,6 +220,13 @@ import {
 	resolveComposerModelChoice,
 	staleEffort,
 } from './model-choice.js'
+import {
+	markAnnounced,
+	noticeVisible,
+	pruneDismissed,
+	readDismissed,
+	writeDismissed,
+} from './model-replaced-memory.js'
 import { ModelReplacedNotice } from './model-replaced-notice.js'
 import { NavigationRail, ScheduledSidebarRow, SidebarFoot } from './navigation-rail.js'
 import {
@@ -2249,11 +2256,41 @@ export function App({
 	})
 	const composerModel =
 		choice.provider && choice.model ? { provider: choice.provider, model: choice.model } : undefined
-	const [replacedDismissed, setReplacedDismissed] = useState('')
+	const [replacedDismissed, setReplacedDismissed] = useState<string[]>(() =>
+		readDismissed(typeof localStorage === 'undefined' ? undefined : localStorage),
+	)
+	const [replacedHere, setReplacedHere] = useState<{ key: string; sessionId: string }>()
 	const replacedNotice =
 		providerReady && !pal && permissionEngine === 'namzu'
 			? replacedModelNotice(activeProviders, savedSettings.value.choice, choice)
 			: undefined
+	const replacedShown = Boolean(
+		replacedNotice &&
+			noticeVisible({
+				key: replacedNotice.key,
+				own: replacedNotice.own,
+				dismissed: replacedDismissed,
+				here: replacedHere,
+				sessionId,
+			}),
+	)
+	useEffect(() => {
+		if (!providerReady || pal || permissionEngine !== 'namzu') return
+		const pruned = pruneDismissed(replacedDismissed, replacedNotice?.key)
+		if (pruned.length === replacedDismissed.length) return
+		setReplacedDismissed(pruned)
+		writeDismissed(typeof localStorage === 'undefined' ? undefined : localStorage, pruned)
+	}, [providerReady, pal, permissionEngine, replacedNotice?.key, replacedDismissed])
+	const replacedKey = replacedNotice?.key
+	useEffect(() => {
+		if (!replacedKey || !replacedShown) return
+		markAnnounced(replacedKey)
+		setReplacedHere((now) =>
+			now?.key === replacedKey && now.sessionId === sessionId
+				? now
+				: { key: replacedKey, sessionId },
+		)
+	}, [replacedKey, replacedShown, sessionId])
 	const autoRouting = resolveAutoRouting({
 		providers: activeProviders,
 		saved: savedSettings.value.autoRouting,
@@ -9094,12 +9131,16 @@ export function App({
 					/>
 				)}
 
-				{replacedNotice && !error && replacedDismissed !== replacedNotice.text && (
+				{replacedNotice && !error && replacedShown && (
 					<ModelReplacedNotice
 						text={replacedNotice.text}
 						onSignIn={() => openSettings('models', 'models')}
 						onSwitch={() => openSettings('models', 'models')}
-						onDismiss={() => setReplacedDismissed(replacedNotice.text)}
+						onDismiss={() => {
+							const next = [...replacedDismissed, replacedNotice.key]
+							setReplacedDismissed(next)
+							writeDismissed(typeof localStorage === 'undefined' ? undefined : localStorage, next)
+						}}
 					/>
 				)}
 				{/* A trust dialog for the folder is the explanation; the banner behind it would repeat it. */}
