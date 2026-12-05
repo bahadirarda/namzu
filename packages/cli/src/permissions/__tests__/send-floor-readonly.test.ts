@@ -90,3 +90,43 @@ describe('a line that can still reach a guarded verb is refused', () => {
 		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
 	})
 })
+
+/** Round one of the attack: shapes the first reading let through or that a later change could. */
+const ROUND_ONE_REFUSED: readonly string[] = [
+	'npm list -g @namzu/cli --node-options=--require=./x.js',
+	'npm list @namzu/cli --script-shell namzu',
+	'npm list @namzu/cli --script-shell=./send.sh',
+	'npm install -g @namzu/cli --script-shell ./send.sh',
+	'npm view @namzu/cli --onload-script ./x.js',
+	'npm view @namzu/cli --userconfig ./rc',
+	'pnpm add -g @namzu/cli --use-node-version 20',
+	`yarn namzu send ${ID} info`,
+	`yarn namzu send ${ID} list`,
+	`pnpm namzu send ${ID} ls`,
+	`pnpm --silent namzu --b send ${ID} list`,
+	`pnpm -C . namzu send ${ID} view`,
+	`yarn @namzu/cli send ${ID} info`,
+	`yarn run namzu send ${ID} info`,
+	`corepack pnpm namzu send ${ID} list`,
+	`corepack yarn namzu send ${ID} info`,
+	`bun x @namzu/cli send ${ID} list`,
+	`npm explore @namzu/cli -- namzu send ${ID}`,
+	`npm list @namzu/cli -- namzu send ${ID}`,
+	`npm list @namzu/cli --foo send ${ID}`,
+	`npm list @namzu/cli namzu send ${ID}`,
+	`npm list @namzu/cli | namzu send ${ID} hi`,
+	`npm list @namzu/cli $(namzu send ${ID} hi)`,
+	`npm list @namzu/cli <(namzu send ${ID} hi)`,
+	`cmd=(namzu send ${ID}); npm list @namzu/cli; "\${cmd[@]}"`,
+	`npm list @namzu/cli # namzu send\nnamzu send ${ID} hi`,
+	`npm list @namzu/cli\nnamzu send ${ID} hi`,
+	`npm list @namzu/cli; n\u0430mzu send ${ID} hi`,
+	`sudo npm install -g @namzu/cli; namzu send ${ID} hi`,
+]
+
+describe('round one of the attack on the package-manager allowance', () => {
+	it.each(ROUND_ONE_REFUSED)('refuses %s', (line) => {
+		expect(findSendInLine(line, 'sh'), line).not.toBeNull()
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+})

@@ -176,6 +176,54 @@ const MANAGER_RUNS = new Set([
 	'link',
 	'dev',
 	'rb',
+	'rum',
+	'urn',
+	'it',
+	'cit',
+	'tst',
+	'install-test',
+	'install-ci-test',
+	'version',
+	'publish',
+	'prepare',
+	'env',
+	'patch',
+	'self-update',
+	'workspaces',
+	'foreach',
+])
+/** Options that name a program, a shell, a config file or code to preload; a line that sets one is read. */
+const MANAGER_PROGRAM_OPTIONS = new Set([
+	'script-shell',
+	'node-options',
+	'shell',
+	'onload-script',
+	'editor',
+	'browser',
+	'call',
+	'c',
+	'use-node-version',
+	'node-version',
+	'userconfig',
+	'globalconfig',
+	'npmrc',
+	'config',
+])
+/** Options that take the next word as their value, so that word is not the subcommand. */
+const MANAGER_VALUE_OPTIONS = new Set([
+	'c',
+	'prefix',
+	'cwd',
+	'dir',
+	'filter',
+	'f',
+	'workspace',
+	'w',
+	'registry',
+	'loglevel',
+	'location',
+	'cache',
+	'tag',
 ])
 
 /**
@@ -190,7 +238,22 @@ function managerReadsPackage(words: readonly ShellWord[], runtime: ShellWord | u
 		return false
 	const own = words.slice(words.indexOf(runtime) + 1).map((word) => lower(word.value))
 	if (own.some((word) => MANAGER_RUNS.has(word))) return false
-	return own.some((word) => MANAGER_INERT.has(word))
+	const yarn = commandName(runtime.value) === 'yarn'
+	let subcommand: string | undefined
+	for (let at = 0; at < own.length; at++) {
+		const word = own[at] as string
+		if (word === '--') return false
+		if (word.startsWith('-')) {
+			const name = word.replace(/^-+/, '').split('=')[0] as string
+			if (MANAGER_PROGRAM_OPTIONS.has(name)) return false
+			if (!word.includes('=') && MANAGER_VALUE_OPTIONS.has(name)) at++
+			continue
+		}
+		// The subcommand is the first word that is not an option; a package's own name there would run its program.
+		if (yarn && word === 'global') continue
+		subcommand ??= word
+	}
+	return subcommand !== undefined && MANAGER_INERT.has(subcommand)
 }
 
 const UNREAD_RUNNERS =
@@ -386,7 +449,10 @@ const ROOT_BOOLEANS = new Set([
 	'--teams',
 	'--strict-mcp-config',
 ])
-export const ROOT_FLAG_SETS = { values: ROOT_VALUES, booleans: ROOT_BOOLEANS } as const
+export const ROOT_FLAG_SETS = {
+	values: ROOT_VALUES,
+	booleans: ROOT_BOOLEANS,
+} as const
 const ROOT_OPTIONAL_VALUES = new Set(['-w', '--worktree', '-r', '--resume', '--from-pr'])
 const DYNAMIC_COMMAND = 'its program or subcommand is selected at runtime'
 
