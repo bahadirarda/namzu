@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
@@ -34,7 +34,10 @@ import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-p
 import type { CommitRequestView } from '../shared/commit-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
-import { readEngineUpdateRequest } from '../shared/engine-update-protocol.js'
+import {
+	readEngineInstallRequest,
+	readEngineUpdateRequest,
+} from '../shared/engine-update-protocol.js'
 import { ExpectedHostAnswer, answerExpected } from '../shared/expected-host-answer.js'
 import { readBounds, readExtensionId, readPageId, readTheme } from '../shared/extension-ui.js'
 import { EXTENSION_BRIDGE_METHODS } from '../shared/extensions-view.js'
@@ -2382,6 +2385,11 @@ function register(): void {
 			...(request.projectId ? { projectId: request.projectId } : {}),
 		})
 	})
+	handleWindow('installEngine', ({ id: windowId }, value: unknown) => {
+		const request = readEngineInstallRequest(value)
+		workspace.assertWindowWritable(windowId)
+		return engineUpdates.install(request.engine, { windowId })
+	})
 	handle('diagnostics', () => diagnostics.view())
 	handle('openExternal', openExternal)
 	// registerHandler authenticates the exact owned main frame before this
@@ -3918,6 +3926,19 @@ const engineUpdates = new EngineUpdates({
 		if (id !== 'namzu-cli') await operator.releaseEngine(id)
 	},
 	runQuietly: quietRunner({}),
+	// The npm that installs a program runs with its own folder first on PATH, so the Node beside it
+	// (the machine's, or the app's own) is the one npm starts.
+	installEnv: (npm) => {
+		const base = toolchain.env(process.env)
+		const key =
+			process.platform === 'win32'
+				? (Object.keys(base).find((name) => name.toLowerCase() === 'path') ?? 'Path')
+				: 'PATH'
+		return {
+			...base,
+			[key]: [dirname(npm.path), base[key]].filter(Boolean).join(delimiter),
+		}
+	},
 	open: async (context, launch) => {
 		const result = await terminals.openCommand({
 			projectId: updateTerminalProject(context.projectId),

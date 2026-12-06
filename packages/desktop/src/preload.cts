@@ -455,6 +455,7 @@ const api: DesktopApi = {
 	engineUpdates: () => invoke('engineUpdates'),
 	checkEngineUpdates: () => invoke('checkEngineUpdates'),
 	updateEngine: (request) => invoke('updateEngine', request),
+	installEngine: (request) => invoke('installEngine', request),
 	claimEngineUpdateAnnouncements: () => invoke('claimEngineUpdateAnnouncements'),
 	onEngineUpdates: (listener) => {
 		const handler = (_event: unknown, state: EngineUpdatesState) => listener(state)

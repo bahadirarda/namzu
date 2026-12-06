@@ -229,6 +229,7 @@ const OPERATIONS = new Set([
 	'engineUpdates',
 	'checkEngineUpdates',
 	'updateEngine',
+	'installEngine',
 	'claimEngineUpdateAnnouncements',
 	'releaseEngine',
 	'engineUpdateTerminal',

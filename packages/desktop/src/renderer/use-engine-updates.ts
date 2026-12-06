@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+	EngineInstallRequest,
 	EngineUpdateId,
 	EngineUpdateResult,
 	EngineUpdatesState,
@@ -9,6 +10,8 @@ import { engineToastText } from './engine-updates-model.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
 
+type EngineInstallId = EngineInstallRequest['engine']
+
 export interface EngineUpdatesControls {
 	state: EngineUpdatesState
 	check: () => void
@@ -17,6 +20,8 @@ export interface EngineUpdatesControls {
 		id: EngineUpdateId,
 		target: { groupId: string; projectId?: string },
 	) => Promise<EngineUpdateResult>
+	/** Installs a program that is not on this computer, in the background. */
+	install: (id: EngineInstallId) => Promise<EngineUpdateResult>
 	/** Opens Settings ▸ Updates in the pane that was focused last. */
 	openUpdates: () => void
 	/** A pane that can show Settings says so while it is focused. */
@@ -132,6 +137,17 @@ export function useEngineUpdatesController(
 		},
 		[api],
 	)
+	const install = useCallback<EngineUpdatesControls['install']>(
+		async (id) => {
+			if (!api?.installEngine) return { ok: false, reason: 'Installing is not available here.' }
+			try {
+				return await api.installEngine({ engine: id })
+			} catch (failure) {
+				return { ok: false, reason: plainErrorText(failure, 'install the program') }
+			}
+		},
+		[api],
+	)
 	const registerOpenUpdates = useCallback((open: () => void) => {
 		openers.current.push(open)
 		return () => {
@@ -140,7 +156,8 @@ export function useEngineUpdatesController(
 	}, [])
 	const openUpdates = useCallback(() => openers.current.at(-1)?.(), [])
 	return useMemo(
-		() => (supported ? { state, check, update, openUpdates, registerOpenUpdates } : undefined),
-		[supported, state, check, update, openUpdates, registerOpenUpdates],
+		() =>
+			supported ? { state, check, update, install, openUpdates, registerOpenUpdates } : undefined,
+		[supported, state, check, update, install, openUpdates, registerOpenUpdates],
 	)
 }
