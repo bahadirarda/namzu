@@ -362,7 +362,7 @@ flow(
 			"New terminal below",
 			"New conversation to the right",
 			"New conversation below",
-			"Add project: start from scratch",
+			"Add project: new project",
 		])
 			assert.ok(labels.includes(wanted), `${wanted} is in the palette`);
 		const terminal = popup.locator(".command-palette-item", { hasText: "New terminal" }).first();

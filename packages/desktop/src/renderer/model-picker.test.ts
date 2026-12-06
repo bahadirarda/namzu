@@ -238,6 +238,31 @@ it('shows the catalogue name and the effort in the trigger, and names both for a
 	expect(trigger).not.toContain('data-selected-model-icon')
 })
 
+// Owner decision (2026-12-06): the footer keeps the word "Hypermode" at normal widths. A narrow row only
+// swaps it for an icon through the CSS (the word stays in the page, the tooltip and the accessible name).
+it('draws the effort and Hypermode as words with short forms the narrow row can switch to', () => {
+	catalogue('codex-cli', [{ id: 'gpt-x', label: 'GPT X' }])
+	const html = render(
+		{
+			available: [{ id: 'codex-cli', label: 'Codex', defaultModel: 'gpt-x' }],
+			selected: { id: 'codex-cli', model: 'gpt-x' },
+		},
+		{
+			choice: { provider: 'codex-cli', model: 'gpt-x', label: 'GPT X' },
+			settings: { effortLevels: ['low', 'medium', 'high'], effortDefault: 'medium' },
+			effort: 'high',
+			hypermode: { on: true, onChange: vi.fn() },
+			onEffortChange: vi.fn(),
+		},
+	)
+	expect(html).toContain('model-picker-level-full">High<')
+	expect(html).toContain('model-picker-level-short">Hi<')
+	expect(html).toContain('model-picker-hypermode-text">Hypermode<')
+	expect(html).toContain('model-picker-hypermode-icon')
+	expect(html).toContain('title="Hypermode"')
+	expect(html).toContain('effort: High, hypermode"')
+})
+
 it('shows the effort for an engine row that reports levels but no default', () => {
 	catalogue('claude-code', [{ id: 'opus', label: 'Opus 5.5', current: true }])
 	const providers: ProviderView = {

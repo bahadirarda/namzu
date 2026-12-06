@@ -78,22 +78,20 @@
 }
 .composer-permission-check {
 	position: absolute;
-	inset-block-start: var(--menu-row-padding-block);
+	inset-block: 0;
 	inset-inline-end: calc(var(--menu-check-inset) + 18px);
 	display: grid;
 	place-items: center;
 	width: var(--menu-check-size);
-	height: var(--leading-interface);
 	color: var(--foreground);
 }
 .composer-permission-number {
 	position: absolute;
-	inset-block-start: var(--menu-row-padding-block);
+	inset-block: 0;
 	inset-inline-end: var(--menu-check-inset);
 	display: grid;
 	place-items: center;
 	min-width: 12px;
-	height: var(--leading-interface);
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	font-variant-numeric: tabular-nums;

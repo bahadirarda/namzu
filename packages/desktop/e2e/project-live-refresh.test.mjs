@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, openProject, picture, send } from "./harness.mjs";
 
 const T = 30000;
 
@@ -30,6 +30,8 @@ test("external edits refresh the open preview, tree marks and review in its own 
 		commitBaseline(w.project);
 		await launch(w);
 		await openProject(w);
+		// Files and Changes show on a conversation that has its first message.
+		await send(w, "hello");
 		const activeTab = w.page.locator('.conversation-tab[data-active="true"]');
 		const firstId = await activeTab.getAttribute("data-tab-id");
 		const file = await preview(w.page);
@@ -61,6 +63,7 @@ test("external edits refresh the open preview, tree marks and review in its own 
 			globalThis.__e2eDialog.open = [folder];
 		}, other);
 		await openProject(w);
+		await send(w, "hello");
 		const secondId = await activeTab.getAttribute("data-tab-id");
 		const otherFile = await preview(w.page);
 		await expect(otherFile.getByText("other project preview")).toBeVisible({ timeout: T });

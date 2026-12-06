@@ -207,7 +207,7 @@ describe('the settings page', () => {
 			expect(markup.match(/<h1>/g)).toHaveLength(1)
 			expect(markup).toContain(`<h1>${SETTINGS_SECTION_TITLES[section]}</h1>`)
 			expect(markup).not.toContain('<h1>Settings</h1>')
-			// The search lives in the dialog's left column, not in the page header.
+			// The search lives in the dialog's title bar, not in the page header.
 			expect(markup).not.toContain('aria-label="Search settings"')
 			// Sub-headings are h2; the page heading is the h1, so none is named Settings.
 			expect(markup).not.toContain('<h2 class="settings-section-title">Settings</h2>')
@@ -479,12 +479,13 @@ describe('the settings page', () => {
 })
 
 describe('the settings sidebar', () => {
-	it('puts the search on top and the sections in four groups', () => {
+	it('starts with the sections in four groups; the search is in the title bar', () => {
 		const markup = renderToStaticMarkup(
 			createElement(SettingsSidebar, { section: 'general', onSection: () => {} }),
 		)
-		expect(markup.indexOf('aria-label="Search settings"')).toBeLessThan(
-			markup.indexOf('aria-label="Settings sections"'),
+		expect(markup).not.toContain('aria-label="Search settings"')
+		expect(markup.indexOf('settings-sidebar-navigation')).toBeLessThan(
+			markup.indexOf('settings-nav-group'),
 		)
 		expect(markup.match(/settings-nav-group/g)).toHaveLength(4)
 	})
@@ -494,7 +495,6 @@ describe('the settings sidebar', () => {
 			createElement(SettingsSidebar, {
 				section: 'general',
 				onSection: () => {},
-				query: 'theme',
 				matches: [{ id: 'theme', section: 'appearance', label: 'Theme', description: '' }],
 			}),
 		)

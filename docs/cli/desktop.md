@@ -1113,26 +1113,78 @@ A folder that was trusted but whose automatic settings have changed since asks
 again on its next connect; see
 [Trust again when automatic settings change](#trust-again-when-automatic-settings-change).
 
-**Add new project** is a two-item menu in the sidebar (empty state and workspace
-menu), the File menu, the welcome screen, the composer's
-project chooser and the command palette. **Start from scratch** has main create
-`Documents/Namzu/New project` (`New project 2`, `New project 3`… when the name is
-taken; the folder is made without `recursive`, so two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a create that never registered its project is taken over so the numbering does not skip it, and a folder with anything else in it is passed over),
-run `git init` there when git is on the PATH (a missing or failing git never
-fails the creation), trust it (a folder main created is its own consent) and open
-it, and a one-line notice says where ("Created “New project” in ~/Documents/Namzu.", the
-home folder as `~`, a long middle cut with an ellipsis and the full path as the tooltip) with
-**Show in folder**. When the project cannot be opened (the engine is away, say), the folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed create leaves nothing behind and the project list unchanged. A failure reads "Couldn't create a new project: *message*". The
-folder is named after its leaf. A project's **…** menu has **Rename project…**: it changes the name Namzu
-shows (kept in `project-names.json` in the profile folder, by folder path; an empty name brings the
-folder's own name back) and never the folder, so rename the folder itself in the file manager and use
-**Locate folder** on the "Folder not found" row (see
-[A project whose folder is gone](#a-project-whose-folder-is-gone)). **Use an
-existing folder** is the folder picker above, and Ctrl/⌘+O still opens it.
+**New project** (the **+** on the sidebar's Projects heading, the File menu, the
+composer's project chooser, the welcome screen's **Add new project** menu and the
+command palette) opens the new-project screen in the main area; there is no
+Projects page. The view that was open stays under it: **Cancel** and Escape give it back
+unchanged, and any other move (a project, a conversation, a page) leaves the screen.
+**Use an existing folder** is the folder-open button beside the **+**, the folder picker
+above, and Ctrl/⌘+O still opens it.
+
+The screen has two columns, the form on the left and a dark rounded card with a picture on
+the right (the card is hidden below 760 px so the form fills the width; the picture is
+decorative and its source is `src/renderer/assets/new-project-card.webp`, an image made for
+Namzu with no third-party marks). The form, top to bottom:
+
+- **Project name** (required, at most 80 characters, no control characters; placeholder
+  "Copenhagen Trip"; focused on open). **Create project** stays off until the name is valid, and
+  Enter in the field creates. A problem is said in plain words under the field, not only in a toast.
+- **What do you want to work on?** (optional, at most 2000 characters). It is saved as the
+  project's instructions in `AGENTS.md` in the project's folder: a new file when there is none,
+  and added after what an existing file holds, under a blank line, never replacing it; a link in
+  the file's place is refused. If the instructions cannot be saved the project is still made and
+  the message says so.
+- **Source folders**: **Add** opens the folder picker, and a folder dragged from the file manager onto the
+  box is taken too. The box holds one folder today (a new one takes the place of the old); the
+  engine has no second folder to record. A folder reaches main only through `pickProjectFolder`
+  (the dialog, or a dropped path main checks is a folder), and `createProject` accepts only a folder
+  the same window chose that way.
+- an information line saying what a project is for, then **Create project** and **Cancel**.
+
+With no folder, main creates `Documents/Namzu/<name>`: the name made safe for any file
+system (characters a file system refuses and control characters become `-`, runs of spaces
+collapse, trailing dots and spaces go, a Windows device name such as `CON` or `NUL` gets
+" project" after it, at most 60 characters, letters of any alphabet kept, "New project"
+when nothing is left), `<name> 2`, `<name> 3`… when taken (the folder is made without `recursive`, so
+two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a
+create that never registered its project is taken over so the numbering does not skip it, and a
+folder with anything else in it is passed over). It runs `git init` there when git is on the PATH (a missing
+or failing git never fails the creation), trusts it (a folder main created is its own consent) and opens it,
+and a one-line notice says where ("Created “Copenhagen Trip” in ~/Documents/Namzu.", the home folder as
+`~`, a long middle cut with an ellipsis and the full path as the tooltip) with **Show in folder**. The
+name the person typed is what the sidebar shows, even where the folder name was made safe (it is kept like a
+rename). With a folder added, that folder is used as it is: it is never renamed, moved or given a `.git`,
+and it goes through the same consent as **Use an existing folder**, so a folder that needs the person's
+say (a broad one, or one with settings that can run programs) opens the trust dialog over the form and
+the name and instructions are applied once the person answers it. When the project cannot be opened (the engine is away, say), the
+folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed
+create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
+create the new project: *message*".
+
+A project's **…** menu has **Rename project…**. The name Namzu shows is kept in `project-names.json` in the
+profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
+(under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
+"New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."
+and the folder is renamed to the sanitised new name, numbered when taken, in one transaction: the project's
+engine is stopped (the line "Namzu is renaming the project. Your conversation is safe." shows meanwhile),
+the folder is renamed, the conversation records under the Namzu home are re-homed to it
+(`rehomeProject`, see [Session log](../sdk/session-log.md)), the project list, names, origin record, saved
+conversations and trust record take the new path, and the project reopens at the new path, trusted (the
+folder's creation was the consent), with the same id, its conversations and its history. If any step fails,
+the steps already taken are undone, the project reopens where it was and the dialog says "Could not rename
+the folder; the name was kept as it was." The folder keeps its name and only the shown name changes, with a
+plain note, when work is running in the project ("The folder keeps its name until work in this project
+finishes.") or something holds the folder (the rename fails with EBUSY, EPERM, EACCES or ENOTEMPTY, an open file or
+terminal on Windows; or the project has git worktrees or a running conversation record): "The folder keeps its name
+because something is using it. Only the name in Namzu changes." A folder the person chose is never renamed:
+the dialog says "This folder is yours, so it keeps its name. Only the name in Namzu changes.", and the
+way to rename it is the file manager plus **Locate folder** on the "Folder not found" row (see
+[A project whose folder is gone](#a-project-whose-folder-is-gone)).
+While it runs, Desktop keeps a note (`project-rename-pending.json` in its data folder); if the app stops between the folder's move and its records' move, the next start finishes the move (or puts the records back if the folder never moved). The folder keeps its name while a scheduled task names it. Trust follows the folder only when it was trusted and its automatic settings had not changed.
 
 A conversation without a project shows ideas that need no files ("Explain something",
 "Draft a message", "Plan a task"), and once a conversation exists without a project the sidebar's Projects
-section shows an **Add new project** row (the same two choices as the **+**) instead of a bare heading; the
+section shows an **Add new project** row (a menu with **New project** and **Use an existing folder**) instead of a bare heading; the
 chat workspace does not count as a project. A project whose folder held nothing the person made when it
 connected (empty, or only `.git` and files a file manager adds; `ProjectView.emptyFolder`) shows ideas that
 fit an empty folder, "Plan a project", "Create a first file" and "Describe what you want to build", instead
@@ -1294,9 +1346,9 @@ With the strip hidden, every way of moving still works:
 **Settings** is a dialog over the app, not a page: the gear (in the foot of the sidebar, or in the rail while it is collapsed), the
 command palette's **Settings**, the File menu's **Settings…** (`Ctrl+,` or `⌘,`) and the slash commands `/config`, `/mcp`, `/hooks`, `/theme`, `/login` and `/release notes` all open it. Nothing behind it changes: the conversation, its draft, the panes and the scroll stay as they were, the app is dimmed (a 52 percent black layer, also over the title row) and inert while the dialog is open, and closing puts the focus back on the control that opened it.
 
-The panel is 1024 by 761 pixels in a 1280 by 833 window (128 pixels at the sides, 36 above and below), never larger, with a 12 pixel corner, a hairline edge and no shadow; in a smaller window it keeps at least 16 pixels of the app around it, and below 520 pixels wide the left column shows only icons. The sizes are the `--settings-dialog-*` tokens in `theme.css`. A title band ("Settings", and a close button at the top right) sits over two columns: the left column (it never scrolls) holds the search field and the sections in four groups separated by hairlines (Models; General, Appearance, Speech; Agent, Tools, Projects, Terminal; Desktop app, Telemetry, Updates, About, `SETTINGS_NAV_GROUPS` in `settings-model.ts`); the right column shows one section under one heading and scrolls on its own.
+The panel is 1024 by 761 pixels in a 1280 by 833 window (128 pixels at the sides, 36 above and below), never larger, with a 12 pixel corner, a hairline edge and no shadow; in a smaller window it keeps at least 16 pixels of the app around it, and below 520 pixels wide the left column shows only icons. The sizes are the `--settings-dialog-*` tokens in `theme.css`. A title band ("Settings", and a close button at the top right) carries the search field in its middle, centred on the panel (up to 400 pixels wide, shrinking to 180 as the panel narrows; under 380 pixels it is a search icon that opens the field across the bar, and **Esc** closes it again; **Ctrl+F**, or **Cmd+F** on macOS, goes to it) and sits over two columns: the left column (it never scrolls) holds the sections in four groups separated by hairlines (Models; General, Appearance, Speech; Agent, Tools, Projects, Terminal; Desktop app, Telemetry, Updates, About, `SETTINGS_NAV_GROUPS` in `settings-model.ts`); the right column shows one section under one heading and scrolls on its own.
 
-It closes by the X button, **Esc** and a click on the dimmed area. **Esc** in a search that has text clears it first. A confirmation asked from inside Settings (a risky value, **Remove project**) stacks above the dialog and **Esc** closes only it. Settings opens on the section visited last, also after a restart (`lastSettingsSection` in `desktop-settings.json`); a command or link that names a section wins. Asking for Settings while it is open (the menu entry, a slash command's link, the update notice) moves it to the section asked for and clears a search typed earlier, so the section and row are the ones shown; one asked before the settings file has loaded settles on the stored section once it has. A section is addressed as `settings/<section>` (`general`, `models`, `projects`, `appearance`,
+It closes by the X button, **Esc** and a click on the dimmed area. **Esc** in a search that has text clears it first (an open narrow search closes before that). A confirmation asked from inside Settings (a risky value, **Remove project**) stacks above the dialog and **Esc** closes only it. Settings opens on the section visited last, also after a restart (`lastSettingsSection` in `desktop-settings.json`); a command or link that names a section wins. Asking for Settings while it is open (the menu entry, a slash command's link, the update notice) moves it to the section asked for and clears a search typed earlier, so the section and row are the ones shown; one asked before the settings file has loaded settles on the stored section once it has. A section is addressed as `settings/<section>` (`general`, `models`, `projects`, `appearance`,
 `updates`, `speech`, `about`); the search field at the top of the left column matches setting labels,
 descriptions and keywords (`src/renderer/settings-model.ts`, case and accents folded so a Turkish
 capital İ or a dotless ı finds the plain letters), lists only the sections with a match, and a result opens its section
@@ -2708,7 +2760,7 @@ forking from a prompt. **New side chat**, also
 available as `/btw [question]` in an open Namzu conversation, opens a temporary
 panel beside the conversation, even while a reply is running. The small model
 uses a bounded excerpt of recent messages and can answer follow-up questions.
-Close the panel or press Esc to discard it. Side messages stay out of the
+The panel reads like the main conversation: your messages are right-aligned bubbles, replies are rendered Markdown with a Copy button, and the box at the bottom is the compact message box (Enter sends, Shift+Enter breaks a line). Close the panel or press Esc to discard it. Side messages stay out of the
 sidebar and saved history. Copy offers the last reply, the conversation as
 Markdown (refused with a message above 4 MiB), the conversation ID and the project
 path, and confirms with a short "copied" toast. Archive keeps the confirmation
@@ -4442,7 +4494,7 @@ them in the running app at 1280 by 820.
   band, in the place the brand was.
 - **The Menu button** opens one menu with **File**, **Edit**, **View** and **Window** as rows with a chevron;
   a row opens its commands to the side, its top on the row's top and 4 px from the menu. File holds
-  New conversation, Start from scratch and Use an existing folder. Edit, View and Window are the items of
+  New conversation, New project and Use an existing folder. Edit, View and Window are the items of
   the application menu in the main process, read when the menu opens (`windowMenuModel`) and run by id
   (`runWindowMenuItem`), so a row and its accelerator run the same command and the View checkbox shows
   the state Settings keeps; the shortcut is shown at the right of each. Alt on its own opens the menu;
@@ -4845,7 +4897,7 @@ and workspace menus, selects, the composer's popovers) reads them.
   description 13/18 muted). A description keeps its full wording and wraps
   inside the menu's width (at most 320, and never wider than the window less 16): a permission row
   is 46 high when its description fits one line and gains 18 for each further line. The project
-  chooser's three actions (Start from scratch, Use an existing folder, Don't work in a project) are rows of
+  chooser's three actions (New project, Use an existing folder, Don't work in a project) are rows of
   28 with nothing between them, under a separator. A row has corners of 8, and its text starts 10 in; with a 16 px icon the label starts 38 in (10, the
   icon, 12). A group's caption is 12/16 at weight 500 in a 25 px block, muted. A separator is 1 px with 4
   above and 4 below, inset 10.
@@ -4947,6 +4999,7 @@ The input box, the row under it and the home screen sit on the same rhythm as th
 - **The empty box is one row, 44 px high** (`--frame-input-height`, read by every rule that sizes the box), with corners of 12 px (`--frame-input-radius`, through `--radius-composer`): padding 8 and a gap of 8 around the plus button (28), the text (which starts 44 from the box's left edge) and a 28 px slot 8 from the right edge. The box grows upward by one line (`--box-line`, 22 px) for each line of text: two lines make it 66 high, three 88 (44 + 2 x 22), and the text is a column of its own between the plus and the slot, with 3 px of air above and below. The plus stays pinned at the box's bottom-left corner and the right slot at its bottom-right corner, 8 px from each edge, so a long draft never moves them off the last line. An attachment or a notice sits in the same column above the text. The box grows with the text up to its present maximum, beyond which the text scrolls. While a question waits for the person the box stays one row.
 - **The slot at the right holds one thing**: the voice control when the box is empty and voice input is set up, Send when there is something to send (text or an attachment), Stop while a reply runs (Send joins it once there is text to queue), and nothing otherwise. Send stays the one lime control on the screen: 28 by 28 with 8 px corners (`--box-send`, `--box-send-radius`). Stop is 28 by 28 with no fill and a 12 px square of 2 px corners in the text colour, which takes an 8 percent fill under the pointer: stopping is a normal action, so it is not red or round. When the Desktop opens a terminal for another engine instead of sending, its button stays where it was.
 - **The row under the box** is 24 high and starts 8 below the box; its bottom is 8 above the bottom edge of the window. At rest the first control's content starts 10 inside the column's left edge and the last control's content ends 10 inside its right edge; its controls and menus are otherwise unchanged. No chevron is drawn in the row.
+- **A narrow row gives up its words in steps**, measured on the row itself (a container query, so a split pane counts like a narrow window): at 640 px and under the effort level shortens (High to Hi); at 560 px and under " · Hypermode" becomes a small rocket icon with the word in its tooltip and in the control's accessible name; the project chip and the model's name already end in an ellipsis, and below 360 px the row wraps. At normal widths the word Hypermode stays in the row. Nothing in the row crosses the box's edge.
 - **The column** (`--frame-column-width` 768 px) is as wide as `min(768px, 100% - 64px)` and centred in the main area, so the box keeps at least 32 px on each side; in a pane narrower than 560 px the side space is 16 (a container query on the conversation pane, `style.css`). The input box, its row and anything docked above the box (a notice, the approval card, a voice line) share it. The transcript's text sits in a column of its own, 16 px inside this one at full width ([The turn's numbers](#the-turns-numbers)).
 - **The dock** is the box, its row and anything above them. It rests at the bottom of the conversation pane: 8 between a notice or the approval card and the box, 8 between the box and the row, 8 under the row. The home screen uses exactly the same place, so sending the first message does not move the box by a pixel (its rectangle is compared before and after in the test). The transcript and the toasts read the dock's real height (`--composer-height`), so a toast sits above the box on the home screen too.
 - **The home screen** puts the heading (the display size, the project's name in the display face) and, 24 under it, the starters as one block, centred both ways in the free area above the box *as it is while the box is one line*. When the box grows (an attachment, a wrapped or longer draft) the block stays where it is, in every painted frame, until the box would touch it; then the starters go first, then the heading steps down from 28 to 20, then it is dropped; nothing is ever drawn over the dock. The free area gives up exactly the dock's growth at its bottom and the block is moved down by it (`--composer-dock`, written in the dock's own resize delivery; `composer.css`), and the thresholds are container queries on what is left. The home without a project (heading, two muted lines and the lime Add new project button) is centred in the main area the same way. Starters still fill the box and send nothing; once something is typed they step out of sight but keep their room.
@@ -5160,7 +5213,7 @@ listed twice: a conversation never written in (a new draft) is not a conversatio
 conversation and terminal, the four split entries, **Find in terminal** (while a terminal is in front),
 rename, pin and archive the conversation in front, **Archived conversations** (switches the sidebar's
 Recents to the archive, and back), **Settings**, **Add
-project: start from scratch** and **Add project: use an existing folder**; Tabs: close, next, previous,
+project: new project** and **Add project: use an existing folder**; Tabs: close, next, previous,
 move left and right. A chord shows as one keycap, written as the menus write it (Ctrl+Shift+backtick). Closing
 the palette puts focus back where it was, or in the composer.
 
@@ -5296,7 +5349,7 @@ session is listening, the button is back, beside Send inside the box.
 Under the box, outside it, as wide as it and about 6 px below, is **one row of the conversation's settings**
 (`data-composer-row`): small quiet buttons, 13 px words, 28 px tall, no fill and no border at rest and the soft hover
 fill. At the left: on the home screen "*project* · This computer" (it opens one menu: the project list, with search,
-start from scratch, an existing folder, no project, and under it the computer the work runs on; there is one computer
+new project, an existing folder, no project, and under it the computer the work runs on; there is one computer
 to choose, so it is shown as the one checked choice), then the **permission mode** ("Ask first" and the others, the same
 menu), then the background-tasks button and the pull request chip when they have something to say. At the right: the
 **model** (with the effort as before, the same popup) and the **context read-out**, a pie with the share and the cost
@@ -6228,6 +6281,8 @@ draft before the renderer opens it. The history route accepts
 `projectGit` returns `null` for an untrusted folder, a Pal workspace, an older host or any host error. The window-owner checks match the other session-scoped handlers: the calling window must own the conversation.
 
 ### Host terminals
+
+**The Terminal pane always holds a shell.** Opening the pane, however it was opened (the button, the shortcut, a restored layout), starts a plain shell at once when this project has none: the person's chosen terminal shell (**Settings > Terminal**, else PowerShell on Windows and `$SHELL` on macOS and Linux), never the Namzu terminal app, which stays an explicit choice (the **CLI** side of the composer switch). It starts in the project's folder, or in the home folder in a conversation with no project (the terminal host allows the home folder itself, nothing below it, besides the project). The tab is named after the shell (`bash`, `PowerShell`), with the folder's name after it inside a project; **+** adds another. Closing the last terminal closes the pane; the pane is never left showing "No terminal is open" (only a start that failed shows its **New terminal** button). Code: `renderer/app.tsx` (the start effect and `closeTerminalTab`), `main/terminal-hub.ts`, `packages/cli/src/terminal/manager.ts`.
 
 `namzu acp --desktop` owns pseudo-terminals for the Desktop: the CLI host process, not the Electron main process, so a terminal is started, killed and cleaned up where the session lifecycle already lives, and the SDK stays free of native code. The Desktop is a view of them. The ten methods and two notifications below are advertised at initialization (`RuntimeClient.supportsTerminals()` is true only when the host answers all ten); a host that predates them answers `-32601`. Terminals are scoped to the connection's project folder: a terminal starts in the project folder or below it, and every one is ended when the connection closes.
 

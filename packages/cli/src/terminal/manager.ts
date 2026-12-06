@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { SESSION_CHILD_ENV } from '@namzu/sdk'
 import {
@@ -36,6 +37,8 @@ export interface TerminalManagerOptions {
 	readonly emit: (event: TerminalEvent) => void
 	/** The project folder; a terminal may start here or below it. */
 	readonly cwd: string
+	/** The home folder a terminal may also start in; defaults to the system's. */
+	readonly home?: string
 	readonly env?: NodeJS.ProcessEnv
 	readonly platform?: NodeJS.Platform
 	readonly now?: () => number
@@ -148,12 +151,17 @@ export class TerminalManager {
 			)
 		}
 		const refusal = 'A terminal can start in this project folder or below it.'
-		if (!within(target, root)) throw new TerminalRequestError(refusal)
+		// The person's home folder itself is allowed too: a conversation without a project keeps its
+		// terminal there, as a plain shell would start. Only that folder, nothing below it.
+		const home = resolve(this.options.home ?? homedir())
+		const atHome = within(target, home) && within(home, target)
+		if (!atHome && !within(target, root)) throw new TerminalRequestError(refusal)
 		try {
 			if (!statSync(target).isDirectory()) throw new Error('not a directory')
 		} catch {
 			throw new TerminalRequestError('That terminal folder does not exist.')
 		}
+		if (atHome) return target
 		// A link inside the project that leads out of it is not below the project.
 		try {
 			if (!within(realpathSync(target), realpathSync(root))) throw new TerminalRequestError(refusal)

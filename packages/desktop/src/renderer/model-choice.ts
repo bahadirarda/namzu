@@ -360,6 +360,20 @@ export function effortLabel(effort: ReasoningEffort): string {
 	}[effort]
 }
 
+/** The level's short form, for a footer with no room for the full word; the full word stays in the accessible name. */
+export function effortShortLabel(effort: ReasoningEffort): string {
+	return {
+		none: 'Off',
+		minimal: 'Min',
+		low: 'Lo',
+		medium: 'Med',
+		high: 'Hi',
+		xhigh: 'XHi',
+		max: 'Max',
+		ultra: 'Ult',
+	}[effort]
+}
+
 /** The levels a model offers, in canonical order and without duplicates. */
 export function orderedEffortLevels(
 	levels: readonly ReasoningEffort[] | undefined,
