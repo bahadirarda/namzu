@@ -2200,20 +2200,31 @@ export class CuaDriverAdapter implements Adapter {
 	): Promise<UiActResult> {
 		const target = { hwnd: facts.hwnd, pid: facts.pid }
 		const earlier = await timeStage('ui_snapshot', () => this.observe(target))
-		const before = await timeStage('ui_snapshot', () => this.observe(target))
+		let justBefore = undefined as VerifiedTreeRead | undefined
+		const before = await timeStage('ui_snapshot', () =>
+			this.observe(target, (read) => {
+				justBefore = read
+			}),
+		)
 		const windows = await this.windowIdsOf(target.pid)
 		const current = this.uiRefs.get(uiRef.ref) ?? facts
+		// The state to compare with is the one just before the click, not the one at snapshot time: a
+		// control the app changed since would otherwise read as "nothing changed" and invite a second press.
+		const foundBefore = justBefore
+			? locate(current, justBefore.read.tree, { actionable: true })
+			: undefined
+		const baseline = (foundBefore?.kind === 'found' ? foundBefore.node.facts : undefined) ?? facts
 		const sent = await this.clickRef(current, { ref: uiRef.ref, facts: current })
 		if (!sent.ok || sent.delivery === 'not_delivered') return sent
 		let verdict: UiActResult | undefined
 		for (const wait of TOGGLE_WAITS_MS) {
 			await this.settle(wait)
-			verdict = judgeToggle(facts, await this.readBack(current))
+			verdict = judgeToggle(baseline, await this.readBack(current))
 			if (verdict.delivery === 'delivered_verified') return verdict
 			// A control that reports its state and still shows the old one is waited on once more.
-			if (facts.toggled === undefined) break
+			if (baseline.toggled === undefined) break
 		}
-		if (facts.toggled !== undefined && verdict) return verdict
+		if (baseline.toggled !== undefined && verdict) return verdict
 		if (before) {
 			const seen = await this.verifyByReading(target, {
 				typed: undefined,

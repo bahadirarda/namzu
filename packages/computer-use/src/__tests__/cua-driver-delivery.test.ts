@@ -212,13 +212,18 @@ describe('set_value read-back', () => {
 	})
 
 	it('keeps every ref of the window valid after a read-back', async () => {
-		const { adapter, controls, calls } = page(FORM)
+		let onClick = (): void => undefined
+		const { adapter, controls, calls } = page(FORM, (tool) => {
+			if (tool === 'click') onClick()
+		})
 		const snapshot = await adapter.uiSnapshot('0x64')
 		const name = refOf(snapshot, 'Edit', 'Name')
 		const agree = refOf(snapshot, 'CheckBox', 'Agree')
 		controls[0]!.value = 'Ada'
 		await adapter.uiAct(name, 'set_value', 'Ada')
-		controls[1]!.selected = true
+		onClick = () => {
+			controls[1]!.selected = true
+		}
 		await expect(adapter.uiAct(agree, 'toggle')).resolves.toMatchObject({
 			ok: true,
 			delivery: 'delivered_verified',
@@ -232,10 +237,16 @@ describe('set_value read-back', () => {
 
 describe('toggle and select read-back', () => {
 	it('verifies a toggle when the state flipped', async () => {
-		const { adapter, controls } = page(FORM)
+		let onClick = (): void => undefined
+		const { adapter, controls } = page(FORM, (tool) => {
+			if (tool === 'click') onClick()
+		})
 		const snapshot = await adapter.uiSnapshot('0x64')
 		const ref = refOf(snapshot, 'CheckBox', 'Agree')
-		controls[1]!.selected = true
+		// The click is what flips it: a read taken before the click must still show the old state.
+		onClick = () => {
+			controls[1]!.selected = true
+		}
 		await expect(adapter.uiAct(ref, 'toggle')).resolves.toMatchObject({
 			delivery: 'delivered_verified',
 			retrySafety: 'unsafe',
@@ -257,12 +268,18 @@ describe('toggle and select read-back', () => {
 	})
 
 	it("verifies a toggle by the control's own toggle state when it flips", async () => {
-		const { adapter, controls } = page([
-			{ index: 0, role: 'Button', label: 'Chat', toggle_state: 'off', actions: ['toggle'] },
-		])
+		let onClick = (): void => undefined
+		const { adapter, controls } = page(
+			[{ index: 0, role: 'Button', label: 'Chat', toggle_state: 'off', actions: ['toggle'] }],
+			(tool) => {
+				if (tool === 'click') onClick()
+			},
+		)
 		const snapshot = await adapter.uiSnapshot('0x64')
 		const ref = refOf(snapshot, 'Button', 'Chat')
-		controls[0]!.toggle_state = 'on'
+		onClick = () => {
+			controls[0]!.toggle_state = 'on'
+		}
 		await expect(adapter.uiAct(ref, 'toggle')).resolves.toMatchObject({
 			ok: true,
 			delivery: 'delivered_verified',
