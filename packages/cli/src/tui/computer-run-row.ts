@@ -4,12 +4,62 @@
  * run scope (`onComputerRunState`): `active` and `waiting` both show it, `idle` takes it away.
  */
 
+import { RESUMED_LINE } from '@namzu/computer-use'
+
 /** The row's words. Escape ends the turn here, and the physical Escape key stops a run on Windows. */
 export const COMPUTER_RUN_LABEL = 'Using your computer · Esc to stop'
 
 export type ComputerRunState = 'idle' | 'active' | 'waiting'
 
+/** The pause words come from an application name read off the machine: no control character reaches a terminal. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g
+const plain = (line: string): string => line.replace(CONTROL, ' ')
+
 /** The label the working row shows for a run state, or none. */
-export function computerRunLabel(state: ComputerRunState): string | undefined {
-	return state === 'idle' ? undefined : COMPUTER_RUN_LABEL
+export function computerRunLabel(state: ComputerRunState, pause?: string): string | undefined {
+	if (state === 'idle') return undefined
+	// A run held for the person's own use says why in plain words, with the stop key kept in view.
+	return pause ? `${plain(pause)} · Esc to stop` : COMPUTER_RUN_LABEL
+}
+
+/**
+ * The same words for a run with no screen of ours (`exec`, `-p`): one line to the error stream
+ * when a run begins, one when the person's own use of the computer holds it, one when it goes on.
+ * Nothing is said between two calls of one run, and nothing when `computerUse.screenSignal` is off.
+ * The words are fixed; nothing the model wrote reaches them.
+ */
+export function plainRunLines(
+	say: (line: string) => void,
+	enabled: () => boolean,
+): {
+	readonly onComputerRunState: (sessionId: string, state: ComputerRunState) => void
+	readonly onComputerPause: (sessionId: string, line: string | undefined) => void
+} {
+	let running = false
+	let paused = false
+	return {
+		onComputerRunState: (_sessionId, state) => {
+			if (state === 'idle') {
+				running = false
+				paused = false
+				return
+			}
+			if (running || !enabled()) return
+			running = true
+			say(COMPUTER_RUN_LABEL)
+		},
+		onComputerPause: (_sessionId, line) => {
+			if (!enabled()) return
+			if (line) {
+				if (paused) return
+				paused = true
+				say(plain(line))
+				return
+			}
+			if (!paused) return
+			paused = false
+			say(RESUMED_LINE)
+		},
+	}
 }

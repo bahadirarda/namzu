@@ -51,7 +51,7 @@ import {
 	screenSignalDisabledByEnv,
 } from './presence/index.js'
 import { TrailRecorder, type TrailRecorderOptions } from './trail/index.js'
-import { CallAbortedError, inCallScope } from './util/call-scope.js'
+import { CallAbortedError, abortable, inCallScope, markSent } from './util/call-scope.js'
 import { SpawnError } from './util/spawn.js'
 import { timeStage, withTiming } from './util/stage-timing.js'
 
@@ -441,10 +441,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				try {
 					const result =
 						action.type === 'cursor_position'
-							? await adapter.execute(action)
+							? await stoppable(adapter, action.type, false, () => adapter.execute(action))
 							: await timeStage(
 									action.type === 'screenshot' ? 'capture_encode' : 'input_delivery',
-									() => adapter.execute(action),
+									() => stoppable(adapter, action.type, !read, () => adapter.execute(action)),
 								)
 					if (action.type === 'screenshot') await this.notCapturedLocked()
 					return result
@@ -579,7 +579,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					}
 				try {
 					return await timeStage('input_delivery', () =>
-						(adapter.executeWindow as NonNullable<Adapter['executeWindow']>)(captureId, action),
+						stoppable(adapter, action.type, true, () =>
+							(adapter.executeWindow as NonNullable<Adapter['executeWindow']>)(captureId, action),
+						),
 					)
 				} catch (error) {
 					if (error instanceof SpawnError && UNSAFE_TO_REPLAY_AFTER_START.has(action.type))
@@ -684,7 +686,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					}
 				try {
 					return await timeStage('input_delivery', () =>
-						(adapter.uiAct as NonNullable<Adapter['uiAct']>)(ref, action, value),
+						stoppable(adapter, 'ui_act', true, () =>
+							(adapter.uiAct as NonNullable<Adapter['uiAct']>)(ref, action, value),
+						),
 					)
 				} catch (error) {
 					if (error instanceof SpawnError)
@@ -853,6 +857,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 		return this.adapter
 	}
+}
+
+/**
+ * Waits for one adapter call, but not past the call's own life: when Escape (or a stop) aborts the
+ * call while the adapter is still working, the host stops waiting at once and answers with what is
+ * known. An adapter that stops its own work in flight (`cancelsInFlight`) is left alone. For
+ * the others the work finishes by itself, so a call that changes the desktop is marked as possibly
+ * sent: the answer then says the action may have happened, never that it did not.
+ */
+function stoppable<T>(
+	adapter: Adapter,
+	name: string,
+	changesDesktop: boolean,
+	run: () => Promise<T>,
+): Promise<T> {
+	if (adapter.cancelsInFlight) return run()
+	if (changesDesktop) markSent()
+	return abortable(name, run())
 }
 
 /** What a cancelled call that changes the desktop tells the model. */

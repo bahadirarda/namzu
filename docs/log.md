@@ -2,6 +2,7 @@
 
 ## 2026-12-07
 - **Update** [The native helper](sdk/native-helper.md#one-uia-stack-one-ref-space) and [Computer actions](sdk/computer-actions.md): on Windows, toggle, expand, collapse and select go through the native helper's UI Automation pattern with its own read-back when the helper is up and names the same control (automation id, or role, name and place); the model's refs stay the driver adapter's, and the driver presses whatever the helper cannot place. `.changeset/cu-one-uia-stack.md`.
+- **Update** [Computer use settings](cli/computer-use-settings.md#the-signal-when-there-is-no-desktop-app): the terminal's run signal is wired (title, one start notice, bell and one notice when held); the working row and `exec`/`-p` say "Using your computer · Esc to stop" for the whole run and, when the person's own use holds it, a plain "Paused: you are using ... Going on when you stop." line (also on the Desktop status line); Escape now stops an action that is still running on the PowerShell, macOS and Linux routes, answering that it may have been sent. `.changeset/computer-signal-cli-wired.md`.
 
 ## 2026-12-06
 - **Update** [Plugins in Desktop](cli/desktop-customize.md#settings-plugins): Settings, Plugins shows only the plugin settings, **Manage plugins** and **Add a program from a file**; the list, chips, filter, Add and Browse plugins live on the Plugins page alone, and a link or search result for Extensions opens the page on the Extensions chip. `.changeset/desktop-settings-plugins-only-settings.md`.

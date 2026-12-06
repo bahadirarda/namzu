@@ -484,6 +484,7 @@ function withRefs(
 }
 
 export class CuaDriverAdapter implements Adapter {
+	readonly cancelsInFlight = true
 	readonly capabilities: ComputerUseCapabilities
 	get backend(): string {
 		const version = this.options.version ?? this.client.serverVersion

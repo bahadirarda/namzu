@@ -304,9 +304,24 @@ using the computer there:
   computer, at most once every 30 seconds. The notice says Namzu goes on when you
   stop.
 
-The working row in the terminal ("Using your computer · Esc to stop") is part of
-the run signal and is described with it. A host that already draws its own signal
-on the screen gets the title and the bell only, no second notice.
+The working row in the terminal ("Using your computer · Esc to stop") shows for
+the whole run, between two calls too. While your own use of the computer holds the
+run, the row says why in plain words instead ("Paused: you are using Notepad.
+Going on when you stop. · Esc to stop") and goes back when the run goes on. A
+host that already draws its own signal on the screen gets the title and the bell
+only, no second notice.
+
+A run with no screen of ours (`namzu exec`, `-p`, `exec --json`) writes the same
+words to the error stream, never the answer stream: "Using your computer · Esc to
+stop" once when the run begins, the "Paused: ..." line once per hold, and "Going
+on." when it resumes. `--quiet` silences them. In Desktop the same "Paused: ..."
+sentence replaces the status line under the running step until the run goes on.
+`computerUse.screenSignal: false` turns all of it off.
+
+Escape stops an action while it is running, not only between steps. A call that is
+aborted while the keyboard-and-mouse route is still working is answered at once;
+for a call that changes the screen the answer says it may have been sent, so the
+model looks at the window before it repeats it.
 
 On Windows, the CLI uses the native helper by default: a signed build pinned by
 version, SHA-256 and publisher, downloaded once into

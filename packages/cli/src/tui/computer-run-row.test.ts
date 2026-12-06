@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { COMPUTER_RUN_LABEL, computerRunLabel } from './computer-run-row.js'
+import { COMPUTER_RUN_LABEL, computerRunLabel, plainRunLines } from './computer-run-row.js'
 import { workingWord } from './working-line.js'
 
 describe('the working row while Namzu uses the computer', () => {
@@ -24,5 +24,67 @@ describe('the working row while Namzu uses the computer', () => {
 			sinceProgressMs: 0,
 		})
 		expect(word).toBe(COMPUTER_RUN_LABEL)
+	})
+})
+
+describe('the working row while the person holds the run', () => {
+	it('says why in plain words and keeps the stop key', () => {
+		const pause = 'Paused: you are using Notepad. Going on when you stop.'
+		expect(computerRunLabel('active', pause)).toBe(`${pause} · Esc to stop`)
+		expect(computerRunLabel('waiting', pause)).toContain('Paused: you are using Notepad.')
+	})
+
+	it('shows nothing once the run is over, even with a pause line left behind', () => {
+		expect(computerRunLabel('idle', 'Paused: you are using Notepad.')).toBeUndefined()
+	})
+})
+
+describe('the lines of a run with no screen of ours (exec, -p)', () => {
+	it('says the run once, the hold once per hold, and the resume', () => {
+		const said: string[] = []
+		const lines = plainRunLines(
+			(line) => said.push(line),
+			() => true,
+		)
+		lines.onComputerRunState('s', 'active')
+		lines.onComputerRunState('s', 'waiting')
+		lines.onComputerRunState('s', 'active')
+		lines.onComputerPause('s', 'Paused: you are using Notepad. Going on when you stop.')
+		lines.onComputerPause('s', 'Paused: you are using Notepad. Going on when you stop.')
+		lines.onComputerPause('s', undefined)
+		lines.onComputerPause('s', undefined)
+		lines.onComputerRunState('s', 'idle')
+		lines.onComputerRunState('s', 'active')
+		expect(said).toEqual([
+			COMPUTER_RUN_LABEL,
+			'Paused: you are using Notepad. Going on when you stop.',
+			'Going on.',
+			COMPUTER_RUN_LABEL,
+		])
+	})
+
+	it('is silent when the screen signal is switched off', () => {
+		const said: string[] = []
+		const lines = plainRunLines(
+			(line) => said.push(line),
+			() => false,
+		)
+		lines.onComputerRunState('s', 'active')
+		lines.onComputerPause('s', 'Paused: you are using Notepad.')
+		expect(said).toEqual([])
+	})
+})
+
+describe('pause words from the machine', () => {
+	it('never carry a control character to the terminal', () => {
+		expect(computerRunLabel('active', 'Paused: you are using \u001b[2Jx.')).not.toContain('\u001b')
+		const said: string[] = []
+		const lines = plainRunLines(
+			(l) => said.push(l),
+			() => true,
+		)
+		lines.onComputerPause('s', 'Paused: \u001b]0;x\u0007y')
+		expect(said.join('')).not.toContain('\u001b')
+		expect(said.join('')).not.toContain('\u0007')
 	})
 })
