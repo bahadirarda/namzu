@@ -1,5 +1,15 @@
 # Changelog
 
+## 78.2.0
+
+### Minor Changes
+
+- f8dd6de: On Windows, a reply no longer fails with "EPERM: operation not permitted, rename" when an antivirus scan, the search indexer or a sync client briefly holds a Namzu file. The SDK adds `renameResilient` and `renameResilientSync` (and `RENAME_BUDGET_MS`), which retry a held rename with a growing pause (up to 10 s async, under a second synchronously), then throw the original error and remove the temporary file; its own atomic writes use them. A session lease renewal that fails is kept and retried instead of ending the turn; only another process taking the session stops it. The CLI and Desktop saves (settings, credentials, conversations, checkpoints and others) use the same helper. Nothing to change for callers.
+
+### Patch Changes
+
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+
 ## 78.1.0
 
 ### Minor Changes

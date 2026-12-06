@@ -1,5 +1,21 @@
 # @namzu/desktop
 
+## 0.8.36
+
+### Patch Changes
+
+- c3634ff: Copy is now the first icon in every message action row (reply, your own message, failed reply and side chat); the other icons keep their order.
+- 78938cd: Namzu Desktop no longer shows a terminal command to use the app. A held or unconfirmed scheduled task has Review and confirm, which shows what the task will run and confirms it; a signed-out outside engine has a Sign in button that opens its own sign-in in a terminal tab; New task, templates and Edit start a conversation with Namzu; an update Namzu cannot run says to update the program the way it was installed. The desktop host gains `namzu/schedule/confirm/review` and `namzu/schedule/confirm` (group `scheduleConfirm`), additive; the schedule job file may now record `desktop` as the surface that confirmed it. Messages the schedule actions return to Desktop no longer carry terminal commands. Nothing existing is removed.
+- acc5e1f: The Scheduled tasks page in Namzu Desktop no longer shows a terminal command; a switch "Also run tasks when Namzu is closed" installs or removes the optional schedule service. The desktop host gains the method `namzu/schedule/service/set` (`{ enabled: boolean }`), an additive surface; nothing existing changes.
+- 4f9cb6e: A failed reply's Try again and Details are icon buttons like the other message actions, aligned with the reply. On an older failed reply the Try again icon is dimmed and its tooltip says only the latest failed reply can be tried again.
+- 72fb291: Error and notice cards in Namzu Desktop lay out properly: actions sit at the top right beside the title, the command to run is a block of its own with Copy inside it, and narrow windows stack the actions under the title.
+- 64bf31c: The skill save screen now shows full paths and labels the two places by meaning (All projects, This project). In a conversation with no project of its own, such as one run from the home folder or a Desktop chat folder, it offers only the user place, and `save_skill` refuses a project answer there instead of writing the same file twice.
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+- f8dd6de: On Windows, a reply no longer fails with "EPERM: operation not permitted, rename" when an antivirus scan, the search indexer or a sync client briefly holds a Namzu file. The SDK adds `renameResilient` and `renameResilientSync` (and `RENAME_BUDGET_MS`), which retry a held rename with a growing pause (up to 10 s async, under a second synchronously), then throw the original error and remove the temporary file; its own atomic writes use them. A session lease renewal that fails is kept and retried instead of ending the turn; only another process taking the session stops it. The CLI and Desktop saves (settings, credentials, conversations, checkpoints and others) use the same helper. Nothing to change for callers.
+- Updated dependencies [7bae2ad]
+- Updated dependencies [f8dd6de]
+  - @namzu/sdk@78.2.0
+
 ## 0.8.35
 
 ### Patch Changes
