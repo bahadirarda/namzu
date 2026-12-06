@@ -114,6 +114,13 @@ describe('the driver verdict', () => {
 		expect(judgeToggle(control, undefined).delivery).toBe('delivered_unverified')
 	})
 
+	it('a confirmed effect with only a window change does not verify a toggle', () => {
+		const signal = driverSignal({ effect: 'confirmed', evidence: [{ kind: 'window_change' }] })
+		const before = control
+		expect(judgeToggle(before, undefined, signal).delivery).toBe('delivered_unverified')
+		expect(judgeSelect(before, undefined, signal).delivery).toBe('delivered_unverified')
+	})
+
 	it('a confirmed effect does not override a control that reads the same', () => {
 		const signal = driverSignal({ effect: 'confirmed' })
 		const result = judgeToggle(control, { ...control }, signal)

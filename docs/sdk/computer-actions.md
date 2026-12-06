@@ -699,7 +699,7 @@ advice to use the browser tool (a web page's drop-down list is the known case); 
 toggle whose state flipped is verified, and one that did not is
 `delivered_unverified`. The driver's own verdict is read as well: where the
 control cannot be read back, an `effect` of `confirmed` makes a toggle or select
-verified; where it reads the same, the answer stays unconfirmed, and says that
+verified when its evidence is a read-back (a window change alone does not count); where it reads the same, the answer stays unconfirmed, and says that
 the driver saw an effect, that only part of the input was delivered (`partial`),
 or what the driver recommends next (an `escalation` to the foreground or to the
 pixels). Both spellings of the escalation are read: `{ target, reason }` on a

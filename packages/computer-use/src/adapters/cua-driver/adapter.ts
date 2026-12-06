@@ -2945,6 +2945,12 @@ export function judgeSetValue(
 	}
 }
 
+/** A confirmed effect settles a control's state only when its evidence is not a window change alone (a dialog opening is not a toggle). */
+function confirmsState(signal: DriverSignal | undefined): boolean {
+	if (signal?.effect !== 'confirmed') return false
+	return signal.evidence.length === 0 || signal.evidence.includes('value_readback')
+}
+
 /** What the driver's own verdict adds to a read-back judgement: a sentence, and whether it settles the case. */
 function driverNote(signal: DriverSignal | undefined): string {
 	if (!signal) return ''
@@ -2967,7 +2973,7 @@ export function judgeToggle(
 	signal?: DriverSignal,
 ): UiActResult {
 	if (!after) {
-		if (signal?.effect === 'confirmed')
+		if (confirmsState(signal))
 			return {
 				ok: true,
 				delivery: 'delivered_verified',
@@ -3028,7 +3034,7 @@ export function judgeSelect(
 			retrySafety: 'unsafe',
 			readBack: { expected: 'selected', observed: 'selected' },
 		}
-	if (!after && signal?.effect === 'confirmed')
+	if (!after && confirmsState(signal))
 		return {
 			ok: true,
 			delivery: 'delivered_verified',
