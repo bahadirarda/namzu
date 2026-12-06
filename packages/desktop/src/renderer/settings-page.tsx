@@ -100,6 +100,7 @@ import {
 	SETTINGS_SECTION_SUBTITLES,
 	SETTINGS_SECTION_TITLES,
 	type SettingsEntry,
+	type UpdateStatusView,
 	aboutDetailsText,
 	entryIsDrawn,
 	lastCheckedText,
@@ -115,6 +116,7 @@ import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
 import type { Appearance } from './sidebar.js'
 import { Button } from './ui/button.js'
+import { updateBadge } from './update-model.js'
 import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { UsageSection } from './usage-section.js'
 import { useClock } from './use-clock.js'
@@ -222,9 +224,12 @@ export function SettingsSidebar({
 	section,
 	onSection,
 	matches,
+	updatePending,
 }: {
 	section: SettingsSection
 	onSection: (section: SettingsSection) => void
+	/** An update is waiting: Desktop app, where its rows are, carries a small dot. */
+	updatePending?: boolean
 	/** The search results; their sections are the ones listed. Absent: every section. */
 	matches?: readonly SettingsEntry[]
 }) {
@@ -246,6 +251,13 @@ export function SettingsSidebar({
 								>
 									<Icon aria-hidden="true" />
 									<span>{SETTINGS_SECTION_TITLES[id]}</span>
+									{updatePending && id === 'desktop' && (
+										<span
+											className="settings-nav-dot"
+											role="img"
+											aria-label="An update is waiting"
+										/>
+									)}
 								</button>
 							)
 						})}
@@ -619,6 +631,7 @@ function SettingsDialogLayout({
 						props.onSection(section)
 					}}
 					matches={searching ? search.results : undefined}
+					updatePending={props.update ? updateBadge(props.update.state).visible : false}
 				/>
 			</aside>
 			<SettingsContent {...props} search={search} onQuery={setQuery} />
@@ -727,13 +740,13 @@ function SectionRows(props: SectionProps) {
 			])
 		case 'desktop':
 			return rows([
+				{ heading: 'Updates', before: <UpdatesRows {...props} /> },
 				...(props.os?.loginItem
 					? [{ heading: 'Startup', before: <StartupRows {...props} /> }]
 					: []),
 				{ heading: 'Keep awake', before: <KeepAwakeRows {...props} /> },
 				{ heading: 'Voice', before: <SpeechSection {...props} /> },
 				{ heading: 'System', before: <SystemRows {...props} /> },
-				{ heading: 'Updates', before: <UpdatesRows {...props} /> },
 				{ heading: 'Namzu engine', before: <NamzuEngineRows {...props} /> },
 				{ heading: 'Storage', before: <StorageRow /> },
 			])
@@ -1888,6 +1901,58 @@ export function PopupRows({ settings }: SettingsPageProps) {
 	)
 }
 
+/** The update state in words, the button the state calls for, and "Check for updates". */
+function UpdateStatusBlock({
+	update,
+	view,
+	canCheck,
+	checking,
+	onCheck,
+}: {
+	update: SettingsPageProps['update']
+	view: UpdateStatusView | undefined
+	canCheck: boolean
+	checking: boolean
+	onCheck: () => void
+}) {
+	return (
+		<div className="settings-update-status" aria-live="polite">
+			{view && <p>{view.text}</p>}
+			<div className="settings-actions">
+				{view?.action === 'download' && update?.onDownload && (
+					<Button size="sm" onClick={update.onDownload}>
+						<DownloadIcon aria-hidden="true" />
+						Download update
+					</Button>
+				)}
+				{view?.action === 'restart' && update && (
+					<Button size="sm" onClick={update.onRestart ?? update.onOpen}>
+						Restart to update
+					</Button>
+				)}
+				<Button size="sm" variant="outline" disabled={!canCheck} onClick={onCheck}>
+					{checking ? 'Checking…' : 'Check for updates'}
+				</Button>
+			</div>
+		</div>
+	)
+}
+
+/** The version on About, with the same update state and buttons as the Desktop app page. */
+function AboutUpdate({ update }: { update: SettingsPageProps['update'] }) {
+	if (!update || update.state.status === 'disabled') return null
+	const view = updateStatusView(update.state, (update.info?.lastCheckedAt ?? 0) > 0)
+	return (
+		<UpdateStatusBlock
+			update={update}
+			view={view}
+			canCheck={view.canCheck}
+			checking={update.state.status === 'checking'}
+			onCheck={update.onCheck}
+		/>
+	)
+}
+
 function UpdatesRows({
 	update,
 	settings,
@@ -1933,25 +1998,13 @@ function UpdatesRows({
 			>
 				<span className="settings-value">{update?.info?.currentVersion ?? '…'}</span>
 			</Row>
-			<div className="settings-update-status" aria-live="polite">
-				{view && <p>{view.text}</p>}
-				<div className="settings-actions">
-					{view?.action === 'download' && update?.onDownload && (
-						<Button size="sm" onClick={update.onDownload}>
-							<DownloadIcon aria-hidden="true" />
-							Download update
-						</Button>
-					)}
-					{view?.action === 'restart' && update && (
-						<Button size="sm" onClick={update.onRestart ?? update.onOpen}>
-							Restart now
-						</Button>
-					)}
-					<Button size="sm" variant="outline" disabled={!canCheck} onClick={check}>
-						{checking ? 'Checking…' : 'Check for updates'}
-					</Button>
-				</div>
-			</div>
+			<UpdateStatusBlock
+				update={update}
+				view={view}
+				canCheck={canCheck}
+				checking={checking}
+				onCheck={check}
+			/>
 			{hasAppUpdater && (
 				<CatalogueRow id="auto-download">
 					<AppSwitch
@@ -2136,7 +2189,7 @@ function CopyDetails({ text }: { text: string }) {
 	)
 }
 
-function AboutSection({ info, infoError, onOpenFolder, now }: SettingsPageProps) {
+function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPageProps) {
 	// What the registry knows to be newer than what is bundled: live, since a check may finish after About opens.
 	const newer = useEngineUpdates()?.state.kernel ?? {}
 	// Which engine runs and where it came from; absent in a build that cannot fetch engines.
@@ -2199,6 +2252,7 @@ function AboutSection({ info, infoError, onOpenFolder, now }: SettingsPageProps)
 						<dd>{platformText(info.platform)}</dd>
 					</div>
 				</dl>
+				<AboutUpdate update={update} />
 				<div className="settings-actions">
 					<CopyDetails
 						text={aboutDetailsText(

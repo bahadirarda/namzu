@@ -355,17 +355,17 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 	],
 	desktop: [
+		{
+			heading: 'Updates',
+			ids: ['version', 'auto-download', 'pause-on-metered'],
+			paths: ['updates.channel', 'updates.auto', 'updates.check'],
+		},
 		{ heading: 'Startup', ids: ['run-on-startup'] },
 		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
 		{ heading: 'Voice', ids: ['voice-consent', 'voice', 'voice-input'] },
 		{
 			heading: 'System',
 			ids: ['hardware-acceleration', 'system-tray', 'virtualize-conversations'],
-		},
-		{
-			heading: 'Updates',
-			ids: ['version', 'auto-download', 'pause-on-metered'],
-			paths: ['updates.channel', 'updates.auto', 'updates.check'],
 		},
 		{
 			heading: 'Namzu engine',

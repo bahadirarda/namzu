@@ -332,6 +332,8 @@ so `scripts/installer-after-pack.cjs` copies the CLI's after packing. The result
 
 ### App updates
 
+Settings ▸ **Desktop app** opens with an **Updates** heading: the version, the state in words (up to date, "Downloading the update (n%)", "Namzu x is ready. Restart to update.", "Couldn't reach the update feed.") and a **Check for updates** button, with **Download update** or **Restart to update** when the state calls for it. **About** shows the same state and buttons under its versions. A waiting update (available or ready) puts a small dot on the Settings button and on **Desktop app** in the Settings list. The old `updates` section opens that heading, and searching "update", "güncelle" or "version" finds it. **Download updates automatically** stays on by default.
+
 `electron-updater` leaves the installer it downloaded in `%LOCALAPPDATA%\namzu-updater\pending` after the
 update is installed, about 500 MB for each. When a check finds nothing newer (`onUpToDate`),
 `clearInstalledPending` (`src/main/updater-cache.ts`) removes the pending installer, and its
