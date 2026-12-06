@@ -29,6 +29,9 @@ type Tools = Pick<ThreadState, 'tools'> & Partial<Pick<ThreadState, 'tasks'>>
 const engineTools = new Set(['todowrite', 'updateplan'])
 
 function isEngineTaskTool(name: string | undefined): boolean {
+	// Namzu's own checklist tool feeds the task events like `task_create` does; only an engine's
+	// differently spelled tools (`TodoWrite`, `update_plan`) are label-only.
+	if (name === 'todo_write') return false
 	const last =
 		name
 			?.split(/[.:]|__/)

@@ -33,6 +33,8 @@ When the model writes a plan in a turn, Desktop shows it as one bordered card at
 
 The Scheduled tasks page never shows a terminal command. Under the title one line says that tasks run while Namzu is open, including in the tray, with a switch **Also run tasks when Namzu is closed** at its right end. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
 
+A normal turn gets a plan without plan mode or delegation: the engine offers a `todo_write` tool (see [Task tracking](../sdk/task-tracking.md#the-checklist-for-an-ordinary-turn)) and the instructions ask the model to write the list before the first step of work with three or more steps. Its list arrives as the same task events, so the card needs nothing more; the tool's own row folds into the card.
+
 ## Local Turkish speech
 
 **Settings ▸ Speech** (see [Settings](#settings)) offers Turkish playback through EMA Lightning

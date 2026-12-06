@@ -88,6 +88,7 @@ export function reasoningCapChars(
 const TASK_LIST_TOOLS = new Set([
 	'task_create',
 	'task_update',
+	'todo_write',
 	'task_list',
 	'task_get',
 	'task_delete',
