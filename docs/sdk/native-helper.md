@@ -29,6 +29,7 @@ which parts do not yet.
 | Acting by pattern (`act`), input (`input`), capture (`capture`), the foreground (`foreground.get`, `foreground.set`) and its lease (`lease.begin`, `lease.end`) | built; written without a compiler for Windows on the machine it was written on, so the first Windows CI run is its first build; `windows_act.rs` drives every op against a window the test makes |
 | `NativeWin32Adapter` (screenshot, zoom region, click, drag, scroll, type, key, cursor, displays) in `@namzu/computer-use`, chosen by `NAMZU_NATIVE_HELPER` | built, opt-in |
 | Monitor (raw input and foreground events, no low-level hooks): `monitor.start`, `monitor.stop`, `monitor.poll`, and a person's input count in `lease.end`; presence overlay (`presence.act`, `presence.hide`) without capture exclusion | built; same caveat as the acting ops, and `windows_monitor.rs` is its test |
+| The screen-edge glow: `presence.glow_on`, `presence.glow_off`, `presence.heartbeat`, one window per monitor kept out of screen capture, a helper-side watchdog | built; the pure part (breathing, fades, waiting, watchdog) is held to `conformance/namzu-native/presence.json`; `windows_glow.rs` is its test, and the capture-exclusion check runs only in the Windows CI job; see [The screen-edge glow](#the-screen-edge-glow) |
 | Watch (the controls a person uses, with no input hook of any kind): `watch.start`, `watch.stop`, `watch.poll`, and `NativeWatch` in `@namzu/computer-use` | built; the first Windows CI run is its first build, and `windows_watch.rs` is its test; see [The watch](#the-watch) for what only that job can show |
 | `NativeForegroundMonitor` and `NativePresence` in `@namzu/computer-use`, chosen by `NAMZU_NATIVE_HELPER` | built; default in the installed Desktop, opt-in elsewhere; the Escape stop is a registered hotkey (see [The monitor](#the-monitor)); the PowerShell monitor and overlay (and their global hooks and capture exclusion) stay for a machine that names no helper, until the backend ladder lane removes them |
 | Delivery (pinned download, bundling, signing) | bundling: the Windows Desktop installer (x64) packs an unsigned build at `resources\native\namzu-native.exe` and Desktop sets `NAMZU_NATIVE_HELPER` for its engine when the file is there (see [Desktop](../cli/desktop.md#the-native-helper-in-the-installed-app)); signing and a pinned download for the CLI: not yet, and a person points `NAMZU_NATIVE_HELPER` at a build |
@@ -504,6 +505,37 @@ machine that says what to draw at a given time, and a software renderer that
 fills a premultiplied bitmap. All of it is tested on Linux; the Windows file only
 puts bitmaps on windows. Sizes are in logical pixels times the operated window's
 display scale, and nothing is redrawn when nothing moves.
+
+## The screen-edge glow
+
+A computer-use run shows itself on the whole screen, not only at the window it
+operates. `presence.glow_on` (`dim`: true while the run waits for the model)
+puts one layered window on every monitor: click-through
+(`WS_EX_TRANSPARENT`), never activated (`WS_EX_NOACTIVATE`), off the taskbar
+and Alt-Tab (`WS_EX_TOOLWINDOW`) and topmost, a soft green wash that is
+strongest at the edge and gone 36 logical pixels in, and a 2 px ring on the
+edge. It answers `monitors` (how many windows) and `excluded`. `presence.glow_off`
+fades it out. The helper rebuilds the windows when the monitors change
+(`WM_DISPLAYCHANGE`).
+
+Unlike the cursor and the frame, the glow **is** left out of screen capture: each window is
+given `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (Windows 10 version 2004 and later). The glow
+says "a run is going on", not where the agent pointed, so a picture of the screen has no use for it and
+the model would only read it as noise. On a system that cannot exclude it, `excluded` is `false`, only
+the ring is drawn, and the helper hides the glow for the length of a `capture` of a display or a region.
+
+The breathing (every 2 s between 30 % and full strength), the 300 ms fade in, the 320 ms fade out,
+the low steady strength while the run waits (35 %, reached in 300 ms) and the watchdog are in
+`namzu-native-core::presence` (`GlowAnimator`, `glow_alpha`) and its TypeScript copy
+(`presence/glow.ts`), both held to `conformance/namzu-native/presence.json`. Every
+`presence.glow_on` and `presence.heartbeat` counts as a heartbeat; a glow nothing has touched for 5 s
+turns itself off, so a parent that crashed never leaves it on the screen. A helper that ends takes its
+windows with it.
+
+`NativePresence.screenSignal` sends the ops: `on(waiting)` once per change and a heartbeat
+every second while it is up, asking for the glow again if the helper was started anew. The host
+drives it from the run scope (see [the run signal](computer-use-host.md#the-run-signal-the-glow-the-pill-and-the-stop-key)).
+The cursor and the frame stay as described above.
 
 ## Refs
 
