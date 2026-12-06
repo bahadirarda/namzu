@@ -32,6 +32,15 @@
 ;     staged copy. The helper names the folder it sets aside "<folder>.old-<version>" (a name this
 ;     file never uses), and the new app removes it a minute after it starts.
 ;
+;  5. The install folder is a versioned layout (docs/cli/desktop-launcher.md): Namzu.exe is the small
+;     launcher, current.json names the running version, and the app lives in "app-<version>\" as
+;     Namzu-app.exe. This installer carries that whole tree. Over a layout install it only writes the
+;     new "app-<version>" beside the others and replaces the launcher and the pointer; nothing is moved
+;     aside. Over the older flat layout it is the converter: the old folder is moved aside as above
+;     and, once the new copy is whole, becomes "app-<old version>" (its Namzu.exe renamed to
+;     Namzu-app.exe) and current.json names it as the previous version, so a rollback goes back to
+;     the app the person had. It never asks anything: a one-click installer shows no wizard.
+;
 ; Every step is appended to %LOCALAPPDATA%\namzu-updater\installer.log (a silent installer shows
 ; nothing, so this is the only record). The running app reads the end of it at its next start.
 
@@ -41,8 +50,10 @@
 !insertmacro DriveSpace
 !insertmacro GetParameters
 
-; The smallest Namzu.exe a finished copy can have (the real one is several times larger).
+; The smallest Namzu-app.exe a finished copy can have (the real one is several times larger).
 !define NAMZU_MIN_EXE_BYTES 52428800
+; The smallest launcher (Namzu.exe) a finished layout can have; the real one is a few hundred KB.
+!define NAMZU_MIN_LAUNCHER_BYTES 20000
 ; Free space needed on the install drive: the old copy stays on disk next to the new one.
 !define NAMZU_MIN_FREE_MB 600
 ; Free space needed to stage: the whole unpacked copy next to the running one.
@@ -97,6 +108,8 @@
     Var /GLOBAL namzuStashUninstall
     Var /GLOBAL namzuTry
     Var /GLOBAL namzuStageDir
+    ; The version the flat layout reported (DisplayVersion) before it was moved aside; "" when unknown or unsafe.
+    Var /GLOBAL namzuOldVersion
     Var /GLOBAL namzuSwapped
     ; "1" once this run was started as "--stage"; nothing in the run may end a running program.
     Var /GLOBAL namzuStageRun
@@ -117,42 +130,77 @@
       Pop $0
     FunctionEnd
 
-    ; Sets $namzuVerdict to "" when the copy under $INSTDIR is complete, else to what is missing.
-    Function NamzuVerify
+    ; Sets $namzuVerdict to "" when the layout under the folder on the stack is whole, else to what
+    ; is missing: the launcher, current.json and, for this installer's own version, app-<version>\
+    ; with its program, its archive, its feed file and the .ready marker.
+    Function NamzuVerifyRoot
+      Exch $2
       Push $0
       Push $1
       StrCpy $namzuVerdict "Namzu.exe is missing"
-      ${IfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-        Goto verifyDone
+      ${IfNot} ${FileExists} "$2\${APP_EXECUTABLE_FILENAME}"
+        Goto rootDone
       ${EndIf}
       ClearErrors
-      FileOpen $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}" r
+      FileOpen $0 "$2\${APP_EXECUTABLE_FILENAME}" r
       ${If} ${Errors}
         StrCpy $namzuVerdict "Namzu.exe cannot be read"
-        Goto verifyDone
+        Goto rootDone
+      ${EndIf}
+      FileSeek $0 0 END $1
+      FileClose $0
+      ${If} $1 < ${NAMZU_MIN_LAUNCHER_BYTES}
+        StrCpy $namzuVerdict "Namzu.exe is too small ($1 bytes)"
+        Goto rootDone
+      ${EndIf}
+      ${IfNot} ${FileExists} "$2\current.json"
+        StrCpy $namzuVerdict "current.json is missing"
+        Goto rootDone
+      ${EndIf}
+      StrCpy $namzuVerdict "app-${VERSION}\Namzu-app.exe is missing"
+      ${IfNot} ${FileExists} "$2\app-${VERSION}\Namzu-app.exe"
+        Goto rootDone
+      ${EndIf}
+      ClearErrors
+      FileOpen $0 "$2\app-${VERSION}\Namzu-app.exe" r
+      ${If} ${Errors}
+        StrCpy $namzuVerdict "app-${VERSION}\Namzu-app.exe cannot be read"
+        Goto rootDone
       ${EndIf}
       FileSeek $0 0 END $1
       FileClose $0
       ${If} $1 < ${NAMZU_MIN_EXE_BYTES}
-        StrCpy $namzuVerdict "Namzu.exe is too small ($1 bytes)"
-        Goto verifyDone
+        StrCpy $namzuVerdict "app-${VERSION}\Namzu-app.exe is too small ($1 bytes)"
+        Goto rootDone
       ${EndIf}
-      ${IfNot} ${FileExists} "$INSTDIR\resources\app.asar"
-        StrCpy $namzuVerdict "resources\app.asar is missing"
-        Goto verifyDone
+      ${IfNot} ${FileExists} "$2\app-${VERSION}\resources\app.asar"
+        StrCpy $namzuVerdict "app-${VERSION}\resources\app.asar is missing"
+        Goto rootDone
       ${EndIf}
-      ${IfNot} ${FileExists} "$INSTDIR\resources\app-update.yml"
-        StrCpy $namzuVerdict "resources\app-update.yml is missing"
-        Goto verifyDone
+      ${IfNot} ${FileExists} "$2\app-${VERSION}\resources\app-update.yml"
+        StrCpy $namzuVerdict "app-${VERSION}\resources\app-update.yml is missing"
+        Goto rootDone
       ${EndIf}
-      ${IfNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
-        StrCpy $namzuVerdict "${UNINSTALL_FILENAME} is missing"
-        Goto verifyDone
+      ${IfNot} ${FileExists} "$2\app-${VERSION}\.ready"
+        StrCpy $namzuVerdict "app-${VERSION}\.ready is missing"
+        Goto rootDone
       ${EndIf}
       StrCpy $namzuVerdict ""
-      verifyDone:
+      rootDone:
       Pop $1
       Pop $0
+      Pop $2
+    FunctionEnd
+
+    ; Sets $namzuVerdict to "" when the copy under $INSTDIR is complete, else to what is missing.
+    Function NamzuVerify
+      Push "$INSTDIR"
+      Call NamzuVerifyRoot
+      ${If} $namzuVerdict == ""
+        ${IfNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+          StrCpy $namzuVerdict "${UNINSTALL_FILENAME} is missing"
+        ${EndIf}
+      ${EndIf}
     FunctionEnd
 
     ; Gives the uninstall entry its UninstallString back (it is taken away while the old copy is
@@ -201,6 +249,54 @@
       ${EndIf}
     FunctionEnd
 
+    ; Sets $namzuOldVersion from the uninstall entry, but only when it is plain digits, letters and
+    ; . - + _ (it becomes a folder name); anything else leaves it empty.
+    Function NamzuReadOldVersion
+      Push $0
+      Push $1
+      Push $2
+      Push $3
+      ReadRegStr $0 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+      StrCpy $namzuOldVersion ""
+      StrCpy $3 ""
+      StrCpy $1 0
+      ${If} $0 == ""
+        Goto versionDone
+      ${EndIf}
+      versionLoop:
+        StrCpy $2 $0 1 $1
+        ${If} $2 == ""
+          Goto versionOk
+        ${EndIf}
+        ${If} $2 == "\"
+        ${OrIf} $2 == "/"
+        ${OrIf} $2 == ":"
+        ${OrIf} $2 == "*"
+        ${OrIf} $2 == "?"
+        ${OrIf} $2 == "$\""
+        ${OrIf} $2 == "<"
+        ${OrIf} $2 == ">"
+        ${OrIf} $2 == "|"
+        ${OrIf} $2 == " "
+          Goto versionDone
+        ${EndIf}
+        ; Two dots in a row could name the parent folder.
+        ${If} $2 == "."
+        ${AndIf} $3 == "."
+          Goto versionDone
+        ${EndIf}
+        StrCpy $3 $2
+        IntOp $1 $1 + 1
+        Goto versionLoop
+      versionOk:
+      StrCpy $namzuOldVersion $0
+      versionDone:
+      Pop $3
+      Pop $2
+      Pop $1
+      Pop $0
+    FunctionEnd
+
     ; The step before the old uninstaller would run: the old folder is renamed to "<folder>.old".
     ; Nothing is changed unless that worked, and the person is told plainly when it did not.
     Function NamzuMoveAside
@@ -233,6 +329,15 @@
       ${IfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
         Return
       ${EndIf}
+
+      ; A layout install is already here: nothing is moved aside. The new app-<version> is written
+      ; beside the others and the launcher and the pointer are replaced; the version that runs now
+      ; is never touched, so there is nothing to put back.
+      ${If} ${FileExists} "$INSTDIR\current.json"
+        !insertmacro namzuLog "a layout install is here; installing beside its versions, nothing is moved aside"
+        Return
+      ${EndIf}
+      Call NamzuReadOldVersion
 
       ; The old copy stays on disk next to the new one for a moment.
       StrCpy $0 "$INSTDIR" 3
@@ -281,36 +386,8 @@
     ; Sets $namzuVerdict to "" when the copy under $namzuStageDir is complete, else to what is
     ; missing. The uninstaller is not checked: the real install writes it after the swap.
     Function NamzuVerifyStaged
-      Push $0
-      Push $1
-      StrCpy $namzuVerdict "the staged Namzu.exe is missing"
-      ${IfNot} ${FileExists} "$namzuStageDir\${APP_EXECUTABLE_FILENAME}"
-        Goto stagedVerifyDone
-      ${EndIf}
-      ClearErrors
-      FileOpen $0 "$namzuStageDir\${APP_EXECUTABLE_FILENAME}" r
-      ${If} ${Errors}
-        StrCpy $namzuVerdict "the staged Namzu.exe cannot be read"
-        Goto stagedVerifyDone
-      ${EndIf}
-      FileSeek $0 0 END $1
-      FileClose $0
-      ${If} $1 < ${NAMZU_MIN_EXE_BYTES}
-        StrCpy $namzuVerdict "the staged Namzu.exe is too small ($1 bytes)"
-        Goto stagedVerifyDone
-      ${EndIf}
-      ${IfNot} ${FileExists} "$namzuStageDir\resources\app.asar"
-        StrCpy $namzuVerdict "the staged resources\app.asar is missing"
-        Goto stagedVerifyDone
-      ${EndIf}
-      ${IfNot} ${FileExists} "$namzuStageDir\resources\app-update.yml"
-        StrCpy $namzuVerdict "the staged resources\app-update.yml is missing"
-        Goto stagedVerifyDone
-      ${EndIf}
-      StrCpy $namzuVerdict ""
-      stagedVerifyDone:
-      Pop $1
-      Pop $0
+      Push "$namzuStageDir"
+      Call NamzuVerifyRoot
     FunctionEnd
 
     ; Stage mode ("--stage"): unpacks the new copy beside the installed one while the app runs.
@@ -541,6 +618,31 @@
     Quit
   ${EndIf}
   !insertmacro namzuLog "the new copy is complete"
+  ${If} $namzuMoved == "1"
+  ${AndIf} $namzuOldVersion != ""
+  ${AndIf} $namzuOldVersion != "${VERSION}"
+    ; The flat copy becomes the previous version of the layout: a rollback goes back to it.
+    ClearErrors
+    Rename "$INSTDIR.old" "$INSTDIR\app-$namzuOldVersion"
+    ${IfNot} ${Errors}
+      ClearErrors
+      Rename "$INSTDIR\app-$namzuOldVersion\${APP_EXECUTABLE_FILENAME}" "$INSTDIR\app-$namzuOldVersion\Namzu-app.exe"
+      ${IfNot} ${Errors}
+        FileOpen $0 "$INSTDIR\current.json.tmp" w
+        ${IfNot} ${Errors}
+          FileWrite $0 '{"current":"${VERSION}","previous":"$namzuOldVersion","state":"ok","launcherVersion":"${VERSION}"}$\r$\n'
+          FileClose $0
+          Delete "$INSTDIR\current.json"
+          Rename "$INSTDIR\current.json.tmp" "$INSTDIR\current.json"
+          !insertmacro namzuLog "the flat copy $namzuOldVersion is kept as app-$namzuOldVersion, the previous version"
+        ${EndIf}
+      ${Else}
+        !insertmacro namzuLog "could not rename the old program inside app-$namzuOldVersion"
+      ${EndIf}
+    ${Else}
+      !insertmacro namzuLog "could not move $INSTDIR.old into the layout"
+    ${EndIf}
+  ${EndIf}
   ${If} $namzuMoved == "1"
     StrCpy $namzuMoved "0"
     RMDir /r "$INSTDIR.old"
