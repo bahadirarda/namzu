@@ -26,6 +26,7 @@ pub mod foreground;
 pub mod input;
 pub mod keys;
 pub mod monitor;
+pub mod ocr;
 pub mod presence;
 pub mod protocol;
 pub mod refs;

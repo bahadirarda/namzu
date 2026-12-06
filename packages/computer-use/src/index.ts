@@ -120,3 +120,6 @@ export type {
 	TrailSink,
 	TrailVerdict,
 } from './trail/index.js'
+export { OCR_ENV } from './grounding/ocr.js'
+export type { OcrEngine, OcrLine, OcrResult, OcrWord } from './grounding/ocr.js'
+export { buildMarks, drawMarks, markPoint } from './grounding/marks.js'

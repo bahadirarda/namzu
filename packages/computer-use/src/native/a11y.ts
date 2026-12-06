@@ -30,7 +30,7 @@ import {
 	type AccessibilityBackend,
 } from '../a11y/interface.js'
 import { NativeWinProcess, type NativeWinProcessOptions } from './process.js'
-import type { NativeActReply, NativeActRequest, NativeNode } from './protocol.js'
+import type { NativeActReply, NativeActRequest, NativeNode, NativeOcrReply } from './protocol.js'
 
 /** Tokens carry the helper run they came from, so one from before a restart is refused, not misread. */
 const EPOCH_SPAN = 2 ** 40
@@ -250,6 +250,31 @@ export class NativeA11yBackend implements AccessibilityBackend {
 		return this.process.request(
 			{ op: 'act', windowId: this.helperIdOf(handle), ...rest },
 			request.timeoutMs ?? DEFAULT_SNAPSHOT_MS,
+			signal,
+		)
+	}
+
+	/** True when the helper is up and listed `ocr` in its `hello`. */
+	get canOcr(): boolean {
+		return this.process.hello?.caps.includes('ocr') === true
+	}
+
+	/**
+	 * The text in a PNG the caller wrote, read by the system's own engine (see
+	 * the helper's `ocr`). Words are in pixels of that picture.
+	 */
+	async ocrFile(
+		path: string,
+		options: { readonly language?: string } = {},
+		signal?: AbortSignal,
+	): Promise<NativeOcrReply> {
+		if (!(await this.process.ready()))
+			throw new A11yError('unavailable', 'the native helper is off')
+		if (!this.canOcr)
+			throw new A11yError('unavailable', 'this helper cannot read text in a picture')
+		return this.process.request(
+			{ op: 'ocr', path, ...(options.language ? { language: options.language } : {}) },
+			DEFAULT_SNAPSHOT_MS * 2,
 			signal,
 		)
 	}

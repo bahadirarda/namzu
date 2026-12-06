@@ -632,3 +632,38 @@ describe('choosing the native helper', () => {
 		expect(host).toBeUndefined()
 	})
 })
+
+describe('reading text in a picture through the native backend', () => {
+	const hello = (caps: string[]) => (h: FakeHelper) => {
+		h.raw.hello = {
+			ok: true,
+			version: '0.2.0',
+			buildHash: 'a1b2c3d4',
+			arch: 'x86_64',
+			osBuild: '26100',
+			caps,
+			dpiAwareness: 'perMonitorV2',
+		}
+	}
+
+	it('sends the picture path and gives back the words', async () => {
+		const { client, helpers } = backend({ configure: hello(['uia', 'ocr']) })
+		const got = await client.ocrFile('C:\\Temp\\namzu-ocr\\a.png', { language: 'tr-TR' })
+		expect(client.canOcr).toBe(true)
+		expect(helpers[0]?.requests.at(-1)).toEqual({
+			id: 2,
+			op: 'ocr',
+			path: 'C:\\Temp\\namzu-ocr\\a.png',
+			language: 'tr-TR',
+		})
+		expect(got.lines.map((l) => l.text)).toEqual(['File Edit', 'Save'])
+		expect(got.lines[0]?.words[1]).toEqual({ text: 'Edit', x: 60, y: 5, width: 26, height: 14 })
+	})
+
+	it('does not ask a helper that did not list ocr', async () => {
+		const { client, helpers } = backend({ configure: hello(['uia']) })
+		await expect(client.ocrFile('C:\\Temp\\a.png')).rejects.toBeInstanceOf(A11yError)
+		expect(helpers[0]?.ops()).toEqual(['hello'])
+		expect(client.canOcr).toBe(false)
+	})
+})

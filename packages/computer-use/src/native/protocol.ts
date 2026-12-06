@@ -44,6 +44,7 @@ export type NativeOp =
 	| 'act'
 	| 'input'
 	| 'capture'
+	| 'ocr'
 	| 'foreground.get'
 	| 'foreground.set'
 	| 'lease.begin'
@@ -96,6 +97,7 @@ export type NativeRequest =
 	| NativeActRequest
 	| NativeInputRequest
 	| NativeCaptureRequest
+	| NativeOcrRequest
 	| { readonly op: 'foreground.get'; readonly windowId?: string; readonly processId?: number }
 	| { readonly op: 'foreground.set'; readonly windowId: string }
 	| NativeLeaseBeginRequest
@@ -197,6 +199,19 @@ export interface NativeCaptureRequest {
 	/** Return a small picture in the reply instead. */
 	readonly inline?: boolean
 	readonly cursor?: boolean
+	readonly timeoutMs?: number
+}
+
+/**
+ * Reads the text in a PNG the caller wrote, with the operating system's own
+ * engine. Needs `ocr` in the helper's `caps`.
+ */
+export interface NativeOcrRequest {
+	readonly op: 'ocr'
+	/** An absolute path to a PNG. */
+	readonly path: string
+	/** A BCP-47 tag; absent means the languages of the user profile. */
+	readonly language?: string
 	readonly timeoutMs?: number
 }
 
@@ -361,6 +376,28 @@ export interface NativeCaptureReply {
 	readonly sha256: string
 	readonly bounds: A11yRect
 	readonly display?: string
+}
+
+/** One word of recognized text, in pixels of the picture, top-left origin. */
+export interface NativeOcrWord {
+	readonly text: string
+	readonly x: number
+	readonly y: number
+	readonly width: number
+	readonly height: number
+}
+
+export interface NativeOcrLine {
+	readonly text: string
+	readonly words: readonly NativeOcrWord[]
+}
+
+export interface NativeOcrReply {
+	/** The size of the picture that was read. */
+	readonly width: number
+	readonly height: number
+	readonly language: string
+	readonly lines: readonly NativeOcrLine[]
 }
 
 export interface NativeForegroundWindow {
@@ -531,6 +568,7 @@ export interface NativeReplyBodies {
 	readonly act: NativeActReply
 	readonly input: NativeInputReply
 	readonly capture: NativeCaptureReply
+	readonly ocr: NativeOcrReply
 	readonly 'foreground.get': NativeForegroundState
 	readonly 'foreground.set': NativeForegroundSetReply
 	readonly 'lease.begin': NativeLeaseBeginReply
@@ -872,6 +910,32 @@ function captureReply(o: Obj): NativeCaptureReply {
 	return out
 }
 
+function ocrReply(o: Obj): NativeOcrReply {
+	return {
+		width: int(o, 'width', 'ocr'),
+		height: int(o, 'height', 'ocr'),
+		language: str(o, 'language', 'ocr'),
+		lines: arr(o, 'lines', 'ocr').map((l, i) => {
+			const p = `ocr.lines[${i}]`
+			const line = obj(l, p)
+			return {
+				text: str(line, 'text', p),
+				words: arr(line, 'words', p).map((w, j) => {
+					const wp = `${p}.words[${j}]`
+					const word = obj(w, wp)
+					return {
+						text: str(word, 'text', wp),
+						x: int(word, 'x', wp, Number.MIN_SAFE_INTEGER),
+						y: int(word, 'y', wp, Number.MIN_SAFE_INTEGER),
+						width: int(word, 'width', wp),
+						height: int(word, 'height', wp),
+					}
+				}),
+			}
+		}),
+	}
+}
+
 function foregroundState(o: Obj, path: string): NativeForegroundState {
 	let foreground: NativeForegroundWindow | null = null
 	if (o.foreground === undefined) bad(`${path}.foreground`, 'a window or null')
@@ -1051,6 +1115,8 @@ function body(op: NativeOp, o: Obj): NativeReplyBodies[NativeOp] {
 			return inputReply(o)
 		case 'capture':
 			return captureReply(o)
+		case 'ocr':
+			return ocrReply(o)
 		case 'foreground.get':
 			return foregroundState(o, 'foreground.get')
 		case 'foreground.set':

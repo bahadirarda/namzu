@@ -82,6 +82,13 @@ export interface ComputerUseCapabilities {
 	 * implement it; its shape may still change in a minor release.
 	 */
 	readonly uiTree?: boolean
+	/**
+	 * The host can read the text in a window picture with an engine on this
+	 * machine and number it ({@link WindowScreenshotResult.marks}), for windows
+	 * that have no accessibility tree. Absent or false, the tool does not offer
+	 * `marks` on a window screenshot.
+	 */
+	readonly ocrMarks?: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +181,26 @@ export interface WindowInfo {
 	readonly delivery?: 'background' | 'needs-foreground' | 'read-only'
 }
 
+/**
+ * A run of text read from a window picture and numbered on it. The box is in
+ * pixels of the PNG the host returned; a click at its centre points at the text.
+ */
+export interface WindowMark {
+	/** 1, 2, 3, ... in reading order. */
+	readonly n: number
+	readonly text: string
+	readonly x: number
+	readonly y: number
+	readonly width: number
+	readonly height: number
+}
+
+/** What a window capture may be asked for beyond the picture. */
+export interface WindowCaptureOptions {
+	/** Number the text in the picture ({@link WindowScreenshotResult.marks}). */
+	readonly marks?: boolean
+}
+
 /** A PNG of one window. Its pixels are window-local, not display-relative. */
 export interface WindowScreenshotResult {
 	readonly data: Buffer
@@ -189,6 +216,17 @@ export interface WindowScreenshotResult {
 	readonly captureId: string
 	/** A limitation of this capture, when the driver reports one. */
 	readonly captureCoverage?: string
+	/**
+	 * With {@link WindowCaptureOptions.marks}: the text read from this picture,
+	 * numbered. When the host could draw them, `data` already shows each box
+	 * and number; `marksDrawn` says which.
+	 */
+	readonly marks?: readonly WindowMark[]
+	readonly marksDrawn?: boolean
+	/** How many more runs of text the picture had than `marks` lists. */
+	readonly marksOmitted?: number
+	/** Why `marks` was asked for and not given (no engine, the engine failed). */
+	readonly marksNote?: string
 }
 
 /** How input is delivered to a captured window. Foreground may briefly activate it. */
@@ -569,7 +607,11 @@ export interface ComputerUseHost {
 	 */
 	endTurn?(): void | Promise<void>
 	/** Capture a named window. Never silently replace a failed capture with the desktop. */
-	captureWindow?(id: string, signal?: AbortSignal): Promise<WindowScreenshotResult>
+	captureWindow?(
+		id: string,
+		signal?: AbortSignal,
+		options?: WindowCaptureOptions,
+	): Promise<WindowScreenshotResult>
 	/**
 	 * Act in the PNG pixel space of `captureId`. The host must verify the
 	 * capture is current and still belongs to the same process/window before
