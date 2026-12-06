@@ -257,6 +257,20 @@ export class UpdateController {
 		return this.current
 	}
 
+	/**
+	 * True while this process downloads an update, unpacks it beside the install, or holds one that
+	 * is waiting there. The leftover sweep stays away then: it removes `<folder>.staging` (an
+	 * unpacking it cannot tell from a cut-short one) and `<folder>.update-<version>` of a version
+	 * that is not newer than the running one.
+	 */
+	holdsUpdateFiles(): boolean {
+		return (
+			this.staging ||
+			this.current.status === 'downloading' ||
+			(this.current.status === 'ready' && this.downloadedFile !== undefined)
+		)
+	}
+
 	/** What Settings shows beside the state. */
 	info(): UpdateInfo {
 		return {

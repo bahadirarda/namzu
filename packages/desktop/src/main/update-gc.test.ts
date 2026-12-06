@@ -86,6 +86,28 @@ describe('the leftover sweep', () => {
 		])
 	})
 
+	it('leaves the folders alone while an update is being downloaded or unpacked', () => {
+		const run = vi.fn(async () => undefined)
+		const record = vi.fn()
+		let fire: () => void = () => undefined
+		scheduleLeftoverSweep(
+			{ installDir, resourcesPath, version: '2.0.0' },
+			{
+				exists: () => true,
+				listTemp: () => [],
+				run,
+				record,
+				hold: () => true,
+				setTimer: (f) => {
+					fire = f
+				},
+			},
+		)
+		fire()
+		expect(run).not.toHaveBeenCalled()
+		expect(record).toHaveBeenCalledWith('update_sweep_skipped')
+	})
+
 	it('does nothing when the helper is not packed', () => {
 		const run = vi.fn(async () => undefined)
 		let fire: () => void = () => undefined

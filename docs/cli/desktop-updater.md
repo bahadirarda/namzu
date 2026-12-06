@@ -60,7 +60,10 @@ The helper is two crates in the Rust workspace:
 
 The new app removes `<install>.old-*`, `<install>.failed-*`, `<install>.staging` and staged folders that
 are not newer than itself 60 seconds after it starts (`namzu-updater --gc`). A folder something still
-holds is left for the next start.
+holds is left for the next start. The sweep does not run at all in a process that is downloading an
+update, unpacking one or holding a staged one (`UpdateController.holdsUpdateFiles`): `<install>.staging`
+is also the name of an unpacking in progress, and the sweep deleted it a minute after start in the
+`auto-stage` smoke (the installer then reported that the staged `Namzu.exe` was missing).
 
 ## Which helper runs
 

@@ -3784,11 +3784,14 @@ void app
 					})
 			}
 			// The copy that was replaced goes a minute after start, off the critical path.
-			scheduleLeftoverSweep({
-				installDir,
-				resourcesPath: process.resourcesPath,
-				version: app.getVersion(),
-			})
+			scheduleLeftoverSweep(
+				{
+					installDir,
+					resourcesPath: process.resourcesPath,
+					version: app.getVersion(),
+				},
+				{ hold: () => updates.holdsUpdateFiles() },
+			)
 		}
 		// Choose and check the engine now: its files are read while the windows are made.
 		engineDelivery?.warm()

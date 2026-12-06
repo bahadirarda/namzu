@@ -21,6 +21,8 @@ export interface MaintenanceDeps {
 	/** The temp folder's entries, and a folder's removal, for the helper copies (see below). */
 	listTemp?: () => string[]
 	removeTemp?: (name: string) => void
+	/** True while an update is being downloaded or unpacked here: the sweep would delete its files. */
+	hold?: () => boolean
 }
 
 const realRun = (file: string, args: string[]): Promise<void> =>
@@ -81,6 +83,12 @@ export function scheduleLeftoverSweep(
 	;(deps.setTimer ?? realTimer)(() => {
 		removeHelperCopies(deps)
 		if (!(deps.exists ?? existsSync)(helper)) return
+		// namzu-updater --gc removes "<folder>.staging", which is also what an unpacking in progress
+		// is called; the next start sweeps instead.
+		if (deps.hold?.()) {
+			deps.record?.('update_sweep_skipped')
+			return
+		}
 		void (deps.run ?? realRun)(helper, [
 			'--gc',
 			win32.normalize(input.installDir),

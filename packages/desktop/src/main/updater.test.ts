@@ -687,6 +687,27 @@ describe('staging the downloaded update', () => {
 		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: true })
 	})
 
+	it('holds the update files from the download until the process ends, for the leftover sweep', async () => {
+		let finish: (o: StageOutcome) => void = () => undefined
+		const stage = vi.fn(
+			(_file: string) =>
+				new Promise<StageOutcome>((resolve) => {
+					finish = resolve
+				}),
+		)
+		const { updater, controller } = build({ stage })
+		controller.start()
+		expect(controller.holdsUpdateFiles()).toBe(false)
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		// Unpacking: the sweep would take "<folder>.staging" for a cut-short one.
+		expect(controller.holdsUpdateFiles()).toBe(true)
+		finish({ ok: true, code: 0 })
+		await vi.advanceTimersByTimeAsync(0)
+		// Staged and waiting: a copy of the running version (the smoke's) must not be swept either.
+		expect(controller.holdsUpdateFiles()).toBe(true)
+	})
+
 	it('keeps the update ready and unstaged when staging fails, and says so in the log only', async () => {
 		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: false, reason: 'exit', code: 2 }))
 		const { updater, controller, records } = build({ stage })
