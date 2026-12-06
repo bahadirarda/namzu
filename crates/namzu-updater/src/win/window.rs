@@ -8,23 +8,28 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject, HBRUSH, UpdateWindow};
+use windows_sys::Win32::Graphics::Gdi::{
+    COLOR_WINDOW, DEFAULT_GUI_FONT, GetStockObject, HBRUSH, UpdateWindow,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::UI::Controls::{
     ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx, PBM_SETPOS, PBM_SETRANGE32,
     PBS_SMOOTH, PROGRESS_CLASSW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    COLOR_WINDOW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, IDC_ARROW, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SM_CXSCREEN, SM_CYSCREEN, SS_LEFT, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow,
-    ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy, TranslateMessage, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_SETFONT, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST,
+    WS_POPUP, WS_VISIBLE,
 };
 
 use super::wide;
 
+/// SS_LEFT: left-aligned static text (the style is 0).
+const SS_LEFT: u32 = 0;
 const SET: u32 = WM_APP + 1;
 const END: u32 = WM_APP + 2;
 
