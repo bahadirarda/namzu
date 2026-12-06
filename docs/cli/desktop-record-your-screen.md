@@ -10,7 +10,7 @@ generated: { by: process:agent, at: 2026-11-27T00:00:00Z }
 
 # Record your screen in Desktop
 
-A skill can be made by showing the work once. **Customize, Skills, Add, Record your screen** records a
+A skill can be made by showing the work once. **Plugins, Add, Record your screen** records a
 short demonstration on this computer, lets you read it, and only then hands it to the model as a
 message. The model proposes a skill through the same save card as any other skill; it never writes
 files itself. Nothing leaves the computer before you press **Send**.

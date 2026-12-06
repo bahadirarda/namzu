@@ -278,7 +278,7 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 		let plain = 0;
 		let switches = 0;
 		let headingsSeen = 0;
-		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Appearance", "Notifications", "Extensions", "Privacy"]) {
+		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Appearance", "Notifications", "Plugins", "Privacy"]) {
 			await openSection(w, section);
 			const m = await w.page.evaluate(() => {
 				const rect = (el) => {

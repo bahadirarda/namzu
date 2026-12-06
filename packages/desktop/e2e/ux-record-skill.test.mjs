@@ -140,11 +140,11 @@ test("Record your screen: the menu, the chooser, the pill, the review, Send and 
 		await openProject(w);
 
 		step(0);
-		// The way in: Customize, Skills, Add, "Record your screen".
-		await w.page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Customize" }).click({ timeout: T });
+		// The way in: Plugins, Add, "Record your screen".
+		await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click({ timeout: T });
 		const page = w.page.locator(".customize-page");
-		await expect(page.getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
-		await page.getByRole("button", { name: "Add" }).click({ timeout: T });
+		await expect(page.getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
+		await page.getByRole("button", { name: "Add", exact: true }).click({ timeout: T });
 		const item = w.page.getByRole("menuitem", { name: "Record your screen" });
 		await expect(item).toBeVisible({ timeout: T });
 		await shoot(w, "1-skills-add-menu");
@@ -250,9 +250,9 @@ test("Record your screen: the menu, the chooser, the pill, the review, Send and 
 		await toggle.click({ timeout: T });
 		await expect(toggle).not.toBeChecked({ timeout: T });
 		await w.page.keyboard.press("Escape");
-		await w.page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Customize" }).click({ timeout: T });
-		await page.getByRole("button", { name: "Add" }).click({ timeout: T });
-		await expect(w.page.getByRole("menuitem", { name: "Create with Namzu" })).toBeVisible({ timeout: T });
+		await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click({ timeout: T });
+		await page.getByRole("button", { name: "Add", exact: true }).click({ timeout: T });
+		await expect(w.page.getByRole("menuitem", { name: "Create skill with Namzu" })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("menuitem", { name: "Record your screen" })).toHaveCount(0, { timeout: T });
 
 		assert.deepEqual(world.faults, [], "the renderer raised no uncaught errors");

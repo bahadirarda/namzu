@@ -137,7 +137,6 @@ import {
 } from './conversation-tabs.js'
 import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
-import type { CustomizeTab } from './customize-model.js'
 import { CustomizePage } from './customize-page.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
@@ -232,7 +231,12 @@ import {
 	writeDismissed,
 } from './model-replaced-memory.js'
 import { ModelReplacedNotice } from './model-replaced-notice.js'
-import { NavigationRail, ScheduledSidebarRow, SidebarFoot } from './navigation-rail.js'
+import {
+	NavigationRail,
+	PluginsSidebarRow,
+	ScheduledSidebarRow,
+	SidebarFoot,
+} from './navigation-rail.js'
 import { NewProjectScreen } from './new-project-screen.js'
 import {
 	type NewTabActionId,
@@ -303,6 +307,7 @@ import { pendingMessages } from './pending-messages.js'
 import type { PendingActions } from './pending-tail.js'
 import { plainError, plainErrorText } from './plain-error.js'
 import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT } from './plugin-create.js'
+import type { PluginFilter } from './plugins-view-model.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
 	emptyProjectConversation,
@@ -1113,8 +1118,10 @@ export function App({
 	const settingsOpener = useRef<HTMLElement | null>(null)
 	/** Customize replaces the conversation with a page of its own. */
 	const pageOpen = railSection === 'customize' || railSection === 'scheduled'
-	/** The tab Customize opens on: the one left last, for as long as the window lives. */
-	const [customizeTab, setCustomizeTab] = useState<CustomizeTab>('skills')
+	/** The chip the Plugins page opens on: the one left last, for as long as the window lives. */
+	const [pluginFilter, setPluginFilter] = useState<PluginFilter>('all')
+	/** The chip of the list inside Settings, Plugins. */
+	const [settingsPluginFilter, setSettingsPluginFilter] = useState<PluginFilter>('all')
 	// Read at all times: it decides whether the strip of tabs or the bar stands above the conversation.
 	const desktopSettings = useDesktopSettings(api, true)
 	const commandShortcuts = desktopSettings.settings?.commandShortcuts
@@ -6314,12 +6321,12 @@ export function App({
 	}
 	const closeSettings = () => setSettingsOpen(false)
 	/** Opens Customize on a tab: from the rail, a slash command, a link in a card, or Settings. */
-	const openCustomize = (tab?: CustomizeTab) => {
+	const openCustomize = (chip?: PluginFilter) => {
 		abandonTabRestore()
 		navigation.current += 1
 		setPalScreen(undefined)
 		setPalsPage(false)
-		if (tab) setCustomizeTab(tab)
+		if (chip) setPluginFilter(chip)
 		setRailSection('customize')
 		setSettingsOpen(false)
 		setSideOpen(false)
@@ -6430,7 +6437,7 @@ export function App({
 			setSettingsOpen(false)
 			void act(newConversationRef.current)
 		}
-		// The saved-skill card's link: Customize on the Skills tab.
+		// The saved-skill card's link: the Plugins page on the Skills chip.
 		const openSkills = () => openCustomizeRef.current('skills')
 		// Plugins, Add, Create with Namzu: the request waits in the box, unsent.
 		const startPlugin = () => {
@@ -8021,9 +8028,9 @@ export function App({
 		}
 		if (project?.trusted && !project.isChat && !externalHarness && api.mcpServers)
 			slashHandlers.mcp = () => openCustomize('connectors')
-		if (!externalHarness) slashHandlers.hooks = () => openSettings('extensions', 'hooks')
+		if (!externalHarness) slashHandlers.hooks = () => openSettings('plugins', 'hooks')
 		slashHandlers.config = () => openSettings()
-		if (!externalHarness) slashHandlers.plugins = () => openCustomize('plugins')
+		if (!externalHarness) slashHandlers.plugins = () => openCustomize('all')
 		slashHandlers.theme = () => openSettings('appearance')
 		slashHandlers.login = () => openSettings('models', 'models')
 		slashHandlers['release-notes'] = () => openSettings('desktop', 'version')
@@ -8571,7 +8578,7 @@ export function App({
 						<ExtensionsLayer
 							api={api}
 							pane={paneRoot}
-							openSettings={() => openSettings('extensions')}
+							openSettings={() => openSettings('plugins')}
 							closeSettings={closeSettings}
 						/>
 						{communicationOwner &&
@@ -9010,20 +9017,25 @@ export function App({
 							foot={
 								<SidebarFoot
 									section={railSection ?? 'home'}
-									onCustomize={() => openCustomize()}
 									onSettings={() => openSettings()}
 									update={update}
 									onOpenUpdates={() => openSettings('desktop', 'version')}
 								/>
 							}
 							scheduled={
-								<ScheduledSidebarRow
-									active={railSection === 'scheduled'}
-									onClick={() => {
-										setScheduledFocus(undefined)
-										openScheduled()
-									}}
-								/>
+								<>
+									<ScheduledSidebarRow
+										active={railSection === 'scheduled'}
+										onClick={() => {
+											setScheduledFocus(undefined)
+											openScheduled()
+										}}
+									/>
+									<PluginsSidebarRow
+										active={railSection === 'customize'}
+										onClick={() => openCustomize()}
+									/>
+								</>
 							}
 							projectsLoaded={projectsLoaded}
 							activeProject={project}
@@ -9383,7 +9395,47 @@ export function App({
 						listening={listening}
 						info={desktopInfo.info}
 						infoError={desktopInfo.error}
-						onOpenPlugins={() => openCustomize('plugins')}
+						onOpenPlugins={() => openCustomize('all')}
+						renderPlugins={(handlers) => (
+							<CustomizePage
+								mode="settings"
+								api={api}
+								projectId={project?.trusted && project.status === 'ready' ? projectId : undefined}
+								filter={settingsPluginFilter}
+								onFilterChange={setSettingsPluginFilter}
+								scope={pluginsKey}
+								view={pluginStates[pluginsKey]?.value}
+								loading={pluginStates[pluginsKey]?.loading ?? false}
+								disabled={!project?.trusted || project.status !== 'ready'}
+								contextLabel={project?.name}
+								onLoadPlugins={loadPlugins}
+								onSetEnabled={setPluginEnabled}
+								onChooseSpace={() => {
+									closeSettings()
+									showSpaces()
+								}}
+								onCreateSkill={() => {
+									closeSettings()
+									window.dispatchEvent(new Event(NEW_SKILL_EVENT))
+								}}
+								onTryInChat={(name) => {
+									closeSettings()
+									pendingSeed.current = `/${name} `
+									void act(newConversation)
+								}}
+								onOpenConnector={handlers.onOpenConnector}
+								onAddConnector={handlers.onAddConnector}
+								onBrowse={() => openCustomize('all')}
+								onRecordScreen={
+									recording.available
+										? () => {
+												closeSettings()
+												void act(startRecording)
+											}
+										: undefined
+								}
+							/>
+						)}
 						onOpenFolder={
 							api.openDataFolder
 								? (kind: DataFolderKind) =>
@@ -9399,8 +9451,8 @@ export function App({
 					<CustomizePage
 						api={api}
 						projectId={project?.trusted && project.status === 'ready' ? projectId : undefined}
-						tab={customizeTab}
-						onTabChange={setCustomizeTab}
+						filter={pluginFilter}
+						onFilterChange={setPluginFilter}
 						scope={pluginsKey}
 						view={pluginStates[pluginsKey]?.value}
 						loading={pluginStates[pluginsKey]?.loading ?? false}
@@ -9414,11 +9466,12 @@ export function App({
 							pendingSeed.current = `/${name} `
 							void act(newConversation)
 						}}
-						onOpenConnector={() => openSettings('extensions', 'mcpServers')}
+						onOpenConnector={() => openSettings('plugins', 'mcpServers')}
 						onAddConnector={() => {
 							requestAddConnector()
-							openSettings('extensions', 'mcpServers')
+							openSettings('plugins', 'mcpServers')
 						}}
+						onOpenExtension={() => openSettings('plugins')}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}
 					/>
 				)}

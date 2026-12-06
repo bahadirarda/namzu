@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Extensions in Desktop
-description: Settings, Extensions in the Desktop app (one row for each extension, Add from file, an extension's own screen with its switch, the administrator lock, background start, Records and What is collected, settings, licence, notice and record, event history and Remove), the pages an extension draws in the main pane and the rules they run under, where an extension's own tray mark belongs, and the namzu/extensions methods behind them.
+description: Settings, Plugins (the programs added from a file) in the Desktop app (one row for each extension, Add from file, an extension's own screen with its switch, the administrator lock, background start, Records and What is collected, settings, licence, notice and record, event history and Remove), the pages an extension draws in the main pane and the rules they run under, where an extension's own tray mark belongs, and the namzu/extensions methods behind them.
 resource: packages/desktop/src/renderer/extensions-section.tsx
 tags: [desktop, extensions, consent, jsonrpc]
 status: stable
@@ -10,7 +10,7 @@ generated: { by: process:agent, at: 2026-11-18T00:00:00Z }
 
 # Extensions in Desktop
 
-**Settings, Extensions** (after Tools) is where [extensions](extensions.md) live in Desktop. The
+**Settings, Plugins** (the section that was called Extensions; its rows are in the list with plugins, skills and connectors) is where [extensions](extensions.md) live in Desktop. The
 rail's Extensions button opens Settings on it. It is there when the engine offers extensions or
 one is added. There is no full-window Extensions page, and nothing about an extension is drawn in
 the window's title band or on Namzu's tray icon.

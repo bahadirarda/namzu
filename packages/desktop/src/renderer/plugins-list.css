@@ -1,0 +1,207 @@
+/* The list and card pieces shared by the Plugins page and Settings, Plugins. */
+.plugins-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 10px;
+	margin-bottom: 24px;
+}
+.plugins-search {
+	flex: 1 1 220px;
+	min-width: 0;
+}
+.plugins-chips {
+	flex: none;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+.plugins-item {
+	list-style: none;
+	border-bottom: 1px solid var(--border);
+	padding: 10px 0;
+}
+.plugins-item:last-child {
+	border-bottom-color: transparent;
+}
+.plugins-item[data-off] .customize-name {
+	color: var(--muted-foreground);
+}
+.plugins-item-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.plugins-item-main {
+	display: grid;
+	grid-template-columns: 36px minmax(0, 1fr);
+	align-items: center;
+	column-gap: 12px;
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.plugins-item-main:focus-visible,
+.plugins-card-main:focus-visible,
+.plugins-included-toggle:focus-visible,
+.plugins-show-all:focus-visible {
+	outline: 2px solid transparent;
+	outline-offset: 2px;
+	box-shadow: var(--focus-ring);
+}
+.plugins-included {
+	margin: 6px 0 0 48px;
+	min-width: 0;
+}
+.plugins-included-toggle {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--muted-foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	text-align: start;
+	cursor: pointer;
+}
+.plugins-included-toggle svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	transition: transform 150ms var(--motion-ease);
+}
+.plugins-included-toggle svg[data-open] {
+	transform: rotate(90deg);
+}
+.plugins-included-line {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.plugins-included-head {
+	color: var(--foreground);
+	margin-right: 4px;
+}
+.plugins-included-list {
+	margin: 6px 0 0 20px;
+	padding: 0;
+	list-style: none;
+	font-size: var(--text-small);
+}
+.plugins-included-list li {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 3px 0;
+}
+.plugins-section + .plugins-section {
+	margin-top: 32px;
+}
+.plugins-section-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 8px;
+}
+.plugins-section-head .customize-group-heading {
+	margin: 0;
+}
+.plugins-show-all {
+	flex: none;
+	padding: 0 2px;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	cursor: pointer;
+}
+.plugins-show-all:hover {
+	color: var(--muted-foreground);
+}
+.plugins-list {
+	margin: 0;
+	padding: 0;
+}
+.plugins-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	column-gap: 40px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+@container customize (max-width: 640px) {
+	.plugins-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+.plugins-card {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 12px 0;
+	border-bottom: 1px solid var(--border);
+}
+.plugins-card-main {
+	display: grid;
+	grid-template-columns: 36px minmax(0, 1fr);
+	align-items: start;
+	column-gap: 12px;
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.plugins-back {
+	margin-bottom: 16px;
+}
+.plugins-inactive-heading {
+	margin-top: 24px;
+}
+.plugins-browse {
+	display: inline-block;
+	margin-top: 12px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--link, var(--foreground));
+	font: inherit;
+	font-size: var(--text-small);
+	text-decoration: underline;
+	cursor: pointer;
+}
+.plugins-page[data-mode="settings"] .customize-content {
+	max-width: none;
+	padding: 0;
+	animation: none;
+}
+.plugins-built-in > summary {
+	cursor: pointer;
+	font-size: var(--text-small);
+	color: var(--muted-foreground);
+	padding: 8px 0;
+}

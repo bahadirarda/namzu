@@ -81,6 +81,7 @@ import {
 } from './interface-font.js'
 import { LocalListeningSettingsContent } from './local-listening-settings.js'
 import { LocalSpeechSettingsContent } from './local-speech-settings.js'
+import { requestAddConnector } from './mcp-servers-model.js'
 import { McpServersRows } from './mcp-servers-section.js'
 import { MemoryRows } from './memory-section.js'
 import { ModelsSection } from './models-section.js'
@@ -141,7 +142,7 @@ const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
 	capabilities: Wrench as IconComponent,
 	notifications: Bell as IconComponent,
 	privacy: ShieldCheck as IconComponent,
-	extensions: PuzzleIcon,
+	plugins: PuzzleIcon,
 	projects: FoldersIcon,
 	terminal: SquareTerminal as IconComponent,
 	keyboard: KeyboardIcon as IconComponent,
@@ -292,6 +293,11 @@ export interface SettingsPageProps {
 	onOpenFolder?: (kind: DataFolderKind) => void
 	/** Closes Settings and shows the Plugins page; absent where there is no such page. */
 	onOpenPlugins?: () => void
+	/** Draws the Plugins list inside Settings, Plugins; the page hands it the two ways into the tool servers. */
+	renderPlugins?: (handlers: {
+		onOpenConnector: () => void
+		onAddConnector: () => void
+	}) => ReactNode
 	/** The usage limits the Usage section lists; absent where the window has none to show. */
 	usage?: UsageLimitsControl
 	/** The clock is passed in so relative times are deterministic in tests. */
@@ -370,7 +376,7 @@ function SettingsContent(
 	const { query, results, shells, config, hasAppUpdater, os } = search
 	const searching = query.trim().length > 0
 	// An extension's own screen names the extension; the list under Extensions has the page's header.
-	const openExtension = useExtensionsSnapshot().selected !== undefined && section === 'extensions'
+	const openExtension = useExtensionsSnapshot().selected !== undefined && section === 'plugins'
 	const page = useRef<HTMLElement>(null)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new target or section is the trigger.
 	useEffect(() => {
@@ -696,8 +702,8 @@ function SectionRows(props: SectionProps) {
 			return rows([
 				{ heading: 'Privacy controls', hideHeading: true, before: <PrivacySection {...props} /> },
 			])
-		case 'extensions':
-			return <ExtensionsPage {...props} />
+		case 'plugins':
+			return <PluginsPage {...props} />
 		case 'projects':
 			return rows(
 				[{ heading: 'Your projects', before: <ProjectsSection {...props} /> }],
@@ -775,44 +781,52 @@ function YourNamzuRows(props: SectionProps) {
 }
 
 /**
- * Extensions: what you plug in. The programs added from a file keep their own header and screens;
- * while one of them is open its screen is the whole page.
+ * Plugins: what you plug in, as one list (plugins, your own skills, connectors and programs added
+ * from a file). The list is the same component the full Plugins page draws; a connector's row opens
+ * the tool servers, and an extension's row opens its own screen, which then is the whole page.
  */
-function ExtensionsPage(props: SectionProps) {
+function PluginsPage(props: SectionProps) {
 	const snap = useExtensionsSnapshot()
-	const blocks: PageRows[] = [
-		{ heading: 'Tool servers', before: <McpServersContainer {...props} /> },
-		{
-			heading: 'Plugins',
-			before: (
-				<CatalogueRow id="extensions-manage">
-					<Button
-						variant="outline"
-						size="sm"
-						aria-label={`Manage ${labelOf('extensions-manage').toLowerCase()}`}
-						disabled={!props.onOpenPlugins}
-						onClick={() => props.onOpenPlugins?.()}
-					>
-						Manage
-					</Button>
-				</CatalogueRow>
-			),
-		},
-		{ heading: 'Hooks', before: <HooksContainer {...props} /> },
-	]
+	const [managing, setManaging] = useState(props.focusId === 'mcpServers')
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new ask to open Settings is the trigger.
+	useEffect(() => {
+		if (props.focusId === 'mcpServers') setManaging(true)
+	}, [props.focusId, props.request])
+	const hooks: PageRows[] = [{ heading: 'Hooks', before: <HooksContainer {...props} /> }]
+	const list = managing ? (
+		<>
+			<button type="button" className="customize-back" onClick={() => setManaging(false)}>
+				<span aria-hidden="true">←</span>
+				Back to plugins
+			</button>
+			<McpServersContainer {...props} />
+		</>
+	) : (
+		<div id="setting-plugins-manage">
+			{props.renderPlugins?.({
+				onOpenConnector: () => setManaging(true),
+				onAddConnector: () => {
+					requestAddConnector()
+					setManaging(true)
+				},
+			})}
+		</div>
+	)
 	return (
 		<>
-			{snap.selected === undefined && (
+			{snap.selected === undefined && list}
+			{snap.selected === undefined && !managing && (
 				<ConfigSettingsGroup
-					section="extensions"
+					section="plugins"
 					config={props.config}
 					omit={OWN_ROW_CONFIG_PATHS}
-					blocks={blocks}
+					blocks={hooks}
 				/>
 			)}
 			<ExtensionsSection
 				api={typeof window === 'undefined' ? undefined : window.namzu}
 				embedded={snap.selected === undefined}
+				listless
 			/>
 		</>
 	)
@@ -2028,7 +2042,7 @@ export const SCREEN_RECORDING_POINTS: readonly string[] = [
 	'Keystrokes are never captured. Text you type into ordinary fields is read when you leave them, never key by key.',
 	'Namzu’s own windows are hidden from the pictures while recording.',
 	'Voice narration is turned into text on this computer, in the language of local voice input (the recording window names it), and only the text is kept; the sound is not.',
-	'To remove the permission, turn the switch below off: Record your screen disappears from Customize.',
+	'To remove the permission, turn the switch below off: Record your screen disappears from the Add menu on Plugins.',
 ]
 
 function PrivacySection({ settings }: SettingsPageProps) {

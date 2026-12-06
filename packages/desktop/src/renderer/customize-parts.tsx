@@ -1,21 +1,7 @@
 import { Menu } from '@base-ui/react/menu'
 import { Tabs } from '@base-ui/react/tabs'
 import { type ComponentType, type ReactNode, type SVGProps, useEffect, useRef } from 'react'
-import {
-	CUSTOMIZE_TABS,
-	type CustomizeTab,
-	SKILL_SORTS,
-	type SkillSort,
-} from './customize-model.js'
-import {
-	CheckIcon,
-	ChevronDownIcon,
-	MoreHorizontalIcon,
-	PlusIcon,
-	SearchIcon,
-	SortIcon,
-	XIcon,
-} from './icons.js'
+import { CheckIcon, MoreHorizontalIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
 
@@ -102,9 +88,13 @@ export function MoreMenu({
 	)
 }
 
-export function Chip({ children, tone }: { children: ReactNode; tone?: 'off' }) {
+export function Chip({
+	children,
+	tone,
+	title,
+}: { children: ReactNode; tone?: 'off'; title?: string }) {
 	return (
-		<span className="customize-chip" data-tone={tone}>
+		<span className="customize-chip" data-tone={tone} title={title}>
 			{children}
 		</span>
 	)
@@ -136,105 +126,6 @@ export function GroupHeading({ title, count }: { title: string; count: number })
 
 export interface AddMenuModel {
 	items: readonly MenuEntry[]
-}
-
-export function CustomizeHeader({
-	tab,
-	onTab,
-	query,
-	onQuery,
-	sort,
-	onSort,
-	add,
-	searchLabel,
-	beside,
-}: {
-	tab: CustomizeTab
-	onTab: (tab: CustomizeTab) => void
-	query: string
-	onQuery: (query: string) => void
-	sort: SkillSort
-	onSort: (sort: SkillSort) => void
-	add?: AddMenuModel
-	searchLabel: string
-	/** A second switch next to the tabs, such as the Plugins tab's Yours and Discover. */
-	beside?: ReactNode
-}) {
-	return (
-		<div className="customize-controls">
-			<div className="customize-tabs-group">
-				<Tabs.List className="customize-tabs" aria-label="Customize sections">
-					{CUSTOMIZE_TABS.map((item) => (
-						<Tabs.Tab
-							key={item.id}
-							value={item.id}
-							className="customize-tab"
-							onClick={() => onTab(item.id)}
-						>
-							{item.label}
-						</Tabs.Tab>
-					))}
-				</Tabs.List>
-				{beside}
-			</div>
-			<div className="customize-tools">
-				<div className="customize-search">
-					<SearchIcon aria-hidden="true" />
-					<input
-						type="search"
-						aria-label={searchLabel}
-						placeholder="Search"
-						value={query}
-						onChange={(event) => onQuery(event.target.value)}
-					/>
-					{query && (
-						<button
-							type="button"
-							className="customize-search-clear"
-							aria-label="Clear search"
-							onClick={() => onQuery('')}
-						>
-							<XIcon />
-						</button>
-					)}
-				</div>
-				{tab !== 'connectors' && (
-					<Menu.Root>
-						<Menu.Trigger
-							render={
-								<Button
-									variant="ghost-muted"
-									size="icon-sm"
-									className="customize-sort"
-									aria-label="Sort"
-								/>
-							}
-						>
-							<SortIcon />
-						</Menu.Trigger>
-						<MenuPopup
-							label="Sort"
-							items={SKILL_SORTS.map((item) => ({
-								label: item.label,
-								checked: sort === item.id,
-								onSelect: () => onSort(item.id),
-							}))}
-						/>
-					</Menu.Root>
-				)}
-				{add && (
-					<Menu.Root>
-						<Menu.Trigger render={<button type="button" className="customize-add" />}>
-							<PlusIcon aria-hidden="true" />
-							Add
-							<ChevronDownIcon aria-hidden="true" />
-						</Menu.Trigger>
-						<MenuPopup label="Add" items={add.items} />
-					</Menu.Root>
-				)}
-			</div>
-		</div>
-	)
 }
 
 export function EmptyState({ children, action }: { children: ReactNode; action?: ReactNode }) {

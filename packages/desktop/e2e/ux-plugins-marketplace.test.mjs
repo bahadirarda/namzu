@@ -1,8 +1,8 @@
-// The Customize page's plugin actions against the real Electron app and the real CLI host: Add
-// marketplace, Discover and the consent card, Yours, Check for updates, Turn off, Remove, Upload
+// The Plugins page's plugin actions against the real Electron app and the real CLI host: Add
+// marketplace, the marketplace's offers and the consent card, Your plugins, Check for updates, Turn off, Remove, Upload
 // plugin and Create with Namzu, all from a marketplace folder built on disk.
-// Pictures go to $NAMZU_UX_OUT (default research/ux-customize-plugins/), at 1440x960 and 900x900, in both themes.
-// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-customize-plugins.test.mjs
+// Pictures go to $NAMZU_UX_OUT (default research/ux-plugins-marketplace/), at 1440x960 and 900x900, in both themes.
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-plugins-marketplace.test.mjs
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot } from "./harness.mjs";
 
 const T = 60000;
-const OUT = pictureDir(process.env.NAMZU_UX_OUT, resolve(repoRoot, "research/ux-customize-plugins"));
+const OUT = pictureDir(process.env.NAMZU_UX_OUT, resolve(repoRoot, "research/ux-plugins-marketplace"));
 const SIZES = [
 	{ name: "1440", width: 1440, height: 960 },
 	{ name: "900", width: 900, height: 900 },
@@ -196,7 +196,7 @@ function fixtures() {
 	return { dir, market, ledger, zip };
 }
 
-test("Customize plugins: add a marketplace, discover, install, update, turn off, remove, upload", { timeout: 600000 }, async () => {
+test("Plugins: add a marketplace, see its offers, install, update, turn off, remove, upload", { timeout: 600000 }, async () => {
 	const { market, ledger, zip } = fixtures();
 	const world = await createWorld({
 		env: { NAMZU_E2E_PLUGIN_PICK: JSON.stringify([zip]) },
@@ -209,14 +209,13 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		await launch(world);
 		const w = world;
 		await openProject(w);
-		await nav(w).getByRole("button", { name: "Customize" }).click();
-		await expect(page(w).getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
-		await page(w).getByRole("tab", { name: "Plugins" }).click();
+		await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
+		await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 
 		// The Add menu on Plugins: the three ways.
 		await expect(page(w).getByRole("button", { name: "Add", exact: true })).toBeVisible({ timeout: T });
 		await page(w).getByRole("button", { name: "Add", exact: true }).click();
-		for (const name of ["Add marketplace", "Upload plugin", "Create with Namzu"])
+		for (const name of ["Add marketplace", "Upload plugin", "Create plugin with Namzu"])
 			await expect(w.page.getByRole("menuitem", { name })).toBeVisible({ timeout: T });
 		await shoot(w, "1-plugins-add-menu");
 
@@ -248,16 +247,15 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		await dialog.getByRole("button", { name: "Add", exact: true }).click();
 		await expect(w.page.getByText('Marketplace "team-tools" added (2 plugins).')).toBeVisible({ timeout: T });
 
-		// Discover: a card per plugin the marketplace offers; Yours | Discover is on the page now.
-		const view = page(w).getByRole("group", { name: "Plugins view" });
-		await expect(view.getByRole("button", { name: "Discover" })).toHaveAttribute("aria-pressed", "true", { timeout: T });
-		const cards = page(w).locator(".customize-card-item");
+		// From your marketplaces: a card per plugin the marketplace offers.
+		const offers = page(w).locator('[data-section="marketplaces"]');
+		const cards = offers.locator(".plugins-card");
 		await expect(cards).toHaveCount(2, { timeout: T });
-		await expect(cards.filter({ hasText: "ledger" })).toContainText("from team-tools");
-		await shoot(w, "4-discover");
+		await expect(cards.filter({ hasText: "ledger" })).toContainText("team-tools");
+		await shoot(w, "4-offers");
 
-		// The + opens the consent sheet: what it adds, what runs, the digest; Install is the consent.
-		await page(w).getByRole("button", { name: "Add ledger" }).click();
+		// A card opens the consent sheet: what it adds, what runs, the digest; Install is the consent.
+		await offers.getByRole("button", { name: "Open ledger", exact: true }).click();
 		const sheet = w.page.getByRole("dialog", { name: "Add ledger" });
 		await expect(sheet.getByTestId("consent-card")).toBeVisible({ timeout: T });
 		await expect(sheet).toContainText("This plugin adds");
@@ -270,16 +268,13 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		if (await loading.count()) await loading.check();
 		await sheet.getByRole("button", { name: "Install", exact: true }).click();
 		await expect(sheet).toHaveCount(0, { timeout: T });
-		await expect(page(w).getByRole("button", { name: "Add ledger" })).toHaveCount(0, { timeout: T });
-		await expect(page(w).getByRole("img", { name: "ledger is installed" })).toBeVisible({ timeout: T });
+		await expect(cards).toHaveCount(1, { timeout: T });
 		assert.ok(existsSync(join(w.home, "plugins")) || readdirSync(w.home).length > 0, "the plugin was written under the Namzu home");
 
-		// Yours: the plugin under its marketplace, and the Marketplaces list.
-		await view.getByRole("button", { name: "Yours" }).click();
-		const ledgerRow = page(w).getByRole("button", { name: "Open ledger" });
-		await expect(ledgerRow).toBeVisible({ timeout: T });
-		await expect(page(w).getByRole("region", { name: "From team-tools plugins" })).toBeVisible();
-		await expect(page(w).getByRole("region", { name: "Marketplaces" })).toContainText("team-tools");
+		// Your plugins: the plugin as a row, and the Marketplaces list.
+		const ledgerRow = page(w).getByRole("button", { name: "Open ledger", exact: true }).first();
+		await expect(page(w).locator('[data-section="yours"]').getByRole("button", { name: "Open ledger", exact: true })).toBeVisible({ timeout: T });
+		await expect(page(w).getByRole("region", { name: "Marketplaces", exact: true })).toContainText("team-tools");
 		await shoot(w, "6-yours");
 
 		// Check for updates after a version bump on disk.
@@ -291,16 +286,15 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		await w.page.getByRole("menuitem", { name: "Check for updates" }).click();
 		await expect(page(w).getByText("Version 1.1.0 is available")).toBeVisible({ timeout: T });
 		await shoot(w, "8-update-available");
-		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
-		await w.page.getByRole("menuitem", { name: "Update", exact: true }).click();
+		await page(w).getByRole("button", { name: "Update ledger" }).click();
 		await expect(w.page.getByText(/Updated team-tools|Updated ledger@team-tools|ledger@team-tools from 1.0.0 to 1.1.0/).first()).toBeVisible({ timeout: T });
 		await expect(page(w).getByText("Version 1.1.0 is available")).toHaveCount(0, { timeout: T });
 
 		// Details: the plugin's own page, with the same menu.
-		await ledgerRow.click();
+		await page(w).locator('[data-section="yours"]').getByRole("button", { name: "Open ledger", exact: true }).click();
 		await expect(page(w).getByRole("heading", { name: "ledger" })).toBeVisible({ timeout: T });
 		await shoot(w, "9-plugin-detail");
-		await page(w).getByRole("button", { name: "Your plugins" }).click();
+		await page(w).getByRole("button", { name: "Plugins", exact: true }).click();
 
 		// Turn off: a confirm, then the saved record says off.
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
@@ -310,7 +304,7 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		await shoot(w, "10-turn-off-confirm");
 		await off.getByRole("button", { name: "Turn off", exact: true }).click();
 		await expect(w.page.getByText("Turned off ledger")).toBeVisible({ timeout: T });
-		await expect(page(w).locator(".customize-row", { hasText: "ledger" }).getByText("Off", { exact: true })).toBeVisible({ timeout: T });
+		await expect(page(w).locator(".plugins-item", { hasText: "ledger" }).getByText("Off", { exact: true })).toBeVisible({ timeout: T });
 		await page(w).getByRole("button", { name: "Actions for ledger" }).click();
 		await expect(w.page.getByRole("menuitem", { name: "Turn on" })).toBeVisible({ timeout: T });
 		await w.page.keyboard.press("Escape");
@@ -324,7 +318,7 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		await shoot(w, "11-remove-plugin");
 		await remove.getByRole("button", { name: "Remove", exact: true }).click();
 		await expect(w.page.getByText("Removed ledger.")).toBeVisible({ timeout: T });
-		await expect(page(w).getByRole("button", { name: "Open ledger" })).toHaveCount(0, { timeout: T });
+		await expect(page(w).locator('[data-section="yours"]').getByRole("button", { name: "Open ledger", exact: true })).toHaveCount(0, { timeout: T });
 
 		// Upload plugin: the page, a zip through the test hook, the consent card, Install.
 		await page(w).getByRole("button", { name: "Add", exact: true }).click();
@@ -342,9 +336,9 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		const uploadLoading = page(w).getByLabel("Turn on plugin loading (needed for plugins to run)");
 		if (await uploadLoading.count()) await uploadLoading.check();
 		await page(w).getByRole("button", { name: "Install", exact: true }).click();
-		await expect(page(w).getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
+		await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 		await expect(page(w).getByRole("button", { name: "Open zipper" })).toBeVisible({ timeout: T });
-		await expect(page(w).getByRole("region", { name: "Uploaded plugins" })).toBeVisible();
+		await expect(page(w).locator(".plugins-item", { hasText: "zipper" })).toContainText("Installed locally");
 		await shoot(w, "14-uploaded");
 		// An upload has no source to compare with: the check says why.
 		await page(w).getByRole("button", { name: "Actions for zipper" }).click();
@@ -362,12 +356,11 @@ test("Customize plugins: add a marketplace, discover, install, update, turn off,
 		await expect(dropMarket).toBeVisible({ timeout: T });
 		await dropMarket.getByRole("button", { name: "Remove", exact: true }).click();
 		await expect(w.page.getByText('Marketplace "team-tools" removed.')).toBeVisible({ timeout: T });
-		await expect(page(w).getByRole("region", { name: "Marketplaces" })).toHaveCount(0, { timeout: T });
-		await expect(page(w).getByRole("group", { name: "Plugins view" })).toHaveCount(0);
+		await expect(page(w).getByRole("region", { name: "Marketplaces", exact: true })).toHaveCount(0, { timeout: T });
 
 		// Create with Namzu: a new conversation with the request in the box, not sent.
 		await page(w).getByRole("button", { name: "Add", exact: true }).click();
-		await w.page.getByRole("menuitem", { name: "Create with Namzu" }).click();
+		await w.page.getByRole("menuitem", { name: "Create plugin with Namzu" }).click();
 		const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(box).toHaveValue(/Help me create a new Namzu plugin\./, { timeout: T });
 		await shoot(w, "16-create-with-namzu");

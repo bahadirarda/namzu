@@ -19,7 +19,7 @@ const PAGES = [
 	"Capabilities",
 	"Notifications",
 	"Privacy",
-	"Extensions",
+	"Plugins",
 	"Projects",
 	"Terminal",
 	"Keyboard",

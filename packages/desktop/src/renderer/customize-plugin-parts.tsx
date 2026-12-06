@@ -535,7 +535,7 @@ export function UploadPluginPage({
 	const [before, after] = PLUGIN_DROP_TEXT.split('browse')
 	return (
 		<DetailFrame
-			backLabel="Your plugins"
+			backLabel="Plugins"
 			onBack={onBack}
 			tile={<Tile icon={UploadIcon} size={44} />}
 			title="Upload a plugin"

@@ -41,7 +41,7 @@ export function NavigationRail({
 	onHome: () => void
 	/** Opens the search the sidebar's magnifier opens; the collapsed rail keeps it one click away. */
 	onSearch?: () => void
-	/** Opens the Customize page: skills, connectors and plugins. */
+	/** Opens the Plugins page: plugins, skills and connectors. */
 	onCustomize?: () => void
 	/** Opens the Scheduled page; drawn only where the engine answers the schedule reads. */
 	onScheduled?: () => void
@@ -90,7 +90,7 @@ export function NavigationRail({
 				{onCustomize && (
 					<RailButton
 						control="customize"
-						label="Customize"
+						label="Plugins"
 						active={section === 'customize'}
 						onClick={onCustomize}
 					>
@@ -212,6 +212,23 @@ function SearchTooltip({ shortcuts }: { shortcuts?: CommandShortcuts }) {
 	)
 }
 
+/** The Plugins entry of the open sidebar, a full-width row under Scheduled in the same look. */
+export function PluginsSidebarRow({ active, onClick }: { active: boolean; onClick: () => void }) {
+	return (
+		<button
+			type="button"
+			className="sidebar-scheduled-row"
+			data-control="customize"
+			aria-label="Plugins"
+			aria-current={active ? 'page' : undefined}
+			onClick={onClick}
+		>
+			<CustomizeIcon aria-hidden="true" />
+			<span className="sidebar-scheduled-name">Plugins</span>
+		</button>
+	)
+}
+
 function settingsTooltip(shortcuts?: CommandShortcuts): string {
 	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
 	const hint = commandHint('open-settings', mac, shortcuts)
@@ -252,7 +269,7 @@ export function SidebarFoot({
 			{onCustomize && (
 				<RailButton
 					control="customize"
-					label="Customize"
+					label="Plugins"
 					side="top"
 					active={section === 'customize'}
 					onClick={onCustomize}

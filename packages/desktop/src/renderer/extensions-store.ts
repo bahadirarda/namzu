@@ -66,6 +66,8 @@ const subscribe = (l: () => void) => {
 
 /** The rail's Extensions button: Settings opens on the list (or the screen it was last on). */
 export const openExtensionsPage = (): void => set({ settingsRequest: snapshot.settingsRequest + 1 })
+/** Asked of the window by the Plugins list's Add menu: the extension screen picks a file. */
+export const ADD_EXTENSION_EVENT = 'namzu:add-extension'
 /** Settings' own list and back arrow. */
 export const selectExtension = (id: string | undefined): void => set({ selected: id })
 export const openExtensionPage = (

@@ -1,54 +1,90 @@
 ---
 type: Reference
-title: Customize in Desktop
-description: The Customize page in the Desktop app (Skills, Connectors and Plugins tabs, a skill's detail with Overview and Contents, a plugin's detail, the connectors table, the ways in from the rail, slash commands and cards, and the host methods the page reads).
+title: Plugins in Desktop
+description: The Plugins page and Settings, Plugins in the Desktop app (one list of plugins, skills, connectors and programs added from a file, the All, Connectors and Skills chips, Your plugins, From your marketplaces, Built in, a skill's and a plugin's detail, the ways in, and the host methods behind them).
 resource: packages/desktop/src/renderer/customize-page.tsx
 tags: [desktop, skills, plugins, connectors, jsonrpc]
 status: stable
 generated: { by: process:agent, at: 2026-11-27T00:00:00Z }
 ---
 
-# Customize in Desktop
+# Plugins in Desktop
 
-**Customize** is one full page for what Namzu can do beyond its defaults: its skills, its connectors
-(tool servers) and its plugins. It replaces the Plugins page and that page's own sidebar. The
-normal sidebar stays; choosing a conversation leaves the page.
+**Plugins** is one full page for what Namzu can do beyond its defaults: its plugins, your own
+skills, its connectors (tool servers) and the programs you added from a file. The page used to be
+called Customize and to have three tabs (Skills, Connectors, Plugins); it is one list now. The same
+list, in a compact form, is **Settings, Plugins**, so the page and Settings cannot disagree: both
+are drawn by `customize-page.tsx` from one row model (`plugins-view-model.ts`), with `mode` set to
+`page` or `settings`. The normal sidebar stays; choosing a conversation leaves the page.
 
 ## Ways in
 
-- The **Customize** button, beside Extensions and Settings, in the rail and in the sidebar's foot.
-- `/plugins` in the message box opens it on **Plugins**. `/mcp`, and the composer's tool-server
-  "manage" link, open it on **Connectors**.
-- The link on the saved-skill card, **Open in Customize**, opens it on **Skills**.
-- Settings, Desktop app, **Plugins**, opens it on **Plugins**.
+- The **Plugins** row under Scheduled in the open sidebar, and the **Plugins** button in the rail
+  when the sidebar is collapsed.
+- `/plugins` in the message box opens the page on **All**; `/mcp` and the composer's tool-server
+  "manage" link open it on **Connectors**; the link on the saved-skill card, **Open in Plugins**,
+  opens it on **Skills**.
+- **Browse plugins** under the list in Settings, Plugins.
+- The chip left last is kept for as long as the window lives.
 
-The tab left last is kept for as long as the window lives.
+The id of the page in the shell state stays `customize`, so saved layouts keep working. Settings
+section `extensions` is now `plugins`; the old id and the old name Tools still open Plugins and
+Capabilities, and the old words (Extensions, Tools, Add from file, MCP, marketplace) are search
+keywords of the new section.
+
+## One list
+
+Every kind is a row, once:
+
+| Kind | Where it comes from | Second line |
+|---|---|---|
+| plugin | `namzu/plugins/list` | what it ships (*Connectors & skills*) and *By author*, or where it came from |
+| skill | `namzu/skills/catalog`; a skill a plugin brought is in that plugin's row, not a row of its own | *Skill · Your own skills · description* |
+| connector | `namzu/mcp/servers` and the user's own servers; a server a plugin brought is in its plugin's row | *Connector · where it is set · type* |
+| program | the extensions list (Settings, Plugins keeps its screens, consent, licence and notice) | *Extension · publisher* |
+
+A row has a badge (one, the most important: **Off**, **Failed**, **Needs setup**, **Needs your
+approval**, **Update available**, **Built in**, **Installed locally**; a connector's reason is the
+badge's tooltip; the last update check, such as *Version 1.1.0 is available*, replaces the badge),
+an **Update** button when an update waits, a **⋯** menu and, when the row includes something, a
+chevron that opens the **Included:** line (*Included: a, b, c and 3 more*) as a list. Pressing the name opens the
+detail. The menu of a plugin is *Turn on or off*, *Check for updates*, *Update*, *Details* and *Remove*; a skill's
+is *Turn on or off*, *Edit*, *Copy* and *Remove*; a connector's is *Approve* (when it waits) and
+*Details*; a built-in skill has none.
+
+The toolbar has a search field (it matches the name, the description, where it is from, the
+author and the names of what a plugin includes), the chips **All | Connectors | Skills** (a plugin
+that ships skills and servers is under both), a **Filter** menu for one badge, and **Add**. **Add**
+holds **Add marketplace**, **Upload plugin**, **Create plugin with Namzu**, **Upload skill**,
+**Create a skill**, **Create skill with Namzu**, **Record your screen** (where offered), **Add custom
+connector** and, in Settings, **Add a program from a file**; entries the engine cannot serve are not drawn.
 
 ## The page
 
-The title, Customize, is set in the document face at 28 px. The column is 960 px at most, centred,
-with 32 px at each side. One row sits under the title: the tabs **Skills | Connectors | Plugins**,
-and on the right a search field, a **Sort** button (Skills and Plugins; by name or by last
-updated) and **Add**. In a window about 900 px wide the controls wrap under the tabs and nothing
-spills sideways.
+The title is set in the document face at 28 px; the column is 960 px at most. Sections, each
+limited to six items with **Show all →** (it opens that section alone, with **← Back to plugins**):
 
-There is no Yours/Discover switch on Skills. Namzu has no catalogue of skills to discover, so the
-switch would have one side. On **Plugins** it appears beside the tabs once a marketplace has been
-added (see [Marketplaces and plugins: the page](#marketplaces-and-plugins-the-page)).
+- **Your plugins**: plugins and programs first, then skills, then connectors, each by name. With none, *Add your first plugins.* with **Add marketplace** and **Upload plugin** (or **Choose a space** when no trusted project is open).
+- **From your marketplaces**: a two-column grid of cards for what a marketplace you added offers and you have not installed. A card opens the consent sheet; with no marketplace the section says *Add a marketplace to find plugins.*
+- **Most used**: skills this machine used in the last seven days, most first, from its own history only (no remote popularity). With no use yet the section is **Built in**: the skills that ship with Namzu, so a new install never shows an empty page.
+- **Marketplaces**: the marketplaces you added, with their menu (see below).
 
-### Skills
+## Settings, Plugins
 
-Groups in this order, each with a count: **This project**, **Yours**, **From plugins** and
-**Built-in**. A row is 63 px: the name, small chips (the plugin's name for a plugin's skill;
-**Name only**, **You only** or **Off** when the skill is not simply on), then `place · description`
-and the time it was last changed (**3d ago**, or **Nov 19** after a week; none for a built-in skill,
-whose file says only when Namzu was installed). **Off** rows show their name in the muted colour.
-The **⋯** menu holds **Turn off** or **Turn on** and, for a skill of your own or the project's,
-**Edit**, **Copy**, and **Remove** (see below). A plugin's skill follows its plugin. **Add** holds
-**Upload skill**, **Create a skill** and **Create with Namzu**, which starts the same conversation
-as Settings' *Create skill*; an engine that cannot add skills hides the first two. There is no
-*Record your screen* entry. With no skill, the page says where to put one (`.namzu/skills/`,
-`~/.namzu/skills/`).
+The compact form: a search field (*Filter your plugins*), the chips, the filter, **Add**, then
+**Active**, **Not active** and a folded **Built in · N**, and **Browse plugins**. A connector's row
+opens the tool servers (add, edit, sign in, remove) with **← Back to plugins**; a program's row opens
+its own screen, which is then the whole page. The Hooks rows stay under the list.
+
+## The rows the old page had
+
+A skill row used to be grouped by place and a plugin row by marketplace; the place is now in the
+second line (*Your own skills*, *This project*, *Built in*) and the marketplace in a plugin's. A
+plugin placed by hand is switched in the running conversation; one Namzu installed is switched in
+its saved record, with a confirmation on the way off. **Details** of a skill and of a plugin are
+unchanged and described below.
+
+### A skill's detail
 
 Pressing a row opens the skill. The header has **Try in chat** (a new conversation with
 `/<name> ` in the box, not sent), a menu and a switch. The switch writes `skills.disabled`, the
@@ -65,22 +101,9 @@ refused or cut, and the viewer says so. Escape goes back to the list.
 An engine that does not offer the catalog (an older program) is read through the installed-skills
 list: names and places only, no times, uses or Contents.
 
-### Connectors
+### A plugin's detail
 
-A table: **Connector | Type | Source | Status**. The rows are the open project's tool servers
-(which include the ones in your own settings), or your own servers alone when no project is open.
-**Type** is *Local* for a command and *Remote* for an address. **Source** says where it is set
-(*Your own settings*, *This project's settings*, *.mcp.json in this project*). **Status** is a tick
-for connected, **Approve** for a server waiting for approval (the same approval as Settings, Tools),
-**Failed** with the reason in its tooltip, or a dash. A row opens Settings, Tools, on the tool
-servers; **Add**, **Add custom connector**, opens a dialog (see below) when the engine reads your
-own servers, and otherwise the same place with the add form open.
-
-### Plugins
-
-**Installed**, with a count. A row shows the name, a version chip, an **Off** chip, `user` or
-`project · description` and the time of the manifest. The **⋯** menu holds **Turn off** or **Turn
-on**, and **Details**. A change needs a running conversation and is refused while it works; the page
+A change needs a running conversation and is refused while it works; the page
 says so in the words the old page used. The detail has **Overview** (description and the
 information: installation, version, author, status, whether it starts next time, a start-up
 error), **Skills** (each skill as `/name` with its description) and **Connectors** (the server
@@ -98,7 +121,7 @@ shape it expects, caps the counts and lengths and drops the rest.
 
 ## Adding, making and removing: the page
 
-- **Upload skill** replaces the list with a page (**← Your skills**, **Upload a skill**, *Add a
+- **Upload skill** replaces the list with a page (**← Plugins**, **Upload a skill**, *Add a
   skill to this computer.*). A drop zone (*Drag and drop skill files here, or browse. You can add
   several at once.*) with **browse** (the file dialog) and **Choose a folder**, the two help lines
   about `.md` and `.zip` or `.skill` files, **Where to save** (**Yours** or **This project**; the
@@ -137,7 +160,7 @@ shape it expects, caps the counts and lengths and drops the rest.
   approval. Toasts from this page show over it (the page used to hide the notice area with the
   conversation).
 - The two dialogs and the page follow the page's own parts; the end-to-end run
-  `e2e/ux-customize-actions.test.mjs` drives them with a test hook (`NAMZU_E2E_SKILL_PICK`, a JSON
+  `e2e/ux-plugins-actions.test.mjs` drives them with a test hook (`NAMZU_E2E_SKILL_PICK`, a JSON
   list of paths the file dialog would return, never read by a packaged app).
 
 ## Adding, making and removing skills (engine and app plumbing)
@@ -219,10 +242,10 @@ what it cannot serve.
 ## Marketplaces and plugins: the page
 
 Where the engine has the group `pluginsManage` (one that does not answers `marketplaces` with
-nothing, and the page then shows the old Plugins tab and **Create with Namzu** only):
+nothing, and the page then offers **Create plugin with Namzu** only):
 
-- **Add** on Plugins holds **Add marketplace**, **Upload plugin** and **Create with Namzu**.
-  *Create with Namzu* opens a new conversation with *Help me create a new Namzu plugin. Ask me what
+- **Add** holds **Add marketplace**, **Upload plugin** and **Create plugin with Namzu**.
+  *Create plugin with Namzu* opens a new conversation with *Help me create a new Namzu plugin. Ask me what
   it should do, put it in a new folder, check it with namzu plugin validate, and tell me how to try
   it with --plugin-dir.* in the box, unsent; the model writes files with its own tools and
   approvals and nothing is installed.
@@ -247,17 +270,10 @@ nothing, and the page then shows the old Plugins tab and **Create with Namzu** o
   marketplace first. A plugin whose catalog entry names a repository or an https archive is
   installed through the same consent card and digest, and an update of a plugin that kept its version
   while its files changed is refused with the command's sentence. A toast says
-  `Marketplace "team-tools" added (14 plugins).` and the page switches to **Discover**.
+  `Marketplace "team-tools" added (14 plugins).` and what it offers appears under **From your marketplaces**.
   *Keep up to date automatically* is not offered: the host method has no such option yet.
-- **Yours | Discover** appears beside the tabs once a marketplace exists. **Yours** is the installed
-  plugins, grouped by where each came from (**From team-tools**, **Uploaded**, and **Installed** for
-  a plugin placed by hand), then a small **Marketplaces** list (letter tile, name, `N installed`,
-  `N plugins · source · updated …`, menu **Update now** and **Remove**). **Discover** is a card grid
-  read from `namzu/marketplaces/available`: letter tile, name, two lines of description, `from
-  team-tools · 1.0.0` and a **+** named `Add <name>`; a plugin that is already installed shows a
-  check instead, and one that cannot be installed here shows the reason as the **+**'s tooltip. The
-  search field filters both views.
-- **The consent card** is what the **+** opens, and what **Upload plugin** shows after reading the
+- **From your marketplaces** and **Marketplaces**: the section of cards reads `namzu/marketplaces/available` (letter tile, name, two lines of description, `Plugin · team-tools · 1.0.0`); a plugin already installed is not offered again, and one that cannot be installed here does nothing when pressed. Under the sections, a small **Marketplaces** list (letter tile, name, `N installed`, `N plugins · source · updated …`, menu **Update now** and **Remove**). The search field and the chips filter the cards too (a card has no kind, so a chip other than All asks the words *skill* or *connector* of its name and description).
+- **The consent card** is what a card opens, and what **Upload plugin** shows after reading the
   file: **Install for** (**Yours** or **This project**; the second is off, with the reason, in a
   folder nobody trusted), the plugin's name and version, **This plugin adds** (skills, commands,
   agents, tools it may use), **Runs on this computer** (what the command-line preview lists, at full
@@ -271,7 +287,7 @@ nothing, and the page then shows the old Plugins tab and **Create with Namzu** o
   loading (needed for plugins to run)*. **Install** is the consent: it sends the digest of what was
   on screen to `namzu/plugins/install`, which refuses any other. A plugin already installed shows
   `"x" is already installed (version 1.0.0).` and **Install** stays off (use *Check for updates*).
-- **Upload plugin** is a page (**← Your plugins**, *Upload a plugin*): a notice, the drop zone
+- **Upload plugin** is a page (**← Plugins**, *Upload a plugin*): a notice, the drop zone
   (*Drag and drop a plugin file here, or browse.*), **Choose a folder**, the help about the manifest,
   **Install** (off until a file is read, with *Choose a file to continue.*) and **Cancel**. One
   plugin at a time. The file goes through `plugins/stage` (read aside, nothing installed) and then the
@@ -293,8 +309,8 @@ nothing, and the page then shows the old Plugins tab and **Create with Namzu** o
   marketplace.*) has **Also delete its saved data**, off. **Remove marketplace?** says how many
   installed plugins go with it and names them; their data is kept. Nothing leaves the page for the
   network except what the person asked for.
-- `e2e/ux-customize-plugins.test.mjs` drives all of it against a marketplace folder built on disk
-  (add it, Discover, install through the consent card, Yours, a version bump and the update, turn
-  off, remove, an uploaded zip, remove the marketplace, Create with Namzu). The test hook
+- `e2e/ux-plugins-marketplace.test.mjs` drives all of it against a marketplace folder built on disk
+  (add it, its cards, install through the consent card, Your plugins, a version bump and the update, turn
+  off, remove, an uploaded zip, remove the marketplace, Create plugin with Namzu). The test hook
   `NAMZU_E2E_PLUGIN_PICK` (a JSON list of paths the plugin file dialog would return) is never read
   by a packaged app.

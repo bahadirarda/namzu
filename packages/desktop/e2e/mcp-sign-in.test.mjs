@@ -92,7 +92,9 @@ test("authorizes a tool server from Settings and offers its tool on the next sen
 		await expect(page.getByText(/The connected tool .*calendar.* isn’t available/).first()).toBeVisible();
 		await page.getByRole("button", { name: "Settings", exact: true }).click();
 		await page.getByRole("navigation", { name: "Settings sections" })
-			.getByRole("button", { name: "Extensions", exact: true }).click();
+			.getByRole("button", { name: "Plugins", exact: true }).click();
+		// A connector's row opens the tool servers.
+		await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Open calendar", exact: true }).click();
 		const row = page.getByRole("list", { name: "Tool server list" }).getByRole("listitem").filter({ hasText: "calendar" });
 		await expect(row.getByText("Needs authorization", { exact: true })).toBeVisible();
 		await expect(row.getByRole("button", { name: "Test", exact: true })).toBeVisible();

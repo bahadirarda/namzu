@@ -52,12 +52,10 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await expect(page.getByText("Enter 1 or more.")).toBeVisible();
 		await shot(w, "agent");
 
-		await openSettings(w, "Extensions");
-		// The tool servers are read from the engine; a fresh project has none.
-		await expect(page.getByText("Tool servers", { exact: true })).toBeVisible({ timeout: T });
-		await expect(page.getByText("No tool servers are set up for this project.")).toBeVisible({
-			timeout: T,
-		});
+		await openSettings(w, "Plugins");
+		// The tool servers are read from the engine; a fresh project has none, so the list has no connector.
+		await expect(page.getByText(/^Built in · \d+$/)).toBeVisible({ timeout: T });
+		await expect(page.getByRole("heading", { name: "Not active" })).toHaveCount(0);
 		await shot(w, "tools");
 
 		await openSettings(w, "Projects");

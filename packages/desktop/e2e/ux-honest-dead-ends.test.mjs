@@ -57,7 +57,8 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 	assert.equal(await w.page.locator(".navigation-rail").count(), 0, "no rail while the sidebar is open");
 	// The Extensions button joins once the engine has said it offers extensions (navigation-rail.tsx).
 	await expect(nav.getByRole("button", { name: "Extensions" })).toBeVisible({ timeout: T });
-	assert.equal(await nav.getByRole("button").count(), 3, "Extensions, Customize and Settings: Home is the New conversation row");
+	assert.equal(await nav.getByRole("button").count(), 2, "Extensions and Settings: Home is the New conversation row, Plugins is a row under Scheduled");
+	await expect(w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true })).toBeVisible();
 	await expect(w.page.locator("aside.sidebar").getByRole("button", { name: "New conversation" }).first()).toBeVisible();
 	await shot(w, "foot");
 	// Collapsed, the rail is drawn as it always was.
@@ -66,15 +67,15 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 	await expect(nav.getByRole("button", { name: "New conversation" })).toBeVisible({ timeout: T });
 	await expect(nav.getByRole("button", { name: "Settings" })).toBeVisible();
 	await expect(nav.getByRole("button", { name: "Extensions" })).toBeVisible({ timeout: T });
-	for (const gone of ["Spaces", "Plugins"])
+	for (const gone of ["Spaces"])
 		assert.equal(await nav.getByRole("button", { name: gone }).count(), 0, `${gone} is not offered`);
 	// Scheduled is a page of its own now (Scheduled page, run now, pause, resume, delete), so the rail offers it.
-	// Everything the rail offers is a place that exists: search, Extensions, Scheduled, Customize and Settings.
+	// Everything the rail offers is a place that exists: search, Extensions, Scheduled, Plugins and Settings.
 	const offered = await nav.getByRole("button").evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()));
 	assert.deepEqual(
 		offered.sort(),
-		["Customize", "Extensions", "New conversation", "Scheduled", "Search", "Settings"].sort(),
-		"the rail offers New conversation, search, Extensions, Scheduled, Customize and Settings only",
+		["Plugins", "Extensions", "New conversation", "Scheduled", "Search", "Settings"].sort(),
+		"the rail offers New conversation, search, Extensions, Scheduled, Plugins and Settings only",
 	);
 	await shot(w, "rail");
 });
@@ -289,7 +290,9 @@ flow(
 		await openProject(w);
 		const open = async () => {
 			await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-			await w.page.getByRole("button", { name: "Extensions", exact: true }).click();
+			await w.page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Plugins", exact: true }).click();
+			// A connector's row opens the tool servers.
+			await w.page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Open tickets", exact: true }).click();
 		};
 		await open();
 		const list = w.page.getByRole("list", { name: "Tool server list" });

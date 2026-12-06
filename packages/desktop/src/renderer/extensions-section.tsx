@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
 	type ExtensionFailure,
 	type ExtensionRow,
@@ -34,6 +34,7 @@ import {
 	stateWord,
 } from './extensions-model.js'
 import {
+	ADD_EXTENSION_EVENT,
 	ask,
 	openExtensionPage,
 	refreshExtensions,
@@ -467,6 +468,7 @@ const NO_API: Api = {} as Api
 export function ExtensionsSection({
 	api,
 	embedded,
+	listless,
 }: {
 	api?: Api | undefined
 	/**
@@ -474,6 +476,8 @@ export function ExtensionsSection({
 	 * of its own instead of the page title. An open extension's screen always takes the whole page.
 	 */
 	embedded?: boolean
+	/** The list is drawn elsewhere (Settings, Plugins): only an open extension's screen and the file dialogs belong here. */
+	listless?: boolean
 }) {
 	const bridge = api ?? NO_API
 	const snap = useExtensionsSnapshot()
@@ -532,6 +536,13 @@ export function ExtensionsSection({
 			setAdding(false)
 		}
 	}
+	const addRef = useRef(add)
+	addRef.current = add
+	useEffect(() => {
+		const again = () => void addRef.current()
+		window.addEventListener(ADD_EXTENSION_EVENT, again)
+		return () => window.removeEventListener(ADD_EXTENSION_EVENT, again)
+	}, [])
 	const close = () => {
 		setPanel(undefined)
 		void refreshExtensions(bridge)
@@ -572,6 +583,15 @@ export function ExtensionsSection({
 						onClose={() => close()}
 					/>
 				)}
+				{panel?.kind === 'install' && (
+					<InstallDialog api={bridge} panel={panel} onClose={close} onNext={setPanel} />
+				)}
+			</>
+		)
+	if (listless)
+		return (
+			<>
+				<Failure failure={failure ?? snap.error} />
 				{panel?.kind === 'install' && (
 					<InstallDialog api={bridge} panel={panel} onClose={close} onNext={setPanel} />
 				)}

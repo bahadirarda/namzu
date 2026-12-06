@@ -14,11 +14,11 @@ describe('the sections of Settings', () => {
 				'appearance',
 				'capabilities',
 				'desktop',
-				'extensions',
 				'general',
 				'keyboard',
 				'models',
 				'notifications',
+				'plugins',
 				'privacy',
 				'projects',
 				'terminal',
@@ -33,6 +33,7 @@ describe('the sections of Settings', () => {
 			expect(resolveSettingsSection(section)).toEqual({ section })
 		expect(resolveSettingsSection('agent').section).toBe('your-namzu')
 		expect(resolveSettingsSection('tools').section).toBe('capabilities')
+		expect(resolveSettingsSection('extensions').section).toBe('plugins')
 		expect(resolveSettingsSection('telemetry').section).toBe('privacy')
 		expect(resolveSettingsSection('updates')).toEqual({ section: 'desktop', focusId: 'version' })
 		expect(resolveSettingsSection('speech')).toEqual({ section: 'desktop', focusId: 'voice' })

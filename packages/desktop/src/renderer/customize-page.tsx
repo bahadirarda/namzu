@@ -1,4 +1,3 @@
-import { Tabs } from '@base-ui/react/tabs'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { skillsDisabledValue } from '../shared/config-lists-values.js'
 import type { DesktopApi } from '../shared/protocol.js'
@@ -16,19 +15,10 @@ import {
 	CreateSkillDialog,
 	UploadSkillPage,
 } from './customize-actions.js'
-import { ConnectorsTable } from './customize-connectors.js'
-import {
-	type CustomizeTab,
-	type SkillRowModel,
-	type SkillSort,
-	connectorRows,
-	groupSkills,
-	withSwitchLocks,
-} from './customize-model.js'
-import { type AddMenuModel, CustomizeHeader, type MenuEntry } from './customize-parts.js'
+import { type SkillRowModel, connectorRows, withSwitchLocks } from './customize-model.js'
+import { EmptyState, type MenuEntry } from './customize-parts.js'
 import {
 	AddMarketplaceDialog,
-	DiscoverGrid,
 	InstallSheet,
 	MarketplacesList,
 	RemoveMarketplaceDialog,
@@ -36,27 +26,54 @@ import {
 	UpdateSheet,
 	UploadPluginPage,
 } from './customize-plugin-parts.js'
-import { TURN_OFF_BODY, installedFrom, turnOffTitle } from './customize-plugins-model.js'
+import {
+	TURN_OFF_BODY,
+	installedFrom,
+	turnOffTitle,
+	updateWords,
+} from './customize-plugins-model.js'
 import {
 	PluginDetail,
 	type PluginDetailTab,
 	type PluginRowActions,
-	PluginsEmpty,
-	PluginsList,
+	pluginEntries,
 } from './customize-plugins.js'
+import { SkillContents, SkillDetail, type SkillDetailTab, menuFor } from './customize-skills.js'
+import { ADD_EXTENSION_EVENT, selectExtension, useExtensionsSnapshot } from './extensions-store.js'
 import {
-	SkillContents,
-	SkillDetail,
-	type SkillDetailTab,
-	SkillsEmpty,
-	SkillsList,
-} from './customize-skills.js'
-import { FolderPlusIcon, MonitorIcon, PencilIcon, PlusIcon, UploadIcon } from './icons.js'
+	FolderPlusIcon,
+	MonitorIcon,
+	PencilIcon,
+	PlusIcon,
+	PuzzleIcon,
+	UploadIcon,
+} from './icons.js'
 import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
 import { NEW_PLUGIN_EVENT, PLUGINS_CHANGED_EVENT } from './plugin-create.js'
+import {
+	PluginCard,
+	PluginItem,
+	PluginsSection,
+	PluginsToolbar,
+	iconOfRow,
+	offerSource,
+} from './plugins-list.js'
+import {
+	PAGE_SECTION_TITLES,
+	type PageSectionId,
+	type PluginBadge,
+	type PluginFilter,
+	type PluginRow,
+	filterRows,
+	limited,
+	offerCards,
+	pageSections,
+	splitActive,
+	toRows,
+} from './plugins-view-model.js'
 import { SKILLS_CHANGED_EVENT } from './skill-create.js'
-import { foldedIncludes } from './text-fold.js'
+import { Button } from './ui/button.js'
 import { useConfigSettings } from './use-config-settings.js'
 import { useCustomizeSkills, useSkillFiles } from './use-customize-skills.js'
 import { useMarketplaces } from './use-marketplaces.js'
@@ -69,38 +86,56 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	api: DesktopApi
 	/** The open project, when it is trusted and ready; skills and servers are read for it. */
 	projectId?: string
-	tab: CustomizeTab
-	onTabChange: (tab: CustomizeTab) => void
+	/**
+	 * `page` is the full Plugins page: what you have, what your marketplaces offer, and what is
+	 * built in. `settings` is the compact list inside Settings, Plugins: what is on and what is off.
+	 */
+	mode?: 'page' | 'settings'
+	filter: PluginFilter
+	onFilterChange: (filter: PluginFilter) => void
 	onLoadPlugins: () => void
 	onChooseSpace: () => void
 	onCreateSkill: () => void
 	onTryInChat: (name: string) => void
-	/** Opens Settings on the tool servers, on the named one when there is one. */
+	/** Opens the connector's settings, on the named one when there is one. */
 	onOpenConnector: (name?: string) => void
 	onAddConnector: () => void
-	/** Given only where Record your screen is offered; the Skills Add menu then lists it. */
+	/** Opens the screen of a program added from a file; where the list is the page, Settings shows it. */
+	onOpenExtension?: () => void
+	/** Settings only: the link under the list that shows the full page. */
+	onBrowse?: () => void
+	/** Given only where Record your screen is offered; the Add menu then lists it. */
 	onRecordScreen?: () => void
 }
 
 const DAY_TICK = 60_000
 
-/** The one Customize page: Skills, Connectors and Plugins, each with a list and a detail. */
+/**
+ * The one Plugins page: plugins, your own skills, connectors and programs added from a file as one
+ * list with chips, a menu on each row and a detail for each. The same component draws Settings,
+ * Plugins in its compact mode, so the two cannot disagree.
+ */
 export function CustomizePage({
 	api,
 	projectId,
-	tab,
-	onTabChange,
+	mode = 'page',
+	filter,
+	onFilterChange,
 	onLoadPlugins,
 	onChooseSpace,
 	onCreateSkill,
 	onTryInChat,
 	onOpenConnector,
 	onAddConnector,
+	onOpenExtension,
+	onBrowse,
 	onRecordScreen,
 	...plugins
 }: CustomizePageProps) {
+	const settingsMode = mode === 'settings'
 	const [query, setQuery] = useState('')
-	const [sort, setSort] = useState<SkillSort>('name')
+	const [badge, setBadge] = useState<PluginBadge>()
+	const [expanded, setExpanded] = useState<PageSectionId>()
 	const [skillName, setSkillName] = useState<string>()
 	const [skillTab, setSkillTab] = useState<SkillDetailTab>('overview')
 	const [pluginKey, setPluginKey] = useState<string>()
@@ -113,7 +148,6 @@ export function CustomizePage({
 	const root = useRef<HTMLElement>(null)
 	const [upload, setUpload] = useState(false)
 	const [uploadPlugin, setUploadPlugin] = useState(false)
-	const [pluginView, setPluginView] = useState<'yours' | 'discover'>('yours')
 	// A skill just made is selected once the list has read it.
 	const [pendingSelect, setPendingSelect] = useState<string>()
 	const [dialog, setDialog] = useState<
@@ -140,14 +174,10 @@ export function CustomizePage({
 		setDialog(next)
 	}
 	const returnFocus = () => opener.current
-	// Another tab, another search: what was typed for one list means nothing in the next.
-	const change = (next: CustomizeTab) => {
-		setQuery('')
-		setSkillName(undefined)
-		setPluginKey(undefined)
-		setUpload(false)
-		setUploadPlugin(false)
-		onTabChange(next)
+	// Another chip is another view: a section opened in full belongs to the one it was opened on.
+	const changeFilter = (next: PluginFilter) => {
+		setExpanded(undefined)
+		onFilterChange(next)
 	}
 
 	// Skills
@@ -182,7 +212,6 @@ export function CustomizePage({
 	const { view, loading, disabled, scope } = plugins
 	const loaded = useRef<string | undefined>(undefined)
 	useEffect(() => {
-		if (tab !== 'plugins') return
 		if (disabled) {
 			loaded.current = undefined
 			return
@@ -191,9 +220,9 @@ export function CustomizePage({
 			loaded.current = scope
 			onLoadPlugins()
 		}
-	}, [tab, scope, disabled, onLoadPlugins])
+	}, [scope, disabled, onLoadPlugins])
 	// The marketplaces and what an installed plugin can be asked to do come from the engine; an older one has neither.
-	const markets = useMarketplaces(api, projectId, tab === 'plugins', pluginView === 'discover')
+	const markets = useMarketplaces(api, projectId, true, !settingsMode)
 	const pluginActions = usePluginActions(api, projectId, {
 		view,
 		change: inventory.change,
@@ -201,8 +230,6 @@ export function CustomizePage({
 	})
 	const canManagePlugins = markets.view !== undefined
 	const marketCount = markets.view?.marketplaces.length ?? 0
-	// Discover needs a marketplace to read; with none, the page is on Yours whatever was asked for.
-	const discovering = pluginView === 'discover' && marketCount > 0
 	useEffect(() => {
 		const again = () => {
 			if (!disabled) onLoadPlugins()
@@ -231,14 +258,15 @@ export function CustomizePage({
 		if (pluginKey && view && !loading && !plugin) setPluginKey(undefined)
 	}, [pluginKey, view, loading, plugin])
 
-	// Connectors
-	const servers = useMcpServers(api, tab === 'connectors' ? projectId : undefined)
-	const own = useUserMcpServers(tab === 'connectors' ? api : undefined, servers.reload)
-	const connectors = connectorRows(servers.view, own?.view?.servers).filter(
-		(row) => !query.trim() || foldedIncludes(`${row.name} ${row.type} ${row.source}`, query),
+	// Connectors and programs added from a file
+	const servers = useMcpServers(api, projectId)
+	const own = useUserMcpServers(api, servers.reload)
+	const connectors = useMemo(
+		() => connectorRows(servers.view, own?.view?.servers),
+		[servers.view, own?.view?.servers],
 	)
+	const extensions = useExtensionsSnapshot()
 
-	const searchLabel = `Search ${tab}`
 	// An engine that cannot stage or make skills hides the entries it cannot serve.
 	const canManage = Boolean(rows) && !skills.basic && skills.canManage && Boolean(api.stageSkills)
 	const changeSkill = api.changeSkill
@@ -249,19 +277,90 @@ export function CustomizePage({
 						openDialog({ change: { action, name: row.name, tier: row.tier } })
 				}
 			: undefined
-	const skillEntries: MenuEntry[] = [
-		...(canManage
-			? [
-					{ label: 'Upload skill', icon: UploadIcon, onSelect: () => setUpload(true) },
-					{ label: 'Create a skill', icon: PencilIcon, onSelect: () => openDialog('create') },
-				]
-			: []),
-		{ label: 'Create with Namzu', icon: PlusIcon, onSelect: onCreateSkill },
-		...(onRecordScreen
-			? [{ label: 'Record your screen', icon: MonitorIcon, onSelect: onRecordScreen }]
-			: []),
-	]
-	const pluginEntries: MenuEntry[] = [
+
+	// The one list every part of this page is drawn from.
+	const updates = useMemo(
+		() =>
+			new Set(
+				Object.entries(pluginActions.states)
+					.filter(([, state]) => state?.kind === 'available')
+					.map(([id]) => id),
+			),
+		[pluginActions.states],
+	)
+	const updateText = useMemo(() => {
+		const words = new Map<string, string>()
+		for (const [id, state] of Object.entries(pluginActions.states)) {
+			const text = updateWords(state)
+			if (text) words.set(id, text)
+		}
+		return words
+	}, [pluginActions.states])
+	const allRows = useMemo(
+		() =>
+			toRows({
+				plugins: disabled ? [] : (view?.plugins ?? []),
+				live: view?.live ?? false,
+				updates,
+				updateText,
+				skills: rows,
+				connectors,
+				extensions: extensions.supported === false ? [] : extensions.rows,
+			}),
+		[disabled, view, updates, updateText, rows, connectors, extensions.rows, extensions.supported],
+	)
+	const shown = filterRows(allRows, { filter, query, badge })
+	const searching = query.trim() !== '' || badge !== undefined
+
+	const openRow = (row: PluginRow) => {
+		const name = row.key.slice(row.key.indexOf(':') + 1)
+		if (row.kind === 'plugin') {
+			inventory.clearError()
+			setPluginTab('overview')
+			setPluginKey(name)
+		} else if (row.kind === 'skill') {
+			setSkillTab('overview')
+			setSkillName(name)
+		} else if (row.kind === 'connector') onOpenConnector(name)
+		else {
+			selectExtension(name)
+			onOpenExtension?.()
+		}
+	}
+	const menuOf = (row: PluginRow): MenuEntry[] => {
+		const name = row.key.slice(row.key.indexOf(':') + 1)
+		const details: MenuEntry = { label: 'Details', onSelect: () => openRow(row) }
+		if (row.kind === 'plugin') {
+			const entry = view?.plugins.find((item) => `${item.scope}:${item.name}` === name)
+			return entry && view
+				? pluginEntries(entry, view, inventory, rowActions, () => openRow(row))
+				: [details]
+		}
+		if (row.kind === 'skill') {
+			const entry = rows?.find((item) => item.name === name)
+			// The same menu a skill has always had: switch, Edit, Copy, Remove; a built-in one has none.
+			return entry
+				? menuFor(
+						entry,
+						(on) => void toggleSkill(entry, on),
+						canManage ? (target) => openDialog({ remove: target }) : undefined,
+						onChangeSkill,
+					)
+				: []
+		}
+		if (row.kind === 'connector') {
+			const entry = connectors.find((item) => item.name === name)
+			return [
+				...(entry?.status.kind === 'approve' && !servers.approving
+					? [{ label: 'Approve', onSelect: () => void servers.approve() }]
+					: []),
+				details,
+			]
+		}
+		return [details]
+	}
+
+	const addEntries: MenuEntry[] = [
 		...(canManagePlugins
 			? [
 					{
@@ -273,27 +372,35 @@ export function CustomizePage({
 				]
 			: []),
 		{
-			label: 'Create with Namzu',
+			label: 'Create plugin with Namzu',
 			icon: PlusIcon,
 			onSelect: () => window.dispatchEvent(new Event(NEW_PLUGIN_EVENT)),
 		},
+		...(canManage
+			? [
+					{ label: 'Upload skill', icon: UploadIcon, onSelect: () => setUpload(true) },
+					{ label: 'Create a skill', icon: PencilIcon, onSelect: () => openDialog('create') },
+				]
+			: []),
+		{ label: 'Create skill with Namzu', icon: PlusIcon, onSelect: onCreateSkill },
+		...(onRecordScreen
+			? [{ label: 'Record your screen', icon: MonitorIcon, onSelect: onRecordScreen }]
+			: []),
+		{
+			label: 'Add custom connector',
+			icon: PlusIcon,
+			onSelect: () => (own && !settingsMode ? openDialog('connector') : onAddConnector()),
+		},
+		...(settingsMode && api.extensionsAddFromFile
+			? [
+					{
+						label: 'Add a program from a file',
+						icon: PuzzleIcon,
+						onSelect: () => window.dispatchEvent(new Event(ADD_EXTENSION_EVENT)),
+					},
+				]
+			: []),
 	]
-	const add: AddMenuModel | undefined =
-		tab === 'skills'
-			? { items: skillEntries }
-			: tab === 'plugins'
-				? { items: pluginEntries }
-				: tab === 'connectors'
-					? {
-							items: [
-								{
-									label: 'Add custom connector',
-									icon: PlusIcon,
-									onSelect: () => (own ? openDialog('connector') : onAddConnector()),
-								},
-							],
-						}
-					: undefined
 	const removeSkill = async (row: SkillRowModel) => {
 		if (!api.removeSkill || (row.tier !== 'user' && row.tier !== 'project')) return
 		const answer = await api.removeSkill(row.name, row.tier, projectId)
@@ -305,7 +412,7 @@ export function CustomizePage({
 	}
 
 	const detail = (() => {
-		if (tab === 'skills' && skill)
+		if (skill)
 			return (
 				<SkillDetail
 					skill={skill}
@@ -335,7 +442,7 @@ export function CustomizePage({
 					}
 				/>
 			)
-		if (tab === 'plugins' && plugin && view)
+		if (plugin && view)
 			return (
 				<PluginDetail
 					plugin={plugin}
@@ -350,22 +457,6 @@ export function CustomizePage({
 			)
 		return undefined
 	})()
-
-	const shownPlugins = (view?.plugins ?? []).filter(
-		(entry) =>
-			!query.trim() || foldedIncludes(`${entry.name} ${entry.description} ${entry.version}`, query),
-	)
-	const orderedPlugins = useMemo(
-		() =>
-			[...shownPlugins].sort((a, b) =>
-				sort === 'updated'
-					? (b.updatedAt ? Date.parse(b.updatedAt) : 0) -
-							(a.updatedAt ? Date.parse(a.updatedAt) : 0) || a.name.localeCompare(b.name)
-					: a.name.localeCompare(b.name),
-			),
-		[shownPlugins, sort],
-	)
-	const groups = rows ? groupSkills(rows, { query, sort }) : []
 
 	const dialogs = (
 		<>
@@ -417,7 +508,6 @@ export function CustomizePage({
 					onClose={() => setDialog(undefined)}
 					onAdded={() => {
 						setDialog(undefined)
-						setPluginView('discover')
 					}}
 				/>
 			)}
@@ -501,16 +591,233 @@ export function CustomizePage({
 		</>
 	)
 
+	const updateRow = (row: PluginRow) => {
+		const name = row.key.slice(row.key.indexOf(':') + 1)
+		const entry = view?.plugins.find((item) => `${item.scope}:${item.name}` === name)
+		if (entry && rowActions) void rowActions.actions.update(entry)
+	}
+	const item = (row: PluginRow) => (
+		<PluginItem
+			key={row.key}
+			row={row}
+			onOpen={openRow}
+			menu={menuOf(row)}
+			onUpdate={row.kind === 'plugin' && rowActions ? updateRow : undefined}
+		/>
+	)
+	const card = (row: PluginRow) => (
+		<PluginCard
+			key={row.key}
+			name={row.name}
+			description={row.description}
+			source={`${row.origin === 'Built in' ? 'Built in · ' : ''}${row.kind === 'skill' ? 'Skill' : row.kind === 'plugin' ? 'Plugin' : row.kind === 'connector' ? 'Connector' : 'Extension'}${row.origin !== 'Built in' ? ` · ${row.origin}` : ''}`}
+			icon={iconOfRow(row)}
+			onClick={() => openRow(row)}
+		/>
+	)
+
+	const notes = (
+		<>
+			{/* The engine's note about an empty list is stale once a plugin is drawn. */}
+			{view?.notice && view.plugins.length === 0 && <p className="customize-note">{view.notice}</p>}
+			{disabled && (
+				<p className="customize-note">Open a trusted project to see its installed plugins.</p>
+			)}
+			{view && !view.live && !view.notice && !disabled && (
+				<p className="customize-note">Open a conversation to enable or disable plugins.</p>
+			)}
+			{view?.live && !view.canChange && (
+				<p className="customize-note">Finish the active work before changing plugins.</p>
+			)}
+			{inventory.error && (
+				<p className="customize-error" role="alert">
+					{inventory.error}
+				</p>
+			)}
+			{skills.error && !rows && <p className="customize-error">{skills.error}</p>}
+			{servers.error && <p className="customize-error">{servers.error}</p>}
+		</>
+	)
+
+	const empty = (
+		<EmptyState
+			action={
+				disabled ? (
+					<Button variant="outline" size="sm" onClick={onChooseSpace}>
+						Choose a space
+					</Button>
+				) : (
+					<div className="customize-empty-actions">
+						{canManagePlugins && (
+							<Button variant="outline" size="sm" onClick={() => openDialog('marketplace')}>
+								Add marketplace
+							</Button>
+						)}
+						{canManagePlugins && (
+							<Button variant="outline" size="sm" onClick={() => setUploadPlugin(true)}>
+								Upload plugin
+							</Button>
+						)}
+					</div>
+				)
+			}
+		>
+			{searching ? 'No plugins match your filters.' : 'Add your first plugins.'}
+		</EmptyState>
+	)
+
+	const settingsBody = (() => {
+		const { active, inactive } = splitActive(shown.filter((row) => row.badge !== 'built-in'))
+		const builtIn = shown.filter((row) => row.badge === 'built-in')
+		return (
+			<>
+				{active.length > 0 && (
+					<PluginsSection id="active" title="Active" count={active.length}>
+						<ul className="plugins-list">{active.map(item)}</ul>
+					</PluginsSection>
+				)}
+				{inactive.length > 0 && (
+					<PluginsSection id="inactive" title="Not active" count={inactive.length}>
+						<ul className="plugins-list">{inactive.map(item)}</ul>
+					</PluginsSection>
+				)}
+				{builtIn.length > 0 && (
+					<details className="plugins-built-in">
+						<summary>Built in · {builtIn.length}</summary>
+						<ul className="plugins-list">{builtIn.map(item)}</ul>
+					</details>
+				)}
+				{active.length + inactive.length + builtIn.length === 0 && empty}
+				{onBrowse && (
+					<button type="button" className="plugins-browse" onClick={onBrowse}>
+						Browse plugins
+					</button>
+				)}
+			</>
+		)
+	})()
+
+	const pageBody = (() => {
+		const sections = pageSections(shown)
+		const offers = offerCards(markets.available, query, filter)
+		const mostUsed = sections.mostUsed
+		const offerGrid = (all: boolean) => (
+			<ul className="plugins-grid">
+				{limited(offers, all).map((offer) => (
+					<PluginCard
+						key={offer.key}
+						letter
+						name={offer.plugin.name}
+						description={offer.plugin.description ?? ''}
+						source={offerSource(offer)}
+						onClick={() =>
+							offer.plugin.installable &&
+							openDialog({ install: { id: offer.plugin.id, name: offer.plugin.name } })
+						}
+					/>
+				))}
+			</ul>
+		)
+		const yoursList = (all: boolean) => (
+			<ul className="plugins-list">{limited(sections.yours, all).map(item)}</ul>
+		)
+		const usedGrid = (all: boolean) => (
+			<ul className="plugins-grid">{limited(mostUsed.rows, all).map(card)}</ul>
+		)
+		const show = (id: PageSectionId) => () => setExpanded(id)
+		if (expanded) {
+			const body =
+				expanded === 'yours'
+					? yoursList(true)
+					: expanded === 'marketplaces'
+						? offerGrid(true)
+						: usedGrid(true)
+			return (
+				<>
+					<button
+						type="button"
+						className="customize-back plugins-back"
+						onClick={() => setExpanded(undefined)}
+					>
+						<span aria-hidden="true">←</span>
+						Back to plugins
+					</button>
+					<PluginsSection id={expanded} title={PAGE_SECTION_TITLES[expanded]} count={0}>
+						{body}
+					</PluginsSection>
+				</>
+			)
+		}
+		return (
+			<>
+				<PluginsSection
+					id="yours"
+					title={PAGE_SECTION_TITLES.yours}
+					count={sections.yours.length}
+					onShowAll={sections.yours.length > 6 ? show('yours') : undefined}
+				>
+					{sections.yours.length > 0 ? yoursList(false) : empty}
+				</PluginsSection>
+				<PluginsSection
+					id="marketplaces"
+					title={PAGE_SECTION_TITLES.marketplaces}
+					count={offers.length}
+					onShowAll={offers.length > 6 ? show('marketplaces') : undefined}
+				>
+					{offers.length > 0 ? (
+						offerGrid(false)
+					) : marketCount === 0 && canManagePlugins ? (
+						<EmptyState
+							action={
+								<Button variant="outline" size="sm" onClick={() => openDialog('marketplace')}>
+									Add marketplace
+								</Button>
+							}
+						>
+							Add a marketplace to find plugins.
+						</EmptyState>
+					) : (
+						<p className="customize-muted">
+							{searching
+								? 'No plugins in your marketplaces match.'
+								: 'Nothing new in your marketplaces.'}
+						</p>
+					)}
+				</PluginsSection>
+				{mostUsed.rows.length > 0 && (
+					<PluginsSection
+						id={mostUsed.id}
+						title={PAGE_SECTION_TITLES[mostUsed.id]}
+						count={mostUsed.rows.length}
+						onShowAll={mostUsed.rows.length > 6 ? show(mostUsed.id) : undefined}
+					>
+						{usedGrid(false)}
+					</PluginsSection>
+				)}
+				{markets.view && marketCount > 0 && !searching && (
+					<MarketplacesList
+						view={markets.view}
+						now={now}
+						updating={pluginActions.updatingMarket}
+						onUpdate={(name) => void pluginActions.updateMarket(name)}
+						onRemove={(name) => openDialog({ removeMarketplace: name })}
+					/>
+				)}
+			</>
+		)
+	})()
+
 	return (
 		<section
 			ref={root}
 			id="customize-content"
-			className="customize-page"
-			aria-label="Customize"
+			className="customize-page plugins-page"
+			data-mode={mode}
+			aria-label="Plugins"
 			tabIndex={-1}
 		>
 			<div className="customize-content">
-				{tab === 'skills' && upload ? (
+				{upload ? (
 					<UploadSkillPage
 						api={api}
 						projectId={projectId}
@@ -520,7 +827,7 @@ export function CustomizePage({
 							skills.reload()
 						}}
 					/>
-				) : tab === 'plugins' && uploadPlugin ? (
+				) : uploadPlugin ? (
 					<UploadPluginPage
 						api={api}
 						projectId={projectId}
@@ -530,132 +837,21 @@ export function CustomizePage({
 				) : (
 					(detail ?? (
 						<>
-							<h1 className="customize-title">Customize</h1>
-							<Tabs.Root value={tab} onValueChange={(value) => change(value as CustomizeTab)}>
-								<CustomizeHeader
-									tab={tab}
-									onTab={change}
-									query={query}
-									onQuery={setQuery}
-									sort={sort}
-									onSort={setSort}
-									add={add}
-									searchLabel={searchLabel}
-									beside={
-										tab === 'plugins' && marketCount > 0 ? (
-											<fieldset className="customize-tabs customize-view" aria-label="Plugins view">
-												{(['yours', 'discover'] as const).map((id) => (
-													<button
-														key={id}
-														type="button"
-														className="customize-tab"
-														data-active={(id === 'discover') === discovering || undefined}
-														aria-pressed={(id === 'discover') === discovering}
-														onClick={() => setPluginView(id)}
-													>
-														{id === 'yours' ? 'Yours' : 'Discover'}
-													</button>
-												))}
-											</fieldset>
-										) : undefined
-									}
-								/>
-								<Tabs.Panel value="skills" className="customize-panel">
-									{skills.error && !rows && <p className="customize-error">{skills.error}</p>}
-									{!rows && !skills.error && <p className="customize-muted">Reading the skills…</p>}
-									{rows && groups.length > 0 && (
-										<SkillsList
-											groups={groups}
-											now={now}
-											onOpen={(name) => {
-												setSkillTab('overview')
-												setSkillName(name)
-											}}
-											onToggle={(row, on) => void toggleSkill(row, on)}
-											onRemove={canManage ? (row) => openDialog({ remove: row }) : undefined}
-											onChange={onChangeSkill}
-										/>
-									)}
-									{rows && groups.length === 0 && (
-										<SkillsEmpty onCreate={onCreateSkill} searching={query.trim() !== ''} />
-									)}
-								</Tabs.Panel>
-								<Tabs.Panel value="connectors" className="customize-panel">
-									{servers.error && <p className="customize-error">{servers.error}</p>}
-									<ConnectorsTable
-										rows={connectors}
-										approving={servers.approving}
-										onOpen={onOpenConnector}
-										onApprove={() => void servers.approve()}
-										onAdd={onAddConnector}
-										searching={query.trim() !== ''}
-									/>
-								</Tabs.Panel>
-								<Tabs.Panel value="plugins" className="customize-panel">
-									{view?.notice && <p className="customize-note">{view.notice}</p>}
-									{view && !view.live && !view.notice && !disabled && (
-										<p className="customize-note">
-											Open a conversation to enable or disable plugins.
-										</p>
-									)}
-									{view?.live && !view.canChange && (
-										<p className="customize-note">
-											Finish the active work before changing plugins.
-										</p>
-									)}
-									{inventory.error && (
-										<p className="customize-error" role="alert">
-											{inventory.error}
-										</p>
-									)}
-									{discovering && markets.view ? (
-										<DiscoverGrid
-											view={markets.view}
-											available={markets.available}
-											query={query}
-											onAdd={(entry) => openDialog({ install: { id: entry.id, name: entry.name } })}
-										/>
-									) : (
-										<>
-											{!disabled && view && orderedPlugins.length > 0 ? (
-												<PluginsList
-													plugins={orderedPlugins}
-													view={view}
-													inventory={inventory}
-													now={now}
-													row={rowActions}
-													onOpen={(entry: ComposerPlugin) => {
-														inventory.clearError()
-														setPluginTab('overview')
-														setPluginKey(`${entry.scope}:${entry.name}`)
-													}}
-												/>
-											) : !loading && (disabled || view) ? (
-												<PluginsEmpty
-													searching={query.trim() !== ''}
-													disabled={Boolean(disabled)}
-													onChooseSpace={onChooseSpace}
-													onAddMarketplace={
-														canManagePlugins ? () => openDialog('marketplace') : undefined
-													}
-													onUpload={canManagePlugins ? () => setUploadPlugin(true) : undefined}
-												/>
-											) : (
-												<p className="customize-muted">Loading plugins…</p>
-											)}
-											{markets.view && marketCount > 0 && query.trim() === '' && (
-												<MarketplacesList
-													view={markets.view}
-													now={now}
-													updating={pluginActions.updatingMarket}
-													onUpdate={(name) => void pluginActions.updateMarket(name)}
-													onRemove={(name) => openDialog({ removeMarketplace: name })}
-												/>
-											)}
-										</>
-									)}
-								</Tabs.Panel>
-							</Tabs.Root>
+							{!settingsMode && <h1 className="customize-title">Plugins</h1>}
+							<PluginsToolbar
+								query={query}
+								onQuery={setQuery}
+								filter={filter}
+								onFilter={changeFilter}
+								badge={badge}
+								onBadge={setBadge}
+								add={{ items: addEntries }}
+								placeholder={settingsMode ? 'Filter your plugins' : 'Search'}
+								searchLabel="Search plugins"
+							/>
+							{notes}
+							{!rows && !skills.error && <p className="customize-muted">Reading the plugins…</p>}
+							{(rows || skills.error) && (settingsMode ? settingsBody : pageBody)}
 						</>
 					))
 				)}

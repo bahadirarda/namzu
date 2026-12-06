@@ -146,7 +146,7 @@ a border on the extension's own entries and chips; text colour stays Namzu's.
 - A **chip** is `{ id, states, opens? }`. Every sentence a chip can show is declared in
   `states` (`{ label, tone, icon?, showCount? }`); the process reports only a state id, never
   text. `opens` names a page of this extension. Desktop draws a chip only as the extension's state
-  word in its row and on its screen in Settings, Extensions (while it runs); it is never drawn in the
+  word in its row and on its screen in Settings, Plugins (while it runs); it is never drawn in the
   window's title band or on Namzu's tray icon.
 - **Actions** (`contributes.endpoint.actions`, protocol `/2`) are the only calls a page can make
   that change anything: `{ id, paramsSchema, schema, maxBytes, purpose, changes, needsGesture? }`

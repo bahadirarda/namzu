@@ -1,7 +1,7 @@
-// The Customize page's actions against the real Electron app and the real CLI host: Upload skill,
+// The Plugins page's actions against the real Electron app and the real CLI host: Upload skill,
 // Create, Copy, Edit and Remove skill, and Add custom connector.
-// Pictures go to $NAMZU_UX_OUT (default research/ux-customize-actions/), at 1440x960 and 900x900, in both themes.
-// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-customize-actions.test.mjs
+// Pictures go to $NAMZU_UX_OUT (default research/ux-plugins-actions/), at 1440x960 and 900x900, in both themes.
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-plugins-actions.test.mjs
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot } from "./harness.mjs";
 
 const T = 60000;
-const OUT = pictureDir(process.env.NAMZU_UX_OUT, resolve(repoRoot, "research/ux-customize-actions"));
+const OUT = pictureDir(process.env.NAMZU_UX_OUT, resolve(repoRoot, "research/ux-plugins-actions"));
 const SIZES = [
 	{ name: "1440", width: 1440, height: 960 },
 	{ name: "900", width: 900, height: 900 },
@@ -137,12 +137,12 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		await launch(world);
 		const w = world;
 		await openProject(w);
-		await nav(w).getByRole("button", { name: "Customize" }).click();
-		await expect(page(w).getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
+		await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
+		await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 
 		// The Add menu on Skills: the three ways, and no screen recorder.
 		await page(w).getByRole("button", { name: "Add", exact: true }).click();
-		for (const name of ["Upload skill", "Create a skill", "Create with Namzu"])
+		for (const name of ["Upload skill", "Create a skill", "Create skill with Namzu"])
 			await expect(w.page.getByRole("menuitem", { name })).toBeVisible({ timeout: T });
 		assert.equal(await w.page.getByRole("menuitem", { name: "Record your screen" }).count(), 0);
 		await shoot(w, "1-skills-add-menu");
@@ -168,7 +168,7 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		await page(w).getByRole("button", { name: "Upload", exact: true }).click();
 		await expect(w.page.getByText("Added 2 skills. They are available from your next message.")).toBeVisible({ timeout: T });
 		await shoot(w, "3b-upload-toast", { toast: true });
-		await expect(page(w).getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
+		await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 		await expect(page(w).getByRole("button", { name: "Open trip-helper" })).toBeVisible({ timeout: T });
 		await expect(page(w).getByRole("button", { name: "Open pack-runner" })).toBeVisible({ timeout: T });
 		assert.ok(existsSync(join(w.home, "skills", "trip-helper", "SKILL.md")), "the skill file is on disk");
@@ -193,7 +193,7 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		const made = join(w.home, "skills", "weekly-status-report", "SKILL.md");
 		assert.ok(existsSync(made), "the new skill is on disk");
 		assert.match(readFileSync(made, "utf8"), /Summarize my recent work/);
-		await page(w).getByRole("button", { name: "Your skills" }).click();
+		await page(w).getByRole("button", { name: "Plugins", exact: true }).click();
 		await expect(page(w).getByRole("button", { name: "Open weekly-status-report" })).toBeVisible({ timeout: T });
 
 		// Copy from the row, then edit the copy from its detail view.
@@ -218,16 +218,18 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		await expect(edit).toHaveCount(0);
 		assert.equal(readFileSync(made, "utf8"), original);
 		assert.equal(readFileSync(join(w.home, "skills", "weekly-status-copy", "SKILL.md"), "utf8"), translated);
-		await page(w).getByRole("button", { name: "Your skills" }).click();
+		await page(w).getByRole("button", { name: "Plugins", exact: true }).click();
 
 		// CSS positions the columns by their rendered widths, including fallback glyphs.
-		const copied = page(w).locator(".customize-row").filter({ hasText: "Haftalık özet 🌿 東京" });
-		const source = page(w).locator(".customize-row").filter({ hasText: "weekly-status-report" });
+		// The page draws six rows and Show all; the search brings the two this step compares up.
+		await page(w).getByRole("searchbox", { name: "Search plugins" }).fill("weekly-status");
+		const copied = page(w).locator(".plugins-item").filter({ hasText: "Haftalık özet 🌿 東京" });
+		const source = page(w).locator(".plugins-item").filter({ hasText: "weekly-status-report" });
 		for (const { width, height } of SIZES) {
 			await resize(w, width, height);
 			await w.page.waitForFunction((expected) => window.innerWidth === expected, width);
 			await expect(copied).toBeVisible();
-			for (const column of [".customize-row-copy", ".customize-row-time", ".customize-more"]) {
+			for (const column of [".customize-row-copy", ".customize-more"]) {
 				const copyColumn = await copied.locator(column).boundingBox();
 				const sourceColumn = await source.locator(column).boundingBox();
 				assert.ok(Math.abs(copyColumn.x - sourceColumn.x) <= 1, `${column} aligns at ${width}px`);
@@ -244,6 +246,7 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		}
 
 		// Remove a skill of your own through the confirm; the copy stays in the backups.
+		await page(w).getByRole("searchbox", { name: "Search plugins" }).fill("trip-helper");
 		await page(w).getByRole("button", { name: "Actions for trip-helper" }).click();
 		await expect(w.page.getByRole("menuitem", { name: "Remove" })).toBeVisible();
 		await shoot(w, "6-skill-row-menu");
@@ -257,11 +260,11 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		assert.ok(!existsSync(join(w.home, "skills", "trip-helper")), "the skill folder is gone");
 		const backups = find(w.home, "trip-helper").filter((path) => !path.includes(`${join(w.home, "skills")}/`));
 		assert.ok(backups.length > 0, `a backup copy exists (looked under ${w.home})`);
+		await page(w).getByRole("searchbox", { name: "Search plugins" }).fill("weekly-status-report");
 		// A built-in skill has no Remove.
 		await page(w).getByRole("button", { name: "Open weekly-status-report" }).waitFor({ timeout: T });
 
 		// Add custom connector: a name, an https address and a header reference.
-		await page(w).getByRole("tab", { name: "Connectors" }).click();
 		await page(w).getByRole("button", { name: "Add", exact: true }).click();
 		await expect(w.page.getByRole("menuitem", { name: "Add custom connector" })).toBeVisible({ timeout: T });
 		await w.page.getByRole("menuitem", { name: "Add custom connector" }).click();
@@ -275,9 +278,10 @@ test("Customize actions: upload, create, copy, edit and remove a skill and add a
 		await connector.getByLabel("Header value").fill("Bearer ${EXAMPLE_TOKEN}");
 		await shoot(w, "9-connector-filled");
 		await connector.getByRole("button", { name: "Save", exact: true }).click();
-		const row = page(w).getByRole("row", { name: /tickets-remote/ });
+		// Connectors come after plugins and skills on the page; the search brings the new one up.
+		await page(w).getByRole("searchbox", { name: "Search plugins" }).fill("tickets-remote");
+		const row = page(w).locator(".plugins-item", { hasText: "tickets-remote" });
 		await expect(row).toBeVisible({ timeout: T });
-		await expect(row).toContainText("Remote");
 		// It is the person's own entry, so nothing waits for an approval: the row says where it is set.
 		await expect(row).toContainText("Your own settings");
 		await expect(w.page.getByText("Added tickets-remote. It loads in new conversations.")).toBeVisible({ timeout: T });

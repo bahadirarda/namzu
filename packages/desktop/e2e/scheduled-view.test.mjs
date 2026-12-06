@@ -140,9 +140,9 @@ test("before: the app without the Scheduled screen, with a fixture home of five 
 	try {
 		await launch(world);
 		await openProject(world);
-		await expect(world.page.getByRole("button", { name: "Customize" }).first()).toBeVisible({ timeout: T });
+		await expect(world.page.getByRole("button", { name: "Plugins", exact: true }).first()).toBeVisible({ timeout: T });
 		await shootAll(world, "home");
-		await world.page.getByRole("button", { name: "Customize" }).first().click();
+		await world.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
 		await shootAll(world, "customize");
 		failed = false;
 	} finally {

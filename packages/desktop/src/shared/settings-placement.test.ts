@@ -99,7 +99,7 @@ describe('the pages', () => {
 		expect(at('limits.maxResponseTokens')).toMatchObject({ section: 'models' })
 		expect(at('promptHistory')).toMatchObject({ section: 'privacy', heading: 'History' })
 		expect(at('telemetry.otlp.endpoint')).toMatchObject({ section: 'privacy', heading: 'Traces' })
-		expect(at('skills.builtin')).toMatchObject({ section: 'extensions', heading: 'Skills' })
+		expect(at('skills.builtin')).toMatchObject({ section: 'plugins', heading: 'Skills' })
 		expect(at('network.enabled')).toMatchObject({
 			section: 'capabilities',
 			heading: 'Your Namzu network',

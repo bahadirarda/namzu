@@ -9,18 +9,7 @@ import { foldedIncludes } from './text-fold.js'
  * engine call, so the rules can be tested alone.
  */
 
-export type CustomizeTab = 'skills' | 'connectors' | 'plugins'
-export const CUSTOMIZE_TABS: readonly { id: CustomizeTab; label: string }[] = [
-	{ id: 'skills', label: 'Skills' },
-	{ id: 'connectors', label: 'Connectors' },
-	{ id: 'plugins', label: 'Plugins' },
-]
-
 export type SkillSort = 'name' | 'updated'
-export const SKILL_SORTS: readonly { id: SkillSort; label: string }[] = [
-	{ id: 'name', label: 'Name' },
-	{ id: 'updated', label: 'Last updated' },
-]
 
 /** One skill as a row: the catalog entry, or, from an engine without a catalog, a name and a place. */
 export interface SkillRowModel extends SkillCatalogEntryView {
@@ -295,6 +284,8 @@ export interface ConnectorRowModel {
 	status: ConnectorStatus
 	/** What the row says to a screen reader and in its tooltip. */
 	title: string
+	/** The plugin that brought the server, when one did; such a server belongs to that plugin's row. */
+	plugin?: string
 }
 
 const SOURCE: Record<McpServerView['origin'], string> = {
@@ -331,6 +322,7 @@ export function connectorRow(server: McpServerView): ConnectorRowModel {
 			(status.kind === 'failed' || status.kind === 'setup') && status.reason
 				? `${server.name}: ${status.reason}`
 				: server.name,
+		...(server.origin === 'plugin' && server.plugin ? { plugin: server.plugin } : {}),
 	}
 }
 
