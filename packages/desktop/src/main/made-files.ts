@@ -152,7 +152,9 @@ export function madeBetween(before: FolderSnapshot, after: FolderSnapshot): Made
 }
 
 const MAX_REPORTED = 24
-const ABSOLUTE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|*?:;,()[\]{}]+/g
+// Not preceded by a name character, a dot or a colon, so a URL ("https://host/a.pdf") or a relative
+// path ("./a/b.xlsx") is not read as an absolute one; a network share is dropped below.
+const ABSOLUTE = /(?<![\w:./\\~-])(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|*?:;,()[\]{}]+/g
 const BARE_NAME = /[\w.-]+\.[A-Za-z0-9]{2,5}\b/g
 
 /**
@@ -167,6 +169,8 @@ export function reportedCandidates(texts: readonly string[]): string[] {
 	for (const text of texts) {
 		for (const match of text.match(ABSOLUTE) ?? []) {
 			const path = match.replace(/[.\\/]+$/, '')
+			// A network share (`//host/x`) is never looked at: a lookup would reach out to that machine.
+			if (/^[\\/]{2}/.test(path)) continue
 			if (isMadeFileKind(path)) files.add(path)
 			else folders.add(path)
 			const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))

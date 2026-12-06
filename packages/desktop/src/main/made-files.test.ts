@@ -101,6 +101,14 @@ describe('files a command names', () => {
 		const found = reportedCandidates(['saved C:\\Users\\a\\Temp\\n\\sample.xlsx'])
 		expect(found).toEqual(['C:\\Users\\a\\Temp\\n\\sample.xlsx'])
 	})
+	it('does not read a URL, a relative path or a network share as a place on disk', () => {
+		expect(
+			reportedCandidates([
+				'fetched https://example.com/files/a.pdf and ./out/b.xlsx and //host/share/c.docx',
+				'\\\\host\\share\\d.xlsx',
+			]),
+		).toEqual([])
+	})
 	it('is bounded', () => {
 		const text = Array.from({ length: 200 }, (_, i) => `/tmp/a/f${i}.png`).join(' ')
 		expect(reportedCandidates([text]).length).toBeLessThanOrEqual(24)
