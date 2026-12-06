@@ -398,6 +398,17 @@ fn a_staged_layout_is_swapped_in_and_the_old_copy_becomes_the_previous_version()
 }
 
 #[test]
+fn the_first_start_after_the_bridge_is_a_trial_that_rolls_back_to_the_converted_copy() {
+    let (mut fs, mut h) = (layout_tree(), layout_host());
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated, "{:?}", h.log);
+    let current = fs.read_to_string("/p/Namzu/current.json").unwrap();
+    assert!(current.contains("\"state\": \"trial\""), "{current}");
+    assert!(current.contains("\"trialSince\""), "{current}");
+    assert!(current.contains("\"previous\": \"1.9.0\""), "{current}");
+}
+
+#[test]
 fn a_layout_whose_app_does_not_stay_up_is_rolled_back() {
     let (mut fs, mut h) = (layout_tree(), layout_host());
     h.second_copy = None;

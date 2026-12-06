@@ -24,6 +24,8 @@ export interface CurrentFile {
 	failures: number
 	paused?: string
 	launcherVersion?: string
+	/** The trial's app ended normally before it was marked good: not a failed start. */
+	quitClean?: boolean
 }
 
 export const launcherName = 'Namzu.exe'
@@ -87,6 +89,7 @@ export function parseCurrentFile(text: string): CurrentFile | undefined {
 		failures: (raw.failures as number | undefined) ?? 0,
 		...(paused === undefined ? {} : { paused }),
 		...(typeof raw.launcherVersion === 'string' ? { launcherVersion: raw.launcherVersion } : {}),
+		...(raw.quitClean === true ? { quitClean: true } : {}),
 	}
 }
 

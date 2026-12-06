@@ -96,6 +96,14 @@ fn transition_vectors() {
             want => assert_eq!(got, Some(file(want)), "{name}"),
         }
     }
+    for case in list(&v, "quit_clean") {
+        let name = s(&case["name"]);
+        let got = machine::quit_clean(&file(&case["file"]), s(&case["version"]));
+        match &case["file_after"] {
+            Value::Null => assert!(got.is_none(), "{name}"),
+            want => assert_eq!(got, Some(file(want)), "{name}"),
+        }
+    }
     for case in list(&v, "recover") {
         let name = s(&case["name"]);
         let got = machine::recover(&strings(&case["present"])).map(|f| f.current);
@@ -162,6 +170,8 @@ fn args_vectors() {
         match (got, want) {
             (Command::Selftest, Value::String(w)) => assert_eq!(w, "selftest"),
             (Command::MarkGood { version }, w) => assert_eq!(version, s(&w["markGood"])),
+            (Command::QuitClean { version }, w) => assert_eq!(version, s(&w["quitClean"])),
+            (Command::Daemon { pass }, w) => assert_eq!(pass, strings(&w["daemon"]["pass"])),
             (Command::Run { wait_pid, pass }, w) => {
                 assert_eq!(
                     wait_pid.map(u64::from),

@@ -67,6 +67,18 @@ fn main() -> ExitCode {
             let code = launch::mark_good(&mut fs, &mut host, &install_text, &version);
             ExitCode::from(code as u8)
         }
+        Command::QuitClean { version } => {
+            let code = launch::quit_clean(&mut fs, &mut host, &install_text, &version);
+            ExitCode::from(code as u8)
+        }
+        Command::Daemon { pass } => {
+            // The task waits for the daemon, so the install lock is let go first: a restart or
+            // another start must not wait three seconds behind a process that never ends.
+            drop(_lock);
+            let code = launch::daemon(&mut fs, &mut host, &install_text, &pass);
+            // The exit code is the daemon's own, whole: a Windows code does not fit a byte.
+            std::process::exit(code)
+        }
         Command::Selftest => ExitCode::SUCCESS,
     }
 }

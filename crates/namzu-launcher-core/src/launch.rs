@@ -32,6 +32,8 @@ pub trait Host {
     }
     /// Starts a program detached, with this working folder and these arguments.
     fn spawn(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<(), String>;
+    /// Starts a program attached, waits for it to end and returns its exit code.
+    fn run_attached(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<i32, String>;
     /// Appends one line to the launcher's log.
     fn log(&mut self, line: &str);
 }
@@ -300,6 +302,73 @@ pub fn mark_good(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, version: &
                 host,
                 "mark-good-ignored",
                 json!({ "version": version, "why": "not-in-trial" }),
+            );
+            1
+        }
+    }
+}
+
+/// The app's `--launcher-quit-clean`: the app of this version's trial ended normally before it was
+/// marked good. Exit 0 when the file now says so, 1 when it does not apply.
+pub fn quit_clean(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, version: &str) -> i32 {
+    let Some(Ok(file)) = current::read(fs, install) else {
+        event(
+            host,
+            "quit-clean-ignored",
+            json!({ "version": version, "why": "no-file" }),
+        );
+        return 1;
+    };
+    match machine::quit_clean(&file, version) {
+        Some(next) => {
+            let ok = write_file(fs, host, install, &next);
+            event(host, "quit-clean", json!({ "version": version }));
+            if ok { 0 } else { 1 }
+        }
+        None => {
+            event(
+                host,
+                "quit-clean-ignored",
+                json!({ "version": version, "why": "not-in-trial" }),
+            );
+            1
+        }
+    }
+}
+
+/// The schedule service's task through the launcher: the version `current.json` names (or, when
+/// that folder is gone or the file is unreadable, the newest one on disk) is run attached with
+/// `pass`, and its exit code is the result. Nothing is written: no version switch, no trial
+/// bookkeeping, no cleanup. A trial version is run as it is; its trial is the window's business.
+/// The code is 1 when no app can be started.
+pub fn daemon(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, pass: &[String]) -> i32 {
+    let present = present_versions(fs, install);
+    let named = match current::read(fs, install) {
+        Some(Ok(file)) => Some(file.current),
+        _ => None,
+    };
+    let version = named
+        .filter(|v| present.contains(v))
+        .or_else(|| machine::recover(&present).map(|f| f.current));
+    let Some(version) = version else {
+        event(host, "daemon-no-app", json!({}));
+        return 1;
+    };
+    event(host, "daemon-start", json!({ "version": version }));
+    match host.run_attached(&app_exe(install, &version), install, pass) {
+        Ok(code) => {
+            event(
+                host,
+                "daemon-exit",
+                json!({ "version": version, "code": code }),
+            );
+            code
+        }
+        Err(reason) => {
+            event(
+                host,
+                "daemon-failed",
+                json!({ "version": version, "reason": reason }),
             );
             1
         }

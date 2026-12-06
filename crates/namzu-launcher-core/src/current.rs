@@ -63,6 +63,11 @@ pub struct CurrentFile {
     /// The launcher that last wrote the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_version: Option<String>,
+    /// The app of a version in trial ended normally before it was marked good (the person closed
+    /// the window, or the exit code was 0). That is not a failed start: the next start runs the
+    /// same version again, as a new trial.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quit_clean: bool,
     /// Fields of a newer writer, kept as they were.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -70,6 +75,10 @@ pub struct CurrentFile {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +112,7 @@ impl CurrentFile {
             failures: 0,
             paused: None,
             launcher_version: None,
+            quit_clean: false,
             extra: Map::new(),
         }
     }

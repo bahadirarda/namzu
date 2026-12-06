@@ -90,6 +90,18 @@ impl Host for RealHost {
         command.spawn().map(drop).map_err(|e| e.kind().to_string())
     }
 
+    fn run_attached(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<i32, String> {
+        let status = std::process::Command::new(exe)
+            .args(args)
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| e.kind().to_string())?;
+        Ok(status.code().unwrap_or(1))
+    }
+
     fn log(&mut self, line: &str) {
         if let Some(dir) = self.log_file.parent() {
             let _ = std::fs::create_dir_all(dir);

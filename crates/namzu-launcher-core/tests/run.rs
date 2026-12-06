@@ -20,6 +20,9 @@ struct FakeHost {
     /// What running_versions answers after wait_idle has been called (the helpers have ended).
     running_after_idle: Option<Vec<String>>,
     logs: Vec<String>,
+    /// The exit code an attached run answers, and what it was asked to run.
+    attached_code: i32,
+    attached: Vec<(String, String, Vec<String>)>,
 }
 
 impl Host for FakeHost {
@@ -47,6 +50,14 @@ impl Host for FakeHost {
         self.spawned
             .push((exe.to_string(), cwd.to_string(), args.to_vec()));
         Ok(())
+    }
+    fn run_attached(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<i32, String> {
+        if self.refuse.iter().any(|r| r == exe) {
+            return Err("NotFound".to_string());
+        }
+        self.attached
+            .push((exe.to_string(), cwd.to_string(), args.to_vec()));
+        Ok(self.attached_code)
     }
     fn log(&mut self, line: &str) {
         self.logs.push(line.to_string());
@@ -359,4 +370,106 @@ fn a_start_beside_a_running_app_keeps_a_staged_version_for_the_restart() {
     let out = go(&mut fs, &mut host, &["namzu://x"]);
     assert_eq!(out.started.as_deref(), Some("0.8.46"));
     assert!(fs.exists(&format!("{INSTALL}/app-0.8.47/.ready")));
+}
+
+fn trial_file(current: &str, previous: &str, since: u64) -> CurrentFile {
+    let mut f = CurrentFile::new(current);
+    f.previous = Some(previous.to_string());
+    f.state = State::Trial;
+    f.trial_since = Some(since);
+    f
+}
+
+#[test]
+fn a_normal_quit_before_ready_is_not_a_failed_start() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    fs = with_file(fs, &trial_file("0.8.47", "0.8.46", 1000));
+    let mut host = FakeHost {
+        now: 3000,
+        ..FakeHost::default()
+    };
+    // The app tells the launcher it ended normally 2 s into its trial.
+    assert_eq!(launch::quit_clean(&mut fs, &mut host, INSTALL, "0.8.47"), 0);
+    assert!(read(&fs).quit_clean);
+    // The next start, seconds later, runs the same version again: no rollback, nothing failed.
+    host.now = 9000;
+    let out = go(&mut fs, &mut host, &[]);
+    assert_eq!(out.started.as_deref(), Some("0.8.47"));
+    let file = read(&fs);
+    assert_eq!(file.current, "0.8.47");
+    assert_eq!(file.state, State::Trial);
+    assert_eq!(file.previous.as_deref(), Some("0.8.46"));
+    assert_eq!(file.trial_since, Some(9000), "the trial begins again");
+    assert!(!file.quit_clean);
+    assert!(file.failed.is_empty());
+    assert_eq!(file.failures, 0);
+}
+
+#[test]
+fn a_crash_before_ready_still_rolls_back_and_a_quit_report_for_another_version_is_ignored() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    fs = with_file(fs, &trial_file("0.8.47", "0.8.46", 1000));
+    let mut host = FakeHost {
+        now: 3000,
+        ..FakeHost::default()
+    };
+    assert_eq!(launch::quit_clean(&mut fs, &mut host, INSTALL, "0.8.46"), 1);
+    assert!(!read(&fs).quit_clean);
+    // No report at all (a crash): the early end is held against the version.
+    let out = go(&mut fs, &mut host, &[]);
+    assert_eq!(out.started.as_deref(), Some("0.8.46"));
+    assert_eq!(read(&fs).failed.len(), 1);
+}
+
+#[test]
+fn the_schedule_daemon_runs_the_current_version_attached_without_touching_anything() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    let before = fs.read_to_string(&current::file_path(INSTALL));
+    let mut host = FakeHost {
+        now: 5000,
+        attached_code: 75,
+        ..FakeHost::default()
+    };
+    let pass: Vec<String> = ["--schedule-daemon", "--home", "C:/Users/a/.namzu"]
+        .map(String::from)
+        .to_vec();
+    let code = launch::daemon(&mut fs, &mut host, INSTALL, &pass);
+    assert_eq!(code, 75, "the daemon's own exit code");
+    assert_eq!(
+        host.attached,
+        vec![(exe("0.8.46"), INSTALL.to_string(), pass)],
+        "the CURRENT version, not the staged one"
+    );
+    assert!(host.spawned.is_empty());
+    assert_eq!(
+        fs.read_to_string(&current::file_path(INSTALL)),
+        before,
+        "no version switch and no trial bookkeeping"
+    );
+    assert!(fs.exists(&format!("{INSTALL}/app-0.8.47")), "no cleanup");
+}
+
+#[test]
+fn the_schedule_daemon_follows_the_current_file_after_an_update_and_survives_a_gone_folder() {
+    let mut fs = with_version(MemFs::new(), "0.8.47", true);
+    fs = with_file(fs, &CurrentFile::new("0.8.47"));
+    let mut host = FakeHost::default();
+    assert_eq!(launch::daemon(&mut fs, &mut host, INSTALL, &[]), 0);
+    assert_eq!(host.attached[0].0, exe("0.8.47"));
+
+    // current.json names a folder that is gone: the newest one on disk runs instead.
+    let mut fs = with_version(MemFs::new(), "0.8.48", true);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    let mut host = FakeHost::default();
+    assert_eq!(launch::daemon(&mut fs, &mut host, INSTALL, &[]), 0);
+    assert_eq!(host.attached[0].0, exe("0.8.48"));
+
+    // Nothing on disk: exit 1.
+    let mut fs = MemFs::new();
+    let mut host = FakeHost::default();
+    assert_eq!(launch::daemon(&mut fs, &mut host, INSTALL, &[]), 1);
 }

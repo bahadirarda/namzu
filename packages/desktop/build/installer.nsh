@@ -630,7 +630,7 @@
       ${IfNot} ${Errors}
         FileOpen $0 "$INSTDIR\current.json.tmp" w
         ${IfNot} ${Errors}
-          FileWrite $0 '{"current":"${VERSION}","previous":"$namzuOldVersion","state":"ok","launcherVersion":"${VERSION}"}$\r$\n'
+          FileWrite $0 '{"current":"${VERSION}","previous":"$namzuOldVersion","state":"trial","launcherVersion":"${VERSION}"}$\r$\n'
           FileClose $0
           Delete "$INSTDIR\current.json"
           Rename "$INSTDIR\current.json.tmp" "$INSTDIR\current.json"

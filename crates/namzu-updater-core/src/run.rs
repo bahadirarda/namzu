@@ -307,6 +307,10 @@ fn keep_legacy_as_previous<F: Fs, H: Host>(
     }
     if let Some(mut current) = layout::read_current(fs, &plan.install) {
         current.previous = Some(old_version.to_string());
+        // The bridge: the new version has not proved itself yet, so its first start is a trial
+        // that rolls back to the copy the person had, not a state the launcher takes as good.
+        current.state = layout::TrialState::Trial;
+        current.trial_since = Some(host.now_ms());
         if let Err(e) = layout::write_current(fs, &plan.install, &current) {
             host.log(&format!("current.json not updated: {e}"));
             return;

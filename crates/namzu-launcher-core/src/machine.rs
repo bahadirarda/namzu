@@ -64,6 +64,9 @@ pub enum Why {
     TrialAccepted,
     /// A staged version became current, in trial.
     Promoted,
+    /// A trial whose app ended normally before it was marked good: the same version runs again,
+    /// as a new trial, and nothing is held against it.
+    TrialQuit,
     /// A trial that ended early: the previous version is current again.
     RolledBack { version: String },
     /// A trial that ended early and no earlier version exists.
@@ -79,6 +82,7 @@ impl Why {
             Why::Normal => "normal",
             Why::TrialRunning => "trial-running",
             Why::TrialAccepted => "trial-accepted",
+            Why::TrialQuit => "trial-quit",
             Why::Promoted => "promoted",
             Why::RolledBack { .. } => "rolled-back",
             Why::NoPrevious { .. } => "no-previous",
@@ -134,6 +138,7 @@ fn newest_failed(file: &CurrentFile) -> Option<String> {
 /// A trial that counts as good: the failures in a row end, and a pause the version is above ends.
 fn accept(file: &mut CurrentFile) {
     file.state = State::Ok;
+    file.quit_clean = false;
     file.trial_since = None;
     file.failures = 0;
     if file
@@ -159,6 +164,7 @@ pub fn roll_back(
     let bad = file.current.clone();
     give_up(&mut next, &bad, reason, now, policy);
     next.trial_since = None;
+    next.quit_clean = false;
     match file.previous.as_ref().filter(|_| previous_present) {
         Some(previous) => {
             next.current = previous.clone();
@@ -221,10 +227,22 @@ pub fn decide(file: &CurrentFile, seen: &Seen, policy: &Policy) -> Result<Decisi
 
     if file.state == State::Trial {
         if is_running(seen, &file.current) {
+            next.quit_clean = false;
             return Ok(Decision {
                 start: next.current.clone(),
                 file: next,
                 why: Why::TrialRunning,
+            });
+        }
+        // A normal quit before the app was marked good is not a failed start: no rollback and no
+        // mark against the version, and it is not proof either, so the trial begins again.
+        if file.quit_clean && is_present(seen, &file.current) {
+            next.quit_clean = false;
+            next.trial_since = Some(seen.now);
+            return Ok(Decision {
+                start: next.current.clone(),
+                file: next,
+                why: Why::TrialQuit,
             });
         }
         let lived = seen
@@ -265,6 +283,7 @@ fn settle(mut next: CurrentFile, seen: &Seen, why: Why) -> Result<Decision, Deci
                 next.previous = None;
                 next.state = State::Ok;
                 next.trial_since = None;
+                next.quit_clean = false;
                 Ok(Decision {
                     start: next.current.clone(),
                     file: next,
@@ -302,6 +321,17 @@ pub fn mark_good(file: &CurrentFile, version: &str) -> Option<CurrentFile> {
     }
     let mut next = file.clone();
     accept(&mut next);
+    Some(next)
+}
+
+/// What `quit-clean` does: the app of a trial of exactly this version ended normally before it was
+/// marked good. `None` when it does not apply (a different version, or no trial).
+pub fn quit_clean(file: &CurrentFile, version: &str) -> Option<CurrentFile> {
+    if file.state != State::Trial || file.current != version {
+        return None;
+    }
+    let mut next = file.clone();
+    next.quit_clean = true;
     Some(next)
 }
 
