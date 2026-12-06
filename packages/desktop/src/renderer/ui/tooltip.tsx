@@ -1,40 +1,56 @@
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
-import { createContext, useCallback, useContext, useRef } from 'react'
+import { createContext, useCallback, useContext, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
 import { cn } from '../lib/utils.js'
 
 const TooltipProvider = TooltipPrimitive.Provider
 
-/** Whether the pointer has really moved over this tooltip's trigger since it came in. */
-const PointerMovedContext = createContext<{ current: boolean } | null>(null)
+/** What the trigger needs to know about the pointer over it, shared with its Tooltip. */
+interface PointerState {
+	/** The pointer has really moved over the trigger since it came in. */
+	moved: boolean
+	/** A hover open was held back because the pointer had not moved; the first real move opens it. */
+	pending: (() => void) | null
+}
+const PointerMovedContext = createContext<{ current: PointerState } | null>(null)
 
 /**
  * A tooltip opens when the person points at it (the pointer moved over the trigger) or when the
  * trigger takes keyboard focus. A trigger that appears under a resting pointer, a layout that moves
  * under it, and focus put there by code are not asking for one: the browser still reports them as
- * a mouse enter, so a mere enter does not open it.
+ * a mouse enter, so a mere enter does not open it. An enter always arrives before its first move
+ * (and a tooltip next to one already open opens at once, on the enter), so a held-back open is
+ * released by the first real move over the trigger.
  */
 function Tooltip(props: TooltipPrimitive.Root.Props) {
-	const moved = useRef(false)
-	const { onOpenChange } = props
+	const state = useRef<PointerState>({ moved: false, pending: null })
+	const { onOpenChange, open: controlled, defaultOpen } = props
+	const [inner, setInner] = useState(defaultOpen ?? false)
+	const open = controlled ?? inner
 	const guarded = useCallback(
-		(open: boolean, details: TooltipPrimitive.Root.ChangeEventDetails) => {
-			if (open && details.reason === 'trigger-hover' && !moved.current) {
+		(next: boolean, details: TooltipPrimitive.Root.ChangeEventDetails) => {
+			if (next && details.reason === 'trigger-hover' && !state.current.moved) {
+				details.cancel()
+				state.current.pending = () => {
+					setInner(true)
+					onOpenChange?.(true, details)
+				}
+				return
+			}
+			if (next && details.reason === 'trigger-focus' && !focusVisible(details.trigger)) {
 				details.cancel()
 				return
 			}
-			if (open && details.reason === 'trigger-focus' && !focusVisible(details.trigger)) {
-				details.cancel()
-				return
-			}
-			onOpenChange?.(open, details)
+			if (!next) state.current.pending = null
+			setInner(next)
+			onOpenChange?.(next, details)
 		},
 		[onOpenChange],
 	)
 	return (
-		<PointerMovedContext.Provider value={moved}>
-			<TooltipPrimitive.Root {...props} onOpenChange={guarded} />
+		<PointerMovedContext.Provider value={state}>
+			<TooltipPrimitive.Root {...props} open={open} onOpenChange={guarded} />
 		</PointerMovedContext.Provider>
 	)
 }
@@ -60,11 +76,16 @@ function TooltipTrigger({
 			{...props}
 			onPointerMove={(event: ReactPointerEvent<HTMLElement>) => {
 				// A pointer nobody moved reports no movement, which is what a layout shifting under it looks like.
-				if (moved && (event.movementX !== 0 || event.movementY !== 0)) moved.current = true
+				if (moved && (event.movementX !== 0 || event.movementY !== 0)) {
+					moved.current.moved = true
+					const release = moved.current.pending
+					moved.current.pending = null
+					release?.()
+				}
 				;(onPointerMove as ((e: ReactPointerEvent<HTMLElement>) => void) | undefined)?.(event)
 			}}
 			onPointerLeave={(event: ReactPointerEvent<HTMLElement>) => {
-				if (moved) moved.current = false
+				if (moved) moved.current = { moved: false, pending: null }
 				;(onPointerLeave as ((e: ReactPointerEvent<HTMLElement>) => void) | undefined)?.(event)
 			}}
 		/>

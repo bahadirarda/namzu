@@ -34,6 +34,19 @@ test("the time's tooltip opens on a moved pointer, not on a resting one", { time
 		await w.page.mouse.move(x + 2, y);
 		await w.page.mouse.move(x, y);
 		await expect.poll(() => popups(w), { timeout: T }).toBe(1);
+		// Moving on to the neighbouring button while one tooltip is open opens the next at once, on the
+		// enter, before any movement is reported for it; that one must not be lost.
+		const first = await w.page.evaluate(() => document.querySelector('[data-slot="tooltip-popup"]')?.textContent);
+		const buttons = w.page.locator(".message-footer [data-slot=tooltip-trigger]:not(.message-time)");
+		assert.ok((await buttons.count()) > 0, "the reply row has a button with a tooltip");
+		{
+			const neighbour = await buttons.last().boundingBox();
+			assert.ok(neighbour);
+			await w.page.mouse.move(neighbour.x + neighbour.width / 2, neighbour.y + neighbour.height / 2, { steps: 8 });
+			await expect
+				.poll(() => w.page.evaluate(() => document.querySelector('[data-slot="tooltip-popup"]')?.textContent), { timeout: T })
+				.not.toBe(first);
+		}
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
