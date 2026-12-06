@@ -11,7 +11,7 @@ import {
 import type { PermissionView } from '../shared/protocol.js'
 import { QUESTION_TEXT_MAX, type QuestionResponse } from '../shared/question-protocol.js'
 import { createClickGuard } from './approval-gate.js'
-import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, QuestionCircleIcon } from './icons.js'
+import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, PencilIcon, XIcon } from './icons.js'
 import {
 	answeredCount,
 	buildQuestionResponse,
@@ -60,7 +60,7 @@ export function ComposerQuestion({
 	const last = step === items.length - 1
 	const labelId = useId()
 	const rows = useRef<(HTMLButtonElement | null)[]>([])
-	const words = useRef<HTMLTextAreaElement>(null)
+	const words = useRef<HTMLInputElement>(null)
 	const submit = useRef<HTMLButtonElement>(null)
 	const answered = useRef(false)
 	// A click that lands just after the card replaced another was aimed at the old one.
@@ -134,6 +134,9 @@ export function ComposerQuestion({
 		setFocusRow(0)
 		setFocus('row')
 	}
+	const openOther = () => {
+		if (!other.open) setDraft((current) => toggleOther(current, item))
+	}
 	const choose = (row: number) => {
 		const option = item.options[row]
 		if (option) {
@@ -145,16 +148,17 @@ export function ComposerQuestion({
 				else goTo(step + 1)
 			}
 		} else if (withOther) {
-			const opening = !other.open
-			setDraft((current) => toggleOther(current, item))
+			// The row for the person's own words is always on show: its number only takes the keyboard to it.
+			openOther()
 			setFocusRow(row)
-			setFocus(opening ? 'other' : 'row')
+			setFocus('other')
 		}
 	}
 	const moveRow = (to: number) => {
 		const bounded = Math.max(0, Math.min(rowCount - 1, to))
 		setFocusRow(bounded)
-		rows.current[bounded]?.focus()
+		if (bounded === item.options.length && withOther) words.current?.focus()
+		else rows.current[bounded]?.focus()
 	}
 
 	const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -166,13 +170,15 @@ export function ComposerQuestion({
 			event.key === 'Escape' &&
 			inWords &&
 			words.current?.value.trim() &&
-			rows.current[focusRow]
+			item.options.length > 0
 		) {
 			// Esc in the box for words with something written only leaves it, so a half-written
 			// answer is not thrown away with the card; Esc anywhere else skips.
 			event.preventDefault()
 			event.stopPropagation()
-			rows.current[focusRow]?.focus()
+			const back = item.options.length - 1
+			setFocusRow(back)
+			rows.current[back]?.focus()
 			return
 		}
 		if (event.key === 'Escape') {
@@ -189,11 +195,16 @@ export function ComposerQuestion({
 			return
 		}
 		if (inWords) {
+			if (event.key === 'ArrowUp' && item.options.length > 0) {
+				event.preventDefault()
+				moveRow(item.options.length - 1)
+				return
+			}
 			if (confirms(event) && !event.shiftKey) {
 				event.preventDefault()
 				// Words with nothing in them are not an answer.
 				if (!isAnswered(draft, item)) return
-				if (last) setFocus('submit')
+				if (last) send()
 				else goTo(step + 1)
 			}
 			return
@@ -217,6 +228,9 @@ export function ComposerQuestion({
 	const total = items.length
 	const ready = answeredCount(draft, items) > 0
 	const title = questionLabel(item, step, total)
+	// A single choice goes on by itself; the footer is for a multiple choice and for the last question.
+	const showFooter = item.multiSelect || last
+	const otherRow = item.options.length
 	return (
 		<section
 			className="approval-surface question-surface"
@@ -224,16 +238,14 @@ export function ComposerQuestion({
 			onKeyDown={onKeyDown}
 		>
 			<div className="approval-card question-card" data-kind="question">
-				<header className="approval-head">
-					<QuestionCircleIcon
-						aria-hidden="true"
-						className="approval-head-icon question-head-icon"
-					/>
-					<h3 className="approval-title" title={title}>
-						{title}
-					</h3>
-					<span className="approval-spacer" />
-					{count > 1 && <span className="approval-count">1 of {count} waiting</span>}
+				<p className="question-header" title={title}>
+					{title}
+					{count > 1 && <span className="question-waiting"> · 1 of {count} waiting</span>}
+				</p>
+				<div className="question-headline">
+					<p className="question-text" id={labelId}>
+						{item.question}
+					</p>
 					{total > 1 && (
 						<nav className="question-pager" aria-label="Questions in this card">
 							<button
@@ -261,10 +273,18 @@ export function ComposerQuestion({
 							</button>
 						</nav>
 					)}
-				</header>
-				<p className="question-text" id={labelId}>
-					{item.question}
-				</p>
+					<button
+						type="button"
+						className="question-step question-close"
+						data-action="close"
+						aria-label="Close the question"
+						title="Close · Esc. The agent carries on without an answer."
+						aria-keyshortcuts="Escape"
+						onClick={skip}
+					>
+						<XIcon aria-hidden="true" />
+					</button>
+				</div>
 				<div
 					role={item.multiSelect ? 'group' : 'radiogroup'}
 					aria-labelledby={labelId}
@@ -305,114 +325,89 @@ export function ComposerQuestion({
 										<span className="question-row-description">{option.description}</span>
 									)}
 								</span>
-								{selected && !item.multiSelect && (
-									<CheckIcon aria-hidden="true" className="question-check" />
-								)}
 							</button>
 						)
 					})}
 					{withOther && (
-						<button
-							ref={(node) => {
-								rows.current[item.options.length] = node
-							}}
-							type="button"
-							role={item.multiSelect ? 'checkbox' : 'radio'}
-							aria-checked={other.open}
-							className="question-row"
-							data-selected={other.open || undefined}
-							tabIndex={focusRow === item.options.length ? 0 : -1}
-							aria-keyshortcuts={
-								item.options.length < 9 ? String(item.options.length + 1) : undefined
-							}
-							onFocus={() => setFocusRow(item.options.length)}
-							onClick={() => choose(item.options.length)}
+						<div
+							className="question-row question-other-row"
+							data-selected={other.open && other.text.trim() ? true : undefined}
 						>
-							<span
-								className="question-mark"
-								data-multi={item.multiSelect || undefined}
-								aria-hidden="true"
+							<span className="question-mark" aria-hidden="true">
+								<PencilIcon />
+							</span>
+							<input
+								ref={words}
+								type="text"
+								className="question-other"
+								value={other.text}
+								maxLength={QUESTION_TEXT_MAX}
+								placeholder="Something else"
+								aria-label="Something else, in your own words"
+								aria-keyshortcuts={otherRow < 9 ? String(otherRow + 1) : undefined}
+								onFocus={() => {
+									setFocusRow(otherRow)
+									openOther()
+								}}
+								onChange={(event) =>
+									setDraft((current) => writeOther(current, item, event.target.value))
+								}
+							/>
+							<button
+								type="button"
+								className="question-skip"
+								data-action="skip"
+								title="Skip · Esc. The agent carries on without an answer."
+								onClick={skip}
 							>
-								{item.multiSelect ? other.open && <CheckIcon /> : item.options.length + 1}
-							</span>
-							<span className="question-row-text">
-								<span className="question-row-label">Other</span>
-								<span className="question-row-description">Say it in your own words</span>
-							</span>
-							{other.open && !item.multiSelect && (
-								<CheckIcon aria-hidden="true" className="question-check" />
-							)}
-						</button>
+								Skip
+							</button>
+						</div>
 					)}
 				</div>
-				{withOther && other.open && (
-					<textarea
-						ref={words}
-						className="question-other"
-						rows={2}
-						value={other.text}
-						maxLength={QUESTION_TEXT_MAX}
-						placeholder="Write your answer"
-						aria-label="Your own answer"
-						onChange={(event) =>
-							setDraft((current) => writeOther(current, item, event.target.value))
-						}
-					/>
-				)}
 				{preview && (
 					<pre className="question-preview" aria-label="Preview of the highlighted choice">
 						{preview}
 					</pre>
 				)}
-				<footer className="approval-footer">
-					<div className="approval-actions">
-						<button
-							type="button"
-							className="approval-button"
-							data-action="skip"
-							title="Skip · Esc. The agent carries on without an answer."
-							aria-keyshortcuts="Escape"
-							onClick={skip}
-						>
-							Skip
-							<span className="approval-key" aria-hidden="true">
-								Esc
-							</span>
-						</button>
-						{last ? (
-							<button
-								ref={submit}
-								type="button"
-								className="approval-button"
-								data-action="submit"
-								data-tone="accept"
-								data-held={guarding || undefined}
-								aria-disabled={guarding || !ready || undefined}
-								disabled={!ready}
-								title={`Send your answers · ${submitKey()}`}
-								aria-keyshortcuts="Control+Enter"
-								onClick={send}
-							>
-								Send
-								<span className="approval-key" aria-hidden="true">
-									{submitKey()}
-								</span>
-							</button>
-						) : (
-							<button
-								ref={submit}
-								type="button"
-								className="approval-button"
-								data-action="next"
-								data-tone="accept"
-								title="Next question · Right arrow"
-								onClick={() => goTo(step + 1)}
-							>
-								Next
-							</button>
-						)}
-					</div>
-				</footer>
+				{showFooter && (
+					<footer className="approval-footer">
+						<div className="approval-actions">
+							{last ? (
+								<button
+									ref={submit}
+									type="button"
+									className="approval-button"
+									data-action="submit"
+									data-tone="accept"
+									data-held={guarding || undefined}
+									aria-disabled={guarding || !ready || undefined}
+									disabled={!ready}
+									title={`Send your answers · ${submitKey()}`}
+									aria-keyshortcuts="Control+Enter"
+									onClick={send}
+								>
+									Send
+									<span className="approval-key" aria-hidden="true">
+										{submitKey()}
+									</span>
+								</button>
+							) : (
+								<button
+									ref={submit}
+									type="button"
+									className="approval-button"
+									data-action="next"
+									data-tone="accept"
+									title="Next question · Right arrow"
+									onClick={() => goTo(step + 1)}
+								>
+									Next
+								</button>
+							)}
+						</div>
+					</footer>
+				)}
 			</div>
 		</section>
 	)
