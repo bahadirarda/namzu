@@ -1002,6 +1002,8 @@ const storageLayout = (): StorageLayout => ({
 /** The folders Namzu made for new projects; only these are renamed with their project. */
 const projectOrigins = new ProjectOriginStore(join(app.getPath('userData'), 'project-origins.json'))
 const projectNameStore = new ProjectNameStore(join(app.getPath('userData'), 'project-names.json'))
+/** Folders the person chose in the native dialog this run; only these can join a project. */
+const pickedFolders = new Set<string>()
 const projectFolderStore = new ProjectFolderStore(
 	join(app.getPath('userData'), 'project-folders.json'),
 )
@@ -2195,6 +2197,7 @@ function register(): void {
 		const folders = (
 			await existingFolders(picked.filePaths.slice(0, PROJECT_FOLDERS_LIMIT))
 		).filter((path) => isAbsolute(path))
+		for (const folder of folders) pickedFolders.add(folder)
 		return asked.multiple ? folders : (folders[0] ?? null)
 	})
 	// The folders of a project (Edit project dialog): its own, the one listed first, and the others.
@@ -2211,6 +2214,14 @@ function register(): void {
 		const insensitive = process.platform === 'win32' || process.platform === 'darwin'
 		const before = projectFolderStore.view(root)
 		const changed = JSON.stringify(asked.folders) !== JSON.stringify(orderedFolders(before))
+		// A folder the project did not have yet must have come from the native dialog: the person's
+		// choice there is the consent for the engine to read and edit it, so a request that names
+		// a folder nobody picked is refused.
+		const known = new Set([root, ...before.extra])
+		const unpicked = asked.folders.find(
+			(folder) => !known.has(folder) && !pickedFolders.has(folder),
+		)
+		if (unpicked) throw new ExpectedHostAnswer('Add folders with the Add folder button.')
 		// Folders first: a name is a smaller thing to lose than a list the person built.
 		let note: string | undefined
 		if (changed) {
