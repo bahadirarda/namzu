@@ -158,6 +158,10 @@ import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.
 import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
 import { engineFailureText, notSentText, wasNotSent } from '../shared/plain-error.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
+import type {
+	ArchiveProjectChatsOptions,
+	ArchiveProjectChatsResult,
+} from '../shared/project-archive-chats-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import type {
 	AttachmentInput,
@@ -304,6 +308,7 @@ import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
 import type { PalStreamProxy } from './pal-stream-proxy.js'
 import { withPlainProgress } from './plain-progress.js'
+import { archiveProjectChats } from './project-archive-chats.js'
 import { createProjectCompare } from './project-compare.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
@@ -4015,6 +4020,34 @@ export class Operator {
 			if (session && view.harness && view.harness !== 'namzu') session.view.title = view.title
 		}
 		return views.map((view) => this.displayConversation(view))
+	}
+	/** Archives the project's conversations one by one through `removeConversation`; Pal conversations stay. */
+	async archiveProjectChats(
+		projectId: string,
+		options: ArchiveProjectChatsOptions,
+	): Promise<ArchiveProjectChatsResult> {
+		if (typeof projectId !== 'string' || !projectId.trim() || projectId.length > 400)
+			throw new Error('Invalid project.')
+		const project = this.project(projectId)
+		if (project.view.palId)
+			throw new ExpectedHostAnswer('Pal conversations are archived one by one.')
+		return archiveProjectChats(
+			{
+				chats: async () =>
+					(await this.listConversations(projectId))
+						.filter((row) => !row.palId)
+						.map((row) => ({
+							id: row.id,
+							running: Boolean(this.conversations.get(row.id)?.running),
+						})),
+				stop: async (id) => {
+					await this.cancel(id)
+					await this.conversations.get(id)?.runSettled
+				},
+				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
+			},
+			options,
+		)
 	}
 	async removeConversation(
 		sessionId: string,

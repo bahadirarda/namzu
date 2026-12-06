@@ -28,6 +28,10 @@ import {
 	paneChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
+import {
+	archiveProjectChatsCopy,
+	archiveProjectChatsNotice,
+} from '../shared/project-archive-chats-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
 	ChatMessage,
@@ -139,6 +143,7 @@ import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
+import { openEditProject } from './edit-project-open.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
@@ -684,6 +689,13 @@ export function App({
 	const [stopRequests, setStopRequests] = useState<StopRequests>({})
 	const [removingProject, setRemovingProject] = useState<ProjectView>()
 	const [renamingProject, setRenamingProject] = useState<ProjectView>()
+	// The project row's pins (by folder) and the "Archive chats" question that is open.
+	const [pinnedFolders, setPinnedFolders] = useState<ReadonlySet<string>>(() => new Set())
+	const [archivingChats, setArchivingChats] = useState<{
+		project: ProjectView
+		total: number
+		running: number
+	}>()
 	const projectRemovalTrigger = useRef<HTMLElement | null>(null)
 	const projectRenameTrigger = useRef<HTMLElement | null>(null)
 	const removalTrigger = useRef<HTMLElement | null>(null)
@@ -4883,6 +4895,48 @@ export function App({
 		projectRemovalTrigger.current = trigger
 		setRemovingProject(value)
 	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the pins are read once, when the window opens
+	useEffect(() => {
+		let current = true
+		void api
+			.projectPins?.()
+			.then((folders) => {
+				if (current) setPinnedFolders(new Set(folders))
+			})
+			.catch(() => undefined)
+		return () => {
+			current = false
+		}
+	}, [])
+	/** Edit opens the Edit project dialog; until that dialog exists it is the rename dialog. */
+	const requestProjectEdit = (value: ProjectView, trigger: HTMLElement | null) => {
+		if (context.current.frozen || value.palId || value.isChat) return
+		if (!openEditProject(value.id)) requestProjectRename(value, trigger)
+	}
+	const requestProjectPin = (value: ProjectView, pinned: boolean) => {
+		if (context.current.frozen || value.palId || value.isChat || !api.setProjectPinned) return
+		void act(async () => {
+			setPinnedFolders(new Set(await api.setProjectPinned?.(value.id, pinned)))
+		})
+	}
+	const requestArchiveChats = (
+		value: ProjectView,
+		trigger: HTMLElement | null,
+		chats: { total: number; running: number },
+	) => {
+		if (context.current.frozen || value.palId || value.isChat || !api.archiveProjectChats) return
+		if (chats.total === 0) return
+		projectRemovalTrigger.current = trigger
+		setArchivingChats({ project: value, ...chats })
+	}
+	const archiveProjectChats = async (value: ProjectView, running: number) => {
+		if (!api.archiveProjectChats) throw new Error('Archiving chats is unavailable.')
+		const result = await api.archiveProjectChats(value.id, { stopRunning: running > 0 })
+		archived.refresh()
+		notify(archiveProjectChatsNotice(value.name, result), {
+			tone: result.skipped > 0 ? 'warning' : 'success',
+		})
+	}
 	const requestProjectRename = (value: ProjectView, trigger: HTMLElement | null) => {
 		if (context.current.frozen || value.palId || value.isChat || !api.renameProject) return
 		projectRenameTrigger.current = trigger
@@ -8865,6 +8919,25 @@ export function App({
 								}}
 							/>
 						)}
+						{archivingChats && (
+							<ConfirmRemovalDialog
+								key={`archive-chats:${archivingChats.project.id}`}
+								{...archiveProjectChatsCopy(
+									archivingChats.project.name,
+									archivingChats.total,
+									archivingChats.running,
+								)}
+								failureAction="archive these chats"
+								tone={archivingChats.running > 0 ? 'destructive' : 'default'}
+								onClose={() => setArchivingChats(undefined)}
+								returnFocus={projectRemovalReturnFocus}
+								onConfirm={() =>
+									confirmedRemoval(() =>
+										archiveProjectChats(archivingChats.project, archivingChats.running),
+									)
+								}
+							/>
+						)}
 						{removingConversation && (
 							<ConfirmRemovalDialog
 								key={`remove-conversation:${removingConversation.id}`}
@@ -9080,6 +9153,10 @@ export function App({
 							open={sideOpen}
 							onRemoveProject={api.removeProject ? requestProjectRemoval : undefined}
 							onRenameProject={api.renameProject ? requestProjectRename : undefined}
+							onEditProject={requestProjectEdit}
+							onPinProject={api.setProjectPinned ? requestProjectPin : undefined}
+							pinnedFolders={pinnedFolders}
+							onArchiveProjectChats={api.archiveProjectChats ? requestArchiveChats : undefined}
 							onRestartProject={restartProject}
 							onLocateProject={
 								api.locateProject ? (value) => void act(() => locateProject(value)) : undefined

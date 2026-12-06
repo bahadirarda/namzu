@@ -1313,7 +1313,44 @@ folder main just made is removed again, only while it is still empty or holds a 
 create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
 create the new project: *message*".
 
-A project's **…** menu has **Rename project…**. The name Namzu shows is kept in `project-names.json` in the
+### The project row: hover card and menu
+
+Resting the pointer on a project's name (or focusing it with the keyboard) opens a card with the folder
+icon, the name, a pin button, "N chats" (the project's own conversations, never a Pal's), the folder path
+cut in the middle when long, and an **Edit project** button. The card takes the pointer, so its buttons can
+be reached; it closes when the pointer leaves for a moment, on **Esc**, on a press on the row, and whenever
+the row's menu opens. Its open state is kept in `renderer/sidebar-project-hover-card.tsx`, not by the card
+primitive (a focus handed back by a closing dialog once left the primitive "open" with nothing drawn).
+
+The **…** menu (also right-click) lists **Pin** or **Unpin** (P), **Edit** (E), **Open in File Explorer** /
+**Reveal in Finder** / **Open in File Manager** by platform (O), **Archive chats** (A, unavailable with no
+chats), then **Archived conversations**, **Restart engine** and, set apart, **Remove project…**. The letters
+are shown at the right of the item and pick it while the menu is open (`projectMenuEntries`,
+`projectMenuKeyFor` in `renderer/project-row-model.ts`).
+
+- **Pin** keeps the project at the top of the Projects list, in the order it already had, with a small pin
+  after its name. Pins are the project folders, kept in `project-pins.json` in the profile folder (atomic
+  write, a damaged file is set aside as `.bad`, at most 200). Host methods `projectPins` and
+  `setProjectPinned` (`main/project-pins.ts`).
+- **Edit** opens the Edit project dialog once that dialog registers itself with `renderer/edit-project-open.ts`;
+  until then it opens the rename dialog, so Edit and **Edit project** always lead somewhere. The separate
+  **Rename project…** item is gone: renaming is part of Edit.
+- **Archive chats** asks first: "Archive N chats?", "This will archive the chats in {name}. You can find them
+  later in your archived chats." with **Archive all**. When some are still working the button reads **Stop and
+  archive** and the text adds that archiving stops ongoing work. Host method `archiveProjectChats(projectId,
+  { stopRunning })` goes through the single-conversation archive for each chat (so each keeps its checks),
+  stops a working chat first only when asked and waits for it to settle, counts a chat that still refuses
+  as skipped and goes on with the rest (`main/project-archive-chats.ts`). The notice names what was
+  archived and what stayed. Nothing is deleted; there is no Undo for the batch, the chats are in the archive.
+- **Remove project…** keeps its confirmation: it only takes the project out of Namzu; files and existing
+  conversations are not deleted.
+
+The picture from the owner's reference also has a **Section** submenu; Namzu has only fixed sidebar sections
+(Pals and Projects) and no user sections, so it is left out.
+Proof: `e2e/project-row-menu.test.mjs` (card, menu order and keys, pin kept over a restart, archive with its
+confirmation and notice, Edit, the removal confirmation).
+
+A project's **…** menu has **Edit**, which opens the rename dialog (see [the project row](#the-project-row-hover-card-and-menu)). The name Namzu shows is kept in `project-names.json` in the
 profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
 (under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
 "New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."

@@ -44,6 +44,8 @@ import type {
 	PalSubscriptionCreate,
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
+import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
+import { parseProjectPinRequest } from '../shared/project-pins-protocol.js'
 import type {
 	AttachmentInput,
 	DesktopBoot,
@@ -166,6 +168,7 @@ import { setFileSortLocale } from './project-files.js'
 import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
+import { ProjectPins } from './project-pins.js'
 import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
 import { ProjectWatch } from './project-watch.js'
 import {
@@ -1164,6 +1167,10 @@ function documentsFolder(): string {
 		return join(app.getPath('home'), 'Documents')
 	}
 }
+const projectPins = new ProjectPins({
+	file: join(app.getPath('userData'), 'project-pins.json'),
+	onProblem: (error) => diagnostics.record('ipc_failed', { operation: 'setProjectPinned', error }),
+})
 function saveProjects(): void {
 	const file = join(app.getPath('userData'), 'projects.json')
 	const temporary = temporaryPathFor(file)
@@ -1815,6 +1822,8 @@ function register(): void {
 		'scheduleCreate',
 		'scheduleConfirm',
 		'removeProject',
+		'archiveProjectChats',
+		'setProjectPinned',
 		'renameProject',
 		'locateProject',
 		'restoreProject',
@@ -2559,6 +2568,18 @@ function register(): void {
 			viewState.forgetConversation(id)
 		}
 		return result
+	})
+	// Project row: archive every chat of a project, and keep a project at the top of the list.
+	handle('archiveProjectChats', (projectId: string, options: unknown) =>
+		operator.archiveProjectChats(projectId, parseArchiveProjectChatsOptions(options)),
+	)
+	handle('projectPins', () => projectPins.list())
+	handle('setProjectPinned', (projectId: string, pinned: boolean) => {
+		const asked = parseProjectPinRequest(projectId, pinned)
+		const project = operator.listProjects().find((item) => item.id === asked.projectId)
+		if (!project || project.palId || project.isChat)
+			throw new Error('This project can’t be pinned.')
+		return projectPins.set(project.path, asked.pinned)
 	})
 	// A removal can be taken back for a few minutes. The proof is main's own, bound to this
 	// window and the exact folder, and it goes through the same pick checks as a new folder.
