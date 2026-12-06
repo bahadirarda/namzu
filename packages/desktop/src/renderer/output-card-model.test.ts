@@ -181,7 +181,7 @@ describe('the cards for a reply', () => {
 			canCopy: true,
 			canOpenInBrowser: false,
 			canSave: true,
-			canShowInFolder: false,
+			canShowInFolder: true,
 		})
 	})
 	it('makes no card for ordinary files, Markdown written with the file tools included', () => {

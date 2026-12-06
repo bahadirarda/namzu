@@ -1593,6 +1593,15 @@ export function App({
 		openPaneRef.current('browser')
 	}, [])
 	const canOpenFileInBrowser = !!browserPane
+	const saveFileCopy = useCallback(
+		(path: string) => {
+			if (!api.saveSessionOutput || !sessionId) return
+			api.saveSessionOutput(sessionId, path).catch((failure: unknown) => {
+				announce(plainErrorText(failure, 'save a copy'))
+			})
+		},
+		[api, sessionId, announce],
+	)
 	const madeOutputs = useMemo(() => outputs.filter((file) => file.made), [outputs])
 	// A document a card or a link names opens in the Files pane, which reads Markdown as a page.
 	const openOutputBeside = useCallback(
@@ -8010,6 +8019,7 @@ export function App({
 								browsing={false}
 								onOpenPath={openProjectFile}
 								onOpenInBrowser={canOpenFileInBrowser ? openFileInBrowser : undefined}
+								onSaveCopy={api.saveSessionOutput ? saveFileCopy : undefined}
 								onNotice={announce}
 								refreshToken={filesRefresh}
 								previewRefreshToken={previewRefresh}
