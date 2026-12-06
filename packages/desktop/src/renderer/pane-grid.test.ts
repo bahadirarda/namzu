@@ -9,21 +9,27 @@ import {
 	ROW_MIN,
 	SESSION_CARD,
 	SESSION_DOCK,
+	SESSION_MAX,
+	SESSION_MIN,
+	SESSION_WIDE,
 	closePane,
 	columnCapacity,
 	dragColumns,
 	dragRows,
+	dragSession,
 	dragSide,
 	emptyLayout,
 	fit,
 	movePane,
 	openKinds,
 	placePane,
+	resetSession,
 	resetSide,
 	setMaximised,
 	setSessionWanted,
 	splitHeights,
 	togglePane,
+	toggleSessionWide,
 } from './pane-grid.js'
 
 const H = 814
@@ -387,5 +393,42 @@ describe('a conversation with nothing in it', () => {
 		expect(hasPane(layout, 'changes')).toBe(true)
 		const terminalOnly = placePane(emptyLayout(), 'terminal', 900)
 		expect(layoutBeforeStart(terminalOnly, ['terminal', 'browser'])).toBe(terminalOnly)
+	})
+})
+
+describe('dragging the session pane', () => {
+	const wanted = (layout: Layout) => setSessionWanted(layout, true)
+
+	it('docks at the dragged width while the conversation keeps 560', () => {
+		const dragged = dragSession(wanted(emptyLayout()), 500)
+		expect(fit(dragged, 1400, H).session).toEqual({ mode: 'dock', width: 500 })
+		expect(fit(dragged, 1400, H).conversation).toBe(900)
+		// Too wide for the room: it gives way instead of squeezing the conversation.
+		expect(fit(dragged, 1000, H).session).toEqual({ mode: 'dock', width: 440 })
+	})
+
+	it('holds the drag between the narrowest and widest', () => {
+		expect(dragSession(emptyLayout(), 10).sessionWidth).toBe(SESSION_MIN)
+		expect(dragSession(emptyLayout(), 5000).sessionWidth).toBe(SESSION_MAX)
+	})
+
+	it('widens the floating card too, and a reset brings the usual width back', () => {
+		const dragged = dragSession(wanted(open(ORDER)), 450)
+		expect(fit(dragged, 1120, H).session).toEqual({ mode: 'card', width: 450 })
+		expect(fit(resetSession(dragged), 1120, H).session).toEqual({
+			mode: 'card',
+			width: SESSION_CARD,
+		})
+	})
+
+	it('the wide button goes to the wide width and back', () => {
+		const wide = toggleSessionWide(wanted(emptyLayout()))
+		expect(wide.sessionWidth).toBe(SESSION_WIDE)
+		expect(toggleSessionWide(wide).sessionWidth).toBeUndefined()
+	})
+
+	it('is remembered with the layout', () => {
+		const layout = dragSession(wanted(emptyLayout()), 480)
+		expect(parseLayout(serializeLayout(layout)).sessionWidth).toBe(480)
 	})
 })

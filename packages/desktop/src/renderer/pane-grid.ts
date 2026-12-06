@@ -29,6 +29,10 @@ export const ROW_MIN = 160
 /** The Session pane docked as a column, and as a floating card. */
 export const SESSION_DOCK = 320
 export const SESSION_CARD = 280
+/** The narrowest and widest the Session pane goes when the person drags it, and what its wide button asks for. */
+export const SESSION_MIN = 280
+export const SESSION_MAX = 800
+export const SESSION_WIDE = 560
 /** With two columns the conversation keeps half the width; with one column the panes take a third. */
 export const CHAT_SHARE_MULTI = 1 / 2
 export const SINGLE_SHARE = 1 / 3
@@ -69,6 +73,8 @@ export interface Layout {
 	/** The width a person dragged a single column to, and the side area of two columns. */
 	oneWidth?: number
 	twoWidth?: number
+	/** The width a person dragged the Session pane (a subagent's transcript included) to. */
+	sessionWidth?: number
 }
 
 export const emptyLayout = (sessionWanted = false): Layout => ({
@@ -328,10 +334,21 @@ function sideWidth(layout: Layout, width: number, drawn: number, first?: GridKin
 	return Math.round(clamp(layout.twoWidth ?? natural, 2 * COL_MIN, width - CHAT_MIN))
 }
 
-function sessionDraw(wanted: boolean, width: number, conversation: number): SessionDraw {
-	if (!wanted) return { mode: 'off' }
-	if (conversation - SESSION_DOCK >= CHAT_WITH_SESSION) return { mode: 'dock', width: SESSION_DOCK }
-	return { mode: 'card', width: Math.min(SESSION_CARD, Math.max(0, width - 2 * CARD_GAP)) }
+/** The most a docked Session pane may take where the conversation has `conversation` px to share. */
+const dockRoom = (conversation: number) => conversation - CHAT_WITH_SESSION
+
+function sessionDraw(layout: Layout, width: number, conversation: number): SessionDraw {
+	if (!layout.sessionWanted) return { mode: 'off' }
+	if (dockRoom(conversation) >= SESSION_DOCK) {
+		const most = Math.min(SESSION_MAX, dockRoom(conversation))
+		return {
+			mode: 'dock',
+			width: Math.round(clamp(layout.sessionWidth ?? SESSION_DOCK, SESSION_MIN, most)),
+		}
+	}
+	const most = Math.max(0, width - 2 * CARD_GAP)
+	const wanted = clamp(layout.sessionWidth ?? SESSION_CARD, SESSION_MIN, SESSION_MAX)
+	return { mode: 'card', width: Math.round(Math.min(wanted, most)) }
 }
 
 /**
@@ -343,11 +360,11 @@ export function fit(layout: Layout, width: number, height: number, shown?: GridK
 	if (kinds.length === 0) {
 		return {
 			mode: 'none',
-			conversation: dockedConversation(width, 0, layout.sessionWanted),
+			conversation: dockedConversation(layout, width, 0),
 			side: 0,
 			columns: [],
 			folded: false,
-			session: sessionDraw(layout.sessionWanted, width, width),
+			session: sessionDraw(layout, width, width),
 		}
 	}
 	if (layout.maximised && kinds.includes(layout.maximised)) {
@@ -377,7 +394,7 @@ export function fit(layout: Layout, width: number, height: number, shown?: GridK
 			side: width,
 			columns: [{ id: 'overlay', left: 0, width, tiles: [{ kind: front, top: 0, height }] }],
 			folded: kinds.length > 1,
-			session: sessionDraw(layout.sessionWanted, width, 0),
+			session: sessionDraw(layout, width, 0),
 			front,
 		}
 	}
@@ -421,21 +438,22 @@ export function fit(layout: Layout, width: number, height: number, shown?: GridK
 		at += w
 		return out
 	})
-	const conversation = dockedConversation(width, side, layout.sessionWanted)
+	const conversation = dockedConversation(layout, width, side)
 	return {
 		mode: 'grid',
 		conversation,
 		side,
 		columns,
 		folded,
-		session: sessionDraw(layout.sessionWanted, width, width - side),
+		session: sessionDraw(layout, width, width - side),
 	}
 }
 
 /** What the conversation keeps: the workspace less the columns, less the docked Session pane if it docks. */
-function dockedConversation(width: number, side: number, sessionWanted: boolean): number {
+function dockedConversation(layout: Layout, width: number, side: number): number {
 	const room = width - side
-	return sessionWanted && room - SESSION_DOCK >= CHAT_WITH_SESSION ? room - SESSION_DOCK : room
+	const session = sessionDraw(layout, width, room)
+	return session.mode === 'dock' ? room - session.width : room
 }
 
 /* Dragging. Every function takes the layout, the workspace size and a pixel value, and returns the
@@ -456,6 +474,24 @@ export function resetSide(layout: Layout, drawnColumns: number): Layout {
 		: drawnColumns === 2
 			? { ...layout, twoWidth: undefined }
 			: layout
+}
+
+/** The Session pane's left edge: its width in px, held between the narrowest and `most`. */
+export function dragSession(layout: Layout, px: number, most: number = SESSION_MAX): Layout {
+	return {
+		...layout,
+		sessionWidth: Math.round(clamp(px, SESSION_MIN, Math.min(SESSION_MAX, most))),
+	}
+}
+
+export const resetSession = (layout: Layout): Layout =>
+	layout.sessionWidth === undefined ? layout : { ...layout, sessionWidth: undefined }
+
+/** The wide button: from the usual width to a roomy one, and back. */
+export function toggleSessionWide(layout: Layout): Layout {
+	return (layout.sessionWidth ?? 0) >= SESSION_WIDE
+		? resetSession(layout)
+		: { ...layout, sessionWidth: SESSION_WIDE }
 }
 
 /** The seam between the two columns: the left column's width, the right one taking the rest. */

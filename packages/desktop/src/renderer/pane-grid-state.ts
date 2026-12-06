@@ -53,6 +53,7 @@ export function parseLayout(raw: string | null | undefined, sessionWanted = fals
 			sessionWanted: typeof value.sessionWanted === 'boolean' ? value.sessionWanted : sessionWanted,
 			oneWidth: num(value.oneWidth),
 			twoWidth: num(value.twoWidth),
+			sessionWidth: num(value.sessionWidth),
 		}
 	} catch {
 		return fresh
