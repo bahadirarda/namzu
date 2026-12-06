@@ -17,8 +17,8 @@ Today an update replaces the install folder: the swap helper
 process may still hold. The replacement keeps every version in a folder of its own and moves one small
 pointer. Nothing in use is renamed, the old version stays as `previous` for an automatic way back, and the
 installer is never run again. This page is the first lane of that design: the portable rules and the
-launcher program. The downloader, the packing, the feed and the migration from the current layout are later
-lanes and are not built yet.
+launcher program. The downloader, the packing, the feed and the migration from the flat layout are in
+[How Desktop updates itself in the versioned layout](desktop-versioned-updates.md).
 
 ## The layout
 
