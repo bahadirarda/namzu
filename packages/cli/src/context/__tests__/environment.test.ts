@@ -17,6 +17,7 @@ import type { PermissionMode } from '../../permissions/mode.js'
 
 import {
 	COMPUTER_USE_OFFER_FACT,
+	COMPUTER_USE_OFFER_FACT_DESKTOP,
 	DESKTOP_PREVIEW_FACT,
 	type EnvironmentFacts,
 	MONITOR_OFF_FACT,
@@ -335,6 +336,18 @@ describe('the computer use switch', () => {
 				'in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal)',
 			)
 			expect(composeEnvironmentPrompt(base, { stable })).not.toContain('deferred_tools')
+		}
+	})
+
+	it('gives no /config advice in the desktop application', () => {
+		for (const stable of [false, true]) {
+			const text = composeEnvironmentPrompt(
+				{ ...base, host: 'desktop', computerUseOffer: true, computerUseFailure: 'x.' },
+				{ stable },
+			)
+			expect(text).toContain(COMPUTER_USE_OFFER_FACT_DESKTOP)
+			expect(text).toContain('named under deferred_tools')
+			expect(text).not.toContain('/config')
 		}
 	})
 

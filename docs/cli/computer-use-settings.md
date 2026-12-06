@@ -146,7 +146,7 @@ In a surface that offers the tool, the environment block carries one fixed line:
 the person controls, it is on when `computer_use` is in the tool list or named under `deferred_tools`
 (a deferred one is loaded with `search_tools` by exact name, and the model never says it is off or tells
 the person to turn it on then), it is off only when it is in neither, the person turns it on in Settings,
-Tools (Desktop) or with `/config computerUse.enabled on` (terminal), and the model never turns it on itself. Where a
+Tools (Desktop, which never hears of `/config`) or with `/config computerUse.enabled on` (terminal), and the model never turns it on itself. Where a
 person can answer, the model also has one tool, `request_computer_use` (see below), for asking. The line is the same whether the switch is on or off, so a flip never
 rewrites the cached prompt prefix. It is left out of Pal conversations, sub-agents, `--bare` runs, when
 `@namzu/computer-use` is not installed and when the model's driver cannot carry an image. The agent
