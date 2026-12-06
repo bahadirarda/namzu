@@ -542,7 +542,7 @@ export function composeEnvironmentPrompt(
 	if (computerUseOffer) lines.push(COMPUTER_USE_OFFER_FACT)
 	if (computerUseOffer && facts.computerUseFailure)
 		lines.push(
-			`Computer use is on, but it could not start: ${facts.computerUseFailure} Tell the person; it is tried again after they turn it off and on in /config.`,
+			`Computer use is switched on, so it is not off, but it could not start: ${facts.computerUseFailure} Tell the person that, not that it is off; it is tried again after they turn it off and on in /config.`,
 		)
 	return `## Environment\n\n${lines.join('\n')}`
 }
