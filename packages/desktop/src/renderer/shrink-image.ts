@@ -162,19 +162,27 @@ export async function shrinkPicture(
 			size: file.size,
 			encode: async ({ side, quality }) => {
 				const { width, height } = scaled(bitmap.width, bitmap.height, side)
-				const canvas = document.createElement('canvas')
+				// Encoding runs off the page's thread: an offscreen canvas where there is one.
+				const canvas =
+					typeof OffscreenCanvas !== 'undefined'
+						? new OffscreenCanvas(width, height)
+						: document.createElement('canvas')
 				canvas.width = width
 				canvas.height = height
-				const context = canvas.getContext('2d', { alpha: target === 'image/webp' })
+				const context = canvas.getContext('2d', { alpha: target === 'image/webp' }) as
+					| CanvasRenderingContext2D
+					| OffscreenCanvasRenderingContext2D
+					| null
 				if (!context) throw new Error('Canvas unavailable')
 				if (target === 'image/jpeg') {
 					context.fillStyle = '#fff'
 					context.fillRect(0, 0, width, height)
 				}
 				context.drawImage(bitmap, 0, 0, width, height)
-				const blob = await new Promise<Blob | null>((resolve) =>
-					canvas.toBlob(resolve, target, quality),
-				)
+				const blob =
+					'convertToBlob' in canvas
+						? await canvas.convertToBlob({ type: target, quality }).catch(() => null)
+						: await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, target, quality))
 				// Up to sixteen tries in a row: free each backing store now rather than at the next collection.
 				canvas.width = 0
 				canvas.height = 0

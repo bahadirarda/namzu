@@ -1080,6 +1080,16 @@ export class Operator {
 			current,
 		)
 	}
+	private persistSoon: ReturnType<typeof setTimeout> | undefined
+	/** One drafts write shortly after a burst of changes, instead of one blocking write for each. */
+	private persistDesktopSoon(): void {
+		if (this.persistSoon || this.closing) return
+		this.persistSoon = setTimeout(() => {
+			this.persistSoon = undefined
+			if (!this.closing) this.persistDesktop(true)
+		}, 400)
+		this.persistSoon.unref?.()
+	}
 	/** Private desktop metadata restores view/draft identities; submitted prompts are never replayed. */
 	private persistDesktop(reportOnly = false): void {
 		if (!this.desktopStore) return
@@ -7222,7 +7232,8 @@ export class Operator {
 		if (!accepted.length && refusal) throw refusal
 		for (const file of accepted)
 			this.attachmentFiles.set(file.view.id, { ...file, ownerId, draft: true })
-		this.persistDesktop()
+		// The drafts file is rewritten with fsync; that waits behind the answer, not before it.
+		this.persistDesktopSoon()
 		return this.attachments(ownerId)
 	}
 	/**
@@ -10103,6 +10114,8 @@ export class Operator {
 	}
 	async close(): Promise<void> {
 		this.closing = true
+		clearTimeout(this.persistSoon)
+		this.persistSoon = undefined
 		this.stopPaneEvents?.()
 		// Closing ends these replies; the next launch says so instead of a bare "Stopped.".
 		for (const item of this.conversations.values())

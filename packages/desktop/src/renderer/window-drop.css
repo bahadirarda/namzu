@@ -3,10 +3,17 @@
 	inset: 0;
 	z-index: var(--z-overlay);
 	pointer-events: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	animation: window-drop-in 120ms var(--motion-ease);
+}
+/* Only the conversation area is blurred; the sidebar and the other panes stay as they are. */
+.window-drop[data-scoped] {
+	inset: auto;
 	background: color-mix(in srgb, var(--background) 60%, transparent);
 	-webkit-backdrop-filter: blur(12px);
 	backdrop-filter: blur(12px);
-	animation: window-drop-in 120ms var(--motion-ease);
 }
 .window-drop-frame {
 	position: absolute;
@@ -15,29 +22,37 @@
 	box-shadow: inset 0 0 0 2px var(--primary), inset 0 0 48px
 		color-mix(in srgb, var(--primary) 18%, transparent);
 }
-.window-drop-pill {
-	position: absolute;
+.window-drop[data-refusing] .window-drop-frame {
+	box-shadow: inset 0 0 0 2px var(--border), inset 0 0 48px
+		color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.window-drop-label {
+	position: relative;
 	display: flex;
+	flex-direction: column;
 	align-items: center;
-	gap: 8px;
-	max-width: min(320px, calc(100vw - 16px));
-	padding: 8px 14px;
-	border-radius: var(--radius-pill);
-	background: var(--primary);
-	color: var(--primary-foreground, var(--background));
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-	white-space: nowrap;
+	gap: 10px;
+	max-width: min(360px, calc(100% - 32px));
+	padding: 18px 26px;
+	border-radius: var(--radius-card);
+	background: var(--popover);
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	text-align: center;
 	box-shadow: var(--shadow-popover);
 }
-.window-drop-pill svg {
-	width: 16px;
-	height: 16px;
-	flex: none;
+.window-drop-icons {
+	display: flex;
+	gap: 10px;
+	color: var(--primary);
 }
-.window-drop-pill span {
-	overflow: hidden;
-	text-overflow: ellipsis;
+.window-drop[data-refusing] .window-drop-icons {
+	color: var(--muted-foreground, var(--foreground));
+}
+.window-drop-icons svg {
+	width: 20px;
+	height: 20px;
+	flex: none;
 }
 .window-drop-refusal {
 	position: fixed;

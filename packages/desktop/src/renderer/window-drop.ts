@@ -5,27 +5,39 @@
  */
 
 export interface WindowDropTarget {
-	/** Why files cannot be attached right now; absent when they can. */
+	/** Why files cannot be attached at all right now; absent when they can (or will wait their turn). */
 	blocked?: string
+	/** The conversation area the drop is for: the overlay blurs and frames only this. */
+	area?: () => Element | null
 	onFiles: (files: File[]) => void
+}
+
+export interface DropArea {
+	left: number
+	top: number
+	width: number
+	height: number
 }
 
 export interface WindowDropState {
 	active: boolean
-	x: number
-	y: number
-	/** What the pill says while the drag is over the window. */
+	/** What the middle of the drop area says while the drag is over the window. */
 	message: string
+	/** True when the message is a reason files are refused rather than the invitation. */
+	refusing: boolean
+	/** The conversation area, when there is one; without it nothing is blurred. */
+	area?: DropArea
 	/** A drop that could not be taken, said once after it. */
 	refusal?: string
 }
 
-export const DROP_PROMPT = 'Drop files here'
+export const DROP_PROMPT = 'Drop to attach'
 export const DROP_NO_CONVERSATION = 'Open a conversation to attach files.'
 
-const idle: WindowDropState = { active: false, x: 0, y: 0, message: DROP_PROMPT }
+const idle: WindowDropState = { active: false, message: DROP_PROMPT, refusing: false }
 let state: WindowDropState = idle
 let target: WindowDropTarget | null = null
+let sayTimer: ReturnType<typeof setTimeout> | undefined
 const listeners = new Set<() => void>()
 
 function set(next: WindowDropState) {
@@ -41,6 +53,12 @@ export const windowDrop = {
 		}
 	},
 	snapshot: () => state,
+	/** A line said once, for a drop that could not be taken after all. */
+	say(refusal: string) {
+		clearTimeout(sayTimer)
+		set({ ...state, refusal })
+		sayTimer = setTimeout(() => set({ ...state, refusal: undefined }), 4000)
+	},
 	/** The latest registration wins; the returned function removes only its own. */
 	register(next: WindowDropTarget) {
 		target = next
@@ -55,9 +73,28 @@ export function carriesFiles(transfer: DataTransfer | null): boolean {
 	return Boolean(transfer && Array.from(transfer.types).includes('Files'))
 }
 
-function messageFor(current: WindowDropTarget | null): string {
+/** The files a drag carries, when the engine says how many while it is still over the window. */
+export function draggedFileCount(transfer: DataTransfer | null): number | undefined {
+	const items = transfer?.items
+	if (!items?.length) return undefined
+	const count = Array.from(items).filter((item) => item.kind === 'file').length
+	return count || undefined
+}
+
+export function promptFor(count: number | undefined): string {
+	return count && count > 1 ? `Drop ${count} files to attach` : DROP_PROMPT
+}
+
+function messageFor(current: WindowDropTarget | null, count: number | undefined): string {
 	if (!current) return DROP_NO_CONVERSATION
-	return current.blocked ?? DROP_PROMPT
+	return current.blocked ?? promptFor(count)
+}
+
+function areaOf(current: WindowDropTarget | null): DropArea | undefined {
+	const element = current?.area?.()
+	if (!element) return undefined
+	const { left, top, width, height } = element.getBoundingClientRect()
+	return width > 0 && height > 0 ? { left, top, width, height } : undefined
 }
 
 /** Installs the window listeners; the returned function takes them off. */
@@ -65,39 +102,47 @@ export function installWindowDrop(
 	win: Pick<Window, 'addEventListener' | 'removeEventListener'> = window,
 ): () => void {
 	let depth = 0
-	let refusalTimer: ReturnType<typeof setTimeout> | undefined
 	const end = () => {
 		depth = 0
 		if (state.active) set({ ...state, active: false })
 	}
+	let count: number | undefined
+	const frame = (): WindowDropState => ({
+		active: true,
+		message: messageFor(target, count),
+		refusing: !target || Boolean(target.blocked),
+		area: areaOf(target),
+	})
 	const onEnter = (raw: Event) => {
 		const event = raw as DragEvent
 		// A drag that carries no files clears whatever an earlier drag left behind.
 		if (!carriesFiles(event.dataTransfer)) return end()
 		event.preventDefault()
 		depth += 1
-		set({
-			active: true,
-			x: event.clientX,
-			y: event.clientY,
-			message: messageFor(target),
-		})
+		count = draggedFileCount(event.dataTransfer)
+		set(frame())
 	}
 	const onOver = (raw: Event) => {
 		const event = raw as DragEvent
 		if (!carriesFiles(event.dataTransfer)) return
+		// A part of the window that takes drops itself (a pane, a list) has said so: leave it alone.
+		if (event.defaultPrevented) return end()
 		// Without this the browser would open the file in place of the page.
 		event.preventDefault()
 		if (event.dataTransfer)
 			event.dataTransfer.dropEffect = target && !target.blocked ? 'copy' : 'none'
-		const message = messageFor(target)
+		// The pointer's place is not state: moving over the window must not redraw it.
+		const next = frame()
 		if (
 			!state.active ||
-			state.x !== event.clientX ||
-			state.y !== event.clientY ||
-			state.message !== message
+			state.message !== next.message ||
+			state.refusing !== next.refusing ||
+			state.area?.left !== next.area?.left ||
+			state.area?.top !== next.area?.top ||
+			state.area?.width !== next.area?.width ||
+			state.area?.height !== next.area?.height
 		)
-			set({ active: true, x: event.clientX, y: event.clientY, message })
+			set(next)
 	}
 	const onLeave = (raw: Event) => {
 		const event = raw as DragEvent
@@ -115,6 +160,8 @@ export function installWindowDrop(
 	const onDrop = (raw: Event) => {
 		const event = raw as DragEvent
 		if (!carriesFiles(event.dataTransfer)) return
+		// A part of the window that took the drop itself keeps it.
+		if (event.defaultPrevented) return end()
 		event.preventDefault()
 		const files = Array.from(event.dataTransfer?.files ?? [])
 		const current = target
@@ -122,9 +169,7 @@ export function installWindowDrop(
 		if (!files.length) return
 		const reason = current ? current.blocked : DROP_NO_CONVERSATION
 		if (!current || reason) {
-			clearTimeout(refusalTimer)
-			set({ ...state, refusal: reason })
-			refusalTimer = setTimeout(() => set({ ...state, refusal: undefined }), 4000)
+			windowDrop.say(reason ?? DROP_NO_CONVERSATION)
 			return
 		}
 		current.onFiles(files)
@@ -143,7 +188,7 @@ export function installWindowDrop(
 	]
 	for (const [name, handler, capture] of events) win.addEventListener(name, handler, capture)
 	return () => {
-		clearTimeout(refusalTimer)
+		clearTimeout(sayTimer)
 		for (const [name, handler, capture] of events) win.removeEventListener(name, handler, capture)
 		end()
 	}

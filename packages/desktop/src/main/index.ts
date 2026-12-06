@@ -97,7 +97,12 @@ import {
 	readStoredFile,
 } from './damaged-files.js'
 import { DesktopSettingsStore } from './desktop-settings.js'
-import { DesktopDiagnostics, observeDesktopIpc, observeRendererConsole } from './diagnostics.js'
+import {
+	DesktopDiagnostics,
+	observeDesktopIpc,
+	observeRendererConsole,
+	watchEventLoop,
+} from './diagnostics.js'
 import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
 import {
@@ -379,6 +384,8 @@ Object.assign(
 	}),
 )
 const diagnostics = new DesktopDiagnostics(app.getPath('userData'))
+// A main process that could not run a timer for a quarter of a second froze the window: say so in the log.
+watchEventLoop(diagnostics)
 // An instance on its own user-data folder is a test copy: its window title and tray tooltip say so.
 const testProfile = testProfileName({
 	argv: process.argv,

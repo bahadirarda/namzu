@@ -19,6 +19,7 @@ import {
 	isBenignResizeObserverNote,
 	observeDesktopIpc,
 	observeRendererConsole,
+	watchEventLoop,
 } from './diagnostics.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
@@ -556,4 +557,38 @@ it('still classifies the closed error that carries an exit code as a dropped con
 		'The Namzu connection closed: the host exited with code 1: Cannot find module',
 	)
 	expect(desktopFailure(error, 'initialize').reason).toBe('cli-disconnected')
+})
+
+it('records a stalled main process, whichever way it stalled', async () => {
+	let clock = 0
+	const record = vi.fn()
+	vi.useFakeTimers()
+	const stop = watchEventLoop({ record }, { intervalMs: 100, now: () => clock })
+	clock = 100
+	vi.advanceTimersByTime(100)
+	expect(record).not.toHaveBeenCalled()
+	clock = 1_300
+	vi.advanceTimersByTime(100)
+	expect(record).toHaveBeenCalledWith('ui_stalled', {
+		operation: 'eventLoop',
+		durationMs: 1_100,
+		severity: 'warn',
+	})
+	stop()
+	vi.useRealTimers()
+	const slow = vi.fn()
+	await observeDesktopIpc(
+		{ record: slow },
+		'addAttachments',
+		() => {
+			const until = performance.now() + 300
+			while (performance.now() < until) {}
+			return 1
+		},
+		7,
+	)
+	expect(slow).toHaveBeenCalledWith(
+		'ui_stalled',
+		expect.objectContaining({ operation: 'addAttachments', request: 7 }),
+	)
 })
