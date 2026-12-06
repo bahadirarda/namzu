@@ -449,7 +449,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			async () => {
 				// Linux has only real input, so there `never` refuses every window action; elsewhere the
 				// background route runs and the ladder refuses the step that would need the screen.
-				if (this.neverTakeInput() && this.realInputOnly())
+				// An explicit foreground request raises the window (macOS) or asks the driver for the screen
+				// directly where no ladder is built, so under `never` it is refused on every platform.
+				if (
+					this.neverTakeInput() &&
+					(this.realInputOnly() ||
+						('delivery_mode' in action && action.delivery_mode === 'foreground'))
+				)
 					return {
 						delivery: 'not_delivered',
 						retrySafety: 'safe',

@@ -165,6 +165,22 @@ describe('computerUse.foreground in the host', () => {
 		expect(adapter.calls).toEqual(['window:mouse_click'])
 	})
 
+	it('never: an explicit foreground request for a window is refused before the adapter, on any platform', async () => {
+		const adapter = adapterFor('darwin')
+		const host = new SubprocessComputerUseHost({ adapter, foreground: { policy: () => 'never' } })
+		const result = await host.executeWindow('c1', {
+			type: 'type_text',
+			text: 'x',
+			delivery_mode: 'foreground',
+		})
+		expect(result).toEqual({
+			delivery: 'not_delivered',
+			retrySafety: 'safe',
+			detail: FOREGROUND_NEVER_TEXT,
+		})
+		expect(adapter.calls).toEqual([])
+	})
+
 	it('never on Linux, which has only real input: window input is refused too', async () => {
 		const adapter = adapterFor('x11')
 		const host = new SubprocessComputerUseHost({
