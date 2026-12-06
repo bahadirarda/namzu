@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Plugins in Desktop
-description: The Plugins page and Settings, Plugins in the Desktop app (one list of plugins, skills, connectors and programs added from a file, the All, Connectors, Skills and Extensions chips, Your plugins, From your marketplaces, Built in, a skill's and a plugin's detail, the ways in, and the host methods behind them).
+description: The Plugins page and Settings, Plugins in the Desktop app (one list of plugins, skills, connectors and programs added from a file, the All, Plugins, Connectors, Skills and Extensions chips, Your plugins, From your marketplaces, Built in, a skill's and a plugin's detail, the ways in, and the host methods behind them).
 resource: packages/desktop/src/renderer/customize-page.tsx
 tags: [desktop, skills, plugins, connectors, jsonrpc]
 status: stable
@@ -53,7 +53,7 @@ is *Turn on or off*, *Edit*, *Copy* and *Remove*; a connector's is *Approve* (wh
 *Details*; a built-in skill has none.
 
 The toolbar has a search field (it matches the name, the description, where it is from, the
-author, the names of what a plugin includes, why a connector failed, and the words used before the page was one list: *MCP*, *tool servers*, *extension*, *program*, *customize*), the chips **All | Connectors | Skills | Extensions** (a kind tag on each row under All; see [Extensions in Desktop](desktop-extensions.md#one-place-to-manage)) (a plugin
+author, the names of what a plugin includes, why a connector failed, and the words used before the page was one list: *MCP*, *tool servers*, *extension*, *program*, *customize*), the chips **All | Plugins | Connectors | Skills | Extensions** (**Plugins** keeps plugin packages only; a skill, a connector and a program are not packages) (a kind tag on each row under All; see [Extensions in Desktop](desktop-extensions.md#one-place-to-manage)) (a plugin
 that ships skills and servers is under both), a **Filter** menu for one badge, and **Add**. **Add**
 holds **Add marketplace**, **Upload plugin**, **Create plugin with Namzu**, **Upload skill**,
 **Create a skill**, **Create skill with Namzu**, **Record your screen** (where offered), **Add custom
@@ -64,7 +64,7 @@ connector** and, in Settings, **Add a program from a file**; entries the engine 
 The title is set in the document face at 28 px with a **⋯** menu (*Refresh*, *Add marketplace*) at the far end of the same line; the column is 960 px at most, left-aligned with 14 px at the sides. The toolbar is one row: the search takes the free width, then the chips as one rounded segmented control (the selected one filled), the filter button and **Add ▾** (no plus sign). A row is a 32 px tile, the name, and under it the badge, a dot and the source line; a section after the first has a muted heading. Sections, each
 limited to six items with **Show all →** (it opens that section alone, with **← Back to plugins**):
 
-- **Your plugins**: plugins and programs first, then skills, then connectors, each by name. With none, *Add your first plugins.* with **Add marketplace** and **Upload plugin** (or **Choose a space** when no trusted project is open).
+- **Your plugins**: plugins and programs first, then skills, then connectors, each by name. The heading follows the chip: *Your plugins* under All and Plugins, *Your connectors*, *Your skills*, *Your extensions*. With none, a line per chip (*No plugins yet. A plugin is a package of skills, connectors and more.* and its siblings; *Nothing added yet. …* under All) with **Add marketplace** and **Upload plugin** (or **Choose a space** when no trusted project is open).
 - **From your marketplaces**: a two-column grid of cards for what a marketplace you added offers and you have not installed. A card opens the consent sheet; with no marketplace the section says *Add a marketplace to find plugins.*
 - **Most used**: skills this machine used in the last seven days, most first, from its own history only (no remote popularity). With no use yet the section is **Built in**: the skills that ship with Namzu, so a new install never shows an empty page. Once something was used, the built-in skills that were not used still have a **Built in** section of their own, so none is hidden.
 - **Marketplaces**: the marketplaces you added, with their menu (see below).
@@ -272,7 +272,7 @@ nothing, and the page then offers **Create plugin with Namzu** only):
   while its files changed is refused with the command's sentence. A toast says
   `Marketplace "team-tools" added (14 plugins).` and what it offers appears under **From your marketplaces**.
   *Keep up to date automatically* is not offered: the host method has no such option yet.
-- **From your marketplaces** and **Marketplaces**: the section of cards reads `namzu/marketplaces/available` (letter tile, name, two lines of description, `Plugin · team-tools · 1.0.0`); a plugin already installed is not offered again, and one that cannot be installed here does nothing when pressed. Under the sections, a small **Marketplaces** list (letter tile, name, `N installed`, `N plugins · source · updated …`, menu **Update now** and **Remove**). The search field and the chips filter the cards too (a card has no kind, so a chip other than All asks the words *skill* or *connector* of its name and description).
+- **From your marketplaces** and **Marketplaces**: the section of cards reads `namzu/marketplaces/available` (letter tile, name, two lines of description, `Plugin · team-tools · 1.0.0`); a plugin already installed is not offered again, and one that cannot be installed here does nothing when pressed. Under the sections, a small **Marketplaces** list (letter tile, name, `N installed`, `N plugins · source · updated …`, menu **Update now** and **Remove**). The search field and the chips filter the cards too (every card is a plugin, so Plugins keeps them all; a card has no other kind, so Connectors, Skills and Extensions ask the words *skill* or *connector* of its name and description).
 - **The consent card** is what a card opens, and what **Upload plugin** shows after reading the
   file: **Install for** (**Yours** or **This project**; the second is off, with the reason, in a
   folder nobody trusted), the plugin's name and version, **This plugin adds** (skills, commands,

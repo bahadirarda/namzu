@@ -6,7 +6,9 @@ import {
 	PLUGIN_FILTERS,
 	type PluginRow,
 	SECTION_LIMIT,
+	YOURS_TITLE,
 	badgeOf,
+	emptyWords,
 	extensionBadge,
 	filterRows,
 	includedLine,
@@ -366,9 +368,10 @@ const ext = (over: Record<string, unknown> = {}) =>
 // Owner decision (2026-12-06): one place to manage everything a person adds. The Extensions chip
 // lists extensions and the plugins that carry one; an extension still opens its own screen.
 describe('one place to manage: the Extensions chip', () => {
-	it('lists the chips in the order All, Connectors, Skills, Extensions', () => {
+	it('lists the chips in the order All, Plugins, Connectors, Skills, Extensions', () => {
 		expect(PLUGIN_FILTERS.map((item) => item.label)).toEqual([
 			'All',
+			'Plugins',
 			'Connectors',
 			'Skills',
 			'Extensions',
@@ -478,5 +481,34 @@ describe('one place to manage: the Extensions chip', () => {
 		expect(offerCards(available, '', 'extensions').map((c) => c.plugin.name)).toEqual([
 			'Browser extension kit',
 		])
+	})
+})
+
+describe('the Plugins chip and the headings that follow the chip', () => {
+	it('keeps only plugin packages under Plugins, not their skills or a skill of your own', () => {
+		const rows = toRows({
+			plugins: [plugin({ name: 'pack', skills: [{ name: 'pack__a', description: '' }] as never })],
+			skills: [skill({ name: 'mine' })],
+			live: true,
+		} as never)
+		expect(filterRows(rows, { filter: 'plugins', query: '' }).map((row) => row.kind)).toEqual([
+			'plugin',
+		])
+	})
+	it('names the first section after the chip and gives each chip its own empty text', () => {
+		expect(YOURS_TITLE).toEqual({
+			all: 'Your plugins',
+			plugins: 'Your plugins',
+			connectors: 'Your connectors',
+			skills: 'Your skills',
+			extensions: 'Your extensions',
+		})
+		const words = new Set(
+			(['all', 'plugins', 'connectors', 'skills', 'extensions'] as const).map((id) =>
+				emptyWords(id, false),
+			),
+		)
+		expect(words.size).toBe(5)
+		expect(emptyWords('plugins', true)).toBe('No plugins match your filters.')
 	})
 })

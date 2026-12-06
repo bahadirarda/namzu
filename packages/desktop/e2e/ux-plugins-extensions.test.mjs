@@ -153,7 +153,7 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 
 	const chips = page(w).getByRole("group", { name: "Show" });
-	await expect(chips.getByRole("button")).toHaveText(["All", "Connectors", "Skills", "Extensions"]);
+	await expect(chips.getByRole("button")).toHaveText(["All", "Plugins", "Connectors", "Skills", "Extensions"]);
 
 	// All: every row has a kind tag, and the plugin that carries an extension says so.
 	const yours = page(w).locator('[data-section="yours"]');
@@ -172,6 +172,7 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 	await expect(page(w).getByRole("button", { name: "Open suite-pack", exact: true })).toBeVisible({ timeout: T });
 	await expect(page(w).getByRole("button", { name: "Open Filed Recorder", exact: true })).toBeVisible();
 	await expect(page(w).getByRole("button", { name: "Open plain-pack", exact: true })).toHaveCount(0);
+	await expect(page(w).getByRole("heading", { name: "Your extensions" })).toBeVisible();
 	await shoot(w, "2-extensions-chip");
 
 	// The plugin's Included list names its extension.

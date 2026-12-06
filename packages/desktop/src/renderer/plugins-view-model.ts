@@ -14,7 +14,7 @@ import { foldedIncludes } from './text-fold.js'
  */
 
 export type PluginKind = 'plugin' | 'skill' | 'connector' | 'extension'
-export type PluginFilter = 'all' | 'connectors' | 'skills' | 'extensions'
+export type PluginFilter = 'all' | 'plugins' | 'connectors' | 'skills' | 'extensions'
 /**
  * Owner decision (2026-12-06): one place to manage everything a person adds. Plugins, skills,
  * connectors and extensions are one list; the Extensions chip is the way to it. An extension keeps
@@ -22,6 +22,7 @@ export type PluginFilter = 'all' | 'connectors' | 'skills' | 'extensions'
  */
 export const PLUGIN_FILTERS: readonly { id: PluginFilter; label: string }[] = [
 	{ id: 'all', label: 'All' },
+	{ id: 'plugins', label: 'Plugins' },
 	{ id: 'connectors', label: 'Connectors' },
 	{ id: 'skills', label: 'Skills' },
 	{ id: 'extensions', label: 'Extensions' },
@@ -324,6 +325,7 @@ export function toRows(source: RowSources): PluginRow[] {
 /** What each chip keeps: a plugin that ships skills and servers is under both Skills and Connectors. */
 export function matchesFilter(row: PluginRow, filter: PluginFilter): boolean {
 	if (filter === 'all') return true
+	if (filter === 'plugins') return row.kind === 'plugin'
 	if (filter === 'extensions')
 		return row.kind === 'extension' || (row.kind === 'plugin' && row.ships.includes('extensions'))
 	if (filter === 'skills')
@@ -397,6 +399,32 @@ export const PAGE_SECTION_TITLES: Record<PageSectionId, string> = {
 	'built-in': 'Built in',
 }
 
+/** The heading of the first section follows the chip; All keeps the umbrella word, as the other app does. */
+export const YOURS_TITLE: Record<PluginFilter, string> = {
+	all: 'Your plugins',
+	plugins: 'Your plugins',
+	connectors: 'Your connectors',
+	skills: 'Your skills',
+	extensions: 'Your extensions',
+}
+
+/** What an empty first section says, per chip. It is drawn only when that section has no row. */
+export function emptyWords(filter: PluginFilter, searching: boolean): string {
+	if (searching) return 'No plugins match your filters.'
+	switch (filter) {
+		case 'plugins':
+			return 'No plugins yet. A plugin is a package of skills, connectors and more.'
+		case 'connectors':
+			return 'No connectors yet. A connector gives Namzu a tool server to work with.'
+		case 'skills':
+			return 'No skills yet. A skill is one thing Namzu knows how to do.'
+		case 'extensions':
+			return 'No extensions yet. An extension is a signed program you add from a file or a plugin.'
+		default:
+			return 'Nothing added yet. Add a plugin, a connector, a skill or an extension.'
+	}
+}
+
 /**
  * The rows of the full page. Yours: everything you added. Most used: what this machine used most in
  * the last week, from its own history and nothing remote; with no use yet it is the built-in
@@ -442,6 +470,7 @@ export function offerCards(
 			// A marketplace entry does not say what it ships, so a chip other than All asks the words.
 			if (
 				filter !== 'all' &&
+				filter !== 'plugins' &&
 				!foldedIncludes(
 					`${plugin.name} ${plugin.description ?? ''}`,
 					filter === 'skills' ? 'skill' : filter === 'extensions' ? 'extension' : 'connector',
