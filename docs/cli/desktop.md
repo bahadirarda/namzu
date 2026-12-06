@@ -6187,6 +6187,8 @@ draft before the renderer opens it. The history route accepts
 
 ### Host terminals
 
+**The Terminal pane always holds a shell.** Opening the pane, however it was opened (the button, the shortcut, a restored layout), starts a plain shell at once when this project has none: the person's chosen terminal shell (**Settings > Terminal**, else PowerShell on Windows and `$SHELL` on macOS and Linux), never the Namzu terminal app, which stays an explicit choice (the **CLI** side of the composer switch). It starts in the project's folder, or in the home folder in a conversation with no project (the terminal host allows the home folder itself, nothing below it, besides the project). The tab is named after the shell (`bash`, `PowerShell`), with the folder's name after it inside a project; **+** adds another. Closing the last terminal closes the pane; the pane is never left showing "No terminal is open" (only a start that failed shows its **New terminal** button). Code: `renderer/app.tsx` (the start effect and `closeTerminalTab`), `main/terminal-hub.ts`, `packages/cli/src/terminal/manager.ts`.
+
 `namzu acp --desktop` owns pseudo-terminals for the Desktop: the CLI host process, not the Electron main process, so a terminal is started, killed and cleaned up where the session lifecycle already lives, and the SDK stays free of native code. The Desktop is a view of them. The ten methods and two notifications below are advertised at initialization (`RuntimeClient.supportsTerminals()` is true only when the host answers all ten); a host that predates them answers `-32601`. Terminals are scoped to the connection's project folder: a terminal starts in the project folder or below it, and every one is ended when the connection closes.
 
 | Method | Arguments | Result |

@@ -3630,7 +3630,7 @@ export class Operator {
 	 * on the person's machine like the agent's own tools do, so the folder must be trusted first.
 	 */
 	async terminalHost(projectId: unknown): Promise<{
-		project: { id: string; name: string; path: string }
+		project: { id: string; name: string; path: string; isChat?: boolean }
 		connection: RuntimeClient
 	}> {
 		if (typeof projectId === 'string') this.assertFolderPresent(projectId)
@@ -3645,6 +3645,7 @@ export class Operator {
 				id: project.view.id,
 				name: project.view.name,
 				path: terminalFolder(project.view, homedir()),
+				...(project.view.isChat ? { isChat: true } : {}),
 			},
 			connection: project.client,
 		}

@@ -2410,22 +2410,34 @@ export function App({
 		}
 		openPane(kind)
 		if (overlayed) setOverlayPane(kind)
-		// The pane only hides: a live terminal of this project is shown again, and a fresh one starts
-		// only when there is none (an ended one stays for its Restart).
+		// The pane only hides: a live terminal of this project is shown again. When there is none,
+		// the effect below starts one (an ended one stays for its Restart).
 		if (kind === 'terminal' && terminalReady) {
 			const choice = chooseTerminalForPane(stripTerminals, project?.id, terminalShown)
 			if ('reuse' in choice) setTerminalShown(choice.reuse)
-			else if (!terminalStarting.current) {
-				// A press before the first shell is listed must not start a second one.
-				terminalStarting.current = true
-				void act(() => openTerminalInPane()).finally(() => {
-					terminalStarting.current = false
-				})
-			}
 		}
 	}
 	const togglePaneRef = useRef(togglePaneKind)
 	togglePaneRef.current = togglePaneKind
+	// The pane never sits empty: shown with no terminal of this project, it starts a shell at once, in
+	// whatever way it was opened (a button, a shortcut, a restored layout, a project that became ready
+	// after the press). One try per project; a failed start shows the pane's own "New terminal" button.
+	const terminalPaneShown = detailsOpen && hasPane(paneLayout, 'terminal')
+	const paneHasTerminal = stripTerminals.some((tab) => tab.projectId === project?.id)
+	const autoStartedFor = useRef<string | undefined>(undefined)
+	useEffect(() => {
+		if (!terminalPaneShown || paneHasTerminal) {
+			if (paneHasTerminal || !terminalPaneShown) autoStartedFor.current = undefined
+			return
+		}
+		if (!terminalReady || !project || autoStartedFor.current === project.id) return
+		if (terminalStarting.current) return
+		autoStartedFor.current = project.id
+		terminalStarting.current = true
+		void act(() => openTerminalInPane()).finally(() => {
+			terminalStarting.current = false
+		})
+	})
 	const headerActionsVisibleRef = useRef(false)
 	const openEngineTerminal = async (prompt = '') => {
 		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
@@ -7649,10 +7661,14 @@ export function App({
 	// the folder it was opened in, and is not shown beside another conversation.
 	const paneTerminals = stripTerminals.filter((tab) => tab.projectId === project?.id)
 	const shownTerminal = paneTerminals.find((tab) => tab.id === terminalShown) ?? paneTerminals[0]
-	const closeTerminalTab = (id: string) =>
+	// Closing the last terminal closes the pane; it is never left empty.
+	const closeTerminalTab = (id: string) => {
+		if (paneTerminals.length <= 1 && paneTerminals[0]?.id === id)
+			updatePaneLayout((value) => closePane(value, 'terminal'))
 		void onAction({ kind: 'close', groupId: group.id, tabId: id }).catch((failure) =>
 			showError(failure, 'close the terminal'),
 		)
+	}
 	const stopJob = (job: JobView) => {
 		const owner = sessionId
 		const generation = navigation.current
