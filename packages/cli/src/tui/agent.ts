@@ -3425,7 +3425,7 @@ export interface AgentSessionOptions {
 	 * Told, in plain words, when computer use pauses because the person is working in the
 	 * window it was about to act in (and with `undefined` when it goes on). Where the line is shown.
 	 */
-	readonly onComputerPause?: (line: string | undefined) => void
+	readonly onComputerPause?: (sessionId: string, line: string | undefined) => void
 	/**
 	 * See `NamzuCliConfig.decision`. When set, the optional, advisory
 	 * fail-open `decide` tool is mounted. Absent mounts nothing.
@@ -4623,7 +4623,7 @@ export async function createAgentSession(
 							'namzu.computer_use.paused': state !== undefined,
 							'namzu.computer_use.pause_reason': state?.reason ?? '',
 						})
-						options.onComputerPause?.(state ? pausedLine(state.app) : undefined)
+						options.onComputerPause?.(scope.sessionId, state ? pausedLine(state.app) : undefined)
 					},
 					policy: () => options.readForegroundPolicy?.() ?? options.foregroundPolicy ?? 'ask',
 				},

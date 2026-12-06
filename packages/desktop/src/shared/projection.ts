@@ -129,7 +129,11 @@ export interface ThreadState {
 	/** A tool paused the turn for the person (a sign-in, a check); the card offers Continue and Stop. */
 	handoff?: DesktopTurnHandoff
 	/** What the engine is waiting on between steps, and since when. */
-	activity?: { phase: Extract<DesktopEvent, { kind: 'activity' }>['phase']; at: number }
+	activity?: {
+		phase: Extract<DesktopEvent, { kind: 'activity' }>['phase']
+		at: number
+		line?: string
+	}
 	/**
 	 * The provider asked to be tried again later. Held only until the next thing happens in the
 	 * turn, so a wait that is over never lingers on screen.
@@ -895,7 +899,11 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		if (!thread.running || thread.stopReason !== undefined) return thread
 		return {
 			...thread,
-			activity: { phase: event.phase, at: event.at },
+			activity: {
+				phase: event.phase,
+				at: event.at,
+				...(event.line ? { line: event.line } : {}),
+			},
 			...(event.phase === 'model' ? { activeReasoningId: undefined, responding: false } : {}),
 		}
 	}

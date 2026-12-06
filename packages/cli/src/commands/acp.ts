@@ -1040,9 +1040,17 @@ export function createCliAcpRuntime(
 	// Cold undo stores of one conversation run one at a time: two stores over one
 	// directory would each sweep and write from a stale picture of the other.
 	const undoTails = new Map<string, Promise<void>>()
-	const announceActivity = (sessionId: string, phase: 'model' | 'computer-start' | 'preparing') => {
+	const announceActivity = (
+		sessionId: string,
+		phase: 'model' | 'computer-start' | 'computer-paused' | 'preparing',
+		line?: string,
+	) => {
 		if (runtimeOptions.computerUse === true)
-			runtimeOptions.announce?.(ACTIVITY_NOTIFICATION, { sessionId, phase })
+			runtimeOptions.announce?.(ACTIVITY_NOTIFICATION, {
+				sessionId,
+				phase,
+				...(line ? { line } : {}),
+			})
 	}
 	const observeActivity = (sessionId: string, event: SessionEvent) => {
 		if (event.type === 'message_started') announceActivity(sessionId, 'model')
@@ -1635,6 +1643,10 @@ export function createCliAcpRuntime(
 						? {
 								onComputerStartup: (sessionId, starting) =>
 									announceActivity(sessionId, starting ? 'computer-start' : 'preparing'),
+								// The person's own use of the computer holds a run: said in plain words on the
+								// activity line, and taken away when the run goes on.
+								onComputerPause: (sessionId, line) =>
+									announceActivity(sessionId, line ? 'computer-paused' : 'preparing', line),
 								onComputerBackend: (sessionId, notice) =>
 									runtimeOptions.announce?.(COMPUTER_BACKEND_NOTIFICATION, {
 										sessionId,

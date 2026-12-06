@@ -1,5 +1,8 @@
 # Documentation update log
 
+## 2026-12-07
+- **Update** [Computer use settings](cli/computer-use-settings.md#the-signal-when-there-is-no-desktop-app): the terminal's run signal is wired (title, one start notice, bell and one notice when held); the working row and `exec`/`-p` say "Using your computer · Esc to stop" for the whole run and, when the person's own use holds it, a plain "Paused: you are using ... Going on when you stop." line (also on the Desktop status line); Escape now stops an action that is still running on the PowerShell, macOS and Linux routes, answering that it may have been sent. `.changeset/computer-signal-cli-wired.md`.
+
 ## 2026-12-06
 - **Update** [Plugins in Desktop](cli/desktop-customize.md#settings-plugins): Settings, Plugins shows only the plugin settings, **Manage plugins** and **Add a program from a file**; the list, chips, filter, Add and Browse plugins live on the Plugins page alone, and a link or search result for Extensions opens the page on the Extensions chip. `.changeset/desktop-settings-plugins-only-settings.md`.
 - **Update** [Desktop](cli/desktop.md): the spreadsheet viewer draws a workbook's charts over the grid, read-only and anchored to their cells (column, bar, line, area, pie, doughnut, scatter; titles, legends, axis titles, series colours), following the grid's scroll; a chart kind it does not draw shows a plain box with its title instead of vanishing. `.changeset/desktop-viewer-charts.md`.

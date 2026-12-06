@@ -346,6 +346,25 @@ it('tells the desktop when the computer helper is starting and when it is done',
 	])
 })
 
+it('tells the desktop, in plain words, that a run is held for the person and when it goes on', async () => {
+	const announce = vi.fn()
+	const seen = await optionsSeen({ computerUse: true, announce })
+	const paused = seen.onComputerPause as (sessionId: string, line: string | undefined) => void
+	paused('session-cu', 'Paused: you are using Notepad. Going on when you stop.')
+	paused('session-cu', undefined)
+	expect(announce.mock.calls).toEqual([
+		[
+			'namzu/session/activity',
+			{
+				sessionId: 'session-cu',
+				phase: 'computer-paused',
+				line: 'Paused: you are using Notepad. Going on when you stop.',
+			},
+		],
+		['namzu/session/activity', { sessionId: 'session-cu', phase: 'preparing' }],
+	])
+})
+
 it('stays quiet about activity when computer use is not offered', async () => {
 	const announce = vi.fn()
 	const seen = await optionsSeen({ announce })

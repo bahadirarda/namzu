@@ -31,6 +31,7 @@ import {
 	turnOptionsFromConfig,
 } from '../config/session-options.js'
 import { unattendedTeams } from '../integrations/teams/unattended.js'
+import { plainRunLines } from '../tui/computer-run-row.js'
 import { renderHelpRows } from './action-help.js'
 
 import {
@@ -601,6 +602,11 @@ async function execPrint(
 		// it on (anything that needs a person is refused at once, nobody is here to answer),
 		// browser windows, the image-generation switch. `--bare` is the minimal run: none of it.
 		...(ctx.bare ? {} : capabilityOptionsFromConfig(ctx.config, HOSTS.exec)),
+		// A run with no screen of ours still says that Namzu uses the computer, and why it waits.
+		...plainRunLines(
+			(line) => ctx.formatter.info(line),
+			() => ctx.config.computerUse?.screenSignal !== false,
+		),
 		folderTrusted: true,
 		// Nobody is known to watch an exec run: the nudge only with `progressNudge.mode: on`.
 		...(() => {
