@@ -365,7 +365,7 @@ try {
 	}
 	# A program that cannot load a DLL on a clean PC exits with these (STATUS_DLL_NOT_FOUND, STATUS_INVALID_IMAGE_FORMAT).
 	$LoadFailures = @(-1073741515, -1073741701)
-	$resourcesDir = Join-Path $installDir 'resources'
+	$resourcesDir = Join-Path $appDir 'resources'
 	$cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
 	$bundled = [ordered]@{}
 	$node = Invoke-Bundled $cmdExe ('/d /s /c ""{0}" --version"' -f (Join-Path $resourcesDir 'toolchain\bin\node.cmd')) $resourcesDir
