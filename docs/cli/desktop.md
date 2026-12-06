@@ -364,9 +364,20 @@ it needs one manual reinstall, after which updates arrive on their own. Settings
 until a check has run, then "Up to date." or "Update available: version X." for a build with a feed; the
 "Last checked" line keeps counting while the section is open.
 
-A feed that answers 404 for `latest.yml` (the rolling release has no installer yet, or does not
-exist) means "no Desktop release published yet": the state stays `idle`, nothing is shown, and only a
-diagnostic is written. Any other failure keeps the quiet "Update check failed" behaviour.
+A feed that answers 404 for `latest.yml` is a check that did not happen: Settings ▸ Updates says
+"Couldn't reach the update feed. Try again later.", the "Last checked" time does not move, and a
+diagnostic is written. Only a feed named by the environment (`NAMZU_UPDATE_*`, a test feed) may hold no
+release yet; there the state stays `idle` as before. Any other failure keeps the quiet "Update check
+failed" behaviour.
+
+### A second launch while Namzu is already running
+
+Desktop holds one instance per profile. A launch that is refused the single-instance lock writes
+`second_launch_refused` to `desktop.ndjson` (no personal data) and waits up to five seconds for the
+running instance, which shows and focuses its window and notes that it answered. If nothing answers
+(the running Namzu is stale, hung or closing), the launch records `second_launch_unanswered` and shows
+a native dialog: **End the old Namzu and start** ends only processes of this app run by this user, then
+starts again (`old_instance_ended`); **Cancel** exits. Nothing is ended without that click.
 
 Installing is always the person's choice and never interrupts work. **Restart now** runs the
 install gate: it is refused while a turn is running, queued or admitting, a permission is

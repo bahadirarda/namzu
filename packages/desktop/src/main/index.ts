@@ -190,6 +190,13 @@ import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
 import { SidebarSnapshotStore } from './sidebar-snapshot-store.js'
+import {
+	answeredSince,
+	findOwnAppProcesses,
+	handleRefusedLaunch,
+	killProcess,
+	noteSecondLaunchAnswered,
+} from './single-instance.js'
 import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
@@ -257,7 +264,46 @@ import {
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
-if (!app.requestSingleInstanceLock()) app.exit(0)
+if (!app.requestSingleInstanceLock()) {
+	// A second launch does nothing visible unless the running instance answers; a stale or hung
+	// one is offered to the person to end. The module stops here and never starts a second app.
+	const refusedLog = new DesktopDiagnostics(app.getPath('userData'))
+	await handleRefusedLaunch({
+		userData: app.getPath('userData'),
+		record: (event) => refusedLog.record(event),
+		now: Date.now,
+		sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+		answered: (since) => answeredSince(app.getPath('userData'), since),
+		askEndOld: async () => {
+			await app.whenReady()
+			return (
+				(
+					await dialog.showMessageBox({
+						type: 'question',
+						buttons: ['End the old Namzu and start', 'Cancel'],
+						defaultId: 0,
+						cancelId: 1,
+						title: 'Namzu',
+						message: 'Namzu is already running but not responding.',
+						detail:
+							'Ending it closes the old Namzu process of this account so a new one can start. Unsaved typing in it is lost.',
+					})
+				).response === 0
+			)
+		},
+		findOthers: () =>
+			findOwnAppProcesses({
+				platform: process.platform,
+				execPath: process.execPath,
+				ownPid: process.pid,
+				userName: process.env.USERNAME ?? process.env.USER ?? '',
+			}),
+		kill: (pid) => killProcess(pid, process.platform),
+		relaunch: () => app.relaunch(),
+		exit: (code) => app.exit(code),
+	})
+	await new Promise<never>(() => undefined)
+}
 // Windows shows a notification only under the identity the installer registered for the app; without
 // this, a toast is dropped or credited to the runtime instead of Namzu.
 if (process.platform === 'win32') app.setAppUserModelId('com.cogitave.namzu')
@@ -563,14 +609,17 @@ function watchTransfer(id: string): void {
 	timer.unref()
 	transferTimers.set(id, timer)
 }
-app.on('second-instance', (_event, argv) =>
+app.on('second-instance', (_event, argv) => {
+	// Tell the refused launch someone is home; while quitting there is no window to show, so it
+	// stays unanswered and that launch offers to end this process.
+	if (!quitting && !stopped) noteSecondLaunchAnswered(app.getPath('userData'))
 	secondInstance(
 		argv,
 		CONTINUE_SETUP_FLAG,
 		() => void palComputerSetup.continueAfterRestart(),
 		showMainWindow,
-	),
-)
+	)
+})
 const SAFE_START_FLAG = '--safe-start'
 const safeStart = process.argv.includes(SAFE_START_FLAG)
 const normalLaunchArgs = process.argv.slice(1).filter((arg) => arg !== SAFE_START_FLAG)
@@ -3430,6 +3479,9 @@ const updates = new UpdateController({
 	// Nothing is checked unless a feed was named (environment) or the build itself declares one.
 	enabled: appCanUpdate,
 	feed: updateFeed,
+	// Only a feed named by the environment can legitimately hold no release; an installed build
+	// came from one, so a missing feed file there is a failed check, not "up to date".
+	feedMayHoldNoRelease: updateFeed !== undefined,
 	autoDownload: () => settingsStore.get().autoDownloadUpdates && !downloadsPaused(),
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
