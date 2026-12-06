@@ -31,6 +31,7 @@
  * delegate, and is not offered the workflow tool.
  */
 
+import { activeAgentName } from '../integrations/brand/active.js'
 import { CONVERSATION_EVIDENCE_GUIDANCE } from '../integrations/sessions/conversation-search.js'
 import { toolOnOffer } from '../permissions/tool-flags.js'
 import {
@@ -89,6 +90,8 @@ const MEMORY_DEFERRED_NOTE =
 
 export interface SessionPromptInput {
 	readonly hostName?: string | undefined
+	/** What the agent calls itself; the active brand's agent name when not given. */
+	readonly agentName?: string | undefined
 	/** Pre-rendered optional blocks, in the order they are read. */
 	readonly browserDesktopRouting?: string | null | undefined
 	/** {@link BROWSER_WEB_TASK_GUIDANCE}, when the browser tools are mounted and can run. */
@@ -265,6 +268,7 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 			(name) =>
 				name === AGENT_LAUNCH_TOOL ? input.delegationAvailable : (toolOffered?.(name) ?? true),
 			input.hostName,
+			input.agentName ?? activeAgentName(),
 		),
 		toolOffered ? filterFileToolGuidance(doctrine, toolOffered) : doctrine,
 		replyStyleNote(input.outputStyle),
