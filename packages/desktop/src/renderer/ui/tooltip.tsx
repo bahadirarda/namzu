@@ -1,13 +1,74 @@
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
+import { createContext, useCallback, useContext, useRef } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 
 import { cn } from '../lib/utils.js'
 
 const TooltipProvider = TooltipPrimitive.Provider
 
-const Tooltip = TooltipPrimitive.Root
+/** Whether the pointer has really moved over this tooltip's trigger since it came in. */
+const PointerMovedContext = createContext<{ current: boolean } | null>(null)
 
-function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
-	return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
+/**
+ * A tooltip opens when the person points at it (the pointer moved over the trigger) or when the
+ * trigger takes keyboard focus. A trigger that appears under a resting pointer, a layout that moves
+ * under it, and focus put there by code are not asking for one: the browser still reports them as
+ * a mouse enter, so a mere enter does not open it.
+ */
+function Tooltip(props: TooltipPrimitive.Root.Props) {
+	const moved = useRef(false)
+	const { onOpenChange } = props
+	const guarded = useCallback(
+		(open: boolean, details: TooltipPrimitive.Root.ChangeEventDetails) => {
+			if (open && details.reason === 'trigger-hover' && !moved.current) {
+				details.cancel()
+				return
+			}
+			if (open && details.reason === 'trigger-focus' && !focusVisible(details.trigger)) {
+				details.cancel()
+				return
+			}
+			onOpenChange?.(open, details)
+		},
+		[onOpenChange],
+	)
+	return (
+		<PointerMovedContext.Provider value={moved}>
+			<TooltipPrimitive.Root {...props} onOpenChange={guarded} />
+		</PointerMovedContext.Provider>
+	)
+}
+
+function focusVisible(target: Element | undefined): boolean {
+	if (!target) return true
+	try {
+		return target.matches(':focus-visible')
+	} catch {
+		return true
+	}
+}
+
+function TooltipTrigger({
+	onPointerMove,
+	onPointerLeave,
+	...props
+}: TooltipPrimitive.Trigger.Props) {
+	const moved = useContext(PointerMovedContext)
+	return (
+		<TooltipPrimitive.Trigger
+			data-slot="tooltip-trigger"
+			{...props}
+			onPointerMove={(event: ReactPointerEvent<HTMLElement>) => {
+				// A pointer nobody moved reports no movement, which is what a layout shifting under it looks like.
+				if (moved && (event.movementX !== 0 || event.movementY !== 0)) moved.current = true
+				;(onPointerMove as ((e: ReactPointerEvent<HTMLElement>) => void) | undefined)?.(event)
+			}}
+			onPointerLeave={(event: ReactPointerEvent<HTMLElement>) => {
+				if (moved) moved.current = false
+				;(onPointerLeave as ((e: ReactPointerEvent<HTMLElement>) => void) | undefined)?.(event)
+			}}
+		/>
+	)
 }
 
 function TooltipPopup({

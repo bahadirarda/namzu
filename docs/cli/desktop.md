@@ -441,7 +441,7 @@ anyway*. Updates are then checked by sha512 only, not by signature.
 
 ### Buttons under a message
 
-Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line).
+Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line). A tooltip opens when the pointer is moved onto its button, or when the button takes keyboard focus; it does not open because a row appeared under a pointer that is resting (a reply's row arrives under it when the reply ends) or because code moved focus there.
 
 Under your own message the row is aligned to the right edge of the bubble: the time, **Copy message**, **Fork from here**, **Rewind to here** and **Edit message**. **Fork from here** opens a new conversation from before the message with its text ready to send, and leaves this one as it is. **Rewind to here** opens a small menu: **Restore code**, **Restore conversation** (a new conversation from before the message) or **Both**. **Edit message** puts the message back in the message box to change and send again; it is unavailable while Namzu is working and while the message box already holds a draft, and it never replaces that draft.
 
