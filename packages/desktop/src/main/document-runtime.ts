@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { PYTHON_HEALTH_SCRIPT } from '@namzu/sdk'
 import type {
 	DocumentRuntimeFailure,
 	DocumentRuntimeStatus,
@@ -16,9 +17,13 @@ import type {
 
 export const RUNTIME_FOLDER = 'runtime'
 export const RUNTIME_SUBFOLDER = 'python'
-/** One line that proves every library loads; the same list the engine's own check uses. */
-export const IMPORT_LINE =
-	"import openpyxl, docx, pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, lxml, PIL, xlsxwriter, numpy; print('ok')"
+/**
+ * The one line that proves every library loads: the engine's own list, imported rather than copied.
+ * The folder lookup and the check below stay local on purpose: the app looks in its own packed
+ * folder first and reports the package count, and the check takes an injected runner for tests.
+ * Both read the same runtime.json shape and run the same line, so they cannot drift on the list.
+ */
+export const IMPORT_LINE = PYTHON_HEALTH_SCRIPT
 /** A start that takes longer than this is reported as too slow, never waited for. */
 export const CHECK_TIMEOUT_MS = 5000
 
