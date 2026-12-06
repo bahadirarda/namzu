@@ -205,11 +205,7 @@ describe('menu tokens', () => {
 		expect(rule(dialog, '.dialog-actions > button')).toContain(
 			'height: var(--dialog-button-height)',
 		)
-		for (const file of [
-			'update-dialog.css',
-			'pal-communication-dialog.css',
-			'pals-page.css',
-		])
+		for (const file of ['update-dialog.css', 'pal-communication-dialog.css', 'pals-page.css'])
 			expect(read(file), file).toContain('var(--dialog-scrim)')
 	})
 })
