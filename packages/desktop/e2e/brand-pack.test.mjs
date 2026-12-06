@@ -114,9 +114,12 @@ test("a brand pack: the app, About, the Plugins list and the agent say DT Harnes
 		await shot(w, "sidebar-and-composer");
 		const word = (await sidebarWord(w).evaluate((el) => el.outerHTML));
 		assert.match(word, /DT Harness/);
-		// The accent is the pack's, not Namzu's green.
+		// The pack carries an accent; it is ignored: the colours are Namzu's own.
 		const primary = await w.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--primary").trim());
-		assert.equal(primary, "#1a6dff");
+		assert.notEqual(primary, "#1a6dff");
+		// The name is drawn in the wordmark's own typography.
+		const typeOf = (el) => { const c = getComputedStyle(el); return [c.fontFamily, c.fontSize, c.fontWeight, c.color, c.letterSpacing].join("|"); };
+		const brandedType = await sidebarWord(w).evaluate(typeOf);
 
 		// The agent: the model is told it is DT Harness, and the reply the person reads says so.
 		const composer = w.page.getByRole("textbox", { name: "Message DT Harness" });
@@ -163,7 +166,8 @@ test("a brand pack: the app, About, the Plugins list and the agent say DT Harnes
 		assert.ok((await windowTitle(w)).every((t) => t === "Namzu (test: userdata)"), `window titles: ${await windowTitle(w)}`);
 		await expect(w.page.locator("html")).not.toHaveAttribute("data-brand", /./);
 		const back = await w.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--primary").trim());
-		assert.notEqual(back, "#1a6dff");
+		assert.equal(back, primary, "the colours are the same with and without the pack");
+		assert.equal(await sidebarWord(w).evaluate(typeOf), brandedType, "the name has the same typography as Namzu's");
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 		await shot(w, "removed-sidebar-and-composer");
 		// A conversation already under way keeps the name its first prompt was written with; a new one is Namzu's.

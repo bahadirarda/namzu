@@ -8,16 +8,16 @@ const initial = lettering
 	.map((row) => row.slice(0, 4))
 	.join('\n')
 
-/** The first letter of the canonical wordmark, for compact identity slots. */
+/** The first letter of the canonical wordmark, for compact identity slots. A pack's small logo takes its place. */
 export function WordmarkInitial() {
 	const brand = readBrand()
 	if (brand?.logo)
 		return <img className="brand-mark-image" src={brand.logo.dataUrl} alt={brand.productName} />
 	if (brand)
 		return (
-			<span className="brand-mark-initial" role="img" aria-label={brand.productName}>
+			<pre className="namzu-wordmark initial" role="img" aria-label={brand.productName}>
 				{(Array.from(brand.productName)[0] ?? '').toUpperCase()}
-			</span>
+			</pre>
 		)
 	return (
 		<pre className="namzu-wordmark initial" role="img" aria-label="Namzu">
@@ -26,29 +26,32 @@ export function WordmarkInitial() {
 	)
 }
 
+/**
+ * The product name where the app writes it large. A brand pack changes only the words: its name is set in
+ * the same class as the Namzu lettering, so size, weight and colour are Namzu's. A pack's own image is used
+ * only when the pack marks it as the full wordmark.
+ */
 export function Wordmark({ hero = false }: { hero?: boolean }) {
 	const brand = readBrand()
-	if (brand?.wordmark || brand?.logo) {
-		const image = brand.wordmark ?? brand.logo
+	if (brand?.wordmark)
 		return (
 			<img
 				className={`brand-wordmark-image${hero ? ' hero' : ''}`}
-				src={image?.dataUrl}
+				src={brand.wordmark.dataUrl}
 				alt={brand.productName}
 				title={brand.productName}
 			/>
 		)
-	}
 	if (brand)
 		return (
-			<span
-				className={`brand-wordmark-text${hero ? ' hero' : ''}`}
+			<pre
+				className={`namzu-wordmark${hero ? ' hero' : ''}`}
 				role="img"
 				aria-label={brand.productName}
 				title={brand.productName}
 			>
 				{truncateBrandName(brand.productName, hero ? 24 : 16)}
-			</span>
+			</pre>
 		)
 	return (
 		<pre className={`namzu-wordmark${hero ? ' hero' : ''}`} role="img" aria-label="Namzu">

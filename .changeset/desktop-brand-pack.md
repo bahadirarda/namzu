@@ -2,4 +2,4 @@
 '@namzu/desktop': patch
 ---
 
-The app can wear a brand pack: sidebar name and picture, window titles, tray, dialogs, notifications, accent colour, Settings, About and the Plugins list use the pack's name, and About says who vouches for it and that it is built on Namzu. Without a pack nothing changes.
+The app can wear a brand pack: wherever Namzu writes its own name (sidebar, start screen, window titles, tray, dialogs, notifications, Settings, About, the Plugins list) the pack's product name is written instead, in the same typography, size and colour, and a pack's small logo takes the place of the small mark. Nothing else changes: no colours, no badge, no new layout. Without a pack nothing changes.

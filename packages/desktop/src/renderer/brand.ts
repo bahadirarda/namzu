@@ -8,7 +8,7 @@ import {
 
 /**
  * The brand in the window. Main reads the pack once at start and the preload hands it over; this file is
- * the one place the renderer asks what the product is called, which colour it wears, and rewrites the
+ * the one place the renderer asks what the product is called, and rewrites the
  * remaining words of the interface (a demo-grade layer, see {@link installBrandTextLayer}).
  */
 
@@ -31,21 +31,9 @@ export const brandWords = (text: string, brand: ResolvedBrand | null = readBrand
 export const aboutLines = (brand: ResolvedBrand | null = readBrand()): string[] =>
 	brandAboutLines(brand)
 
-/** The colour variables a brand sets; none without an accent. */
-export function accentVariables(brand: ResolvedBrand | null): Record<string, string> {
-	if (!brand?.accent) return {}
-	return {
-		'--primary': brand.accent,
-		'--ring': brand.accent,
-		'--primary-foreground': brand.accentText ?? '#ffffff',
-	}
-}
-
-/** Put the accent on the page and the name in the title. Without a brand it changes nothing. */
+/** Put the name in the title. A brand changes no colour. Without a brand it changes nothing. */
 export function applyBrandTheme(doc: Document, brand: ResolvedBrand | null): void {
 	if (!brand) return
-	for (const [name, value] of Object.entries(accentVariables(brand)))
-		doc.documentElement.style.setProperty(name, value)
 	doc.documentElement.dataset.brand = brand.packId ?? 'local'
 	doc.title = brand.productName
 }

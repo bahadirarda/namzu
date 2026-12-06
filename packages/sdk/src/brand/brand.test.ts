@@ -95,15 +95,11 @@ describe('parseBrandManifest', () => {
 		expect(ok('file:///etc/passwd')).toBe(false)
 	})
 
-	it('checks the accent: six hex digits and enough contrast on light and dark', () => {
-		const ok = (accent: unknown) => parseBrandManifest(manifestWith({}, { accent })).ok
-		expect(ok('#1a6dff')).toBe(true)
-		expect(ok('#ffee00')).toBe(false)
-		expect(ok('#101010')).toBe(false)
-		expect(ok('blue')).toBe(false)
-		expect(ok('#1A6DFF')).toBe(false)
-		const r = parseBrandManifest(manifestWith({}, { accent: '#ffee00' }))
-		if (!r.ok) expect(r.issues[0]?.message).toMatch(/contrast/)
+	it('ignores an accent: a pack never changes a colour', () => {
+		const r = parseBrandManifest(manifestWith({}, { accent: '#1a6dff' }))
+		expect(r.ok).toBe(true)
+		if (r.ok) expect(r.manifest.brand).not.toHaveProperty('accent')
+		expect(parseBrandManifest(manifestWith({}, { wordmarkIsFull: 'yes' })).ok).toBe(false)
 	})
 
 	it('accepts image paths inside the pack only', () => {
@@ -316,9 +312,9 @@ describe('resolveBrand', () => {
 			trust: 'signed',
 			verifiedBy: 'Cogitave',
 			source: 'pack',
-			accentText: '#000000',
 		})
 		expect(brand?.wordmark?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+		expect(brand).not.toHaveProperty('accent')
 		expect(brandAboutLines(brand)).toEqual([
 			'Branded by DT Harness Ltd · verified by Cogitave',
 			'Built on Namzu',

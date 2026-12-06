@@ -11,12 +11,8 @@ export function BrandAbout() {
 	const lines = aboutLines(brand)
 	return (
 		<div className="settings-brand-about" data-brand-skip data-testid="brand-about">
-			{brand.logo || brand.wordmark ? (
-				<img
-					className="settings-brand-logo"
-					src={(brand.wordmark ?? brand.logo)?.dataUrl}
-					alt={brand.productName}
-				/>
+			{brand.logo ? (
+				<img className="settings-brand-logo" src={brand.logo.dataUrl} alt={brand.productName} />
 			) : null}
 			<span className="settings-brand-name" title={brand.productName}>
 				{brand.productName}

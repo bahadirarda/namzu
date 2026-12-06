@@ -28,8 +28,9 @@ A `.nzx` whose `namzu-extension.json` has `"kind": "brand"`. Same package format
 | `brand.productName` | 1-40 characters, plain words |
 | `brand.shortName` | optional, up to 16; sidebar and tray |
 | `brand.agentName` | optional, up to 40; what the agent calls itself (default the product name) |
-| `brand.wordmark`, `brand.logo` | optional paths to an `.svg` (up to 32 KiB, nothing that runs or loads) or `.png` (up to 128 KiB, longest side 1024) inside the pack |
-| `brand.accent` | optional `#rrggbb`; at least 3:1 contrast on both the light and the dark surface |
+| `brand.logo` | optional path to a small square `.svg` (up to 32 KiB, nothing that runs or loads) or `.png` (up to 128 KiB, longest side 1024) inside the pack; used where only a mark fits (tab marks) and in About |
+| `brand.wordmark`, `brand.wordmarkIsFull` | optional; an image that already carries the whole name. It is drawn only when `wordmarkIsFull` is `true`; otherwise it is ignored and the product name is drawn as text |
+| `brand.accent` | removed: a brand pack changes no colour. An old pack that still carries it is read, and the value is ignored |
 | `brand.aboutText`, `brand.legalFooter`, `brand.supportUrl` | optional; `supportUrl` is `https:` or `mailto:` |
 
 Any key that would run or reach something (`entry`, `contributes`, `permissions`, `network`, `licensing`, ...) is refused by name. Text may not contain markup, control characters, or the words About uses itself ("verified by", "branded by", "built on").
@@ -55,7 +56,7 @@ An unsigned file is `<Namzu home>/brand/brand.json`: the manifest without `id`, 
 
 ## What it changes
 
-Sidebar wordmark and tab marks, window titles, tray, native dialogs and notifications, the recovery card, Settings, About, the Plugins list (tagged Brand pack), the accent colour, the computer-use own-window guard (the brand name is treated as the app's own window), and the agent's identity line in the Desktop and the terminal.
+The product name where Namzu writes it (the sidebar's top-left, the start screen, window titles, tray, native dialogs and notifications, the recovery card, Settings, About, the Plugins list, tagged Brand pack) and the small logo mark. The name is set in exactly the typography, size, weight and colour of the Namzu wordmark; nothing else of the look changes: no accent colour, no badge, no new layout. Also the computer-use own-window guard (the brand name is treated as the app's own window), and the agent's identity line in the Desktop and the terminal.
 Remaining interface words are rewritten by a text layer that never touches the conversation, the composer's text, code, a terminal, a conversation's title, paths, package names or commands.
 
 ## What still shows Namzu

@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, verify as edVerify } from 'node:crypto'
 import { type BrandManifest, checkBrandImage, parseBrandManifest } from './manifest.js'
-import { type BrandImage, type ResolvedBrand, accentTextFor } from './text.js'
+import type { BrandImage, ResolvedBrand } from './text.js'
 
 /**
  * Reading a brand pack: the signature first, then the manifest, then every file against the signed
@@ -240,11 +240,10 @@ export function toResolvedBrand(
 		shortName: b.shortName ?? b.productName,
 		agentName: b.agentName ?? b.productName,
 		tenant: m.tenant,
-		...(b.accent ? { accent: b.accent, accentText: accentTextFor(b.accent) } : {}),
 		...(b.aboutText ? { aboutText: b.aboutText } : {}),
 		...(b.supportUrl ? { supportUrl: b.supportUrl } : {}),
 		...(b.legalFooter ? { legalFooter: b.legalFooter } : {}),
-		...(images.wordmark ? { wordmark: images.wordmark } : {}),
+		...(images.wordmark && b.wordmarkIsFull === true ? { wordmark: images.wordmark } : {}),
 		...(images.logo ? { logo: images.logo } : {}),
 		trust: extra.trust,
 		...(extra.verifiedBy ? { verifiedBy: extra.verifiedBy } : {}),

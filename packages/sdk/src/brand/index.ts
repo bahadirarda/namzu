@@ -1,14 +1,10 @@
 export {
-	ACCENT_MIN_CONTRAST,
-	ACCENT_SURFACES,
 	DEFAULT_PRODUCT_NAME,
-	accentTextFor,
 	brandAboutLines,
 	brandAgentName,
 	brandName,
 	brandShortName,
 	brandText,
-	contrastRatio,
 	truncateBrandName,
 } from './text.js'
 export type { BrandImage, BrandSource, BrandTrust, ResolvedBrand } from './text.js'

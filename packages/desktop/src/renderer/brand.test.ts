@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
 	BRAND_SKIP,
 	aboutLines,
-	accentVariables,
 	brandWords,
 	productName,
 	productShortName,
@@ -16,8 +15,6 @@ const brand: ResolvedBrand = {
 	shortName: 'DTH',
 	agentName: 'DT Harness',
 	tenant: 'DT Harness Ltd',
-	accent: '#1a6dff',
-	accentText: '#000000',
 	trust: 'signed',
 	verifiedBy: 'Cogitave',
 	source: 'pack',
@@ -96,16 +93,6 @@ describe('the brand in the window', () => {
 			'Branded by DT Harness Ltd · verified by Cogitave',
 			'Built on Namzu',
 		])
-	})
-
-	it('sets the accent colours, and nothing without one', () => {
-		expect(accentVariables(brand)).toEqual({
-			'--primary': '#1a6dff',
-			'--ring': '#1a6dff',
-			'--primary-foreground': '#000000',
-		})
-		expect(accentVariables({ ...brand, accent: undefined })).toEqual({})
-		expect(accentVariables(null)).toEqual({})
 	})
 
 	it('rewrites interface text and labels, and never the conversation, the composer, code or a thread title', () => {

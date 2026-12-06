@@ -1,5 +1,3 @@
-import { ACCENT_MIN_CONTRAST, ACCENT_SURFACES, accentTextFor, contrastRatio } from './text.js'
-
 /**
  * A brand pack's manifest: `namzu-extension.json` with `"kind": "brand"`. It is data only. A key that
  * would start a process, ask for a permission, reach the network or add a page is refused by name,
@@ -20,11 +18,12 @@ export interface BrandFields {
 	readonly productName: string
 	readonly shortName?: string
 	readonly agentName?: string
-	/** Path of a wordmark image inside the pack (SVG or PNG). */
+	/** Path of a full wordmark image inside the pack (SVG or PNG); drawn only when `wordmarkIsFull` is true. */
 	readonly wordmark?: string
-	/** Path of a square logo (SVG or PNG), used where only a mark fits. */
+	/** True when the `wordmark` image already carries the whole name. Without it the name is drawn as text. */
+	readonly wordmarkIsFull?: boolean
+	/** Path of a small square logo (SVG or PNG), used where only a mark fits. */
 	readonly logo?: string
-	readonly accent?: string
 	readonly aboutText?: string
 	readonly supportUrl?: string
 	readonly legalFooter?: string
@@ -52,7 +51,6 @@ export type ParsedBrandManifest =
 const ID = /^com\.[a-z0-9]+(?:-[a-z0-9]+)*\.brand\.[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SEMVER = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/
 const IMAGE_PATH = /^(?!\/)(?!.*\.\.)[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.(?:svg|png)$/
-const HEX = /^#[0-9a-f]{6}$/
 const KEY_ID = /^[a-z0-9][a-z0-9-]{2,39}$/
 
 /** Keys that exist in a running extension and are never allowed in a pack, so the refusal can say why. */
@@ -219,6 +217,8 @@ export function parseBrandManifest(
 					'agentName',
 					'wordmark',
 					'logo',
+					'wordmarkIsFull',
+					// Read and ignored: a pack changes the name and the small logo, never a colour.
 					'accent',
 					'aboutText',
 					'supportUrl',
@@ -244,25 +244,11 @@ export function parseBrandManifest(
 				: text(issues, 'brand.legalFooter', b.legalFooter, 1, 200)
 		const supportUrl =
 			b.supportUrl === undefined ? undefined : url(issues, 'brand.supportUrl', b.supportUrl)
-		let accent: string | undefined
-		if (b.accent !== undefined) {
-			if (typeof b.accent !== 'string' || !HEX.test(b.accent))
-				issues.push({
-					path: 'brand.accent',
-					message: 'must be a colour like #1a6dff (six lowercase hex digits)',
-				})
-			else {
-				const low = Math.min(
-					contrastRatio(b.accent, ACCENT_SURFACES.light),
-					contrastRatio(b.accent, ACCENT_SURFACES.dark),
-				)
-				if (low < ACCENT_MIN_CONTRAST)
-					issues.push({
-						path: 'brand.accent',
-						message: `has contrast ${low.toFixed(2)}:1 on the lightest or darkest surface; it needs at least ${ACCENT_MIN_CONTRAST}:1 on both (a mid-tone colour)`,
-					})
-				else accent = b.accent
-			}
+		let wordmarkIsFull: boolean | undefined
+		if (b.wordmarkIsFull !== undefined) {
+			if (typeof b.wordmarkIsFull !== 'boolean')
+				issues.push({ path: 'brand.wordmarkIsFull', message: 'must be true or false' })
+			else wordmarkIsFull = b.wordmarkIsFull
 		}
 		const image = (key: 'wordmark' | 'logo'): string | undefined => {
 			const v = b[key]
@@ -285,7 +271,7 @@ export function parseBrandManifest(
 				...(agentName !== undefined ? { agentName } : {}),
 				...(wordmark !== undefined ? { wordmark } : {}),
 				...(logo !== undefined ? { logo } : {}),
-				...(accent !== undefined ? { accent } : {}),
+				...(wordmarkIsFull !== undefined ? { wordmarkIsFull } : {}),
 				...(aboutText !== undefined ? { aboutText } : {}),
 				...(supportUrl !== undefined ? { supportUrl } : {}),
 				...(legalFooter !== undefined ? { legalFooter } : {}),
@@ -309,8 +295,6 @@ export function parseBrandManifest(
 	if (issues.length > 0 || !brand || tenant === undefined) return { ok: false, issues }
 	return { ok: true, manifest: { ...(raw as unknown as BrandManifest), tenant, brand } }
 }
-
-export { accentTextFor }
 
 /** What a pack's image has to be, read from its bytes: a small SVG that runs nothing, or a small PNG. */
 export function checkBrandImage(

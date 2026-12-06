@@ -21,13 +21,12 @@ export interface ResolvedBrand {
 	readonly agentName: string
 	/** Who the brand belongs to: "Branded by <tenant>". */
 	readonly tenant: string
-	readonly accent?: string
-	/** Black or white, whichever reads better on the accent. */
-	readonly accentText?: '#000000' | '#ffffff'
 	readonly aboutText?: string
 	readonly supportUrl?: string
 	readonly legalFooter?: string
+	/** A full wordmark image; present only when the pack marks it as the whole name. */
 	readonly wordmark?: BrandImage
+	/** The small logo. */
 	readonly logo?: BrandImage
 	readonly trust: BrandTrust
 	/** The party that vouches for a signed pack, as About words it. */
@@ -93,29 +92,4 @@ export function brandAboutLines(brand: ResolvedBrand | null | undefined): string
 	]
 	lines.push(`Built on ${DEFAULT_PRODUCT_NAME}`)
 	return lines
-}
-
-/** WCAG relative luminance of `#rrggbb`. */
-export function luminance(hex: string): number {
-	const channel = (i: number): number => {
-		const v = Number.parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255
-		return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
-	}
-	return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
-}
-
-export function contrastRatio(a: string, b: string): number {
-	const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
-	return (hi + 0.05) / (lo + 0.05)
-}
-
-/** The surfaces an accent has to stay readable on, light and dark. */
-export const ACCENT_SURFACES = { light: '#ffffff', dark: '#121212' } as const
-export const ACCENT_MIN_CONTRAST = 3
-
-/** The text colour for a button painted with the accent. */
-export function accentTextFor(accent: string): '#000000' | '#ffffff' {
-	return contrastRatio(accent, '#ffffff') >= contrastRatio(accent, '#000000')
-		? '#ffffff'
-		: '#000000'
 }

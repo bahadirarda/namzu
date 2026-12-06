@@ -2036,8 +2036,8 @@ pre {
 	}
 }
 
-/* A brand pack's name and pictures. The default product keeps the lettering above; these only draw when a
-   brand is in force. A long name is cut in the markup and fits here; the full name is in the tooltip. */
+/* A brand pack's name and small logo. The name is set in Namzu's own classes; only a long name is cut to fit
+   (the full name is in the tooltip) and a pack's pictures get a size. */
 .sidebar-wordmark-branded {
 	max-width: 100%;
 	min-width: 0;
@@ -2053,21 +2053,6 @@ pre {
 	object-position: left center;
 	margin-inline-start: calc(var(--frame-row-inset) + var(--frame-row-padding));
 	user-select: none;
-}
-.brand-wordmark-text {
-	display: block;
-	max-width: 100%;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	font-family: inherit;
-	font-size: 15px;
-	line-height: 1.2;
-	color: var(--primary);
-	user-select: none;
-}
-.brand-wordmark-text.hero {
-	font-size: 28px;
 }
 .brand-wordmark-image {
 	display: block;
@@ -2085,14 +2070,6 @@ pre {
 	width: 16px;
 	height: 16px;
 	object-fit: contain;
-}
-.brand-mark-initial {
-	display: inline-block;
-	min-width: 1ch;
-	font-family: inherit;
-	font-weight: 600;
-	line-height: 1;
-	color: var(--primary);
 }
 .settings-brand-about {
 	display: flex;
