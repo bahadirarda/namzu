@@ -264,7 +264,7 @@ The installed app is self-contained under `resources/`:
   SHA-256, release name, `imageRef` of `namzu-local-computer:<revision>` so a test-tagged build is never carried) and
   stages the manifest only; without the flag a `README.txt` stands there and a Pal's computer cannot be set up.
   The installer is the size of the app without the image. Measured on 2026-12-02 for version 0.8.15 on Linux,
-  staged without an image: 315 MB (`extra/cli` 152 MB, `extra/python` 65 MB; the 2026-12-06 runtime replaces it at 161 MB unpacked), and packed with
+  staged without an image: 315 MB (`extra/cli` 152 MB, `extra/python` 65 MB; the 2026-12-06 runtime replaces it at about 160 MB unpacked before precompiling, about 205 MB after), and packed with
   `electron-builder --win --dir` (`signAndEditExecutable=false`) it unpacked to 623 MB, of which `resources/` holds
   the app archive 47 MB, the CLI 122 MB, Python 65 MB and `pal-computer/` under 1 MB. The compressed installer was not
   built on that machine (the NSIS step runs on Windows), so its download size is not measured here; an installer

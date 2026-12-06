@@ -40,9 +40,13 @@ site-packages, not a venv, so the folder can be moved: the build fails if any te
   `cryptography` is held at 46.0.3, the newest version with a wheel on every platform (Windows on ARM stops there);
   `pypdfium2` is 5.9.0 and `pdfplumber` 0.11.10 for the same reason (macOS wheels of newer ones need a newer macOS tag).
 - A download whose sha256 differs is refused. A package with no wheel for a platform fails the build; nothing is
-  built from source. No GPL, LGPL or AGPL package ships (the build reads each package's declared licence and stops on
-  those, and on a package that declares none), so there is no PyMuPDF. matplotlib is left out. numpy's wheels carry a
-  copy of the GCC runtime library under its runtime exception; its licence text is in `LICENSES/numpy/`.
+  built from source. No package that declares a GPL, LGPL or AGPL licence ships (the build reads each package's declared
+  licence and stops on those, and on a package that declares none), so there is no PyMuPDF. matplotlib is left out.
+  Two wheels carry copyleft code inside them, which their declared licence does not say, and
+  `LICENSES/THIRD-PARTY.txt` names both: lxml's Windows and macOS wheels link libiconv (LGPL-2.1) statically, and
+  numpy's wheels carry the GCC runtime library (GPL-3.0-or-later with the GCC Runtime Library Exception). Their texts
+  are in `LICENSES/lxml/` and `LICENSES/numpy/`. The LGPL notice for lxml is an open question for the owner (the
+  alternative is to leave lxml out, which python-docx and python-pptx need).
 - `pdftoppm` is not shipped; pdf2image imports but a page is rendered with pypdfium2.
 
 ## The builder
@@ -55,10 +59,18 @@ It downloads the pinned interpreter and wheels into a cache (`NAMZU_RUNTIME_CACH
 every hash, extracts the interpreter, and installs the wheels for the target with the build machine's own pip
 (`--platform`, `--no-deps`, `--no-index`, `--only-binary`), so any platform builds on Linux. It then removes pip's
 console scripts and every entry in `bin` or `Scripts` except python itself, adds `python3.exe` (Windows) or a `python`
-link (macOS and Linux), writes `sitecustomize.py` and the licence files, strips, writes `runtime.json`, and, when the
-machine can run the target, starts it with `-I -B` and imports every library.
+link (macOS and Linux), removes pip's `direct_url.json` records (they name the download cache), writes
+`sitecustomize.py` and the licence files, strips, precompiles, writes `runtime.json`, and, when the machine can run the
+target, starts it with `-I -B` and imports every library.
 
-Stripped: `__pycache__`, `.pyc`, `.pyi`, `tests` and `test` folders of the libraries, `idlelib`, `tkinter`, `turtledemo`,
+Precompiled: after stripping, the build host's Python 3.12 compiles the standard library and the libraries to
+`.pyc` with `--invalidation-mode unchecked-hash` (bytecode of one CPython minor version is the same on every platform,
+and a hash-based file stays valid whatever an installer does to file times). The shell runs the interpreter with
+`PYTHONDONTWRITEBYTECODE=1`, so without these every run compiled pandas and numpy again: the import line took 2.0 s
+against 0.6 s on a fast Linux machine, and the health check's 5 s limit is closer on a Windows disk a virus scanner
+reads. The cost is about 11 MB compressed per platform.
+
+Stripped (before that): `__pycache__`, `.pyc`, `.pyi`, `tests` and `test` folders of the libraries, `idlelib`, `tkinter`, `turtledemo`,
 `lib2to3`, the standard library's `test`, Tcl and Tk (folders and libraries), headers, import libraries, man pages and
 test extension modules. Kept on purpose: `venv`, `ensurepip` and `pip` (local speech creates its environment with them;
 `python -m venv` needs `ensurepip`, so the contract's wish to drop it is not followed), `numpy/testing` and
@@ -89,6 +101,10 @@ site-packages either) is not affected; `pip list` and `pip download` still work.
 
 ## Measured size (build of 2026-12-06, runtime 1.0.0)
 
+The table was measured before the precompile step. Measured again with it on linux-x64: 277.5 MB shipped, archive
+73.9 MB (+44 MB unpacked, +11 MB compressed), import line 0.52 s instead of 2.0 s. Expect the other platforms to grow by
+the same order, so the Windows installer grows by about 145 MB unpacked (from the bare 65 MB to roughly 210 MB).
+
 | Platform | Interpreter only | Libraries added, unstripped | Shipped (unpacked) | Archive (.tar.zst) |
 |---|---|---|---|---|
 | win32-x64 | 63.3 MB | 209.1 MB | 160.7 MB | 43.3 MB |
@@ -99,5 +115,5 @@ site-packages either) is not affected; `pip list` and `pip download` still work.
 
 ("Libraries added, unstripped" is the whole folder before stripping.) The biggest parts of the Linux folder are pandas
 (28 MB), numpy and its libraries (44 MB), Pillow's libraries (15 MB) and cryptography (14 MB). The bare interpreter the
-installer carried before was 65 MB unpacked, so the Windows installer grows by about 96 MB unpacked; its compressed
+installer carried before was 65 MB unpacked, so the Windows installer grows by about 96 MB unpacked without the precompile step; its compressed
 growth is measured on the Windows build, not here.

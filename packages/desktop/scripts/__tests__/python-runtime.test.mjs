@@ -10,7 +10,10 @@ import {
 	PINS,
 	PLATFORMS,
 	WHEELS,
+	BUNDLED_NOTES,
 	checkLicense,
+	compileArguments,
+	dropDirectUrls,
 	checkLock,
 	declaredLicense,
 	findAbsolutePaths,
@@ -107,6 +110,34 @@ test('licences: a declared permissive one passes, copyleft and undeclared ones s
 	for (const bad of ['GPL-3.0-or-later', 'AGPL-3.0-only', 'GNU Lesser General Public License v3 (LGPLv3)'])
 		assert.throws(() => checkLicense('demo', bad), /no GPL, LGPL or AGPL/)
 	assert.throws(() => checkLicense('demo', undefined), /declares no licence/)
+})
+
+test('a wheel install leaves no download-cache path behind', () => {
+	const site = join(scratch(), 'site')
+	put(site, {
+		'demo-1.0.dist-info/direct_url.json': '{"url": "file:///var/cache/wheels/demo-1.0.whl"}',
+		'demo-1.0.dist-info/RECORD': 'demo/__init__.py,sha256=a,1\ndemo-1.0.dist-info/direct_url.json,sha256=b,2\ndemo-1.0.dist-info/METADATA,sha256=c,3\n',
+		'demo-1.0.dist-info/METADATA': 'Name: demo\n',
+	})
+	dropDirectUrls(site)
+	assert.deepEqual(findAbsolutePaths(site, ['/var/cache/wheels']), [])
+	const record = readFileSync(join(site, 'demo-1.0.dist-info/RECORD'), 'utf8')
+	assert.ok(!record.includes('direct_url'))
+	assert.ok(record.includes('METADATA'))
+})
+
+test('the standard library and libraries are precompiled for the target, without timestamps', () => {
+	const args = compileArguments('/b/out', 'linux-x64')
+	assert.ok(args.includes('unchecked-hash'))
+	assert.equal(args[args.indexOf('-s') + 1], '/b/out/')
+	assert.ok(args.at(-1).endsWith('python/lib/python3.12'))
+	assert.ok(compileArguments('/b/out', 'win32-x64').at(-1).endsWith('python/Lib'))
+})
+
+test('copyleft code bundled inside wheels is disclosed next to the notices', () => {
+	const text = BUNDLED_NOTES.join('\n')
+	assert.match(text, /lxml.*libiconv.*LGPL-2\.1/)
+	assert.match(text, /numpy.*GCC Runtime Library Exception/)
 })
 
 test('stripping drops what is not needed and keeps what speech and the imports need', () => {

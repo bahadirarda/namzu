@@ -30,7 +30,7 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -156,6 +156,39 @@ function walkRemove(root, platform, report) {
 		}
 	}
 	visit(root)
+}
+
+/**
+ * pip records where each wheel came from in <dist-info>/direct_url.json, which for a local wheel is a
+ * file:// path into the build machine's download cache. It means nothing on the target, so it goes, with
+ * its line in RECORD (a runtime must not name the folder it was built in).
+ */
+export function dropDirectUrls(site) {
+	for (const entry of readdirSync(site)) {
+		if (!entry.endsWith('.dist-info')) continue
+		const dist = join(site, entry)
+		if (!existsSync(join(dist, 'direct_url.json'))) continue
+		rmSync(join(dist, 'direct_url.json'), { force: true })
+		const record = join(dist, 'RECORD')
+		if (!existsSync(record)) continue
+		const kept = readFileSync(record, 'utf8')
+			.split('\n')
+			.filter((line) => !line.startsWith(`${entry}/direct_url.json,`))
+		writeFileSync(record, kept.join('\n'))
+	}
+}
+
+/** Notes on what the wheels carry inside them that their declared licence does not say. */
+export const BUNDLED_NOTES = [
+	'Components bundled inside some wheels, under their own licences (the texts are in LICENSES/<package>/):',
+	'  lxml (Windows and macOS wheels): libiconv, LGPL-2.1, linked statically, with zlib, libxml2 and libxslt (MIT-style).',
+	'  numpy: the GCC runtime library, GPL-3.0-or-later with the GCC Runtime Library Exception 3.1.',
+	'  pip 26.2.1 (MIT, with its vendored libraries; its licence files stay in site-packages/pip-*.dist-info) is kept for local speech.',
+]
+
+/** The arguments that precompile the standard library and the libraries for the target. */
+export function compileArguments(root, platform) {
+	return ['-I', '-m', 'compileall', '-q', '-j', '0', '--invalidation-mode', 'unchecked-hash', '-s', `${root}${sep}`, join(root, layout(platform).stdlib)]
 }
 
 /** Total bytes of the regular files under a folder. */
@@ -359,6 +392,7 @@ export async function buildRuntime(options) {
 	pipInstall(host, site, platform, wheelFiles)
 	// pip --target leaves console scripts in <site>/bin; the runtime ships none.
 	rmSync(join(site, 'bin'), { recursive: true, force: true })
+	dropDirectUrls(site)
 
 	// 3. Entry points and names: only python itself stays callable.
 	if (win(platform)) {
@@ -386,16 +420,27 @@ export async function buildRuntime(options) {
 			'',
 			...packages.map((p) => `${p.name} ${p.version}  ${p.license}  (LICENSES/${p.name}/)`),
 			'',
+			...BUNDLED_NOTES,
+			'',
 		].join('\n'),
 	)
 
 	// 5. Strip.
 	const beforeStrip = folderBytes(out)
 	walkRemove(out, platform, report)
+
+	// 5b. Precompile for the target. The shell runs the interpreter with PYTHONDONTWRITEBYTECODE=1, so
+	// without these files every run would compile pandas and numpy again (about 2.0 s against 0.6 s for the
+	// import line on a fast Linux machine, several times that on a scanned Windows disk). Bytecode of one
+	// CPython minor version is the same on every platform, so the Linux host compiles for any target.
+	// unchecked-hash: valid whatever a copy does to file times; the sources are never edited here.
+	const hostMinor = execFileSync(host, ['-I', '-c', 'import sys; print(sys.version_info[:2] == (3, 12))'], { encoding: 'utf8' }).trim()
+	if (hostMinor !== 'True') throw new Error(`The build host's Python is not 3.12; its bytecode would not load in the runtime.`)
+	run(host, compileArguments(out, platform))
 	const afterStrip = folderBytes(out)
 
-	// 6. Prove it is relocatable: no text file names this build's folder.
-	const absolute = findAbsolutePaths(out, [out, out.split('\\').join('/')])
+	// 6. Prove it is relocatable: no text file names this build's folder or its download cache.
+	const absolute = findAbsolutePaths(out, [out, out.split('\\').join('/'), cache, cache.split('\\').join('/')])
 	if (absolute.length > 0) throw new Error(`The runtime names its build folder in ${absolute.slice(0, 3).join(', ')}; it would not relocate.`)
 
 	// 7. runtime.json.
