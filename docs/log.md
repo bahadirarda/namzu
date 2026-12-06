@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md): Copy is the first icon in every message action row (a reply's, your own message's, a failed reply's); the other actions keep their order and the time stays where each row puts it. `.changeset/copy-first.md`.
 - **Update** [Desktop](cli/desktop.md): the Rewind menu under a message opens in the popover layer, above the composer, instead of behind it. `.changeset/rewind-menu-layer.md`.
 
 - **Update** [Desktop](cli/desktop.md): the temporary side chat is drawn like the main conversation: right-aligned message bubbles, rendered Markdown replies with a Copy button, the compact message box with the return-arrow send button, a working line while a reply runs, and a header with a close icon and a note that nothing is saved. `.changeset/side-chat-like-main.md`.

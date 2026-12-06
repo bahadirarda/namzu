@@ -222,7 +222,7 @@ export function MessageActions({
 	className?: string
 	/** The text is a reply's Markdown source (the default); false copies it exactly as given. */
 	markdown?: boolean
-	/** A stopped reply's row leads with Retry, ahead of Copy; a settled reply's row ends with it. */
+	/** A stopped reply's row puts Retry right after Copy; a settled reply's row ends with it. */
 	retryFirst?: boolean
 }) {
 	// A failed reply's Try again is an icon like the rest of the row; when it cannot run, it stays
@@ -268,8 +268,8 @@ export function MessageActions({
 	return (
 		<div className={className ? `message-actions ${className}` : 'message-actions'}>
 			{lead}
-			{retryFirst && retryNode}
 			<CopyButton text={text} label={copyLabel} markdown={markdown} />
+			{retryFirst && retryNode}
 			{children}
 			{!retryFirst && retryNode}
 			{after}

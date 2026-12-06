@@ -99,7 +99,7 @@ it('names the model Retry will run on when it is not the one that stopped', () =
 	expect(render({ retry, onRetry: () => {} })).not.toContain('Retry with')
 })
 
-it('puts the time, Retry, Copy, the quiet actions and Details on one row, in a settled reply’s order', () => {
+it('puts the time, Copy, Retry, the quiet actions and Details on one row, with Copy first', () => {
 	const blocked = describeBlockedRetry('The paused turn’s checkpoint is unavailable.')
 	const html = render({
 		retry,
@@ -110,8 +110,8 @@ it('puts the time, Retry, Copy, the quiet actions and Details on one row, in a s
 	})
 	const order = [
 		'<time',
-		'aria-label="Retry"',
 		'aria-label="Copy"',
+		'aria-label="Retry"',
 		'aria-label="Continue without this reply"',
 		'aria-label="Details"',
 	]

@@ -6512,6 +6512,7 @@ export function App({
 				const { messageId } = message
 				return (
 					<Fragment key={`${userOrdinal}:${messageId}`}>
+						<CopyButton text={message.text} label="Copy message" />
 						<ForkMessageAction
 							reason={promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)}
 							description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
@@ -6539,7 +6540,6 @@ export function App({
 								requestAnimationFrame(() => input.current?.focus())
 							}}
 						/>
-						<CopyButton text={message.text} label="Copy message" />
 					</Fragment>
 				)
 			}
