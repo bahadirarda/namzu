@@ -12,7 +12,12 @@ export interface NewProjectDeps {
 	mkdir?: (path: string, options: { recursive: boolean }) => Promise<unknown>
 	/** Runs `git init` in the folder; a rejection (git missing, any failure) is ignored. */
 	git?: (cwd: string) => Promise<void>
+	/** Leave `git init` to the caller (`initNewProjectGit`), so the folder is returned at once. */
+	deferGit?: boolean
 }
+
+/** `git init` is a convenience: past this long it is given up on, never waited for. */
+const GIT_INIT_TIMEOUT_MS = 5_000
 
 /** Folders this process handed out and has not given back, so a racing create never adopts one. */
 const claimed = new Set<string>()
@@ -55,10 +60,26 @@ export async function discardNewProject(path: string): Promise<boolean> {
 
 function gitInit(cwd: string): Promise<void> {
 	return new Promise((resolve, reject) => {
-		execFile('git', ['init'], { cwd, timeout: 15_000, windowsHide: true }, (error) =>
+		execFile('git', ['init'], { cwd, timeout: GIT_INIT_TIMEOUT_MS, windowsHide: true }, (error) =>
 			error ? reject(error) : resolve(),
 		)
 	})
+}
+
+/**
+ * Runs `git init` in a folder `createNewProject` made. Never rejects: a project without git is
+ * still a project. Answers whether git initialized, so the caller can record it.
+ */
+export async function initNewProjectGit(
+	path: string,
+	git: (cwd: string) => Promise<void> = gitInit,
+): Promise<boolean> {
+	try {
+		await git(path)
+		return true
+	} catch {
+		return false
+	}
 }
 
 /**
@@ -90,11 +111,7 @@ export async function createNewProject(deps: NewProjectDeps): Promise<string> {
 				continue
 			}
 		}
-		try {
-			await (deps.git ?? gitInit)(path)
-		} catch {
-			// A project without git is still a project.
-		}
+		if (!deps.deferGit) await initNewProjectGit(path, deps.git)
 		return path
 	}
 	throw new ExpectedHostAnswer(

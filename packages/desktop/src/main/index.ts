@@ -127,7 +127,7 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
-import { createNewProject, discardNewProject } from './new-project.js'
+import { createNewProject, discardNewProject, initNewProjectGit } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -2005,8 +2005,8 @@ function register(): void {
 		validate: (path, value) => operator.validateConfigSetting(path, value),
 	})
 	handle('configSettings', (projectId?: string) => configSettings.read(projectId))
-	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown) =>
-		configSettings.change(id, change, token),
+	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown, projectId: unknown) =>
+		configSettings.change(id, change, token, projectId),
 	)
 	const userMcpServers = new UserMcpServers({
 		read: () => operator.userMcpServers(),
@@ -2742,11 +2742,19 @@ function register(): void {
 		return project
 	})
 	handle('createProject', async () => {
-		const path = await createNewProject({ documents: documentsFolder() })
+		// The row comes back as soon as the folder exists and is registered. `git init` and the
+		// project's engine start behind it; an `updated` connection event says when it is ready.
+		const path = await createNewProject({ documents: documentsFolder(), deferGit: true })
 		try {
-			const project = await folderAccess.created(path)
+			const git = initNewProjectGit(path)
+			const { row, ready } = await operator.openCreatedProject(path, git)
 			saveProjects()
-			return project
+			void ready.then(
+				() => saveProjects(),
+				// The row stays, in its error state with Try again; the folder is the person's now.
+				() => undefined,
+			)
+			return row
 		} catch (failure) {
 			// The project never got registered (the host is away, say): do not leave its folder behind.
 			await discardNewProject(path)

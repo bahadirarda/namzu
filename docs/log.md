@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md#how-a-change-is-saved): a settings change shows at once and is saved behind it (rolls back with a message when refused), one write per setting at a time, no reads around the save, and on Windows the settings folder is proved private once per process instead of six helper processes per save; [a new project](cli/desktop.md#a-new-project-opens-at-once) registers its row first and starts git and its engine behind it. `.changeset/instant-settings-projects.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.

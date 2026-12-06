@@ -739,3 +739,57 @@ describe('adding an allow rule from a reviewed approval', () => {
 		expect(write).toHaveBeenCalledTimes(1)
 	})
 })
+
+describe('a change after the view is known', () => {
+	it('reads nothing before an ordinary setting is written', async () => {
+		const read = vi.fn(async () => view)
+		const write = vi.fn(async () => view)
+		const settings = new ConfigSettings({ read, write, validate: async () => {} })
+		await settings.read()
+		expect(read).toHaveBeenCalledTimes(1)
+		await settings.change('w1', { path: 'quiet', value: true })
+		await settings.change('w1', { path: 'quiet', value: false })
+		expect(read).toHaveBeenCalledTimes(1)
+		expect(write).toHaveBeenCalledTimes(2)
+	})
+	it('still reads fresh before a setting that asks, so a stale view never skips the question', async () => {
+		const read = vi.fn(async () => view)
+		const write = vi.fn(async () => view)
+		const settings = new ConfigSettings({ read, write, validate: async () => {} })
+		await settings.read()
+		const first = await settings.change('w1', { path: 'sandbox.enabled', value: false })
+		expect(first.status).toBe('confirm')
+		expect(read).toHaveBeenCalledTimes(2)
+	})
+	it('answers with the project view when a project is open', async () => {
+		const layered: ConfigSettingsView = { ...view, file: '/x/layered.yaml' }
+		const read = vi.fn(async (projectId?: string) => (projectId ? layered : view))
+		const write = vi.fn(async () => view)
+		const settings = new ConfigSettings({ read, write, validate: async () => {} })
+		await settings.read()
+		const result = await settings.change('w1', { path: 'quiet', value: true }, undefined, 'p1')
+		expect(result.status === 'saved' && result.view.file).toBe('/x/layered.yaml')
+		expect(read).toHaveBeenLastCalledWith('p1')
+	})
+	it('writes one setting at a time, in the order the changes came', async () => {
+		const order: string[] = []
+		let release: () => void = () => undefined
+		const gate = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const write = vi.fn(async (_path: string, value: unknown) => {
+			order.push(`start ${String(value)}`)
+			if (value === 1) await gate
+			order.push(`end ${String(value)}`)
+			return view
+		})
+		const settings = new ConfigSettings({ read: async () => view, write, validate: async () => {} })
+		await settings.read()
+		const a = settings.change('w1', { path: 'quiet', value: 1 })
+		const b = settings.change('w1', { path: 'quiet', value: 2 })
+		await Promise.resolve()
+		release()
+		await Promise.all([a, b])
+		expect(order).toEqual(['start 1', 'end 1', 'start 2', 'end 2'])
+	})
+})

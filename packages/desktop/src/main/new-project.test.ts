@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createNewProject, discardNewProject } from './new-project.js'
+import { createNewProject, discardNewProject, initNewProjectGit } from './new-project.js'
 
 let documents: string
 beforeEach(async () => {
@@ -110,5 +110,38 @@ describe('leftover folders', () => {
 		await writeFile(join(path, 'draft.md'), 'work')
 		expect(await discardNewProject(path)).toBe(false)
 		expect(await readdir(path)).toEqual(['draft.md'])
+	})
+})
+
+describe('git setup behind the folder', () => {
+	it('returns the folder before git has answered when git is deferred', async () => {
+		let finish: () => void = () => undefined
+		const slow = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		const ran: string[] = []
+		const path = await createNewProject({
+			documents,
+			deferGit: true,
+			git: async (cwd) => {
+				ran.push(cwd)
+				await slow
+			},
+		})
+		expect(ran).toEqual([])
+		const git = initNewProjectGit(path, async (cwd) => {
+			ran.push(cwd)
+			await slow
+		})
+		expect(ran).toEqual([path])
+		finish()
+		expect(await git).toBe(true)
+	})
+	it('says git failed instead of rejecting', async () => {
+		expect(
+			await initNewProjectGit('/x', async () => {
+				throw new Error('spawn git ENOENT')
+			}),
+		).toBe(false)
 	})
 })
