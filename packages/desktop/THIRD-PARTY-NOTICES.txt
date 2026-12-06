@@ -201,3 +201,12 @@ Used by the document viewer to open Office packages, and by the Word fallback be
 Package: https://github.com/mwilliamson/mammoth.js
 Used by the document viewer to show a plainer view of a Word document that cannot be laid out as pages. Full license: licenses/viewer-mammoth-BSD-2-Clause.txt.
 Bundled with it (the prebuilt browser build): @xmldom/xmldom 0.8.15, base64-js 1.5.1, underscore 1.13.8 and xmlbuilder 10.1.1 (MIT); lop 0.4.2 and dingbat-to-unicode 1.0.2 (BSD-2-Clause). JSZip bundles pako 1.0.11 (MIT and Zlib).
+
+20. SheetJS Community Edition 0.20.3 (published as @e965/xlsx, the same files as the maintainer's own release) — Apache-2.0
+Package: https://git.sheetjs.com/sheetjs/sheetjs
+Used by the document viewer to read the cells, formulas, number formats, merges and column widths of a spreadsheet. Full license: licenses/viewer-sheetjs-Apache-2.0.txt.
+
+21. Univer 1.6.3 (@univerjs/presets and @univerjs/preset-sheets-core, with the @univerjs packages they depend on) — Apache-2.0
+Package: https://github.com/dream-num/univer
+Used by the document viewer to draw a spreadsheet read-only: the grid, the sheet tabs, the name box and formula bar, and the calculation of formulas that carry no stored result. Full license: licenses/viewer-univer-Apache-2.0.txt.
+Its own dependencies, each under its own license and none of them copyleft (MIT, ISC, BSD-3-Clause or Apache-2.0): rxjs, react, react-dom, ot-json1, ot-text-unicode, kdbush, protobufjs with its @protobufjs packages, and @grpc/grpc-js. Where one is drawn into the viewer's bundle its notice is the one in its own package.

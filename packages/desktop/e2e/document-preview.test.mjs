@@ -5,7 +5,7 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/document-preview.test.mjs
 // Pictures: DOCPREV_SHOTS=<dir> (default research/document-preview).
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { ALLOWED } from "./log-allowlist.mjs";
@@ -25,7 +25,8 @@ const BLOCKED_PICTURE = {
 	reason: "a document that links an outside picture is refused by the viewer's own policy, which is what this flow proves",
 };
 
-const NAMES = ["sample.docx", "sample.xlsx", "sample.pptx", "sample.pdf", "sample.csv", "hostile.docx", "locked.docx", "huge.pdf"];
+const sheetFixture = (name) => readFileSync(new URL(`../src/viewer/__fixtures__/sheets/${name}`, import.meta.url));
+const NAMES = ["sample.docx", "styled.xlsx", "prefixed.xlsx", "nocache.xlsx", "sample.pptx", "sample.pdf", "sample.csv", "hostile.docx", "locked.docx", "huge.pdf"];
 
 test("documents open beside the conversation drawn as documents", { timeout: 280000 }, async () => {
 	let world;
@@ -35,7 +36,9 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 		seed: async (w) => {
 			const put = (name, bytes) => writeFileSync(join(w.project, name), bytes);
 			put("sample.docx", await make.makeDocx());
-			put("sample.xlsx", await make.makeXlsx());
+			put("styled.xlsx", sheetFixture("f3-styled.xlsx"));
+			put("prefixed.xlsx", sheetFixture("f1-prefixed.xlsx"));
+			put("nocache.xlsx", sheetFixture("f4b-formulas-nocache.xlsx"));
 			put("sample.pptx", await make.makePptx());
 			put("sample.pdf", make.makePdf(2));
 			put("sample.csv", "name,city,total\nAda,London,120\nGrace,\"New York, NY\",98\nLinus,Helsinki,75\n");
@@ -93,15 +96,39 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 		await expect(viewer().locator("section.docx img")).toHaveCount(1);
 		await shot(w, "docx");
 
-		await shown("sample.xlsx");
-		await expect(viewer().getByRole("tab", { name: "Sales" })).toBeVisible();
-		await expect(viewer().getByRole("tab", { name: "Notes" })).toBeVisible();
-		await expect(viewer().getByRole("cell", { name: "North" })).toBeVisible();
-		await expect(viewer().getByRole("cell", { name: "2024-01-01" })).toBeVisible();
-		await shot(w, "xlsx");
-		await viewer().getByRole("tab", { name: "Notes" }).click();
-		await expect(viewer().getByRole("cell", { name: "Second sheet content" })).toBeVisible();
-		await shot(w, "xlsx-second-sheet");
+		// A spreadsheet is a grid drawn on a canvas: sheet tabs along the bottom, a name box and a formula bar above it.
+		const gridUp = async (firstTab) => {
+			await expect(viewer().locator("#univer-sheet-main-canvas_workbook")).toBeVisible({ timeout: T });
+			await expect(viewer().getByText(firstTab, { exact: true }).first()).toBeVisible({ timeout: T });
+			await w.page.waitForTimeout(1000);
+		};
+		// Clicks the cell at (column, row), counted from the first cell under the headers; `widths` are the column widths in pixels.
+		const clickCell = async (column, row, widths) => {
+			const box = await viewer().locator("#univer-sheet-main-canvas_workbook").boundingBox();
+			const left = widths.slice(0, column).reduce((sum, w) => sum + w, 0);
+			await w.page.mouse.click(box.x + 46 + left + widths[column] / 2, box.y + 24 + 24 * row + 12);
+		};
+		await shown("styled.xlsx");
+		await gridUp("Genel Bütçe Özeti 2024 Çeyrek");
+		await shot(w, "xlsx-styled");
+		await viewer().getByText("İstanbul Şube Satış Raporu", { exact: true }).click();
+		await w.page.waitForTimeout(600);
+		await shot(w, "xlsx-styled-second-tab");
+
+		await shown("prefixed.xlsx");
+		await gridUp("Satışlar");
+		await clickCell(3, 1, [120, 60, 72, 84]);
+		await w.page.waitForTimeout(500);
+		await shot(w, "xlsx-prefixed-formula");
+		// A close-up of the pane: name box and formula bar on top, sheet tabs along the bottom.
+		const pane = await w.page.locator(".document-preview-frame").boundingBox();
+		await w.page.screenshot({ path: join(SHOTS, "xlsx-prefixed-closeup.png"), clip: { x: pane.x, y: pane.y, width: Math.min(pane.width, 700), height: pane.height } });
+
+		await shown("nocache.xlsx");
+		await gridUp("Veri");
+		await viewer().getByText("Hesap", { exact: true }).click();
+		await w.page.waitForTimeout(800);
+		await shot(w, "xlsx-no-cached-values");
 
 		await shown("sample.pptx");
 		await expect(viewer().getByText("Launch plan")).toBeVisible();
@@ -118,7 +145,7 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 		await expect(viewer().locator(".counter")).toHaveText("2 / 2");
 
 		await shown("sample.csv");
-		await expect(viewer().getByRole("cell", { name: "New York, NY" })).toBeVisible();
+		await gridUp("Sheet 1");
 		await shot(w, "csv");
 		await w.page.getByRole("button", { name: "Source" }).click();
 		await expect(w.page.getByText("Grace,", { exact: false }).first()).toBeVisible({ timeout: T });
