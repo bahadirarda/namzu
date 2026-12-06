@@ -174,6 +174,11 @@ pub struct LeaseBeginReply {
     pub raised: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raise_how: Option<RaiseHow>,
+    /// The Escape hotkey is held for this burst. False when another program
+    /// owns it, so a press of Escape will not stop it. Absent when the monitor
+    /// is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escape_available: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -383,6 +383,12 @@ export interface NativeLeaseBeginReply extends NativeForegroundState {
 	readonly refused: boolean
 	readonly raised?: boolean
 	readonly raiseHow?: NativeRaiseHow
+	/**
+	 * The Escape hotkey is held for this burst (it is held between begin and
+	 * end only). False when another program owns it. Absent from a helper that
+	 * predates it, or when its monitor is not running.
+	 */
+	readonly escapeAvailable?: boolean
 }
 
 export interface NativeLeaseEndReply {
@@ -406,8 +412,9 @@ export interface NativeMonitorStartReply {
 	/** Foreground changes are hooked. */
 	readonly foreground: boolean
 	/**
-	 * The Escape hotkey is registered, so a press is reported. False when
-	 * another program owns it; the monitor runs either way. Absent from a
+	 * The Escape hotkey could be registered (it is only held during a burst,
+	 * see `lease.begin`). False when another program owns it; the monitor runs
+	 * either way. Absent from a
 	 * helper that predates it: unknown, not a failure.
 	 */
 	readonly escapeAvailable?: boolean
@@ -895,6 +902,8 @@ function leaseBegin(o: Obj): NativeLeaseBeginReply {
 	const raised = optBool(o, 'raised', 'lease.begin')
 	if (raised !== undefined) out.raised = raised
 	if (o.raiseHow !== undefined) out.raiseHow = oneOf(o.raiseHow, RAISE_HOW, 'lease.begin.raiseHow')
+	const hotkey = optBool(o, 'escapeAvailable', 'lease.begin')
+	if (hotkey !== undefined) out.escapeAvailable = hotkey
 	return out
 }
 

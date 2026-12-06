@@ -45,7 +45,9 @@ use namzu_native_core::foreground::{
     Restore, RestoreFacts, Win, lease_file_has_token,
 };
 use namzu_native_core::input::{self, InputReply, InputRequest, InputVia};
-use namzu_native_core::monitor::{MonitorPollRequest, MonitorStartReply, MonitorStartRequest};
+use namzu_native_core::monitor::{
+    MonitorPollRequest, MonitorStartReply, MonitorStartRequest, presses_escape,
+};
 use namzu_native_core::presence::{PresenceActReply, PresenceActRequest};
 use namzu_native_core::protocol::{
     Action, DisplaysReply, ErrorCode, ExpandState, IdentityReply, IdentityRequest, Rect, ReplyBody,
@@ -678,7 +680,16 @@ impl Inner {
         if !in_lease {
             self.mark_own(Some(OwnTicks { start, end: None }));
         }
+        // The helper's own Escape is not a person's: the hotkey is given back
+        // for it, so it reaches the program and does not stop the burst.
+        let own_escape = in_lease && presses_escape(&steps);
+        if own_escape {
+            monitor::disarm_escape();
+        }
         let sent = sendinput::send(&steps);
+        if own_escape {
+            monitor::arm_escape();
+        }
         if !in_lease {
             // The guard of `own` must be gone before `mark_own` locks it again.
             self.mark_own(Some(OwnTicks {
@@ -837,6 +848,7 @@ impl Inner {
                 refused: true,
                 raised: None,
                 raise_how: None,
+                escape_available: None,
             }));
         }
         self.mark_own(Some(OwnTicks {
@@ -869,12 +881,15 @@ impl Inner {
             person_inputs: locked(&self.monitor).is_some().then(monitor::person_inputs),
             escapes: locked(&self.monitor).is_some().then(monitor::escapes),
         });
+        // Held for this burst only; `end_lease` gives it back.
+        let escape_available = locked(&self.monitor).is_some().then(monitor::arm_escape);
         let own = *locked(&self.own);
         Ok(ReplyBody::LeaseBegin(LeaseBeginReply {
             state: foreground::state(own, target.as_ref().map(|(_, w)| w.pid)),
             refused: false,
             raised: raise_result.map(|(r, _)| r),
             raise_how: raise_result.map(|(_, h)| h),
+            escape_available,
         }))
     }
 
@@ -1047,6 +1062,8 @@ impl Inner {
                 restored_cursor = foreground::set_cursor(lease.cursor);
             }
         }
+        // Given back first, so the count read below is final.
+        monitor::disarm_escape();
         let inputs_during = lease.person_inputs.and_then(|before| {
             locked(&self.monitor)
                 .is_some()

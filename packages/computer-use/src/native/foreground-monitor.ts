@@ -106,6 +106,8 @@ export class NativeForegroundMonitor implements ForegroundMonitor {
 			REQUEST_MS,
 		)
 		const poll = await this.process.request({ op: 'monitor.poll' }, REQUEST_MS)
+		// The hotkey is held per burst: what this burst got is what the result says.
+		if (reply.escapeAvailable !== undefined) this.escape = reply.escapeAvailable
 		return {
 			...stateOf(reply, poll),
 			refused: reply.refused,

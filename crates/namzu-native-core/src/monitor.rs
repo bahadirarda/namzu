@@ -134,29 +134,60 @@ pub trait HotkeySource {
     fn unregister(&mut self);
 }
 
-/// The Escape stop: one hotkey, held while the monitor runs. It is registered
-/// once, unregistered once (on `stop` or when dropped), and a press counts only
-/// while it is held.
+/// The Escape stop: one hotkey, held only while a burst runs. `arm` asks the
+/// system for it, `disarm` gives it back (on `lease.end`, around the helper's
+/// own Escape, on `stop` or when dropped), and a press counts only while it is
+/// held. Outside a burst a person's Escape reaches their own program.
 #[derive(Debug)]
 pub struct EscapeWatch<S: HotkeySource> {
     source: S,
+    wanted: bool,
     held: bool,
 }
 
 impl<S: HotkeySource> EscapeWatch<S> {
-    /// `wanted` false leaves the hotkey alone. Otherwise it is asked for once;
-    /// whether it was granted is [`EscapeWatch::available`].
-    pub fn start(mut source: S, wanted: bool) -> EscapeWatch<S> {
-        let held = wanted && source.register();
-        EscapeWatch { source, held }
+    /// Nothing is registered yet. `wanted` false leaves the hotkey alone for good.
+    pub fn new(source: S, wanted: bool) -> EscapeWatch<S> {
+        EscapeWatch {
+            source,
+            wanted,
+            held: false,
+        }
     }
 
+    /// `new`, then `arm`.
+    pub fn start(source: S, wanted: bool) -> EscapeWatch<S> {
+        let mut watch = EscapeWatch::new(source, wanted);
+        watch.arm();
+        watch
+    }
+
+    /// Asks for the hotkey when it is wanted and not held. True while held, so
+    /// false when another program owns it. A second call does not register twice.
+    pub fn arm(&mut self) -> bool {
+        if self.wanted && !self.held {
+            self.held = self.source.register();
+        }
+        self.held
+    }
+
+    /// Whether the hotkey could be had right now, without keeping it.
+    pub fn probe(&mut self) -> bool {
+        let was_held = self.held;
+        let ok = self.arm();
+        if !was_held {
+            self.disarm();
+        }
+        ok
+    }
+
+    /// The hotkey is held.
     pub fn available(&self) -> bool {
         self.held
     }
 
     /// The hotkey was pressed. Counts it, and says whether it did: a press that
-    /// arrives after `stop` (a message already queued) is not one.
+    /// arrives while the hotkey is not held (a message already queued) is not one.
     pub fn pressed(&self, t_ms: u64, log: &mut MonitorLog) -> bool {
         if self.held {
             log.record_escape(t_ms);
@@ -165,18 +196,31 @@ impl<S: HotkeySource> EscapeWatch<S> {
     }
 
     /// Gives the hotkey back; a second call does nothing.
-    pub fn stop(&mut self) {
+    pub fn disarm(&mut self) {
         if self.held {
             self.held = false;
             self.source.unregister();
         }
     }
+
+    /// Same as `disarm`.
+    pub fn stop(&mut self) {
+        self.disarm();
+    }
 }
 
 impl<S: HotkeySource> Drop for EscapeWatch<S> {
     fn drop(&mut self) {
-        self.stop();
+        self.disarm();
     }
+}
+
+/// True when a plan presses Escape (`VK_ESCAPE`), so the helper's own press can
+/// be kept from the hotkey and from counting as a person's.
+pub fn presses_escape(steps: &[crate::input::Step]) -> bool {
+    steps
+        .iter()
+        .any(|s| matches!(s, crate::input::Step::Key { vk: 0x1B, .. }))
 }
 
 #[derive(Debug, Default)]
@@ -485,5 +529,48 @@ mod tests {
         assert_eq!(r.events[1].device, None);
         let json = serde_json::to_string(&r).unwrap();
         assert!(json.contains("\"kind\":\"escape\""));
+    }
+
+    #[test]
+    fn a_hotkey_can_be_armed_again_after_it_is_given_back() {
+        let (fake, calls) = Fake::new(true);
+        let mut watch = EscapeWatch::new(fake, true);
+        assert!(!watch.available());
+        assert!(watch.arm());
+        assert!(watch.arm());
+        watch.disarm();
+        assert!(!watch.available());
+        assert!(watch.arm());
+        drop(watch);
+        assert_eq!(
+            *calls.borrow(),
+            ["register", "unregister", "register", "unregister"]
+        );
+    }
+
+    #[test]
+    fn a_probe_does_not_keep_the_hotkey() {
+        let (fake, calls) = Fake::new(true);
+        let mut watch = EscapeWatch::new(fake, true);
+        assert!(watch.probe());
+        assert!(!watch.available());
+        assert_eq!(*calls.borrow(), ["register", "unregister"]);
+        let (fake, calls) = Fake::new(false);
+        let mut watch = EscapeWatch::new(fake, true);
+        assert!(!watch.probe());
+        assert_eq!(*calls.borrow(), ["register"]);
+    }
+
+    #[test]
+    fn a_plan_that_presses_escape_is_seen() {
+        use crate::input::Step;
+        assert!(presses_escape(&[Step::Key {
+            vk: 0x1B,
+            up: false
+        }]));
+        assert!(!presses_escape(&[Step::Key {
+            vk: 0x0D,
+            up: false
+        }]));
     }
 }

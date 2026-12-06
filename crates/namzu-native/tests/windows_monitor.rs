@@ -34,6 +34,10 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_NOREPEAT,
+    RegisterHotKey, SendInput, UnregisterHotKey, VK_ESCAPE,
+};
 use windows::Win32::UI::Input::{
     GetRawInputDeviceList, RAWINPUTDEVICELIST, RID_DEVICE_INFO_TYPE, RIM_TYPEKEYBOARD,
     RIM_TYPEMOUSE,
@@ -47,6 +51,40 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 use windows::core::w;
+
+/// Whether this process can register Escape for itself (and gives it back at once).
+fn can_register_escape() -> bool {
+    // SAFETY: a plain register and unregister on this thread's queue.
+    unsafe {
+        let ok = RegisterHotKey(None, 0x4e5a, MOD_NOREPEAT, u32::from(VK_ESCAPE.0)).is_ok();
+        if ok {
+            let _ = UnregisterHotKey(None, 0x4e5a);
+        }
+        ok
+    }
+}
+
+/// Presses and releases Escape the way a keyboard would, from outside the helper.
+fn press_escape() {
+    let key = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                ..Default::default()
+            },
+        },
+    };
+    let batch = [key(false), key(true)];
+    // SAFETY: two well-formed records.
+    let sent = unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 2, "the system took the Escape press");
+}
 
 unsafe extern "system" fn wnd_proc(
     h: HWND,
@@ -264,12 +302,19 @@ fn the_monitor_sees_input_without_its_content_and_the_overlay_is_plain_to_captur
     );
     // --- raw input: the helper's own SendInput arrives as synthesised, by device only -
     let base = poll(&mut h, None).seq;
-    let ReplyBody::LeaseBegin(_) = h
+    let ReplyBody::LeaseBegin(begun) = h
         .call(Request::LeaseBegin(LeaseBeginRequest::default()))
         .unwrap()
     else {
         panic!("lease.begin")
     };
+    // The hotkey is held for the burst only, and is held when it could be had.
+    let held = begun.escape_available == Some(true);
+    assert_eq!(
+        begun.escape_available,
+        Some(started.escape_available),
+        "{begun:?}"
+    );
     let (x, y) = a.center();
     h.call(Request::Input(InputRequest::Click {
         x,
@@ -315,14 +360,23 @@ fn the_monitor_sees_input_without_its_content_and_the_overlay_is_plain_to_captur
         !line.contains("\"key\"") && !line.contains("vkey") && !line.contains("scan"),
         "{line}"
     );
-    // The Escape hotkey: its press is reported as an event and a count, with no
-    // key in them. A runner could in principle have another program holding
-    // Escape; then the monitor says so and the press is not waited for.
-    if started.escape_available {
-        h.call(Request::Input(InputRequest::Key {
-            keys: "escape".into(),
-        }))
-        .expect("escape");
+    // The Escape hotkey. The helper's own Escape reaches the program and is not
+    // a stop: the hotkey is given back for it.
+    h.call(Request::Input(InputRequest::Key {
+        keys: "escape".into(),
+    }))
+    .expect("escape");
+    assert_eq!(
+        poll(&mut h, Some(base)).escapes,
+        0,
+        "the helper's own Escape"
+    );
+    if held {
+        // Held for the burst: another owner cannot have it.
+        assert!(!can_register_escape(), "held during the burst");
+        // A person's Escape (made here, outside the helper) is reported as an
+        // event and a count, with no key in them.
+        press_escape();
         let esc = poll_until(&mut h, "an Escape press", Some(base), |p| p.escapes >= 1);
         assert!(esc.events.iter().any(|e| e.kind == Kind::Escape), "{esc:?}");
         assert!(
@@ -345,11 +399,9 @@ fn the_monitor_sees_input_without_its_content_and_the_overlay_is_plain_to_captur
     };
     assert_eq!(end.inputs_during, Some(0));
     assert_eq!(end.person_input_during_burst, Some(false));
-    assert_eq!(
-        end.escapes_during,
-        Some(u64::from(started.escape_available)),
-        "{end:?}"
-    );
+    assert_eq!(end.escapes_during, Some(u64::from(held)), "{end:?}");
+    // Given back with the burst: outside it the key is anyone's.
+    assert!(can_register_escape(), "given back after lease.end");
 
     eprintln!("section: foreground (a = {}, b = {})", a.id(), b.id());
     // --- foreground changes arrive --------------------------------------------------

@@ -364,14 +364,21 @@ oldest kept event. It is `bad_request` while no monitor runs.
   default). The system sends `WM_HOTKEY` when Escape is pressed and nothing
   about any other key; there is still no keyboard hook and no key content is
   read. Each press is one event `{seq, kind: "escape", tMs}` (never merged with
-  another). The hotkey is held while the monitor runs and given back on
-  `monitor.stop` and when the thread ends; a press that arrives after it was
-  given back is not counted. When another program owns Escape the registration
-  fails: the monitor runs without it and `monitor.start` says
-  `escapeAvailable: false` (a client that has no answer reads it as unknown).
+  another). The hotkey is held only for a burst: `lease.begin` registers it,
+  `lease.end` gives it back (and waits until it is, so `escapesDuring` is
+  final), and so do `monitor.stop`, the end of the thread and a caller that
+  goes away with a lease held. Outside a burst a person's Escape reaches their
+  own program. The helper's own `input` that presses Escape (a plan with
+  `VK_ESCAPE`) gives the hotkey back for the length of that call, so the
+  agent's Escape reaches the window and is not a stop. A press that arrives
+  while the hotkey is not held is not counted. `monitor.start` only asks once
+  whether Escape can be had and gives it back at once: `escapeAvailable:
+  false` when another program owns it (the monitor runs without it; a client
+  that has no answer reads it as unknown). `lease.begin` answers
+  `escapeAvailable` for the burst it opened, the answer the burst's result uses.
 
 `monitor.start` answers `{input, foreground, escapeAvailable}`, whether each is
-running; a caller that needs to see a person (the foreground ladder) refuses to
+running or could be had; a caller that needs to see a person (the foreground ladder) refuses to
 run a burst when `input` is false. A second start changes nothing;
 `monitor.stop` ends the thread. `monitor.poll` (`since`: events after that
 `seq`) answers the kept events (the last 256; a run of movement within 50 ms is
@@ -399,14 +406,14 @@ caused, through the same foreground ladder:
 - **A person's input.** A change of `inputs` at a checkpoint ends the burst, and
   `inputsDuring` above zero (or `personInputDuringBurst`) marks the result as
   interfered: the input may have landed elsewhere, so it is not proof either way.
-- **Escape not registered.** When `escapeAvailable` is false, the result of every
+- **Escape not registered.** When `escapeAvailable` is false for the burst, the result of every
   burst says "Escape could not be registered as a stop on this machine (another
   program holds it)", and the person can still stop a burst by using the
   keyboard or mouse.
 
-Limits. While the hotkey is held the system keeps an Escape press from the
-program in front, so Escape does nothing in other programs for as long as the
-monitor runs (the helper's `monitor.stop` gives it back). Input from a remote
+Limits. While the hotkey is held (during a burst) the system keeps an Escape
+press from the program in front, so a person's Escape does nothing in other
+programs until the burst ends: it stops the turn and nothing else. Input from a remote
 session or a virtual device has no device handle and reads as synthesised, so
 the monitor does not see it as a person; neither does it see input to a window
 that runs above the helper's rights through Raw Input, which the ladder covers

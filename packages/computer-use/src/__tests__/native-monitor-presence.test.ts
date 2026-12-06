@@ -148,6 +148,18 @@ describe('NativeForegroundMonitor and Escape', () => {
 		expect(refused.escapeAvailable).toBe(false)
 	})
 
+	it('takes what Escape a burst got from the burst, since it is held per burst', async () => {
+		const fake = new FakeHelper()
+		const m = monitor(fake)
+		await m.start()
+		expect(m.escapeAvailable).toBe(true)
+		fake.answers['lease.begin'] = vector(
+			'lease.begin, held, the Escape hotkey is owned by another program',
+		)
+		await m.begin({ leasePath: 'C:\\x.lease', token: 't' })
+		expect(m.escapeAvailable).toBe(false)
+	})
+
 	it('says nothing of Escape when an older helper does not report it', async () => {
 		const fake = new FakeHelper()
 		fake.answers['monitor.start'] = { ok: true, input: true, foreground: true }
@@ -210,6 +222,10 @@ describe('NativeForegroundMonitor and Escape', () => {
 		const refusing = new FakeHelper()
 		refusing.answers['monitor.start'] = vector(
 			'monitor.start, the Escape hotkey is owned by another program',
+		)
+		// The burst's own answer is the one that counts: the hotkey is held per burst.
+		refusing.answers['lease.begin'] = vector(
+			'lease.begin, held, the Escape hotkey is owned by another program',
 		)
 		const outcome = await ladderOn(refusing).run({ subject: { app: 'the desktop' } }, async () => 1)
 		if (outcome.kind !== 'ran') throw new Error('did not run')
