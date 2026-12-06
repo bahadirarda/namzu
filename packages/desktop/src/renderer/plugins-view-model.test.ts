@@ -189,7 +189,9 @@ describe('shipsSubtitle', () => {
 		expect(shipsSubtitle(row({ ships: [], origin: 'Installed locally' }), false)).toBe(
 			'Installed locally',
 		)
-		expect(shipsSubtitle(row({ ships: ['skills'], author: 'Acme' }), false)).toBe('Skills · By Acme')
+		expect(shipsSubtitle(row({ ships: ['skills'], author: 'Acme' }), false)).toBe(
+			'Skills · By Acme',
+		)
 	})
 })
 

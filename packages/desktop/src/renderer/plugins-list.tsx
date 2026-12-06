@@ -208,7 +208,9 @@ export function PluginItem({
 								</span>
 							)}
 							{rowBadge && <span className="plugins-item-badge">{rowBadge}</span>}
-							<span className="plugins-item-source">{rowSubtitle(row, showKind || row.kind === 'extension')}</span>
+							<span className="plugins-item-source">
+								{rowSubtitle(row, showKind || row.kind === 'extension')}
+							</span>
 						</span>
 					</span>
 				</button>
