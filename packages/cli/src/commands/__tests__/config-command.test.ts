@@ -126,7 +126,9 @@ describe('namzu config', () => {
 			const listed = JSON.parse(out) as {
 				settings: { key: string; default?: unknown; control: unknown }[]
 			}
-			const desktop = readSettings({ home, env: {} as NodeJS.ProcessEnv })
+			// NAMZU_HOME names the home itself; `home:` would only be the base of `<home>/.namzu`, a second
+			// home with its own made-up machine name.
+			const desktop = readSettings({ env: { NAMZU_HOME: home } as NodeJS.ProcessEnv })
 			// Listed in the order of the Settings nav, so compare as sets.
 			expect(listed.settings.map((s) => s.key).sort()).toEqual(
 				descriptors.map((d) => d.path).sort(),
