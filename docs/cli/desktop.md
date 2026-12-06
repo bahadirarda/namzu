@@ -1156,7 +1156,6 @@ profile folder, by folder path (an empty name brings the folder's own name back)
 (under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
 "New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."
 and the folder is renamed to the sanitised new name, numbered when taken, in one transaction: the project's
-While it runs, Desktop keeps a note (`project-rename-pending.json` in its data folder); if the app stops between the folder's move and its records' move, the next start finishes the move (or puts the records back if the folder never moved). The folder keeps its name while a scheduled task names it. Trust follows the folder only when it was trusted and its automatic settings had not changed.
 engine is stopped (the line "Namzu is renaming the project. Your conversation is safe." shows meanwhile),
 the folder is renamed, the conversation records under the Namzu home are re-homed to it
 (`rehomeProject`, see [Session log](../sdk/session-log.md)), the project list, names, origin record, saved
@@ -1171,6 +1170,7 @@ because something is using it. Only the name in Namzu changes." A folder the per
 the dialog says "This folder is yours, so it keeps its name. Only the name in Namzu changes.", and the
 way to rename it is the file manager plus **Locate folder** on the "Folder not found" row (see
 [A project whose folder is gone](#a-project-whose-folder-is-gone)).
+While it runs, Desktop keeps a note (`project-rename-pending.json` in its data folder); if the app stops between the folder's move and its records' move, the next start finishes the move (or puts the records back if the folder never moved). The folder keeps its name while a scheduled task names it. Trust follows the folder only when it was trusted and its automatic settings had not changed.
 
 A conversation without a project shows ideas that need no files ("Explain something",
 "Draft a message", "Plan a task"), and once a conversation exists without a project the sidebar's Projects
