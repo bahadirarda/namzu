@@ -265,3 +265,33 @@ one timing record per executed call. The log also records the backend and
 whether it was a fallback when known. Timing collection continues when the
 summary is hidden. [Backend and stage timings](../sdk/computer-use-host.md#backend-and-stage-timings)
 describes the fields.
+
+## The signal when there is no Desktop app
+
+A terminal run has no pill or glow of its own on macOS and Linux, and on Windows
+has the glow only through the native helper. Three things say that Namzu is
+using the computer there:
+
+- **A desktop notification at the start** of a run, "Namzu is using your
+  computer", with "Press Esc in the terminal to stop." It goes through the same
+  system notifier as the scheduled-run notices (a toast, `osascript`, or
+  `notify-send`); a machine with none stays silent. Its words are fixed and never
+  come from the model.
+- **The terminal title** ends with "using your computer" while the run lasts, and
+  goes back when it ends.
+- **A bell and one notification when the run is held** because you are using the
+  computer, at most once every 30 seconds. The notice says Namzu goes on when you
+  stop.
+
+The working row in the terminal ("Using your computer · Esc to stop") is part of
+the run signal and is described with it. A host that already draws its own signal
+on the screen gets the title and the bell only, no second notice.
+
+On Windows, the CLI uses the native helper by default: a signed build pinned by
+version, SHA-256 and publisher, downloaded once into
+`<NAMZU_HOME>/computer-use/native-helper/<version>` and checked again from the
+cache. PowerShell is only the fallback, with the reason shown, when no signed
+build is published for the machine yet, the download fails, or a check fails.
+`NAMZU_NATIVE_HELPER=off` keeps the helper out; a path in that variable still
+names a helper of your own. See [the native helper](../sdk/native-helper.md).
+

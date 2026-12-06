@@ -79,6 +79,17 @@ export type {
  * subscriptions. There is no key and no mouse button in what it reports, and a password field says
  * `secure` and never its text.
  */
+export {
+	NATIVE_HELPER_RELEASE,
+	nativeHelperAsset,
+	resolveManagedNativeHelper,
+} from './native/provision.js'
+export type {
+	NativeHelperAssetPin,
+	NativeHelperRelease,
+	ResolvedNativeHelper,
+	ResolveNativeHelperOptions,
+} from './native/provision.js'
 export { NativeWatch } from './native/watch.js'
 export type { NativeWatchOptions, NativeWatchStart, NativeWatching } from './native/watch.js'
 export { NATIVE_WATCH_KINDS } from './native/protocol.js'
