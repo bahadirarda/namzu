@@ -716,7 +716,7 @@ Codex windows and retry, and `EACCES` says the install needs administrator right
 elevates and never changes the npm prefix. Open conversations keep running their old process until
 they restart, and the row says so.
 
-**Where it runs.** The update tab starts in a trusted project's folder (the terminal host refuses any folder outside a project), where npm still reads that folder's `.npmrc`; an npm update therefore passes `--registry=` with the registry the check used, which a project file cannot override. One update runs at a time, and the engine is checked for activity again after its servers stop.
+**Where it runs.** A click on a known install method (npm global, or the program's own `update`) runs the fixed command in the background, with no terminal tab and no project: the row shows **Updating…**, and the result (the new version, or why it failed) appears in the row and as a notice; `updateEngine` then answers `{ ok: true }` with no `tabId`. A terminal tab is used only where the background runner is absent. That tab starts in a trusted project's folder when one exists, otherwise in Namzu's own conversation folder under the home folder, so an update never asks for a folder of yours. The tab starts in a trusted project's folder (the terminal host refuses any folder outside a project), where npm still reads that folder's `.npmrc`; an npm update therefore passes `--registry=` with the registry the check used, which a project file cannot override. One update runs at a time, and the engine is checked for activity again after its servers stop.
 
 **Where it shows.** Settings ▸ Updates lists the three programs under the app's own row (name,
 `installed → latest`, how it was installed as a muted note, "The update runs in a terminal tab you can watch."
