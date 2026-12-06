@@ -17,7 +17,7 @@ runtime is CPython 3.12.14 (python-build-standalone `install_only_stripped`) wit
 python-pptx, pypdf, pdfplumber, pdfminer.six, pypdfium2, pdf2image, reportlab, lxml, Pillow, numpy and pandas, plus what
 those need (cffi, cryptography, charset-normalizer, et-xmlfile, pycparser, python-dateutil, typing-extensions, tzdata).
 Local speech builds its environment on the same interpreter. This page is the build and packing side; the engine side
-(finding the runtime, the shell tool's PATH, the health check) is in the SDK's document runtime page.
+(finding the runtime, the shell tool's PATH, the on-demand check) is in the SDK's document runtime page.
 
 ## Folder layout
 
@@ -67,7 +67,7 @@ Precompiled: after stripping, the build host's Python 3.12 compiles the standard
 `.pyc` with `--invalidation-mode unchecked-hash` (bytecode of one CPython minor version is the same on every platform,
 and a hash-based file stays valid whatever an installer does to file times). The shell runs the interpreter with
 `PYTHONDONTWRITEBYTECODE=1`, so without these every run compiled pandas and numpy again: the import line took 2.0 s
-against 0.6 s on a fast Linux machine, and the health check's 5 s limit is closer on a Windows disk a virus scanner
+against 0.6 s on a fast Linux machine, and a first start is slower still on a Windows disk a virus scanner
 reads. The cost is about 11 MB compressed per platform.
 
 Stripped (before that): `__pycache__`, `.pyc`, `.pyi`, `tests` and `test` folders of the libraries, `idlelib`, `tkinter`, `turtledemo`,
@@ -92,7 +92,7 @@ environment with its own prefix, where `pip install` works and lands outside the
 ## `namzu runtime`
 
 `namzu runtime status` says where the runtime was found (environment variable, `~/.namzu/runtimes/python`, or a
-Desktop install), its version, whether it runs (the same import check as the engine), where added libraries go and
+Desktop install), its version, whether it runs (a real import check run on the spot, with a 120 s limit), where added libraries go and
 which were added; `--json` prints the same facts. `namzu runtime setup` says the document runtime is already set up
 (naming the Desktop copy when that is the one in use), or, until a download is published, prints: "The document
 runtime is not published yet. Desktop installs include it; the terminal download arrives with the next release."

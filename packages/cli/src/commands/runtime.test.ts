@@ -34,13 +34,13 @@ describe('namzu runtime', () => {
 	it('says plainly that nothing is installed, and that setup is not published yet', async () => {
 		const status = await say('status')
 		expect(status.code).toBe(0)
-		expect(status.text).toContain('Document runtime: not installed')
+		expect(status.text).toContain('Python: not installed')
 
 		const setup = await say('setup')
 		expect(setup.code).toBe(0)
 		expect(setup.text).toBe(`${RUNTIME_NOT_PUBLISHED}\n`)
 		expect(RUNTIME_NOT_PUBLISHED).toBe(
-			'The document runtime is not published yet. Desktop installs include it; the terminal download arrives with the next release.',
+			'Python is not published yet. Desktop installs include it; the terminal download arrives with the next release.',
 		)
 	})
 
@@ -94,7 +94,7 @@ describe('namzu runtime', () => {
 			})
 
 			const setup = await say('setup')
-			expect(setup.text).toBe(`The document runtime is already set up: ${root}\n`)
+			expect(setup.text).toBe(`Python is already set up: ${root}\n`)
 		})
 	})
 
@@ -109,7 +109,7 @@ describe('namzu runtime', () => {
 			problem: 'import: no module named numpy',
 			added: [],
 		})
-		expect(text).toContain('Document runtime: not working')
+		expect(text).toContain('Python: not working')
 		expect(text).toContain('in the Namzu Desktop install')
 		expect(text).toContain('Problem: import: no module named numpy')
 		expect(text).toContain('Added packages: none')

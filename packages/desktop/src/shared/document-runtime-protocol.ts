@@ -1,10 +1,18 @@
-/** Why the app's Python for documents does not work. */
+/** Why a check the person asked for did not pass. */
 export type DocumentRuntimeFailure = 'missing' | 'timeout' | 'import' | 'start'
 
-/** What Settings shows about the Python the app carries for documents. */
+/** The result of one check the person asked for, with the time it ran. */
+export type DocumentRuntimeCheck =
+	| { ok: true; at: string }
+	| { ok: false; reason: DocumentRuntimeFailure; detail: string; at: string }
+
+/**
+ * What Settings shows about the Python the app carries. `installed` is read from the files on disk
+ * and never from running Python; `check` is there only after the person pressed Check.
+ */
 export type DocumentRuntimeStatus =
 	| {
-			state: 'ready'
+			state: 'installed'
 			runtimeVersion: string
 			pythonVersion: string
 			packageCount: number
@@ -12,12 +20,14 @@ export type DocumentRuntimeStatus =
 			addedCount: number
 			root: string
 			source: 'bundled' | 'home'
-			checkedAt: string
+			check?: DocumentRuntimeCheck
 	  }
+	/** A check the person asked for is running. */
 	| { state: 'checking' }
-	| { state: 'unavailable'; reason: DocumentRuntimeFailure; detail: string }
+	/** The folder is truly absent or unreadable. */
+	| { state: 'missing'; detail: string }
 
 export interface DocumentRuntimeRequest {
-	/** Run the check again now and answer with its result. */
+	/** Run a real check now and answer with its result. */
 	recheck?: boolean
 }

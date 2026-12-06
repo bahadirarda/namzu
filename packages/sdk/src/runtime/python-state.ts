@@ -1,10 +1,8 @@
 import { type PythonEnvLayer, ensurePythonLayer } from './python-env.js'
-import { type PythonHealth, checkPythonRuntime } from './python-health.js'
 import { type PythonRuntime, findPythonRuntime } from './python-runtime.js'
 
 interface State {
 	runtime: PythonRuntime
-	health?: PythonHealth
 	layer?: PythonEnvLayer
 }
 
@@ -13,43 +11,36 @@ let started: Promise<void> | undefined
 let layerSettled: Promise<void> | undefined
 
 /**
- * Find the runtime and check it in the background; never throws and never
- * blocks a turn. Safe to call on every engine start: it runs once per process
- * until {@link resetPythonRuntimeState}.
+ * Find the runtime; never throws and never starts a process. The runtime counts as present when its
+ * folder has a valid `runtime.json` and the interpreter file is there: a file check, nothing is
+ * run, nothing is timed. Safe to call on every engine start: it runs once per process until
+ * {@link resetPythonRuntimeState}.
  */
 export function startPythonRuntimeCheck(): Promise<void> {
 	started ??= (async () => {
 		try {
 			const runtime = await findPythonRuntime()
-			if (!runtime) return
-			state = { runtime }
-			state.health = await checkPythonRuntime(runtime)
-			if (state.health.ok) {
-				// The writable layer is made behind the check and never waited for; until it exists
-				// a command runs on the base.
-				const mine = state
-				layerSettled = ensurePythonLayer(runtime).then(
-					(layer) => {
-						if (state === mine && layer) mine.layer = layer
-					},
-					() => undefined,
-				)
-			}
+			if (runtime) state = { runtime }
 		} catch {
-			// a broken runtime is the same as none
+			// an unreadable folder is the same as none
 		}
 	})()
 	return started
 }
 
-/** The runtime once found, healthy or not. Synchronous: the shell tool must not wait on the disk. */
+/** The runtime once found. Synchronous: the shell tool must not wait on the disk. */
 export function foundPythonRuntime(): PythonRuntime | undefined {
 	return state?.runtime
 }
 
-/** The runtime once it passed its health check, else undefined. Synchronous. */
+/** The runtime when its folder is present and valid, else undefined. Synchronous; no process runs. */
+export function presentPythonRuntime(): PythonRuntime | undefined {
+	return state?.runtime
+}
+
+/** @deprecated Same as {@link presentPythonRuntime}: nothing is health-checked before use. */
 export function healthyPythonRuntime(): PythonRuntime | undefined {
-	return state?.health?.ok === true ? state.runtime : undefined
+	return presentPythonRuntime()
 }
 
 /** The writable layer once it exists, else undefined (a command then runs on the base). Synchronous. */
@@ -58,12 +49,24 @@ export function readyPythonLayer(): PythonEnvLayer | undefined {
 }
 
 /**
- * Resolves with the layer when its creation is over (undefined when there is none). A command
- * that installs a library waits for this so its install lands in the layer, not the base.
+ * Resolves with the layer, creating it on first use (undefined when there is no runtime or the
+ * layer cannot be made). A command that installs a library waits for this so its install lands in
+ * the layer, not the base. Nothing else makes the layer, so a command that does not use pip never
+ * waits for it.
  */
 export async function settledPythonLayer(): Promise<PythonEnvLayer | undefined> {
 	await started
-	await layerSettled
+	const mine = state
+	if (!mine) return undefined
+	if (!mine.layer) {
+		layerSettled ??= ensurePythonLayer(mine.runtime).then(
+			(layer) => {
+				if (state === mine && layer) mine.layer = layer
+			},
+			() => undefined,
+		)
+		await layerSettled
+	}
 	return state?.layer
 }
 

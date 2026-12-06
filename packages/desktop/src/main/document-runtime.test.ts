@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+	CHECK_TIMEOUT_MS,
 	DocumentRuntimeKeeper,
 	type RunPython,
 	checkDocumentRuntime,
@@ -31,8 +32,6 @@ function makeRuntime(
 		}),
 	)
 }
-
-const ok: RunPython = async () => ({ code: 0, stdout: 'ok\n', stderr: '', timedOut: false })
 
 describe('the document runtime folder', () => {
 	it('reads a valid folder and names why an invalid one is refused', () => {
@@ -124,58 +123,95 @@ describe('the real run', () => {
 })
 
 describe('the keeper', () => {
-	it('says checking while a check runs, then the answer, and runs again on request', async () => {
+	function folders() {
 		const resources = tmpRoot('namzu-docrt-')
 		makeRuntime(join(resources, 'runtime', 'python'))
 		const envDir = tmpRoot('namzu-docrt-')
 		writeFileSync(join(envDir, 'added-requirements.txt'), 'six==1.16.0\nrequests==2.32.3\n')
-		let calls = 0
-		let release: (() => void) | undefined
-		const run: RunPython = async () => {
-			calls++
-			await new Promise<void>((resolve) => {
-				release = resolve
-			})
-			return { code: 0, stdout: 'ok', stderr: '', timedOut: false }
-		}
-		const keeper = new DocumentRuntimeKeeper({
-			resourcesPath: resources,
-			envDir,
+		return { resources, envDir, home: tmpRoot('namzu-docrt-') }
+	}
+
+	function keeperFor(run: RunPython, shared = folders()) {
+		return new DocumentRuntimeKeeper({
+			resourcesPath: shared.resources,
+			envDir: shared.envDir,
+			home: shared.home,
 			platform: 'linux',
 			arch: 'x64',
 			run,
 			now: () => new Date('2026-12-06T10:00:00Z'),
 		})
-		expect(keeper.status()).toEqual({ state: 'checking' })
-		expect(keeper.status()).toEqual({ state: 'checking' })
-		const first = keeper.recheck()
-		await Promise.resolve()
-		release?.()
-		expect(await first).toMatchObject({
-			state: 'ready',
+	}
+
+	const neverRun: RunPython = async () => {
+		throw new Error('status must not run Python')
+	}
+
+	it('reads what is installed from the files, starting no process', async () => {
+		const keeper = keeperFor(neverRun)
+		keeper.start()
+		expect(await keeper.status()).toEqual({
+			state: 'installed',
+			runtimeVersion: '1.0.0',
 			pythonVersion: '3.12.14',
 			packageCount: 2,
 			addedCount: 2,
+			root: expect.any(String),
 			source: 'bundled',
-			checkedAt: '2026-12-06T10:00:00.000Z',
 		})
-		expect(calls).toBe(1)
-		expect(keeper.status()).toMatchObject({ state: 'ready' })
-		const again = keeper.recheck()
-		await Promise.resolve()
-		release?.()
-		await again
-		expect(calls).toBe(2)
 	})
-	it('reports a missing runtime without starting anything', async () => {
+
+	it('reports Python as missing only when its folder is truly absent', async () => {
 		const keeper = new DocumentRuntimeKeeper({
 			resourcesPath: tmpRoot('namzu-docrt-'),
 			home: tmpRoot('namzu-docrt-'),
 			platform: 'linux',
 			arch: 'x64',
-			run: ok,
+			run: neverRun,
 		})
-		expect(await keeper.recheck()).toMatchObject({ state: 'unavailable', reason: 'missing' })
+		expect(await keeper.status()).toMatchObject({ state: 'missing' })
+	})
+
+	it('runs a real check only on request, with the generous limit, then keeps its result', async () => {
+		const limits: number[] = []
+		let release: (() => void) | undefined
+		const run: RunPython = async (_i, _args, _env, timeoutMs) => {
+			limits.push(timeoutMs)
+			await new Promise<void>((resolve) => {
+				release = resolve
+			})
+			return { code: 0, stdout: 'ok', stderr: '', timedOut: false }
+		}
+		const keeper = keeperFor(run)
+		const done = keeper.recheck()
+		for (let i = 0; i < 20 && release === undefined; i++) await Promise.resolve()
+		expect(await keeper.status()).toEqual({ state: 'checking' })
+		release?.()
+		expect(await done).toMatchObject({
+			state: 'installed',
+			check: { ok: true, at: '2026-12-06T10:00:00.000Z' },
+		})
+		expect(limits).toEqual([CHECK_TIMEOUT_MS])
+		expect(CHECK_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000)
+		expect(await keeper.status()).toMatchObject({ state: 'installed', check: { ok: true } })
+	})
+
+	it('a failed check is a plain result beside the installed facts, not a changed state', async () => {
+		const bad =
+			(over: Partial<Awaited<ReturnType<RunPython>>>): RunPython =>
+			async () => ({ code: 1, stdout: '', stderr: '', timedOut: false, ...over })
+		expect(await keeperFor(bad({ code: 1, stderr: 'ImportError: lxml' })).recheck()).toMatchObject({
+			state: 'installed',
+			check: { ok: false, reason: 'import', detail: 'ImportError: lxml' },
+		})
+		expect(await keeperFor(bad({ code: null, timedOut: true })).recheck()).toMatchObject({
+			state: 'installed',
+			check: { ok: false, reason: 'timeout' },
+		})
+		expect(await keeperFor(bad({ startError: 'ENOENT', code: null })).recheck()).toMatchObject({
+			state: 'installed',
+			check: { ok: false, reason: 'start' },
+		})
 	})
 })
 
