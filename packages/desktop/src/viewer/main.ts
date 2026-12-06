@@ -2,9 +2,9 @@ import type { FromViewer, ToViewer } from '../shared/document-preview-protocol.j
 import { showDocx } from './docx.js'
 import { showPdf } from './pdf.js'
 import { readPptx } from './pptx-reader.js'
+import { showGrid } from './sheet-view.js'
 import { showSlides } from './slides.js'
-import { delimiterFor, parseDelimited } from './table-model.js'
-import { showSheets } from './table.js'
+import { delimiterFor, parseDelimited, toBook } from './table-model.js'
 import { readXlsx } from './xlsx-reader.js'
 import { ViewerRefusal } from './zip.js'
 
@@ -19,10 +19,15 @@ async function open(message: ToViewer): Promise<string | undefined> {
 	const { format, bytes } = message
 	if (format === 'pdf') return showPdf(bytes, host)
 	if (format === 'docx') return showDocx(bytes, host)
-	if (format === 'xlsx') return showSheets(host, (await readXlsx(bytes)).sheets)
+	if (format === 'xlsx')
+		return showGrid(host, await readXlsx(bytes, undefined, { dark: message.dark }), message.dark)
 	if (format === 'pptx') return showSlides(host, await readPptx(bytes))
 	const text = new TextDecoder('utf-8').decode(bytes)
-	return showSheets(host, [parseDelimited(text, delimiterFor(message.name, text))])
+	return showGrid(
+		host,
+		toBook(parseDelimited(text, delimiterFor(message.name, text))),
+		message.dark,
+	)
 }
 
 window.addEventListener('message', (event) => {

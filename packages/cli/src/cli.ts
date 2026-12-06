@@ -50,6 +50,7 @@ import {
 	peersCommand,
 	pluginCommand,
 	providersCommand,
+	runtimeCommand,
 	scheduleCommand,
 	sendCommand,
 	serveCommand,
@@ -936,6 +937,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		stateCommand,
 		scheduleCommand,
 		browserCommand,
+		runtimeCommand,
 		worktreeCommand,
 		githubCommand,
 	]) {
@@ -968,6 +970,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 								def === updateCommand ||
 								def === scheduleCommand ||
 								def === browserCommand ||
+								def === runtimeCommand ||
 								def === githubCommand
 							? getBootstrapContext
 							: getContext,

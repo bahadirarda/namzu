@@ -38,7 +38,7 @@ A name after `namzu help` that is not a command gets `Unknown command '<name>'.`
 
 A command with actions answers `namzu <area> <action> --help`, and `namzu help <area> <action>`, with that action's own help: a first line that is its usage (`namzu schedule add <name> [options]`), one sentence on what it does, its options with a line each, and one example. `namzu <area> --help` is the area's text followed by an **Actions** list with one line per action and `namzu <area> <action> --help for details.` A group word (`namzu schedule service --help`, `namzu extension signin --help`) lists the actions under it. Words that name no action fall back to the area's help.
 
-The areas that have actions are `schedule` (and `schedule service`), `extension`, `browser`, `mcp`, `auth`, `state`, `computer`, `config`, `index`, `skills`, `providers`, `worktree`, `pal`, `peers`, `plugin`, `github`, `archive`, `debug` and `eval`. `learn`, `learning`, `hooks` and `workspaces` take options only, so their one help is the whole of it.
+The areas that have actions are `schedule` (and `schedule service`), `extension`, `browser`, `mcp`, `auth`, `state`, `computer`, `config`, `index`, `skills`, `providers`, `worktree`, `pal`, `peers`, `plugin`, `github`, `archive`, `debug` and `eval`. `runtime` takes the words `status` and `setup`. `learn`, `learning`, `hooks` and `workspaces` take options only, so their one help is the whole of it.
 
 Command definitions can set `requiresAction: true` to require a verb from their
 declared actions. Pal uses this to list the available verbs when a command is

@@ -148,7 +148,11 @@ describe('a finished call', () => {
 	it('says a call with no arguments was refused for its arguments', async () => {
 		const [event] = await completed([{ id: 'c1', name: 'shell', args: {} }])
 		expect(event?.isError).toBe(true)
-		expect(event?.facts).toEqual({ kind: 'failure', reason: 'invalid_arguments' })
+		expect(event?.facts).toEqual({
+			kind: 'failure',
+			reason: 'invalid_arguments',
+			note: 'The request left out a required field: command',
+		})
 	})
 
 	it('says a call with a wrong-typed argument was refused for its arguments', async () => {

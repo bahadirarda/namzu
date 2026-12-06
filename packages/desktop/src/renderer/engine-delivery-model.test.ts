@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { EngineDeliveryView, EngineStatus } from '../shared/engine-delivery-protocol.js'
 import {
 	engineDetailsLines,
+	engineRowText,
 	engineSourceText,
 	engineStatusText,
 	plainVersion,
@@ -25,11 +26,11 @@ describe('the engine row words', () => {
 			'The engine is up to date. Last checked: 5 minutes ago.',
 		)
 		expect(text({ kind: 'ready', version: '52.0.0' })).toBe(
-			'A newer engine (52.0.0) is ready. It takes effect the next time a project opens.',
+			'Update ready: version 52.0.0 starts the next time a project opens.',
 		)
 		expect(
 			text({ kind: 'went-back', version: '52.0.0', problem: 'did-not-start', to: '51.1.0' }),
-		).toBe('Couldn’t use the newer version 52.0.0 (it did not start). Namzu went back to 51.1.0.')
+		).toBe('Version 52.0.0 didn’t start, so Namzu kept 51.1.0.')
 		expect(
 			text({
 				kind: 'went-back',
@@ -37,18 +38,44 @@ describe('the engine row words', () => {
 				problem: 'did-not-start',
 				detail: 'exited with code 1: boom',
 			}),
-		).toBe('Couldn’t use the newer version 52.0.0 (it did not start; exited with code 1: boom).')
+		).toBe('Version 52.0.0 didn’t start (exited with code 1: boom).')
 		expect(text({ kind: 'went-back', version: '52.0.0', problem: 'ended-early' })).toBe(
-			'Couldn’t use the newer version 52.0.0 (it kept stopping).',
+			'Version 52.0.0 kept stopping.',
 		)
 		expect(
 			text({ kind: 'went-back', version: '52.0.0', problem: 'failed-checks', to: '51.1.0' }),
-		).toContain('did not pass this app’s checks')
+		).toBe('Version 52.0.0 didn’t pass this app’s checks, so Namzu kept 51.1.0.')
 		expect(text({ kind: 'needs-newer-app' })).toBe(
 			'A newer engine is out, but it needs a newer version of this app.',
 		)
 		expect(text({ kind: 'cannot-check', since: Date.UTC(2026, 10, 3) })).toBe(
 			'Could not check for a newer engine since 3 Nov.',
+		)
+	})
+
+	it('writes the row in one number family: the command line version, never the engine (SDK) number', () => {
+		const runs = { source: 'bundled' as const, commandLine: '66.8.2', engine: '78.5.0' }
+		expect(engineRowText({ runs, enabled: true }, NOW, 'en-GB')).toBe(
+			'Namzu uses its own engine and keeps it up to date. Version 66.8.2.',
+		)
+		expect(engineRowText({ runs, enabled: true }, NOW, 'en-GB')).not.toContain('78.5.0')
+		expect(engineRowText({ runs, enabled: false }, NOW, 'en-GB')).toBe(
+			'Namzu uses the engine that came with this app. Version 66.8.2.',
+		)
+		expect(
+			engineRowText(
+				{
+					runs: { source: 'managed', commandLine: '66.9.0', since: Date.UTC(2026, 10, 12, 8) },
+					enabled: true,
+				},
+				NOW,
+				'en-GB',
+			),
+		).toBe(
+			'Namzu uses its own engine and keeps it up to date. Version 66.9.0. Updated by itself on 12 Nov.',
+		)
+		expect(engineRowText({ runs: { source: 'override' }, enabled: true }, NOW)).toBe(
+			'A developer override is in use.',
 		)
 	})
 
@@ -116,6 +143,8 @@ describe('the facts "Copy details" carries', () => {
 	it('says the source, the status and, when a fetched engine runs, the fallback', () => {
 		expect(engineDetailsLines(view({}), NOW, 'en-GB')).toEqual([
 			'Engine source: This app’s own engine.',
+			'Engine (SDK) version: 62.13.0',
+			'Namzu command line version: 51.1.0',
 			'Engine updates: Not checked yet.',
 		])
 		expect(
@@ -134,6 +163,8 @@ describe('the facts "Copy details" carries', () => {
 			),
 		).toEqual([
 			'Engine source: Updated by itself on 12 Nov.',
+			'Engine (SDK) version: 62.14.0',
+			'Namzu command line version: 52.0.0',
 			'Namzu command line (this app’s own, used if the newer one cannot start) 51.1.0',
 			'Engine updates: The engine is up to date. Last checked: 12 Nov.',
 		])

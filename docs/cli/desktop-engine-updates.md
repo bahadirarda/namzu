@@ -51,13 +51,22 @@ arrives after the first signed description is published.
   is never shown as "up to date": the row says it could not check for a newer engine since the last
   successful check. That version is not fetched again at every check: it waits 24 hours, and a restart of
   the app tries once more.
-- **Settings > Updates** has the row **Namzu engine**, which shows where the running engine came
-  from and, when known, the same engine version shown in **About**. The row also has one
-  sentence about the check (up to date and when it last succeeded; a newer engine is ready; could not
-  use engine X and went back to the one in use; a newer engine needs a newer version of this app;
-  could not check since a date; off; a developer override is in use), the button **Use this app's
-  own engine** (shown only while a fetched engine runs or would run at the next project open), and the switch **Keep the engine up to
-  date**, next to *Download updates automatically*.
+- **Settings > Updates** has the row **Namzu engine**. Its line says what the default is ("Namzu
+  uses its own engine and keeps it up to date.") and the one version number a person knows from
+  `namzu --version`, the command line version ("Version 66.8.2."), plus the date when a fetched engine
+  runs. The engine's internal (SDK) number is not drawn in the row; **Copy details** carries both
+  numbers. Under it, one sentence about the check: up to date and when it last succeeded; "Update
+  ready: version X starts the next time a project opens"; "Version X didn't pass this app's checks, so
+  Namzu kept Y" (also "didn't start", "kept stopping"); a newer engine needs a newer version of this
+  app; could not check since a date; off; a developer override is in use. The went-back sentence
+  appears only when version X is newer than this app's own engine and the failure is less than a week
+  old, and a stored engine the installed app has outgrown ("not newer than the bundled engine", below
+  the lowest allowed version, another app contract or data format) is housekeeping and says nothing.
+  **Advanced** (shown only while a fetched engine runs or would run at the next project open) folds
+  away the default, the reason to change it and the button **Use this app's own engine**. The switch
+  **Keep the engine up to date** sits next to *Download updates automatically*. **Check for updates**
+  on that page also reads the engine feed now, in addition to the 30-second first check and the 4-hour
+  interval.
 - **Off** (the switch): no check, no download, and the engine the app was installed with is the only
   one that runs. The setting is `keepEngineUpToDate` in the app's `desktop-settings.json`, on by default.
 - **About** names the command line and engine that run. Under them one quiet line says where they

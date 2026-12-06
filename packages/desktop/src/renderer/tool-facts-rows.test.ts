@@ -551,6 +551,31 @@ describe('failures', () => {
 		expect(row(thread)?.label).toBe('Namzu couldn’t use that tool (ls)')
 	})
 
+	it('says what was wrong with an unreadable request, in plain words', () => {
+		const thread = failed(
+			'computer_use',
+			{ kind: 'generic', label: 'computer_use' },
+			{
+				kind: 'failure',
+				reason: 'invalid_arguments',
+				note: 'The request named a field the tool doesn’t know: action',
+			},
+		)
+		expect(row(thread)?.label).toBe(
+			'Couldn’t open it: The request named a field the tool doesn’t know: action',
+		)
+		expect(row(thread)?.label).not.toContain('Namzu sent')
+	})
+
+	it('keeps a fixed plain sentence for an unreadable request with no note', () => {
+		const thread = failed(
+			'computer_use',
+			{ kind: 'generic', label: 'computer_use' },
+			{ kind: 'failure', reason: 'invalid_arguments' },
+		)
+		expect(row(thread)?.label).toBe('Couldn’t open it: The request wasn’t valid for the tool')
+	})
+
 	it('says a command needing administrator rights was blocked, and why', () => {
 		const thread = failed('bash', bash('sudo rm -rf /var/x'), {
 			kind: 'failure',

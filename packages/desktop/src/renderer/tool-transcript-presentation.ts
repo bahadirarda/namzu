@@ -442,12 +442,12 @@ const FAILURE_TEXT: Record<ToolFailureReason, string> = {
 	needs_administrator: 'needs administrator rights',
 	unknown_tool: 'Namzu couldn’t use that tool',
 	timed_out: 'timed out',
-	invalid_input: 'Namzu sent the tool a request it couldn’t read',
+	invalid_input: 'The request wasn’t valid for the tool',
 	not_read: 'needs to read the file first',
 	changed_on_disk: 'changed since Namzu read it',
 	text_not_found: 'text not found',
 	not_unique: 'text appears more than once',
-	invalid_arguments: 'Namzu sent the tool a request it couldn’t read',
+	invalid_arguments: 'The request wasn’t valid for the tool',
 }
 
 function failureLead(kind: ActionKind): string {
@@ -620,7 +620,13 @@ function failureRow(
 						? 'command'
 						: 'other'
 	const path = facts.subject ?? pathOfFacts(call)
-	const tail = `: ${FAILURE_TEXT[facts.reason]}`
+	// An unreadable request says what was wrong when the kernel recorded it, in plain words that
+	// blame neither side; otherwise the fixed sentence for the kind of failure stands.
+	const requestNote =
+		facts.reason === 'invalid_arguments' || facts.reason === 'invalid_input'
+			? nonBlank(facts.note)?.trim().replace(/\.+$/, '')
+			: undefined
+	const tail = `: ${requestNote ?? FAILURE_TEXT[facts.reason]}`
 	if (path) {
 		const lead = failureLead(kind)
 		const file = { name: baseName(path), path }

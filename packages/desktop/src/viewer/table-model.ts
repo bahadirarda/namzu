@@ -1,6 +1,15 @@
-/** What the table view draws: sheets of text, cut to a size a page can show at once. */
-export const MAX_ROWS = 1_000
-export const MAX_COLUMNS = 50
+import {
+	type Book,
+	MAX_CELLS,
+	MAX_COLUMNS,
+	MAX_ROWS,
+	columnLabel,
+	emptySheet,
+	emptyWorkbook,
+} from './sheet-data.js'
+
+/** Delimited text as rows of text, cut to what the grid is given. */
+export { MAX_COLUMNS, MAX_ROWS, columnLabel }
 
 export interface Sheet {
 	name: string
@@ -12,17 +21,6 @@ export interface Sheet {
 
 export interface Workbook {
 	sheets: Sheet[]
-}
-
-/** 0 -> A, 25 -> Z, 26 -> AA */
-export function columnLabel(index: number): string {
-	let label = ''
-	let n = index
-	do {
-		label = String.fromCharCode(65 + (n % 26)) + label
-		n = Math.floor(n / 26) - 1
-	} while (n >= 0)
-	return label
 }
 
 /** Rows of text from delimited text, quotes and doubled quotes as the format has them. */
@@ -71,4 +69,36 @@ export function delimiterFor(name: string, text: string): string {
 	const count = (ch: string) => first.split(ch).length - 1
 	const best = [',', ';', '\t'].reduce((a, b) => (count(b) > count(a) ? b : a), ',')
 	return best
+}
+
+/** A sheet of text as the grid's workbook; every value stays the text it was written as. */
+export function toBook(sheet: Sheet, name = 'Sheet 1'): Book {
+	const book = emptyWorkbook(name)
+	const grid = emptySheet('sheet-0', name)
+	let cells = 0
+	let cut = sheet.rowCount > MAX_ROWS || sheet.columnCount > MAX_COLUMNS
+	rows: for (const [r, line] of sheet.rows.entries()) {
+		for (const [c, value] of line.entries()) {
+			if (value === '') continue
+			if (cells >= MAX_CELLS) {
+				cut = true
+				break rows
+			}
+			cells += 1
+			let row = grid.cellData[r]
+			if (!row) {
+				row = {}
+				grid.cellData[r] = row
+			}
+			row[c] = { v: value, t: 1 }
+		}
+	}
+	grid.rowCount = Math.max(sheet.rows.length + 30, 100)
+	grid.columnCount = Math.max(Math.min(sheet.columnCount, MAX_COLUMNS) + 6, 26)
+	book.sheets[grid.id] = grid
+	book.sheetOrder.push(grid.id)
+	return {
+		workbook: book,
+		cuts: [{ name, rows: sheet.rowCount, columns: sheet.columnCount, cells, cut }],
+	}
 }

@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { type SpreadsheetCell, SpreadsheetError, readSpreadsheet } from '@namzu/sdk'
 import ExcelJS from 'exceljs'
+import type JSZip from 'jszip'
 import {
 	OfficeError,
 	brokenPart,
@@ -92,39 +95,97 @@ export async function buildSheet(specInput: unknown): Promise<Uint8Array> {
 	return new Uint8Array(await wb.xlsx.writeBuffer())
 }
 
+/** Parts that a rewrite through the writer library does not carry over, named the way a person knows them. */
+const LOST_PARTS: [RegExp, string][] = [
+	[/^xl\/(charts|chartsheets)\//, 'charts'],
+	[/^xl\/(pivotTables|pivotCache)\//, 'pivot tables'],
+	[/^xl\/(slicers|slicerCaches|timelines)\//, 'slicers or timelines'],
+	[/^xl\/externalLinks\//, 'links to other workbooks'],
+	[/^xl\/(embeddings|activeX|ctrlProps)\//, 'embedded objects or form controls'],
+	[/^xl\/(persons|threadedComments)\//, 'threaded comments'],
+	[/^xl\/dialogsheets\//, 'dialog sheets'],
+	[/^xl\/diagrams\//, 'diagrams'],
+	[/^xl\/metadata\.xml$/, 'dynamic array data'],
+	[/vbaProject\.bin$/, 'macros'],
+	[/^customXml\//, 'custom data parts'],
+]
+
+/** What editing this workbook through the writer library would silently drop; empty when nothing. */
+export function partsThatWouldBeLost(zip: JSZip): string[] {
+	const names = Object.keys(zip.files).filter((n) => !zip.files[n]?.dir)
+	const lost = new Set<string>()
+	for (const name of names) {
+		for (const [pattern, label] of LOST_PARTS) if (pattern.test(name)) lost.add(label)
+	}
+	// A drawing that holds pictures is kept; one with shapes and no pictures is not.
+	if (
+		names.some((n) => /^xl\/drawings\/drawing\d+\.xml$/.test(n)) &&
+		!names.some((n) => n.startsWith('xl/media/'))
+	) {
+		lost.add('drawings and shapes')
+	}
+	return [...lost]
+}
+
 async function load(path: string): Promise<ExcelJS.Workbook> {
-	await openZip(path)
+	const zip = await openZip(path)
+	const lost = partsThatWouldBeLost(zip)
+	if (lost.length > 0) {
+		throw new OfficeError(
+			`Changing ${path} here would remove its ${lost.join(', ')}, so nothing was changed. Reading it works; to change it, use the program that made it, or change a copy that does not need those parts.`,
+		)
+	}
 	const wb = new ExcelJS.Workbook()
 	try {
 		await wb.xlsx.readFile(path)
-	} catch (e) {
-		throw new OfficeError(`${path} could not be read as a spreadsheet: ${(e as Error).message}`)
+	} catch {
+		throw new OfficeError(
+			`${path} was written in a form this editor cannot rewrite without losing parts of it, so nothing was changed. Reading it works; to change it, use the program that made it.`,
+		)
 	}
 	return wb
 }
 
-function show(v: ExcelJS.CellValue): string {
-	if (v === null || v === undefined) return ''
-	if (typeof v === 'object') {
-		if ('formula' in v)
-			return `=${v.formula}${v.result !== undefined ? ` (${String(v.result)})` : ''}`
-		if ('richText' in v) return v.richText.map((r) => r.text).join('')
-		if (v instanceof Date) return v.toISOString().slice(0, 10)
-		if ('text' in v) return String(v.text)
-		if ('error' in v) return String(v.error)
+async function read(path: string) {
+	let bytes: Buffer
+	try {
+		bytes = readFileSync(path)
+	} catch {
+		throw new OfficeError(`The file ${path} was not found.`)
 	}
-	return String(v)
+	try {
+		return await readSpreadsheet(bytes)
+	} catch (e) {
+		if (e instanceof SpreadsheetError) throw new OfficeError(`${path}: ${e.message}`)
+		throw e
+	}
+}
+
+function show(cell: SpreadsheetCell | undefined): string {
+	if (!cell) return ''
+	const value = cell.value === null ? '' : String(cell.value)
+	if (cell.formula === undefined) return value
+	return `=${cell.formula} (${value}${cell.computed ? ', computed here' : ''})`
 }
 
 export async function readSheet(path: string): Promise<string[]> {
-	const wb = await load(path)
+	const book = await read(path)
 	const out: string[] = []
-	wb.eachSheet((ws) => {
-		out.push(`## ${ws.name} (${ws.rowCount} rows, ${ws.columnCount} columns)`)
-		ws.eachRow({ includeEmpty: false }, (row, n) => {
-			out.push(`${n}\t${(row.values as ExcelJS.CellValue[]).slice(1).map(show).join('\t')}`)
-		})
-	})
+	for (const sheet of book.sheets) {
+		out.push(`## ${sheet.name} (${sheet.rowCount} rows, ${sheet.columnCount} columns)`)
+		const rows = new Map<number, Map<number, SpreadsheetCell>>()
+		for (const cell of sheet.cells) {
+			const row = rows.get(cell.row) ?? new Map<number, SpreadsheetCell>()
+			row.set(cell.column, cell)
+			rows.set(cell.row, row)
+		}
+		for (const [n, cells] of [...rows].sort(([a], [b]) => a - b)) {
+			const last = Math.max(...cells.keys())
+			const line: string[] = []
+			for (let c = 1; c <= last; c++) line.push(show(cells.get(c)).replace(/[\t\r\n]+/g, ' '))
+			out.push(`${n}\t${line.join('\t')}`)
+		}
+	}
 	return out
 }
 
@@ -151,33 +212,31 @@ export async function checkSheet(path: string): Promise<string> {
 	if (!zip.file('xl/workbook.xml')) throw new OfficeError(`${path} is not a spreadsheet.`)
 	const bad = await brokenPart(zip)
 	if (bad) throw new OfficeError(`${path} is damaged: ${bad} does not parse.`)
-	const wb = await load(path)
+	const book = await read(path)
 	let formulas = 0
 	const problems: string[] = []
-	const names = new Set(wb.worksheets.map((w) => w.name))
-	wb.eachSheet((ws) => {
-		ws.eachRow((row) => {
-			row.eachCell((cell) => {
-				const v = cell.value
-				if (v && typeof v === 'object' && 'formula' in v) {
-					formulas++
-					for (const m of (v.formula ?? '').matchAll(/(?:'([^']+)'|([A-Za-z_][\w.]*))!/g)) {
-						const ref = m[1] ?? m[2] ?? ''
-						if (!names.has(ref))
-							problems.push(
-								`${ws.name}!${cell.address} points at a sheet that does not exist: ${ref}`,
-							)
-					}
-					if (typeof v.result === 'string' && v.result.startsWith('#'))
-						problems.push(`${ws.name}!${cell.address} shows ${v.result}`)
-				} else if (v && typeof v === 'object' && 'error' in v) {
-					problems.push(`${ws.name}!${cell.address} shows ${String(v.error)}`)
+	const names = new Set(book.sheets.map((s) => s.name))
+	for (const sheet of book.sheets) {
+		for (const cell of sheet.cells) {
+			if (cell.formula !== undefined) {
+				formulas++
+				for (const m of cell.formula.matchAll(/(?:'([^']+)'|([A-Za-z_][\w.]*))!/g)) {
+					const ref = m[1] ?? m[2] ?? ''
+					if (!names.has(ref))
+						problems.push(
+							`${sheet.name}!${cell.address} points at a sheet that does not exist: ${ref}`,
+						)
 				}
-			})
-		})
-	})
+			}
+			// A value this reader worked out itself is not held against the file: its own function
+			// list is shorter than Excel's.
+			if (cell.error !== undefined && !(cell.computed && cell.error === '#NAME?')) {
+				problems.push(`${sheet.name}!${cell.address} shows ${cell.error}`)
+			}
+		}
+	}
 	if (problems.length > 0) throw new OfficeError(`${path} has problems:\n${problems.join('\n')}`)
-	return `ok: ${path} opens, ${wb.worksheets.length} sheet${wb.worksheets.length === 1 ? '' : 's'}, ${formulas} formula${formulas === 1 ? '' : 's'}, no broken references (Excel works the formulas out when the file is opened)`
+	return `ok: ${path} opens, ${book.sheets.length} sheet${book.sheets.length === 1 ? '' : 's'}, ${formulas} formula${formulas === 1 ? '' : 's'}, no broken references (Excel works the formulas out when the file is opened)`
 }
 
 export async function main(argv: string[]): Promise<void> {

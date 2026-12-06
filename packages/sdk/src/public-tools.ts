@@ -103,6 +103,16 @@ export {
 	withSafeGitConfig,
 } from './tools/git-config-env.js'
 export { ReadFileTool } from './tools/builtins/read-file.js'
+export {
+	SpreadsheetError,
+	readSpreadsheet,
+	type ReadSpreadsheetOptions,
+	type Spreadsheet,
+	type SpreadsheetCell,
+	type SpreadsheetMerge,
+	type SpreadsheetSheet,
+	type SpreadsheetValue,
+} from './tools/builtins/spreadsheet-read.js'
 export { WriteFileTool } from './tools/builtins/write-file.js'
 export { EditTool, dryRunEdit } from './tools/builtins/edit.js'
 export { NotebookEditTool } from './tools/builtins/notebook-edit.js'
@@ -355,3 +365,49 @@ export {
 	withNodeOnPath,
 	type NodeOnPathOptions,
 } from './utils/node-on-path.js'
+
+// The document runtime (Python and its libraries) shipped with Desktop or
+// installed under ~/.namzu/runtimes/python: found, checked, put on a shell
+// command's PATH.
+export {
+	clearPythonRuntimeCache,
+	compareRuntimeVersions,
+	findPythonRuntime,
+	type FindPythonRuntimeOptions,
+	type PythonRuntime,
+} from './runtime/python-runtime.js'
+export {
+	PYTHON_HEALTH_SCRIPT,
+	checkPythonRuntime,
+	clearPythonHealthCache,
+	type CheckPythonRuntimeOptions,
+	type PythonHealth,
+} from './runtime/python-health.js'
+export {
+	PYTHON_ENV_DIR_VARIABLE,
+	clearPythonLayerCache,
+	commandMentionsPip,
+	ensurePythonLayer,
+	inspectPythonLayer,
+	pythonEnvPaths,
+	pythonEnvParent,
+	pythonLayerRestored,
+	readAddedPackages,
+	recordAddedPackages,
+	type PythonEnvLayer,
+	type PythonEnvOptions,
+} from './runtime/python-env.js'
+export {
+	foundPythonRuntime,
+	readyPythonLayer,
+	settledPythonLayer,
+	healthyPythonRuntime,
+	resetPythonRuntimeState,
+	startPythonRuntimeCheck,
+} from './runtime/python-state.js'
+export {
+	PYTHON_RUNTIME_ENV,
+	withPythonRuntime,
+	type PythonLayerLocation,
+	type PythonRuntimeLocation,
+} from './utils/python-on-path.js'

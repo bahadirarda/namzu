@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
@@ -82,19 +82,22 @@ function sheet(rows: number): string {
 	let body = ''
 	for (let r = 1; r <= rows; r += 1)
 		body += `<row r="${r}"><c r="A${r}" t="s"><v>${r === 1 ? 0 : 1}</v></c><c r="C${r}"><f>A1*2</f><v>${r * 2}</v></c></row>`
-	return `<worksheet><sheetData>${body}</sheetData></worksheet>`
+	return `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`
 }
+
+const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
 const XLSX = (rows: number): Buffer =>
 	zip({
-		'xl/workbook.xml':
-			'<workbook><sheets><sheet name="Totals &amp; more" sheetId="1" r:id="rId1"/><sheet name="Empty" sheetId="2" r:id="rId2"/></sheets></workbook>',
-		'xl/_rels/workbook.xml.rels':
-			'<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>',
-		'xl/sharedStrings.xml':
-			'<sst><si><t>Name</t></si><si><r><t>Al</t></r><r><t>pha</t></r><rPh><t>ignored</t></rPh></si></sst>',
+		'[Content_Types].xml':
+			'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>',
+		'_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		'xl/workbook.xml': `<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="Totals &amp; more" sheetId="1" r:id="rId1"/><sheet name="Empty" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+		'xl/_rels/workbook.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="/xl/worksheets/sheet2.xml"/><Relationship Id="rId3" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
+		'xl/sharedStrings.xml': `<sst xmlns="${MAIN}"><si><t>Name</t></si><si><r><t>Al</t></r><r><t>pha</t></r><rPh><t>ignored</t></rPh></si></sst>`,
 		'xl/worksheets/sheet1.xml': sheet(rows),
-		'xl/worksheets/sheet2.xml': '<worksheet><sheetData/></worksheet>',
+		'xl/worksheets/sheet2.xml': `<worksheet xmlns="${MAIN}"><sheetData/></worksheet>`,
 	})
 
 const PPTX = zip({
@@ -128,8 +131,8 @@ describe('read of an Office document', () => {
 			'ppt/presentation.xml',
 			'<p:presentation><p:sldIdLst><p:sldId r:id="r1"/></p:sldIdLst>',
 		],
-	])('reads a %s whose tags are never closed without hanging', (extension, name, xml) => {
-		const result = readOfficeText(zip({ [name]: xml }), extension)
+	])('reads a %s whose tags are never closed without hanging', async (extension, name, xml) => {
+		const result = await readOfficeText(zip({ [name]: xml }), extension)
 		expect(result.ok === true || result.message.length > 0).toBe(true)
 	})
 
@@ -145,8 +148,8 @@ describe('read of an Office document', () => {
 		expect(result.data).toMatchObject({ office: true })
 	})
 
-	it('reads a macro-enabled Word file as text only', () => {
-		const result = readOfficeText(DOCX, '.docm')
+	it('reads a macro-enabled Word file as text only', async () => {
+		const result = await readOfficeText(DOCX, '.docm')
 		expect(result.ok && result.text).toContain('Quarterly report')
 	})
 
@@ -161,8 +164,31 @@ describe('read of an Office document', () => {
 		expect(result.output).toContain('## Sheet: Empty (0 non-empty rows, 0 columns)')
 	})
 
-	it('shows the first 200 rows of a sheet and says how many there are', () => {
-		const result = readOfficeText(XLSX(500), '.xlsx')
+	it('reads a workbook another app wrote, an old binary workbook and a formula with no stored value', async () => {
+		const spreadsheet = (name: string) =>
+			readFileSync(new URL(`../__fixtures__/spreadsheets/${name}`, import.meta.url))
+		const dir = dirWith({
+			'prefixed.xlsx': spreadsheet('f1-prefixed.xlsx'),
+			'old.xls': spreadsheet('f6.xls'),
+			'bare.xlsx': spreadsheet('f4b-formulas-nocache.xlsx'),
+		})
+		const prefixed = await ReadFileTool.execute({ path: 'prefixed.xlsx' }, makeContext(dir))
+		expect(prefixed.output).toContain('Çay\t3\t12.5\t37.5')
+		const old = await ReadFileTool.execute({ path: 'old.xls' }, makeContext(dir))
+		expect(old.success).toBe(true)
+		expect(old.output).toContain('Çay\t3')
+		const bare = await ReadFileTool.execute({ path: 'bare.xlsx' }, makeContext(dir))
+		expect(bare.output).toContain('60*')
+		expect(bare.output).toContain('worked out here')
+	})
+
+	it('says plainly when a workbook cannot be read', async () => {
+		const result = await readOfficeText(Buffer.from('PK\u0003\u0004 not really a package'), '.xlsx')
+		expect(result.ok).toBe(false)
+	})
+
+	it('shows the first 200 rows of a sheet and says how many there are', async () => {
+		const result = await readOfficeText(XLSX(500), '.xlsx')
 		expect(result.ok).toBe(true)
 		const text = result.ok ? result.text : ''
 		expect(text).toContain('500 non-empty rows')
@@ -170,8 +196,8 @@ describe('read of an Office document', () => {
 		expect(text.split('\n').filter((line) => line.startsWith('Alpha')).length).toBe(199)
 	})
 
-	it('reads slides in presentation order, with notes and without the slide number', () => {
-		const result = readOfficeText(PPTX, '.pptx')
+	it('reads slides in presentation order, with notes and without the slide number', async () => {
+		const result = await readOfficeText(PPTX, '.pptx')
 		expect(result.ok).toBe(true)
 		const text = result.ok ? result.text : ''
 		expect(text.indexOf('## Slide 1\nOpening')).toBeGreaterThanOrEqual(0)
@@ -180,21 +206,21 @@ describe('read of an Office document', () => {
 		expect(text).not.toContain('\n2\n')
 	})
 
-	it('reads OpenDocument text', () => {
-		const result = readOfficeText(ODT, '.odt')
+	it('reads OpenDocument text', async () => {
+		const result = await readOfficeText(ODT, '.odt')
 		expect(result.ok && result.text).toBe('## Title\nHello  there')
 	})
 
-	it('refuses a package that expands past its declared size', () => {
+	it('refuses a package that expands past its declared size', async () => {
 		const bomb = zip({ 'word/document.xml': 'a'.repeat(200_000) }, { declaredSize: 10 })
-		const result = readOfficeText(bomb, '.docx')
+		const result = await readOfficeText(bomb, '.docx')
 		expect(result.ok).toBe(false)
 		expect(result.ok ? '' : result.message).toContain('damaged or larger than it declares')
 	})
 
-	it('refuses a package that declares an entry beyond the size cap', () => {
+	it('refuses a package that declares an entry beyond the size cap', async () => {
 		const bomb = zip({ 'word/document.xml': 'x' }, { declaredSize: 0x7fffffff })
-		const result = readOfficeText(bomb, '.docx')
+		const result = await readOfficeText(bomb, '.docx')
 		expect(result.ok).toBe(false)
 		expect(result.ok ? '' : result.message).toContain('expands to')
 	})

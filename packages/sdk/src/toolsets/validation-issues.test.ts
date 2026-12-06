@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
-import { describeValidationIssues, renderIssuePath } from './validation-issues.js'
+import {
+	describeValidationIssues,
+	plainValidationNote,
+	renderIssuePath,
+} from './validation-issues.js'
 
 function render(schema: z.ZodType, input: unknown): string {
 	const parsed = schema.safeParse(input)
@@ -68,5 +72,34 @@ describe('wrong shape and too many entries', () => {
 		expect(render(schema, { paths: [], note: 'long!' })).toBe(
 			'"note" is too long; send at most 3 characters',
 		)
+	})
+})
+
+describe('the plain note for a person', () => {
+	it('names the field the tool does not know', () => {
+		expect(
+			plainValidationNote([
+				{ path: [], message: 'x', code: 'unrecognized_keys', keys: ['action'] },
+			]),
+		).toBe("The request named a field the tool doesn't know: action")
+	})
+
+	it('names a missing required field', () => {
+		expect(
+			plainValidationNote([
+				{
+					path: ['type'],
+					message: 'Invalid input: expected string, received undefined',
+					code: 'invalid_type',
+					expected: 'string',
+				},
+			]),
+		).toBe('The request left out a required field: type')
+	})
+
+	it('says nothing for an issue a person cannot act on', () => {
+		expect(
+			plainValidationNote([{ path: ['n'], message: 'too big', code: 'too_big' }]),
+		).toBeUndefined()
 	})
 })

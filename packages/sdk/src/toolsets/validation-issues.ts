@@ -108,3 +108,23 @@ function withArticle(type: string): string {
 export function describeValidationIssues(issues: readonly ValidationIssueLike[]): string {
 	return issues.map(describeValidationIssue).join('; ')
 }
+
+/**
+ * One plain line for a person about why a call's request was refused, or `undefined` when no
+ * issue is one a person can act on. It blames neither side: it says what the request got wrong.
+ */
+export function plainValidationNote(issues: readonly ValidationIssueLike[]): string | undefined {
+	for (const issue of issues) {
+		if (issue.code === 'unrecognized_keys' && issue.keys !== undefined && issue.keys.length > 0) {
+			const list = issue.keys.join(', ')
+			return `The request named ${issue.keys.length === 1 ? 'a field' : 'fields'} the tool doesn't know: ${list}`
+		}
+	}
+	for (const issue of issues) {
+		if (issue.code === 'invalid_type' && received(issue.message) === 'undefined') {
+			const field = renderIssuePath(issue.path)
+			if (field !== '') return `The request left out a required field: ${field}`
+		}
+	}
+	return undefined
+}

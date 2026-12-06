@@ -1,5 +1,22 @@
 # @namzu/cli
 
+## 66.10.0
+
+### Minor Changes
+
+- 426f62c: The built-in `document` and `pdf` skills now teach `python` with the document runtime's standard libraries (openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab) instead of the Namzu-made Word, Excel and PowerPoint helpers and the tool-probe step. Created files are named after their content in the person's language, ASCII-folded (`Satis_Raporu.xlsx`), never a generic name, never overwriting. The `word.mjs`, `sheet.mjs` and `slides.mjs` helpers are deprecated: they still work in this release, print a deprecation notice on stderr, and will be removed in the next major release. If you call them from your own scripts, move to python-docx, openpyxl or python-pptx before then.
+- 80b385e: The document Python can install libraries. A `pip install` in the shell tool now lands in a writable layer in Namzu's own folder (`~/.namzu/runtimes/python-env/<version>`; Desktop keeps it in its data folder), never in the system or in the read-only runtime, and the preinstalled libraries stay visible. Libraries added are remembered and reinstalled when a newer runtime replaces the base. New SDK exports: `ensurePythonLayer`, `readAddedPackages`, `recordAddedPackages`, `inspectPythonLayer`, `pythonEnvPaths`, `readyPythonLayer`, `settledPythonLayer`; `withPythonRuntime` takes an optional layer as its fourth argument, and a shell command's environment gains `PIP_DISABLE_PIP_VERSION_CHECK=1` and `VIRTUAL_ENV` (a person's own `VIRTUAL_ENV` is removed there). The model is told it may `pip install` what is missing instead of that the libraries are fixed. New terminal commands `namzu runtime status` and `namzu runtime setup` (setup says the download is not published yet). Desktop's Python for documents row shows how many libraries were added. Nothing is removed; no existing export changed.
+- 22483fb: Add the document runtime on the engine side. `findPythonRuntime`, `checkPythonRuntime`, `startPythonRuntimeCheck`, `healthyPythonRuntime`, `foundPythonRuntime` and `withPythonRuntime` are new exports. When a runtime is installed (set by `NAMZU_PYTHON_RUNTIME`, under `~/.namzu/runtimes/python`, or a Desktop install), host shell commands find its `python` first on PATH with UTF-8 and no user site, and the terminal tells the model about the document libraries once the runtime passes a health check. Nothing changes on a machine without a runtime; no existing export changed.
+
+### Patch Changes
+
+- 57cf70a: Spreadsheets open whichever program wrote them. `read` (the tool) and the document skill's `sheet.mjs read` now go through one shared reader (SheetJS Community Edition plus a formula engine) instead of two hand-written ones, so a workbook that puts an `x:` prefix on every element (as some programs do) no longer fails with "Cannot read properties of undefined (reading 'sheets')"; sheet names over 31 characters, `.xls` and `.ods` files read; a formula the file holds no value for is worked out and marked as computed instead of showing an empty cell; and a package that would unpack past its size caps is refused before it is read. `sheet.mjs set` now refuses, naming what would be lost, a workbook whose charts, pivot tables, custom data or macros a rewrite would drop. The SDK adds `readSpreadsheet` and its types as an additive export. Nothing to change in existing callers; `.xls` and `.ods` files that `read` used to refuse with a conversion hint now read.
+- Updated dependencies [b68a06b]
+- Updated dependencies [80b385e]
+- Updated dependencies [22483fb]
+- Updated dependencies [57cf70a]
+  - @namzu/sdk@79.1.0
+
 ## 66.9.0
 
 ### Minor Changes

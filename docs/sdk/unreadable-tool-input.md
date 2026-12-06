@@ -354,3 +354,7 @@ reasoning or what came before it, since neither is what ran out.
   the turn finishes with `length` unless the script sets `finishReason`. The
   response ends at that call, as an output limit ends it: calls scripted after
   it in the same turn are not streamed, so the cut call reads as `truncated`.
+
+## A refused request says what was wrong
+
+When a call's arguments do not fit the tool's schema, the failure facts carry a plain `note` for the person when one issue names something they can act on: `The request named a field the tool doesn't know: action`, or `The request left out a required field: type`. Desktop shows it in the tool row; with no note it says `The request wasn't valid for the tool`. `computer_use` reads `action` as an alias of `type` before validation; both fields naming different operations is refused ("The request names two operations ...").

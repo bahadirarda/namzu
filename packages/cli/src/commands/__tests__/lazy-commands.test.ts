@@ -149,6 +149,7 @@ describe('the command manifest', () => {
 				'peers',
 				'plugin',
 				'providers',
+				'runtime',
 				'schedule',
 				'send',
 				'serve',

@@ -326,18 +326,11 @@ pre {
 	isolation: isolate;
 	/* The sidebar's header draws no line under it: the rows start 8 below the band. It holds the word Namzu. */
 	background: var(--sidebar);
-	/* The room above the word is the window's corner radius, so the word clears the rounded corner and its
-	   top margin matches the inset on its left. Under it the band keeps the gap it always had (the band's
-	   height less the word's line, halved). */
-	--sidebar-brand-top: var(--radius);
+	/* The band is the header's height, so its bottom edge and the hairline under the top bar are one line.
+	   The word's line is centred in it: the same room above as below. */
 	box-sizing: border-box;
-	padding-top: var(--sidebar-brand-top);
-	height: calc(
-		var(--sidebar-brand-top) +
-		var(--leading-title) +
-		(var(--frame-header-height) - var(--leading-title)) /
-		2
-	);
+	padding-top: calc((var(--frame-header-height) - var(--leading-title)) / 2);
+	height: var(--frame-header-height);
 }
 :root[data-chrome-platform="darwin"] .sidebar-chrome {
 	/* The traffic lights fix the band's height and line there: nothing is added above the word. */

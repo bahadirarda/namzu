@@ -34,9 +34,38 @@ export function shortDate(at: number, now: number, locale?: string): string {
 }
 
 const PROBLEMS: Record<EngineProblem, string> = {
-	'did-not-start': 'it did not start',
-	'ended-early': 'it kept stopping',
-	'failed-checks': 'it did not pass this app’s checks',
+	'did-not-start': 'didn’t start',
+	'ended-early': 'kept stopping',
+	'failed-checks': 'didn’t pass this app’s checks',
+}
+
+/**
+ * The row's own line: what the engine is by default, then the one version number a person knows
+ * from `namzu --version` (the command line version), then where it came from when it was updated.
+ * The engine's internal (SDK) number is not drawn here; "Copy details" carries it.
+ */
+export function engineRowText(
+	view: Pick<EngineDeliveryView, 'runs' | 'enabled'>,
+	now: number,
+	locale?: string,
+): string {
+	const { runs } = view
+	const lead =
+		runs.source === 'override'
+			? 'A developer override is in use.'
+			: view.enabled
+				? 'Namzu uses its own engine and keeps it up to date.'
+				: 'Namzu uses the engine that came with this app.'
+	const version = plainVersion(runs.commandLine)
+	const parts = [lead]
+	if (version) parts.push(`Version ${version}.`)
+	if (runs.source === 'managed')
+		parts.push(
+			runs.since !== undefined
+				? `Updated by itself on ${shortDate(runs.since, now, locale)}.`
+				: 'Updated by itself.',
+		)
+	return parts.join(' ')
 }
 
 /** The one quiet line about where the running engine came from. */
@@ -68,10 +97,10 @@ export function engineStatusText(
 		case 'current':
 			return `The engine is up to date. Last checked: ${checkedText(status.checkedAt)}.`
 		case 'ready':
-			return `A newer engine (${plainVersion(status.version)}) is ready. It takes effect the next time a project opens.`
+			return `Update ready: version ${plainVersion(status.version)} starts the next time a project opens.`
 		case 'went-back': {
 			const to = plainVersion(status.to)
-			return `Couldn’t use the newer version ${plainVersion(status.version)} (${PROBLEMS[status.problem]}${status.detail ? `; ${status.detail}` : ''})${to ? `. Namzu went back to ${to}` : ''}.`
+			return `Version ${plainVersion(status.version)} ${PROBLEMS[status.problem]}${status.detail ? ` (${status.detail})` : ''}${to ? `, so Namzu kept ${to}` : ''}.`
 		}
 		case 'needs-newer-app':
 			return 'A newer engine is out, but it needs a newer version of this app.'
@@ -88,6 +117,9 @@ export function engineDetailsLines(
 ): string[] {
 	if (!view.available) return []
 	const lines = [`Engine source: ${engineSourceText(view.runs, now, locale)}`]
+	if (view.runs.engine) lines.push(`Engine (SDK) version: ${plainVersion(view.runs.engine)}`)
+	if (view.runs.commandLine)
+		lines.push(`Namzu command line version: ${plainVersion(view.runs.commandLine)}`)
 	if (view.runs.source === 'managed' && view.bundled.commandLine)
 		lines.push(
 			`Namzu command line (this app’s own, used if the newer one cannot start) ${plainVersion(view.bundled.commandLine)}`,

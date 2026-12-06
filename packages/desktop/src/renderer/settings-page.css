@@ -1638,3 +1638,16 @@ input.settings-config-number {
 	background: var(--primary, #d97757);
 	flex: none;
 }
+
+.settings-advanced {
+	padding: 0 0 16px;
+}
+.settings-advanced summary {
+	cursor: pointer;
+	font-size: 13px;
+}
+.settings-advanced p {
+	margin: 8px 0;
+	font-size: 13px;
+	opacity: 0.8;
+}

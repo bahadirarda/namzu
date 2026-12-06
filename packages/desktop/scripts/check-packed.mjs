@@ -3,6 +3,7 @@
 //
 //   node scripts/check-packed.mjs <resources-dir>             the app archive, its unpacked files and resources/cli
 //   node scripts/check-packed.mjs --folder <dir> [<subdir>]   one plain folder, entries under <subdir> (default dist)
+//   node scripts/check-packed.mjs --python-runtime <dir> [platform]   a staged or packed document runtime folder
 //
 // The resolver follows what Node does: static imports, export-from, import('literal'),
 // require('literal') and new Worker(new URL('literal')), with exports, main, imports and the
@@ -534,6 +535,51 @@ export function checkUpdater(resources, run) {
 	return said === UPDATER_PROTOCOL ? [] : [`updater/namzu-updater.exe says "${said}", not "${UPDATER_PROTOCOL}"; it is not the helper this app was built for.`]
 }
 
+/** The import list the runtime must pass; the same line the builder and the engine's health check run. */
+export const RUNTIME_IMPORT_CHECK =
+	"import openpyxl, docx, pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, lxml, PIL, xlsxwriter, numpy, pdf2image, pdfminer; print('ok')"
+/** The top-level folders the document libraries leave in site-packages. */
+const RUNTIME_PACKAGE_FOLDERS = ['openpyxl', 'docx', 'pptx', 'pypdf', 'pdfplumber', 'pypdfium2', 'reportlab', 'pandas', 'lxml', 'PIL', 'xlsxwriter', 'numpy', 'pdf2image', 'pdfminer']
+
+/**
+ * The document runtime must be packed at <root> (resources/runtime/python in the app): runtime.json for
+ * this platform, its interpreter, every library folder and the licence notices. On a machine that can
+ * run it (`run` given) the interpreter must also pass the import check with a bare environment: no
+ * PATH, so nothing on the machine can answer for a missing file. Returns plain sentences.
+ */
+export function checkPythonRuntime(root, platform, run) {
+	const failures = []
+	const where = 'runtime/python'
+	const manifestFile = join(root, 'runtime.json')
+	if (!existsSync(manifestFile)) return [`${where}/runtime.json is not packed; documents would need a Python installed by hand.`]
+	let manifest
+	try {
+		manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
+	} catch {
+		return [`${where}/runtime.json is not valid JSON.`]
+	}
+	if (manifest.schema !== 1) failures.push(`${where}/runtime.json has schema ${manifest.schema}, not 1.`)
+	if (!String(manifest.platform).startsWith(`${platform}-`)) failures.push(`${where} is a ${manifest.platform} runtime; this app is for ${platform}.`)
+	const interpreter = join(root, ...String(manifest.interpreter ?? '').split('/'))
+	if (!manifest.interpreter || !existsSync(interpreter)) {
+		failures.push(`${where}/${manifest.interpreter ?? 'python'} is not packed; the document runtime has no interpreter.`)
+		return failures
+	}
+	const site = platform === 'win32' ? join(root, 'python', 'Lib', 'site-packages') : join(root, 'python', 'lib', 'python3.12', 'site-packages')
+	for (const folder of RUNTIME_PACKAGE_FOLDERS)
+		if (!existsSync(join(site, folder))) failures.push(`${where} has no ${folder} library; document files of that kind could not be made.`)
+	if (!existsSync(join(site, 'sitecustomize.py'))) failures.push(`${where} has no sitecustomize.py; pip install into the runtime would not be blocked.`)
+	if (!existsSync(join(root, 'LICENSES', 'THIRD-PARTY.txt'))) failures.push(`${where}/LICENSES/THIRD-PARTY.txt is not packed; the library licences must travel with the libraries.`)
+	if (!run || failures.length > 0) return failures
+	let said
+	try {
+		said = String(run(interpreter, ['-I', '-B', '-c', RUNTIME_IMPORT_CHECK])).trim()
+	} catch (error) {
+		return [`${where} did not pass its import check: ${error instanceof Error ? error.message.split('\n').slice(-3).join(' ') : String(error)}`]
+	}
+	return said === 'ok' ? [] : [`${where} import check printed "${said}", not "ok".`]
+}
+
 /**
  * Check a packed app's resources folder. Returns the failures as plain sentences (empty when the
  * app is complete) and a report of what was scanned.
@@ -568,6 +614,7 @@ export function checkPackedResources(resources, options = {}) {
 	for (const root of [join(resources, 'app.asar.unpacked'), cli])
 		for (const gap of findRuntimeDllGaps(root)) failures.push(`${gap}; a PC without the Visual C++ runtime could not load it.`)
 	if (options.requireUpdater) failures.push(...checkUpdater(resources, options.runUpdater))
+	if (options.requirePythonRuntime) failures.push(...checkPythonRuntime(join(resources, 'runtime', 'python'), options.platform ?? process.platform, options.runPython))
 	if (options.requireToolchain) failures.push(...checkToolchain(resources, options.platform ?? process.platform))
 	// Packed beside the toolchain on every Windows installer build (verifyComplete asks for both).
 	if (options.requireToolchain) failures.push(...checkNativeHelper(resources, options.platform ?? process.platform))
@@ -582,6 +629,13 @@ function describe(result) {
 }
 
 async function main(args) {
+	if (args[0] === '--python-runtime') {
+		const root = resolve(args[1] ?? '')
+		const failures = checkPythonRuntime(root, args[2] ?? 'win32')
+		for (const failure of failures) console.error(failure)
+		console.log(failures.length === 0 ? `Document runtime in ${root}: complete.` : `Document runtime in ${root}: ${failures.length} problem(s).`)
+		process.exit(failures.length ? 1 : 0)
+	}
 	if (args[0] === '--folder') {
 		const root = resolve(args[1] ?? '')
 		if (!existsSync(root)) {
