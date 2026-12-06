@@ -1780,6 +1780,7 @@ function register(): void {
 		'setSettings',
 		'scheduleAction',
 		'scheduleServiceSet',
+		'scheduleCreate',
 		'scheduleConfirm',
 		'removeProject',
 		'renameProject',
@@ -2592,7 +2593,10 @@ function register(): void {
 	handle('scheduleHistory', (id: unknown, limit?: unknown) => operator.scheduleHistory(id, limit))
 	handle('scheduleService', () => operator.scheduleService())
 	handle('scheduleAction', (action: unknown, id: unknown) => operator.scheduleAction(action, id))
-	handle('scheduleServiceSet', (enabled: unknown) => operator.scheduleServiceSet(enabled))
+	handle('scheduleServiceSet', (enabled: unknown, repair?: unknown) =>
+		operator.scheduleServiceSet(enabled, repair),
+	)
+	handle('scheduleCreate', (request: unknown) => operator.scheduleCreate(request))
 	handle('scheduleConfirmReview', (id: unknown) => operator.scheduleConfirmReview(id))
 	handle('scheduleConfirm', (id: unknown, token: unknown) => operator.scheduleConfirm(id, token))
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever

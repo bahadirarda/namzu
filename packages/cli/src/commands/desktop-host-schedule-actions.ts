@@ -14,15 +14,19 @@
  */
 
 import { createHash } from 'node:crypto'
+import { isAbsolute } from 'node:path'
+import type { NamzuCliConfig } from '../config/schema.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import type { Formatter } from '../output/formatter.js'
-import { JobRequestError } from '../schedule/build.js'
+import { JobRequestError, buildJob, confirmJob } from '../schedule/build.js'
 import { confirmJobFromDesktop, confirmationReview } from '../schedule/commands/add.js'
 import { pauseJob, performRemove, queueRunNow } from '../schedule/commands/lifecycle.js'
 import { installCommand, uninstallCommand } from '../schedule/commands/service.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
-import { confirmationHolds, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
+import { appendHistory } from '../schedule/store/history.js'
+import { confirmationHolds, createJob, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
 import { readState } from '../schedule/store/state.js'
+import { daemonCameUp, serviceReason } from './desktop-host-schedule-service.js'
 import { SCHEDULE_JOB_ID } from './desktop-host-schedule.js'
 import type { CommandContext } from './types.js'
 
@@ -44,6 +48,23 @@ export const SCHEDULE_ACTION_METHODS = [
 
 /** The one switch for the optional schedule service: install it or remove it, through the terminal command's own code. */
 export const SCHEDULE_SERVICE_SET_METHOD = 'namzu/schedule/service/set'
+
+/**
+ * The "Set up manually" form: one task, built by the same rules as `namzu schedule add` and written
+ * waiting for confirmation, so the person reads and confirms what will run (the confirm methods
+ * below) before it does anything.
+ */
+export const SCHEDULE_CREATE_METHOD = 'namzu/schedule/create'
+export const SCHEDULE_CREATE_ACCESS = ['read-only', 'edit-in-folder'] as const
+
+export interface ScheduleCreateAnswer {
+	v: 1
+	ok: boolean
+	message: string
+	/** The new task, waiting for confirmation; absent when nothing was created. */
+	id?: string
+	name?: string
+}
 
 /**
  * Confirming a held or unconfirmed task is a person's act. The review method answers with exactly what
@@ -68,6 +89,12 @@ export interface ScheduleConfirmReviewAnswer {
 interface ActionDeps {
 	pal: () => boolean
 	home?: string
+	/** The limits a new task is built with (the host's settings); absent: the built-in defaults. */
+	config?: () => Pick<NamzuCliConfig, 'limits'>
+	/** Whether the daemon came up after an install (tests); default waits for its heartbeat. */
+	daemonCameUp?: (paths: SchedulePaths) => Promise<boolean>
+	/** Why the installed service is not running (tests); default asks the system's task list. */
+	reason?: (paths: SchedulePaths) => Promise<string | undefined>
 }
 
 /**
@@ -82,7 +109,7 @@ export function withoutCommands(message: string): string {
 		)
 		.replace(
 			/ Run it from a terminal: namzu schedule run .*$/s,
-			' Turn on “Also run tasks when Namzu is closed” on this page, then try again.',
+			' Use “Also run tasks when Namzu is closed” on this page, then try again.',
 		)
 		.replace(/ follow it with `namzu schedule history [^`]*`\./g, ' its runs show on this page.')
 }
@@ -149,12 +176,17 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				if (!params || typeof params !== 'object' || Array.isArray(params))
 					throw new Error('Invalid schedule service request.')
 				if (
-					Object.keys(params).some((key) => key !== 'enabled') ||
-					typeof params.enabled !== 'boolean'
+					Object.keys(params).some((key) => key !== 'enabled' && key !== 'repair') ||
+					typeof params.enabled !== 'boolean' ||
+					(params.repair !== undefined && typeof params.repair !== 'boolean') ||
+					(params.repair === true && params.enabled !== true)
 				)
 					throw new Error('Invalid schedule service request.')
 				if (deps.pal()) throw new Error('Pals do not change the host schedule.')
 				const home = namzuHomePath(deps.home)
+				const paths: SchedulePaths = schedulePaths(home)
+				const enabled = params.enabled
+				const repair = params.repair === true
 				const lines: string[] = []
 				const errors: string[] = []
 				const textOf = (value: unknown): string =>
@@ -171,29 +203,116 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 					error: (payload) => void errors.push(payload.message),
 				}
 				const ctx = { formatter, config: {} } as unknown as CommandContext
+				const remove = () =>
+					uninstallCommand(ctx, ['--home', home, '--keep-data', '--interrupt-runs'])
 				let code: number
 				try {
-					code = params.enabled
-						? await installCommand(ctx, ['--home', home])
-						: await uninstallCommand(ctx, ['--home', home, '--keep-data', '--interrupt-runs'])
+					// Repair starts from nothing: the old task is removed, then made again and checked.
+					if (repair) await remove()
+					code = enabled ? await installCommand(ctx, ['--home', home]) : await remove()
 				} catch (error) {
 					return answer({
 						ok: false,
 						message: `Could not change the schedule service: ${error instanceof Error ? error.message : String(error)}`,
 					})
 				}
+				if (code === 0 && enabled) {
+					// An install that made a task is not a service until its daemon answers. A task the
+					// system refuses to start is taken out again, so the page never claims what is not so.
+					const up = await (deps.daemonCameUp ?? ((at) => daemonCameUp(at)))(paths)
+					if (!up) {
+						let reason: string | undefined
+						try {
+							reason = await (deps.reason ?? ((at) => serviceReason(at)))(paths)
+						} catch {
+							reason = undefined
+						}
+						try {
+							await remove()
+						} catch {}
+						return answer({
+							ok: false,
+							message: `Background runs could not be started${reason ? `: ${reason}` : ''}. Tasks still run while Namzu is open.`,
+						})
+					}
+				}
 				if (code === 0)
 					return answer({
 						ok: true,
-						message: params.enabled
-							? 'Tasks will now also run when Namzu is closed.'
+						message: enabled
+							? repair
+								? 'Background runs are working again.'
+								: 'Tasks will now also run when Namzu is closed.'
 							: 'The schedule service is off. Tasks run while Namzu is open.',
 					})
 				const why = (errors[0] ?? lines[0] ?? '').split('\n')[0] ?? ''
 				return answer({
 					ok: false,
-					message: `Could not ${params.enabled ? 'turn on' : 'turn off'} the schedule service${why ? `: ${why}` : '.'}`,
+					message: `Could not ${enabled ? 'turn on' : 'turn off'} the schedule service${why ? `: ${why}` : '.'}`,
 				})
+			},
+			[SCHEDULE_CREATE_METHOD]: async (
+				params?: Record<string, unknown>,
+			): Promise<ScheduleCreateAnswer> => {
+				if (deps.pal()) throw new Error('Pals do not change the host schedule.')
+				if (!params || typeof params !== 'object' || Array.isArray(params))
+					throw new Error('Invalid schedule request.')
+				const allowed = ['name', 'prompt', 'when', 'folder', 'access']
+				if (Object.keys(params).some((key) => !allowed.includes(key)))
+					throw new Error('Invalid schedule request.')
+				const { name, prompt, when, folder, access } = params
+				if (
+					typeof name !== 'string' ||
+					typeof prompt !== 'string' ||
+					typeof when !== 'string' ||
+					typeof folder !== 'string' ||
+					!(SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(access)
+				)
+					throw new Error('Invalid schedule request.')
+				if (name.length > 64 || when.length > 200 || prompt.length > 8_000)
+					throw new Error('Invalid schedule request.')
+				const paths: SchedulePaths = schedulePaths(namzuHomePath(deps.home))
+				const refuse = (message: string): ScheduleCreateAnswer => ({
+					v: 1,
+					ok: false,
+					message: withoutCommands(message),
+				})
+				try {
+					if (!prompt.trim()) return refuse('Write what the task should do.')
+					if (!isAbsolute(folder)) return refuse('Choose a folder for the task to work in.')
+					const now = new Date()
+					const built = buildJob(
+						{
+							name,
+							prompt,
+							when,
+							folder,
+							permissions: { preset: access as 'read-only' | 'edit-in-folder', unmatched: 'park' },
+							createdBy: { surface: 'tool' },
+						},
+						{ paths, config: deps.config?.() ?? {}, now },
+					)
+					const job = createJob(paths, confirmJob(built, 'cli-noninteractive', now))
+					appendHistory(paths, job.id, {
+						v: 1,
+						kind: 'job',
+						at: now.toISOString(),
+						action: 'created',
+						by: 'desktop',
+					})
+					return {
+						v: 1,
+						ok: true,
+						message: `Created ${job.name}. Read it and confirm it before it runs.`,
+						id: job.id,
+						name: job.name,
+					}
+				} catch (error) {
+					if (error instanceof JobRequestError) return refuse(error.message)
+					return refuse(
+						`Could not create the task: ${error instanceof Error ? error.message : String(error)}`,
+					)
+				}
 			},
 			[SCHEDULE_CONFIRM_REVIEW_METHOD]: async (
 				params?: Record<string, unknown>,

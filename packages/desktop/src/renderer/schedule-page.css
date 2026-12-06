@@ -47,6 +47,47 @@
 	flex: none;
 	padding-left: 12px;
 }
+.schedule-new svg {
+	width: 14px;
+	height: 14px;
+}
+
+/* Text tabs with an underline under the open one, like the reference. */
+.schedule-tabs {
+	display: flex;
+	gap: 20px;
+}
+.schedule-tab {
+	position: relative;
+	height: 28px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--muted-foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	font-weight: var(--weight-control);
+	line-height: 28px;
+	cursor: pointer;
+	transition: color 150ms var(--motion-ease);
+}
+.schedule-tab:hover,
+.schedule-tab[data-active] {
+	color: var(--foreground);
+}
+.schedule-tab[data-active]::after {
+	content: "";
+	position: absolute;
+	inset: auto 0 0;
+	height: 1px;
+	background: var(--foreground);
+}
+.schedule-tab:focus-visible {
+	outline: 2px solid transparent;
+	outline-offset: 2px;
+	box-shadow: var(--focus-ring);
+	border-radius: var(--radius-control);
+}
 .schedule-icon-button {
 	display: grid;
 	flex: none;
@@ -130,8 +171,7 @@
 }
 
 /* Cards */
-.schedule-cards,
-.schedule-templates {
+.schedule-cards {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -378,6 +418,22 @@
 .schedule-link {
 	margin-top: 10px;
 	font-size: var(--text-caption);
+}
+
+/* Templates: two columns, one below the other on a narrow page, like the reference. */
+.schedule-templates {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px 32px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: var(--text-caption);
+}
+@container schedule (max-width: 640px) {
+	.schedule-templates {
+		grid-template-columns: minmax(0, 1fr);
+	}
 }
 
 /* Empty state and templates: one narrow column, however wide the page is. */
@@ -708,20 +764,72 @@
 		justify-content: flex-start;
 	}
 }
-/* The copy button sits in the text line without making it taller, so the dot stays on the first line. */
-.schedule-service > span:last-child {
-	line-height: 16px;
-}
-.schedule-service > span:last-child button {
-	vertical-align: middle;
-	margin-block: -6px;
-}
-
-/* The switch beside the service line sits at the far end, level with the first line of text. */
+/* The background-runs line: the text, then one button, then a quiet Turn off. */
 .schedule-service {
+	flex-wrap: wrap;
 	align-items: center;
 }
-.schedule-service > span:nth-child(2) {
-	flex: 1;
+.schedule-service-text {
+	flex: 1 1 280px;
 	min-width: 0;
+}
+.schedule-service .schedule-link:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+/* The Set up manually dialog */
+.dialog-popup.schedule-create {
+	width: min(520px, 100%);
+}
+.schedule-form {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	margin-top: 16px;
+}
+.schedule-field-row {
+	display: flex;
+	gap: 12px;
+}
+.schedule-field-row .schedule-field {
+	flex: 1 1 0;
+	min-width: 0;
+}
+.schedule-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+	font-size: var(--text-small);
+}
+.schedule-field > span {
+	font-weight: var(--weight-control);
+}
+.schedule-field small {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.schedule-field input,
+.schedule-field textarea,
+.schedule-field select {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 6px 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--background);
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-interface);
+}
+.schedule-field textarea {
+	resize: vertical;
+	line-height: 20px;
+}
+.schedule-field input:focus-visible,
+.schedule-field textarea:focus-visible,
+.schedule-field select:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring);
 }

@@ -186,6 +186,9 @@
     "scheduleService": [
       "namzu/schedule/service/set"
     ],
+    "scheduleCreate": [
+      "namzu/schedule/create"
+    ],
     "scheduleConfirm": [
       "namzu/schedule/confirm/review",
       "namzu/schedule/confirm"
@@ -659,7 +662,7 @@
           "ScheduleHistoryEntryAnswer": "3d88d851f588e1ab",
           "ScheduleHistoryAnswer": "78476d665b5a4321",
           "ScheduleServiceStatus": "ab5d40c4dad9ebca",
-          "ScheduleServiceAnswer": "b9391f8d015962a8"
+          "ScheduleServiceAnswer": "1323b9e8720bd006"
         },
         "names": [
           "SCHEDULE_JOB_ID",

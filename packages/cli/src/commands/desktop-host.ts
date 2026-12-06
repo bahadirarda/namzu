@@ -1029,7 +1029,10 @@ export function createDesktopHostExtensions(
 		(name, spec) => runtime.retryMcpServer?.(cwd, name, spec),
 	)
 	const scheduleView = createDesktopScheduleMethods({ pal: () => Boolean(pal()) })
-	const scheduleActions = createDesktopScheduleActions({ pal: () => Boolean(pal()) })
+	const scheduleActions = createDesktopScheduleActions({
+		pal: () => Boolean(pal()),
+		config: () => loadConfig({ cwd }),
+	})
 	const pluginActions = createDesktopPluginActions({
 		cwd,
 		pal: () => Boolean(pal()),

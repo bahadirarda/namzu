@@ -36,9 +36,9 @@ returns to **Scheduled tasks**.
 
 ## The list
 
-The page is a serif title, **Scheduled tasks**, then the tabs **Yours** and **Templates**, the search, filter
-and sort buttons and **New task**. Under them a line says when tasks run and offers a command to copy if you want
-them to run while Namzu is closed.
+The page is a serif title, **Scheduled tasks**, then the text tabs **Yours** and **Templates** (the open one is
+underlined), the search, filter and sort buttons and **New task** with a menu. A line about running while Namzu is
+closed appears only when it matters (see [Background runs](#background-runs)).
 
 - **Search** matches a name or a folder regardless of case or accents. The letters I, İ, ı and i all match
   each other, so `iş`, `RAPORLARI` and `raporlari` each find `İş Raporları`.
@@ -50,10 +50,48 @@ them to run while Namzu is closed.
   and the next-run and last-run lines. On its right: **Run now**, the switch, edit and delete. A click on the card
   opens its page; the controls do not.
 - Completed and expired tasks are left out; the foot says "N completed tasks hidden · Show completed".
-- **New task** opens a new conversation with the request in the box, unsent (the same as **Create with Namzu**).
-- With no task the page shows a stopwatch, "No scheduled tasks yet.", **Create with Namzu**, a dotted rule and six
-  templates (Daily briefing, Inbox triage, Meeting prep, Weekly review, Content ideas, Monitor a topic: Namzu's own
-  text and schedule each, nothing tied to an account). The **Templates** tab shows the same list.
+- **New task** opens a menu: **Create with Namzu** opens a new conversation with the request in the box, unsent, and
+  **Set up manually** opens [the form](#set-up-manually).
+- With no task the page shows a stopwatch, "No scheduled tasks yet.", **Set up manually**, a dotted rule and six
+  templates in two columns (Daily briefing, Inbox triage, Meeting prep, Weekly review, Content ideas, Monitor a topic:
+  Namzu's own text and schedule each, nothing tied to an account), each with an icon, its name, one line and its
+  schedule. The **Templates** tab shows the same list. A template opens a conversation with its prompt and schedule.
+
+## Background runs
+
+Tasks always run while Namzu is open. Whether they also run while it is closed depends on the optional
+[schedule service](scheduler-service.md). The page speaks about it only when at least one task is active, and says it
+in one line with one button:
+
+| State | Line | Button |
+|---|---|---|
+| Not installed | "Tasks run while Namzu is open, including in the tray, and not when it is closed." | **Also run tasks when Namzu is closed** |
+| Installed and answering | "Tasks also run while Namzu is closed." | a quiet **Turn off** |
+| Installed, no daemon heartbeat | "Running when Namzu is closed is set up but not starting: <why>. Tasks still run while Namzu is open." | **Repair**, and **Turn off** |
+
+With no task, or only paused ones, there is no line. "Answering" means the daemon (not Desktop's own scheduler) wrote
+a heartbeat in the last 90 seconds. `namzu/schedule/service` adds `reason` to the answer while the service is
+installed and silent: on Windows it asks Task Scheduler for the task's last result and words it (for example "Windows
+refused to start it (access denied)"); other systems say nothing and the line leaves the reason out.
+
+The button does what its label says, checked. `namzu/schedule/service/set` with `enabled: true` installs the service and
+then waits up to 15 seconds for the daemon's first heartbeat. If none arrives, it removes the task again (jobs and
+history stay) and answers `ok: false` with "Background runs could not be started: <why>. Tasks still run while Namzu is
+open.", so the page never claims a service that is not running. **Repair** sends `{ enabled: true, repair: true }`: remove,
+install again, check. **Turn off** sends `{ enabled: false }`. The page reads the service again after each press and
+whenever the window regains focus.
+
+## Set up manually
+
+**New task** > **Set up manually** (or the button in the empty state) opens a dialog, not a form in the page. Fields:
+Name (saved as lowercase letters, digits and dashes, shown under the box), Instructions, Frequency (Hourly, Daily,
+Weekdays, Weekly, Monthly, Custom), Time, Day (weekly), Schedule (custom: five fields), Folder (a project of the window,
+or another folder through the native picker) and Files (**Read only** or **Can change files in the folder**; the
+task's model is the one Namzu is set to use). **Create** calls `namzu/schedule/create` with exactly `name`, `prompt`,
+`when`, `folder` and `access`. The engine builds the task by the same rules as `namzu schedule add` (name, schedule,
+folder, permission preset with unmatched calls parked) and writes it as **Waiting for confirmation**; the page then
+opens the usual confirmation dialog with the exact text of what will run. Nothing runs before **Confirm**. A refusal
+(a name taken, a schedule that does not parse, a folder that is not there) comes back as one plain line in the dialog.
 
 ## A task's page
 
@@ -112,7 +150,7 @@ the terminal, the tool is listed by name and loaded on request (`search_tools`).
 
 ## Making and editing a task
 
-There is no form yet. **New task**, **Create with Namzu**, a template and **Edit** (and **Edit instructions**) each open a new
+**Set up manually** is the form above. **Create with Namzu**, a template and **Edit** (and **Edit instructions**) each open a new
 conversation with the request in the box, unsent: a template carries its own prompt and schedule, **Edit** names the task
 and asks what should change. The model's proposal comes back as the card above, and the change is confirmed there.
 

@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	confirmScheduleJob,
+	createScheduleJob,
 	refreshSchedule,
 	resetScheduleStore,
 	reviewScheduleConfirm,
 	runScheduleAction,
 	scheduleMark,
+	setScheduleService,
 } from './schedule-store.js'
 import { viewState } from './view-state.js'
 
@@ -137,5 +139,63 @@ describe('confirming a task', () => {
 		expect((await reviewScheduleConfirm(old, ID)).ok).toBe(false)
 		expect((await confirmScheduleJob(old, ID, TOKEN)).ok).toBe(false)
 		expect((await confirmScheduleJob({} as never, ID, TOKEN)).ok).toBe(false)
+	})
+})
+
+describe('the manual form and the service button', () => {
+	const request = {
+		name: 'brief',
+		prompt: 'Do it',
+		when: '0 8 * * *',
+		folder: '/work',
+		access: 'read-only' as const,
+	}
+
+	it('hands the form to the engine and reads the list again', async () => {
+		const scheduleJobs = vi.fn(async () => jobs('pending-confirmation') as never)
+		const scheduleCreate = vi.fn(async () => ({
+			v: 1 as const,
+			ok: true,
+			message: 'Created.',
+			id: ID,
+			name: 'brief',
+		}))
+		const result = await createScheduleJob({ scheduleJobs, scheduleCreate }, request)
+		expect(result).toEqual({ ok: true, id: ID, name: 'brief', message: 'Created.' })
+		expect(scheduleCreate).toHaveBeenCalledWith(request)
+		expect(scheduleJobs).toHaveBeenCalled()
+	})
+
+	it('turns a refusal, an old engine and a failure into a line, never a throw', async () => {
+		const refused = { v: 1 as const, ok: false, message: 'brief is not a job name' }
+		expect(await createScheduleJob({ scheduleCreate: async () => refused }, request)).toEqual({
+			ok: false,
+			message: 'brief is not a job name',
+		})
+		expect(await createScheduleJob({ scheduleCreate: async () => null }, request)).toMatchObject({
+			ok: false,
+		})
+		expect(await createScheduleJob({}, request)).toMatchObject({ ok: false })
+		expect(
+			await createScheduleJob(
+				{
+					scheduleCreate: async () => {
+						throw new Error('gone')
+					},
+				},
+				request,
+			),
+		).toMatchObject({ ok: false })
+	})
+
+	it('asks the engine to repair only when told to', async () => {
+		const scheduleServiceSet = vi.fn(async () => ({ v: 1 as const, ok: true, message: 'ok' }))
+		const bridge = { scheduleJobs: async () => jobs('active') as never, scheduleServiceSet }
+		await setScheduleService(bridge, true)
+		await setScheduleService(bridge, true, true)
+		expect(scheduleServiceSet.mock.calls).toEqual([
+			[true, undefined],
+			[true, true],
+		])
 	})
 })

@@ -9379,6 +9379,10 @@ export function App({
 				{railSection === 'scheduled' && (
 					<SchedulePage
 						api={api}
+						folders={projects
+							.filter((item) => !item.palId)
+							.map((item) => ({ path: item.path, name: item.name }))}
+						{...(project?.path ? { defaultFolder: project.path } : {})}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
 						onFocusHandled={() => setScheduledFocus(undefined)}
 						onCreateWithNamzu={(request) => {
