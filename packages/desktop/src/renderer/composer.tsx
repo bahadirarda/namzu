@@ -381,27 +381,56 @@ export function Composer({
 	const commandShortcuts = useCommandShortcuts()
 	const [trayPresent, trayDone] = usePresence(trayWanted, sessionId)
 	const approvalDisabled = !connected || !toolsAvailable || draftDisabled || harnessBusy
-	// Files arriving while an earlier add is still being prepared wait their turn; they are not refused.
+	// Files arriving while an earlier add is still being prepared, while the conversation is still
+	// opening or while a message is going out wait their turn here; they are not refused.
 	const importDisabled = sending || draftDisabled || !connected || !attachmentsSupported
-	const dropBlocked = !connected
-		? 'Namzu is not connected yet.'
-		: !attachmentsSupported
-			? UNSUPPORTED_ATTACHMENTS_HINT
-			: sending
-				? 'Wait for the message to finish sending.'
-				: draftDisabled
-					? 'Files can’t be added to this conversation right now.'
-					: undefined
+	// Only a real reason refuses a drop, and the middle of the overlay says it. A conversation still
+	// opening, connecting or sending is not one: the files wait for it.
+	const dropBlocked = !attachmentsSupported ? UNSUPPORTED_ATTACHMENTS_HINT : undefined
 	const addFilesRef = useRef(onAddFiles)
 	addFilesRef.current = onAddFiles
+	const waitingDrops = useRef<{ sessionId: string | undefined; files: File[] }>({
+		sessionId,
+		files: [],
+	})
+	const waitingTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+	const importDisabledRef = useRef(importDisabled)
+	importDisabledRef.current = importDisabled
 	// The whole window takes the drop; this box is where the files land. One composer takes it, never Pal's.
 	useEffect(() => {
 		if (compact) return
 		return windowDrop.register({
 			blocked: dropBlocked,
-			onFiles: (files) => addFilesRef.current(files),
+			area: () => inputRef.current?.closest<HTMLElement>('.chat-stage') ?? null,
+			onFiles: (files) => {
+				if (!importDisabledRef.current) return addFilesRef.current(files)
+				waitingDrops.current = {
+					sessionId,
+					files: [
+						...(waitingDrops.current.sessionId === sessionId ? waitingDrops.current.files : []),
+						...files,
+					],
+				}
+				// A conversation that never becomes ready says so instead of holding the files for ever.
+				clearTimeout(waitingTimer.current)
+				waitingTimer.current = setTimeout(() => {
+					if (!waitingDrops.current.files.length) return
+					waitingDrops.current = { sessionId, files: [] }
+					windowDrop.say(
+						'The files weren’t added: this conversation isn’t ready for them. Try again.',
+					)
+				}, 10_000)
+			},
 		})
-	}, [compact, dropBlocked])
+	}, [compact, dropBlocked, inputRef, sessionId])
+	useEffect(() => () => clearTimeout(waitingTimer.current), [])
+	useEffect(() => {
+		if (importDisabled) return
+		clearTimeout(waitingTimer.current)
+		const waiting = waitingDrops.current
+		waitingDrops.current = { sessionId, files: [] }
+		if (waiting.sessionId === sessionId && waiting.files.length) addFilesRef.current(waiting.files)
+	}, [importDisabled, sessionId])
 	// Removal stays possible on engines that cannot take attachments, so a draft is never stranded.
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported

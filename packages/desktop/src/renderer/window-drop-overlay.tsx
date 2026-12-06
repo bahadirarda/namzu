@@ -3,27 +3,42 @@ import { FolderIcon, ImageIcon, PaperclipIcon } from './icons.js'
 import { installWindowDrop, windowDrop } from './window-drop.js'
 import './window-drop.css'
 
-/** The whole window while files are over it: content blurred and dimmed, a frame, and a pill at the pointer. */
+/**
+ * While files are over the window: the conversation area is blurred and framed, and its middle says
+ * what a drop does ("Drop to attach") or why it will not be taken. Without a conversation there is
+ * nothing to blur; the same words sit in the middle of the window.
+ */
 export function WindowDropOverlay() {
 	const state = useSyncExternalStore(windowDrop.subscribe, windowDrop.snapshot)
 	useEffect(() => installWindowDrop(), [])
 	return (
 		<>
 			{state.active && (
-				<div className="window-drop" data-window-drop aria-hidden="true">
-					<div className="window-drop-frame" />
-					<div
-						className="window-drop-pill"
-						style={{
-							left: Math.min(Math.max(state.x + 16, 8), Math.max(8, window.innerWidth - 240)),
-							top: Math.min(Math.max(state.y + 16, 8), Math.max(8, window.innerHeight - 48)),
-						}}
-					>
-						<ImageIcon />
-						<PaperclipIcon />
-						<FolderIcon />
-						<span>{state.message}</span>
-					</div>
+				<div
+					className="window-drop"
+					data-window-drop
+					data-scoped={state.area ? '' : undefined}
+					data-refusing={state.refusing ? '' : undefined}
+					style={
+						state.area
+							? {
+									left: state.area.left,
+									top: state.area.top,
+									width: state.area.width,
+									height: state.area.height,
+								}
+							: undefined
+					}
+				>
+					{state.area && <div className="window-drop-frame" />}
+					<output className="window-drop-label">
+						<span className="window-drop-icons" aria-hidden="true">
+							<ImageIcon />
+							<PaperclipIcon />
+							<FolderIcon />
+						</span>
+						<span className="window-drop-text">{state.message}</span>
+					</output>
 				</div>
 			)}
 			{state.refusal && (

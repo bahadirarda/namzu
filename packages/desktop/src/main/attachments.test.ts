@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { isHeifPicture } from '../shared/attachment-limits.js'
-import { admitAttachment, readChosenFile, validateAttachmentBatch } from './attachments.js'
+import {
+	admitAttachment,
+	hasBinaryByte,
+	readChosenFile,
+	validateAttachmentBatch,
+} from './attachments.js'
 
 const png = Buffer.from(
 	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBz8AAAAASUVORK5CYII=',
@@ -141,4 +146,11 @@ it('lets the picker read an image for resizing and bounds source and admitted by
 	} finally {
 		await rm(directory, { recursive: true })
 	}
+})
+
+it('tells bytes no text uses from the control characters text does use', () => {
+	expect(hasBinaryByte(new TextEncoder().encode('line\r\n\ttab\f\u001b[0m'))).toBe(false)
+	expect(hasBinaryByte(new Uint8Array([104, 105, 0, 106]))).toBe(true)
+	expect(hasBinaryByte(new Uint8Array([104, 105, 31]))).toBe(true)
+	expect(hasBinaryByte(new Uint8Array())).toBe(false)
 })

@@ -61,6 +61,7 @@ const EVENTS = {
 	second_launch_unanswered: 'Desktop launch found the running Namzu not answering',
 	old_instance_ended: "Desktop ended a stuck Namzu process at the person's request",
 	host_unavailable: 'Desktop stopped starting the CLI after repeated early exits',
+	ui_stalled: 'Desktop main process was blocked and the window could not answer',
 	rate_limited: 'Desktop diagnostics were rate limited',
 } as const
 export type DesktopDiagnosticEvent = keyof typeof EVENTS
@@ -140,6 +141,7 @@ const OS_CODES = new Set([
 	'ERR_MODULE_NOT_FOUND',
 ])
 const OPERATIONS = new Set([
+	'eventLoop',
 	'openExternal',
 	'copyText',
 	'copyRich',
@@ -714,7 +716,10 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'cli_closed' ||
 							event === 'engine_timing'
 						? 'info'
-						: event === 'cli_stderr' || event === 'cli_notice' || event === 'rate_limited'
+						: event === 'cli_stderr' ||
+								event === 'cli_notice' ||
+								event === 'rate_limited' ||
+								event === 'ui_stalled'
 							? 'warn'
 							: 'error'
 			const severityNumber = { debug: 5, info: 9, warn: 13, error: 17 }[severity]
@@ -735,6 +740,35 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 	}
 }
 
+/** A blocked main process longer than this is worth a line in the log. */
+export const UI_STALL_MS = 250
+
+/**
+ * Says so in the log when the main process cannot run its timers for a while. A timer that fires
+ * late measures exactly the time nothing else could run, whatever caused it.
+ */
+export function watchEventLoop(
+	sink: DesktopDiagnosticSink,
+	options: { intervalMs?: number; now?: () => number } = {},
+): () => void {
+	const interval = options.intervalMs ?? 100
+	const now = options.now ?? (() => Date.now())
+	let last = now()
+	const timer = setInterval(() => {
+		const current = now()
+		const late = current - last - interval
+		last = current
+		if (late >= UI_STALL_MS)
+			sink.record('ui_stalled', {
+				operation: 'eventLoop',
+				durationMs: Math.round(late),
+				severity: 'warn',
+			})
+	}, interval)
+	timer.unref?.()
+	return () => clearInterval(timer)
+}
+
 /** Catch at the native boundary: a renderer may handle the rejection itself. */
 export async function observeDesktopIpc<T>(
 	sink: DesktopDiagnosticSink,
@@ -742,8 +776,22 @@ export async function observeDesktopIpc<T>(
 	action: () => T | Promise<T>,
 	request: number,
 ): Promise<T> {
+	const began = performance.now()
 	try {
-		return await action()
+		const result = action()
+		// A call that answers without waiting held the main process for all of its time.
+		if (!(result instanceof Promise)) {
+			const took = performance.now() - began
+			if (took >= UI_STALL_MS)
+				sink.record('ui_stalled', {
+					operation,
+					request,
+					durationMs: Math.round(took),
+					severity: 'warn',
+				})
+			return result
+		}
+		return await result
 	} catch (error) {
 		if (error instanceof ExpectedRuntimeCloseError) throw error
 		try {
