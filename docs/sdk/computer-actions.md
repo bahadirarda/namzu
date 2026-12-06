@@ -309,9 +309,14 @@ Window "Hesap Makinesi"
 
 `ui_act { ref, action, value }` acts on one control: `invoke` (press a
 button, open a menu item), `set_value` (replace a field's text with `value`),
-`toggle`, `select`, `expand`, `collapse`, `focus`, `scroll_into_view`. An
-action the control does not list, or `set_value` without `value`, is refused
-before anything runs; in a batch that refuses the whole batch. The host's
+`toggle`, `select`, `expand`, `collapse`, `focus`, `scroll_into_view`. Pressing
+is forgiving: `invoke` on a control that lists no `invoke` but a pattern of its
+own runs that pattern (`toggle` first, then `select`, then `expand`), and
+`toggle` on a control that only lists `invoke` runs `invoke`; the result says
+`pressed as toggle:` so the picture stays right. Any other action the control
+does not list (a `select` on a button), or `set_value` without `value`, is
+refused before anything runs, with the actions it does offer and the way
+out (click at its centre from a window screenshot); in a batch that refuses the whole batch. The host's
 refusal comes back in its own words (`that control is from an older UI
 snapshot; take a new one`). It normally returns a screenshot afterwards.
 
@@ -696,8 +701,19 @@ said ok is first tried with the keyboard in the foreground (the control is
 focused, the option typed and confirmed, through the ladder, then read back),
 and is `not_delivered` only when that does not change it either, with the
 advice to use the browser tool (a web page's drop-down list is the known case); a
-toggle whose state flipped is verified, and one that did not is
-`delivered_unverified`. A `select` on a list or tree row that is also
+toggle is judged by the control's own toggle state when the driver reports one
+(`toggle_state`, `toggled`, `checked` or `pressed`: on, off or mixed): flipped is
+verified, and unchanged after a short settle is `delivered_unverified` with
+`retrySafety: safe` and `pressed, nothing changed (state: off).` A control that
+reports no toggle state is judged by its `selected` flag, a changed name, then
+what the window shows afterwards (a navigation toggle whose panel appears is
+verified); only when none of these gives anything is it `delivered_unverified`
+(`sent, not confirmed`). `expand` and `collapse` use the control's own expand
+state (`expanded`) in the same way when it is reported. Whether the native
+helper's UI Automation pattern calls could carry `toggle`, `expand` and
+`select` on Windows is not decided: the driver's tokens and the helper's
+`r<revision>.<index>` refs name controls in different spaces, so the adapter
+keeps one route (the driver) and relies on the read-backs above. A `select` on a list or tree row that is also
 invokable (a file row) is made through the row's selection pattern, never by a
 click, because the driver's click on such a row invokes it and opens the item:
 the row is found again in the window by role, name, automation id and place, selected,
@@ -707,8 +723,8 @@ row is gone, two rows match, the row has no selection pattern) nothing is sent
 and the result is `not_delivered`, `retrySafety: safe`, saying that a click would
 open the row. The read-back gives every other ref of that window the new token of its
 control, so refs stay valid; a ref whose control is gone fails as
-`not_delivered` with `STALE_REF`. `invoke`, `expand` and `collapse` are
-`delivered_unverified`: the model looks.
+`not_delivered` with `STALE_REF`. `invoke` is `delivered_unverified` unless the window shows its effect, and
+`expand` and `collapse` are judged as above: the model looks.
 
 Every cua-driver input goes to its desktop scope — real input at screen
 coordinates. A click there first brings the window under the point to the

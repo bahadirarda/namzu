@@ -27,6 +27,14 @@ export interface CuaUiElement {
 	readonly enabled?: unknown
 	readonly selected?: unknown
 	readonly focused?: unknown
+	/** Toggle state, under any of the names a driver build may give it; read when present. */
+	readonly toggle_state?: unknown
+	readonly toggled?: unknown
+	readonly checked?: unknown
+	readonly pressed?: unknown
+	/** Expand state, likewise. */
+	readonly expanded?: unknown
+	readonly expand_state?: unknown
 	readonly actions?: unknown
 	readonly frame?: unknown
 	readonly parent_index?: unknown
@@ -43,6 +51,10 @@ export interface UiRefFacts {
 	readonly automationId?: string
 	readonly value?: string
 	readonly selected: boolean
+	/** The control's own toggle state when the driver reports one; absent when it does not. */
+	readonly toggled?: 'on' | 'off' | 'mixed'
+	/** The control's own expand state when the driver reports one; absent when it does not. */
+	readonly expanded?: boolean
 	readonly actions: readonly UiElementAction[]
 	/** Child indexes from the root to the element when it was read: its place in the tree. */
 	readonly path: readonly number[]
@@ -150,6 +162,34 @@ function actionsOf(raw: unknown): UiElementAction[] {
 	return out
 }
 
+/** A driver's toggle state under any usual spelling; undefined when it says nothing usable. */
+export function toggleOf(record: CuaUiElement): 'on' | 'off' | 'mixed' | undefined {
+	for (const raw of [record.toggle_state, record.toggled, record.checked, record.pressed]) {
+		if (raw === true || raw === 1) return 'on'
+		if (raw === false || raw === 0) return 'off'
+		if (raw === 2) return 'mixed'
+		if (typeof raw !== 'string') continue
+		const word = raw.trim().toLowerCase()
+		if (['on', 'true', 'checked', 'pressed'].includes(word)) return 'on'
+		if (['off', 'false', 'unchecked', 'unpressed'].includes(word)) return 'off'
+		if (['mixed', 'indeterminate'].includes(word)) return 'mixed'
+	}
+	return undefined
+}
+
+/** A driver's expand state; partial and leaf are not an open or closed state. */
+export function expandedOf(record: CuaUiElement): boolean | undefined {
+	for (const raw of [record.expanded, record.expand_state]) {
+		if (raw === true) return true
+		if (raw === false) return false
+		if (typeof raw !== 'string') continue
+		const word = raw.trim().toLowerCase()
+		if (word === 'expanded' || word === 'true') return true
+		if (word === 'collapsed' || word === 'false') return false
+	}
+	return undefined
+}
+
 function boundsOf(raw: unknown): Rect | undefined {
 	if (typeof raw !== 'object' || raw === null) return undefined
 	const frame = raw as { x?: unknown; y?: unknown; w?: unknown; h?: unknown }
@@ -172,6 +212,10 @@ function fromRecord(record: CuaUiElement, automationId: string | undefined): Mut
 	if (record.enabled === false) states.push('disabled')
 	if (record.selected === true) states.push('selected')
 	if (record.focused === true) states.push('focused')
+	const toggled = toggleOf(record)
+	if (toggled) states.push(toggled === 'on' ? 'checked' : toggled === 'off' ? 'unchecked' : 'mixed')
+	const expanded = expandedOf(record)
+	if (expanded !== undefined) states.push(expanded ? 'expanded' : 'collapsed')
 	const value = text(record.value)
 	const bounds = boundsOf(record.frame)
 	return {
@@ -218,6 +262,21 @@ function automationIdOf(attributes: string): string | undefined {
 	return /\[(?:[^\]]*\s)?id=([A-Za-z0-9_.:-]+)/.exec(attributes)?.[1]
 }
 
+/** The toggle and expand state an element's state words carry, as facts; nothing for a control that reports none. */
+function toggleFacts(states: readonly string[] | undefined): {
+	toggled?: 'on' | 'off' | 'mixed'
+	expanded?: boolean
+} {
+	const has = (word: string): boolean => states?.includes(word) === true
+	return {
+		...(has('checked') ? { toggled: 'on' as const } : {}),
+		...(has('unchecked') ? { toggled: 'off' as const } : {}),
+		...(has('mixed') ? { toggled: 'mixed' as const } : {}),
+		...(has('expanded') ? { expanded: true } : {}),
+		...(has('collapsed') ? { expanded: false } : {}),
+	}
+}
+
 function collectRefs(
 	element: MutableElement,
 	path: readonly number[],
@@ -233,6 +292,7 @@ function collectRefs(
 			...(element.automationId !== undefined ? { automationId: element.automationId } : {}),
 			...(element.value !== undefined ? { value: element.value } : {}),
 			selected: element.states?.includes('selected') === true,
+			...toggleFacts(element.states),
 			actions: element.actions ?? [],
 			path,
 		}

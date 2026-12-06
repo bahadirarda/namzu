@@ -158,6 +158,8 @@ const CHOICE_ROLES = /^(ComboBox|List|ListBox)$/i
 const OBSERVE_WAITS_MS = [0, 80, 200, 450] as const
 /** expand and collapse: a first read after the click, and a second one this much later that must agree. */
 const EXPAND_WAITS_MS = [150, 450] as const
+/** Pauses (ms) before each read of a toggled control's own state: at once, then after a settle. */
+const TOGGLE_WAITS_MS = [0, 150, 450] as const
 /**
  * How old (ms) the window list read just before an input may be and still
  * stand for the check that the window has not moved. A list takes over a
@@ -1908,12 +1910,8 @@ export class CuaDriverAdapter implements Adapter {
 					if (!sent.ok) return sent
 					return judgeSelect(facts, await this.readBack(facts))
 				}
-				case 'toggle': {
-					const sent = await this.clickRef(facts, uiRef)
-					if (!sent.ok) return sent
-					const back = await this.readBack(facts)
-					return judgeToggle(facts, back)
-				}
+				case 'toggle':
+					return await this.toggleAndWatch(facts, uiRef)
 				case 'set_value': {
 					const text = value ?? ''
 					let sent: UiActResult
@@ -2223,6 +2221,62 @@ export class CuaDriverAdapter implements Adapter {
 	}
 
 	/**
+	 * toggle: judged by the control's own state where it has one, read after a short settle (a toggle
+	 * often takes a moment to show). A control that reports no state is judged by what the window shows
+	 * afterwards, as for a button, so a navigation toggle whose own state never changes but whose panel
+	 * appears is still confirmed. Only a control that gives nothing to judge by stays unconfirmed.
+	 */
+	private async toggleAndWatch(
+		facts: UiRefEntry,
+		uiRef: { readonly ref: string; readonly facts: UiRefEntry },
+	): Promise<UiActResult> {
+		const target = { hwnd: facts.hwnd, pid: facts.pid }
+		const earlier = await timeStage('ui_snapshot', () => this.observe(target))
+		let justBefore = undefined as VerifiedTreeRead | undefined
+		const before = await timeStage('ui_snapshot', () =>
+			this.observe(target, (read) => {
+				justBefore = read
+			}),
+		)
+		const windows = await this.windowIdsOf(target.pid)
+		const current = this.uiRefs.get(uiRef.ref) ?? facts
+		// The state to compare with is the one just before the click, not the one at snapshot time: a
+		// control the app changed since would otherwise read as "nothing changed" and invite a second press.
+		const foundBefore = justBefore
+			? locate(current, justBefore.read.tree, { actionable: true })
+			: undefined
+		const baseline = (foundBefore?.kind === 'found' ? foundBefore.node.facts : undefined) ?? facts
+		const sent = await this.clickRef(current, { ref: uiRef.ref, facts: current })
+		if (!sent.ok || sent.delivery === 'not_delivered') return sent
+		let verdict: UiActResult | undefined
+		for (const wait of TOGGLE_WAITS_MS) {
+			await this.settle(wait)
+			verdict = judgeToggle(baseline, await this.readBack(current))
+			if (verdict.delivery === 'delivered_verified') return verdict
+			// A control that reports its state and still shows the old one is waited on once more.
+			if (baseline.toggled === undefined) break
+		}
+		if (baseline.toggled !== undefined && verdict) return verdict
+		if (before) {
+			const seen = await this.verifyByReading(target, {
+				typed: undefined,
+				before,
+				earlier,
+				windows,
+			})
+			if (seen)
+				return {
+					ok: true,
+					delivery: seen.delivery,
+					retrySafety: seen.retrySafety,
+					detail: seen.detail,
+					...(seen.observed !== undefined ? { readBack: { observed: seen.observed } } : {}),
+				}
+		}
+		return verdict ?? sent
+	}
+
+	/**
 	 * expand or collapse, which the driver sends as a click and cannot read back: the control reports no
 	 * expanded state. What counts is what the window shows afterwards, and it has to still be there a
 	 * moment later. A menu that opened and closed again is not an expanded menu.
@@ -2246,6 +2300,13 @@ export class CuaDriverAdapter implements Adapter {
 			retrySafety: 'unsafe',
 			detail,
 		})
+		if (facts.expanded !== undefined) {
+			for (const wait of EXPAND_WAITS_MS) {
+				await this.settle(wait)
+				const own = judgeExpandState(facts, await this.readBack(current), want)
+				if (own?.delivery === 'delivered_verified') return own
+			}
+		}
 		if (!before)
 			return unverified(
 				`the click on ${what} was sent, but the window could not be read to see whether it ${want === 'expand' ? 'opened' : 'closed'}. Look at the window before repeating it.`,
@@ -2926,7 +2987,12 @@ export function judgeSetValue(
 	}
 }
 
-/** toggle, judged by whether the control's selected state flipped. */
+/**
+ * toggle, judged by what the control reports. Its own toggle state decides when the driver gives one
+ * (flipped: verified; unchanged: no effect, safe to send again). Otherwise a flipped selected state or
+ * a changed name is read as the effect, and a control that reports nothing it could be judged by stays
+ * unconfirmed.
+ */
 export function judgeToggle(before: UiRefFacts, after: UiRefFacts | undefined): UiActResult {
 	if (!after)
 		return {
@@ -2936,6 +3002,22 @@ export function judgeToggle(before: UiRefFacts, after: UiRefFacts | undefined): 
 			detail:
 				'the toggle was sent, but the control could not be read back. A second toggle would undo it; check first.',
 		}
+	if (before.toggled !== undefined && after.toggled !== undefined) {
+		if (after.toggled !== before.toggled)
+			return {
+				ok: true,
+				delivery: 'delivered_verified',
+				retrySafety: 'unsafe',
+				readBack: { expected: opposite(before.toggled), observed: after.toggled },
+			}
+		return {
+			ok: true,
+			delivery: 'delivered_unverified',
+			retrySafety: 'safe',
+			readBack: { observed: after.toggled },
+			detail: `pressed, nothing changed (state: ${after.toggled}).`,
+		}
+	}
 	if (after.selected !== before.selected)
 		return {
 			ok: true,
@@ -2946,6 +3028,14 @@ export function judgeToggle(before: UiRefFacts, after: UiRefFacts | undefined): 
 				observed: String(after.selected),
 			},
 		}
+	if (after.name !== before.name)
+		return {
+			ok: true,
+			delivery: 'delivered_verified',
+			retrySafety: 'unsafe',
+			readBack: { observed: trimText(after.name) },
+			detail: 'the control now has a different name.',
+		}
 	return {
 		ok: true,
 		delivery: 'delivered_unverified',
@@ -2953,6 +3043,33 @@ export function judgeToggle(before: UiRefFacts, after: UiRefFacts | undefined): 
 		readBack: { observed: String(after.selected) },
 		detail:
 			'the toggle was sent, but the control still reads the same. It may not report its state, or it may not have changed. A second toggle could undo it; check the window first.',
+	}
+}
+
+function opposite(state: 'on' | 'off' | 'mixed'): string {
+	return state === 'on' ? 'off' : 'on'
+}
+
+/** expand or collapse, judged by the control's own expand state; undefined when it reports none. */
+export function judgeExpandState(
+	before: UiRefFacts,
+	after: UiRefFacts | undefined,
+	want: 'expand' | 'collapse',
+): UiActResult | undefined {
+	if (before.expanded === undefined || after?.expanded === undefined) return undefined
+	if (after.expanded === (want === 'expand'))
+		return {
+			ok: true,
+			delivery: 'delivered_verified',
+			retrySafety: 'unsafe',
+			readBack: { observed: after.expanded ? 'expanded' : 'collapsed' },
+		}
+	return {
+		ok: true,
+		delivery: 'delivered_unverified',
+		retrySafety: 'safe',
+		readBack: { observed: after.expanded ? 'expanded' : 'collapsed' },
+		detail: `pressed, nothing changed (state: ${after.expanded ? 'expanded' : 'collapsed'}).`,
 	}
 }
 
