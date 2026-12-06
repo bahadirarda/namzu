@@ -202,18 +202,30 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 	await expect(page(w).locator('[data-section="marketplaces"]')).toContainText("Add a marketplace to find plugins.");
 	// A fresh machine has used nothing: the page shows what is built in instead of an empty Most used.
 	await expect(page(w).getByRole("heading", { name: "Built in" })).toBeVisible({ timeout: T });
+	await expect(page(w).getByRole("heading", { name: "Yours", exact: true })).toBeVisible();
 	await noOverflow(w, "plugins page");
 	await shoot(w, "1-page");
 
 	// Chips: Connectors keeps connectors and the plugin that ships one; Skills keeps skills and plugins that ship them.
 	const chips = page(w).getByRole("group", { name: "Show" });
+	// Plugins keeps packages only: not a skill of your own and not a lone connector.
+	await chips.getByRole("button", { name: "Plugins" }).click();
+	await expect(yours.getByRole("button", { name: "Open acme-tools", exact: true })).toBeVisible();
+	await expect(yours.getByRole("button", { name: "Open notes-bridge", exact: true })).toHaveCount(0);
+	await expect(yours.getByRole("button", { name: "Open release-notes", exact: true })).toHaveCount(0);
+	await expect(page(w).getByRole("heading", { name: "Your plugins" })).toBeVisible();
+	await expect(page(w).getByText("No plugins are installed for this project.")).toHaveCount(0);
+	await shoot(w, "2-plugins-chip");
 	await chips.getByRole("button", { name: "Connectors" }).click();
+	await expect(page(w).getByRole("heading", { name: "Your connectors" })).toBeVisible();
 	await expect(yours.getByRole("button", { name: "Open notes-bridge", exact: true })).toBeVisible();
 	await expect(yours.getByRole("button", { name: "Open acme-tools", exact: true })).toBeVisible();
 	await expect(yours.getByRole("button", { name: "Open trip-planner", exact: true })).toHaveCount(0);
 	await expect(yours.getByRole("button", { name: "Open quiet-pack", exact: true })).toHaveCount(0);
 	await shoot(w, "2-connectors-chip");
 	await chips.getByRole("button", { name: "Skills" }).click();
+	await expect(page(w).getByRole("heading", { name: "Your skills" })).toBeVisible();
+	await shoot(w, "2-skills-chip");
 	await expect(yours.getByRole("button", { name: "Open trip-planner", exact: true })).toBeVisible();
 	await expect(yours.getByRole("button", { name: "Open acme-tools", exact: true })).toBeVisible();
 	await expect(yours.getByRole("button", { name: "Open notes-bridge", exact: true })).toHaveCount(0);

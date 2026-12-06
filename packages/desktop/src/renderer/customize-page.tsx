@@ -68,6 +68,8 @@ import {
 	type PluginBadge,
 	type PluginFilter,
 	type PluginRow,
+	YOURS_TITLE,
+	emptyWords,
 	filterRows,
 	limited,
 	offerCards,
@@ -651,7 +653,9 @@ export function CustomizePage({
 	const notes = (
 		<>
 			{/* The engine's note about an empty list is stale once a plugin is drawn. */}
-			{view?.notice && view.plugins.length === 0 && <p className="customize-note">{view.notice}</p>}
+			{view?.notice && view.plugins.length === 0 && shown.length === 0 && (
+				<p className="customize-note">{view.notice}</p>
+			)}
 			{disabled && (
 				<p className="customize-note">Open a trusted project to see its installed plugins.</p>
 			)}
@@ -694,11 +698,7 @@ export function CustomizePage({
 				)
 			}
 		>
-			{searching
-				? 'No plugins match your filters.'
-				: filter === 'extensions'
-					? 'No extensions yet. An extension is a signed program you add from a file or a plugin.'
-					: 'Add your first plugins.'}
+			{emptyWords(filter, searching)}
 		</EmptyState>
 	)
 
@@ -782,7 +782,11 @@ export function CustomizePage({
 						<span aria-hidden="true">←</span>
 						Back to plugins
 					</button>
-					<PluginsSection id={expanded} title={PAGE_SECTION_TITLES[expanded]} count={0}>
+					<PluginsSection
+						id={expanded}
+						title={expanded === 'yours' ? YOURS_TITLE[filter] : PAGE_SECTION_TITLES[expanded]}
+						count={0}
+					>
 						{body}
 					</PluginsSection>
 				</>
@@ -792,7 +796,7 @@ export function CustomizePage({
 			<>
 				<PluginsSection
 					id="yours"
-					title={PAGE_SECTION_TITLES.yours}
+					title={YOURS_TITLE[filter]}
 					count={sections.yours.length}
 					onShowAll={sections.yours.length > 6 ? show('yours') : undefined}
 				>
