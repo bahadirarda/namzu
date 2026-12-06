@@ -432,6 +432,14 @@ Under a reply the row is aligned to the left edge of the reply text, after any f
 
 A message's time reads "Just now" for under five minutes, "Past hour" for under an hour, then "Today", "Yesterday", "Past week", "Past month" and "Past year", and a date after that. Hovering the time shows the date and the clock without seconds (`Dec 6, 2026, 1:53 AM`); the full time with seconds stays in its accessible name ("Sent at ..." or "Received at ..."). There is no Pin button on a message: Namzu keeps no saved flag on a message, and only whole conversations can be pinned.
 
+### A message that was not sent
+
+A prompt can fail before its turn starts (on Windows, the conversation's writer lease is refused while the log is claimed). Nothing is recorded then: no message row, no turn, no saved reply. The log's writer lease is claimed before the first record is written, so the message cannot be recorded earlier without an unfenced write; the host reports the failure instead. `prompts.run` in `packages/cli/src/commands/acp.ts` watches for the turn's `turn_started` event and, when the prompt fails first, adds `data.notSent: true` to the JSON-RPC error (the ACP server forwards it beside `data.code`). A retry of a saved failed turn is never marked this way.
+
+Desktop (`main/operator.ts`) then emits `prompt-unsent` for the bubble it drew, and the message is drawn muted with a small **Not sent** mark and a **Send again** icon under it (`renderer/transcript.tsx`). Its text goes back into the message box when the box is empty and unchanged. Send again sends the text again as a new message; the unsent copy goes away as the new one is sent, and a copy that fails again is drawn again. The unsent bubble is not history the model saw: it is left out of the prompt ordinals that Branch and Rewind use and out of the "has this conversation been prompted" checks. A message with files shows Send again as unavailable ("Attach the files again from the message box, then send."), because the files stay in the message box.
+
+The failure card never says "Your message is saved" for an unsent message, and **Try again** is offered only when a saved failed turn exists (`withoutSavedClaim` in `renderer/friendly-errors.ts`; the same wording rule applies to any stopped reply that has nothing to repeat).
+
 ### Releasing the installer
 
 Desktop versions come from changesets. A change to the app adds `.changeset/<slug>.md` with

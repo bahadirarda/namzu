@@ -2288,6 +2288,28 @@ describe('a failure the host gives a stable code', () => {
 		})
 	})
 
+	it('says a failed prompt was not sent, beside its own code when it has one', async () => {
+		for (const [thrown, data] of [
+			[Object.assign(new Error('EPERM'), { data: { notSent: true } }), { notSent: true }],
+			[
+				Object.assign(new Error('no'), { data: { code: 'no-provider', notSent: true } }),
+				{ code: 'no-provider', notSent: true },
+			],
+		] as const) {
+			const fixture = build({
+				gateway: {
+					prompt: async () => {
+						throw thrown
+					},
+				},
+			})
+			await handshake(fixture)
+			prompt(fixture)
+			await settle()
+			expect(fixture.sent.find((frame) => frame.id === 3)?.error).toMatchObject({ data })
+		}
+	})
+
 	it('sends no data for a plain error or a code that is not a stable name', async () => {
 		for (const thrown of [
 			new Error('plain'),
