@@ -1,6 +1,8 @@
 # Documentation update log
 
 ## 2026-12-06
+
+- **Update**: the Session pane's Sources rows are buttons: a picture opens in the viewer with the conversation's other pictures, a file shows its message, and a row menu (hover, right-click, menu key) has Open picture, Show in conversation and Copy file name ([desktop](cli/desktop.md)).
 - **Update** [Native helper](sdk/native-helper.md#the-monitor): the helper registers one system hotkey for Escape from `lease.begin` to `lease.end` only (no keyboard hook, no key read; its own Escape input gives it back), reports each press as an event and in `monitor.poll` and `lease.end` (`escapes`, `escapesDuring`), says `escapeAvailable: false` (`monitor.start`, `lease.begin`) when another program owns it, and `lease.end` adds `personInputDuringBurst`; `NativeForegroundMonitor` stops the turn on Escape as the PowerShell monitor did. `.changeset/native-helper-escape-stop.md`.
 - **Update** [Desktop](cli/desktop.md#the-native-helper-in-the-installed-app): the Windows installer packs `namzu-native.exe` at `resources\native`, Desktop gives the engine `NAMZU_NATIVE_HELPER` pointing at it, the packaging check requires it, and the install smoke asks it for `hello`. `.changeset/desktop-ship-native-helper.md`.
 - **Update** [Desktop](cli/desktop.md#a-second-launch-while-namzu-is-already-running): a launch refused the single-instance lock is logged, waits for the running instance to answer and otherwise offers to end the old Namzu; a 404 on the update feed is "Couldn't reach the update feed", not "Up to date"; [releasing](cli/releasing.md) notes the old repository location must never be recreated. `.changeset/launch-feed.md`.

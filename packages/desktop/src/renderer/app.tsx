@@ -335,6 +335,7 @@ import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
+import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
 import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-model.js'
 import { SettingsDialog } from './settings-page.js'
@@ -10315,6 +10316,25 @@ export function App({
 												: undefined
 									}
 									onAttach={() => void act(attached.pick)}
+									sessionId={sessionId}
+									onShowSource={(key) => {
+										const chips = [...document.querySelectorAll('[data-attachment-id]')].filter(
+											(chip) => chip.closest('.session-panel') === null,
+										)
+										const target = sources.find((source) => source.key === key)
+										const ofName = chips.filter(
+											(chip) => chip.getAttribute('data-attachment-id') === target?.attachment.id,
+										)
+										const chip = transcriptChipFor(ofName, sources, key)
+										if (chip instanceof HTMLElement) {
+											chip.scrollIntoView({ block: 'center', behavior: 'smooth' })
+											if (!chip.hasAttribute('tabindex')) chip.setAttribute('tabindex', '-1')
+											chip.focus({ preventScroll: true })
+										} else notify('That message is not on screen.', { tone: 'warning' })
+									}}
+									onCopySourceName={(name) =>
+										void act(() => copyToClipboard(name, 'File name copied.'))
+									}
 									onOpenArchived={
 										project && !project.isChat && api.archivedConversations
 											? showArchivedConversations

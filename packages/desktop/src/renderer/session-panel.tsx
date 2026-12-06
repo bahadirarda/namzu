@@ -12,11 +12,9 @@ import {
 	ChevronRightIcon,
 	EyeIcon,
 	FileDiffIcon,
-	FileTextIcon,
 	FolderIcon,
 	GitBranchIcon,
 	GitCommitIcon,
-	ImageIcon,
 	MonitorIcon,
 	MoreHorizontalIcon,
 	PlusIcon,
@@ -29,6 +27,7 @@ import { jobLabel } from './job-row.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import type { OutputFile } from './outputs-model.js'
 import { middleEllipsis, tildePath } from './path-display.js'
+import { SourceRows } from './session-sources.js'
 import { type SessionSummary, jobElapsed } from './session-summary-model.js'
 import { Button } from './ui/button.js'
 import './session-panel.css'
@@ -58,6 +57,11 @@ export interface SessionPanelProps {
 	/** Why the "+" beside Sources is unavailable, or undefined when it works. */
 	attachReason?: string
 	onAttach?: () => void
+	/** The conversation the sources belong to; pictures are read back from it. */
+	sessionId?: string | undefined
+	/** Scrolls the transcript to the message that carried one source. */
+	onShowSource?: (key: string) => void
+	onCopySourceName?: (name: string) => void
 	/** Switches the sidebar to the archived conversations; absent when the host cannot list them. */
 	onOpenArchived?: () => void
 	/** The applications this conversation has allowed and used; absent until the agent has worked in one. */
@@ -212,6 +216,9 @@ export function SessionPanel({
 	sources,
 	attachReason,
 	onAttach,
+	sessionId,
+	onShowSource,
+	onCopySourceName,
 	onOpenArchived,
 	apps,
 	computerBackend,
@@ -409,20 +416,13 @@ export function SessionPanel({
 						{sources.length === 0 ? (
 							<p className="session-note">Nothing attached yet</p>
 						) : (
-							<ul className="session-list">
-								{(showAllSources ? sources : sources.slice(0, COLLAPSED_SOURCES)).map(
-									({ key, attachment }) => (
-										<li key={key} title={attachment.name}>
-											{attachment.kind === 'image' ? (
-												<ImageIcon aria-hidden="true" />
-											) : (
-												<FileTextIcon aria-hidden="true" />
-											)}
-											<span className="session-label">{attachment.name}</span>
-										</li>
-									),
-								)}
-							</ul>
+							<SourceRows
+								shown={showAllSources ? sources : sources.slice(0, COLLAPSED_SOURCES)}
+								all={sources}
+								sessionId={sessionId}
+								onShowInConversation={onShowSource}
+								onCopyName={onCopySourceName}
+							/>
 						)}
 						{sources.length > COLLAPSED_SOURCES && (
 							<button
