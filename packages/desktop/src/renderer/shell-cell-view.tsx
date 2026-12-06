@@ -114,14 +114,24 @@ export function ShellCell({
 			data-failed={cell.failed || undefined}
 		>
 			{structured && cell.command && <CommandInput command={cell.command} />}
-			{exitLine && (
-				<p className="command-exit" data-exit-code={cell.exitCode}>
-					Exit code {cell.exitCode}
-				</p>
+			{structured && (exitLine || visible) && (
+				<div className="command-output-head" data-command-output-head>
+					{exitLine ? (
+						<p
+							className="command-exit"
+							data-exit-code={cell.exitCode}
+							data-failed={cell.exitCode !== 0 ? true : undefined}
+						>
+							Exit code {cell.exitCode}
+						</p>
+					) : (
+						<p className="command-exit">Output</p>
+					)}
+					{copies}
+				</div>
 			)}
 			{rows.lines.length > 0 && (
 				<div className={structured ? 'command-output' : 'shell-cell-plain'}>
-					{structured && copies}
 					<pre
 						className="shell-cell-output"
 						id={id}
