@@ -243,6 +243,9 @@ function mediaKindOf(path: string, buffer: Buffer): MediaKind | undefined {
 		(OFFICE_EXTENSIONS as readonly string[]).includes(extension)
 	)
 		return 'office'
+	// The old binary Excel format is not a zip.
+	if (extension === '.xls' && buffer[0] === 0xd0 && buffer[1] === 0xcf && buffer[2] === 0x11)
+		return 'office'
 	return undefined
 }
 

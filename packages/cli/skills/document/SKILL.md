@@ -66,7 +66,8 @@ scratch. The description's shape:
 - **Excel:** `{"sheets":[{"name","columns":[{"header","width","format"}],"rows":[[...]]}]}`.
   A cell that starts with `=` is a formula: write the total as `=SUM(B2:B9)`,
   never as a number you worked out yourself. Use only functions old Excel has
-  (no `XLOOKUP`, `FILTER`, `LET`); the helper refuses the others.
+  (no `XLOOKUP`, `FILTER`, `LET`); the helper refuses the others. `read` opens any
+  workbook (also `.xls`, `.ods`); `set` refuses one whose charts it would drop.
 - **PowerPoint:** `{"title","slides":[...]}` where a slide is
   `{"layout":"title","title","subtitle"}`, `{"title","bullets":[...]}`,
   `{"layout":"text","title","text"}` or `{"layout":"table","title","header","rows"}`;

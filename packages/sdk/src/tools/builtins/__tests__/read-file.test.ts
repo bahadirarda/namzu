@@ -178,7 +178,18 @@ describe('ReadFileTool', () => {
 		expect(result.output).toContain('offset: 2001')
 	})
 
-	it.each(['doc', 'xls', 'ppt', 'epub'])(
+	it('reads a damaged .xls in plain words instead of naming a conversion', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'namzu-read-'))
+		writeFileSync(
+			join(dir, 'old.xls'),
+			Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0]),
+		)
+		const result = await ReadFileTool.execute({ path: 'old.xls' }, makeContext(dir))
+		expect(result.success).toBe(false)
+		expect(result.output).toMatch(/damaged/)
+	})
+
+	it.each(['doc', 'ppt', 'epub'])(
 		'names a .%s file as a document type it does not read and says how to convert it',
 		async (extension) => {
 			const dir = mkdtempSync(join(tmpdir(), 'namzu-read-'))

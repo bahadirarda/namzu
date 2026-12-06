@@ -103,6 +103,16 @@ export {
 	withSafeGitConfig,
 } from './tools/git-config-env.js'
 export { ReadFileTool } from './tools/builtins/read-file.js'
+export {
+	SpreadsheetError,
+	readSpreadsheet,
+	type ReadSpreadsheetOptions,
+	type Spreadsheet,
+	type SpreadsheetCell,
+	type SpreadsheetMerge,
+	type SpreadsheetSheet,
+	type SpreadsheetValue,
+} from './tools/builtins/spreadsheet-read.js'
 export { WriteFileTool } from './tools/builtins/write-file.js'
 export { EditTool, dryRunEdit } from './tools/builtins/edit.js'
 export { NotebookEditTool } from './tools/builtins/notebook-edit.js'
