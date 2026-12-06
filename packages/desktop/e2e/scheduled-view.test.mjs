@@ -372,8 +372,8 @@ test("Create with Namzu opens a conversation with the request waiting, unsent", 
 		await launch(world);
 		await open(world);
 		const page = world.page;
-		// New task opens the conversation itself (it is no longer a menu with one entry).
 		await page.getByRole("button", { name: "New task" }).click();
+		await page.getByRole("menuitem", { name: "Create with Namzu" }).click();
 		const box = page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(box).toBeVisible({ timeout: T });
 		await expect(box).toHaveValue(/set up a scheduled task/);
