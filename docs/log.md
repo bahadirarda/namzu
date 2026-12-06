@@ -1,5 +1,8 @@
 # Documentation update log
 
+## 2026-12-07
+- **Update** [The computer_use tool](sdk/computer-actions.md#text-marks-for-windows-without-controls) and [The native helper](sdk/native-helper.md#reading-text-in-a-picture): a window with no accessibility tree gets numbered text. `screenshot {window_id, marks: true}` reads the picture's text locally (Windows.Media.Ocr through the helper's new `ocr` op, Apple Vision on macOS, `tesseract` where installed; nothing downloaded or sent), boxes and numbers each run on the picture and lists each centre to click with an ordinary window click. New: `ComputerUseCapabilities.ocrMarks`, `WindowMark`, `WindowCaptureOptions`, the host option `ocr` and `NAMZU_COMPUTER_USE_OCR=off`. `.changeset/cu-ocr-marks.md`.
+
 ## 2026-12-06
 - **Update** [Plugins in Desktop](cli/desktop-customize.md#settings-plugins): Settings, Plugins shows only the plugin settings, **Manage plugins** and **Add a program from a file**; the list, chips, filter, Add and Browse plugins live on the Plugins page alone, and a link or search result for Extensions opens the page on the Extensions chip. `.changeset/desktop-settings-plugins-only-settings.md`.
 - **Update** [Desktop](cli/desktop.md): the spreadsheet viewer draws a workbook's charts over the grid, read-only and anchored to their cells (column, bar, line, area, pie, doughnut, scatter; titles, legends, axis titles, series colours), following the grid's scroll; a chart kind it does not draw shows a plain box with its title instead of vanishing. `.changeset/desktop-viewer-charts.md`.

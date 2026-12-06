@@ -432,6 +432,49 @@ points at in the latest snapshot — `Button "Beş" (e65)` — for a host that
 shows a person the call before it runs; the activity line uses it too
 (`6 desktop actions: Press Button "Bir" (e25) · …`).
 
+## Text marks for windows without controls
+
+A canvas, a remote desktop, a game or a thin Electron window has no usable
+accessibility tree, so there is nothing for `ui_snapshot` to list. When the host
+declares `ocrMarks` the tool offers `marks: true` on `screenshot {window_id}`:
+the host reads the text in the window picture, boxes and numbers each run of
+text on the picture, and the result lists the centre of each in the pixels of
+the picture the model sees. The model clicks a mark with an ordinary
+`mouse_click` at that centre; nothing about delivery changes, so the click goes
+to the window in the background first and the result says whether it was
+delivered, exactly as for any window click. A mark names text, not a control.
+
+- **Free and local.** The engine is the one the machine has: Windows.Media.Ocr
+  through the [native helper](native-helper.md#reading-text-in-a-picture),
+  Apple Vision (through the `swift` of the command line tools) on macOS, and
+  `tesseract` on any platform where it is already installed (never downloaded).
+  The first that reads wins; none present means no `ocrMarks`, and the tool does
+  not offer the field. Nothing is sent to a service.
+- **Runs, not words.** Words on one line stay one mark until a gap wider than
+  one and a half text heights separates them, so a menu bar `File  Edit  View`
+  is three marks. Marks are numbered in reading order, at most 80 a picture
+  (`marksOmitted` counts the rest), and a run with no letter or digit is dropped.
+- **Same picture.** The engine reads the PNG the host returns, so mark
+  coordinates and click coordinates are the same pixels. The tool scales them
+  by the same ratio it fits the picture with. A window that moves or resizes is
+  refused before a click, as for any window screenshot.
+- **Kept across the window's later pictures.** After `marks: true`, every later
+  screenshot of that window in the same tool (including the one after an action)
+  carries fresh numbers; use the newest picture's.
+- **Honest when it cannot.** An engine that fails leaves the picture as it was
+  and the result says so (`marksNote`); a PNG form the drawer does not decode
+  (16-bit, interlaced) is listed in words only (`marksDrawn: false`).
+- **Untrusted.** The text is whatever the window shows, so the list is framed as
+  material, not direction, like window titles.
+- **Off switch.** `ocr: false` on the host or `NAMZU_COMPUTER_USE_OCR=off` (`0`,
+  `false`, `no`). Reason: on by default wherever an engine exists; the switch is
+  for a machine where reading window pictures is not wanted.
+
+Types: `ComputerUseCapabilities.ocrMarks`, `WindowCaptureOptions`,
+`WindowMark`, and `WindowScreenshotResult.marks` (`marksDrawn`, `marksOmitted`,
+`marksNote`). Code: `packages/computer-use/src/grounding/` (`ocr.ts`, `marks.ts`,
+`png.ts`, `engine.ts`).
+
 ## Batches
 
 `{ "type": "batch", "actions": [...] }` runs up to `maxBatchActions` (20)

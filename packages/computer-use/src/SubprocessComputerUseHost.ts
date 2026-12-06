@@ -13,6 +13,7 @@ import type {
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowCaptureOptions,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -42,6 +43,8 @@ import {
 	type PauseState,
 	createWindowsForegroundLadder,
 } from './foreground/index.js'
+import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
+import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
 import {
 	type Presence,
 	type RunEndReason,
@@ -87,6 +90,15 @@ export interface ComputerUseBackendNotice {
 }
 
 export interface SubprocessComputerUseHostOptions {
+	/**
+	 * Text marks for windows that have no accessibility tree: the text in a
+	 * window picture is read on this machine (Windows.Media.Ocr through the
+	 * native helper, Apple Vision on macOS, tesseract when it is installed) and
+	 * numbered. On by default wherever an engine exists; `false` turns it off,
+	 * as does `NAMZU_COMPUTER_USE_OCR=off`. A ready engine replaces the one
+	 * found on this machine (for tests).
+	 */
+	readonly ocr?: boolean | OcrEngine
 	readonly onBackend?: (notice: ComputerUseBackendNotice) => void
 
 	readonly env?: NodeJS.ProcessEnv
@@ -220,6 +232,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	/** Whether a computer-use run is going on; the glow and the pill follow it. */
 	readonly run = new RunScope()
 	private a11y: AccessibilityBackend | undefined
+	private ocrEngine: OcrEngine | undefined
 	private macHelper: MacA11yHandle | undefined
 	private readonly trailRecorder: TrailRecorder | undefined
 	private idleTimer: NodeJS.Timeout | undefined
@@ -290,6 +303,30 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 	}
 
+	/**
+	 * Finds the text engine this machine has and, when there is one and the adapter can capture a
+	 * window, says so in the capabilities. Never fails the host: no engine is only no marks.
+	 */
+	private async prepareOcr(adapter: Adapter): Promise<void> {
+		const option = this.options.ocr
+		if (option === false || adapter.capabilities.windowCapture !== true || !adapter.captureWindow)
+			return
+		try {
+			this.ocrEngine =
+				typeof option === 'object'
+					? option
+					: await resolveOcrEngine({
+							platform: this.options.platform ?? process.platform,
+							env: this.options.env ?? process.env,
+							...(isHelperOcr(this.a11y) ? { helper: this.a11y } : {}),
+						})
+		} catch {
+			this.ocrEngine = undefined
+		}
+		if (this.ocrEngine)
+			this._capabilities = Object.freeze({ ...adapter.capabilities, ocrMarks: true })
+	}
+
 	private announceBackend(adapter: Adapter): void {
 		if (this.announcedBackend) return
 		this.announcedBackend = true
@@ -311,6 +348,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	async initialize(): Promise<void> {
 		if (this.adapter) {
+			await this.prepareOcr(this.adapter)
 			this.announceBackend(this.adapter)
 			return
 		}
@@ -388,6 +426,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 		this.adapter = adapter
 		this._capabilities = adapter.capabilities
+		await this.prepareOcr(adapter)
 		this.armIdleRelease()
 		this.announceBackend(adapter)
 	}
@@ -519,7 +558,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/** Window-local PNG and input, only when the selected adapter supports both. */
-	async captureWindow(id: string, signal?: AbortSignal): Promise<WindowScreenshotResult> {
+	async captureWindow(
+		id: string,
+		signal?: AbortSignal,
+		options?: WindowCaptureOptions,
+	): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureWindow) throw unsupported('captureWindow', this._capabilities.displayServer)
 		const shot = await this.scoped(signal, async () => {
@@ -532,7 +575,42 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		})
 		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
 		this.trailRecorder?.capture(shot.window, shot.data)
-		return shot
+		return options?.marks ? this.withMarks(shot, signal) : shot
+	}
+
+	/**
+	 * The picture with its text numbered. The capture token is the shot's own, so a click on a
+	 * mark goes through the same checks as any click on this picture. An engine that cannot read
+	 * leaves the picture as it was and says why, in words, instead of failing the capture.
+	 */
+	private async withMarks(
+		shot: WindowScreenshotResult,
+		signal: AbortSignal | undefined,
+	): Promise<WindowScreenshotResult> {
+		const engine = this.ocrEngine
+		if (!engine)
+			return {
+				...shot,
+				marksNote: 'this machine has no text engine, so the window is shown without numbers.',
+			}
+		try {
+			const marked = await timeStage('capture_encode', () =>
+				markWindowPicture(engine, shot.data, signal),
+			)
+			return {
+				...shot,
+				data: marked.data,
+				marks: marked.marks,
+				marksDrawn: marked.drawn,
+				...(marked.omitted > 0 ? { marksOmitted: marked.omitted } : {}),
+			}
+		} catch (error) {
+			if (signal?.aborted) throw error
+			return {
+				...shot,
+				marksNote: 'the text could not be read this time, so the window is shown without numbers.',
+			}
+		}
 	}
 
 	async executeWindow(
@@ -914,4 +992,12 @@ async function loadAdapter(
 				`SubprocessComputerUseHost: no adapter available for displayServer="${displayServer}" yet`,
 			)
 	}
+}
+
+function isHelperOcr(value: unknown): value is HelperOcr {
+	return (
+		typeof value === 'object' &&
+		value !== null &&
+		typeof (value as { ocrFile?: unknown }).ocrFile === 'function'
+	)
 }
