@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import type { UserQuestion } from './agent.js'
-import { answerLabel, buildAnswer, dialogQuestions } from './question-dialog.js'
+import {
+	answerLabel,
+	buildAnswer,
+	dialogQuestions,
+	fitsQuestion,
+	isTypedQuestion,
+	numberHint,
+} from './question-dialog.js'
 
 const opts = (...labels: string[]) => labels.map((label, i) => ({ id: `opt_${i + 1}`, label }))
 
@@ -89,5 +96,42 @@ describe('the answer the model is given', () => {
 		const picks = { picked: [['opt_1'], ['opt_1', 'opt_2'], []], text: ['', '', 'ops'] }
 		const [first] = dialogQuestions(batch)
 		expect(answerLabel(first as never, picks, 0)).toBe('Board')
+	})
+})
+
+describe('typed questions', () => {
+	const typed: UserQuestion = {
+		questionId: 'toolu_2',
+		question: 'What time should it run?',
+		options: [],
+		multiSelect: false,
+		allowFreeText: true,
+		kind: 'text',
+		placeholder: 'e.g. 09:00',
+		description: 'Local time.',
+	}
+	it('keeps the kind and hints when a lone question becomes a card question', () => {
+		const [item] = dialogQuestions(typed)
+		expect(item).toMatchObject({
+			kind: 'text',
+			placeholder: 'e.g. 09:00',
+			description: 'Local time.',
+		})
+		expect(isTypedQuestion(item as never)).toBe(true)
+	})
+	it('answers with the typed words', () => {
+		expect(buildAnswer(typed, { picked: [[]], text: [' 09:30 '] })).toEqual({
+			kind: 'answer',
+			selectedOptionIds: [],
+			freeText: '09:30',
+		})
+	})
+	it('fits a number only inside its bounds', () => {
+		const item = { ...dialogQuestions({ ...typed, kind: 'number', min: 1, max: 20 })[0] } as never
+		expect(fitsQuestion(item, '7')).toBe(true)
+		expect(fitsQuestion(item, '21')).toBe(false)
+		expect(fitsQuestion(item, 'x')).toBe(false)
+		expect(fitsQuestion(item, ' ')).toBe(false)
+		expect(numberHint(item)).toBe('1 to 20')
 	})
 })

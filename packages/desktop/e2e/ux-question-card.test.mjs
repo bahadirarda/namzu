@@ -342,3 +342,71 @@ flow(
 		assert.match(toolResult(w), /did not answer/);
 	},
 );
+
+const LONG_TEXT = {
+	question:
+		"What time should it run? Your timezone is Europe/Istanbul (UTC+03:00), so give a local time such as 9:00 or 18:30. For a one-time run, include the date too.",
+	header: "Time",
+	kind: "text",
+	placeholder: "e.g. 09:00, or 2026-12-10 14:00",
+	description: "Local time",
+};
+const SLIDES = {
+	question: "How many slides should the deck have?",
+	header: "Slides",
+	kind: "number",
+	min: 1,
+	max: 20,
+	step: 1,
+	defaultValue: 5,
+	unit: "slides",
+};
+const typedRule = (match, questions) => ({
+	match,
+	steps: [{ tool: "ask_user_question", args: { title: "Set up a scheduled task", questions } }, { text: "Noted, going on." }],
+});
+
+flow(
+	"a written question and a number question: the placeholder, Enter for a new line, Ctrl+Enter, bounds, and the typed answers reach the model",
+	{ rules: [typedRule(/schedule the deck/i, [AUDIENCE, LONG_TEXT, SLIDES])] },
+	async (w) => {
+		await send(w, "Please schedule the deck");
+		await expect(card(w)).toBeVisible({ timeout: T });
+		await expect(card(w).getByText("Set up a scheduled task")).toBeVisible();
+		await expect(card(w).getByText("1 of 3", { exact: true })).toBeVisible();
+		await row(w, /Board/).click();
+		// A single choice goes on by itself, to the written question.
+		await expect(card(w).getByText("2 of 3", { exact: true })).toBeVisible();
+		const box = card(w).getByRole("textbox");
+		await expect(box).toHaveAttribute("placeholder", "e.g. 09:00, or 2026-12-10 14:00");
+		await expect(box).toBeFocused();
+		await expect(card(w).getByText("Local time", { exact: true })).toBeVisible();
+		const next = card(w).getByRole("button", { name: "Next", exact: true });
+		await expect(next).toBeDisabled();
+		await shot(w, "question-text-empty");
+		await w.page.keyboard.type("09:00");
+		await w.page.keyboard.press("Enter");
+		await w.page.keyboard.type("tomorrow");
+		assert.equal(await box.inputValue(), "09:00\ntomorrow", "Enter is a new line in the box");
+		await expect(next).toBeEnabled();
+		await audit(w, "text question");
+		await shot(w, "question-text-typed");
+		await next.click();
+		await expect(card(w).getByText("3 of 3", { exact: true })).toBeVisible();
+		const number = card(w).locator('input[type="number"]');
+		await expect(number).toHaveValue("5");
+		await expect(card(w).getByText("slides", { exact: true })).toBeVisible();
+		await shot(w, "question-number");
+		const submit = card(w).getByRole("button", { name: "Submit", exact: true });
+		await number.fill("42");
+		await expect(submit).toBeDisabled();
+		await number.fill("7");
+		await expect(submit).toBeEnabled();
+		await w.page.keyboard.press("Control+Enter");
+		await expect(card(w)).toHaveCount(0, { timeout: T });
+		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });
+		const result = toolResult(w);
+		assert.match(result, /Time: "09:00\ntomorrow"/);
+		assert.match(result, /"7"/);
+	},
+);

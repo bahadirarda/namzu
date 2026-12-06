@@ -271,6 +271,11 @@ function answerProperties(question: {
 	readonly options: readonly { readonly id: string }[]
 	readonly multiSelect: boolean
 	readonly allowFreeText: boolean
+	readonly kind?: 'choice' | 'text' | 'number'
+	readonly placeholder?: string
+	readonly min?: number
+	readonly max?: number
+	readonly unit?: string
 }): Record<string, unknown> {
 	const ids = question.options.map((option) => option.id)
 	return {
@@ -287,10 +292,18 @@ function answerProperties(question: {
 			: {}),
 		...(question.allowFreeText
 			? {
-					text: {
-						type: 'string',
-						description: 'An answer in the user’s own words.',
-					},
+					text:
+						question.kind === 'number'
+							? {
+									type: 'string',
+									description: `A number${question.min !== undefined && question.max !== undefined ? ` from ${question.min} to ${question.max}` : ''}${question.unit ? `, in ${question.unit}` : ''}, written as text.`,
+								}
+							: {
+									type: 'string',
+									description: question.placeholder
+										? `An answer in the user’s own words, for example: ${question.placeholder}`
+										: 'An answer in the user’s own words.',
+								},
 				}
 			: {}),
 	}
@@ -298,12 +311,28 @@ function answerProperties(question: {
 
 function questionMetadata(question: {
 	readonly header?: string
+	readonly kind?: 'choice' | 'text' | 'number'
+	readonly description?: string
+	readonly placeholder?: string
+	readonly min?: number
+	readonly max?: number
+	readonly step?: number
+	readonly defaultValue?: number
+	readonly unit?: string
 	readonly options: UserQuestionData['options']
 	readonly multiSelect: boolean
 	readonly allowFreeText: boolean
 }): Record<string, unknown> {
 	return {
 		...(question.header !== undefined ? { header: question.header } : {}),
+		...(question.kind !== undefined ? { kind: question.kind } : {}),
+		...(question.description !== undefined ? { description: question.description } : {}),
+		...(question.placeholder !== undefined ? { placeholder: question.placeholder } : {}),
+		...(question.min !== undefined ? { min: question.min } : {}),
+		...(question.max !== undefined ? { max: question.max } : {}),
+		...(question.step !== undefined ? { step: question.step } : {}),
+		...(question.defaultValue !== undefined ? { defaultValue: question.defaultValue } : {}),
+		...(question.unit !== undefined ? { unit: question.unit } : {}),
 		options: question.options.map((option) => ({
 			id: option.id,
 			label: option.label,

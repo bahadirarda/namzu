@@ -49,9 +49,36 @@ const askUserQuestionItemModelSchema: Record<string, unknown> = {
 			description:
 				'Optional very short topic label, no more than 24 characters; unique within the call.',
 		},
+		kind: {
+			type: 'string',
+			enum: ['choice', 'text', 'number'],
+			description:
+				'How the person answers. "choice" (the default) picks from options; "text" is an open box with no options; "number" is a number field and needs min and max.',
+		},
+		description: {
+			type: 'string',
+			description: 'Optional one helper line shown under the question.',
+		},
+		placeholder: {
+			type: 'string',
+			description:
+				'Only for kind "text": a short example shown in the empty box, such as a sample value.',
+		},
+		min: { type: 'number', description: 'Only for kind "number": the smallest value.' },
+		max: { type: 'number', description: 'Only for kind "number": the largest value.' },
+		step: { type: 'number', description: 'Only for kind "number": the size of one step.' },
+		defaultValue: {
+			type: 'number',
+			description: 'Only for kind "number": the value the field starts on, between min and max.',
+		},
+		unit: {
+			type: 'string',
+			description: 'Only for kind "number": what the number counts, such as "px" or "slides".',
+		},
 		options: {
 			type: 'array',
-			description: 'A JSON array of 2-4 genuinely distinct, context-derived option objects.',
+			description:
+				'Only for kind "choice": a JSON array of 2-4 genuinely distinct, context-derived option objects. Leave it out for "text" and "number".',
 			items: {
 				type: 'object',
 				properties: {
@@ -88,7 +115,7 @@ const askUserQuestionItemModelSchema: Record<string, unknown> = {
 			description: 'Whether the user may answer in their own words.',
 		},
 	},
-	required: ['question', 'options'],
+	required: ['question'],
 	additionalProperties: false,
 }
 
@@ -101,6 +128,10 @@ const askUserQuestionItemModelSchema: Record<string, unknown> = {
 const askUserQuestionModelInputSchema: Record<string, unknown> = {
 	type: 'object',
 	properties: {
+		title: {
+			type: 'string',
+			description: 'Optional one short line shown above the questions, naming what they are for.',
+		},
 		questions: {
 			type: 'array',
 			description:
@@ -145,7 +176,9 @@ const optionSchema = z
 	})
 	.strict()
 
-const questionSchema = z
+const QUESTION_KINDS = ['choice', 'text', 'number'] as const
+
+const questionObjectSchema = z
 	.object({
 		question: z
 			.string()
@@ -156,11 +189,23 @@ const questionSchema = z
 			.max(24)
 			.optional()
 			.describe('Very short topic label for the question (e.g. "Audience", "Auth method").'),
+		kind: z
+			.enum(QUESTION_KINDS)
+			.optional()
+			.default('choice')
+			.describe('How the person answers: choice (default), text or number.'),
+		description: z.string().max(300).optional().describe('One helper line under the question.'),
+		placeholder: z.string().max(200).optional().describe('Hint in the empty text box.'),
+		min: z.number().finite().optional(),
+		max: z.number().finite().optional(),
+		step: z.number().finite().optional(),
+		defaultValue: z.number().finite().optional(),
+		unit: z.string().max(24).optional(),
 		options: z
 			.array(optionSchema)
-			.min(2)
 			.max(4)
-			.describe('2-4 genuinely distinct, context-derived options.'),
+			.optional()
+			.describe('2-4 genuinely distinct, context-derived options; only for choice questions.'),
 		multiSelect: z
 			.boolean()
 			.optional()
@@ -173,6 +218,73 @@ const questionSchema = z
 			.describe('Whether the user may answer in their own words.'),
 	})
 	.strict()
+
+const NUMBER_ONLY_FIELDS = ['min', 'max', 'step', 'defaultValue', 'unit'] as const
+
+/**
+ * Each kind has one shape, and a field that belongs to another kind is
+ * refused with the shape the kind expects, so the model can correct the call
+ * rather than guess which field was the problem.
+ */
+const questionSchema = questionObjectSchema.superRefine((q, ctx) => {
+	const fail = (path: string, message: string): void => {
+		ctx.addIssue({ code: 'custom', path: [path], message })
+	}
+	const optionCount = q.options?.length ?? 0
+	if (q.kind === 'choice') {
+		if (optionCount < 2) {
+			fail(
+				'options',
+				'A "choice" question needs "options": a JSON array of 2-4 objects. For an open answer use {"kind":"text"} with no options; for a quantity use {"kind":"number","min":..,"max":..}.',
+			)
+		}
+		for (const key of ['placeholder', ...NUMBER_ONLY_FIELDS] as const) {
+			if (q[key] !== undefined) {
+				fail(
+					key,
+					`"${key}" does not apply to a "choice" question. Use {"kind":"${key === 'placeholder' ? 'text' : 'number'}"} for it, or remove the field.`,
+				)
+			}
+		}
+		return
+	}
+	if (optionCount > 0) {
+		fail(
+			'options',
+			`A "${q.kind}" question takes no "options": the person types the answer. Remove "options", or use a "choice" question.`,
+		)
+	}
+	if (q.multiSelect) {
+		fail('multiSelect', `"multiSelect" applies only to "choice" questions, not "${q.kind}".`)
+	}
+	if (q.kind === 'text') {
+		for (const key of NUMBER_ONLY_FIELDS) {
+			if (q[key] !== undefined) {
+				fail(
+					key,
+					`"${key}" applies only to "number" questions. A "text" question takes {"question":"...?","kind":"text","placeholder":"e.g. ..."}.`,
+				)
+			}
+		}
+		return
+	}
+	// number
+	if (q.placeholder !== undefined) {
+		fail('placeholder', '"placeholder" applies only to "text" questions.')
+	}
+	if (q.min === undefined || q.max === undefined) {
+		fail(
+			'min',
+			'A "number" question needs both "min" and "max": {"question":"...?","kind":"number","min":1,"max":10,"step":1,"unit":"slides"}.',
+		)
+		return
+	}
+	if (q.min >= q.max) fail('max', '"max" must be greater than "min".')
+	if (q.step !== undefined && q.step <= 0) fail('step', '"step" must be greater than zero.')
+	if (q.defaultValue !== undefined && (q.defaultValue < q.min || q.defaultValue > q.max)) {
+		fail('defaultValue', '"defaultValue" must lie between "min" and "max".')
+	}
+})
 
 /**
  * The old single-question input is a one-element batch. Anything that has
@@ -191,6 +303,11 @@ const inputSchema = z
 		batchFromLegacy,
 		z
 			.object({
+				title: z
+					.string()
+					.max(120)
+					.optional()
+					.describe('One short line above the questions, naming what they are for.'),
 				questions: z
 					.array(questionSchema)
 					.min(1)
@@ -372,7 +489,10 @@ function describeSingle(answer: ReadAnswer): {
 		output = `User answered "${item.question}": ${joined}`
 		if (freeText) output += `\nAdditional note from the user: "${freeText}"`
 	} else {
-		output = `User answered "${item.question}" in their own words: "${freeText}"`
+		output =
+			item.kind === undefined
+				? `User answered "${item.question}" in their own words: "${freeText}"`
+				: `User answered "${item.question}": "${freeText}"`
 	}
 	output += pickedMeanings([answer], false)
 	return {
@@ -400,7 +520,11 @@ function describeBatch(answers: readonly ReadAnswer[]): {
 			const joined = selected.map((s) => `"${s.label}"`).join(', ')
 			return `${labelOf(item)}: ${joined}${freeText ? ` (note: "${freeText}")` : ''}`
 		}
-		if (freeText) return `${labelOf(item)} (own words): "${freeText}"`
+		if (freeText) {
+			return item.kind === undefined
+				? `${labelOf(item)} (own words): "${freeText}"`
+				: `${labelOf(item)}: "${freeText}"`
+		}
 		return `${labelOf(item)}: not answered, assume nothing`
 	})
 	const answered = answers.filter(isAnswered).length
@@ -437,12 +561,12 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 		description:
 			'Ask the user when you are blocked on a decision that is genuinely theirs to make: one you cannot resolve from their request, your tools, the files you can read, or sensible defaults. The question must be the one undecidable thing in this task. Look up anything a tool can discover (what you can read, list or search) and reuse what the conversation already answered, because asking for it wastes the user\'s time. Leave out questions like "Shall I proceed?"; plan ratification goes through ' +
 			planApproval +
-			'. Provide 2-4 genuinely distinct options derived from the actual context, with concrete paths rather than generic placeholders (for example, asked to prepare a presentation, ask who the audience is, with an option for each plausible audience). Give each option a short label (1-5 words) and a one-line description of what practically changes if it is chosen; put qualifiers in the description, since a label with a trailing note reads as two choices. To recommend an option, put it first and set recommended: true on it: the host marks it for the user, so the label stays plain. Set multiSelect: true only when several options can apply at once. An option may carry a preview (plain text or markdown) that the host shows beside the list while it is focused; use it only when seeing the thing helps the choice. A free-text "Other" choice is always shown by the host, so the options cover only the real alternatives. Put the questions in the questions array: one entry for a single decision. Put several entries in the same call only when they are related decisions that all block your next step and the user can answer them together (for example which account, for what purpose, which environment before a credentialed step), at most 4, each with a short unique header; the user answers them all in one card and you get one answer per question. Ask questions that depend on one another\'s answers one at a time, since the first answer changes the second. Most work needs at most 2-3 questions in all, so prefer proceeding on stated defaults over interrogating the user. Answers come only from the user, because a made-up answer or synthetic content would pass for their decision (unless they explicitly asked for a random/test scenario). The answers arrive as this tool\'s result; a question the result says was not answered stays open, and if the result says the user did not answer at all, do not ask again: proceed on your best judgment without assuming consent. Example call: {"questions":[{"header":"Scope","question":"Which part of the project should the change cover?","options":[{"label":"One module","description":"Only the module you named","recommended":true},{"label":"Whole project","description":"Every module that uses it"}]}]}.',
+			'. When the likely answers can be listed, ask a choice question with 2-4 genuinely distinct options derived from the actual context, with concrete paths rather than generic placeholders (for example, asked to prepare a presentation, ask who the audience is, with an option for each plausible audience). Give each option a short label (1-5 words) and a one-line description of what practically changes if it is chosen; put qualifiers in the description, since a label with a trailing note reads as two choices. To recommend an option, put it first and set recommended: true on it: the host marks it for the user, so the label stays plain. Set multiSelect: true only when several options can apply at once. An option may carry a preview (plain text or markdown) that the host shows beside the list while it is focused; use it only when seeing the thing helps the choice. The person can always type their own answer or skip, so never add "Other" or "Skip" options; the options cover only the real alternatives. When the answer is open and cannot be listed (a name, a time, a path), set kind "text" with no options and a placeholder showing a sample value; for a quantity set kind "number" with min and max, and optionally step, defaultValue and unit. A text or number answer comes back as what they typed. A description adds one helper line under a question, and a title names what a batch is for. Put the questions in the questions array: one entry for a single decision. Put several entries in the same call only when they are related decisions that all block your next step and the user can answer them together (for example which account, for what purpose, which environment before a credentialed step), at most 4, each with a short unique header; the user answers them all in one card and you get one answer per question. Ask questions that depend on one another\'s answers one at a time, since the first answer changes the second. Most work needs at most 2-3 questions in all, so prefer proceeding on stated defaults over interrogating the user. Answers come only from the user, because a made-up answer or synthetic content would pass for their decision (unless they explicitly asked for a random/test scenario). The answers arrive as this tool\'s result; a question the result says was not answered stays open, and if the result says the user did not answer at all, do not ask again: proceed on your best judgment without assuming consent. Example call: {"questions":[{"header":"Scope","question":"Which part of the project should the change cover?","options":[{"label":"One module","description":"Only the module you named","recommended":true},{"label":"Whole project","description":"Every module that uses it"}]}]}.',
 		inputSchema,
 		modelInputSchema: structuredClone(askUserQuestionModelInputSchema),
 		enforceModelInput: true,
 		validationErrorHint:
-			'Required shape: {"questions":[{"question":"...?","header":"Short","options":[{"label":"First","description":"What changes","recommended":true},{"label":"Second","description":"What changes"}]}]}. "questions" must be a JSON array of 1-4 objects. "options" must be a JSON array of 2-4 objects, never a string. Question texts and headers must be unique within one call.',
+			'Required shape: {"questions":[{"question":"...?","header":"Short","options":[{"label":"First","description":"What changes","recommended":true},{"label":"Second","description":"What changes"}]}]}. "questions" must be a JSON array of 1-4 objects. For the default "choice" kind "options" must be a JSON array of 2-4 objects, never a string; an open answer is {"question":"...?","kind":"text","placeholder":"e.g. 09:00"} with no options, and a quantity is {"question":"...?","kind":"number","min":1,"max":10}. Question texts and headers must be unique within one call.',
 		category: 'custom',
 		permissions: [],
 		readOnly: true,
@@ -472,7 +596,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 			// A host that calls the tool without going through the registry
 			// hands over the older single-question shape or unfilled defaults;
 			// parsing again is a no-op for input the registry already parsed.
-			const { questions } = inputSchema.parse(input)
+			const { questions, title } = inputSchema.parse(input)
 			const toolUseId = context.toolUseId
 			if (!toolUseId) {
 				// Without the executing tool_use_id the question has no
@@ -494,9 +618,18 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 				id: `${toolUseId}#${index}`,
 				question: q.question,
 				...(q.header !== undefined ? { header: q.header } : {}),
-				options: questionOptions(q.options),
+				options: questionOptions(q.options ?? []),
 				multiSelect: q.multiSelect,
-				allowFreeText: q.allowFreeText,
+				// A typed question is answered by typing, whatever the flag says.
+				allowFreeText: q.kind === 'choice' ? q.allowFreeText : true,
+				...(q.kind !== 'choice' ? { kind: q.kind } : {}),
+				...(q.description !== undefined ? { description: q.description } : {}),
+				...(q.placeholder !== undefined ? { placeholder: q.placeholder } : {}),
+				...(q.min !== undefined ? { min: q.min } : {}),
+				...(q.max !== undefined ? { max: q.max } : {}),
+				...(q.step !== undefined ? { step: q.step } : {}),
+				...(q.defaultValue !== undefined ? { defaultValue: q.defaultValue } : {}),
+				...(q.unit !== undefined ? { unit: q.unit } : {}),
 			}))
 			const batch = items.length > 1
 			const [first] = items
@@ -511,6 +644,15 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 				options: first.options,
 				multiSelect: first.multiSelect,
 				allowFreeText: first.allowFreeText,
+				...(first.kind !== undefined ? { kind: first.kind } : {}),
+				...(first.description !== undefined ? { description: first.description } : {}),
+				...(first.placeholder !== undefined ? { placeholder: first.placeholder } : {}),
+				...(first.min !== undefined ? { min: first.min } : {}),
+				...(first.max !== undefined ? { max: first.max } : {}),
+				...(first.step !== undefined ? { step: first.step } : {}),
+				...(first.defaultValue !== undefined ? { defaultValue: first.defaultValue } : {}),
+				...(first.unit !== undefined ? { unit: first.unit } : {}),
+				...(title !== undefined ? { title } : {}),
 				...(batch ? { questions: items } : {}),
 			}
 

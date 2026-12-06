@@ -9556,7 +9556,7 @@ export class Operator {
 					alwaysAsk: true,
 				},
 			],
-			question: { questions: notice.questions },
+			question: { questions: notice.questions, ...(notice.title ? { title: notice.title } : {}) },
 			...(notice.skillSave ? { skillSave: notice.skillSave } : {}),
 			...(notice.scheduleReview ? { scheduleReview: notice.scheduleReview } : {}),
 			...(notice.planApproval ? { planApproval: notice.planApproval } : {}),

@@ -30,9 +30,39 @@ export function dialogQuestions(question: UserQuestion): readonly DialogQuestion
 				options: question.options,
 				multiSelect: question.multiSelect,
 				allowFreeText: question.allowFreeText,
+				...(question.kind !== undefined ? { kind: question.kind } : {}),
+				...(question.description !== undefined ? { description: question.description } : {}),
+				...(question.placeholder !== undefined ? { placeholder: question.placeholder } : {}),
+				...(question.min !== undefined ? { min: question.min } : {}),
+				...(question.max !== undefined ? { max: question.max } : {}),
+				...(question.step !== undefined ? { step: question.step } : {}),
+				...(question.defaultValue !== undefined ? { defaultValue: question.defaultValue } : {}),
+				...(question.unit !== undefined ? { unit: question.unit } : {}),
 			},
 		]
 	)
+}
+
+/** A text or number question: answered by typing, with no rows to pick. */
+export const isTypedQuestion = (item: DialogQuestion): boolean =>
+	item.kind === 'text' || item.kind === 'number'
+
+/** Whether typed words fit the question: any non-blank words for text, a number inside the bounds for number. */
+export function fitsQuestion(item: DialogQuestion, text: string): boolean {
+	const trimmed = text.trim()
+	if (trimmed === '') return false
+	if (item.kind !== 'number') return true
+	const value = Number(trimmed)
+	if (!Number.isFinite(value)) return false
+	return (
+		(item.min === undefined || value >= item.min) && (item.max === undefined || value <= item.max)
+	)
+}
+
+/** The hint line under a number question: its range and unit. */
+export function numberHint(item: DialogQuestion): string {
+	const unit = item.unit ? ` ${item.unit}` : ''
+	return `${item.min ?? ''} to ${item.max ?? ''}${unit}`
 }
 
 export function isAnswered(picks: QuestionPicks, index: number): boolean {

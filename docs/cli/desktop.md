@@ -6712,3 +6712,7 @@ A file that is not a picture and not plain short text is kept in memory and, whe
 ### A failed reply's row
 
 Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Copy, Try again and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.
+
+## Written and numeric questions
+
+When the agent asks a question with no options, the question card shows a muted line with the agent's title (or the question's short label), the bold question with the pager (chevrons and "2 of 3") and the close, an optional helper line, and a box for the answer. A text question is a multi-line box with the agent's placeholder (**Type your answer** when it sent none): Enter is a new line and Ctrl or Cmd with Enter sends. A number question is a number field with its unit and its range, and a value outside the range cannot be sent. **Skip** and a round button sit at the end: arrow up (**Submit**) on the last question, arrow right (**Next**) on the others, disabled while the box is empty. The code is `renderer/composer-question.tsx`, `renderer/question-card-model.ts` and `shared/question-protocol.ts`.

@@ -55,7 +55,7 @@ export const SHELL_ESCAPE_GUIDANCE =
  * It names no other tool and never suggests the shell as a way to ask.
  */
 export const ASK_USER_QUESTION_GUIDANCE =
-	"When a decision is the person's to make, or you need something only they know, ask with `ask_user_question` instead of guessing, and never through a shell command: the shell has no keyboard. Ask only when you are blocked on it, put the option you recommend first and mark it, and keep options short. The person can always answer in their own words. Anything they type goes to you and into the conversation record, so never ask for a password or a secret."
+	"When a decision is the person's to make, or you need something only they know, ask with `ask_user_question` instead of guessing, and never through a shell command: the shell has no keyboard. Ask only when you are blocked on it, put the option you recommend first and mark it, and keep options short. Offer choices when the answers can be listed; when they cannot (a name, a time, a path), ask a text question with a sample in its placeholder, or a number question with its bounds. Never add Other or Skip options: the person can always type their own answer or skip. Anything they type goes to you and into the conversation record, so never ask for a password or a secret."
 
 /**
  * How to go about a task on a website. Said only where the browser tools are
