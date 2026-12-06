@@ -377,7 +377,57 @@ function withdrawTurn(thread: ThreadState, turn: number): ThreadState {
 		running: false,
 	}
 }
-function appendMessage(thread: ThreadState, turn: number, message: ChatMessage): ThreadState {
+/**
+ * Puts a steer's own bubble into the transcript at `insertion` and marks it delivered.
+ * Shared by the engine's delivery receipt and by the proof that a later reply gives.
+ */
+function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: number): ThreadState {
+	const input = thread.liveInputs.find((item) => item.id === inputId)
+	if (!input) return thread
+	const at = Math.min(insertion, thread.timeline.length)
+	return {
+		...thread,
+		messages: [
+			...thread.messages,
+			{
+				role: 'user',
+				text: input.prompt,
+				messageId: `live:${input.id}`,
+				...(input.time ? { time: input.time } : {}),
+			},
+		],
+		timeline: [
+			...thread.timeline.slice(0, at),
+			{ kind: 'message', index: thread.messages.length, turn: thread.turn },
+			...thread.timeline.slice(at),
+		],
+		liveInputs: thread.liveInputs.map((item) =>
+			item.id === inputId
+				? { ...item, status: 'delivered' as const, timelineIndex: at }
+				: item.id !== inputId && item.timelineIndex >= at
+					? { ...item, timelineIndex: item.timelineIndex + 1 }
+					: item,
+		),
+	}
+}
+/** True when a steer sent after the last timeline entry is still waiting for its receipt. */
+function hasUnplacedSteer(thread: ThreadState): boolean {
+	return thread.liveInputs.some(
+		(item) => item.status === 'pending' && item.timelineIndex >= thread.timeline.length,
+	)
+}
+function appendMessage(base: ThreadState, turn: number, message: ChatMessage): ThreadState {
+	// A new assistant message that starts after a steer was sent proves the engine took the steer
+	// in first (it reads input before each model call). Place the bubble now, directly above this
+	// message, rather than waiting for a receipt that may arrive after the reply and tools.
+	let thread = base
+	if (message.role === 'assistant') {
+		// Only an input the engine acknowledged ('pending'). 'unknown' may be a send that failed;
+		// it must never turn into a delivered message on the strength of a later reply.
+		for (const item of base.liveInputs.filter((input) => input.status === 'pending')) {
+			thread = placeDeliveredInput(thread, item.id, thread.timeline.length)
+		}
+	}
 	return {
 		...thread,
 		messages: [...thread.messages, message],
@@ -427,7 +477,8 @@ function completedMessage(
 		? messageIndices(thread, turn, update.messageId)
 		: last?.kind === 'message' &&
 				last.turn === turn &&
-				thread.messages[last.index]?.role === 'assistant'
+				thread.messages[last.index]?.role === 'assistant' &&
+				!hasUnplacedSteer(thread)
 			? [last.index]
 			: []
 	if (update.textParts?.length) {
@@ -737,29 +788,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			},
 		]
 		if (event.status !== 'delivered' || !prior) return { ...thread, liveInputs }
-		const insertion = Math.min(timelineIndex, thread.timeline.length)
-		return {
-			...thread,
-			messages: [
-				...thread.messages,
-				{
-					role: 'user',
-					text: event.prompt,
-					messageId: `live:${event.inputId}`,
-					...(prior.time ? { time: prior.time } : {}),
-				},
-			],
-			timeline: [
-				...thread.timeline.slice(0, insertion),
-				{ kind: 'message', index: thread.messages.length, turn: thread.turn },
-				...thread.timeline.slice(insertion),
-			],
-			liveInputs: liveInputs.map((item) =>
-				item.id !== event.inputId && item.timelineIndex >= insertion
-					? { ...item, timelineIndex: item.timelineIndex + 1 }
-					: item,
-			),
-		}
+		return placeDeliveredInput({ ...thread, liveInputs }, event.inputId, timelineIndex)
 	}
 	if (event.kind === 'undo-status') {
 		const undo = { ...thread.undo }
@@ -997,7 +1026,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				)
 			: last?.kind === 'message' &&
 					last.turn === turn &&
-					thread.messages[last.index]?.role === 'assistant'
+					thread.messages[last.index]?.role === 'assistant' &&
+					!hasUnplacedSteer(thread)
 				? last.index
 				: undefined
 		const prior = index === undefined ? undefined : thread.messages[index]

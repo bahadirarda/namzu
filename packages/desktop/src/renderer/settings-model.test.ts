@@ -140,6 +140,13 @@ describe('where the Desktop rows sit', () => {
 		expect(resolveSettingsSection('extensions').section).toBe('plugins')
 		expect(searchSettings('add from file')[0]?.section).toBe('plugins')
 		expect(searchSettings('extensions')[0]?.section).toBe('plugins')
+		// The old Extensions link lands on the Extensions chip, and the Turkish and add-on words find it.
+		expect(resolveSettingsSection('extensions')).toEqual({
+			section: 'plugins',
+			focusId: 'plugins-extensions',
+		})
+		for (const word of ['eklenti', 'eklentiler', 'add-on', 'addon', 'manifest', 'nzx'])
+			expect(searchSettings(word).map((entry) => entry.id)).toContain('plugins-extensions')
 	})
 
 	it('has a Usage section right after Models, found by limit, quota and budget words', () => {

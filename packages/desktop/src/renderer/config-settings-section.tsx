@@ -1,3 +1,4 @@
+import { generateAnotherMachineName } from '@namzu/sdk/machine-name'
 import { Fragment, type ReactNode, useId, useState } from 'react'
 import type {
 	ConfigSettingDescriptor,
@@ -390,6 +391,12 @@ function Control({
 					placeholder={control.placeholder}
 					folderPicker={control.picker === 'folder'}
 					multiline={control.multiline === true}
+					generate={control.generate}
+					fallback={
+						control.generate
+							? (effectiveDefault(descriptor, view) as string | undefined)
+							: undefined
+					}
 					value={value}
 					config={config}
 				/>
@@ -532,11 +539,17 @@ function TextInput({
 	placeholder,
 	folderPicker,
 	multiline,
+	generate,
+	fallback,
 	value,
 	config,
 }: {
 	descriptor: ConfigSettingDescriptor
 	placeholder?: string
+	/** A small button makes up another name and saves it. */
+	generate?: 'machine-name'
+	/** Shown in the box while nothing is saved: the name made up for this machine. */
+	fallback?: string
 	/** A button beside the box chooses a folder with the system picker. */
 	folderPicker?: boolean
 	/** Prose: a box that wraps and keeps line breaks; Ctrl+Enter or leaving it saves. */
@@ -579,7 +592,7 @@ function TextInput({
 			type="text"
 			className="settings-config-input settings-config-wide"
 			aria-label={descriptor.label}
-			value={draft ?? saved}
+			value={draft ?? (saved || fallback || '')}
 			placeholder={placeholder ?? ''}
 			spellCheck={false}
 			onChange={(event) => setDraft(event.target.value)}
@@ -589,6 +602,28 @@ function TextInput({
 			}}
 		/>
 	)
+	if (generate) {
+		return (
+			<>
+				{box}
+				<Button
+					variant="outline"
+					size="sm"
+					aria-label={`Generate another ${descriptor.label.toLowerCase()}`}
+					onClick={() => {
+						setDraft(undefined)
+						config.discard(descriptor.path)
+						void config.change(
+							descriptor.path,
+							generateAnotherMachineName(draft ?? (saved || fallback)),
+						)
+					}}
+				>
+					Generate another
+				</Button>
+			</>
+		)
+	}
 	if (!pick) return box
 	return (
 		<>

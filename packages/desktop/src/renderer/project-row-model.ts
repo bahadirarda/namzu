@@ -1,0 +1,137 @@
+import type { ConversationView, ProjectView } from '../shared/protocol.js'
+
+/** The keys a project menu item answers to while the menu is open, as the item shows them. */
+export const PROJECT_MENU_KEYS = {
+	pin: 'P',
+	edit: 'E',
+	open: 'O',
+	archive: 'A',
+} as const
+
+export type ProjectMenuKey = keyof typeof PROJECT_MENU_KEYS
+
+/** "Open in File Explorer", "Reveal in Finder" or "Open in File Manager", by the computer it runs on. */
+export function openFolderLabel(platform: string): string {
+	if (/^win/i.test(platform)) return 'Open in File Explorer'
+	if (/^mac/i.test(platform)) return 'Reveal in Finder'
+	return 'Open in File Manager'
+}
+
+/** "1 chat", "7 chats". */
+export function chatCountLabel(count: number): string {
+	return count === 1 ? '1 chat' : `${count} chats`
+}
+
+/** A long path with its middle cut out, keeping the drive or root and the last folders. */
+export function middleEllipsis(path: string, limit = 44): string {
+	const letters = [...path]
+	if (letters.length <= limit) return path
+	const tail = Math.ceil((limit - 1) * 0.6)
+	const head = limit - 1 - tail
+	return `${letters.slice(0, head).join('')}…${letters.slice(letters.length - tail).join('')}`
+}
+
+export interface ProjectCardModel {
+	name: string
+	chats: string
+	path: string
+	pinned: boolean
+}
+
+export function projectCardModel(input: {
+	project: Pick<ProjectView, 'name' | 'path'>
+	chatCount: number
+	pinned: boolean
+}): ProjectCardModel {
+	return {
+		name: input.project.name,
+		chats: chatCountLabel(input.chatCount),
+		path: middleEllipsis(input.project.path),
+		pinned: input.pinned,
+	}
+}
+
+/** Conversations a project's "Archive chats" would take: its own, never a Pal's. */
+export function archivableChats(
+	conversations: readonly ConversationView[],
+	projectId: string,
+): ConversationView[] {
+	return conversations.filter((item) => item.projectId === projectId && !item.palId)
+}
+
+/** Pinned projects first, each group in the order it came in. */
+export function pinnedFirst<T extends { path: string }>(
+	items: readonly T[],
+	pinnedFolders: ReadonlySet<string>,
+): T[] {
+	const pinned = items.filter((item) => pinnedFolders.has(item.path))
+	return [...pinned, ...items.filter((item) => !pinnedFolders.has(item.path))]
+}
+
+/** The menu key a keystroke stands for, or none: no modifier, one letter, matching an item. */
+export function projectMenuKeyFor(event: {
+	key: string
+	ctrlKey: boolean
+	metaKey: boolean
+	altKey: boolean
+	shiftKey: boolean
+}): ProjectMenuKey | undefined {
+	if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return undefined
+	const letter = event.key.toUpperCase()
+	return (Object.keys(PROJECT_MENU_KEYS) as ProjectMenuKey[]).find(
+		(name) => PROJECT_MENU_KEYS[name] === letter,
+	)
+}
+
+export interface ProjectMenuEntry {
+	id: 'pin' | 'edit' | 'settings' | 'open' | 'archive' | 'archived' | 'restart' | 'remove'
+	label: string
+	/** The key that picks it while the menu is open; absent for an item without one. */
+	key?: string
+	disabled?: boolean
+	destructive?: boolean
+	/** A rule is drawn above the item. */
+	separated?: boolean
+}
+
+/** The menu's items in the order they are shown, from what the row can do. */
+export function projectMenuEntries(can: {
+	onPin?: unknown
+	pinned?: boolean
+	onEdit?: unknown
+	onSettings?: unknown
+	onOpenFolder?: unknown
+	openFolderLabel?: string
+	onArchiveChats?: unknown
+	archiveChatsDisabled?: boolean
+	onArchived?: unknown
+	onRestart?: unknown
+}): ProjectMenuEntry[] {
+	const entries: ProjectMenuEntry[] = []
+	if (can.onPin)
+		entries.push({ id: 'pin', label: can.pinned ? 'Unpin' : 'Pin', key: PROJECT_MENU_KEYS.pin })
+	if (can.onEdit) entries.push({ id: 'edit', label: 'Edit', key: PROJECT_MENU_KEYS.edit })
+	if (can.onSettings) entries.push({ id: 'settings', label: 'Project settings' })
+	if (can.onOpenFolder)
+		entries.push({
+			id: 'open',
+			label: can.openFolderLabel ?? 'Open in File Manager',
+			key: PROJECT_MENU_KEYS.open,
+		})
+	if (can.onArchiveChats)
+		entries.push({
+			id: 'archive',
+			label: 'Archive chats',
+			key: PROJECT_MENU_KEYS.archive,
+			...(can.archiveChatsDisabled ? { disabled: true } : {}),
+		})
+	if (can.onArchived) entries.push({ id: 'archived', label: 'Archived conversations' })
+	if (can.onRestart) entries.push({ id: 'restart', label: 'Restart engine' })
+	entries.push({
+		id: 'remove',
+		label: 'Remove project…',
+		destructive: true,
+		separated: entries.length > 0,
+	})
+	return entries
+}

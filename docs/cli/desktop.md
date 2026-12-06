@@ -1316,7 +1316,43 @@ folder main just made is removed again, only while it is still empty or holds a 
 create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
 create the new project: *message*".
 
-A project's **…** menu has **Rename project…**. The name Namzu shows is kept in `project-names.json` in the
+### The project row: hover card and menu
+
+Resting the pointer on a project's name (or focusing it with the keyboard) opens a card with the folder
+icon, the name, a pin button, "N chats" (the project's own conversations, never a Pal's), the folder path
+cut in the middle when long, and an **Edit project** button. The card takes the pointer, so its buttons can
+be reached; it closes when the pointer leaves for a moment, on **Esc**, on a press on the row, and whenever
+the row's menu opens. Its open state is kept in `renderer/sidebar-project-hover-card.tsx`, not by the card
+primitive (a focus handed back by a closing dialog once left the primitive "open" with nothing drawn).
+
+The **…** menu (also right-click) lists **Pin** or **Unpin** (P), **Edit** (E), **Project settings**, **Open in File Explorer** /
+**Reveal in Finder** / **Open in File Manager** by platform (O), **Archive chats** (A, unavailable with no
+chats), then **Archived conversations**, **Restart engine** and, set apart, **Remove project…**. The letters
+are shown at the right of the item and pick it while the menu is open (`projectMenuEntries`,
+`projectMenuKeyFor` in `renderer/project-row-model.ts`).
+
+- **Pin** keeps the project at the top of the Projects list, in the order it already had, with a small pin
+  after its name. Pins are the project folders, kept in `project-pins.json` in the profile folder (atomic
+  write, a damaged file is set aside as `.bad`, at most 200). Host methods `projectPins` and
+  `setProjectPinned` (`main/project-pins.ts`).
+- **Edit** opens the Edit project dialog, which the app registers with `renderer/edit-project-open.ts`; if none is registered it falls back to the rename dialog, so Edit and **Edit project** always lead somewhere. The separate
+  **Rename project…** item is gone: renaming is part of Edit.
+- **Archive chats** asks first: "Archive N chats?", "This will archive the chats in {name}. You can find them
+  later in your archived chats." with **Archive all**. When some are still working the button reads **Stop and
+  archive** and the text adds that archiving stops ongoing work. Host method `archiveProjectChats(projectId,
+  { stopRunning })` goes through the single-conversation archive for each chat (so each keeps its checks),
+  stops a working chat first only when asked and waits for it to settle, counts a chat that still refuses
+  as skipped and goes on with the rest (`main/project-archive-chats.ts`). The notice names what was
+  archived and what stayed. Nothing is deleted; there is no Undo for the batch, the chats are in the archive.
+- **Remove project…** keeps its confirmation: it only takes the project out of Namzu; files and existing
+  conversations are not deleted.
+
+The picture from the owner's reference also has a **Section** submenu; Namzu has only fixed sidebar sections
+(Pals and Projects) and no user sections, so it is left out.
+Proof: `e2e/project-row-menu.test.mjs` (card, menu order and keys, pin kept over a restart, archive with its
+confirmation and notice, Edit, the removal confirmation).
+
+A project's **…** menu has **Edit**, which opens the Edit project dialog (see [the project row](#the-project-row-hover-card-and-menu)), and **Project settings**, a dialog with General, Memory, Environment, Usage and Advanced; see [Project settings in Desktop](desktop-project-settings.md). The name Namzu shows is kept in `project-names.json` in the
 profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
 (under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
 "New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."
@@ -2194,6 +2230,16 @@ when one still covers the folder the notice says "Removed *name*. The folder is 
 through *path*." instead of claiming it was untrusted. A project that was not connected has no
 host to ask, and a runtime that predates `namzu/project/untrust` cannot be asked; the notice
 says the trust entry was left as it was.
+
+## Editing a project
+
+**Edit project** (today reached from **Rename project…** in a project row's menu) is one dialog for the name and the folders a project works with: a name field with a folder icon, **Source folders**, **Add folder**, and a footer with a red **Remove local project** on the left, **Cancel** and **Save**. The empty state reads "Add folders Namzu can read and edit".
+
+- **Add folder** opens the system folder dialog at once, titled "Select Project Root", with several folders allowed. `pickFolder` takes `{ title?, multiple? }` (checked in main; with `multiple` it answers a list, empty when the person cancels, and only folders are returned). A folder that is already in the list, lies inside one that is, or holds one is left out and the dialog says why under the list.
+- **Primary** marks the folder listed first; every other row has **Make primary** and an **×** (named "Remove *folder*"). The project's own folder cannot be removed from the list: it is where the project keeps its conversations, trust and name, so taking it away means **Remove local project**, which asks the usual question ("Files on your computer and existing conversations won't be deleted") and never deletes files. **Make primary** changes the order and the saved primary only. The project's id, its engine folder and its conversation history do not move, so new conversations still start in the project's own folder; the dialog says so in one line when another folder is primary.
+- **Save** is one call, `saveProject(projectId, { name, folders })`: the folders are checked on disk (each exists and is a folder, the project folder is still in the list, no repeats or nesting), kept in `project-folders.json` in the app's data folder (keyed by the project's folder, damaged file moved aside, record follows a renamed folder Namzu made), then the name goes through the same rename as before (a folder Namzu made is renamed with it, a folder you chose keeps its name). Nothing is saved when the folder check fails. If the folders were saved and the name was not, the error says "Folder changes saved; the name was not". `projectFolders(projectId)` reads the list for the dialog.
+- **The engine.** The folders besides the project's own reach the engine as extra directories for conversations opened afterwards: Desktop sends `namzu/project/folders` (`{ cwd, folders }`, the optional group `projectFolders` of the [desktop contract](../sdk/kernel-facts.md#the-desktop-contract)) after the project connects and trust is known, and again on every save; the host checks each path again (absolute, exists, a folder, one inside the project folder dropped, at most 16) and passes them as `additionalDirectories` when a conversation starts, the way `--add-dir` does in the terminal. Conversations already open keep the folders they started with. A host that does not list the method keeps working in the project folder alone. Adding a folder in this dialog is the consent: the folder is chosen in the system dialog, named in the list, and the engine's permission rules still apply to anything done in it. `saveProject` takes a folder the project did not have only if the system dialog returned it during this run, so a request that names a folder nobody picked is refused ("Add folders with the Add folder button").
+- **Not built here:** the project's id is not rekeyed and the engine's working folder does not change with the primary (it would orphan the project's saved conversations); the section menu, cloud environment, repositories and debug access that other project dialogs offer have no counterpart in Namzu.
 
 ## Persistent Pals
 
@@ -4595,12 +4641,14 @@ The project index is a bounded walk (50,000 paths, depth 24, a 3 s budget checke
 
 The Outputs tab described here was replaced by the pane grid (see [The pane grid](#the-pane-grid)): a page a turn writes opens in the Browser pane and other files in the Files pane. What follows about reading and previewing a file still holds for those panes.
 
+A path the Files pane is asked to read is tidied and resolved on the host before it is refused: separators, a `\\?\` prefix, drive-letter case, `/mnt/c/...`, dot segments and linked folders are normalised, and a file that lands inside the project folder is read as a project file. A file outside the folder is read (read-only) only when a conversation of the project made or handed it over; anything else, a `..` traversal or a link out included, still answers "That path is not inside this project."
+
 The side panel has an **Outputs** tab, after Changes, that lists the files the conversation's turns wrote and shows the one chosen (`outputs-model.ts`; the tab itself was removed with the pane grid, and the list now lives in the Session pane, below). The list is the Changes panel's own edit receipts (`turnChanges`), one row per file, newest turn first, each with its folder and a word for its kind; a file whose turn was undone is no longer listed. The top bar has an Outputs button with the count, and the tab joins the strip when it is opened (by the button, by "+" or by itself) so a conversation that wrote nothing keeps its two tabs.
 
 - **A page or a document opens by itself.** When a running turn creates or edits an `.html` or `.md` file, the panel opens on Outputs with that file; a file whose version the window already knew (a conversation opened from history) never opens on its own, and code, text and images wait to be chosen. The file is read again when it is written again, and when its turn ends.
 - **A page** is drawn in a frame with no permission at all: `sandbox=""` (so no scripts, no same-origin access, no top navigation, no forms, no popups), `referrerpolicy="no-referrer"`, no address (the page is the frame's `srcdoc`, never a `file:` URL), and its own policy placed first in its head (`default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src data:`), so it can fetch nothing from the network and draws only what its file embeds (`output-frame.ts`). **A document** is formatted text, its links and images inert; **code and text** show with line numbers, syntax colours and a copy button; **an image** shows as itself. A file that is not text, or over 2 MiB (4 MiB for an image), says so.
 - **Header.** The file's header row lives in the Files pane now (name, Rendered/Source switch for Markdown, copy, Open in). The header’s **More ways to open** menu offers **Open in Browser** for HTML files. The old Outputs panel's own menu (Open in app, Show in folder, Save a copy) and its `outputAddress` helper were removed with the panel.
-- **Rows.** The Session panel's Outputs rows are 32 px apart, with a file-type icon and the name, newest first.
+- **Rows.** The Session panel's Outputs rows are 32 px apart, with a file-type icon and the name, newest first. Sources rows, attachment chips, output cards and both file trees use the same kind mark (`file-kind.ts`), in the current text colour.
 - **Beside the conversation.** Pressing an output (on a card or in a reply's link) shows it beside the conversation: a page in its sandboxed frame and a picture as itself (a vector `.svg` file too, drawn through an image element so its scripts never run; there is no separate browser pane in Desktop, so the pane is where they open), a Markdown file or a document as the page, code as the file view's source with line numbers. A later setting that opens written pages and pictures by themselves has its hook in `outputToOpen` and is not added here.
 - **The host decides what may be read.** The renderer sends the conversation's id and a path; main reads it only if the file is inside the conversation's own work folder or is one that its turns wrote (its receipts name it), after symbolic links are resolved, never inside `.git`, with the project reader's limits (`session-output.ts`, `readSessionOutput`, `openSessionOutput`). Any other path is refused with a sentence that names no path, and the renderer never receives a `file:` path.
 - **Width.** Outputs is a reading panel (60 percent of the main area, 360 px at least); with less than that to give it lies over the conversation with **Back to conversation** and **Hide panel**, as the other panels do.

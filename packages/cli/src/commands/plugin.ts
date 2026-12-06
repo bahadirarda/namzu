@@ -8,6 +8,7 @@ import { namzuHomePath } from '../integrations/state/home.js'
 import { isTrusted } from '../integrations/trust/store.js'
 
 import { EXIT_FAIL, EXIT_NOINPUT, EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
+import { sinkOf } from '../integrations/plugins/bundled-extensions.js'
 import {
 	type PluginValidationReport,
 	validatePluginFolder,
@@ -16,6 +17,7 @@ import { createFormatter } from '../output/index.js'
 import { askYesNo } from '../schedule/commands/confirm-prompt.js'
 import { terminalDisplayText } from '../tui/terminal-display.js'
 import { PLUGIN_ACTIONS } from './actions/small.js'
+import { createExtensionHost } from './extension.js'
 import { PLUGIN_INIT_HELP, runPluginInit } from './plugin-init.js'
 import {
 	MARKETPLACE_VERBS,
@@ -234,6 +236,7 @@ export const pluginCommand: CommandDef = {
 					: {}),
 				interactive,
 				insideSession: () => runsInsideSession(),
+				extensions: () => sinkOf(createExtensionHost('cli')),
 				ask: askYesNo,
 				now: () => new Date(),
 				enableLoading: () => {

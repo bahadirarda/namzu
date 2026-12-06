@@ -9,6 +9,8 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { parse as yamlParse } from 'yaml'
+import { ensureMachineName } from '../integrations/network/machine-name.js'
+import { resolveNamzuHome } from '../integrations/state/home.js'
 
 import { canonicalBrowserSiteKey, isBrowserSiteLevel } from '../permissions/browser-sites.js'
 import { permissionCheckProblem } from '../permissions/checks.js'
@@ -237,8 +239,26 @@ export function readSettings(opts: ReadSettingsOptions = {}): SettingsSnapshot {
 	return {
 		file: userConfigPath(opts),
 		settings,
-		descriptors: SETTING_DESCRIPTORS.map(withDefaultText),
+		descriptors: SETTING_DESCRIPTORS.map((entry) =>
+			withDefaultText(withMadeUpDefault(entry, opts)),
+		),
 	}
+}
+
+/**
+ * The machine's name has a default that is made up on this computer and kept, so it is read here
+ * rather than written in the descriptor: a screen shows it in the box and as what "default" means.
+ */
+export function withMadeUpDefault(
+	entry: SettingDescriptor,
+	opts: UserConfigWriteOptions,
+): SettingDescriptor {
+	if (entry.path !== 'network.machineName') return entry
+	const home = resolveNamzuHome({
+		...(opts.home ? { home: opts.home } : {}),
+		env: opts.env ?? process.env,
+	})
+	return { ...entry, default: ensureMachineName(home) }
 }
 
 /**

@@ -358,9 +358,16 @@ describe('the flags the application passes', () => {
 		for (const flag of inventory.flags.host.flags) {
 			expect(parseAcpArgs([flag]), `namzu acp no longer accepts ${flag}\n${RULE}`).toEqual({
 				desktop: flag === '--desktop',
+				addDirs: [],
 			})
 		}
 		expect(() => parseAcpArgs(['--not-a-flag'])).toThrow('Unknown ACP argument')
+		// A folder Desktop adds for a project reaches the engine as repeated `--add-dir <path>`.
+		expect(parseAcpArgs(['--desktop', '--add-dir', '/a', '--add-dir=/b'])).toEqual({
+			desktop: true,
+			addDirs: ['/a', '/b'],
+		})
+		expect(() => parseAcpArgs(['--add-dir'])).toThrow('takes a folder')
 		await expect(
 			acpCommand.handler({
 				ctx: {} as never,

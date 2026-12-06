@@ -33,7 +33,8 @@ export interface SectionRedirect {
  * entry point that accepts a section goes through `resolveSettingsSection`, so none of them breaks.
  */
 export const LEGACY_SECTION_REDIRECTS: Readonly<Record<string, SectionRedirect>> = {
-	extensions: { section: 'plugins' },
+	// The old Extensions page is the Extensions chip of Plugins.
+	extensions: { section: 'plugins', focusId: 'plugins-extensions' },
 	agent: { section: 'your-namzu' },
 	tools: { section: 'capabilities' },
 	telemetry: { section: 'privacy', focusId: 'cfg-telemetry-sessionExport-destination' },

@@ -891,23 +891,27 @@ export function AddMarketplaceDialog({
 
 export function RemovePluginDialog({
 	name,
+	carries,
 	returnFocus,
 	onClose,
 	onRemove,
 }: {
 	name: string
+	/** The names of the extensions the plugin carries: the dialog then offers to delete what they collected. */
+	carries?: readonly string[]
 	returnFocus: () => HTMLElement | null
 	onClose: () => void
-	onRemove: (deleteData: boolean) => Promise<void>
+	onRemove: (deleteData: boolean, deleteExtensionData: boolean) => Promise<void>
 }) {
 	const [deleteData, setDeleteData] = useState(false)
+	const [deleteExtensionData, setDeleteExtensionData] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string>()
 	const go = async () => {
 		setBusy(true)
 		setError(undefined)
 		try {
-			await onRemove(deleteData)
+			await onRemove(deleteData, deleteExtensionData)
 			onClose()
 		} catch (failure) {
 			setError(plainErrorText(failure, 'remove the plugin'))
@@ -927,6 +931,23 @@ export function RemovePluginDialog({
 					/>
 					<span>{DELETE_DATA_LABEL}</span>
 				</label>
+				{carries && carries.length > 0 && (
+					<>
+						<p className="dialog-body">
+							This plugin carries {carries.join(', ')}. It is removed with the plugin unless
+							something else added it, and what it collected is kept.
+						</p>
+						<label className="customize-check">
+							<input
+								type="checkbox"
+								checked={deleteExtensionData}
+								disabled={busy}
+								onChange={(event) => setDeleteExtensionData(event.target.checked)}
+							/>
+							<span>Also delete what it collected</span>
+						</label>
+					</>
+				)}
 				{error && (
 					<p className="customize-error" role="alert">
 						{error}

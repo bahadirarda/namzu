@@ -98,6 +98,27 @@ describe('writing a Desktop setting', () => {
 	afterEach(() => rmSync(home, { recursive: true, force: true }))
 	const opts = () => ({ home, env: {} as NodeJS.ProcessEnv })
 
+	it('offers the machine name made up for this computer as its default, and keeps it', () => {
+		const first = readSettings(opts())
+		const entry = first.descriptors.find((d) => d.path === 'network.machineName')
+		expect(entry?.default).toMatch(/^[a-z]+-[a-z]+$/)
+		expect(entry?.control).toMatchObject({ kind: 'text', generate: 'machine-name' })
+		expect(
+			readSettings(opts()).descriptors.find((d) => d.path === 'network.machineName')?.default,
+		).toBe(entry?.default)
+		// A name the person types is saved as the setting; clearing it goes back to the made-up one.
+		writeSetting({ path: 'network.machineName', value: 'studio' }, opts())
+		expect(
+			readSettings(opts()).settings.find((s) => s.path === 'network.machineName'),
+		).toMatchObject({ set: true, value: 'studio' })
+		writeSetting({ path: 'network.machineName' }, opts())
+		const cleared = readSettings(opts())
+		expect(cleared.settings.find((s) => s.path === 'network.machineName')?.set).toBe(false)
+		expect(cleared.descriptors.find((d) => d.path === 'network.machineName')?.default).toBe(
+			entry?.default,
+		)
+	})
+
 	it('writes a valid value and reads it back', () => {
 		writeSetting({ path: 'limits.maxIterations', value: 12 }, opts())
 		writeSetting({ path: 'quiet', value: true }, opts())

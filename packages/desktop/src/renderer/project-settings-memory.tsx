@@ -1,0 +1,184 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+	PROJECT_INSTRUCTIONS_LIMIT,
+	PROJECT_MEMORY_ASSIST_LIMIT,
+	type ProjectInstructionsView,
+	projectMemoryAssistPrompt,
+} from '../shared/project-settings-protocol.js'
+import { MemoryDialog } from './memory-section.js'
+import { plainErrorText } from './plain-error.js'
+import {
+	counterText,
+	cutToLimit,
+	memoryAssistState,
+	projectMemoryRows,
+	updatedText,
+} from './project-settings-model.js'
+import type { ProjectSectionProps } from './project-settings-sections.js'
+import { Button } from './ui/button.js'
+import { useSavedMemories } from './use-memory-controls.js'
+import { useProjectSettings } from './use-project-settings.js'
+
+export function ProjectSettingsMemory({ projectId, openConversation, close }: ProjectSectionProps) {
+	const api = typeof window === 'undefined' ? undefined : window.namzu
+	const { settings } = useProjectSettings(projectId)
+	const memory = useSavedMemories(api, projectId, true)
+	const [open, setOpen] = useState(false)
+	const [projectName, setProjectName] = useState<string>()
+	const [instructions, setInstructions] = useState<ProjectInstructionsView>()
+	const [draft, setDraft] = useState<string>()
+	const [problem, setProblem] = useState<string>()
+	const [saved, setSaved] = useState(false)
+	const [ask, setAsk] = useState('')
+	const [asking, setAsking] = useState(false)
+	const now = useRef(Date.now())
+
+	useEffect(() => {
+		if (!api) return
+		let current = true
+		void api.projects().then((list) => {
+			if (current) setProjectName(list.find((item) => item.id === projectId)?.name)
+		})
+		void api.projectInstructions?.(projectId).then(
+			(view) => current && setInstructions(view),
+			(error) => current && setProblem(plainErrorText(error, 'read the project instructions')),
+		)
+		return () => {
+			current = false
+		}
+	}, [api, projectId])
+
+	const shown = draft ?? instructions?.text ?? ''
+	const saveInstructions = async () => {
+		if (!api?.saveProjectInstructions || !instructions || draft === undefined) return
+		if (draft === instructions.text) return setDraft(undefined)
+		try {
+			const outcome = await api.saveProjectInstructions(projectId, draft, instructions.revision)
+			const fresh = await api.projectInstructions?.(projectId)
+			if (fresh) setInstructions(fresh)
+			if (outcome === 'changed') {
+				setProblem('The instructions file changed on disk. The current text is shown.')
+				setSaved(false)
+			} else {
+				setProblem(undefined)
+				setSaved(true)
+			}
+			setDraft(undefined)
+		} catch (error) {
+			setProblem(plainErrorText(error, 'save the project instructions'))
+		}
+	}
+
+	const rows = projectMemoryRows(memory.view?.memories ?? [])
+	const gate = memoryAssistState({
+		text: ask,
+		paused: settings.paused === true,
+		archived: settings.archived === true,
+		busy: asking,
+	})
+	const sendAsk = async () => {
+		if (!gate.canSend || !api) return
+		setAsking(true)
+		try {
+			const view = await api.newConversation(projectId)
+			await api.send(view.id, projectMemoryAssistPrompt(ask))
+			setAsk('')
+			openConversation?.(view.id)
+			close()
+		} catch (error) {
+			setProblem(plainErrorText(error, 'start the memory update'))
+		} finally {
+			setAsking(false)
+		}
+	}
+	return (
+		<>
+			<section className="project-settings-group" aria-labelledby="pm-instructions">
+				<h3 id="pm-instructions">Project instructions</h3>
+				<p>Instructions and rules you write that every new conversation reads and follows.</p>
+				<textarea
+					className="settings-config-input project-settings-field"
+					aria-labelledby="pm-instructions"
+					value={shown}
+					disabled={!instructions || instructions.locked}
+					placeholder="For example: answer in short plain sentences"
+					onChange={(event) => {
+						setSaved(false)
+						setDraft(cutToLimit(event.target.value, PROJECT_INSTRUCTIONS_LIMIT))
+					}}
+					onBlur={() => void saveInstructions()}
+				/>
+				<span className="project-settings-count">
+					{counterText(shown.length, PROJECT_INSTRUCTIONS_LIMIT)}
+				</span>
+				{instructions?.locked && (
+					<p>The instructions file is a link or a folder, so it can only be changed by hand.</p>
+				)}
+				<output aria-live="polite">{saved ? 'Saved' : ''}</output>
+			</section>
+			<section className="project-settings-group" aria-labelledby="pm-auto">
+				<h3 id="pm-auto">Auto memory</h3>
+				<p>Notes Namzu writes itself as it works in this project.</p>
+				{memory.supported && rows.index.count > 0 && (
+					<div className="project-memory-row">
+						<div>
+							<strong>Read every conversation</strong>
+							<small>
+								MEMORY.md · {projectName ?? 'This project'} · {rows.index.count}{' '}
+								{rows.index.count === 1 ? 'note' : 'notes'} ·{' '}
+								{updatedText(rows.index.updatedAt, now.current)}
+							</small>
+						</div>
+					</div>
+				)}
+				<h3>Memory files</h3>
+				{!memory.supported ? (
+					<p>This version of Namzu cannot show saved memory here.</p>
+				) : memory.loading ? (
+					<p>Loading…</p>
+				) : rows.files.length === 0 ? (
+					<p>No other files yet.</p>
+				) : (
+					rows.files.map((file) => (
+						<div className="project-memory-row" key={file.id}>
+							<div>
+								<strong>{file.title || file.id}</strong>
+								<small>{updatedText(file.updatedAt, now.current)}</small>
+							</div>
+							<Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+								Open
+							</Button>
+						</div>
+					))
+				)}
+				{open && <MemoryDialog memory={{ ...memory, setOpen }} projectName={projectName} />}
+			</section>
+			{problem && (
+				<p role="alert" className="settings-error">
+					{problem}
+				</p>
+			)}
+			<form
+				className="project-memory-assist"
+				onSubmit={(event) => {
+					event.preventDefault()
+					void sendAsk()
+				}}
+			>
+				<input
+					className="settings-config-input"
+					aria-label="Tell Namzu what to change or remove"
+					placeholder="Tell Namzu what to change or remove"
+					value={ask}
+					maxLength={PROJECT_MEMORY_ASSIST_LIMIT}
+					disabled={gate.reason !== undefined}
+					title={gate.reason}
+					onChange={(event) => setAsk(event.target.value)}
+				/>
+				<Button type="submit" aria-label="Send" disabled={!gate.canSend}>
+					Send
+				</Button>
+			</form>
+		</>
+	)
+}

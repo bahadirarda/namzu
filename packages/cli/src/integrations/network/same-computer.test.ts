@@ -11,6 +11,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { secretForHome } from './computer-secret.js'
+import { ensureMachineName } from './machine-name.js'
 import { type NetworkRuntime, createNetworkRuntime } from './runtime.js'
 
 const loopback = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({
@@ -138,12 +139,14 @@ describe('a service home on this computer', () => {
 			await a.rt.refresh()
 			await a.rt.refresh()
 			expect(a.events.some((e) => e.type === 'join-request')).toBe(false)
-			expect(a.notices).toContain('studio (autodev) joined from this computer.')
+			const name = ensureMachineName(join(osHome, '.namzu'))
+			expect(name).not.toContain('studio')
+			expect(a.notices).toContain(`${name} (autodev) joined from this computer.`)
 			const secret = join(osHome, '.namzu', 'network', 'machine-secret')
 			expect(statSync(secret).mode & 0o077).toBe(0)
 			expect(readFileSync(secret, 'utf8').trim()).toMatch(/^[0-9a-f]{64}$/)
 			expect((await a.rt.control.roster()).machines.find((m) => m.sameComputer)?.name).toBe(
-				'studio (autodev)',
+				`${name} (autodev)`,
 			)
 		},
 	)

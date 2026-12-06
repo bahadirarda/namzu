@@ -44,6 +44,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/providers/signin/cancel',
 		'namzu/providers/signin/complete',
 	],
+	projectFolders: ['namzu/project/folders'],
 	projectGit: ['namzu/project/git'],
 	limits: ['namzu/limits/refresh'],
 	projectCommit: ['namzu/project/commit-preview', 'namzu/project/commit'],

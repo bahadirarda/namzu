@@ -90,6 +90,7 @@ import {
 	NewConversationModelSetting,
 } from './new-conversation-model-setting.js'
 import { middleEllipsis, tildePath } from './path-display.js'
+import type { PluginFilter } from './plugins-view-model.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import {
 	DATA_FOLDER_NOTES,
@@ -310,6 +311,8 @@ export interface SettingsPageProps {
 		onOpenConnector: () => void
 		onAddConnector: () => void
 	}) => ReactNode
+	/** Sets the chip of the Plugins list: a link or a search result for Extensions lands on its chip. */
+	setPluginFilter?: (filter: PluginFilter) => void
 	/** The usage limits the Usage section lists; absent where the window has none to show. */
 	usage?: UsageLimitsControl
 	/** The clock is passed in so relative times are deterministic in tests. */
@@ -801,9 +804,15 @@ function YourNamzuRows(props: SectionProps) {
 function PluginsPage(props: SectionProps) {
 	const snap = useExtensionsSnapshot()
 	const [managing, setManaging] = useState(props.focusId === 'mcpServers')
+	const onFilter = props.setPluginFilter
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new ask to open Settings is the trigger.
 	useEffect(() => {
 		if (props.focusId === 'mcpServers') setManaging(true)
+		// A link or a search result for Extensions is the Extensions chip of this list.
+		if (props.focusId === 'plugins-extensions') {
+			setManaging(false)
+			onFilter?.('extensions')
+		}
 	}, [props.focusId, props.request])
 	const hooks: PageRows[] = [{ heading: 'Hooks', before: <HooksContainer {...props} /> }]
 	const list = managing ? (
@@ -816,6 +825,7 @@ function PluginsPage(props: SectionProps) {
 		</>
 	) : (
 		<div id="setting-plugins-manage">
+			<div id="setting-plugins-extensions" />
 			{props.renderPlugins?.({
 				onOpenConnector: () => setManaging(true),
 				onAddConnector: () => {

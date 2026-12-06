@@ -1,0 +1,59 @@
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+
+/** The most extra folders one project can carry. */
+export const MOST_PROJECT_FOLDERS = 16
+
+const folders = new Map<string, readonly string[]>()
+
+/**
+ * Folders the desktop application added to a project besides its own, checked here once more:
+ * each must be an absolute path to a folder that exists, and one inside the project folder
+ * (which the engine already reaches) is dropped. Answers the folders as the engine will hold
+ * them, resolved to their real paths, without duplicates.
+ */
+export function resolveProjectFolders(cwd: string, raw: readonly unknown[]): string[] {
+	if (raw.length > MOST_PROJECT_FOLDERS)
+		throw new Error(`A project can carry ${MOST_PROJECT_FOLDERS} extra folders at most.`)
+	let root: string
+	try {
+		root = realpathSync(cwd)
+	} catch {
+		root = resolve(cwd)
+	}
+	const kept: string[] = []
+	for (const entry of raw) {
+		if (
+			typeof entry !== 'string' ||
+			entry.length === 0 ||
+			entry.length > 4096 ||
+			!isAbsolute(entry)
+		)
+			throw new Error('Each extra folder must be a full path.')
+		let real: string
+		try {
+			if (!statSync(entry).isDirectory()) throw new Error(`This is not a folder: ${entry}`)
+			real = realpathSync(entry)
+		} catch (error) {
+			if (error instanceof Error && error.message.startsWith('This is not a folder')) throw error
+			throw new Error(`This folder does not exist: ${entry}`)
+		}
+		const rel = relative(root, real)
+		if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) continue
+		if (!kept.includes(real)) kept.push(real)
+	}
+	return kept
+}
+
+/** Remembers the extra folders for the project this host serves; the next conversation opened reads them. */
+export function setProjectFolders(cwd: string, raw: readonly unknown[]): string[] {
+	const kept = resolveProjectFolders(cwd, raw)
+	if (kept.length === 0) folders.delete(cwd)
+	else folders.set(cwd, kept)
+	return kept
+}
+
+/** The extra folders a conversation opened in `cwd` now starts with. */
+export function projectFoldersFor(cwd: string): readonly string[] {
+	return folders.get(cwd) ?? []
+}

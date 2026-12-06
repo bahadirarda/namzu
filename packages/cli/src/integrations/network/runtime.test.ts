@@ -63,6 +63,8 @@ async function box(
 		acceptMail?: 'members' | 'hold' | 'off'
 		autoAdmit?: 'trusted-networks' | 'always' | 'never'
 		identity?: () => string | undefined
+		/** No name typed: the machine goes by the one made up for it, never by `name` (its host name). */
+		unnamed?: true
 	} = {},
 	discovery?: () => ReturnType<typeof createDiscoveryHub>['create'] extends () => infer D
 		? D
@@ -91,7 +93,7 @@ async function box(
 			enabled: 'auto',
 			acceptMail: settings.acceptMail ?? 'members',
 			autoAdmit: settings.autoAdmit ?? 'trusted-networks',
-			machineName: name,
+			...(settings.unnamed ? {} : { machineName: name }),
 		},
 		networkIdentity: async () => settings.identity?.(),
 		interactive: true,
@@ -157,7 +159,7 @@ async function box(
 }
 
 /** Two machines on an in-process LAN: the first founds the network, the second joins it with one Allow. */
-async function pair(settings: { acceptMail?: 'members' | 'hold' | 'off' } = {}) {
+async function pair(settings: { acceptMail?: 'members' | 'hold' | 'off'; unnamed?: true } = {}) {
 	const world = { hub: createDiscoveryHub(), clock: createManualClock() }
 	const a = await box(world, 'studio-air', 'conductor')
 	const founded = a.until((e) => e.type === 'founded')
@@ -169,7 +171,9 @@ async function pair(settings: { acceptMail?: 'members' | 'hold' | 'off' } = {}) 
 	await asked
 	const summary = await a.rt.control.summary()
 	expect(summary.joinRequests).toHaveLength(1)
-	expect(summary.joinRequests[0]?.name).toBe('desk-linux')
+	expect(summary.joinRequests[0]?.name).toEqual(
+		settings.unnamed ? expect.stringMatching(/^[a-z]+-[a-z]+$/) : 'desk-linux',
+	)
 	const joined = b.until((e) => e.type === 'joined')
 	await a.rt.control.allow(summary.joinRequests[0]?.requestId as string)
 	await joined
@@ -332,6 +336,14 @@ describe('a machine with several terminals asks once', () => {
 })
 
 describe('Namzu network runtime', () => {
+	it('goes by a made-up name when none is typed, never by the host name', async () => {
+		const { b } = await pair({ unnamed: true })
+		const kept = readFileSync(join(b.home, 'network', 'machine-name.json'), 'utf8')
+		const made = (JSON.parse(kept) as { name: string }).name
+		expect(made).toMatch(/^[a-z]+-[a-z]+$/)
+		expect((await b.rt.control.summary()).machine?.name).toBe(made)
+	})
+
 	it('a second machine joins with one Allow on the first, and both list the same sessions', async () => {
 		const { a, b } = await pair()
 		const view = await a.rt.control.roster()

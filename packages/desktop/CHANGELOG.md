@@ -1,5 +1,27 @@
 # @namzu/desktop
 
+## 0.8.45
+
+### Patch Changes
+
+- 1115191: Desktop gains an Edit project dialog: a project can carry several source folders, and the engine can read and edit the extra ones in new conversations. The desktop host now answers `namzu/project/folders` (new, optional; an older Desktop never calls it and an older engine that lacks it is simply not told about the extra folders) and passes the folders it is given to each new conversation as additional directories, after checking each is an absolute path to an existing folder; nothing changes for the terminal or `exec`, and no existing method, flag or default changed.
+- 665d5cb: Sources, attachments, output cards and the file trees show a mark for each kind of file.
+- ad251d0: Project settings gains three pages. Environment turns the computer on or off for one project and lists extra folders Namzu may read and edit there without asking (each is chosen in the folder dialog, a drive, the home folder or a system folder is refused, and the list reaches the project's engine as `--add-dir` when it starts). Usage shows the tokens the project's conversations used, as input, output, cache write and cache read, with a bar and a table by conversation. Advanced pauses a project (its engine stops and it takes no new work until resumed, also after a restart) and restarts its engine.
+- 77d42c2: A project in the sidebar shows a card when you rest the pointer on it (name, pin, number of chats, folder, Edit project), and its menu now has Pin, Edit, Open in the file manager, Archive chats (asks first) and Remove project. Pinned projects stay at the top. Rename project is now part of Edit.
+- 0275deb: Desktop has a Project settings dialog, opened from a project's menu. General sets the project's name and icon, a short note about the work, the model new conversations start on, and archives the project. Memory edits the project's instructions (up to 16,000 characters), lists its saved memory, and sends a request to change it as a new conversation.
+- de7fc94: A machine on your Namzu network now goes by a made-up two-word name such as `quiet-harbor` instead of its host name, which often carries a person's name and was sent to every machine on the network. The name is made once and kept; a name you set with `network.machineName` or `namzu peers rename` is kept, and clearing the setting goes back to the made-up one. A machine that had saved its host name as its name gets a made-up one at its next start. Machines are still told apart by their key-derived id, so peers keep matching after both update. SDK: new `generateMachineName` and `generateAnotherMachineName` (also at `@namzu/sdk/machine-name`); `createNamzuNetwork` no longer falls back to the host name when no `machineName` is given, so a host that relied on that must pass the name it wants. To keep the old behaviour, pass `machineName: os.hostname()` (the old default was the host name up to its first dot). A saved name that equals the host name is also replaced by a made-up one at the next start, unless `machineName` is given. Desktop shows the name in Settings with a **Generate another** button.
+- 6e18bff: Opening a made file from Outputs no longer says "That path is not inside this project" when the file is inside the project under another spelling (drive-letter case, slashes, a `\\?\` prefix, `/mnt/c/...`, a linked folder). A file outside the folder that the conversation made or handed over opens read-only.
+- 0ad2b39: A plugin can now carry extensions. Put signed `.nzx` packages (at most four) in an `extensions/` folder at the plugin's root; `namzu plugin install` checks each the way `namzu extension add` does, lists what it asks for in the install preview, and adds it off, so turning it on still shows its notice. A package that fails the checks is left out and the plugin installs without it. `namzu plugin uninstall` removes an extension only when no file and no other plugin still added it, and keeps what it collected unless `--delete-data` is given. Nothing breaks for plugins without the folder; the `namzu/plugins` results gain optional `extensions` fields and `namzu/plugins/uninstall` takes the optional `deleteExtensionData`, and `namzu/extensions/list` rows gain `origins`.
+
+  Desktop manages plugins and extensions in one place: an Extensions chip, a kind tag on each row, real state words for an extension, and the old Extensions link opens Plugins on that chip.
+
+- 50c2c2d: The Plugins page lines up: the title has a more menu on its line, the search takes the free width beside one segmented control, the filter and Add, and each row shows its badge, a dot and its source under the name.
+- 3493f43: A message sent into a running reply now shows above the answer to it, not at the end of the previous answer.
+- Updated dependencies [de7fc94]
+- Updated dependencies [e0364d0]
+  - @namzu/sdk@79.0.0
+  - @namzu/computer-use@4.10.0
+
 ## 0.8.44
 
 ### Patch Changes

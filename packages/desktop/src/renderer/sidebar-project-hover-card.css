@@ -1,0 +1,50 @@
+.project-hover-card {
+	display: flex;
+	width: 248px;
+	max-width: 100%;
+	flex-direction: column;
+	gap: 6px;
+	padding: 12px 14px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.project-hover-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.project-hover-card-folder {
+	width: 16px;
+	height: 16px;
+	flex: none;
+	color: var(--muted-foreground);
+}
+.project-hover-card-name {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	font-weight: var(--weight-strong);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.project-hover-card-pin {
+	flex: none;
+	color: var(--muted-foreground);
+}
+.project-hover-card-pin[data-pinned] {
+	color: var(--foreground);
+}
+.project-hover-card-chats,
+.project-hover-card-path {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.project-hover-card-path {
+	overflow-wrap: anywhere;
+}
+.project-hover-card-edit {
+	align-self: flex-start;
+	margin-top: 4px;
+}

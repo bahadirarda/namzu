@@ -65,6 +65,7 @@
       "namzu/pals/communication/subscriptions/disable"
     ],
     "sideChat": ["namzu/side-chat/ask", "namzu/side-chat/cancel"],
+    "projectFolders": ["namzu/project/folders"],
     "conversationActions": [
       "namzu/conversations/rename",
       "namzu/conversations/fork",
@@ -543,7 +544,7 @@
         "mirroredBy": "packages/desktop/src/shared/usage-protocol.ts",
         "digests": {
           "USAGE_NOTIFICATION": "c1e4e536e59f9e2e",
-          "UsageNotification": "a78471a555997e96"
+          "UsageNotification": "a418a247c2191256"
         },
         "names": [
           "USAGE_NOTIFICATION",

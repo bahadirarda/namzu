@@ -1,0 +1,186 @@
+.dialog-popup.project-settings {
+	display: grid;
+	grid-template-columns: 11rem minmax(0, 1fr);
+	width: min(52rem, 100%);
+	height: min(40rem, calc(100vh - 2 * var(--dialog-padding)));
+	padding: 0;
+	overflow: hidden;
+}
+.project-settings-nav {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: var(--dialog-padding);
+	border-right: 1px solid var(--border);
+	overflow-y: auto;
+}
+.project-settings-title {
+	margin: 0 0 var(--dialog-gap);
+	font-size: var(--text-reading);
+	font-weight: var(--weight-strong);
+}
+.project-settings-nav-item {
+	padding: 6px 10px;
+	border: 0;
+	border-radius: var(--dialog-button-radius);
+	background: none;
+	color: var(--muted-foreground);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.project-settings-nav-item:hover {
+	background: var(--accent);
+}
+.project-settings-nav-item[data-active] {
+	background: var(--accent);
+	color: var(--foreground);
+	font-weight: var(--weight-strong);
+}
+.project-settings-body {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	padding: var(--dialog-padding);
+	overflow-y: auto;
+}
+.project-settings-heading {
+	margin: 0 0 var(--dialog-gap);
+	font-size: var(--text-reading);
+	font-weight: var(--weight-strong);
+}
+.project-settings-group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 14px 0;
+	border-top: 1px solid var(--border);
+}
+.project-settings-group:first-of-type {
+	border-top: 0;
+}
+.project-settings-group > h3 {
+	margin: 0;
+	font-size: var(--text-interface);
+	font-weight: var(--weight-strong);
+}
+.project-settings-group > p {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+}
+.project-settings-line {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.project-settings-line > :first-child {
+	min-width: 0;
+}
+.project-settings-name-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.project-settings-name-row > input {
+	flex: 1;
+	min-width: 0;
+}
+.project-settings-field {
+	width: 100%;
+	box-sizing: border-box;
+	min-height: 7rem;
+	resize: vertical;
+}
+.project-settings-count {
+	align-self: flex-end;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-variant-numeric: tabular-nums;
+}
+.project-icon-button {
+	display: inline-grid;
+	place-items: center;
+	width: 2.25rem;
+	height: 2.25rem;
+	border: 1px solid var(--border);
+	border-radius: var(--dialog-button-radius);
+	background: none;
+	cursor: pointer;
+}
+.project-icon-grid {
+	margin: 0 0 6px;
+	padding: 0;
+	border: 0;
+	display: grid;
+	grid-template-columns: repeat(5, 2rem);
+	gap: 4px;
+}
+.project-icon-grid button {
+	display: grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border: 1px solid transparent;
+	border-radius: var(--dialog-button-radius);
+	background: none;
+	color: inherit;
+	cursor: pointer;
+}
+.project-icon-grid button[aria-pressed="true"] {
+	border-color: var(--foreground);
+}
+.project-icon-swatch {
+	width: 0.9rem;
+	height: 0.9rem;
+	border-radius: 50%;
+	background: var(--project-icon-color, currentColor);
+}
+.project-memory-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--dialog-button-radius);
+}
+.project-memory-row > div {
+	min-width: 0;
+}
+.project-memory-row strong,
+.project-memory-row small {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.project-memory-row small {
+	color: var(--muted-foreground);
+}
+.project-memory-assist {
+	display: flex;
+	gap: 8px;
+	margin-top: auto;
+	padding-top: 14px;
+}
+.project-memory-assist > input {
+	flex: 1;
+	min-width: 0;
+}
+@media (max-width: 640px) {
+	.dialog-popup.project-settings {
+		grid-template-columns: 1fr;
+		grid-template-rows: auto minmax(0, 1fr);
+	}
+	.project-settings-nav {
+		flex-direction: row;
+		flex-wrap: wrap;
+		border-right: 0;
+		border-bottom: 1px solid var(--border);
+	}
+	.project-settings-title {
+		flex-basis: 100%;
+	}
+}

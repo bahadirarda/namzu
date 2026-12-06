@@ -77,8 +77,8 @@ flow("a project whose folder is gone is listed in the chooser, marked and not se
 	await w.app.evaluate((_e, folder) => {
 		globalThis.__e2eDialog.open = [folder];
 	}, other);
-	await w.page.getByRole("button", { name: "Add new project", exact: true }).last().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+	// With a project in the sidebar the header carries a folder button for this choice.
+	await w.page.getByRole("button", { name: "Use an existing folder" }).click();
 	const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
 	await consent
 		.getByRole("button", { name: "Trust this folder" })

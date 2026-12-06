@@ -8,7 +8,6 @@ import {
 	Ellipsis,
 	ExternalLink,
 	FolderOpen,
-	Image as PictureIcon,
 } from 'lucide-react'
 import type { MouseEvent, ReactNode } from 'react'
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -16,6 +15,7 @@ import { formatDecimalSize } from '../shared/format-size.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { DesktopApi, SessionOutputDetail } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
+import { FileTypeIcon } from './file-panel/file-icons.js'
 import { ActionTip } from './message-actions.js'
 import {
 	type ChipPlacement,
@@ -328,7 +328,7 @@ export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCar
 	const body = (
 		<>
 			<span className="output-card-icon" aria-hidden="true">
-				<PictureIcon />
+				<FileTypeIcon path={card.name} />
 			</span>
 			<span className="output-card-name">{card.name}</span>
 			<span className="output-card-state">{word}</span>

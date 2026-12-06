@@ -17,6 +17,7 @@ import type { PermissionMode } from '../../permissions/mode.js'
 
 import {
 	COMPUTER_USE_OFFER_FACT,
+	COMPUTER_USE_OFFER_FACT_DESKTOP,
 	DESKTOP_PREVIEW_FACT,
 	type EnvironmentFacts,
 	MONITOR_OFF_FACT,
@@ -321,6 +322,32 @@ describe('the computer use switch', () => {
 			expect(offered).toContain(COMPUTER_USE_OFFER_FACT)
 			expect(offered).toContain('/config computerUse.enabled on')
 			expect(composeEnvironmentPrompt(base, { stable })).not.toContain('computer_use tool')
+		}
+	})
+
+	it('says a deferred computer_use means the switch is on: load it, never advise turning it on', () => {
+		for (const stable of [false, true]) {
+			const text = composeEnvironmentPrompt({ ...base, computerUseOffer: true }, { stable })
+			expect(text).toContain('named under deferred_tools')
+			expect(text).toContain('load it with search_tools by exact name')
+			expect(text).toContain('It is off only when computer_use is in neither place')
+			// The advice to turn it on is only for the off case, named per host.
+			expect(text).toContain(
+				'in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal)',
+			)
+			expect(composeEnvironmentPrompt(base, { stable })).not.toContain('deferred_tools')
+		}
+	})
+
+	it('gives no /config advice in the desktop application', () => {
+		for (const stable of [false, true]) {
+			const text = composeEnvironmentPrompt(
+				{ ...base, host: 'desktop', computerUseOffer: true, computerUseFailure: 'x.' },
+				{ stable },
+			)
+			expect(text).toContain(COMPUTER_USE_OFFER_FACT_DESKTOP)
+			expect(text).toContain('named under deferred_tools')
+			expect(text).not.toContain('/config')
 		}
 	})
 

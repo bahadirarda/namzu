@@ -28,6 +28,43 @@ export interface UsageNotification {
 	readonly compaction?: 'started' | 'finished' | 'failed'
 	readonly tokensBefore?: number
 	readonly tokensAfter?: number
+	/**
+	 * What one finished turn used, sent once when the turn ends and only when the engine counted
+	 * tokens for it. `turnId` lets a host that records the figures count a turn once.
+	 */
+	readonly turnTokens?: TurnTokens
+}
+
+/** The tokens one turn used, split the way a usage page shows them. */
+export interface TurnTokens {
+	readonly turnId: string
+	/** Prompt tokens that were neither read from nor written to the cache. */
+	readonly input: number
+	readonly output: number
+	readonly cacheWrite: number
+	readonly cacheRead: number
+}
+
+/** Splits one turn's running usage into the four figures; undefined when nothing was counted. */
+export function turnTokensOf(turnId: string, usage: unknown): TurnTokens | undefined {
+	if (typeof usage !== 'object' || usage === null) return undefined
+	const u = usage as Record<string, unknown>
+	const prompt = finite(u.promptTokens) ? u.promptTokens : 0
+	const output = finite(u.completionTokens) ? u.completionTokens : 0
+	const cacheRead = finite(u.cachedTokens) ? u.cachedTokens : 0
+	const cacheWrite = finite(u.cacheWriteTokens) ? u.cacheWriteTokens : 0
+	// A driver that counts the cache inside the prompt says how much; one that leaves it out reports
+	// the whole prompt beside it, and its prompt count is already the fresh share.
+	const inPrompt = finite(u.cacheTokensInPrompt) ? u.cacheTokensInPrompt : 0
+	const full = finite(u.fullPromptTokens) ? u.fullPromptTokens : undefined
+	const input =
+		inPrompt > 0
+			? Math.max(0, prompt - inPrompt)
+			: full !== undefined && full > prompt
+				? prompt
+				: Math.max(0, prompt - cacheRead)
+	if (input + output + cacheRead + cacheWrite === 0) return undefined
+	return { turnId, input, output, cacheWrite, cacheRead }
 }
 
 export interface UsageFeedOptions {
@@ -48,7 +85,12 @@ export interface UsageFeed {
 type Writable<T> = { -readonly [K in keyof T]: T[K] }
 
 interface Pending {
-	snapshot: Omit<UsageNotification, 'sessionId' | 'compaction' | 'tokensBefore' | 'tokensAfter'>
+	snapshot: Omit<
+		UsageNotification,
+		'sessionId' | 'compaction' | 'tokensBefore' | 'tokensAfter' | 'turnTokens'
+	>
+	/** The running figures of the turn in progress; sent once, when the turn ends. */
+	turn?: TurnTokens
 	lastSentAt: number | undefined
 	cancel: (() => void) | undefined
 	dirty: boolean
@@ -135,6 +177,12 @@ export function createUsageFeed(options: UsageFeedOptions): UsageFeed {
 				event.type === 'turn_paused'
 			) {
 				// Each turn reports its own figures, so an idle conversation keeps no entry.
+				const finished = sessions.get(sessionId)?.turn
+				if (finished) {
+					const current = entry(sessionId)
+					current.turn = undefined
+					send(sessionId, current, { turnTokens: finished })
+				}
 				const pending = sessions.get(sessionId)
 				if (logPath !== undefined) {
 					const current = entry(sessionId)
@@ -169,6 +217,12 @@ export function createUsageFeed(options: UsageFeedOptions): UsageFeed {
 				const pending = entry(sessionId)
 				pending.ended = false
 				pending.savedRead = undefined
+				// A figure with no turn id could not be counted once; a later event with nothing counted keeps the last.
+				const turn =
+					typeof event.turnId === 'string' && event.turnId.length > 0
+						? turnTokensOf(event.turnId, event.usage)
+						: undefined
+				if (turn) pending.turn = turn
 				const snapshot: Writable<Pending['snapshot']> = { ...pending.snapshot }
 				if (finite(event.contextTokens)) snapshot.contextTokens = event.contextTokens
 				if (finite(event.contextWindowTokens) && event.contextWindowTokens > 0)
