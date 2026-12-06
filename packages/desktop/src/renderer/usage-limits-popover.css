@@ -104,13 +104,6 @@
 	outline: none;
 	box-shadow: var(--focus-ring);
 }
-.composer-limit-note {
-	margin: 4px 0 0;
-	color: var(--error-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-	text-align: right;
-}
 
 .limits-plan {
 	color: var(--muted-foreground);

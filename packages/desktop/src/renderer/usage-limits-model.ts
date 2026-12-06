@@ -134,11 +134,11 @@ export interface LimitSection {
 
 export interface UsageLimitsModel {
 	sections: LimitSection[]
-	/** The worst tone of anything measured: what the indicator ring turns. */
+	/** The worst tone of the conversation's provider (every provider when none is named): what the indicator ring turns. */
 	tone: LimitTone
-	/** The most-used measured fraction, or undefined when nothing is measured. */
+	/** The most-used measured fraction of that provider, or undefined when nothing is measured. */
 	worst?: number
-	/** One quiet line under the composer when something is critical, else undefined. */
+	/** When the conversation's provider is critical: the sentence for the ring's tooltip, else undefined. */
 	critical?: string
 }
 
@@ -275,7 +275,11 @@ export function usageLimitsModel(input: UsageLimitsInput): UsageLimitsModel {
 	let critical: string | undefined
 	const sections = providers.flatMap((notice): LimitSection[] => {
 		const rows = rowsFor(notice, input.now, budgets, input.timeZone)
+		// The indicator speaks for the conversation's own provider: another account's full window
+		// shows in the popover, but it must not paint this model's ring.
+		const counts = input.currentProvider === undefined || notice.provider === input.currentProvider
 		for (const row of rows) {
+			if (!counts) continue
 			if (row.shape === 'window' && row.stale) continue
 			tone = worseTone(tone, row.tone)
 			if (row.fraction !== undefined) worst = Math.max(worst ?? 0, row.fraction)

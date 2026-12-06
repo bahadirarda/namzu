@@ -111,12 +111,14 @@ test("the usage limits popover shows each row shape, turns the ring, and never d
 		});
 		await say(w, only(0.5));
 		await expect(indicator(w)).toHaveAttribute("data-context-ring", "normal", { timeout: T });
-		await expect(w.page.locator("[data-usage-critical]")).toHaveCount(0);
+		await expect(indicator(w)).not.toHaveAttribute("title", /.+/);
 		await say(w, only(0.8));
 		await expect(indicator(w)).toHaveAttribute("data-context-ring", "high", { timeout: T });
 		await say(w, only(0.96));
 		await expect(indicator(w)).toHaveAttribute("data-context-ring", "full", { timeout: T });
-		await expect(w.page.locator("[data-usage-critical]")).toContainText(/5-hour limit is at 96%, resets at/);
+		// No sentence under the footer; the ring's tooltip carries it.
+		await expect(w.page.locator("[data-usage-critical]")).toHaveCount(0);
+		await expect(indicator(w)).toHaveAttribute("title", /5-hour limit is at 96%, resets at/);
 		await expect(indicator(w)).toContainText("96%");
 		await shot(w, "limits-critical-note");
 		await say(w, only(0.1, { rejected: true }));

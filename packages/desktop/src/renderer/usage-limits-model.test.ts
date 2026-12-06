@@ -118,6 +118,36 @@ describe('the rows', () => {
 		const full = usageLimitsModel({ view: view(0.96), now: NOW, timeZone: ZONE })
 		expect(full.tone).toBe('full')
 		expect(full.critical).toBe('5-hour limit is at 96%, resets at 3:00 PM')
+		// Another provider's full window does not paint this conversation's ring; the popover still lists it.
+		const two: LimitsNotification = {
+			providers: [
+				...view(0.38).providers,
+				{
+					provider: 'openai',
+					label: 'OpenAI',
+					kind: 'sign-in',
+					windows: [{ label: 'Current week', usedFraction: 1, resetsAt: at(15) }],
+				},
+			],
+		}
+		const mine = usageLimitsModel({
+			view: two,
+			now: NOW,
+			timeZone: ZONE,
+			currentProvider: 'anthropic',
+		})
+		expect(mine.tone).toBe('normal')
+		expect(mine.worst).toBeCloseTo(0.38)
+		expect(mine.critical).toBeUndefined()
+		expect(mine.sections).toHaveLength(2)
+		const theirs = usageLimitsModel({
+			view: two,
+			now: NOW,
+			timeZone: ZONE,
+			currentProvider: 'openai',
+		})
+		expect(theirs.tone).toBe('full')
+		expect(theirs.critical).toBe('Current week is at 100%, resets at 3:00 PM')
 		// At 100% the window is used up: it never reads "Getting close".
 		const used = usageLimitsModel({ view: view(1), now: NOW, timeZone: ZONE })
 		expect(used.sections[0]?.rows[0]).toMatchObject({ percent: '100%', state: 'Limit reached' })
