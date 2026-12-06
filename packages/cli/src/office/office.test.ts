@@ -116,10 +116,10 @@ describe('a spreadsheet', () => {
 	})
 
 	it('reads a workbook another program wrote with an x: prefix on every element', async () => {
-		const lines = await readSheet(foreign('f1-osdk.xlsx'))
+		const lines = await readSheet(foreign('f1-prefixed.xlsx'))
 		expect(lines[0]).toBe('## Satışlar (4 rows, 4 columns)')
 		expect(lines).toContain('2\tÇay\t3\t12.5\t=B2*C2 (37.5)')
-		expect(await checkSheet(foreign('f1-osdk.xlsx'))).toMatch(/1 sheet, 3 formulas/)
+		expect(await checkSheet(foreign('f1-prefixed.xlsx'))).toMatch(/1 sheet, 3 formulas/)
 	})
 
 	it('reads the old binary format and OpenDocument spreadsheets', async () => {
@@ -155,7 +155,7 @@ describe('a spreadsheet', () => {
 
 	it('refuses to rewrite a prefixed workbook rather than fail with a stack', async () => {
 		const path = join(dir, 'prefixed.xlsx')
-		writeFileSync(path, readFileSync(foreign('f1-osdk.xlsx')))
+		writeFileSync(path, readFileSync(foreign('f1-prefixed.xlsx')))
 		await expect(setCell(path, 'A2', 'x')).rejects.toThrow(/cannot rewrite without losing parts/)
 	})
 

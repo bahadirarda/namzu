@@ -146,7 +146,7 @@ async function load(path: string): Promise<ExcelJS.Workbook> {
 	return wb
 }
 
-function read(path: string) {
+async function read(path: string) {
 	let bytes: Buffer
 	try {
 		bytes = readFileSync(path)
@@ -154,7 +154,7 @@ function read(path: string) {
 		throw new OfficeError(`The file ${path} was not found.`)
 	}
 	try {
-		return readSpreadsheet(bytes)
+		return await readSpreadsheet(bytes)
 	} catch (e) {
 		if (e instanceof SpreadsheetError) throw new OfficeError(`${path}: ${e.message}`)
 		throw e
@@ -169,7 +169,7 @@ function show(cell: SpreadsheetCell | undefined): string {
 }
 
 export async function readSheet(path: string): Promise<string[]> {
-	const book = read(path)
+	const book = await read(path)
 	const out: string[] = []
 	for (const sheet of book.sheets) {
 		out.push(`## ${sheet.name} (${sheet.rowCount} rows, ${sheet.columnCount} columns)`)
@@ -212,7 +212,7 @@ export async function checkSheet(path: string): Promise<string> {
 	if (!zip.file('xl/workbook.xml')) throw new OfficeError(`${path} is not a spreadsheet.`)
 	const bad = await brokenPart(zip)
 	if (bad) throw new OfficeError(`${path} is damaged: ${bad} does not parse.`)
-	const book = read(path)
+	const book = await read(path)
 	let formulas = 0
 	const problems: string[] = []
 	const names = new Set(book.sheets.map((s) => s.name))

@@ -131,8 +131,8 @@ describe('read of an Office document', () => {
 			'ppt/presentation.xml',
 			'<p:presentation><p:sldIdLst><p:sldId r:id="r1"/></p:sldIdLst>',
 		],
-	])('reads a %s whose tags are never closed without hanging', (extension, name, xml) => {
-		const result = readOfficeText(zip({ [name]: xml }), extension)
+	])('reads a %s whose tags are never closed without hanging', async (extension, name, xml) => {
+		const result = await readOfficeText(zip({ [name]: xml }), extension)
 		expect(result.ok === true || result.message.length > 0).toBe(true)
 	})
 
@@ -148,8 +148,8 @@ describe('read of an Office document', () => {
 		expect(result.data).toMatchObject({ office: true })
 	})
 
-	it('reads a macro-enabled Word file as text only', () => {
-		const result = readOfficeText(DOCX, '.docm')
+	it('reads a macro-enabled Word file as text only', async () => {
+		const result = await readOfficeText(DOCX, '.docm')
 		expect(result.ok && result.text).toContain('Quarterly report')
 	})
 
@@ -168,7 +168,7 @@ describe('read of an Office document', () => {
 		const spreadsheet = (name: string) =>
 			readFileSync(new URL(`../__fixtures__/spreadsheets/${name}`, import.meta.url))
 		const dir = dirWith({
-			'prefixed.xlsx': spreadsheet('f1-osdk.xlsx'),
+			'prefixed.xlsx': spreadsheet('f1-prefixed.xlsx'),
 			'old.xls': spreadsheet('f6.xls'),
 			'bare.xlsx': spreadsheet('f4b-formulas-nocache.xlsx'),
 		})
@@ -182,13 +182,13 @@ describe('read of an Office document', () => {
 		expect(bare.output).toContain('worked out here')
 	})
 
-	it('says plainly when a workbook cannot be read', () => {
-		const result = readOfficeText(Buffer.from('PK\u0003\u0004 not really a package'), '.xlsx')
+	it('says plainly when a workbook cannot be read', async () => {
+		const result = await readOfficeText(Buffer.from('PK\u0003\u0004 not really a package'), '.xlsx')
 		expect(result.ok).toBe(false)
 	})
 
-	it('shows the first 200 rows of a sheet and says how many there are', () => {
-		const result = readOfficeText(XLSX(500), '.xlsx')
+	it('shows the first 200 rows of a sheet and says how many there are', async () => {
+		const result = await readOfficeText(XLSX(500), '.xlsx')
 		expect(result.ok).toBe(true)
 		const text = result.ok ? result.text : ''
 		expect(text).toContain('500 non-empty rows')
@@ -196,8 +196,8 @@ describe('read of an Office document', () => {
 		expect(text.split('\n').filter((line) => line.startsWith('Alpha')).length).toBe(199)
 	})
 
-	it('reads slides in presentation order, with notes and without the slide number', () => {
-		const result = readOfficeText(PPTX, '.pptx')
+	it('reads slides in presentation order, with notes and without the slide number', async () => {
+		const result = await readOfficeText(PPTX, '.pptx')
 		expect(result.ok).toBe(true)
 		const text = result.ok ? result.text : ''
 		expect(text.indexOf('## Slide 1\nOpening')).toBeGreaterThanOrEqual(0)
@@ -206,21 +206,21 @@ describe('read of an Office document', () => {
 		expect(text).not.toContain('\n2\n')
 	})
 
-	it('reads OpenDocument text', () => {
-		const result = readOfficeText(ODT, '.odt')
+	it('reads OpenDocument text', async () => {
+		const result = await readOfficeText(ODT, '.odt')
 		expect(result.ok && result.text).toBe('## Title\nHello  there')
 	})
 
-	it('refuses a package that expands past its declared size', () => {
+	it('refuses a package that expands past its declared size', async () => {
 		const bomb = zip({ 'word/document.xml': 'a'.repeat(200_000) }, { declaredSize: 10 })
-		const result = readOfficeText(bomb, '.docx')
+		const result = await readOfficeText(bomb, '.docx')
 		expect(result.ok).toBe(false)
 		expect(result.ok ? '' : result.message).toContain('damaged or larger than it declares')
 	})
 
-	it('refuses a package that declares an entry beyond the size cap', () => {
+	it('refuses a package that declares an entry beyond the size cap', async () => {
 		const bomb = zip({ 'word/document.xml': 'x' }, { declaredSize: 0x7fffffff })
-		const result = readOfficeText(bomb, '.docx')
+		const result = await readOfficeText(bomb, '.docx')
 		expect(result.ok).toBe(false)
 		expect(result.ok ? '' : result.message).toContain('expands to')
 	})

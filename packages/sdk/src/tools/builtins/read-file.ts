@@ -384,7 +384,7 @@ async function readMediaFile(
 		}
 	}
 	if (kind === 'office') {
-		const office = readOfficeText(buffer, extname(path))
+		const office = await readOfficeText(buffer, extname(path))
 		if (!office.ok) return mediaFailure(path, buffer.length, office.message, sandboxed)
 		if (office.text.trim() === '')
 			return {

@@ -273,8 +273,11 @@ function cellText(cell: { value: unknown; computed?: boolean }): string {
 	return cell.computed && text !== '' ? `${text}*` : text
 }
 
-function xlsxText(bytes: Buffer): string {
-	const book = readSpreadsheet(bytes, { maxRows: XLSX_MAX_ROWS * 50, maxColumns: XLSX_MAX_COLUMNS })
+async function xlsxText(bytes: Buffer): Promise<string> {
+	const book = await readSpreadsheet(bytes, {
+		maxRows: XLSX_MAX_ROWS * 50,
+		maxColumns: XLSX_MAX_COLUMNS,
+	})
 	const sections: string[] = []
 	let computedAny = false
 	for (const sheet of book.sheets) {
@@ -396,13 +399,13 @@ function odtText(zip: Zip): string {
  * package that is not a zip, is damaged or expands past the caps comes back as
  * a message.
  */
-export function readOfficeText(bytes: Buffer, extension: string): OfficeRead {
+export async function readOfficeText(bytes: Buffer, extension: string): Promise<OfficeRead> {
 	const ext = extension.toLowerCase()
 	try {
 		if (ext === '.xlsx' || ext === '.xlsm' || ext === '.xls' || ext === '.ods') {
 			return {
 				ok: true,
-				text: xlsxText(bytes),
+				text: await xlsxText(bytes),
 				format: ext === '.ods' ? 'OpenDocument spreadsheet' : 'Excel workbook',
 			}
 		}

@@ -1,6 +1,28 @@
-import * as XLSX from '@e965/xlsx'
-import * as formulajs from '@formulajs/formulajs'
-import FormulaParser from 'fast-formula-parser'
+import type * as XlsxTypes from '@e965/xlsx'
+import type FormulaParserType from 'fast-formula-parser'
+
+/**
+ * The three libraries below weigh about 70 ms and 15 MB to load, and most sessions never open a
+ * spreadsheet, so they are loaded on the first read, not when the SDK is imported.
+ */
+let XLSX: typeof XlsxTypes
+let FormulaParser: typeof FormulaParserType
+let formulajs: Record<string, unknown>
+
+async function loadReader(): Promise<void> {
+	if (XLSX) return
+	XLSX = await import('@e965/xlsx')
+}
+
+async function loadFormulas(): Promise<void> {
+	if (FormulaParser) return
+	const [parser, library] = await Promise.all([
+		import('fast-formula-parser'),
+		import('@formulajs/formulajs'),
+	])
+	FormulaParser = (parser as unknown as { default: typeof FormulaParserType }).default
+	formulajs = library as unknown as Record<string, unknown>
+}
 
 /**
  * One reader for every spreadsheet the product opens (Excel, OpenDocument, the old binary
@@ -120,7 +142,7 @@ function checkPackage(bytes: Uint8Array): void {
 	}
 }
 
-type RawCell = XLSX.CellObject
+type RawCell = XlsxTypes.CellObject
 
 function plainError(e: unknown): string {
 	const message = e instanceof Error ? e.message : String(e)
@@ -197,17 +219,17 @@ class Computer {
 	private readonly cache = new Map<string, unknown>()
 	private readonly busy = new Set<string>()
 	private count = 0
-	private readonly parser: FormulaParser
+	private readonly parser: FormulaParserType
 	private readonly names = new Map<string, string>()
 
-	constructor(private readonly book: XLSX.WorkBook) {
+	constructor(private readonly book: XlsxTypes.WorkBook) {
 		for (const name of book.Workbook?.Names ?? []) {
 			if (name.Name && name.Ref) this.names.set(name.Name.toLowerCase(), name.Ref)
 		}
 		const base = new FormulaParser({ onCell: () => null, onRange: () => [[]] })
 		const supported = new Set(base.supportedFunctions())
 		const functions: Record<string, (...args: unknown[]) => unknown> = {}
-		const library = formulajs as unknown as Record<string, unknown>
+		const library = formulajs
 		for (const key of Object.keys(library)) {
 			const fn = library[key]
 			if (typeof fn !== 'function' || supported.has(key) || !/^[A-Z][A-Z0-9.]*$/.test(key)) continue
@@ -252,7 +274,7 @@ class Computer {
 		return { sheet, from: cell, to: { sheet, row: to.r + 1, col: to.c + 1 } }
 	}
 
-	private sheetNamed(name: string | undefined): XLSX.WorkSheet | undefined {
+	private sheetNamed(name: string | undefined): XlsxTypes.WorkSheet | undefined {
 		if (name === undefined) return undefined
 		const lower = name.toLowerCase()
 		const at = this.book.SheetNames.findIndex((n) => n.toLowerCase() === lower)
@@ -324,7 +346,7 @@ function normalise(result: unknown): unknown {
 }
 
 function toCell(
-	computer: Computer,
+	computer: Pick<Computer, 'compute'>,
 	sheetName: string,
 	address: string,
 	raw: RawCell,
@@ -392,12 +414,13 @@ function formatComputed(value: unknown, format: string | undefined): string {
 }
 
 /** Read a workbook from its bytes: `.xlsx`, `.xlsm`, `.xls`, `.ods` and the like. */
-export function readSpreadsheet(
+export async function readSpreadsheet(
 	bytes: Uint8Array,
 	options: ReadSpreadsheetOptions = {},
-): Spreadsheet {
+): Promise<Spreadsheet> {
 	checkPackage(bytes)
-	let book: XLSX.WorkBook
+	await loadReader()
+	let book: XlsxTypes.WorkBook
 	try {
 		book = XLSX.read(bytes, {
 			type: 'buffer',
@@ -415,7 +438,26 @@ export function readSpreadsheet(
 	if (book.SheetNames.length === 0) {
 		throw new SpreadsheetError('The file has no sheets.')
 	}
-	const computer = new Computer(book)
+	// The formula engine is only loaded for a file that holds a formula without its value.
+	const needsEngine = book.SheetNames.some((n) => {
+		const ws = book.Sheets[n]
+		return (
+			ws !== undefined &&
+			Object.keys(ws).some((k) => {
+				if (k.startsWith('!')) return false
+				const raw = ws[k] as RawCell
+				return Boolean(raw.f) && (raw.t === 'z' || raw.v === undefined)
+			})
+		)
+	})
+	if (needsEngine) await loadFormulas()
+	let engine: Computer | undefined
+	const computer = {
+		compute: (...args: Parameters<Computer['compute']>) => {
+			engine ??= new Computer(book)
+			return engine.compute(...args)
+		},
+	}
 	const maxRows = options.maxRows ?? Number.POSITIVE_INFINITY
 	const maxColumns = options.maxColumns ?? Number.POSITIVE_INFINITY
 	const hiddenByName = new Map(
