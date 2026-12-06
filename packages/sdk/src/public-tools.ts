@@ -74,6 +74,7 @@ export {
 	findCommandShell,
 	findCommandShellForDialect,
 	findGitBash,
+	findGitSh,
 	findScriptShell,
 	defaultScriptShellName,
 	hostDefaultScriptShellName,
