@@ -9,6 +9,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { type ServiceContext, installService } from './index.js'
 import { readManifest, writeManifest } from './manifest.js'
+import { xmlText } from './quote.js'
 import { isPowerShellTaskAction } from './windows-task.js'
 
 export interface LauncherMigration {
@@ -47,6 +48,12 @@ export async function migrateLegacyWindowsTask(ctx: ServiceContext): Promise<Lau
 		'/XML',
 	])
 	if (queried.code !== 0 || !isPowerShellTaskAction(queried.stdout)) return { status: 'none' }
+	// The program the manifest pinned must be the app, not a plain Node: the launcher switch is the app's.
+	if (/(^|[\\/])node(\.exe)?$/i.test(manifest.nodePath)) return { status: 'none' }
+	// Task names are per user, not per home: only a task whose description names this home is ours to
+	// replace. A task another home registered under the same name is left alone.
+	const owner = `NAMZU_HOME=${xmlText(manifest.namzuHome)}</Description>`.toLowerCase()
+	if (!queried.stdout.toLowerCase().includes(owner)) return { status: 'none' }
 	record(ctx, `task ${manifest.name} runs the old PowerShell launch; registering the launcher form`)
 	try {
 		const result = await installService(ctx, {

@@ -33,7 +33,7 @@ const npm = {
 }
 const legacyXml = taskXml({
 	userId: 'PC\\Arda',
-	description: 'x',
+	description: `namzu scheduler for NAMZU_HOME=${app.namzuHome}`,
 	command: `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
 	args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', 'AAAA'],
 })
@@ -125,6 +125,33 @@ describe('migration of an old task', () => {
 		expect(xml).not.toMatch(/powershell/i)
 		expect(readManifest(sb.paths)?.installedAt).toBe('2026-12-01T00:00:00.000Z')
 		expect(existsSync(join(sb.paths.daemon, 'launcher-migration.log'))).toBe(true)
+	})
+
+	it('leaves a task another home registered under the same name alone', async () => {
+		seed()
+		const other = legacyXml.replace(app.namzuHome, 'C:\\Users\\Someone\\.namzu')
+		const r = runner(other)
+		const result = await migrateLegacyWindowsTask({
+			paths: sb.paths,
+			run: r.run,
+			env: { SystemRoot: root },
+			version: '1',
+		})
+		expect(result.status).toBe('none')
+		expect(r.calls.some((c) => c[1] === '/Create')).toBe(false)
+	})
+
+	it('leaves a manifest that pinned a plain Node alone', async () => {
+		writeManifest(sb.paths, { ...seed(), nodePath: npm.node })
+		const r = runner(legacyXml)
+		const result = await migrateLegacyWindowsTask({
+			paths: sb.paths,
+			run: r.run,
+			env: { SystemRoot: root },
+			version: '1',
+		})
+		expect(result.status).toBe('none')
+		expect(r.calls.some((c) => c[1] === '/Create')).toBe(false)
 	})
 
 	it('leaves a current task alone', async () => {

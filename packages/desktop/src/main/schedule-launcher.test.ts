@@ -26,9 +26,18 @@ describe('schedule launcher switch', () => {
 	it('refuses a launch without a home or with a dangling value', () => {
 		expect(parseScheduleLaunch([exe, '--schedule-daemon']).kind).toBe('invalid')
 		expect(parseScheduleLaunch([exe, '--schedule-daemon', '--home']).kind).toBe('invalid')
-		expect(parseScheduleLaunch([exe, '--schedule-daemon', '--home', 'h', '--cli']).kind).toBe(
+		expect(parseScheduleLaunch([exe, '--schedule-daemon', '--home', 'C:\\h', '--cli']).kind).toBe(
 			'invalid',
 		)
+	})
+
+	it('refuses a CLI entry that is not an absolute bin.js and a relative home', () => {
+		const home = 'C:\\Users\\x\\.namzu'
+		for (const cli of ['C:\\tmp\\evil.js', 'bin.js', '..\\bin.js', 'C:\\a\\bin.js.exe'])
+			expect(
+				parseScheduleLaunch([exe, '--schedule-daemon', '--cli', cli, '--home', home]).kind,
+			).toBe('invalid')
+		expect(parseScheduleLaunch([exe, '--schedule-daemon', '--home', 'rel']).kind).toBe('invalid')
 	})
 
 	it('runs the app itself as Node on the CLI entry, with no shell', () => {

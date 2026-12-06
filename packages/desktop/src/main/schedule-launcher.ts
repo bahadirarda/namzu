@@ -8,6 +8,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { posix, win32 } from 'node:path'
 
 export const SCHEDULE_DAEMON_FLAG = '--schedule-daemon'
 /** The exit code for a launch the switch cannot make sense of (a usage error). */
@@ -17,6 +18,10 @@ export type ScheduleLaunch =
 	| { readonly kind: 'none' }
 	| { readonly kind: 'invalid'; readonly reason: string }
 	| { readonly kind: 'daemon'; readonly home: string; readonly cli?: string }
+
+const isAbsolutePath = (value: string): boolean =>
+	win32.isAbsolute(value) || posix.isAbsolute(value)
+const baseName = (value: string): string => win32.basename(value)
 
 /** Reads `--name value` and `--name=value`; the last one wins. */
 function optionValue(args: readonly string[], name: string): string | undefined | null {
@@ -40,8 +45,12 @@ export function parseScheduleLaunch(argv: readonly string[]): ScheduleLaunch {
 	const home = optionValue(args, '--home')
 	if (home === undefined || home === null || home === '')
 		return { kind: 'invalid', reason: '--home <folder> is required' }
+	if (!isAbsolutePath(home)) return { kind: 'invalid', reason: '--home must be an absolute path' }
 	const cli = optionValue(args, '--cli')
 	if (cli === null || cli === '') return { kind: 'invalid', reason: '--cli needs a path' }
+	// Only a CLI entry file named bin.js is ever started: the switch is not a way to run any script.
+	if (cli !== undefined && (!isAbsolutePath(cli) || !/^bin\.js$/i.test(baseName(cli))))
+		return { kind: 'invalid', reason: '--cli must be the absolute path of a bin.js' }
 	return { kind: 'daemon', home, ...(cli !== undefined ? { cli } : {}) }
 }
 
