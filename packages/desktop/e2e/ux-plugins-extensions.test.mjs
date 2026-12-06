@@ -193,7 +193,9 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 	// An extension that a plugin carries says so where it is removed; its screen still opens in Settings.
 	await settings(w).getByRole("button", { name: "Manage plugins" }).click();
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
-	await rowOf(w, "suite-pack").getByRole("button", { name: /what suite-pack includes/ }).click();
+	// The Included list may still be open from earlier on this page; open it only when it is not.
+	const included = rowOf(w, "suite-pack").getByRole("list", { name: "Included in suite-pack" });
+	if (!(await included.isVisible())) await rowOf(w, "suite-pack").getByRole("button", { name: /what suite-pack includes/ }).click();
 	await page(w).getByRole("button", { name: "Open the extension Carried Recorder", exact: true }).click();
 	await expect(settings(w).getByText("Part of the plugin suite-pack@local-uploads").or(settings(w).getByText(/Part of the plugin suite-pack/))).toBeVisible({ timeout: T });
 	await settings(w).getByRole("button", { name: "Back to Plugins" }).click();
