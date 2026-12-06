@@ -73,7 +73,7 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 	const offered = await nav.getByRole("button").evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()));
 	assert.deepEqual(
 		offered.sort(),
-		["Customize", "Extensions", "New conversation", "Scheduled", "Search conversations", "Settings"].sort(),
+		["Customize", "Extensions", "New conversation", "Scheduled", "Search", "Settings"].sort(),
 		"the rail offers New conversation, search, Extensions, Scheduled, Customize and Settings only",
 	);
 	await shot(w, "rail");
@@ -326,7 +326,7 @@ flow(
 		await w.page.keyboard.press("Control+n");
 		await send(w, "Check the header wraps");
 		await expect(w.page.getByText("The header now wraps")).toBeVisible({ timeout: T });
-		await w.page.getByRole("button", { name: "Search conversations" }).click();
+		await w.page.getByRole("button", { name: "Search", exact: true }).click();
 		await w.page.keyboard.type("qty");
 		const hit = w.page.locator("[data-command-id^='conversation:']");
 		await expect(hit).toHaveCount(1, { timeout: T });

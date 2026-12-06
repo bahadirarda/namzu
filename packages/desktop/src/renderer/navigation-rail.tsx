@@ -17,6 +17,7 @@ import {
 	SquarePenIcon,
 } from './icons.js'
 import { scheduleMark, useSchedule } from './schedule-store.js'
+import { searchShortcutLabel } from './search-shortcut.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { updateAnnouncement, updateBadge } from './update-model.js'
@@ -63,8 +64,8 @@ export function NavigationRail({
 				<div className="rail-stack rail-stack-top">
 					<RailButton
 						control="search"
-						label="Search conversations"
-						tooltip="Search conversations"
+						label="Search"
+						tooltip={<SearchTooltip shortcuts={shortcuts} />}
 						onClick={onSearch}
 					>
 						<SearchIcon />
@@ -197,6 +198,17 @@ export function ScheduledSidebarRow({ active, onClick }: { active: boolean; onCl
 			<span className="sidebar-scheduled-name">Scheduled</span>
 			{mark && <span className="scheduled-attention-dot" data-schedule-mark aria-hidden="true" />}
 		</button>
+	)
+}
+
+/** Two lines: the name, then the keys that open it. */
+function SearchTooltip({ shortcuts }: { shortcuts?: CommandShortcuts }) {
+	const keys = searchShortcutLabel(shortcuts)
+	return (
+		<span className="rail-tooltip-lines">
+			<span>Search</span>
+			{keys && <span className="rail-tooltip-keys">{keys}</span>}
+		</span>
 	)
 }
 
@@ -353,7 +365,7 @@ function RailButton({
 		| 'customize'
 		| 'scheduled'
 	label: string
-	tooltip?: string
+	tooltip?: ReactNode
 	side?: 'right' | 'top'
 	active?: boolean
 	/** Draws the label beside the icon (the open sidebar's Scheduled row), not only as the name. */
