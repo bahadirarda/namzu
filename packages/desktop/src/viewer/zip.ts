@@ -35,6 +35,14 @@ export async function openZip(bytes: ArrayBuffer | Uint8Array): Promise<JSZip> {
 	return zip
 }
 
+/** Refuses a package that holds any one part larger than `limit` once unpacked, before a reader opens it. */
+export function assertPartsFit(zip: JSZip, limit: number): void {
+	zip.forEach((_path, entry) => {
+		if (declaredSize(entry) > limit)
+			throw new ViewerRefusal('A part of this file is too large to show here.')
+	})
+}
+
 async function entryOf(
 	zip: JSZip,
 	name: string,

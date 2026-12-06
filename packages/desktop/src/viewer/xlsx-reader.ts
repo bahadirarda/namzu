@@ -1,63 +1,22 @@
-import { MAX_COLUMNS, MAX_ROWS, type Sheet, type Workbook } from './table-model.js'
 import {
-	type XmlParser,
-	all,
-	attr,
-	browserParser,
-	child,
-	children,
-	localName,
-	prefixedAttr,
-} from './xml.js'
-import { ViewerRefusal, openZip, readText, resolvePart } from './zip.js'
+	type Book,
+	type GridBorderSide,
+	type GridCell,
+	type GridSheet,
+	type GridStyle,
+	MAX_CELLS,
+	MAX_COLUMNS,
+	MAX_ROWS,
+	type SheetCut,
+	emptySheet,
+	emptyWorkbook,
+} from './sheet-data.js'
+import { type XmlParser, all, attr, browserParser, child, children, prefixedAttr } from './xml.js'
+import { ViewerRefusal, assertPartsFit, openZip, readText, resolvePart } from './zip.js'
 
-/** Sheet XML past this size is not parsed; a page must not stall on one file. */
-const MAX_SHEET_XML = 20 * 1024 * 1024
-const MAX_SHEETS = 40
-
-const BUILT_IN_DATES = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47])
-
-function textOf(element: Element | undefined): string {
-	if (!element) return ''
-	let out = ''
-	for (const part of children(element)) {
-		const name = localName(part)
-		if (name === 't') out += part.textContent ?? ''
-		else if (name === 'r') out += textOf(part)
-	}
-	return out
-}
-
-function isDateFormat(code: string): boolean {
-	// Quoted text and bracketed parts (colours, conditions, locales) are not date letters.
-	const bare = code
-		.replace(/"[^"]*"/g, '')
-		.replace(/\[[^\]]*\]/g, '')
-		.replace(/\\./g, '')
-	return /[ymdhs]/i.test(bare) && !/^general$/i.test(bare)
-}
-
-function serialToDate(serial: number, system1904: boolean): string | undefined {
-	if (!Number.isFinite(serial) || serial < 0 || serial > 2_958_465) return undefined
-	const whole = Math.floor(serial)
-	// 1900 system: day 60 is the nonexistent 29 February 1900; before it the count is one day later.
-	const epoch = system1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30)
-	const adjust = !system1904 && whole < 60 ? 1 : 0
-	const date = new Date(epoch + (whole + adjust) * 86_400_000)
-	const day = date.toISOString().slice(0, 10)
-	const fraction = serial - whole
-	if (fraction === 0) return day
-	const seconds = Math.round(fraction * 86_400)
-	const hh = String(Math.floor(seconds / 3600) % 24).padStart(2, '0')
-	const mm = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')
-	return whole === 0 ? `${hh}:${mm}` : `${day} ${hh}:${mm}`
-}
-
-function plainNumber(value: string): string {
-	const n = Number(value)
-	if (!Number.isFinite(n)) return value
-	return String(Number.parseFloat(n.toPrecision(15)))
-}
+/** A part past this size once unpacked is refused; a page must not stall on one file. */
+const MAX_PART_BYTES = 64 * 1024 * 1024
+const MAX_SHEETS = 60
 
 /** 'B3' -> { column: 1, row: 2 } */
 export function cellRef(ref: string): { column: number; row: number } | undefined {
@@ -69,38 +28,287 @@ export function cellRef(ref: string): { column: number; row: number } | undefine
 	return { column: column - 1, row: Number(match[2]) - 1 }
 }
 
-interface Styles {
-	dates: Set<number>
-	percents: Set<number>
-}
+// --- colours -----------------------------------------------------------------------------
 
-function readStyles(doc: Document | undefined): Styles {
-	const dates = new Set<number>()
-	const percents = new Set<number>()
-	if (!doc) return { dates, percents }
-	const custom = new Map<number, string>()
-	for (const fmt of all(doc, 'numFmt')) {
-		const id = Number(attr(fmt, 'numFmtId'))
-		const code = attr(fmt, 'formatCode')
-		if (Number.isFinite(id) && code !== undefined) custom.set(id, code)
+const INDEXED = ['000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF']
+const THEME_ORDER = [
+	'lt1',
+	'dk1',
+	'lt2',
+	'dk2',
+	'accent1',
+	'accent2',
+	'accent3',
+	'accent4',
+	'accent5',
+	'accent6',
+	'hlink',
+	'folHlink',
+]
+
+/** Applies a spreadsheet tint (-1 darkest, 1 lightest) to a six-digit colour. */
+function tinted(hex: string, tint: number): string {
+	if (!tint) return hex
+	const r = Number.parseInt(hex.slice(0, 2), 16) / 255
+	const g = Number.parseInt(hex.slice(2, 4), 16) / 255
+	const b = Number.parseInt(hex.slice(4, 6), 16) / 255
+	const max = Math.max(r, g, b)
+	const min = Math.min(r, g, b)
+	let h = 0
+	let s = 0
+	let l = (max + min) / 2
+	if (max !== min) {
+		const d = max - min
+		s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+		if (max === r) h = (g - b) / d + (g < b ? 6 : 0)
+		else if (max === g) h = (b - r) / d + 2
+		else h = (r - g) / d + 4
+		h /= 6
 	}
-	const group = all(doc, 'cellXfs')[0]
-	const xfs = group ? children(group, 'xf') : []
-	xfs.forEach((xf, index) => {
-		const id = Number(attr(xf, 'numFmtId') ?? 0)
-		const code = custom.get(id)
-		if (code !== undefined ? isDateFormat(code) : BUILT_IN_DATES.has(id)) dates.add(index)
-		if (code !== undefined ? /%/.test(code) : id === 9 || id === 10) percents.add(index)
-	})
-	return { dates, percents }
+	l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint
+	const hue = (p: number, q: number, t: number) => {
+		let x = t
+		if (x < 0) x += 1
+		if (x > 1) x -= 1
+		if (x < 1 / 6) return p + (q - p) * 6 * x
+		if (x < 1 / 2) return q
+		if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6
+		return p
+	}
+	let out: [number, number, number]
+	if (s === 0) out = [l, l, l]
+	else {
+		const q = l < 0.5 ? l * (1 + s) : l + s - l * s
+		const p = 2 * l - q
+		out = [hue(p, q, h + 1 / 3), hue(p, q, h), hue(p, q, h - 1 / 3)]
+	}
+	return out
+		.map((v) =>
+			Math.round(Math.min(1, Math.max(0, v)) * 255)
+				.toString(16)
+				.padStart(2, '0'),
+		)
+		.join('')
+		.toUpperCase()
 }
 
-/** The sheets of a spreadsheet package as text, the first 1,000 rows and 50 columns of each. */
+/** The colours of the workbook's theme, in the order a spreadsheet numbers them. */
+function readTheme(doc: Document | undefined): string[] {
+	const out: string[] = []
+	if (!doc) return out
+	const scheme = all(doc, 'clrScheme')[0]
+	if (!scheme) return out
+	const byName = new Map<string, string>()
+	for (const slot of children(scheme)) {
+		const holder = children(slot)[0]
+		const value = attr(holder, 'val') ?? ''
+		const last = attr(holder, 'lastClr')
+		const hex = /^[0-9a-f]{6}$/i.test(value) ? value : last
+		if (hex && /^[0-9a-f]{6}$/i.test(hex))
+			byName.set(slot.localName || slot.tagName, hex.toUpperCase())
+	}
+	for (const name of THEME_ORDER) out.push(byName.get(name) ?? '')
+	return out
+}
+
+function colorOf(element: Element | undefined, theme: string[]): string | undefined {
+	if (!element) return undefined
+	const rgb = attr(element, 'rgb')
+	if (rgb && /^[0-9a-f]{6,8}$/i.test(rgb)) return `#${rgb.slice(-6).toUpperCase()}`
+	const themeIndex = attr(element, 'theme')
+	if (themeIndex !== undefined) {
+		const base = theme[Number(themeIndex)]
+		if (!base) return undefined
+		return `#${tinted(base, Number(attr(element, 'tint') ?? 0))}`
+	}
+	const indexed = Number(attr(element, 'indexed'))
+	// Only the first sixteen palette entries are told apart; the rest fall back to the theme's text.
+	if (Number.isInteger(indexed) && indexed >= 0 && indexed < 16) return `#${INDEXED[indexed % 8]}`
+	return undefined
+}
+
+// --- the styles of the workbook ----------------------------------------------------------
+
+const BORDER_STYLES: Record<string, number> = {
+	thin: 1,
+	hair: 2,
+	dotted: 3,
+	dashed: 4,
+	dashDot: 5,
+	dashDotDot: 6,
+	double: 7,
+	medium: 8,
+	mediumDashed: 9,
+	mediumDashDot: 10,
+	mediumDashDotDot: 11,
+	slantDashDot: 12,
+	thick: 13,
+}
+
+const on = (element: Element | undefined): boolean =>
+	element !== undefined && !/^(0|false)$/i.test(attr(element, 'val') ?? '1')
+
+/** One style per `cellXfs` entry, in the grid's terms. */
+function readCellStyles(doc: Document | undefined, theme: string[], dark: boolean): GridStyle[] {
+	if (!doc) return []
+	const group = (name: string) => {
+		const holder = all(doc, name)[0]
+		return holder ? children(holder) : []
+	}
+	const fonts = group('fonts')
+	const fills = group('fills')
+	const borders = group('borders')
+	const plainText = (hex: string | undefined) =>
+		hex === undefined || (dark && hex === '#000000') ? undefined : { rgb: hex }
+	const side = (element: Element | undefined): GridBorderSide | undefined => {
+		const kind = attr(element, 'style')
+		if (!element || !kind || !(kind in BORDER_STYLES)) return undefined
+		const hex = colorOf(child(element, 'color'), theme) ?? '#000000'
+		return {
+			s: BORDER_STYLES[kind] as number,
+			cl: { rgb: dark && hex === '#000000' ? '#9A9A9A' : hex },
+		}
+	}
+	const xfs = group('cellXfs')
+	return xfs.map((xf) => {
+		const style: GridStyle = {}
+		const font = fonts[Number(attr(xf, 'fontId') ?? 0)]
+		if (font) {
+			if (on(child(font, 'b'))) style.bl = 1
+			if (on(child(font, 'i'))) style.it = 1
+			const underline = child(font, 'u')
+			if (underline && attr(underline, 'val') !== 'none') style.ul = { s: 1 }
+			if (on(child(font, 'strike'))) style.st = { s: 1 }
+			const size = Number(attr(child(font, 'sz'), 'val'))
+			if (Number.isFinite(size) && size > 0 && size !== 11) style.fs = size
+			const color = plainText(colorOf(child(font, 'color'), theme))
+			if (color) style.cl = color
+		}
+		const fill = fills[Number(attr(xf, 'fillId') ?? 0)]
+		const pattern = child(fill, 'patternFill')
+		if (pattern && attr(pattern, 'patternType') === 'solid') {
+			const hex = colorOf(child(pattern, 'fgColor'), theme)
+			if (hex && !(dark && hex === '#FFFFFF')) style.bg = { rgb: hex }
+		}
+		const border = borders[Number(attr(xf, 'borderId') ?? 0)]
+		if (border) {
+			const bd: NonNullable<GridStyle['bd']> = {}
+			const l = side(child(border, 'left') ?? child(border, 'start'))
+			const r = side(child(border, 'right') ?? child(border, 'end'))
+			const t = side(child(border, 'top'))
+			const b = side(child(border, 'bottom'))
+			if (l) bd.l = l
+			if (r) bd.r = r
+			if (t) bd.t = t
+			if (b) bd.b = b
+			if (l || r || t || b) style.bd = bd
+		}
+		const alignment = child(xf, 'alignment')
+		if (alignment) {
+			const horizontal = attr(alignment, 'horizontal')
+			if (horizontal === 'left') style.ht = 1
+			else if (horizontal === 'center' || horizontal === 'centerContinuous') style.ht = 2
+			else if (horizontal === 'right') style.ht = 3
+			const vertical = attr(alignment, 'vertical')
+			if (vertical === 'top') style.vt = 1
+			else if (vertical === 'center') style.vt = 2
+			if (/^(1|true)$/i.test(attr(alignment, 'wrapText') ?? '')) style.tb = 3
+		}
+		return style
+	})
+}
+
+// --- what only the sheet's own XML says --------------------------------------------------
+
+interface SheetXml {
+	/** Style index of each cell, keyed row * 16384 + column. */
+	xf: Map<number, number>
+	rowInfo: Map<number, { h?: number; hd?: boolean }>
+	freeze?: { xSplit: number; ySplit: number }
+	gridlines: boolean
+	/** The last row and column the sheet names, counting those past the limits. */
+	rows: number
+	columns: number
+}
+
+const TAG = '(?:[\\w.-]+:)?'
+const CELL_TAG = new RegExp(`<${TAG}c\\s([^>]*)>`, 'g')
+const ROW_TAG = new RegExp(`<${TAG}row\\s([^>]*)>`, 'g')
+const PANE_TAG = new RegExp(`<${TAG}pane\\s([^>]*)>`)
+const VIEW_TAG = new RegExp(`<${TAG}sheetView\\s([^>]*)>`)
+
+const attrOf = (tag: string, name: string): string | undefined =>
+	new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(tag)?.[1]
+
+/**
+ * The parts a text reader does not give: the style index of each cell, row heights, the frozen
+ * panes. Found by local element name, so a workbook that writes `x:c` reads like one that writes `c`.
+ */
+function scanSheet(xml: string): SheetXml {
+	const out: SheetXml = {
+		xf: new Map(),
+		rowInfo: new Map(),
+		gridlines: true,
+		rows: 0,
+		columns: 0,
+	}
+	for (const match of xml.matchAll(ROW_TAG)) {
+		const tag = match[1] as string
+		const row = Number(attrOf(tag, 'r')) - 1
+		if (!(row >= 0)) continue
+		out.rows = Math.max(out.rows, row + 1)
+		if (row >= MAX_ROWS) continue
+		const height = Number(attrOf(tag, 'ht'))
+		const custom = /^(1|true)$/i.test(attrOf(tag, 'customHeight') ?? '')
+		const hidden = /^(1|true)$/i.test(attrOf(tag, 'hidden') ?? '')
+		if ((custom && height > 0) || hidden)
+			out.rowInfo.set(row, {
+				...(custom && height > 0 ? { h: Math.round((height * 4) / 3) } : {}),
+				...(hidden ? { hd: true } : {}),
+			})
+	}
+	for (const match of xml.matchAll(CELL_TAG)) {
+		const tag = match[1] as string
+		const where = cellRef(attrOf(tag, 'r') ?? '')
+		if (!where) continue
+		out.columns = Math.max(out.columns, where.column + 1)
+		const style = attrOf(tag, 's')
+		if (style === undefined || style === '0') continue
+		if (where.row >= MAX_ROWS || where.column >= MAX_COLUMNS) continue
+		out.xf.set(where.row * 16384 + where.column, Number(style))
+	}
+	const pane = PANE_TAG.exec(xml)?.[1]
+	if (pane && /^frozen/i.test(attrOf(pane, 'state') ?? '')) {
+		const xSplit = Math.floor(Number(attrOf(pane, 'xSplit') ?? 0)) || 0
+		const ySplit = Math.floor(Number(attrOf(pane, 'ySplit') ?? 0)) || 0
+		if (xSplit > 0 || ySplit > 0) out.freeze = { xSplit, ySplit }
+	}
+	const view = VIEW_TAG.exec(xml)?.[1]
+	if (view && /^(0|false)$/i.test(attrOf(view, 'showGridLines') ?? '')) out.gridlines = false
+	return out
+}
+
+// --- the workbook ------------------------------------------------------------------------
+
+export interface ReadOptions {
+	/** Dark surroundings: the workbook's own black text and white fill give way to the theme. */
+	dark?: boolean
+}
+
+function plainFormula(formula: string): string {
+	return `=${formula.replace(/_xl(?:fn|ws)\.(?:_xlws\.)?/g, '')}`
+}
+
+/** A workbook as the grid's data: values, formulas, the workbook's own styles, widths, merges, panes. */
 export async function readXlsx(
 	bytes: ArrayBuffer | Uint8Array,
 	parse: XmlParser = browserParser,
-): Promise<Workbook> {
+	options: ReadOptions = {},
+): Promise<Book> {
+	const dark = options.dark === true
+	// The package is measured before anything reads it: a small file that unpacks to a mountain stops here.
 	const zip = await openZip(bytes)
+	assertPartsFit(zip, MAX_PART_BYTES)
 	const workbookText = await readText(zip, 'xl/workbook.xml')
 	if (workbookText === undefined) throw new ViewerRefusal('This is not a spreadsheet.')
 	const workbook = parse(workbookText)
@@ -113,66 +321,155 @@ export async function readXlsx(
 			if (id && target) targets.set(id, resolvePart('xl', target))
 		}
 	}
-	const system1904 = /^(1|true)$/i.test(attr(all(workbook, 'workbookPr')[0], 'date1904') ?? '')
-	const sharedText = await readText(zip, 'xl/sharedStrings.xml')
-	const shared: string[] = sharedText ? all(parse(sharedText), 'si').map((si) => textOf(si)) : []
-	const stylesText = await readText(zip, 'xl/styles.xml')
-	const styles = readStyles(stylesText ? parse(stylesText) : undefined)
-
-	const sheets: Sheet[] = []
 	const listed = all(workbook, 'sheet').slice(0, MAX_SHEETS)
-	for (const [position, entry] of listed.entries()) {
-		const name = attr(entry, 'name') ?? `Sheet ${position + 1}`
-		const target =
-			targets.get(prefixedAttr(entry, 'id') ?? '') ?? `xl/worksheets/sheet${position + 1}.xml`
-		const xml = await readText(zip, target, MAX_SHEET_XML)
-		if (xml === undefined) {
-			sheets.push({ name, rows: [], rowCount: 0, columnCount: 0 })
-			continue
-		}
-		const rows: string[][] = []
-		let rowCount = 0
-		let columnCount = 0
-		let nextRow = 0
-		for (const row of all(parse(xml), 'row')) {
-			const rowIndex = (Number(attr(row, 'r')) || nextRow + 1) - 1
-			nextRow = rowIndex + 1
-			let nextColumn = 0
-			for (const cell of children(row, 'c')) {
-				const where = cellRef(attr(cell, 'r') ?? '')
-				const column = where ? where.column : nextColumn
-				nextColumn = column + 1
-				const type = attr(cell, 't')
-				const style = Number(attr(cell, 's') ?? 0)
-				const raw = child(cell, 'v')?.textContent ?? ''
-				let value = ''
-				if (type === 's') value = shared[Number(raw)] ?? ''
-				else if (type === 'inlineStr') value = textOf(child(cell, 'is'))
-				else if (type === 'b') value = raw === '1' ? 'TRUE' : 'FALSE'
-				else if (type === 'str' || type === 'e' || type === 'd') value = raw
-				else if (raw !== '') {
-					const n = Number(raw)
-					value =
-						styles.dates.has(style) && Number.isFinite(n)
-							? (serialToDate(n, system1904) ?? plainNumber(raw))
-							: styles.percents.has(style) && Number.isFinite(n)
-								? `${Number.parseFloat((n * 100).toPrecision(12))}%`
-								: plainNumber(raw)
-				}
-				if (value === '') continue
-				rowCount = Math.max(rowCount, rowIndex + 1)
-				columnCount = Math.max(columnCount, column + 1)
-				if (rowIndex < MAX_ROWS && column < MAX_COLUMNS) {
-					const line = rows[rowIndex] ?? []
-					while (line.length <= column) line.push('')
-					line[column] = value
-					rows[rowIndex] = line
-				}
-			}
-		}
-		for (let index = 0; index < Math.min(rowCount, MAX_ROWS); index += 1) rows[index] ??= []
-		sheets.push({ name, rows, rowCount, columnCount })
+	const themeText = await readText(zip, 'xl/theme/theme1.xml')
+	const theme = readTheme(themeText ? parse(themeText) : undefined)
+	const stylesText = await readText(zip, 'xl/styles.xml')
+	const cellStyles = readCellStyles(stylesText ? parse(stylesText) : undefined, theme, dark)
+
+	const XLSX = await import('@e965/xlsx')
+	let read: import('@e965/xlsx').WorkBook
+	try {
+		read = XLSX.read(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), {
+			type: 'array',
+			dense: true,
+			cellFormula: true,
+			cellNF: true,
+			cellText: true,
+			cellStyles: true,
+			cellHTML: false,
+			// Without stubs a formula that carries no stored result is dropped, and its cell shows empty.
+			sheetStubs: true,
+			sheetRows: MAX_ROWS,
+		})
+	} catch {
+		throw new ViewerRefusal('This spreadsheet could not be read.')
 	}
-	if (sheets.length === 0) throw new ViewerRefusal('This spreadsheet has no sheets.')
-	return { sheets }
+
+	const book = emptyWorkbook('Spreadsheet')
+	const cuts: SheetCut[] = []
+	const styleIds = new Map<string, string>()
+	let budget = MAX_CELLS
+	const styleFor = (xf: number, format: string | undefined): string | undefined => {
+		const base = cellStyles[xf]
+		const pattern = format && format !== 'General' && format !== '@' ? format : undefined
+		if (!pattern && (!base || Object.keys(base).length === 0)) return undefined
+		const key = `${xf}|${pattern ?? ''}`
+		let id = styleIds.get(key)
+		if (!id) {
+			id = `s${styleIds.size}`
+			styleIds.set(key, id)
+			book.styles[id] = { ...(base ?? {}), ...(pattern ? { n: { pattern } } : {}) }
+		}
+		return id
+	}
+
+	let position = -1
+	for (const name of read.SheetNames) {
+		position += 1
+		if (position >= MAX_SHEETS) break
+		if ((read.Workbook?.Sheets?.[position]?.Hidden ?? 0) > 0) continue
+		const ws = read.Sheets[name]
+		if (!ws) continue
+		const entry = listed[position]
+		const target = entry
+			? (targets.get(prefixedAttr(entry, 'id') ?? '') ?? `xl/worksheets/sheet${position + 1}.xml`)
+			: undefined
+		const xmlText = target ? await readText(zip, target, MAX_PART_BYTES) : undefined
+		const found = xmlText ? scanSheet(xmlText) : undefined
+		const id = `sheet-${position}`
+		const sheet: GridSheet = emptySheet(id, name)
+		const data = (ws['!data'] ?? []) as (import('@e965/xlsx').CellObject | undefined)[][]
+		const full = XLSX.utils.decode_range((ws['!fullref'] ?? ws['!ref'] ?? 'A1') as string)
+		// The sheet's own extents count the rows a limited read leaves out.
+		const realRows = Math.max(full.e.r + 1, found?.rows ?? 0)
+		const realColumns = Math.max(full.e.c + 1, found?.columns ?? 0)
+		let usedRows = 0
+		let usedColumns = 0
+		let cells = 0
+		let cut = realRows > MAX_ROWS || realColumns > MAX_COLUMNS
+		for (let r = 0; r < Math.min(data.length, MAX_ROWS); r += 1) {
+			const line = data[r]
+			if (!line) continue
+			for (let c = 0; c < Math.min(line.length, MAX_COLUMNS); c += 1) {
+				const raw = line[c]
+				const xf = found?.xf.get(r * 16384 + c) ?? 0
+				const out: GridCell = {}
+				if (raw) {
+					if (raw.f) out.f = plainFormula(String(raw.f))
+					if (raw.t === 'n' && typeof raw.v === 'number') {
+						out.v = raw.v
+						out.t = 2
+					} else if (raw.t === 'b') {
+						out.v = Boolean(raw.v)
+						out.t = 3
+					} else if (raw.t === 'e') {
+						out.v = String(raw.w ?? '#ERROR')
+						out.t = 1
+					} else if (raw.t === 's' || raw.t === 'd') {
+						const text = raw.t === 'd' ? String(raw.w ?? raw.v ?? '') : String(raw.v ?? '')
+						if (text !== '') {
+							out.v = text
+							out.t = 1
+						}
+					}
+				}
+				const numeric = out.t === 2 || out.f !== undefined || raw?.t === 'z'
+				const style = styleFor(xf, numeric && raw?.z !== undefined ? String(raw.z) : undefined)
+				if (style) out.s = style
+				if (out.v === undefined && out.f === undefined && out.s === undefined) continue
+				if (cells >= budget) {
+					cut = true
+					break
+				}
+				cells += 1
+				let row = sheet.cellData[r]
+				if (!row) {
+					row = {}
+					sheet.cellData[r] = row
+				}
+				row[c] = out
+				usedRows = Math.max(usedRows, r + 1)
+				usedColumns = Math.max(usedColumns, c + 1)
+			}
+			if (cells >= budget) break
+		}
+		budget -= cells
+		sheet.rowCount = Math.max(usedRows + 30, 100)
+		sheet.columnCount = Math.max(usedColumns + 6, 26)
+		for (const merge of (ws['!merges'] ?? []) as import('@e965/xlsx').Range[]) {
+			if (merge.s.r >= MAX_ROWS || merge.s.c >= MAX_COLUMNS) continue
+			sheet.mergeData.push({
+				startRow: merge.s.r,
+				endRow: Math.min(merge.e.r, MAX_ROWS - 1),
+				startColumn: merge.s.c,
+				endColumn: Math.min(merge.e.c, MAX_COLUMNS - 1),
+			})
+		}
+		;((ws['!cols'] ?? []) as import('@e965/xlsx').ColInfo[]).forEach((col, index) => {
+			if (!col || index >= MAX_COLUMNS) return
+			const entryOf: { w?: number; hd?: 0 | 1 } = {}
+			if (col.hidden) entryOf.hd = 1
+			else if (typeof col.wpx === 'number' && col.wpx > 0) entryOf.w = col.wpx
+			if (entryOf.w !== undefined || entryOf.hd !== undefined) sheet.columnData[index] = entryOf
+		})
+		if (found) {
+			for (const [row, info] of found.rowInfo) {
+				sheet.rowData[row] = { ...(info.h ? { h: info.h } : {}), ...(info.hd ? { hd: 1 } : {}) }
+			}
+			if (found.freeze)
+				sheet.freeze = {
+					xSplit: found.freeze.xSplit,
+					ySplit: found.freeze.ySplit,
+					startColumn: found.freeze.xSplit,
+					startRow: found.freeze.ySplit,
+				}
+			if (!found.gridlines) sheet.showGridlines = 0
+		}
+		book.sheets[id] = sheet
+		book.sheetOrder.push(id)
+		cuts.push({ name, rows: realRows, columns: realColumns, cells, cut })
+	}
+	if (book.sheetOrder.length === 0) throw new ViewerRefusal('This spreadsheet has no sheets.')
+	return { workbook: book, cuts }
 }
