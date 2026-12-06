@@ -78,7 +78,7 @@ export class TrailRecorder {
 					const oldest = this.controls.keys().next().value
 					if (oldest !== undefined) this.controls.delete(oldest)
 				}
-				this.controls.set(el.ref, { name: plainControlName(el.name), role: el.role })
+				this.controls.set(el.ref, { name: plainControlName(el.name, el.role), role: el.role })
 			}
 			for (const child of el.children ?? []) walk(child)
 		}

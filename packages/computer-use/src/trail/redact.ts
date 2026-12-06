@@ -2,19 +2,29 @@ import type { ComputerUseAction, UiElementAction, WindowInputAction } from '@nam
 
 const MAX_TEXT = 120
 
-/** A named key the trail may keep as written. Anything else is a character someone typed. */
+const MODIFIER = /^(?:ctrl|control|alt|option|cmd|command|win|meta|super)$/i
+const SHIFT = /^shift$/i
+/** A key that is a name, not a character: pressing it types nothing a person chose to say. */
 const NAMED_KEY =
-	/^(?:(?:ctrl|control|alt|option|shift|cmd|command|win|meta|super)\+)*(?:enter|return|tab|escape|esc|backspace|delete|del|space|up|down|left|right|home|end|pageup|pagedown|insert|f\d{1,2}|[a-z])$/i
+	/^(?:enter|return|tab|escape|esc|backspace|delete|del|space|up|down|left|right|home|end|pageup|pagedown|insert|f\d{1,2})$/i
 
 function count(n: number): string {
 	return `${n} character${n === 1 ? '' : 's'}`
 }
 
-/** Words for a key press. A chord with a modifier is kept; a lone letter or digit is not. */
+/**
+ * Words for a key press. A named key (`Enter`) or a chord with a real modifier (`ctrl+s`) is kept;
+ * a lone character, or one with only Shift (a capital letter someone typed), is a count.
+ */
 export function describeKeys(keys: string): string {
 	const trimmed = keys.trim()
-	if (NAMED_KEY.test(trimmed) && (trimmed.includes('+') || trimmed.length > 1))
-		return `pressed ${trimmed}`
+	const parts = trimmed.split('+')
+	const key = parts[parts.length - 1] ?? ''
+	const mods = parts.slice(0, -1)
+	const modsOk = mods.every((m) => MODIFIER.test(m) || SHIFT.test(m))
+	const hasRealModifier = mods.some((m) => MODIFIER.test(m))
+	const keyOk = NAMED_KEY.test(key) || (hasRealModifier && /^[a-z0-9]$/i.test(key))
+	if (trimmed !== '' && modsOk && keyOk) return `pressed ${trimmed}`
 	return `pressed ${count(trimmed.length)}`
 }
 
@@ -72,7 +82,9 @@ export function plainTitle(title: string): string {
 	return clean.length > MAX_TEXT ? `${clean.slice(0, MAX_TEXT - 1)}…` : clean
 }
 
-/** A control's name for a row. A field that holds a secret is named by its role alone. */
-export function plainControlName(name: string): string {
-	return plainTitle(name)
+/** A control's name for a row. A field that holds a secret is named only as a secret field. */
+export function plainControlName(name: string, role = ''): string {
+	return /password|secure|passcode|\bpin\b/i.test(`${role} ${name}`)
+		? 'a secret field'
+		: plainTitle(name)
 }

@@ -89,6 +89,9 @@ describe('step trail rows', () => {
 		expect(describeAction({ type: 'key', keys: 'Enter' })).toBe('pressed Enter')
 		expect(describeAction({ type: 'key', keys: 'p' })).toBe('pressed 1 character')
 		expect(describeAction({ type: 'key', keys: 'hunter2' })).toBe('pressed 7 characters')
+		expect(describeAction({ type: 'key', keys: 'shift+p' })).toBe('pressed 7 characters')
+		expect(describeAction({ type: 'key', keys: 'ctrl+shift+t' })).toBe('pressed ctrl+shift+t')
+		expect(describeAction({ type: 'key', keys: 'ctrl+1' })).toBe('pressed ctrl+1')
 	})
 
 	it('cuts every address in a title to its host', () => {
@@ -137,7 +140,7 @@ describe('step trail rows', () => {
 			action: 'set a field (9 characters)',
 			verdict: 'confirmed',
 			app: 'Bank',
-			control: 'Password',
+			control: 'a secret field',
 			role: 'Edit',
 		})
 		expect(JSON.stringify(mem.rows)).not.toContain('topsecret')
