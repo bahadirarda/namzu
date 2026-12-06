@@ -2303,6 +2303,8 @@ export class CuaDriverAdapter implements Adapter {
 		let node: NativeNode
 		try {
 			const read = await helper.snapshot({ windowId, maxNodes: HELPER_JOIN_NODES }, signal)
+			// A cut-short read cannot prove a control is the only one of its kind: a twin may sit past the cut.
+			if (read.truncated) return undefined
 			const joined = joinHelperNode(facts, read.nodes as readonly NativeNode[])
 			if (joined.kind !== 'found' || !joined.node.actions.includes(route.needs)) return undefined
 			node = joined.node

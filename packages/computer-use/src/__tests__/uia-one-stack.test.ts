@@ -138,6 +138,7 @@ class FakeActor implements AccessibilityBackend {
 	acts: { ref: string; action: string; windowId: string }[] = []
 	snapshots = 0
 	snapshotError: Error | undefined
+	truncated = false
 	onAct: () => NativeActReply = () => ({
 		done: true,
 		via: 'pattern',
@@ -164,7 +165,7 @@ class FakeActor implements AccessibilityBackend {
 			revision: 1,
 			nodes: this.nodes,
 			total: this.nodes.length,
-			truncated: false,
+			truncated: this.truncated,
 			skeleton: false,
 			readMs: 1,
 		}
@@ -292,6 +293,16 @@ describe('the adapter with the helper beside the driver', () => {
 		actor.snapshotError = new A11yError('chromium_not_activated', 'no')
 		const { adapter, calls } = rig(actor)
 		await adapter.uiAct(await chatRef(adapter), 'toggle')
+		expect(calls).toContain('click')
+		await adapter.dispose()
+	})
+
+	it('uses the driver when the helper read was cut short (a twin could sit past the cut)', async () => {
+		const actor = new FakeActor()
+		actor.truncated = true
+		const { adapter, calls } = rig(actor)
+		await adapter.uiAct(await chatRef(adapter), 'toggle')
+		expect(actor.acts).toHaveLength(0)
 		expect(calls).toContain('click')
 		await adapter.dispose()
 	})
