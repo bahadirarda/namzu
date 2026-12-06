@@ -312,17 +312,22 @@ try {
 		$psi.RedirectStandardError = $true
 		$psi.CreateNoWindow = $true
 		$helperProc = [Diagnostics.Process]::Start($psi)
+		# Windows PowerShell gives the child's stdin the console code page, which may be UTF-8 with a byte
+		# order mark in front of the first line. The helper's protocol is plain UTF-8 lines ending in LF, so
+		# write them through a writer that has neither.
+		$helperIn = New-Object IO.StreamWriter($helperProc.StandardInput.BaseStream, (New-Object Text.UTF8Encoding($false)))
+		$helperIn.NewLine = "`n"
 		try {
-			$helperProc.StandardInput.WriteLine('{"id":1,"op":"hello","protocol":"namzu-native/1","cliVersion":"0.0.0"}')
-			$helperProc.StandardInput.Flush()
+			$helperIn.WriteLine('{"id":1,"op":"hello","protocol":"namzu-native/1","cliVersion":"0.0.0"}')
+			$helperIn.Flush()
 			$helloTask = $helperProc.StandardOutput.ReadLineAsync()
 			if (-not $helloTask.Wait(20000)) { throw 'the packed native helper did not answer hello within 20 seconds' }
 			$hello = $helloTask.Result
 			Log ('native helper hello reply: ' + $hello)
 			$helloJson = ConvertFrom-Json -InputObject $hello
 			if ($helloJson.id -ne 1 -or $helloJson.ok -ne $true) { throw ('the packed native helper refused hello: ' + $hello) }
-			$helperProc.StandardInput.WriteLine('{"id":2,"op":"quit"}')
-			$helperProc.StandardInput.Flush()
+			$helperIn.WriteLine('{"id":2,"op":"quit"}')
+			$helperIn.Flush()
 			if (-not $helperProc.WaitForExit(20000)) { throw 'the packed native helper did not end after quit' }
 			if ($helperProc.ExitCode -ne 0) { throw ('the packed native helper exited with {0}' -f $helperProc.ExitCode) }
 		} finally {
