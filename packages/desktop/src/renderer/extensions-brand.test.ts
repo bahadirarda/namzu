@@ -68,7 +68,11 @@ describe('a brand pack in the Plugins list', () => {
 
 	it('is tagged Brand pack in the Plugins list, with who it belongs to as its origin', () => {
 		const extension = readExtensionRow(raw())
-		const rows = toRows({ plugins: [], skills: [], extensions: extension ? [extension] : [] } as never)
+		const rows = toRows({
+			plugins: [],
+			skills: [],
+			extensions: extension ? [extension] : [],
+		} as never)
 		expect(rows).toHaveLength(1)
 		expect(rows[0]?.brand).toBe(true)
 		expect(rows[0] && kindWord(rows[0])).toBe('Brand pack')
