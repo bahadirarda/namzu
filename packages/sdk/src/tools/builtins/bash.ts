@@ -10,6 +10,7 @@ import { genericLabel } from '../../registry/tool/presentation.js'
 import { commandMentionsPip, recordAddedPackages } from '../../runtime/python-env.js'
 import {
 	presentPythonRuntime,
+	pythonRuntimeChecked,
 	readyPythonLayer,
 	settledPythonLayer,
 	startPythonRuntimeCheck,
@@ -1045,7 +1046,8 @@ const BashToolBase = defineTool({
 		// Found once per process by a file check (a valid runtime.json and the interpreter file), no
 		// process is started and nothing is timed: a runtime that is present goes on PATH, as any
 		// bundled runtime does. A machine without the runtime changes nothing.
-		await startPythonRuntimeCheck()
+		const pythonChecking = startPythonRuntimeCheck()
+		if (!pythonRuntimeChecked()) await pythonChecking
 		const pythonRuntime = presentPythonRuntime()
 		// A command that installs a library makes (on first use) and waits for the writable layer, so the install lands in it
 		// and not in the read-only base; any other command takes the layer only when it is ready.

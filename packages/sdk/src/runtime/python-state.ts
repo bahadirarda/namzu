@@ -9,6 +9,7 @@ interface State {
 let state: State | undefined
 let started: Promise<void> | undefined
 let layerSettled: Promise<void> | undefined
+let checked = false
 
 /**
  * Find the runtime; never throws and never starts a process. The runtime counts as present when its
@@ -24,8 +25,14 @@ export function startPythonRuntimeCheck(): Promise<void> {
 		} catch {
 			// an unreadable folder is the same as none
 		}
+		checked = true
 	})()
 	return started
+}
+
+/** True once the file check has finished, so a caller can skip an await (a resolved await still yields a tick). */
+export function pythonRuntimeChecked(): boolean {
+	return checked
 }
 
 /** The runtime once found. Synchronous: the shell tool must not wait on the disk. */
@@ -73,5 +80,6 @@ export async function settledPythonLayer(): Promise<PythonEnvLayer | undefined> 
 export function resetPythonRuntimeState(): void {
 	state = undefined
 	started = undefined
+	checked = false
 	layerSettled = undefined
 }
