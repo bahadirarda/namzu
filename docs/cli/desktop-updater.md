@@ -182,6 +182,14 @@ machine per scenario. The installer scenarios are `success`, `locked`, `killed`,
   succeeds through it, its log names both, and no staged folder or lock is left.
 - `helper-broken`: the staged helper fails `--selftest`; the order falls past it (the previous release has
   no helper) to the installer, which updates, with no lock left behind.
+- `auto-stage`: nothing is played by the script. The new copy is installed and started, and its update feed
+  is a local server (`NAMZU_UPDATE_FEED_URL`, loopback) that offers a higher version of the same installer.
+  The app checks 30 s after it starts, downloads and stages by itself. The same app process must still run
+  60 s after the app logged `update_staged` (pids and parent pids are sampled every 0.5 s into
+  `auto-stage-processes.log`), exactly one `<folder>.update-*` folder must exist, the app must not have
+  logged `update_failed`, and `installer.log` must show a `run: stage mode` line and no `run: install mode`
+  line, `end leftovers: ending` or `moved ... .old` line. Every installer run now writes its mode and command
+  line as its first line, and a stage run never ends a program.
 
 The previous release has no hand-over code, so the script plays the app's part in choosing the helper
 (`Choose-Helper`); the order itself is held by `update-handover.test.ts` and `protocol.json`.

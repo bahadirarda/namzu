@@ -451,6 +451,10 @@ export class UpdateController {
 		if (state.status !== 'ready' || state.version !== version || this.downloadedFile !== file)
 			return
 		this.staged = outcome.ok
+		// The line the update smoke waits for: the copy is waiting beside the install (or is not).
+		this.options.record('update_staged', {
+			detail: `${outcome.ok ? 'staged' : 'not staged'} ${version}`,
+		})
 		this.set({ ...state, staged: outcome.ok })
 	}
 

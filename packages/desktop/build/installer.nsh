@@ -39,6 +39,7 @@
 !include LogicLib.nsh
 !include FileFunc.nsh
 !insertmacro DriveSpace
+!insertmacro GetParameters
 
 ; The smallest Namzu.exe a finished copy can have (the real one is several times larger).
 !define NAMZU_MIN_EXE_BYTES 52428800
@@ -52,7 +53,11 @@
 ; itself runs from the temp folder, so it is never matched.
 !macro namzuEndLeftovers
   ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
-  ${If} $0 != ""
+  ; A stage run never ends a program: it is the one mode that runs beside the live app.
+  ${If} $namzuStageRun == "1"
+    !insertmacro namzuLog "end leftovers: skipped, this is a stage run"
+  ${ElseIf} $0 != ""
+    !insertmacro namzuLog "end leftovers: ending every program that runs from $0"
     nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith('$0\', [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { taskkill.exe /F /T /PID $$_.ProcessId | Out-Null }"`
     Pop $1
     Sleep 500
@@ -93,6 +98,8 @@
     Var /GLOBAL namzuTry
     Var /GLOBAL namzuStageDir
     Var /GLOBAL namzuSwapped
+    ; "1" once this run was started as "--stage"; nothing in the run may end a running program.
+    Var /GLOBAL namzuStageRun
 
     ; Appends the text on the stack to %LOCALAPPDATA%\namzu-updater\installer.log.
     Function NamzuLog
@@ -490,9 +497,17 @@
 ; moved aside so that it can be put back.
 !macro preInit
   !ifndef BUILD_UNINSTALLER
+    ; The first line of every run says which mode it is, so a log that follows an app that
+    ; vanished shows whether any installer run that could end it ever started.
+    ${GetParameters} $R1
     ${StdUtils.TestParameter} $R0 "stage"
     ${If} $R0 == "true"
+      StrCpy $namzuStageRun "1"
+      !insertmacro namzuLog "run: stage mode, command line: $R1"
       Call NamzuStage
+    ${Else}
+      StrCpy $namzuStageRun "0"
+      !insertmacro namzuLog "run: install mode, command line: $R1"
     ${EndIf}
   !endif
 !macroend

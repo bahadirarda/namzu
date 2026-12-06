@@ -65,6 +65,17 @@
 #   helper-missing  the staged copy carries the helper (its self test answers) and then loses it: the
 #                   installer fallback still updates, which is what the app does without a helper.
 #
+# The scenario below is the app's own update path, with nothing played by the script:
+#
+#   auto-stage      the NEW copy is installed and started, and its update feed (NAMZU_UPDATE_FEED_URL) is a
+#                   local server on 127.0.0.1 that offers a higher version of the same installer (a copy of
+#                   it under a higher name, with its sha512 in latest.yml). The app checks 30 s after it
+#                   starts, downloads and stages on its own. The same app process must still be running 60 s
+#                   after the staging finished (every pid and parent pid is sampled every 0.5 s into
+#                   auto-stage-processes.log), "<folder>.update-*" must exist, the app must have logged
+#                   update_staged, and the installer must have run in stage mode only (installer.log).
+#                   The other scenarios keep the dead feed.
+#
 # Run it only in a throwaway Windows user or Sandbox, never on a person's own desktop: it installs,
 # starts and kills Namzu and the installer. It never reaches a network on purpose (NAMZU_NETWORK=off
 # for what it starts itself; the copy the installer starts with --force-run has the account's own
@@ -78,7 +89,7 @@ param(
 	[Parameter(Mandatory = $true)][string]$OldInstaller,
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
-	[ValidateSet('success', 'locked', 'killed', 'stage-restart', 'later-quit', 'swap-locked', 'swap-missing', 'swap-killed', 'stage-failure', 'helper-update', 'helper-reopen', 'helper-killed', 'helper-locked', 'helper-missing', 'helper-changed', 'helper-broken')][string]$Scenario = 'success',
+	[ValidateSet('success', 'locked', 'killed', 'stage-restart', 'later-quit', 'swap-locked', 'swap-missing', 'swap-killed', 'stage-failure', 'helper-update', 'helper-reopen', 'helper-killed', 'helper-locked', 'helper-missing', 'helper-changed', 'helper-broken', 'auto-stage')][string]$Scenario = 'success',
 	[string]$Work = '',
 	# A helper built with the next protocol number (cargo feature protocol-next), for helper-changed.
 	[string]$NextHelper = '',
@@ -263,6 +274,43 @@ function Start-OldApp() {
 	if (-not (Wait-Event 'engine_ready' $before $ReadyTimeoutSec)) { throw 'the app did not log engine_ready' }
 }
 
+# A feed on this machine for the auto-stage scenario: latest.yml names a higher version than the one
+# installed, and the file it names is the installer under test (electron-updater checks the sha512 and
+# the size, not the version inside the file). No blockmap is served, so the download is a whole one.
+function Start-Feed() {
+	$python = Get-Command python -ErrorAction SilentlyContinue
+	if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+	if (-not $python) { throw 'auto-stage needs python on the machine to serve the feed' }
+	$parts = $newVersion.Split('.')
+	$script:servedVersion = $parts[0] + '.' + $parts[1] + '.' + ([int]$parts[2] + 100)
+	$feedDir = Join-Path $Work 'feed'
+	New-Item -ItemType Directory -Force -Path $feedDir | Out-Null
+	$name = 'Namzu-Setup-' + $script:servedVersion + '.exe'
+	Copy-Item -LiteralPath $NewInstaller -Destination (Join-Path $feedDir $name) -Force
+	$file = Get-Item -LiteralPath (Join-Path $feedDir $name)
+	$stream = [IO.File]::OpenRead($file.FullName)
+	try { $sha = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash($stream)) } finally { $stream.Dispose() }
+	$yml = @('version: ' + $script:servedVersion, 'files:', '  - url: ' + $name, '    sha512: ' + $sha, '    size: ' + $file.Length, 'path: ' + $name, 'sha512: ' + $sha, "releaseDate: '2026-12-06T00:00:00.000Z'") -join "`n"
+	[IO.File]::WriteAllText((Join-Path $feedDir 'latest.yml'), $yml + "`n", (New-Object Text.UTF8Encoding($false)))
+	$script:feedProc = Start-Process -FilePath $python.Source -ArgumentList @('-m', 'http.server', [string]$feedPort, '--bind', '127.0.0.1', '--directory', $feedDir) -PassThru -WindowStyle Hidden
+	$until = [DateTime]::UtcNow.AddSeconds(30)
+	$up = $false
+	while ([DateTime]::UtcNow -lt $until -and -not $up) {
+		try { $up = ((Invoke-WebRequest -UseBasicParsing -Uri ('http://127.0.0.1:' + $feedPort + '/latest.yml')).StatusCode -eq 200) } catch { Start-Sleep -Milliseconds 300 }
+	}
+	if (-not $up) { throw 'the local feed did not answer' }
+	$env:NAMZU_UPDATE_FEED_URL = 'http://127.0.0.1:' + $feedPort + '/'
+	Log ('feed on ' + $env:NAMZU_UPDATE_FEED_URL + ' offers ' + $script:servedVersion + ' (' + $file.Length + ' bytes), installed is ' + $newVersion)
+}
+# Every Namzu.exe and every installer process, with its parent, one line per sample.
+function Sample-Line() {
+	$rows = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Namzu.exe' -or $_.Name -like 'Namzu-Setup*' } | ForEach-Object {
+		$kind = if ($_.Name -like 'Namzu-Setup*') { 'INSTALLER' } elseif ($_.CommandLine -match '--type=([\w-]+)') { $Matches[1] } else { 'main-or-node' }
+		[string]$_.ProcessId + '<' + $_.ParentProcessId + ':' + $kind
+	})
+	return ((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff') + ' count=' + $rows.Count + ' ' + ($rows -join ' '))
+}
+
 # A helper that runs from the install folder, which the installer has to end.
 function Start-Helper() {
 	$helper = Join-Path $installDir 'resources\helper.exe'
@@ -435,6 +483,8 @@ function Save-CrashEvents([string]$Name) {
 	} catch { }
 }
 
+$feedProc = $null
+$feedPort = 18765
 $app = $null
 $helperProc = $null
 $held = $null
@@ -445,18 +495,73 @@ try {
 	if ($oldVersion -eq $newVersion) { throw 'the old and the new installer have the same version' }
 
 	# --- the previous release, installed and running ------------------------------------------------
-	$setup = Start-Process -FilePath $OldInstaller -ArgumentList '/S' -PassThru
+	# auto-stage starts from the new copy: the feed then offers a higher number than the one installed.
+	$firstInstaller = if ($Scenario -eq 'auto-stage') { $NewInstaller } else { $OldInstaller }
+	$firstVersion = if ($Scenario -eq 'auto-stage') { $newVersion } else { $oldVersion }
+	$setup = Start-Process -FilePath $firstInstaller -ArgumentList '/S' -PassThru
 	if (-not $setup.WaitForExit($InstallTimeoutSec * 1000)) { try { $setup.Kill() } catch { }; throw 'the old installer did not finish' }
 	if ($setup.ExitCode -ne 0) { throw ('the old installer exited with ' + $setup.ExitCode) }
 	$installed = $true
-	Check ((Get-DisplayVersion) -eq $oldVersion) ('the old installer registered "' + (Get-DisplayVersion) + '", expected ' + $oldVersion)
+	Check ((Get-DisplayVersion) -eq $firstVersion) ('the old installer registered "' + (Get-DisplayVersion) + '", expected ' + $firstVersion)
 	Seed-Data
+	if ($Scenario -eq 'auto-stage') { Start-Feed }
 	Start-OldApp
-	Start-Helper
+	# auto-stage proves the app's own path: nothing of the script's is left running beside it.
+	if ($Scenario -ne 'auto-stage') { Start-Helper }
 	$data = Get-DataHashes
 	Log 'old copy installed and running with a helper under its folder'
 
 	switch ($Scenario) {
+		'auto-stage' {
+			$samples = Join-Path $Out 'auto-stage-processes.log'
+			$appId = $app.Id
+			$logBefore = if (Test-Path -LiteralPath $installerLog) { @(Get-Content -LiteralPath $installerLog).Count } else { 0 }
+			$stagedBefore = Count-Event 'update_staged'
+			$failedBefore = Count-Event 'update_failed'
+			$began = [DateTime]::UtcNow
+			Log ('the app (pid ' + $appId + ') runs; its own update check comes about 30 s after it started')
+			# Wait for the app's own staging, sampling every 0.5 s. The app must stay up the whole time.
+			$diedAt = $null
+			$deadline = $began.AddSeconds(900)
+			$staged = $false
+			while ([DateTime]::UtcNow -lt $deadline) {
+				Add-Content -LiteralPath $samples -Value (Sample-Line)
+				if (-not (Get-Process -Id $appId -ErrorAction SilentlyContinue)) { $diedAt = [DateTime]::UtcNow; break }
+				if ((Count-Event 'update_staged') -gt $stagedBefore) { $staged = $true; break }
+				Start-Sleep -Milliseconds 500
+			}
+			if ($diedAt) {
+				Fail ('the app (pid ' + $appId + ') ended on its own ' + [int]($diedAt - $began).TotalSeconds + ' s after the smoke began watching, before it finished staging; see auto-stage-processes.log, installer.log and desktop.ndjson')
+			} else {
+				Check $staged 'the app did not log update_staged within 900 s of its start'
+				if ($staged) {
+					$stagedAt = [DateTime]::UtcNow
+					Log ('update_staged logged ' + [int]($stagedAt - $began).TotalSeconds + ' s into the watch')
+					# The same process must stay up for 60 s after staging finished.
+					while ([DateTime]::UtcNow -lt $stagedAt.AddSeconds(60)) {
+						Add-Content -LiteralPath $samples -Value (Sample-Line)
+						if (-not (Get-Process -Id $appId -ErrorAction SilentlyContinue)) {
+							Fail ('the app (pid ' + $appId + ') ended ' + [int]([DateTime]::UtcNow - $stagedAt).TotalSeconds + ' s after staging finished'); break
+						}
+						Start-Sleep -Milliseconds 500
+					}
+				}
+				Check ($null -ne (Get-Process -Id $appId -ErrorAction SilentlyContinue)) 'the app that was started first is not running at the end'
+			}
+			$staged = @(Get-Item -Path ($installDir + '.update-*') -ErrorAction SilentlyContinue)
+			Check ($staged.Count -eq 1) ('expected exactly one "' + $installDir + '.update-*" folder, found ' + $staged.Count)
+			if ($staged.Count -ge 1) { Check (Test-Path -LiteralPath (Join-Path $staged[0].FullName 'Namzu.exe')) 'the staged folder holds no Namzu.exe' }
+			Check (-not (Test-Path -LiteralPath $stagingDir)) ($stagingDir + ' is still there')
+			Check ((Count-Event 'update_failed') -eq $failedBefore) 'the app logged update_failed while it checked, downloaded and staged'
+			$newLines = @(Get-Content -LiteralPath $installerLog -ErrorAction SilentlyContinue | Select-Object -Skip $logBefore)
+			Log ('installer.log lines written during the watch: ' + ($newLines -join ' | '))
+			Check (@($newLines | Where-Object { $_ -match 'run: stage mode' }).Count -ge 1) 'installer.log has no stage run for the update the app downloaded'
+			Check (@($newLines | Where-Object { $_ -match 'run: install mode|end leftovers: ending|moved .* to .*\.old' }).Count -eq 0) 'an installer run in install mode started while the app was running'
+			Check (@(Get-Process -Name 'Namzu-Setup*' -ErrorAction SilentlyContinue).Count -eq 0) 'an installer process is still running'
+			Check ((Get-DisplayVersion) -eq $newVersion) 'the registry changed while the copy was staged'
+			Check-Data $data 'after the app staged its update'
+			Summary ('auto-stage: served ' + $script:servedVersion + ', staged by the app on its own, the first app process stayed up')
+		}
 		'success' {
 			# The old copy already logged these; only what the new copy adds counts.
 			$readyBefore = Count-Event 'engine_ready'
@@ -868,6 +973,7 @@ try {
 } finally {
 	if ($failures.Count -gt 0) { Save-CrashEvents 'crash-events'; Save-DeathEvidence }
 	if ($held) { $held.Dispose() }
+	if ($feedProc) { try { Trace-Kill 'Stop-Process' $feedProc.Id 'feed server'; Stop-Process -Id $feedProc.Id -Force -ErrorAction SilentlyContinue } catch { } }
 	try { Stop-InstallProcesses } catch { }
 	foreach ($copy in @(@($installerLog, 'installer.log'), @($appLog, 'desktop.ndjson'))) {
 		if (Test-Path -LiteralPath $copy[0]) { Copy-Item -LiteralPath $copy[0] -Destination (Join-Path $Out $copy[1]) -Force }

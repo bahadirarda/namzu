@@ -30,7 +30,7 @@
 # helper-reopen (a second start during the swap shows the waiting window and starts nothing),
 # helper-killed (killed between its two renames, recovered), helper-locked (rolled back) and
 # helper-missing (the installer fallback), helper-changed (a staged helper with a newer protocol still
-# updates through itself) and helper-broken (a staged helper that fails its self test falls to the installer). The script is packages/desktop/scripts/install-smoke-update.ps1.
+# updates through itself) and helper-broken (a staged helper that fails its self test falls to the installer). The last one, auto-stage, installs the NEW copy and serves a higher version from a local feed (python on the runner): the app checks, downloads and stages on its own and must stay up. The script is packages/desktop/scripts/install-smoke-update.ps1.
 # Not part of the ci.yml/release.yml gate parity. Actions are pinned to the same commit SHAs as
 # desktop-release.yml.
 name: Desktop install smoke
@@ -290,6 +290,7 @@ jobs:
           - helper-missing
           - helper-changed
           - helper-broken
+          - auto-stage
     env:
       VERSION: ${{ needs.stage.outputs.version }}
       OLD_URL: ${{ inputs.old_installer_url }}

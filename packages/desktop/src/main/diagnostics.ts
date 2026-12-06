@@ -49,6 +49,7 @@ const EVENTS = {
 	update_installer_log: 'Desktop read the end of the installer log',
 	update_swap_started: 'Desktop handed the update to its swap helper',
 	update_wait: 'Desktop start waited for an update to finish',
+	update_staged: 'Desktop finished staging a downloaded update',
 	process_exit: 'Desktop process ended',
 	update_result: 'Desktop read the line its swap helper left',
 	install_leftover_removed: 'Desktop removed the old install folder an update left behind',
@@ -693,6 +694,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'update_handover' ||
 							event === 'update_swap_started' ||
 							event === 'update_wait' ||
+							event === 'update_staged' ||
 							event === 'process_exit' ||
 							event === 'update_sessions_checked' ||
 							event === 'engine_ready' ||

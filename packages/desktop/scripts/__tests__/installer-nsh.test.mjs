@@ -200,3 +200,22 @@ test('a macro that is expanded in both the installer and the uninstaller defines
 	assert.doesNotMatch(parent, /__LINE__/)
 	assert.match(parent, /\$\{Do\}[\s\S]*\$\{Loop\}/)
 })
+
+test('a stage run is logged first and never ends a running program', () => {
+	// The app runs the installer as "--stage /S" while it keeps working. Nothing on that path may
+	// end a program: the stage branch quits inside preInit, before the template's own
+	// running-app check (installSection.nsh) and before customInit, and the leftover sweep refuses
+	// to run when the flag says this is a stage run.
+	const pre = block(/^!macro preInit\b/, /^!macroend/)
+	assert.match(pre, /GetParameters/)
+	assert.match(pre, /StrCpy \$namzuStageRun "1"[\s\S]*namzuLog "run: stage mode[\s\S]*Call NamzuStage/)
+	assert.match(pre, /StrCpy \$namzuStageRun "0"[\s\S]*namzuLog "run: install mode/)
+	const ends = block(/^!macro namzuEndLeftovers\b/, /^!macroend/)
+	assert.match(ends, /\$\{If\} \$namzuStageRun == "1"/)
+	assert.ok(ends.indexOf('$namzuStageRun') < ends.indexOf('taskkill'), 'the stage guard must come before the kill')
+	assert.match(ends, /namzuLog "end leftovers: ending/)
+	// Stage mode ends in Quit on every path, so customInit (which sweeps) is never reached.
+	const stage = block(/^    Function NamzuStage\b/, /^    FunctionEnd/)
+	assert.doesNotMatch(stage, /namzuEndLeftovers|taskkill|NamzuMoveAside/)
+	assert.match(source, /!insertmacro GetParameters/)
+})

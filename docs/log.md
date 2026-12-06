@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- **Update** [The Desktop update helper](cli/desktop-updater.md): new `auto-stage` smoke scenario (the app's own check, download and staging against a local feed that offers a higher version; the app process must stay up), the app logs `update_staged`, and the installer logs its mode and command line first and refuses to end programs in a stage run.
 - **Update** [The Desktop update helper](cli/desktop-updater.md): the update smoke points the app's update feed at a dead loopback address (the app's first check, 30 s after start, no longer reaches the real feed), samples the Namzu processes with parent and kind for 50 s after the helper, records every process it ends in `kills.log`, and saves the Application events and the update folders on a failure.
 - **Update** [The Desktop update helper](cli/desktop-updater.md): the app logs `process_exit` (pid, parent, code, uptime) when its process ends by itself, and the `helper-reopen` smoke samples the Namzu processes for 20 s after the helper and saves the system's crash events on a failure, so a copy that vanishes after the update can be told from one that is ended from outside.
 - **Update** [The Desktop update helper](cli/desktop-updater.md): the helper carries the old copy's `Uninstall *.exe` into the staged copy before the swap (the installed copy had none after a helper update); the smoke takes the helper's process handle so its exit code is read.

@@ -670,10 +670,12 @@ describe('staging the downloaded update', () => {
 
 	it('stages once when the download finishes and marks the update staged on success', async () => {
 		const stage = vi.fn(async (_file: string): Promise<StageOutcome> => ({ ok: true, code: 0 }))
-		const { updater, controller, states } = build({ stage })
+		const { updater, controller, states, records } = build({ stage })
 		controller.start()
 		updater.emit('update-downloaded', downloaded)
 		await vi.advanceTimersByTimeAsync(0)
+		// The line the update smoke waits for before it checks that the app is still running.
+		expect(records).toContain('update_staged')
 		expect(stage).toHaveBeenCalledTimes(1)
 		expect(stage).toHaveBeenCalledWith(downloaded.downloadedFile)
 		expect(states).toContainEqual({ status: 'ready', version: '2.0.0', staged: false })
