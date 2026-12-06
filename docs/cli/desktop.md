@@ -2881,10 +2881,8 @@ there. The engine chip, also in the model list's heading, opens a third view of 
 popup ("Choose an engine", Back returns to Effort or Models). Its rows show the engine mark,
 a check on the current one and, on a started conversation, "Opens in a new tab" for every other
 engine. An engine that is not on the computer is not a dead end: its row reads "Not installed" with
-**How to install**, and opening it shows what to run for the system in use (Codex CLI:
-`npm install -g @openai/codex`; the second external engine: its own installer, a shell command or,
-on Windows, a PowerShell one, and its npm package as the other way), each with **Copy**, and **Check again**, which reads the engines again so a program installed
-since turns into a choice without restarting the app ("Still not found." otherwise). Settings ▸
+**How to install**, and opening it shows an **Install** button (the same background install as Settings, with "Installing…" and a plain result or **Try again**; no command is printed) and **Check again**, which reads the engines again so a program installed
+since turns into a choice without restarting the app ("Still not found." otherwise). The command is only behind **Install another way**. Settings ▸
 Updates shows an **Install** button and a **Check again** for a program that is missing, and says
 "Not installed" once. **Install** runs in the background with no terminal and no command on screen:
 npm installs the program with the Node that goes with it first on the path (the machine's, or the
