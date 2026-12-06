@@ -133,9 +133,29 @@ pub fn digest(manifest_text: &str) -> String {
     sha256_hex(manifest_text.as_bytes())
 }
 
-/// True when the marker's text is the digest of this manifest text.
+/// The digest the feed names and the helper writes into `.ready`: SHA-256 over the lines
+/// `path NUL size NUL sha256 LF`, sorted by path. It does not depend on how the JSON is spelled.
+pub fn files_digest(manifest: &Manifest) -> String {
+    let mut files: Vec<&Entry> = manifest.files.iter().collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut text = Vec::new();
+    for f in files {
+        text.extend_from_slice(f.path.as_bytes());
+        text.push(0);
+        text.extend_from_slice(f.size.to_string().as_bytes());
+        text.push(0);
+        text.extend_from_slice(f.sha256.as_bytes());
+        text.push(b'\n');
+    }
+    sha256_hex(&text)
+}
+
+/// True when the marker holds this manifest's digest: the files digest (what the helper writes
+/// once it has checked the folder) or the digest of the manifest's text.
 pub fn ready_matches(ready_text: &str, manifest_text: &str) -> bool {
-    ready_text.trim() == digest(manifest_text)
+    let marker = ready_text.trim();
+    marker == digest(manifest_text)
+        || Manifest::parse(manifest_text).is_ok_and(|m| files_digest(&m) == marker)
 }
 
 /// The files of an unpacked folder, as the helper reads them.
@@ -265,5 +285,20 @@ impl Tree for DiskTree {
             hash.update(&buf[..n]);
         }
         Ok(hash.finish_hex())
+    }
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use super::*;
+
+    #[test]
+    fn the_marker_the_helper_writes_is_accepted() {
+        let text = r#"{"version":"1.0.0","files":[{"path":"b.txt","size":2,"sha256":"2222222222222222222222222222222222222222222222222222222222222222"},{"path":"a.txt","size":1,"sha256":"1111111111111111111111111111111111111111111111111111111111111111"}]}"#;
+        let manifest = Manifest::parse(text).unwrap();
+        let marker = files_digest(&manifest);
+        assert!(ready_matches(&format!("{marker}\n"), text));
+        assert!(ready_matches(&digest(text), text));
+        assert!(!ready_matches(&"0".repeat(64), text));
     }
 }
