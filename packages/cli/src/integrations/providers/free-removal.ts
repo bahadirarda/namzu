@@ -31,7 +31,8 @@ const FORMER_ZEN_DEFAULT = 'space-bunny-free'
 function namesFreeZenModel(choice: ProviderChoice): boolean {
 	if (choice.id !== 'zen') return false
 	const model = choice.model ?? FORMER_ZEN_DEFAULT
-	if (model === FORMER_ZEN_DEFAULT) return true
+	// A free model the catalogue has since dropped is still a free model by its id.
+	if (model === FORMER_ZEN_DEFAULT || model.endsWith('-free')) return true
 	const known = findZenModel('zen', model)
 	return known !== undefined && known.inputPrice === 0 && known.outputPrice === 0
 }

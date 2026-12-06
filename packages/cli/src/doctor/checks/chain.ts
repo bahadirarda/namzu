@@ -152,13 +152,9 @@ export async function describeProviderChain(
 			? usable
 				? 'credential found'
 				: 'NO CREDENTIAL'
-			: entry.id === 'zen' && usable
-				? hasApiCredential(entry, det?.apiKey)
-					? 'credential found'
-					: 'experimental free models (gateway may refuse)'
-				: usable
-					? 'reachable'
-					: 'NOT REACHABLE'
+			: usable
+				? 'reachable'
+				: 'NOT REACHABLE'
 		const credentialState = expired ? `credential expired. ${EXPIRED_GOOGLE_SESSION_HINT}` : state
 		lines.push(`${index + 1}. ${position} · ${entry.label} · ${model} · ${credentialState}`)
 	}
