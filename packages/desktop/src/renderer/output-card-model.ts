@@ -9,6 +9,7 @@ import {
 } from '../shared/output-files.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { SessionOutputDetail } from '../shared/protocol.js'
+import { markdownBlockSources } from './markdown-blocks.js'
 import type { OutputFile } from './outputs-model.js'
 import { skillNameOf } from './tool-transcript-presentation.js'
 import { type TurnChanges, baseName } from './turn-changes.js'
@@ -45,6 +46,8 @@ export interface OutputCard {
 	canSave: boolean
 	/** The file's folder opens in the system's file manager: a file handed over always can. */
 	canShowInFolder: boolean
+	/** The file's size in bytes, once the host has read it. */
+	size?: number
 	/** The agent handed this file over with `present_file`. */
 	shared?: true
 	/** The one line the agent gave with a shared file. */
@@ -135,6 +138,7 @@ function doneCard(
 		canCopy: !gone && isTextOutput(path),
 		canSave: !gone,
 		canShowInFolder: !gone,
+		...(detail?.size !== undefined && !gone ? { size: detail.size } : {}),
 	}
 }
 
@@ -164,6 +168,7 @@ function sharedCard(
 		canSave: !gone,
 		canShowInFolder: !gone,
 		shared: true,
+		...(size !== undefined && !gone ? { size } : {}),
 		...(generated ? { generated } : {}),
 		...(caption && !generated ? { caption } : {}),
 	}
@@ -311,4 +316,71 @@ export function cardAccessibleName(card: OutputCard): string {
 	return card.canOpen
 		? `${card.name}, ${card.kindLine}. Open beside the conversation.`
 		: `${card.name}, ${card.kindLine}${card.reason ? `. ${card.reason}` : ''}`
+}
+
+const fileBase = (value: string): string =>
+	value.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+
+/** Whether a paragraph names a file by its base name, not as the tail of a longer name (`my-notes.md` is not `notes.md`). */
+function namesFile(text: string, base: string): boolean {
+	for (let at = text.indexOf(base); at >= 0; at = text.indexOf(base, at + 1)) {
+		if (at === 0 || !/[\p{L}\p{N}_.-]/u.test(text[at - 1] ?? '')) return true
+	}
+	return false
+}
+
+/** Where the chips of one reply sit: after a block of a reply message, or after the reply when no text can hold them. */
+export interface ChipPlacement {
+	/** Message index, then block index within that message's text, to the chips that follow that block. */
+	byMessage: Map<number, Map<number, OutputCard[]>>
+	/** Chips of a reply with no text: they follow the reply. */
+	loose: OutputCard[]
+}
+
+/**
+ * Puts each chip right after the first paragraph of the reply that names its file (by name or path;
+ * a fenced block is not a sentence), and after the reply's last paragraph when none does. One chip
+ * per file, in the order the files were made, several in one place stacking in that order. The
+ * place depends only on the finished text, so it is the same after a reload.
+ */
+export function placeChips(
+	cards: readonly OutputCard[],
+	messages: readonly { index: number; text: string }[],
+): ChipPlacement {
+	const byMessage = new Map<number, Map<number, OutputCard[]>>()
+	const loose: OutputCard[] = []
+	// A message with no visible text renders nothing, so no chip may be put after it.
+	const blocks = messages
+		.filter((message) => message.text.trim())
+		.map((message) => ({
+			index: message.index,
+			blocks: markdownBlockSources(message.text).map((block) => block.trim()),
+		}))
+		.filter((message) => message.blocks.length > 0)
+	const put = (message: number, block: number, card: OutputCard) => {
+		const inMessage = byMessage.get(message) ?? new Map<number, OutputCard[]>()
+		inMessage.set(block, [...(inMessage.get(block) ?? []), card])
+		byMessage.set(message, inMessage)
+	}
+	const seen = new Set<string>()
+	for (const card of cards) {
+		if (card.generated || seen.has(card.path)) continue
+		seen.add(card.path)
+		const base = fileBase(card.path) || card.name.toLowerCase()
+		let placed = false
+		for (const message of blocks) {
+			const at = message.blocks.findIndex(
+				(block) => !/^(?:`{3,}|~{3,})/.test(block) && namesFile(block.toLowerCase(), base),
+			)
+			if (at < 0) continue
+			put(message.index, at, card)
+			placed = true
+			break
+		}
+		if (placed) continue
+		const last = blocks[blocks.length - 1]
+		if (last) put(last.index, last.blocks.length - 1, card)
+		else loose.push(card)
+	}
+	return { byMessage, loose }
 }

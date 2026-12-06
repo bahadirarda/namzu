@@ -41,7 +41,7 @@ test("a chat's own folder opens in the Files pane and keeps its cards", { timeou
 		await w.page.getByRole("button", { name: "Allow for this conversation" }).click({ timeout: T });
 		await expect(w.page.getByText("The report is ready").first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
-		const cards = w.page.locator("[data-output-card]");
+		const cards = w.page.locator("[data-output-chip]");
 		await expect(cards).toHaveCount(1, { timeout: T });
 		await w.page.waitForTimeout(1500);
 		await expect(cards).toHaveCount(1);

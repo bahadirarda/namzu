@@ -140,7 +140,7 @@ flow(
 		await shot(w, "page");
 
 		await only(async () => {
-			assert.equal(await w.page.locator("[data-output-card]").count(), 0, "a page is not drawn as a card");
+			assert.equal(await w.page.locator("[data-output-chip]").count(), 0, "a page is not drawn as a chip");
 			await w.page.getByRole("button", { name: "Session", exact: true }).click();
 			await expect(w.page.locator("[data-output-row]")).toHaveCount(1, { timeout: T });
 			await expect(w.page.locator("[data-output-row]").first()).toContainText("index.html");

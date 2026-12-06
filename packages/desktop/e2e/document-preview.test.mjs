@@ -70,11 +70,10 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 		await send(w, "hand me the documents");
 		await expect(w.page.getByText("The documents are in your folder.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
-		await w.page.getByRole("button", { name: /^Show \d+ more$/ }).click();
-		const cards = w.page.locator("[data-output-card]");
+		const cards = w.page.locator("[data-output-chip]");
 		await expect(cards).toHaveCount(NAMES.length, { timeout: T });
 		const openCard = async (name) => {
-			await w.page.locator(`[data-output-card$="${name}"] .output-card-main`).click();
+			await w.page.locator(`[data-output-chip$="${name}"] .output-chip-main`).click();
 			await expect(w.page.locator(".file-breadcrumb .file-crumb-current")).toHaveText(name, { timeout: T });
 		};
 		const viewer = () => w.page.frames().find((frame) => frame.url().startsWith("namzu-viewer://"));

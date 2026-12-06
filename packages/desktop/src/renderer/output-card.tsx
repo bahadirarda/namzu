@@ -1,26 +1,29 @@
+import { ContextMenu } from '@base-ui/react/context-menu'
+import { Menu } from '@base-ui/react/menu'
 import {
 	AppWindow,
 	ChevronRight,
 	Copy,
 	Download,
+	Ellipsis,
 	ExternalLink,
-	FileText,
 	FolderOpen,
 	Image as PictureIcon,
-	TriangleAlert,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { formatDecimalSize } from '../shared/format-size.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { DesktopApi, SessionOutputDetail } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
-import { pathCandidates } from './file-panel/project-refs.js'
 import { ActionTip } from './message-actions.js'
 import {
+	type ChipPlacement,
 	type OutputCard,
 	type OutputGroupView,
 	cardAccessibleName,
 	outputGroupView,
+	placeChips,
 	sharedFilesOf,
 	turnOutputCards,
 } from './output-card-model.js'
@@ -28,6 +31,7 @@ import type { OutputFile } from './outputs-model.js'
 import { plainErrorText } from './plain-error.js'
 import type { TurnChanges } from './turn-changes.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import './conversation-actions-menu.css'
 import './output-card.css'
 
 /** What the cards need from the app: the host calls, the conversation, and where a card leads. */
@@ -71,11 +75,26 @@ function useDetails(
 	return details
 }
 
-function CardActions({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextValue }) {
+/** One thing a card or chip can do with its file, with the two lines its tooltip says. */
+interface CardAction {
+	id: 'open-browser' | 'show-folder' | 'copy' | 'open-system' | 'save'
+	label: string
+	description: string
+	aria: string
+	/** Shown only while the card is hovered or focused; the others stay in view at rest. */
+	extra: boolean
+	icon: ReactNode
+	run: () => void
+}
+
+/** The actions the host supports for a finished file, shared by a generated picture's card and a file's chip. */
+function useCardActions(
+	card: OutputCard,
+	ctx: OutputCardsContextValue,
+): { actions: CardAction[]; open: (target: 'browser' | 'system' | 'file-manager') => void } {
 	const [copied, setCopied] = useState(false)
 	const timer = useRef<number | undefined>(undefined)
 	useEffect(() => () => window.clearTimeout(timer.current), [])
-	if (card.state !== 'done') return null
 	const fail = (what: string) => (failure: unknown) => ctx.onNotice(plainErrorText(failure, what))
 	const open = (target: 'browser' | 'system' | 'file-manager') =>
 		void (
@@ -113,67 +132,83 @@ function CardActions({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextV
 				? ctx.api.saveSessionOutput(ctx.sessionId, card.path)
 				: Promise.reject(new Error('Saving is not available.'))
 		).catch(fail('save a copy'))
+	if (card.state !== 'done') return { actions: [], open }
+	const actions: CardAction[] = []
+	if (card.canOpenWithSystem)
+		actions.push({
+			id: 'open-system',
+			label: 'Open',
+			description: 'Opens the file with the app for this kind of file.',
+			aria: `Open ${card.name} with the app for this kind of file`,
+			extra: false,
+			icon: <ExternalLink aria-hidden />,
+			run: () => open('system'),
+		})
+	if (card.canOpenInBrowser)
+		actions.push({
+			id: 'open-browser',
+			label: 'Open in browser',
+			description: 'Shows the page in the Browser pane.',
+			aria: `Open ${card.name} in the browser`,
+			extra: true,
+			icon: <AppWindow aria-hidden />,
+			run: () => open('browser'),
+		})
+	if (card.canShowInFolder)
+		actions.push({
+			id: 'show-folder',
+			label: 'Show in folder',
+			description: 'Shows the file in your file manager.',
+			aria: `Show ${card.name} in its folder`,
+			extra: true,
+			icon: <FolderOpen aria-hidden />,
+			run: () => open('file-manager'),
+		})
+	if (card.canSave)
+		actions.push({
+			id: 'save',
+			label: 'Save a copy',
+			description: 'Saves a copy of the file where you choose.',
+			aria: `Save a copy of ${card.name}`,
+			extra: false,
+			icon: <Download aria-hidden />,
+			run: save,
+		})
+	if (card.canCopy)
+		actions.push({
+			id: 'copy',
+			label: copied ? 'Copied' : card.generated ? 'Copy the picture' : 'Copy the text',
+			description: 'Puts it on the clipboard.',
+			aria: copied
+				? 'Copied'
+				: card.generated
+					? `Copy the picture ${card.name}`
+					: `Copy the text of ${card.name}`,
+			extra: true,
+			icon: <Copy aria-hidden />,
+			run: copy,
+		})
+	return { actions, open }
+}
+
+/** The icon buttons under a generated picture's card. */
+function CardActions({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextValue }) {
+	const { actions } = useCardActions(card, ctx)
+	if (actions.length === 0) return null
 	return (
 		<span className="output-card-actions">
-			{card.canOpenInBrowser && (
+			{actions.map((action) => (
 				<CardActionButton
-					extra
-					label="Open in browser"
-					description="Shows the page in the Browser pane."
-					aria={`Open ${card.name} in the browser`}
-					onClick={() => open('browser')}
+					key={action.id}
+					extra={action.extra}
+					label={action.label}
+					description={action.description}
+					aria={action.aria}
+					onClick={action.run}
 				>
-					<AppWindow aria-hidden />
+					{action.icon}
 				</CardActionButton>
-			)}
-			{card.canShowInFolder && (
-				<CardActionButton
-					extra
-					label="Show in folder"
-					description="Shows the file in your file manager."
-					aria={`Show ${card.name} in its folder`}
-					onClick={() => open('file-manager')}
-				>
-					<FolderOpen aria-hidden />
-				</CardActionButton>
-			)}
-			{card.canCopy && (
-				<CardActionButton
-					extra
-					label={copied ? 'Copied' : card.generated ? 'Copy the picture' : 'Copy the text'}
-					description="Puts it on the clipboard."
-					aria={
-						copied
-							? 'Copied'
-							: card.generated
-								? `Copy the picture ${card.name}`
-								: `Copy the text of ${card.name}`
-					}
-					onClick={copy}
-				>
-					<Copy aria-hidden />
-				</CardActionButton>
-			)}
-			{card.canOpenWithSystem && (
-				<CardActionButton
-					label="Open"
-					description="Opens the file with the app for this kind of file."
-					aria={`Open ${card.name} with the app for this kind of file`}
-					onClick={() => open('system')}
-				>
-					<ExternalLink aria-hidden />
-				</CardActionButton>
-			)}
-			{card.canSave && (
-				<CardActionButton
-					label="Save a copy"
-					description="Saves a copy of the file where you choose."
-					aria={`Save a copy of ${card.name}`}
-					onClick={save}
-				>
-					<Download aria-hidden />
-				</CardActionButton>
-			)}
+			))}
 		</span>
 	)
 }
@@ -273,7 +308,7 @@ function outsideFolder(card: OutputCard, projectPath: string | undefined): boole
 	return !slashes(card.path).startsWith(`${root}/`)
 }
 
-/** One compact row: a document icon (a picture icon for a generated image), the title, one state word, a chevron. */
+/** The card of a picture the agent made: its icon, name, the picture itself and its prompt. Every other file shows as a chip. */
 export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextValue }) {
 	const [opened, setOpened] = useState(false)
 	const outside = outsideFolder(card, ctx.projectPath)
@@ -290,26 +325,24 @@ export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCar
 		).catch((failure: unknown) => ctx.onNotice(plainErrorText(failure, 'open the file')))
 	}
 	const word = opened && card.state === 'done' ? 'Opened' : card.stateWord
-	const failed = card.state === 'failed'
 	const body = (
 		<>
 			<span className="output-card-icon" aria-hidden="true">
-				{failed ? <TriangleAlert /> : card.generated ? <PictureIcon /> : <FileText />}
+				<PictureIcon />
 			</span>
 			<span className="output-card-name">{card.name}</span>
 			<span className="output-card-state">{word}</span>
 			{beside && <ChevronRight className="output-card-chevron" aria-hidden />}
 		</>
 	)
-	const title = card.reason ? `${card.kindLine}. ${card.reason}` : card.kindLine
 	return (
 		<div
 			className="output-card"
 			data-actions={card.state === 'done' ? '' : undefined}
 			data-output-card={card.path}
 			data-state={card.state}
-			data-generated={card.generated ? '' : undefined}
-			title={title}
+			data-generated=""
+			title={card.kindLine}
 		>
 			{card.canOpen ? (
 				<button
@@ -338,10 +371,157 @@ export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCar
 				/>
 			)}
 			{card.generated && <span className="output-card-caption">{card.generated.prompt}</span>}
-			{failed && card.reason && <span className="output-card-reason">{card.reason}</span>}
-			{card.caption && <span className="output-card-caption">{card.caption}</span>}
 			<CardActions card={card} ctx={ctx} />
-			{card.state === 'writing' && <span className="output-card-progress" aria-hidden="true" />}
+		</div>
+	)
+}
+
+/** The badge text of a chip: the file's extension in capitals. */
+export function chipBadge(name: string): string {
+	const dot = name.lastIndexOf('.')
+	const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1) : ''
+	return (ext || 'file').toUpperCase().slice(0, 6)
+}
+
+/** What a chip's tooltip says: the kind and size, the caption the agent gave, or why the file is not there. */
+function chipTitle(card: OutputCard): string {
+	const lines = [card.kindLine]
+	if (card.reason) lines.push(card.reason)
+	if (card.caption) lines.push(card.caption)
+	return lines.join('. ')
+}
+
+/**
+ * One file as a compact chip: a grey type badge, the name and the size. Pressing it opens the
+ * preview beside the conversation; Ctrl or Cmd with the press opens the file with the system app.
+ * The "…" button and a right-click open the same actions the old card carried. A file that is not
+ * there, is still being written or failed shows muted, with the reason in its tooltip.
+ */
+export function OutputChip({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextValue }) {
+	const { actions, open } = useCardActions(card, ctx)
+	const outside = outsideFolder(card, ctx.projectPath)
+	const live = card.state === 'done' && card.canOpen
+	const toSystem = () => open(card.canOpenWithSystem ? 'system' : 'file-manager')
+	const press = (event: MouseEvent) => {
+		if (event.ctrlKey || event.metaKey || outside) return toSystem()
+		ctx.onOpen(card.path)
+	}
+	const meta =
+		card.state === 'writing'
+			? 'Writing…'
+			: card.state === 'done' && card.size !== undefined
+				? formatDecimalSize(card.size)
+				: card.state === 'done'
+					? ''
+					: card.stateWord
+	const inner = (
+		<>
+			<span className="output-chip-badge" aria-hidden="true">
+				{chipBadge(card.name)}
+			</span>
+			<span className="output-chip-name">{card.name}</span>
+			{meta && <span className="output-chip-size">{meta}</span>}
+		</>
+	)
+	const label = live
+		? `${card.name}, ${card.kindLine}. ${outside ? 'Open with the app for this kind of file.' : 'Open the preview.'}`
+		: `${card.name}, ${chipTitle(card)}`
+	const row = (
+		<span
+			className="output-chip"
+			data-output-chip={card.path}
+			data-state={card.state}
+			title={chipTitle(card)}
+		>
+			{live ? (
+				<button type="button" className="output-chip-main" aria-label={label} onClick={press}>
+					{inner}
+				</button>
+			) : (
+				<span className="output-chip-main" role="note" aria-label={label}>
+					{inner}
+				</span>
+			)}
+			{actions.length > 0 && (
+				<Menu.Root>
+					<Tooltip>
+						<TooltipTrigger
+							render={
+								<Menu.Trigger
+									className="output-chip-more"
+									aria-label={`More actions for ${card.name}`}
+								/>
+							}
+						>
+							<Ellipsis aria-hidden />
+						</TooltipTrigger>
+						<TooltipPopup>
+							<ActionTip title="More" description="Open, save or copy this file." />
+						</TooltipPopup>
+					</Tooltip>
+					<Menu.Portal>
+						<Menu.Positioner className="conversation-actions-positioner" align="end" sideOffset={4}>
+							<Menu.Popup
+								className="conversation-actions-popup"
+								aria-label={`${card.name} actions`}
+							>
+								{actions.map((action) => (
+									<Menu.Item
+										key={action.id}
+										className="conversation-actions-item"
+										title={action.description}
+										onClick={action.run}
+									>
+										{action.icon}
+										<span className="conversation-actions-label">{action.label}</span>
+									</Menu.Item>
+								))}
+							</Menu.Popup>
+						</Menu.Positioner>
+					</Menu.Portal>
+				</Menu.Root>
+			)}
+		</span>
+	)
+	if (actions.length === 0) return row
+	return (
+		<ContextMenu.Root>
+			<ContextMenu.Trigger render={<span className="output-chip-wrap" />}>
+				{row}
+			</ContextMenu.Trigger>
+			<ContextMenu.Portal>
+				<ContextMenu.Positioner className="conversation-actions-positioner">
+					<ContextMenu.Popup
+						className="conversation-actions-popup"
+						aria-label={`${card.name} actions`}
+					>
+						{actions.map((action) => (
+							<ContextMenu.Item
+								key={action.id}
+								className="conversation-actions-item"
+								title={action.description}
+								onClick={action.run}
+							>
+								{action.icon}
+								<span className="conversation-actions-label">{action.label}</span>
+							</ContextMenu.Item>
+						))}
+					</ContextMenu.Popup>
+				</ContextMenu.Positioner>
+			</ContextMenu.Portal>
+		</ContextMenu.Root>
+	)
+}
+
+/** The chips that follow one paragraph of a reply, one per line. */
+export function OutputChips({ cards }: { cards: readonly OutputCard[] }) {
+	const ctx = useContext(OutputCardsContext)
+	if (!ctx || cards.length === 0) return null
+	return (
+		<div className="output-chips" data-output-chips>
+			{cards.map((card) => (
+				<OutputChip key={card.key} card={card} ctx={ctx} />
+			))}
 		</div>
 	)
 }
@@ -366,45 +546,24 @@ export function OutputGroup({
 }
 
 /**
- * True when the reply's text carries a link (or a code span) that the Files pane opens for this file.
- * A name written in plain words is no way in, so it does not count.
- */
-export function textNamesFile(text: string, card: Pick<OutputCard, 'name' | 'path'>): boolean {
-	if (!text) return false
-	const base = (value: string) =>
-		value
-			.replace(/\\/g, '/')
-			.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '')
-			.split('/')
-			.pop()
-			?.toLowerCase()
-	const want = base(card.path) ?? card.name.toLowerCase()
-	return pathCandidates(text).some((ref) => base(ref) === want)
-}
-
-/**
- * The cards that stay under a reply whose text is `answerText`. A file the agent handed over always
- * keeps its card: a name in the reply is no promise that a link there opens it, and a card that comes
- * and goes while the reply streams makes the page jump.
- */
-export function visibleCards(cards: readonly OutputCard[], answerText: string): OutputCard[] {
-	return cards.filter(
-		(card) =>
-			card.generated || card.shared || card.state !== 'done' || !textNamesFile(answerText, card),
-	)
-}
-
-/**
- * The cards one reply shows under its text. A file the reply's text already links or names has no
- * card of its own: the link opens it. Generated pictures and files still being written, failed or
- * declined always keep one.
+ * The outputs of one reply, placed. A file the agent made or handed over always has its chip, whether
+ * or not the reply names it: the chip sits after the paragraph that names the file (after the last
+ * paragraph when none does), and the name in the prose is a link besides. A chip appears once the
+ * file is finished and the reply has settled, so it never moves while the text streams; a file still
+ * being written or one that failed shows at once, after the reply so far. Generated pictures keep
+ * their picture card under the reply.
  */
 export function useTurnOutputCards(
 	thread: ThreadState,
 	turn: number,
 	changes: TurnChanges | undefined,
-	answerText: string,
-): { ctx: OutputCardsContextValue | undefined; cards: OutputCard[] } {
+	answerMessages: readonly { index: number; text: string }[],
+): {
+	ctx: OutputCardsContextValue | undefined
+	/** Picture cards, under the reply. */
+	cards: OutputCard[]
+	chips: ChipPlacement
+} {
 	const ctx = useContext(OutputCardsContext)
 	const settled = !(thread.running && thread.turn === turn)
 	const paths = useMemo(
@@ -442,25 +601,45 @@ export function useTurnOutputCards(
 			details,
 		],
 	)
-	const cards = useMemo(() => visibleCards(all, answerText), [all, answerText])
-	return { ctx, cards }
+	const cards = useMemo(() => all.filter((card) => card.generated), [all])
+	const key = answerMessages.map((message) => `${message.index}:${message.text}`).join('\u0000')
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the messages' text.
+	const chips = useMemo(
+		() =>
+			placeChips(
+				all.filter(
+					(card) =>
+						!card.generated && (settled || (card.state !== 'done' && card.state !== 'gone')),
+				),
+				answerMessages,
+			),
+		[all, settled, key],
+	)
+	return { ctx, cards, chips }
 }
 
-/** The group of cards under one reply; nothing when the reply made nothing the text leaves unnamed. */
+/** The group under one reply: picture cards, and the chips of a reply that has no text to hold them. */
 export function TurnOutputs({
 	ctx,
 	cards,
+	loose = [],
 }: {
 	ctx: OutputCardsContextValue | undefined
 	cards: readonly OutputCard[]
+	loose?: readonly OutputCard[]
 }) {
 	const [expanded, setExpanded] = useState(false)
-	if (!ctx || cards.length === 0) return null
+	if (!ctx || (cards.length === 0 && loose.length === 0)) return null
 	return (
-		<OutputGroup
-			view={outputGroupView(cards, expanded)}
-			ctx={ctx}
-			onExpand={() => setExpanded(true)}
-		/>
+		<>
+			{loose.length > 0 && <OutputChips cards={loose} />}
+			{cards.length > 0 && (
+				<OutputGroup
+					view={outputGroupView(cards, expanded)}
+					ctx={ctx}
+					onExpand={() => setExpanded(true)}
+				/>
+			)}
+		</>
 	)
 }
