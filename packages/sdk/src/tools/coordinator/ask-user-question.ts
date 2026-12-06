@@ -579,7 +579,7 @@ export function buildAskUserQuestionTool(config: AskUserQuestionToolOptions): To
 		modelInputSchema: structuredClone(askUserQuestionModelInputSchema),
 		enforceModelInput: true,
 		validationErrorHint:
-			'Required shape: {"questions":[{"question":"...?","header":"Short","options":[{"label":"First","description":"What changes","recommended":true},{"label":"Second","description":"What changes"}]}]}. "questions" must be a JSON array of 1-4 objects. For the default "choice" kind "options" must be a JSON array of 2-4 objects, never a string; an open answer is {"question":"...?","kind":"text","placeholder":"e.g. 09:00"} with no options, and a quantity is {"question":"...?","kind":"number","min":1,"max":10}. Question texts and headers must be unique within one call.',
+			'Required shape: {"questions":[{"question":"...?","header":"Short","options":[{"label":"First","description":"What changes","recommended":true},{"label":"Second","description":"What changes"}]}]}. "questions" must be a JSON array of 1-4 objects. For a "choice" question (the default), "options" must be a JSON array of 2-4 objects, never a string. A "text" or "number" question takes no options: an open answer is {"question":"...?","kind":"text","placeholder":"e.g. 09:00"}, and a quantity is {"question":"...?","kind":"number","min":1,"max":10}. Question texts and headers must be unique within one call.',
 		category: 'custom',
 		permissions: [],
 		readOnly: true,
