@@ -139,7 +139,12 @@ export function RewindMessageAction({
 				</TooltipPopup>
 			</Tooltip>
 			<Menu.Portal>
-				<Menu.Positioner sideOffset={MENU_OFFSET} align="end">
+				<Menu.Positioner
+					className="conversation-actions-positioner"
+					sideOffset={MENU_OFFSET}
+					align="end"
+					collisionPadding={8}
+				>
 					<Menu.Popup className="conversation-actions-popup" aria-label="Rewind to this prompt">
 						<Menu.Item className="conversation-actions-item" onClick={() => onRestore('code')}>
 							Restore code
