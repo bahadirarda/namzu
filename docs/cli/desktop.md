@@ -2760,7 +2760,7 @@ forking from a prompt. **New side chat**, also
 available as `/btw [question]` in an open Namzu conversation, opens a temporary
 panel beside the conversation, even while a reply is running. The small model
 uses a bounded excerpt of recent messages and can answer follow-up questions.
-Close the panel or press Esc to discard it. Side messages stay out of the
+The panel reads like the main conversation: your messages are right-aligned bubbles, replies are rendered Markdown with a Copy button, and the box at the bottom is the compact message box (Enter sends, Shift+Enter breaks a line). Close the panel or press Esc to discard it. Side messages stay out of the
 sidebar and saved history. Copy offers the last reply, the conversation as
 Markdown (refused with a message above 4 MiB), the conversation ID and the project
 path, and confirms with a short "copied" toast. Archive keeps the confirmation

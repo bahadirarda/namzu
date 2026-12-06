@@ -237,7 +237,7 @@ function FoldChevron() {
 }
 
 /** Four square dots in two rows of two, lit in turn; still while the turn waits on the person. */
-function WorkMark({ state, className }: { state?: string; className?: string }) {
+export function WorkMark({ state, className }: { state?: string; className?: string }) {
 	return (
 		<span
 			className={className ? `working-mark ${className}` : 'working-mark'}
