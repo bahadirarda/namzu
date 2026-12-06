@@ -1,0 +1,53 @@
+.project-settings-dialog {
+	width: min(760px, calc(100vw - 48px));
+	max-width: none;
+	height: min(560px, calc(100vh - 48px));
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+.project-settings-title {
+	margin: 0;
+	padding: 16px 20px 12px;
+	font-size: var(--text-title);
+	font-weight: 600;
+}
+.project-settings-body {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+}
+.project-settings-nav {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 180px;
+	flex: none;
+	padding: 4px 12px;
+}
+.project-settings-nav button {
+	padding: 6px 10px;
+	border: 0;
+	border-radius: var(--radius-lg);
+	background: transparent;
+	color: var(--secondary-label, var(--foreground));
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.project-settings-nav button[aria-current="page"],
+.project-settings-nav button:hover {
+	background: var(--accent);
+	color: var(--foreground);
+}
+.project-settings-nav button:focus-visible {
+	outline: none;
+	box-shadow: var(--focus-ring);
+}
+.project-settings-content {
+	flex: 1;
+	min-width: 0;
+	padding: 4px 24px 24px 8px;
+	overflow-y: auto;
+}

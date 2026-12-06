@@ -317,6 +317,7 @@ import {
 	projectHomeHeadingParts,
 } from './project-home.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
+import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { projectStage } from './project-stage.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { wslStoppedHint } from './provider-connections-model.js'
@@ -8842,6 +8843,7 @@ export function App({
 							/>
 						)}
 						{fileEdits.dialog}
+						<ProjectSettingsHost />
 						{renamingConversation && (
 							<RenameConversationDialog
 								key={`rename-conversation:${renamingConversation.id}`}

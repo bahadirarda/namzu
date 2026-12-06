@@ -1978,6 +1978,28 @@ export interface DesktopApi {
 	clearStorage?(
 		id: import('./storage-protocol.js').StoragePartId,
 	): Promise<import('./storage-protocol.js').StorageReport>
+	/** Project settings, Usage: what a project's conversations used, from the figures turns report when they end. */
+	projectUsage?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectUsageView>
+	/** Project settings, Environment: the computer switch and the folders listed for a project. */
+	projectAccess?(
+		projectId: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	setProjectComputer?(
+		projectId: string,
+		on: boolean,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	/** Opens the folder dialog in main and lists what was chosen; null when cancelled. */
+	addProjectFolder?(
+		projectId: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView | null>
+	removeProjectFolder?(
+		projectId: string,
+		path: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	/** Project settings, Advanced: whether a project is paused; pausing stops its engine. */
+	projectPaused?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
+	pauseProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
+	resumeProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	/** The folders the engine trusts: the list that decides trust. */
 	trustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** Takes one folder off that list (and forgets Desktop's fingerprint of it); it asks again next time. */

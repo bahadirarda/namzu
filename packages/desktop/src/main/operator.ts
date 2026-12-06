@@ -304,6 +304,7 @@ import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
 import type { PalStreamProxy } from './pal-stream-proxy.js'
 import { withPlainProgress } from './plain-progress.js'
+import type { ProjectEnvironmentHooks } from './project-access.js'
 import { createProjectCompare } from './project-compare.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
@@ -872,6 +873,8 @@ export class Operator {
 		private readonly openIn?: Pick<OpenIn, 'editors' | 'open'>,
 		private readonly folderGuard?: FolderTrustGuard,
 		private readonly options: {
+			/** The Project settings pages Environment, Usage and Advanced: pause, computer, folders, tokens. */
+			environment?: ProjectEnvironmentHooks
 			autoReconnect?: boolean
 			newConversationModel?: () => DesktopSettings['newConversationModel']
 			projectNames?: ProjectNameStore
@@ -3587,7 +3590,18 @@ export class Operator {
 			trusted: created !== undefined,
 			status: 'connecting',
 		}
-		const client = new RuntimeClient(cwd, this.command, this.diagnostics)
+		const folders = this.options.environment?.directories(view.id) ?? []
+		this.options.environment?.engineStarted(view.id)
+		const client = new RuntimeClient(
+			cwd,
+			folders.length > 0
+				? {
+						...this.command,
+						args: [...this.command.args, ...folders.flatMap((f) => ['--add-dir', f])],
+					}
+				: this.command,
+			this.diagnostics,
+		)
 		this.ownedClients.add(client)
 		const project = { view, client }
 		for (const saved of this.savedDesktop?.conversations ?? []) {
@@ -5905,6 +5919,7 @@ export class Operator {
 		return { ...view }
 	}
 	async newConversation(projectId: string): Promise<ConversationView> {
+		this.assertNotPaused(projectId)
 		const project = this.project(projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		await this.assertSettingsUnchanged(project)
@@ -6543,6 +6558,7 @@ export class Operator {
 	private async reconnectAfterLoss(projectId: string): Promise<void> {
 		const lost = this.projects.get(projectId)
 		if (!lost || this.closing) return
+		if (this.options.environment?.paused(projectId)) return
 		lost.view.reconnecting = true
 		this.emit({ kind: 'connection', project: { ...lost.view } })
 		let next: ProjectView | undefined
@@ -6591,6 +6607,61 @@ export class Operator {
 	}
 	private readonly restartingProjects = new Map<string, Promise<ProjectView>>()
 
+	// Project settings, Advanced: pause and resume. A paused project has no engine and takes no work.
+	private assertNotPaused(projectId: string): void {
+		if (this.options.environment?.paused(projectId))
+			throw new ExpectedHostAnswer(
+				'This project is paused. Resume it in Project settings, Advanced.',
+			)
+	}
+	private static readonly PAUSED_TEXT =
+		'This project is paused. Resume it in Project settings, Advanced.'
+	/** Stops the project's engine. Refused while a reply or a question is open: nothing is cut off. */
+	async stopForPause(id: string): Promise<void> {
+		// A restart still under way finishes first; a project that is not connected has nothing to stop.
+		await this.restartingProjects.get(id)?.catch(() => undefined)
+		const project = this.projects.get(id)
+		if (!project) return
+		const busy = [...this.conversations.values()].some(
+			(s) => s.view.projectId === id && (s.running || !!s.admitting || s.permissions.size > 0),
+		)
+		if (busy)
+			throw new ExpectedHostAnswer(
+				'Wait for the reply in progress to finish, or stop it, then pause.',
+			)
+		project.view.status = 'error'
+		project.view.error = Operator.PAUSED_TEXT
+		this.emit({ kind: 'connection', project: { ...project.view } })
+		await this.closeClient(project.client)
+	}
+	/** Brings a resumed project's engine back; a paused project is not "ready", so it is looked up as it is. */
+	async startAfterPause(id: string): Promise<ProjectView> {
+		const project = this.projects.get(id)
+		if (!project) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		return this.restartConnection(project)
+	}
+	/** A project that was paused when Namzu last closed stays stopped once it has been opened again. */
+	async stopIfPaused(path: string): Promise<void> {
+		for (const [id, project] of [...this.projects])
+			if (project.view.path === path && this.options.environment?.paused(id)) {
+				try {
+					await this.stopForPause(id)
+				} catch {
+					// A reply in progress at start-up cannot be; the pause then waits for the next start.
+				}
+			}
+	}
+	/** The conversations of a project as the Usage page lists them. */
+	usageConversations(id: string): { id: string; title: string; replied: boolean }[] {
+		return [...this.conversations.values()]
+			.filter((s) => s.view.projectId === id && !s.view.palId)
+			.map((s) => ({ id: s.view.id, title: s.view.title, replied: s.view.replied === true }))
+	}
+	/** The folder a project lives in; the Environment page never asks the page for it. */
+	projectFolderOf(id: string): string {
+		return this.project(id).view.path
+	}
+
 	async restart(id: string): Promise<
 		| { project: ProjectView }
 		| {
@@ -6600,6 +6671,7 @@ export class Operator {
 				confirm: () => Promise<ProjectView>
 		  }
 	> {
+		this.assertNotPaused(id)
 		const pending = this.restartingProjects.get(id)
 		if (pending) return { project: await pending }
 		const project = this.projects.get(id)
@@ -6626,6 +6698,7 @@ export class Operator {
 		let busy = 0
 		for (const [id, project] of [...this.projects]) {
 			if (project.view.status === 'connecting') continue
+			if (this.options.environment?.paused(id)) continue
 			const sessions = [...this.conversations.values()].filter(
 				(session) => session.view.projectId === id,
 			)
@@ -6680,6 +6753,7 @@ export class Operator {
 	}
 
 	async reconnect(id: string): Promise<ProjectView> {
+		this.assertNotPaused(id)
 		const pending = this.restartingProjects.get(id)
 		if (pending) return pending
 		const project = this.projects.get(id)
@@ -7390,6 +7464,7 @@ export class Operator {
 		fixedInputId?: string,
 	): Promise<'accepted' | 'queued'> {
 		const session = this.session(sessionId)
+		this.assertNotPaused(session.view.projectId)
 		this.assertFolderPresent(session.view.projectId)
 		if (session.admitting)
 			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
@@ -9733,8 +9808,13 @@ export class Operator {
 				session &&
 				!session.view.palId &&
 				(!session.view.harness || session.view.harness === 'namzu')
-			)
-				this.emit({ ...notice, kind: 'usage', sessionId: session.view.id })
+			) {
+				// What a finished turn used goes to the project's usage record, not to the ring.
+				const { turnTokens, ...shown } = notice
+				if (turnTokens)
+					this.options.environment?.turnTokens(project.view.id, session.view.id, turnTokens)
+				this.emit({ ...shown, kind: 'usage', sessionId: session.view.id })
+			}
 		} else if (frame.method === ACTIVITY_NOTIFICATION) {
 			const params = frame.params as { sessionId?: unknown; phase?: unknown } | undefined
 			const phase = params?.phase
@@ -9906,6 +9986,23 @@ export class Operator {
 			// application nobody allowed yet is asked about once, in place of its first action.
 			// The engine's browser question, for a browser the person already said yes to on the card
 			// that asked for it, is answered by that yes. Any other browser question is asked.
+			// A project whose computer is turned off refuses every action on it, with a reason the model can read.
+			if (
+				this.options.environment?.computerAllowed(project.view.id) === false &&
+				calls.some(
+					(call) =>
+						call.name === 'computer_use' ||
+						call.name === 'screen_moment' ||
+						call.name === 'browser_window',
+				)
+			) {
+				project.client.answer(frame.id, {
+					outcome: 'reject',
+					feedback:
+						'Access to the computer is turned off for this project. Ask the person to turn it on in Project settings, Environment.',
+				})
+				return
+			}
 			const browserApp =
 				calls.length === 1 && calls[0]?.name === 'browser_window' ? calls[0] : undefined
 			if (browserApp) {
