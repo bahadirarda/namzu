@@ -739,6 +739,11 @@ let safeStartNoticePending = safeStart
 const cliEntry =
 	process.env.NAMZU_DESKTOP_CLI ??
 	bundledCliEntry({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
+/** Set when this process runs from an app-<version> folder of a versioned install (update-layout.ts): updates go through the launcher. */
+const versionedInstall =
+	app.isPackaged && process.platform === 'win32'
+		? detectLayout(process.execPath, process.platform, { exists: existsSync })
+		: undefined
 // The app's own Node, npm and (on Windows) Git for what the engine starts when the machine has none.
 // `settingsStore` is made further down; the closures run only when an engine starts.
 const toolchain = createToolchain({
@@ -902,7 +907,11 @@ const palComputerSetup = new PalComputerSetupService({
 	enabled: palComputerSettings.enabled,
 	cli: computerCli,
 	consent: palComputerConsent,
-	resumeCommand: continueSetupCommand(process.execPath),
+	// A sign-in entry names the launcher in a versioned install: the program of one version
+	// folder is gone after two updates.
+	resumeCommand: continueSetupCommand(
+		versionedInstall ? launcherPath(versionedInstall.root) : process.execPath,
+	),
 	now: () => Date.now(),
 	publish: (state) => sendToWindow(undefined, 'namzu:pal-computer-setup', state),
 })
@@ -1461,11 +1470,6 @@ const projectSettingsStore = new ProjectSettingsStore({
 })
 // Read before the app is ready, the only time Electron lets the graphics card be turned off.
 if (!settingsStore.get().hardwareAcceleration) app.disableHardwareAcceleration()
-/** Set when this process runs from an app-<version> folder of a versioned install (update-layout.ts): updates go through the launcher. */
-const versionedInstall =
-	app.isPackaged && process.platform === 'win32'
-		? detectLayout(process.execPath, process.platform, { exists: existsSync })
-		: undefined
 // The rows the operating system applies: start at sign-in, the tray, staying awake, metered data.
 const loginItemApi = {
 	// The start-at-sign-in entry names the launcher in a versioned install: the program of one

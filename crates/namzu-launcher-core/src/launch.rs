@@ -24,6 +24,12 @@ pub trait Host {
     fn running_versions(&self, install: &str) -> Vec<String>;
     /// Waits until a process has ended, at most `max_ms`; true when it has (or never existed).
     fn wait_exit(&mut self, pid: u32, max_ms: u64) -> bool;
+    /// Waits until no app of this install is running (its helper processes outlive the main
+    /// one for a moment), at most `max_ms`; true when none is. A switch to a staged version only
+    /// happens with no app running, so a restart waits for the whole app, not for one process.
+    fn wait_idle(&mut self, _install: &str, _max_ms: u64) -> bool {
+        true
+    }
     /// Starts a program detached, with this working folder and these arguments.
     fn spawn(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<(), String>;
     /// Appends one line to the launcher's log.
@@ -104,6 +110,8 @@ pub fn run(
     if let Some(pid) = wait_pid {
         let gone = host.wait_exit(pid, WAIT_MS);
         event(host, "waited", json!({ "pid": pid, "gone": gone }));
+        let idle = host.wait_idle(install, WAIT_MS);
+        event(host, "idle", json!({ "idle": idle }));
     }
 
     let present = present_versions(fs, install);

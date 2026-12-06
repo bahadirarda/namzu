@@ -742,3 +742,35 @@ fn a_pointer_written_by_the_launcher_keeps_what_the_helper_does_not_know() {
     assert_eq!(value["launcherVersion"], "2");
     let _: Current = Current::from_json(&back).unwrap();
 }
+
+#[test]
+fn the_running_or_previous_version_is_never_staged_over() {
+    let (tree, _) = package("0.9.1", &files());
+    let current = Current {
+        current: "0.9.2".to_string(),
+        previous: Some("0.9.1".to_string()),
+        state: TrialState::Ok,
+        trial_since: None,
+        failed: Vec::new(),
+        launcher_version: None,
+        extra: Default::default(),
+    };
+    let mut fs = MemFs::new().text("/p/dl/Namzu-0.9.2.zip", "zip");
+    layout::write_current(&mut fs, ROOT, &current).unwrap();
+    let mut unpacker = Fake {
+        tree,
+        fail: None,
+        calls: 0,
+    };
+    for version in ["0.9.2", "0.9.1"] {
+        let err = stage::stage(
+            &mut fs,
+            &mut FakeClock::default(),
+            &mut unpacker,
+            &request(version, None),
+        )
+        .unwrap_err();
+        assert!(matches!(err, StageError::BadPaths(_)), "{version}");
+    }
+    assert_eq!(unpacker.calls, 0);
+}

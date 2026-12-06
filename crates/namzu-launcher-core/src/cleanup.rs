@@ -75,7 +75,10 @@ pub fn select(file: &CurrentFile, list: &Listing) -> Vec<Doomed> {
             continue;
         }
         if let Some(version) = name.strip_prefix(APP_PREFIX) {
-            if valid_version(version) && !keep(version) {
+            // A folder for a version newer than the current one that has not failed is a staged
+            // update waiting for its restart: it is the next current, never a leftover.
+            let waiting = !gc::not_newer(version, &file.current) && !file.has_failed(version);
+            if valid_version(version) && !keep(version) && !waiting {
                 out.push(Doomed {
                     base: Base::Install,
                     name: name.clone(),

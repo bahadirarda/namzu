@@ -135,3 +135,8 @@ later lanes and the install smoke: that a shortcut-started launcher in a locked 
 starts the app, the window gap of a real switch, an antivirus handle on a file of the old folder, and the
 migration from the current layout. The launcher is unsigned until a signing certificate exists; it may need
 to be sent to antivirus vendors for allowlisting.
+
+## Review notes
+
+- Cleanup removes an `app-<version>` folder only when the version is not the current or previous one **and** is not newer than the current one, or has failed. A folder for a newer version that has not failed is a staged update waiting for its restart; a start beside a running app, or any later cleanup, leaves it alone. The helper's `--cleanup` follows the same rule (`conformance/namzu-updater/launcher-cleanup.json`, `cleanup.json`).
+- With `--launcher-wait-pid`, the launcher waits for that process and then until no `Namzu-app.exe` of the install is left (at most 10 s more), because a staged version is only switched to when no app of the install runs, and the helper processes of an app outlive its main process for a moment.

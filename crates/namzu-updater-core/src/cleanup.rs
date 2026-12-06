@@ -99,7 +99,12 @@ pub fn plan(listing: &Listing, current: &Current, legacy_blocked: bool) -> Vec<P
     let launcher = LAUNCHER_EXE.to_lowercase();
     for name in listing.root.iter().filter(|n| plain_name(n)) {
         let lower = name.to_lowercase();
-        let stale_app = lower.starts_with(APP_PREFIX) && !keep.contains(&lower);
+        // A folder for a newer version that has not failed is a staged update waiting for its
+        // restart, not a leftover.
+        let waiting = lower
+            .strip_prefix(APP_PREFIX)
+            .is_some_and(|v| !gc::not_newer(v, &current.current) && !current.has_failed(v));
+        let stale_app = lower.starts_with(APP_PREFIX) && !keep.contains(&lower) && !waiting;
         let old_launcher = lower.starts_with(&format!("{launcher}.old-"))
             || lower == format!("{launcher}.next")
             || lower == format!("{CURRENT_FILE}.tmp");

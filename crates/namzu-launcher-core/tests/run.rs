@@ -16,6 +16,9 @@ struct FakeHost {
     spawned: Vec<(String, String, Vec<String>)>,
     refuse: Vec<String>,
     waited: Vec<(u32, u64)>,
+    idle_waits: Vec<u64>,
+    /// What running_versions answers after wait_idle has been called (the helpers have ended).
+    running_after_idle: Option<Vec<String>>,
     logs: Vec<String>,
 }
 
@@ -29,6 +32,13 @@ impl Host for FakeHost {
     fn wait_exit(&mut self, pid: u32, max_ms: u64) -> bool {
         self.waited.push((pid, max_ms));
         true
+    }
+    fn wait_idle(&mut self, _install: &str, max_ms: u64) -> bool {
+        self.idle_waits.push(max_ms);
+        if let Some(after) = self.running_after_idle.take() {
+            self.running = after;
+        }
+        self.running.is_empty()
     }
     fn spawn(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<(), String> {
         if self.refuse.iter().any(|r| r == exe) {
@@ -310,4 +320,43 @@ fn a_real_folder_is_read_through_its_manifest() {
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_restart_waits_for_the_whole_app_before_it_switches() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    // The main process is gone, but a helper process of the old app still runs until the wait ends.
+    let mut host = FakeHost {
+        now: 5000,
+        running: vec!["0.8.46".to_string()],
+        running_after_idle: Some(Vec::new()),
+        ..FakeHost::default()
+    };
+    let out = launch::run(
+        &mut fs,
+        &mut host,
+        INSTALL,
+        Some(77),
+        &[],
+        &Policy::default(),
+    );
+    assert_eq!(host.idle_waits.len(), 1);
+    assert_eq!(out.started.as_deref(), Some("0.8.47"));
+    assert_eq!(read(&fs).state, State::Trial);
+}
+
+#[test]
+fn a_start_beside_a_running_app_keeps_a_staged_version_for_the_restart() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    let mut host = FakeHost {
+        running: vec!["0.8.46".to_string()],
+        ..FakeHost::default()
+    };
+    let out = go(&mut fs, &mut host, &["namzu://x"]);
+    assert_eq!(out.started.as_deref(), Some("0.8.46"));
+    assert!(fs.exists(&format!("{INSTALL}/app-0.8.47/.ready")));
 }

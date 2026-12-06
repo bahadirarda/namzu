@@ -62,6 +62,21 @@ impl Host for RealHost {
         platform::wait_exit(pid, max_ms)
     }
 
+    fn wait_idle(&mut self, install: &str, max_ms: u64) -> bool {
+        let step = 50;
+        let mut waited = 0;
+        loop {
+            if self.running_versions(install).is_empty() {
+                return true;
+            }
+            if waited >= max_ms {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(step));
+            waited += step;
+        }
+    }
+
     fn spawn(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<(), String> {
         let mut command = std::process::Command::new(exe);
         command

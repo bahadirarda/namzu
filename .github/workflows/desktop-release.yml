@@ -598,7 +598,10 @@ jobs:
       # that is not there yet. Older blockmaps stay on the release for differential updates.
       - name: Upload the archive and the installer, then the feed files
         run: |
-          gh release upload "$FEED_TAG" "layout/Namzu-app-$VERSION.zip" "layout/SHA256SUMS#SHA256SUMS-$VERSION"
+          # `file#label` only sets a display label: the asset keeps the file's name, so each release
+          # would collide with the one before. The copy carries the version in its real name.
+          cp layout/SHA256SUMS "layout/SHA256SUMS-$VERSION"
+          gh release upload "$FEED_TAG" "layout/Namzu-app-$VERSION.zip" "layout/SHA256SUMS-$VERSION"
           gh release upload "$FEED_TAG" "installer/Namzu-Setup-$VERSION.exe" "installer/Namzu-Setup-$VERSION.exe.blockmap"
           # Both feed files last, so neither names a file that is not there yet: latest.json is read by
           # installs in the versioned layout, latest.yml by installs that still update the old way.

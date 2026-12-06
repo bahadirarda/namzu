@@ -109,3 +109,8 @@ checks the seeded data is byte-identical.
 
 Delta updates, a macOS port, code signing of the launcher and the helper (antivirus may flag a new `Namzu.exe`), and an in-app
 "Restart to update" test beyond what the smoke can do without a click (it plays the click).
+
+## Known limits
+
+- A trial version that is closed within seconds, before the window is shown and the engine is ready, counts as a failed start and is not tried again on this machine; two in a row pause updating until a newer version.
+- The sign-in entry and the Pal computer resume entry name `Namzu.exe`. The scheduled-task entry (`namzu schedule service`) still names the program of the version folder that registered it; re-registering it from the running version is open work, and until then a task registered by a version that was cleaned away does not start.

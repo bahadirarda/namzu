@@ -142,6 +142,14 @@ pub fn stage<F: Fs, S: Sleeper, U: Unpacker>(
     req: &StageRequest,
 ) -> Result<StageOutcome, StageError> {
     check_request(req)?;
+    // The version that runs or is kept for a rollback is never replaced by a stage: a copy that
+    // failed its check here would be removed and redone, and that is the app in use.
+    if crate::layout::read_current(fs, &req.root).is_some_and(|c| c.keeps(&req.version)) {
+        return Err(StageError::BadPaths(format!(
+            "{} is the running or the previous version",
+            req.version
+        )));
+    }
     let final_dir = app_dir(&req.root, &req.version);
     let partial = partial_dir(&req.root, &req.version);
     let expected = req.manifest_digest.as_deref();
