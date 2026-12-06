@@ -2220,6 +2220,13 @@ export {
 } from './types/session/checkpoint.js'
 export { NamzuHomeError, resolveNamzuHome } from './session/home.js'
 export {
+	MINGIT_PINS,
+	ToolchainUnavailableError,
+	ensureGit,
+	provisionTool,
+	readProvisionStatus,
+} from './utils/toolchain-provision.js'
+export {
 	ProjectRehomeError,
 	rehomeProject,
 } from './session/project-rehome.js'

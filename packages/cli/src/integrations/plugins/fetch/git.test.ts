@@ -23,6 +23,7 @@ import {
 	gitTimeoutMs,
 	measureFolder,
 	stopLiveGits,
+	useProvisionedGit,
 } from './git.js'
 
 let root: string
@@ -919,5 +920,50 @@ describe('an address the URL parser and Git read differently', () => {
 			expect(error, url).toMatchObject({ code: 64 })
 		}
 		expect(runner).not.toHaveBeenCalled()
+	})
+})
+
+describe('a Windows PC with no git', () => {
+	it('fetches the pinned one once, says so in one line, and hands the run the new PATH', async () => {
+		const env: NodeJS.ProcessEnv = { Path: 'C:\\Windows' }
+		const notices: string[] = []
+		await useProvisionedGit(env, {
+			platform: 'win32',
+			source: { Path: 'C:\\Users\\Ada\\.namzu\\toolchain\\git\\2.56.1.2\\cmd;C:\\Windows' },
+			notice: (text) => notices.push(text),
+			ensure: async ({ onEvent }) => {
+				onEvent({ name: 'git', version: '2.56.1.2', state: 'preparing', message: 'GPL notice.' })
+				onEvent({ name: 'git', version: '2.56.1.2', state: 'downloading', received: 1, total: 2 })
+				onEvent({ name: 'git', version: '2.56.1.2', state: 'ready' })
+			},
+		})
+		expect(env.Path).toBe('C:\\Users\\Ada\\.namzu\\toolchain\\git\\2.56.1.2\\cmd;C:\\Windows')
+		expect(notices).toEqual([
+			'Namzu is fetching a portable Git (about 50 MB), once, because this computer has none. GPL notice.',
+		])
+	})
+
+	it('says why when the fetch failed, and leaves the environment as it was', async () => {
+		const env: NodeJS.ProcessEnv = { PATH: 'C:\\Windows' }
+		const notices: string[] = []
+		await useProvisionedGit(env, {
+			platform: 'win32',
+			notice: (text) => notices.push(text),
+			ensure: async () => {
+				throw new Error(
+					'Could not reach github.com to fetch git (fetch failed). Check the internet connection and try again.',
+				)
+			},
+		})
+		expect(env.PATH).toBe('C:\\Windows')
+		expect(notices[0]).toMatch(/Could not reach github\.com/)
+	})
+
+	it('does nothing on another system', async () => {
+		const ensure = vi.fn(async () => undefined)
+		const env: NodeJS.ProcessEnv = { PATH: '/usr/bin' }
+		await useProvisionedGit(env, { platform: 'linux', ensure })
+		expect(ensure).not.toHaveBeenCalled()
+		expect(env.PATH).toBe('/usr/bin')
 	})
 })

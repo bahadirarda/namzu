@@ -940,3 +940,12 @@ export type {
 	TeammateBackend,
 	TeammateStartSpec,
 } from './teams/index.js'
+export type {
+	EnsureGitOptions,
+	GitAvailability,
+	ProvisionEvent,
+	ProvisionOptions,
+	ProvisionState,
+	ProvisionedTool,
+	ToolPin,
+} from './utils/toolchain-provision.js'
