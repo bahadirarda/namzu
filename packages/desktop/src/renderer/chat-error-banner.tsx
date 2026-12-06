@@ -1,8 +1,41 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { DesktopApi } from '../shared/protocol.js'
 import type { SignInHelp } from './engine-setup.js'
 import { InfoIcon, XIcon } from './icons.js'
 import { ensurePlain } from './plain-error.js'
+import { ProviderSignIn } from './provider-sign-in.js'
 import { Button } from './ui/button.js'
+
+export type SignInBridge = Required<
+	Pick<
+		DesktopApi,
+		| 'startProviderSignIn'
+		| 'providerSignInStatus'
+		| 'cancelProviderSignIn'
+		| 'completeProviderSignIn'
+	>
+>
+
+/** How long "Signed in" stays on the card before the failed reply is tried again. */
+export const SIGNED_IN_SHOWN_MS = 1_200
+
+/**
+ * The words under the title of the provider sign-in card. What Retry found wins over the generic
+ * advice: a re-read that changed nothing says so.
+ */
+export function signInCardNote(state: {
+	phase: 'idle' | 'signing' | 'signed'
+	stillSignedOut: boolean
+	wslHint?: string
+	/** Why the last attempt ended without signing in. */
+	problem?: string
+}): string | undefined {
+	if (state.phase === 'signed') return 'Signed in'
+	if (state.phase === 'signing') return undefined
+	if (state.problem) return state.problem
+	if (state.stillSignedOut) return 'Still signed out — nothing changed.'
+	return state.wslHint
+}
 
 export function ChatErrorBanner({
 	message,
@@ -12,7 +45,23 @@ export function ChatErrorBanner({
 	retryLabel = 'Reconnect',
 	signIn,
 	onSignIn,
+	accountSignIn,
 }: {
+	/**
+	 * The provider sign-in Namzu keeps is expired or missing: the card signs in right here, then tries the
+	 * failed reply again. Never shown for an external engine.
+	 */
+	accountSignIn?: {
+		api: SignInBridge
+		openUrl?: (url: string) => void
+		/** Runs after the sign-in finished and "Signed in" was shown; re-reads and retries. */
+		onSignedIn: () => void | Promise<void>
+		onUseAnotherModel: () => void
+		/** Set by the parent when the last Retry re-read the providers and found nothing changed. */
+		stillSignedOut?: boolean
+		/** Windows only: a stopped WSL distribution that may hold a terminal-tool sign-in. */
+		wslHint?: string
+	}
 	message: string
 	/** The cleaned original of `message`; read only behind a Details toggle. */
 	details?: string
@@ -30,7 +79,30 @@ export function ChatErrorBanner({
 	const shown = plain.text
 	const more = details ?? plain.details
 	const [open, setOpen] = useState(false)
-	const hasActions = Boolean((signIn && onSignIn) || onRetry || onDismiss)
+	const [phase, setPhase] = useState<'idle' | 'signing' | 'signed'>('idle')
+	// The newest callback, so a re-render while "Signed in" shows does not restart the wait.
+	const signedInDone = useRef(accountSignIn?.onSignedIn)
+	signedInDone.current = accountSignIn?.onSignedIn
+	const finished = useCallback(() => setPhase('signed'), [])
+	const [problem, setProblem] = useState<string>()
+	const ended = useCallback((reason: string) => {
+		setProblem(reason)
+		setPhase('idle')
+	}, [])
+	useEffect(() => {
+		if (phase !== 'signed') return
+		const timer = setTimeout(() => void signedInDone.current?.(), SIGNED_IN_SHOWN_MS)
+		return () => clearTimeout(timer)
+	}, [phase])
+	const note = accountSignIn
+		? signInCardNote({
+				phase,
+				stillSignedOut: Boolean(accountSignIn.stillSignedOut),
+				wslHint: accountSignIn.wslHint,
+				problem,
+			})
+		: undefined
+	const hasActions = Boolean(accountSignIn || (signIn && onSignIn) || onRetry || onDismiss)
 	return (
 		<div className="flex w-full justify-center" role="alert">
 			<div className="notice-card error-banner">
@@ -39,12 +111,28 @@ export function ChatErrorBanner({
 					<div className="notice-card-title">{shown}</div>
 					{hasActions && (
 						<div className="notice-card-actions">
+							{accountSignIn && phase === 'idle' && (
+								<Button
+									size="sm"
+									onClick={() => {
+										setProblem(undefined)
+										setPhase('signing')
+									}}
+								>
+									{'Sign in to Claude'}
+								</Button>
+							)}
+							{accountSignIn && phase !== 'signed' && (
+								<Button variant="outline" size="sm" onClick={accountSignIn.onUseAnotherModel}>
+									Use another model
+								</Button>
+							)}
 							{signIn && onSignIn && (
 								<Button variant="outline" size="sm" onClick={() => onSignIn(signIn.engine)}>
 									Sign in
 								</Button>
 							)}
-							{onRetry && (
+							{onRetry && phase !== 'signed' && (
 								<Button variant="outline" size="sm" onClick={onRetry}>
 									{retryLabel}
 								</Button>
@@ -62,8 +150,23 @@ export function ChatErrorBanner({
 						</div>
 					)}
 				</div>
-				{(more || signIn) && (
+				{(more || signIn || note || (accountSignIn && phase === 'signing')) && (
 					<div className="notice-card-body">
+						{note && <output className="block">{note}</output>}
+						{accountSignIn && phase === 'signing' && (
+							<ProviderSignIn
+								api={accountSignIn.api}
+								provider="anthropic"
+								label="Claude"
+								reload={noop}
+								disabled={false}
+								connected={false}
+								autoStart
+								openUrl={accountSignIn.openUrl}
+								onConnected={finished}
+								onEnded={ended}
+							/>
+						)}
 						{more && (
 							<div>
 								<button
@@ -90,3 +193,5 @@ export function ChatErrorBanner({
 		</div>
 	)
 }
+
+function noop(): void {}

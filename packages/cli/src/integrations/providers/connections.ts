@@ -21,6 +21,7 @@ import {
 } from './credential-store.js'
 import { type DetectedProvider, type DiscoverOptions, discoverProviders } from './discover.js'
 import { ALL_PROVIDER_IDS, PROVIDER_REGISTRY, type ProviderId } from './registry.js'
+import { sharedWslHomes, wslDistroOfPath } from './wsl-credentials.js'
 
 export type ProviderConnectionHow =
 	| 'environment'
@@ -47,6 +48,10 @@ export interface ProviderConnection {
 	hasSavedKey: boolean
 	/** Plain next step for a provider that is signed in rather than keyed. */
 	help?: string
+	/** The WSL distribution whose Claude Code or Codex sign-in is in use (Windows only). */
+	fromWsl?: string
+	/** Windows only: stopped WSL distributions that may hold a sign-in; they were not started or read. */
+	wslStopped?: string[]
 }
 
 const MAX_KEY_LENGTH = 4096
@@ -129,6 +134,10 @@ export function connectionsFrom(
 			(id === 'google' ? readStoredGeminiApiKey(home) : readStoredApiKey(id, home)) !== null
 		const how = found ? howOf(found) : undefined
 		const help = helpFor(id)
+		const fromWsl =
+			found && (found.source.kind === 'claude-file' || found.source.kind === 'codex-file')
+				? wslDistroOfPath(found.source.path)
+				: undefined
 		rows.push({
 			id,
 			label: entry.label,
@@ -138,6 +147,7 @@ export function connectionsFrom(
 			canSaveKey: entry.acceptsTypedCredential,
 			hasSavedKey,
 			...(help ? { help } : {}),
+			...(fromWsl ? { fromWsl } : {}),
 		})
 	}
 	// Connected first, then the rest in registry order.
@@ -152,7 +162,19 @@ export function connectionsFrom(
 export async function listProviderConnections(
 	options: DiscoverOptions = {},
 ): Promise<ProviderConnection[]> {
-	return connectionsFrom(await discoverProviders(options), options.home)
+	const rows = connectionsFrom(await discoverProviders(options), options.home)
+	// A stopped distribution is never started to look inside it; it only earns a hint when no
+	// sign-in was found for the provider.
+	const lookup =
+		(options.wslLookup ?? (options.home === undefined && process.platform === 'win32'))
+			? await (options.wslLookup ?? sharedWslHomes)().catch(() => undefined)
+			: undefined
+	if (!lookup || lookup.stopped.length === 0) return rows
+	return rows.map((row) =>
+		row.state === 'not-connected' && (row.id === 'anthropic' || row.id === 'codex')
+			? { ...row, wslStopped: [...lookup.stopped] }
+			: row,
+	)
 }
 
 export function saveProviderKey(id: unknown, value: unknown, home?: string): ProviderId {

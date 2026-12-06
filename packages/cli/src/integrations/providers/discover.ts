@@ -15,6 +15,7 @@
 
 import { EnvCredentialProvider } from '@namzu/sdk'
 
+import { join } from 'node:path'
 import type { CustomEndpoint } from '../../config/custom-endpoints.js'
 import { startupNow, startupSpan, startupTime } from '../../startup-record.js'
 import { hasApiCredential } from './access.js'
@@ -51,6 +52,7 @@ import {
 	replaceCustomProviderEntries,
 } from './registry.js'
 import { windowsHomeForDiscovery } from './windows-home.js'
+import { type WslLookup, noteWslPath, sharedWslHomes } from './wsl-credentials.js'
 
 export type DetectionSource =
 	| { readonly kind: 'env'; readonly envName: string }
@@ -151,6 +153,11 @@ export interface DiscoverOptions {
 	readonly skipStored?: boolean
 	/** Explicit paired Windows home for a WSL credential fixture. */
 	readonly windowsHome?: string | null
+	/**
+	 * Windows only: the WSL distributions to look in when the Windows account has no usable Claude
+	 * Code or Codex sign-in. Default: the registry and `wsl.exe`; a test passes a fixture.
+	 */
+	readonly wslLookup?: () => Promise<WslLookup>
 	/**
 	 * The person's `apiKeyHelper` commands by provider id. Only a session that will use the key
 	 * passes them: listing and status screens leave them out, so they never run a command.
@@ -271,12 +278,35 @@ export async function discoverProviders(
 	// knows the default service, so it must not supply a different account.
 	const keychainCredential =
 		opts.skipKeychain || env.CLAUDE_CONFIG_DIR ? null : readAgentKeychainCredential()
-	const claudeFileCredentials = readClaudeFileCredentialCandidates(opts.home, env, windowsHome)
+	const windowsClaude = readClaudeFileCredentialCandidates(opts.home, env, windowsHome)
+	const windowsCodex = readCodexFileCredentialCandidates(opts.home, env, windowsHome)
+	// The Windows sign-in wins whenever it is usable; only a missing or blank one sends the search
+	// into the running WSL distributions (never a stopped one).
+	const wslHomes =
+		(windowsClaude.length === 0 || windowsCodex.length === 0) &&
+		(opts.wslLookup || (opts.home === undefined && process.platform === 'win32'))
+			? await startupTime('discovery.wsl_homes', async () => {
+					try {
+						return (await (opts.wslLookup ?? sharedWslHomes)()).homes
+					} catch {
+						return []
+					}
+				})
+			: []
+	for (const { distro, home } of wslHomes) {
+		noteWslPath(join(home, '.claude', '.credentials.json'), distro)
+		noteWslPath(join(home, '.codex', 'auth.json'), distro)
+	}
+	const wslHomePaths = wslHomes.map((entry) => entry.home)
+	const claudeFileCredentials =
+		windowsClaude.length > 0
+			? windowsClaude
+			: readClaudeFileCredentialCandidates(opts.home, env, windowsHome, wslHomePaths)
 	const openCodeCredentials = readOpenCodeApiCredentialCandidates(opts.home, env, windowsHome)
-	const codexFileCredentials = readCodexFileCredentialCandidates(
-		opts.home,
-		env,
-		windowsHome,
+	const codexFileCredentials = (
+		windowsCodex.length > 0
+			? windowsCodex
+			: readCodexFileCredentialCandidates(opts.home, env, windowsHome, wslHomePaths)
 	).filter(
 		(candidate) =>
 			candidate.credential.expiresAt === undefined ||

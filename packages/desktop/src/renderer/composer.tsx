@@ -236,7 +236,10 @@ export function Composer({
 	slashHandlers,
 	loadProjectFiles,
 	toolServers,
+	modelMenuRequest = 0,
 }: {
+	/** Raised by one each time something outside the composer asks for the model menu to open. */
+	modelMenuRequest?: number
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
 	/** Reads the project's file list for the "@" list; absent where files cannot be named. */
@@ -414,6 +417,12 @@ export function Composer({
 	const [dismissed, setDismissed] = useState<string | null>(null)
 	const [highlight, setHighlight] = useState({ key: '', index: 0 })
 	const [modelRequest, setModelRequest] = useState(0)
+	const seenMenuRequest = useRef(modelMenuRequest)
+	useEffect(() => {
+		if (seenMenuRequest.current === modelMenuRequest) return
+		seenMenuRequest.current = modelMenuRequest
+		setModelRequest((count) => count + 1)
+	}, [modelMenuRequest])
 	const [permissionRequest, setPermissionRequest] = useState(0)
 	const [, setViewport] = useState(0)
 	const hostRef = useRef<HTMLElement | null>(null)

@@ -258,6 +258,17 @@ replacement grant once. A refusal for an older credential does not affect a
 later sign-in. Borrowed read-only credentials are renewed by their owner and
 picked up from the same source on the next operation.
 
+## Claude Code and Codex signed in inside WSL (Windows only)
+
+When the Windows account has no usable Claude Code sign-in (the file is missing, or holds a blank access token), or no Codex one, Namzu on native Windows also looks in WSL (`integrations/providers/wsl-credentials.ts`):
+
+1. The installed distributions come from the registry, `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss` (`DistributionName`, `DefaultUid`).
+2. Only distributions that `wsl.exe --list --running --quiet` names are read, each step with a two-second limit. Namzu never starts a stopped distribution to look inside it. If the running list cannot be asked, nothing is read.
+3. The default user's home is the `/etc/passwd` line whose uid is `DefaultUid`, read through `\\wsl.localhost\<distro>`. The files are `<home>/.claude/.credentials.json` and `<home>/.codex/auth.json`.
+4. Candidates are chosen like the Windows ones: the newest valid sign-in wins. A Windows sign-in that is usable is always used and WSL is not asked.
+
+The file is read, and a refreshed token is written back, at that same path with the same atomic write and the same refusal of a blank access token as the Windows path. A WSL credential is never copied into a Windows file or into Namzu's own store. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are environment of the process that owns the files and cannot be seen across the boundary, so only the default `.claude` and `.codex` folders are read, and naming either variable on Windows turns the WSL lookup off for that family. Settings, under Models, then reads "Using Claude Code's sign-in from WSL (Ubuntu)". A stopped distribution is only a hint on a provider with no sign-in: "Claude Code in WSL (Ubuntu) may be signed in; start it and press Retry."
+
 ## Sign in from Desktop
 
 In **Settings ▸ Models**, choose **Sign in** on a supported provider and follow the

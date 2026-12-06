@@ -572,6 +572,10 @@ export interface ProviderConnectionView {
 	/** A pasted key Namzu holds, which Remove deletes. */
 	hasSavedKey: boolean
 	help?: string
+	/** The WSL distribution whose sign-in is in use (Windows only). */
+	fromWsl?: string
+	/** Stopped WSL distributions that may hold a sign-in (Windows only); not started or read. */
+	wslStopped?: string[]
 }
 /**
  * `unchecked` means the provider offers no cheap check; `quota`, `busy`, `down` and `no-answer`
