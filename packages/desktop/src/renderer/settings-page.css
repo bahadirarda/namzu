@@ -646,27 +646,44 @@
 	/* A thin thumb shows, like the content column's, that the list goes on. */
 	scrollbar-width: thin;
 }
-.settings-nav-search {
-	flex: none;
+/* The search sits in the middle of the title bar, centred on the dialog (not between the title and the
+   X): up to 400 px, shrinking to 180 px as the dialog narrows, always clear of the title and the X. */
+.settings-title-search {
+	--settings-title-search-reserve: 130px;
+	position: absolute;
+	inset-block: 0;
+	left: 50%;
+	transform: translateX(-50%);
+	width: clamp(180px, 100cqw - 2 * var(--settings-title-search-reserve), 400px);
+	height: var(--settings-search-height);
+	margin-block: auto;
+}
+.settings-title-search-toggle {
+	display: none;
+}
+.settings-title-search-field {
 	display: flex;
 	align-items: center;
-	height: var(--settings-search-height);
+	height: 100%;
 	gap: 8px;
 	padding: 0 4px 0 10px;
+	border: 1px solid transparent;
 	border-radius: var(--settings-search-radius);
 	background: var(--input);
 	color: var(--muted-foreground);
-	transition: box-shadow 150ms var(--motion-ease);
+	transition: border-color 150ms var(--motion-ease);
 }
-.settings-nav-search:focus-within {
-	box-shadow: var(--focus-ring);
+/* Quiet focus: a neutral border, no coloured ring. */
+.settings-title-search-field:focus-within {
+	border-color: color-mix(in srgb, var(--foreground) 35%, transparent);
+	box-shadow: none;
 }
-.settings-nav-search > svg {
+.settings-title-search-field > svg {
 	width: 16px;
 	height: 16px;
 	flex: none;
 }
-.settings-nav-search input {
+.settings-title-search-field input {
 	flex: 1;
 	width: 100%;
 	min-width: 0;
@@ -677,11 +694,12 @@
 	font: inherit;
 	font-size: var(--text-small);
 	outline: none;
+	box-shadow: none;
 }
-.settings-nav-search input::placeholder {
+.settings-title-search-field input::placeholder {
 	color: var(--muted-foreground);
 }
-.settings-nav-search input::-webkit-search-cancel-button {
+.settings-title-search-field input::-webkit-search-cancel-button {
 	appearance: none;
 }
 .settings-sidebar-navigation {
@@ -787,20 +805,40 @@
 	}
 }
 /* A narrow dialog keeps the column but drops the labels, so the nav never overlaps the content. */
+/* Too narrow for the field beside the title: an icon in the bar that opens the field across it. */
+@container settings-dialog (max-width: 380px) {
+	.settings-title-search {
+		left: auto;
+		right: var(--settings-dialog-title-height);
+		transform: none;
+		width: auto;
+	}
+	.settings-title-search-toggle {
+		display: inline-flex;
+	}
+	.settings-title-search-field {
+		display: none;
+	}
+	.settings-title-search[data-open="true"] {
+		left: var(--settings-nav-pad);
+		right: var(--settings-dialog-title-height);
+		z-index: 1;
+	}
+	.settings-title-search[data-open="true"] .settings-title-search-toggle {
+		display: none;
+	}
+	.settings-title-search[data-open="true"] .settings-title-search-field {
+		display: flex;
+		background: var(--background);
+		border-color: color-mix(in srgb, var(--foreground) 35%, transparent);
+	}
+}
 @container settings-dialog (max-width: 520px) {
 	.settings-dialog-nav {
 		width: var(--settings-nav-icon-width);
 	}
 	.settings-sidebar-content {
 		padding-inline: 6px;
-	}
-	.settings-nav-search input,
-	.settings-nav-search > button {
-		display: none;
-	}
-	.settings-nav-search {
-		justify-content: center;
-		padding: 0;
 	}
 	.settings-sidebar-navigation button {
 		justify-content: center;
@@ -837,7 +875,7 @@
 	:root:not([data-motion="full"]) .settings-switch,
 	:root:not([data-motion="full"]) .settings-switch::after,
 	:root:not([data-motion="full"]) .settings-sidebar-navigation button,
-	:root:not([data-motion="full"]) .settings-nav-search {
+	:root:not([data-motion="full"]) .settings-title-search-field {
 		transition: none;
 	}
 	:root:not([data-motion="full"]) .settings-dialog,
