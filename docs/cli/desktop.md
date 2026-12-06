@@ -2698,7 +2698,7 @@ button with its badge and its announcement. Home is not repeated there, because 
 screen as the New conversation row; on the Settings and Customize pages, whose own sidebars have no such
 row, the foot also carries Home, so the way back is never lost. While the sidebar is collapsed
 (by the header's panel control, Ctrl/Cmd+B, a narrow window, or the Changes pane at 1280 px and
-below) the 48 px rail is drawn with a New conversation icon button in its header band (36 px) at the top, Search under it (the sidebar's magnifier, one 28 px button) and Settings in its foot (45 px, with the same line above it as the sidebar's foot) at the bottom; a control that had the
+below) the 48 px rail is drawn with a New conversation icon button in its header band (36 px) at the top, Search under it (the same search as the sidebar's Search row, one 28 px button, its tooltip two lines: the name and Ctrl+K) and Settings in its foot (45 px, with the same line above it as the sidebar's foot) at the bottom; a control that had the
 focus when the rail and the foot swap keeps it. Opening or closing the sidebar moves the conversation by
 exactly the width that changes (288 px open, 48 px collapsed). In a window of 767 px or less the sidebar is an
 overlay beside the rail (its left edge is the rail's right edge, 48 px from the window's, and it is placed over the whole grid so it never starts a rail's width further in) that starts under the 36 px header band, so the band's menu, toggle, back, forward and title stay in view and reachable while it is open (the scrim leaves the band undimmed), and the foot is not drawn. The sidebar's header and the top bar's hairline end on
@@ -4638,8 +4638,7 @@ them in the running app at 1280 by 820.
   28 by 28, 4 apart and centred in the band. Back and Forward are at half strength while there is nowhere
   to go. The title, or the strip of tabs, starts 12 px after the cluster.
 - **The word Namzu** is plain text, not a control, in the sidebar's band: Geist Serif at 20/28, in the
-  text colour (no green), letter-spacing -0.01em, its left edge on the rows' icon slot (x 18), with the
-  search button at the band's right end. The pixel lettering, its dither band, the Beta pill, the chevron
+  text colour (no green), letter-spacing -0.01em, its left edge on the rows' icon slot (x 18); Search is the row under New conversation. The pixel lettering, its dither band, the Beta pill, the chevron
   and the one-item workspace menu are gone from the sidebar. In the narrow overlay the word is in the same
   band, in the place the brand was.
 - **The Menu button** opens one menu with **File**, **Edit**, **View** and **Window** as rows with a chevron;

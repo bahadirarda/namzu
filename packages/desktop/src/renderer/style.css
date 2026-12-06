@@ -327,11 +327,11 @@ pre {
 .sidebar-chrome {
 	position: relative;
 	isolation: isolate;
-	/* The sidebar's header draws no line under it: the rows start 8 below the band. It holds the word Namzu and the search. */
+	/* The sidebar's header draws no line under it: the rows start 8 below the band. It holds the word Namzu. */
 	background: var(--sidebar);
 	/* The room above the word is the window's corner radius, so the word clears the rounded corner and its
 	   top margin matches the inset on its left. Under it the band keeps the gap it always had (the band's
-	   height less the word's line, halved), and the search is centred on the word's line. */
+	   height less the word's line, halved). */
 	--sidebar-brand-top: var(--radius);
 	box-sizing: border-box;
 	padding-top: var(--sidebar-brand-top);
@@ -348,7 +348,7 @@ pre {
 	height: var(--frame-header-height);
 }
 /* The word Namzu: plain text on the band's left, in the serif cut of the interface family, in the text
-   colour, on the left edge of the rows' icon slot below it (x 18). It is text, not a control; the search
+   colour, on the left edge of the rows' icon slot below it (x 18). It is text, not a control.
    is at the band's right end. */
 .sidebar-wordmark {
 	flex: none;
