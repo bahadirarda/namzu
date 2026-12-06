@@ -188,7 +188,7 @@ flow("A new project says where it was made and can show it", {}, async (w) => {
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
-	const rename = w.page.getByRole("dialog", { name: "Rename project" });
+	const rename = w.page.getByRole("dialog", { name: "Edit project" });
 	await expect(rename).toContainText("This folder is yours, so it keeps its name");
 	await shot(w, "rename-project");
 	await rename.getByLabel("Project name").fill("Garden plan");
