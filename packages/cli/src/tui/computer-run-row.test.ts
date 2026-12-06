@@ -74,3 +74,17 @@ describe('the lines of a run with no screen of ours (exec, -p)', () => {
 		expect(said).toEqual([])
 	})
 })
+
+describe('pause words from the machine', () => {
+	it('never carry a control character to the terminal', () => {
+		expect(computerRunLabel('active', 'Paused: you are using \u001b[2Jx.')).not.toContain('\u001b')
+		const said: string[] = []
+		const lines = plainRunLines(
+			(l) => said.push(l),
+			() => true,
+		)
+		lines.onComputerPause('s', 'Paused: \u001b]0;x\u0007y')
+		expect(said.join('')).not.toContain('\u001b')
+		expect(said.join('')).not.toContain('\u0007')
+	})
+})

@@ -859,7 +859,6 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 }
 
-/** What a cancelled call that changes the desktop tells the model. */
 /**
  * Waits for one adapter call, but not past the call's own life: when Escape (or a stop) aborts the
  * call while the adapter is still working, the host stops waiting at once and answers with what is
@@ -878,6 +877,7 @@ function stoppable<T>(
 	return abortable(name, run())
 }
 
+/** What a cancelled call that changes the desktop tells the model. */
 function abortedDelivery(sent: boolean): WindowInputResult {
 	return sent
 		? {

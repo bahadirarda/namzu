@@ -11,11 +11,16 @@ export const COMPUTER_RUN_LABEL = 'Using your computer · Esc to stop'
 
 export type ComputerRunState = 'idle' | 'active' | 'waiting'
 
+/** The pause words come from an application name read off the machine: no control character reaches a terminal. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g
+const plain = (line: string): string => line.replace(CONTROL, ' ')
+
 /** The label the working row shows for a run state, or none. */
 export function computerRunLabel(state: ComputerRunState, pause?: string): string | undefined {
 	if (state === 'idle') return undefined
 	// A run held for the person's own use says why in plain words, with the stop key kept in view.
-	return pause ? `${pause} · Esc to stop` : COMPUTER_RUN_LABEL
+	return pause ? `${plain(pause)} · Esc to stop` : COMPUTER_RUN_LABEL
 }
 
 /**
@@ -49,7 +54,7 @@ export function plainRunLines(
 			if (line) {
 				if (paused) return
 				paused = true
-				say(line)
+				say(plain(line))
 				return
 			}
 			if (!paused) return
