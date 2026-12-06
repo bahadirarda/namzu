@@ -824,10 +824,6 @@ function PluginsPage(props: SectionProps) {
 	) : (
 		<div id="setting-plugins-manage" className="plugins-settings-intro">
 			<div id="setting-plugins-extensions" />
-			<p className="settings-help">
-				The plugins, skills and connectors you have are on the Plugins page. These are the settings
-				that govern them.
-			</p>
 			<div className="plugins-settings-actions">
 				{onOpen && (
 					<Button variant="outline" size="sm" onClick={() => onOpen()}>

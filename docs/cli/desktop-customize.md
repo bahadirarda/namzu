@@ -71,8 +71,7 @@ limited to six items with **Show all →** (it opens that section alone, with **
 
 ## Settings, Plugins
 
-Only settings: one line (*The plugins, skills and connectors you have are on the Plugins page.
-These are the settings that govern them.*), **Manage plugins** (opens the page) and, where the
+Only settings: the section's one header line, **Manage plugins** (opens the page) and, where the
 engine supports programs from a file, **Add a program from a file**, then the plugin settings rows
 (the *Plugins* switch, *Find plugins automatically*, *Plugin hook time limit*, *Where plugins may
 come from* and the others, with every search word they had) and Hooks. The tool servers (add, edit,
