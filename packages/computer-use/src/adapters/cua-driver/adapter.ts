@@ -208,6 +208,8 @@ export function changesDesktop(tool: string): boolean {
 }
 
 const IDENTITY_FRESH_MS = 3_000
+/** The most controls an AMBIGUOUS_TARGET answer lists, each with a ref to use next. */
+const MAX_CANDIDATES = 4
 /** Refs the adapter keeps; the model is shown far fewer. */
 const MAX_REFS = 4_000
 /** The most refs one read creates; a quarter of the budget, so one read cannot evict the rest. */
@@ -277,10 +279,16 @@ function describeEvidence(evidence: UiEvidence): string {
 }
 
 /** How many controls fit a ref; one means it was one of several identical controls and the window has changed since. */
-function fitText(count: number): string {
-	return count > 1
-		? `${count} controls fit`
-		: 'the window changed and which of several identical controls it was cannot be told for'
+function fitText(count: number, reason: 'tie' | 'changed' = 'tie'): string {
+	if (reason === 'changed')
+		return 'the window changed (identical controls came or went) and which of them it was cannot be told for'
+	return count > 1 ? `${count} controls fit` : 'several identical controls fit'
+}
+
+/** The container a candidate sits in, as the model reads it: `in "Side bar"`. */
+function placeText(node: UiNode): string {
+	const near = node.ancestors[0]?.split('\u0000')[1]
+	return near ? ` in "${near.replace(/["\r\n]+/g, ' ').slice(0, 40)}"` : ''
 }
 
 function refFailure(code: UiActFailureCode, detail: string): UiActResult {
@@ -1545,7 +1553,7 @@ export class CuaDriverAdapter implements Adapter {
 			const found = locate(rootEntry, tree, { actionable: !rootEntry.region })
 			if (found.kind === 'ambiguous')
 				throw new Error(
-					`AMBIGUOUS_TARGET: ${fitText(found.count)} ${options.root} (${describeEvidence(rootEntry)}). Take a ui_snapshot of the whole window and pick the region from it.`,
+					`AMBIGUOUS_TARGET: ${fitText(found.count, found.reason)} ${options.root} (${describeEvidence(rootEntry)}). Take a ui_snapshot of the whole window and pick the region from it.`,
 				)
 			if (found.kind === 'gone')
 				throw new Error(
@@ -1674,10 +1682,14 @@ export class CuaDriverAdapter implements Adapter {
 			const key = `${node.role}\u0000${node.name.trim()}`
 			named.set(key, (named.get(key) ?? 0) + 1)
 		}
-		const bound = (node: UiNode, entry: UiRefEntry, ref: string): void => {
+		const bound = (node: UiNode, entry: UiRefEntry, ref: string, alias = false): void => {
 			const key = pathKey(node.path)
-			claimed.add(key)
-			byPath.set(key, ref)
+			// A second ref to a control another ref already named is an alias: it
+			// points at the same control, and the snapshot still shows the first.
+			if (!alias) {
+				claimed.add(key)
+				byPath.set(key, ref)
+			}
 			const twin =
 				node.automationId === undefined &&
 				node.name.trim() !== '' &&
@@ -1685,6 +1697,9 @@ export class CuaDriverAdapter implements Adapter {
 			this.uiRefs.set(ref, {
 				...(node.facts ?? factsOfNode(node)),
 				twin,
+				...(scope.partial
+					? {}
+					: { ordinal: node.ordinal, twinCount: node.twinCount, ancestors: node.ancestors }),
 				...(scope.partial
 					? {}
 					: {
@@ -1708,8 +1723,8 @@ export class CuaDriverAdapter implements Adapter {
 			for (const [ref, entry] of [...this.uiRefs]) {
 				if (entry.hwnd !== target.hwnd || entry.pid !== target.pid) continue
 				const found = locate(entry, read.tree, { actionable: !entry.region })
-				if (found.kind !== 'found' || claimed.has(pathKey(found.node.path))) continue
-				bound(found.node, entry, ref)
+				if (found.kind !== 'found') continue
+				bound(found.node, entry, ref, claimed.has(pathKey(found.node.path)))
 			}
 		}
 		let created = 0
@@ -1782,17 +1797,34 @@ export class CuaDriverAdapter implements Adapter {
 			}
 		}
 		const found = locate(entry, read.tree, { actionable: true })
-		this.bindRead(target, read, { shown: new Set(), regions: new Set() })
+		// The candidates of a tie get refs now, so the answer can name them.
+		const shown = new Set<string>()
+		if (found.kind === 'ambiguous')
+			for (const node of found.candidates.slice(0, MAX_CANDIDATES)) shown.add(pathKey(node.path))
+		const byPath = this.bindRead(target, read, { shown, regions: new Set() })
 		const next = this.uiRefs.get(ref)
 		if (found.kind === 'found' && next && next.readSeq === this.windowReads.get(entry.hwnd)?.seq)
 			return { entry: next }
-		if (found.kind === 'ambiguous' || found.kind === 'found')
+		if (found.kind === 'ambiguous') {
+			const named = found.candidates
+				.slice(0, MAX_CANDIDATES)
+				.map((node) => {
+					const own = byPath.get(pathKey(node.path))
+					return own ? `${describeEvidence(node)}${placeText(node)} = ${own}` : undefined
+				})
+				.filter((text): text is string => text !== undefined)
+			const list = named.length > 0 ? ` They are: ${named.join('; ')}.` : ''
+			const next =
+				named.length > 0
+					? 'Use the ref of the one you mean.'
+					: 'Take a ui_snapshot and use the ref of the one you mean.'
 			return {
 				fail: refFailure(
 					'AMBIGUOUS_TARGET',
-					`${found.kind === 'ambiguous' ? fitText(found.count) : 'several controls fit'} ${describeEvidence(entry)}, so nothing was sent. Take a ui_snapshot and use the ref of the one you mean.`,
+					`${fitText(found.count, found.reason)} ${describeEvidence(entry)}, so nothing was sent.${list} ${next}`,
 				),
 			}
+		}
 		return {
 			fail: refFailure(
 				'STALE_REF',
