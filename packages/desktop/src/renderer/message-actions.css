@@ -52,3 +52,8 @@
 	line-height: 16px;
 	text-wrap: pretty;
 }
+/* An action that cannot be used now stays in its place, dimmed, and its tooltip says why. */
+.message-actions > button[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}
