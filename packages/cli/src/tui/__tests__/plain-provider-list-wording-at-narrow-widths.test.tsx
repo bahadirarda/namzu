@@ -35,7 +35,12 @@ describe.each([40, 50, 54, 80])('at %i columns', (cols) => {
 							source: { kind: 'probe', url: 'http://localhost:11434' },
 							alternatives: [],
 						},
-						{ entry: PROVIDER_REGISTRY.zen, source: { kind: 'public' }, alternatives: [] },
+						{
+							entry: PROVIDER_REGISTRY.zen,
+							apiKey: 'synthetic',
+							source: { kind: 'opencode-file', path: '/synthetic/auth.json' },
+							alternatives: [],
+						},
 					]}
 					onSubmit={vi.fn()}
 					onCancel={vi.fn()}
@@ -50,10 +55,7 @@ describe.each([40, 50, 54, 80])('at %i columns', (cols) => {
 		// A wrapped line is never one short orphan word ("servers", "them"): check
 		// the lines of the subtitle and of the Zen row, not the screen's other copy.
 		const inner = screen.viewport().map((line) => line.replace(/[│╭╮╰╯─]/g, '').trim())
-		for (const [start, last] of [
-			['found ·', 'servers'],
-			['Zen free models', 'them'],
-		] as const) {
+		for (const [start, last] of [['found ·', 'servers']] as const) {
 			const first = inner.findIndex((line) => line.includes(start))
 			expect(first, `${start} is drawn at ${cols} columns`).toBeGreaterThanOrEqual(0)
 			for (let row = first; row < inner.length && inner[row] !== ''; row++) {
@@ -63,7 +65,7 @@ describe.each([40, 50, 54, 80])('at %i columns', (cols) => {
 		}
 		const text = words(screen)
 		expect(text).toContain('2 found · sign-ins, API keys and local servers')
-		expect(text).toContain('Zen free models · experimental, and Zen may refuse them')
-		expect(text).not.toMatch(/existing sign-ins|optional keys|gateway may refuse/)
+		expect(text).toContain('OpenCode API key · this device')
+		expect(text).not.toMatch(/existing sign-ins|optional keys|gateway may refuse|free models/)
 	})
 })

@@ -574,7 +574,7 @@ it('draws no footer under a picker', async () => {
 	try {
 		expect(lastRow()).toContain('rows-fixture')
 		await submit(screen, '/model')
-		await until(screen, () => screen.viewport().join('\n').includes('No providers detected'))
+		await until(screen, () => screen.viewport().join('\n').includes('Connect a model to start'))
 		expect(lastRow()).not.toContain('rows-fixture')
 		expect(lastRow()).not.toContain('shift+tab')
 	} finally {

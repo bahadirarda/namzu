@@ -21,9 +21,8 @@ const { credentialSourcesCheck } = await import('./credentials.js')
 const ctx = { cwd: '/tmp', env: {}, projectRoot: null }
 
 describe('the credential-sources doctor check', () => {
-	it('describes public access and borrowed API provenance without inventing a credential', async () => {
+	it('describes borrowed API provenance without inventing a credential', async () => {
 		discoverProviders.mockResolvedValue([
-			{ entry: { id: 'zen' }, source: { kind: 'public' } },
 			{
 				entry: { id: 'zen-go' },
 				source: { kind: 'opencode-file', path: '/owner/auth.json' },
@@ -31,23 +30,10 @@ describe('the credential-sources doctor check', () => {
 			},
 		])
 		const result = await credentialSourcesCheck.run(ctx)
-		expect(result.message).toContain('experimental free models · gateway may refuse')
 		expect(result.message).toContain('OpenCode API key · /owner/auth.json')
 		expect(result.message).not.toContain('secret-fixture')
 		expect(result.message).not.toContain('credential(s) found')
-	})
-	it('warns when anonymous Zen is the only discovered option, including an explicit public marker', async () => {
-		for (const source of [{ kind: 'public' }, { kind: 'env', envName: 'OPENCODE_API_KEY' }]) {
-			discoverProviders.mockResolvedValue([
-				{ entry: { id: 'zen' }, source, apiKey: source.kind === 'env' ? 'public' : undefined },
-			])
-			const result = await credentialSourcesCheck.run(ctx)
-			expect(result.status).toBe('warn')
-			expect(result.message).toMatch(/experimental|free models/)
-			expect(result.message).not.toContain('available')
-			expect(result.remediation).toContain('OPENCODE_API_KEY')
-			expect(result.remediation).toContain('OpenCode installation is recommended')
-		}
+		expect(result.message).not.toMatch(/free models/)
 	})
 	it('warns when the selected Google credential is expired', async () => {
 		discoverProviders.mockResolvedValue([

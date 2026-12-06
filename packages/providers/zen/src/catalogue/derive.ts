@@ -289,13 +289,13 @@ export function parsePage(
 	const prices: ZenPriceRow[] = []
 	const freeNames: string[] = []
 	const unroutable: string[] = []
-	// The free-model list is the only place a model is stated to be served at no
-	// charge, and it is a bullet list under its own heading. It is read as a
+	// The free-model list is the only place a model is stated to be priced at
+	// zero, and it is a bullet list under its own heading. It is read as a
 	// block rather than by scanning for prose that looks like it, because the
 	// same page ends with per-model data-handling notes that are also bullets
-	// and also name models — reading those as free models would be a silent
-	// widening of anonymous access. The heading was `The free models:` and is
-	// now a `### Free models` section; both open the block.
+	// and also name models. The heading was `The free models:` and is now a
+	// `### Free models` section; both open the block. The list only states a
+	// price: it never makes a model reachable without a key.
 	let inFreeSection = false
 	for (const line of text.split('\n')) {
 		if (/^(The free models:|#{2,4}\s+Free models\s*)$/.test(line.trim())) {
@@ -390,11 +390,6 @@ export function parsePage(
 			)
 		}
 		seen.add(route.id)
-	}
-	if (service === 'zen' && freeNames.length === 0) {
-		unusable(
-			`${page} has no free-model list. Anonymous admission is stated there and is never\n  inferred from a zero price, so an empty list is a page that moved, not a\n  catalogue that serves nothing for free.`,
-		)
 	}
 	return { routes, prices, freeNames }
 }
@@ -606,20 +601,6 @@ const GO_PINNED_ROUTES: Readonly<
 	'minimax-m3': { documented: 'messages', gateway: 'chat' },
 })
 
-/**
- * The docs' free list states price, not third-party admission. On 2026-09-28,
- * direct Namzu requests for seven of its eight bundled free models returned
- * FreeTierError; Space Bunny alone completed a text turn and a two-turn tool
- * call with the public sentinel. Keep this explicit until direct access is
- * verified for another id. Runtime refresh and the bundled snapshot share it.
- */
-const ZEN_DIRECT_ANONYMOUS_IDS: ReadonlySet<string> = new Set(['space-bunny-free'])
-
-/** Only live-verified direct anonymous ids may survive a persisted catalogue. */
-export function isDirectAnonymousZenId(id: string): boolean {
-	return ZEN_DIRECT_ANONYMOUS_IDS.has(id)
-}
-
 /** The pinned Go route for an id with a known documentation mismatch. */
 export function pinnedProtocolForGo(id: string): ZenProtocol | undefined {
 	return GO_PINNED_ROUTES[id]?.gateway
@@ -676,7 +657,6 @@ export interface DerivedZenModel {
 	readonly outputPrice: number
 	readonly supportsToolUse: boolean
 	readonly effortLevels: ReasoningEffort[]
-	readonly supportsAnonymousAccess: boolean
 	/** `false` when models.dev states no limits for the model yet; absent when they are stated. */
 	readonly limitsVerified?: false
 }
@@ -735,19 +715,10 @@ export function derive(
 		const row = parsed.routes.find((candidate) => nameKey(candidate.name) === nameKey(name))
 		if (!row) {
 			unusable(
-				`The free-model list names "${name}", which the route table does not. Price and direct anonymous admission require that pairing, so the page has moved.`,
+				`The free-model list names "${name}", which the route table does not. The price needs that pairing, so the page has moved.`,
 			)
 		}
 		freeIds.add(row.id)
-	}
-	if (service === 'zen') {
-		for (const row of parsed.routes) {
-			if (ZEN_DIRECT_ANONYMOUS_IDS.has(row.id) && !freeIds.has(row.id)) {
-				unusable(
-					`The zen page still routes "${row.id}" but no longer names it in the free-model list. Its direct anonymous admission must be reviewed.`,
-				)
-			}
-		}
 	}
 	const documented = new Set(parsed.routes.map((row) => row.id))
 	const routeNames = new Set(parsed.routes.map((row) => nameKey(row.name)))
@@ -806,8 +777,6 @@ export function derive(
 					inputPrice: statedPrice ? statedPrice.input : 0,
 					outputPrice: statedPrice ? statedPrice.output : 0,
 					effortLevels: [],
-					supportsAnonymousAccess:
-						service === 'zen' && freeIds.has(row.id) && ZEN_DIRECT_ANONYMOUS_IDS.has(row.id),
 					limitsVerified: false,
 				})
 				continue
@@ -860,10 +829,6 @@ export function derive(
 			outputPrice,
 			supportsToolUse: metadata.tool_call === true,
 			effortLevels: effortValues(effort?.values, `${service}/${row.id}`),
-			// Anonymous admission is a Zen concept: the Go constructor refuses an
-			// absent key outright, so the flag would mean nothing on that service.
-			supportsAnonymousAccess:
-				service === 'zen' && freeIds.has(row.id) && ZEN_DIRECT_ANONYMOUS_IDS.has(row.id),
 		})
 	}
 	// Incomplete metadata is a source that moved, not a decision anybody makes:

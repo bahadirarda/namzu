@@ -8566,7 +8566,7 @@ function AppBody({
 					return
 				}
 				// No sign-in to prefer: start with what else this computer offers (a key, a local
-				// server, then the free Zen models) so a first open works with nothing to set up.
+				// server) so a first open works when something is already set up.
 				// Nothing is saved; /model changes it, and a later key or sign-in wins next time.
 				const automatic = automaticChoice(probe.detected)
 				if (automatic) {

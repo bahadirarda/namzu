@@ -74,10 +74,9 @@ function catalogue(tag = 'fresh'): ZenCatalogue {
 		fetchedAt: '2026-09-22T00:00:00.000Z',
 		zen: [
 			model(`${tag}-model`, { contextWindow: 123_456 }),
-			model('space-bunny-free', {
+			model('big-pickle', {
 				inputPrice: 0,
 				outputPrice: 0,
-				supportsAnonymousAccess: true,
 			}),
 		],
 		go: [model(`${tag}-go`)],
@@ -262,7 +261,7 @@ describe('startZenCatalogueRefresh', () => {
 		})
 	})
 
-	it('rejects a last-good cache with an unverified anonymous flag and falls back to the bundled model', async () => {
+	it('reads a last-good cache written with the retired anonymous flag and drops the flag', async () => {
 		const dir = home()
 		const path = join(dir, ZEN_CATALOGUE_CACHE_PATH)
 		mkdirSync(dirname(path), { recursive: true })
@@ -273,15 +272,11 @@ describe('startZenCatalogueRefresh', () => {
 				...old,
 				zen: [
 					...old.zen,
-					model('big-pickle', {
-						inputPrice: 0,
-						outputPrice: 0,
-						supportsAnonymousAccess: true,
-					}),
+					model('big-pickle', { inputPrice: 0, outputPrice: 0, supportsAnonymousAccess: true }),
 				],
 			}),
 		)
-		const { log, warnings } = capturing()
+		const { log } = capturing()
 		const refresh = startZenCatalogueRefresh({
 			home: dir,
 			log,
@@ -289,14 +284,8 @@ describe('startZenCatalogueRefresh', () => {
 				throw new Error('offline')
 			},
 		})
-		await expect(refresh.done).resolves.toMatchObject({
-			kind: 'failed',
-			using: 'bundled',
-		})
-		expect(activeZenCatalogue()).toBeUndefined()
-		expect(findActiveZenModel('zen', 'big-pickle')?.supportsAnonymousAccess).toBeUndefined()
-		expect(findActiveZenModel('zen', 'space-bunny-free')?.supportsAnonymousAccess).toBe(true)
-		expect(warnings()).toHaveLength(2)
+		await refresh.done
+		expect('supportsAnonymousAccess' in (findActiveZenModel('zen', 'big-pickle') ?? {})).toBe(false)
 	})
 
 	it.each([
@@ -441,14 +430,12 @@ describe('startZenCatalogueRefresh', () => {
 		expect(records).toHaveLength(0)
 	})
 
-	it('reaches providers and credential checks built before it landed', async () => {
+	it('reaches providers built before it landed', async () => {
 		const provider = new ZenProvider({
 			apiKey: 'fixture',
 			catalogue: activeZenCatalogue,
 		})
-		const zenEntry = PROVIDER_REGISTRY.zen
 		expect(await provider.resolveContextWindow('fresh-model')).toBeUndefined()
-		expect(requiresCredentialForModel(zenEntry, 'space-bunny-free')).toBe(false)
 		const { log } = capturing()
 		const fresh = catalogue()
 		await startZenCatalogueRefresh({
@@ -457,41 +444,12 @@ describe('startZenCatalogueRefresh', () => {
 			fetchCatalogue: async () => result(fresh),
 		}).done
 		expect(await provider.resolveContextWindow('fresh-model')).toBe(123_456)
-		expect(requiresCredentialForModel(zenEntry, 'space-bunny-free')).toBe(false)
 	})
 
-	it('withdraws experimental keyless access when the active catalogue reprices a free model', async () => {
+	it('needs a Zen credential for every model, free-priced or not', () => {
 		const zenEntry = PROVIDER_REGISTRY.zen
-		expect(requiresCredentialForModel(zenEntry, 'big-pickle')).toBe(false)
-		const fresh = parseZenCatalogue({
-			...catalogue(),
-			zen: [model('big-pickle')],
-		})
-		await startZenCatalogueRefresh({
-			home: home(),
-			log: capturing().log,
-			fetchCatalogue: async () => result(fresh),
-		}).done
 		expect(requiresCredentialForModel(zenEntry, 'big-pickle')).toBe(true)
-		expect(requiresCredentialForModel(zenEntry, 'space-bunny-free')).toBe(false)
-	})
-
-	it('withdraws keyless Space Bunny when the active catalogue prices it', async () => {
-		const zenEntry = PROVIDER_REGISTRY.zen
-		const fresh = parseZenCatalogue({
-			...catalogue(),
-			zen: [
-				model('space-bunny-free', { supportsAnonymousAccess: true }),
-				model('big-pickle', { inputPrice: 0, outputPrice: 0 }),
-			],
-		})
-		await startZenCatalogueRefresh({
-			home: home(),
-			log: capturing().log,
-			fetchCatalogue: async () => result(fresh),
-		}).done
-		expect(requiresCredentialForModel(zenEntry, 'space-bunny-free')).toBe(true)
-		expect(requiresCredentialForModel(zenEntry, 'big-pickle')).toBe(false)
+		expect(requiresCredentialForModel(zenEntry, 'glm-5.3-flash')).toBe(true)
 	})
 
 	/**

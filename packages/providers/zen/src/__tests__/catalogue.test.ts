@@ -676,16 +676,6 @@ describe('parseZenCatalogue', () => {
 			}),
 		],
 		[
-			'anonymous access on go',
-			(c: Record<string, unknown>) => ({
-				...c,
-				go: (c.go as object[]).map((m) => ({
-					...m,
-					supportsAnonymousAccess: true,
-				})),
-			}),
-		],
-		[
 			'a repeated id',
 			(c: Record<string, unknown>) => ({
 				...c,
@@ -947,8 +937,8 @@ describe('ZenProvider with a runtime catalogue', () => {
 	it('does not let the bundled snapshot answer for an id the runtime catalogue names unrouted', async () => {
 		// The case the runtime catalogue exists for: upstream stopped stating a
 		// wire for a model the bundled snapshot still carries, and the service
-		// still serves it. The old entry must not route it, anonymously or not.
-		const bundled = getZenModels('zen').find((model) => model.supportsAnonymousAccess === true)
+		// still serves it. The old entry must not route it.
+		const bundled = getZenModels('zen').find((model) => model.id === 'space-bunny-free')
 		expect(bundled).toBeDefined()
 		const id = (bundled as NonNullable<typeof bundled>).id
 		const { catalogue } = build(
@@ -965,10 +955,6 @@ describe('ZenProvider with a runtime catalogue', () => {
 
 		const transport = vi.fn<typeof fetch>(async () => new Response(served([id])))
 		vi.stubGlobal('fetch', transport)
-		const anonymous = new ZenProvider({ catalogue })
-		await expect(drain(anonymous.chatStream({ ...params, model: id }))).rejects.toMatchObject({
-			kind: 'auth',
-		})
 		const keyed = new ZenProvider({ apiKey: 'fixture', catalogue })
 		await expect(drain(keyed.chatStream({ ...params, model: id }))).rejects.toMatchObject({
 			kind: 'bad_request',
@@ -1005,11 +991,10 @@ describe('no network by default', () => {
 		await import('@namzu/sdk')
 		await import('../index.js')
 		await import('../catalogue/index.js')
-		const anonymous = new ZenProvider()
 		const keyed = new ZenGoProvider({ apiKey: 'fixture' })
 		getZenModels('zen')
 		findZenModel('go', 'glm-5.3-flash')
-		await anonymous.resolveContextWindow('glm-5.3-flash')
+		await keyed.resolveContextWindow('glm-5.3-flash')
 		keyed.reasoningEffortLevelsFor('glm-5.3-flash')
 		parseZenCatalogue(JSON.parse(JSON.stringify(build().catalogue)))
 		new ZenProvider({ apiKey: 'fixture', catalogue: build().catalogue })

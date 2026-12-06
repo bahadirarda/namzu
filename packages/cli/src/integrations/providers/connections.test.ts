@@ -110,9 +110,9 @@ describe('connection list', () => {
 		expect(JSON.stringify(rows)).not.toContain(SECRET)
 	})
 
-	it('shows free Zen models as free, not as a connection', async () => {
+	it('shows Zen as not connected when there is no Zen key', async () => {
 		const rows = await listProviderConnections({ ...quiet, home })
-		expect(rows.find((row) => row.id === 'zen')).toMatchObject({ state: 'free', how: 'free' })
+		expect(rows.find((row) => row.id === 'zen')).toMatchObject({ state: 'not-connected' })
 		expect(rows.filter((row) => row.state === 'connected')).toEqual([])
 	})
 })

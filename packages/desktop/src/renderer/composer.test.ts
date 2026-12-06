@@ -22,11 +22,11 @@ function render(overrides: Partial<ComponentProps<typeof Composer>> = {}): strin
 			draft: 'An unsent Pal request',
 			onDraftChange: () => {},
 			providers: {
-				available: [{ id: 'zen', label: 'Zen', defaultModel: 'space-bunny-free' }],
-				selected: { id: 'zen', model: 'space-bunny-free' },
+				available: [{ id: 'zen', label: 'Zen', defaultModel: 'opaque-model-one' }],
+				selected: { id: 'zen', model: 'opaque-model-one' },
 			},
 			connected: false,
-			choice: { provider: 'zen', model: 'space-bunny-free' },
+			choice: { provider: 'zen', model: 'opaque-model-one' },
 			onChoiceChange: () => {},
 			running: false,
 			sending: false,
@@ -75,20 +75,20 @@ function button(html: string, label: string): string {
 
 it('allows Pal model browsing before computer admission while Send remains disabled', () => {
 	const html = render({ modelSelectionReady: true })
-	expect(button(html, 'Model: space-bunny-free')).not.toMatch(/\bdisabled(?:=|\s|>)/)
+	expect(button(html, 'Model: opaque-model-one')).not.toMatch(/\bdisabled(?:=|\s|>)/)
 	expect(button(html, 'Send message')).toMatch(/\bdisabled=/)
 })
 
 it('blocks model selection before its own catalogue context is ready', () => {
 	expect(
-		button(render({ connected: true, modelSelectionReady: false }), 'Model: space-bunny-free'),
+		button(render({ connected: true, modelSelectionReady: false }), 'Model: opaque-model-one'),
 	).toMatch(/\bdisabled=/)
 })
 
 it('keeps model selection blocked during active work and sending', () => {
 	for (const work of [{ running: true }, { sending: true }]) {
 		expect(
-			button(render({ modelSelectionReady: true, ...work }), 'Model: space-bunny-free'),
+			button(render({ modelSelectionReady: true, ...work }), 'Model: opaque-model-one'),
 		).toMatch(/\bdisabled=/)
 	}
 })
@@ -102,8 +102,8 @@ it('keeps an empty provider collection disabled even with catalogue readiness', 
 })
 
 it('preserves ordinary composer readiness when no separate catalogue guard is supplied', () => {
-	expect(button(render(), 'Model: space-bunny-free')).toMatch(/\bdisabled=/)
-	expect(button(render({ connected: true }), 'Model: space-bunny-free')).not.toMatch(
+	expect(button(render(), 'Model: opaque-model-one')).toMatch(/\bdisabled=/)
+	expect(button(render({ connected: true }), 'Model: opaque-model-one')).not.toMatch(
 		/\bdisabled(?:=|\s|>)/,
 	)
 })
@@ -150,7 +150,7 @@ it('draws a covered project name in the display face and any other whole name in
 it('keeps the Pal Plus menu and actual model available while computer execution is offline', () => {
 	const html = render({ variant: 'pal', modelSelectionReady: true })
 	expect(button(html, 'Attachments and message settings')).not.toMatch(/\bdisabled=/)
-	expect(button(html, 'Model: space-bunny-free')).not.toMatch(/\bdisabled=/)
+	expect(button(html, 'Model: opaque-model-one')).not.toMatch(/\bdisabled=/)
 	expect(html.match(/aria-label="Model: /g)).toHaveLength(1)
 	expect(button(html, 'Attach files')).toMatch(/\bdisabled=/)
 	expect(button(html, 'Permissions')).toMatch(/\bdisabled=/)
@@ -160,7 +160,7 @@ it('keeps the Pal Plus menu and actual model available while computer execution 
 		expect(
 			button(
 				render({ variant: 'pal', modelSelectionReady: true, ...work }),
-				'Model: space-bunny-free',
+				'Model: opaque-model-one',
 			),
 		).toMatch(/\bdisabled=/)
 })
@@ -173,7 +173,7 @@ it('admits Pal chat and model attachments without granting unavailable guest too
 		toolsAvailable: false,
 		pluginsSupported: false,
 	})
-	for (const label of ['Send message', 'Attach files', 'Model: space-bunny-free'])
+	for (const label of ['Send message', 'Attach files', 'Model: opaque-model-one'])
 		expect(button(html, label)).not.toMatch(/\bdisabled=/)
 	expect(button(html, 'Permissions')).toMatch(/\bdisabled=/)
 	expect(html).not.toContain('aria-label="Plugins"')
@@ -419,7 +419,7 @@ it('retains functional normal attachment, plugin, effort, queue and approval con
 	expect(button(html, 'Add')).not.toMatch(/\bdisabled=/)
 	expect(button(html, 'Permissions')).not.toMatch(/\bdisabled=/)
 	// The row keeps the model at its right while the card waits; it cannot change while a reply runs, so it is disabled.
-	expect(html).toContain('aria-label="Model: space-bunny-free')
+	expect(html).toContain('aria-label="Model: opaque-model-one')
 	expect(html).toContain('composer-waiting')
 	expect(button(html, 'Remove notes.txt')).not.toMatch(/\bdisabled=/)
 	expect(html).toContain('aria-label="Permission to act"')
@@ -435,7 +435,7 @@ it('retains functional normal attachment, plugin, effort, queue and approval con
 		connected: true,
 		capabilities: { effortLevels: ['low', 'high'], effortDefault: 'low' },
 	})
-	expect(button(idle, 'Model: space-bunny-free, effort: Low')).not.toMatch(/\bdisabled=/)
+	expect(button(idle, 'Model: opaque-model-one, effort: Low')).not.toMatch(/\bdisabled=/)
 	const tools = idle.slice(
 		idle.indexOf('<div aria-label="Attachments and message settings">'),
 		idle.indexOf('<div aria-label="Model picker">'),
@@ -577,15 +577,15 @@ it('draws no model prompt or raw id while the model choice is still resolving', 
 	const html = render({ modelSelectionReady: false, modelPending: true })
 	expect(html).toContain('model-picker-trigger-skeleton')
 	expect(html).not.toContain('Select model')
-	expect(html).not.toContain('Model: space-bunny-free')
+	expect(html).not.toContain('Model: opaque-model-one')
 })
 
-const freeOnly = {
+const retiredFreeOnly = {
 	available: [
 		{
 			id: 'zen',
 			label: 'Zen',
-			defaultModel: 'space-bunny-free',
+			defaultModel: 'glm-5.3-flash',
 			anonymous: true as const,
 			via: 'free' as const,
 		},
@@ -593,35 +593,22 @@ const freeOnly = {
 	selected: null,
 }
 
-it('is ready on first open with only the free Zen models: no card, Send enabled, a plain note', () => {
+it('treats the free Zen rows of an older engine as nothing connected: the card shows, Send is disabled', () => {
 	const html = render({
-		providers: { ...freeOnly, selected: { id: 'zen', automatic: true as const } },
+		providers: { ...retiredFreeOnly, selected: { id: 'zen', automatic: true as const } },
 		connected: true,
 		empty: true,
 		choiceUnchosen: true,
 		draft: 'make me a small website',
 		onOpenModelSettings: () => {},
 	})
-	expect(html).not.toContain('Add a key or sign in to start')
-	expect(html).not.toContain('Connect a provider')
-	expect(button(html, 'Send message')).not.toMatch(/\bdisabled=/)
-	expect(button(html, 'Send message')).not.toMatch(/aria-disabled=/)
-	expect(html).toContain('Using Zen&#x27;s free models (experimental).')
-	expect(html).not.toContain('space-bunny-free</p>')
+	expect(html).toContain('Connect a model to start')
+	expect(html).toContain('Connect a model')
+	expect(html).not.toContain('Using Zen')
+	expect(button(html, 'Send message')).toMatch(/\bdisabled=/)
 })
 
-it('shows the starter ideas on first open with only the free models and an empty box', () => {
-	const html = render({
-		providers: { ...freeOnly, selected: { id: 'zen', automatic: true as const } },
-		connected: true,
-		empty: true,
-		draft: '',
-	})
-	expect(html).toContain('Ideas to get started')
-	expect(html).not.toContain('Add a key or sign in to start')
-})
-
-it('still tells a first-timer to add a key or sign in when truly nothing is available', () => {
+it('tells a first-timer to connect a model when truly nothing is available', () => {
 	const html = render({
 		providers: { available: [], selected: null },
 		connected: true,
@@ -629,8 +616,8 @@ it('still tells a first-timer to add a key or sign in when truly nothing is avai
 		draft: 'make me a small website',
 		onOpenModelSettings: () => {},
 	})
-	expect(html).toContain('Add a key or sign in to start')
-	expect(html).toContain('Connect a provider')
+	expect(html).toContain('Connect a model to start')
+	expect(html).toContain('Connect a model')
 	expect(html).not.toContain('Ideas to get started')
 	expect(html).not.toContain('Namzu terminal app')
 	expect(button(html, 'Send message')).toMatch(/\bdisabled=/)
@@ -638,14 +625,14 @@ it('still tells a first-timer to add a key or sign in when truly nothing is avai
 
 it('keeps the empty state away once a provider is connected, and while providers still load', () => {
 	const connected = render({ connected: true, empty: true, draft: '' })
-	expect(connected).not.toContain('Add a key or sign in to start')
+	expect(connected).not.toContain('Connect a model to start')
 	expect(connected).toContain('Ideas to get started')
 	const loading = render({
 		providers: { available: [], selected: null },
 		providersLoading: true,
 		empty: true,
 	})
-	expect(loading).not.toContain('Add a key or sign in to start')
+	expect(loading).not.toContain('Connect a model to start')
 })
 
 it('names the shortcut that takes the newest waiting message back, only while one waits', () => {
@@ -795,7 +782,7 @@ it('reads the saved hypermode key as the mode in force until the person chooses'
 		connected: true,
 		capabilities: { effortLevels: ['low', 'high'], hypermodeDefault: true },
 	})
-	expect(saved).toContain('Model: space-bunny-free, hypermode')
+	expect(saved).toContain('Model: opaque-model-one, hypermode')
 	const chosenOff = render({
 		connected: true,
 		settings: { hypermode: false },

@@ -53,7 +53,7 @@ afterEach(() => {
 })
 
 describe('picker provider operations', () => {
-	it('lists Zen free models before API-key models and carries the unverified-limits flag', async () => {
+	it('lists Zen models in the driver order and carries the unverified-limits flag', async () => {
 		const zen: DetectedProvider = { ...detected, entry: PROVIDER_REGISTRY.zen }
 		const info = (id: string, price: number, extra: object = {}) => ({
 			id,
@@ -76,20 +76,19 @@ describe('picker provider operations', () => {
 		const listing = await describeProviderModels('zen', zen)
 		if (listing.kind !== 'ok') throw new Error('expected a listing')
 		expect(listing.models.map((m) => m.id)).toEqual([
-			'exo-free',
-			'mimo-v2.6-flash-free',
 			'paid-one',
+			'exo-free',
 			'paid-two',
+			'mimo-v2.6-flash-free',
 		])
 		expect(listing.models.map((m) => m.limitsVerified)).toEqual([
 			undefined,
-			false,
 			undefined,
 			false,
+			false,
 		])
-		// Only a stated non-zero price marks a key; free rows are never marked.
-		expect(listing.models.map((m) => m.requiresKey)).toEqual([undefined, undefined, true, true])
-		expect(listing.models.map((m) => m.group)).toEqual(['free', 'free', 'key', 'key'])
+		// No row is grouped or marked: every Zen model needs the key the list was read with.
+		expect(listing.models.some((m) => 'group' in m || 'requiresKey' in m)).toBe(false)
 	})
 
 	it('distinguishes a withdrawn credential from a remote rejection and hides its diagnostic', async () => {

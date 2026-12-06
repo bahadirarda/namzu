@@ -4,7 +4,6 @@ import type { ProviderConnectionView } from '../shared/protocol.js'
 import { AddEndpointButton, CustomEndpoints, useCustomEndpoints } from './custom-endpoints.js'
 import {
 	REJECTED_KEY_STATUS,
-	ZEN_KEY_URL,
 	connectedCount,
 	connectionSource,
 	connectionStatus,
@@ -48,9 +47,7 @@ export function ModelsSection({ connections }: { connections: ProviderConnection
 			<p className="settings-help" id={heading}>
 				{connectedCount(rows) > 0
 					? 'Namzu answers with the providers marked connected.'
-					: rows.some((row) => row.state === 'free')
-						? 'Namzu is using the free Zen models for now. To connect a provider, sign in or add a key where available.'
-						: 'Namzu needs one connected provider before it can answer. Sign in or add a key where available.'}{' '}
+					: 'Namzu needs one connected provider before it can answer. Sign in or add a key where available.'}{' '}
 				Keys stay on this computer, in Namzu’s private folder.
 			</p>
 			{rows.some((row) => row.canSignIn) && (
@@ -194,19 +191,6 @@ function ProviderRow({
 							{row.hasSavedKey ? 'Replace key' : 'Add key'}
 						</Button>
 					)}
-					{row.state === 'free' &&
-						!editing &&
-						typeof window !== 'undefined' &&
-						window.namzu?.openExternal && (
-							<Button
-								size="sm"
-								variant="outline"
-								aria-label={`Open the page where you get a free key for ${row.label}`}
-								onClick={() => void window.namzu?.openExternal?.(ZEN_KEY_URL).catch(() => {})}
-							>
-								Get a free key
-							</Button>
-						)}
 					{row.hasSavedKey && !editing && (
 						<Button
 							size="sm"

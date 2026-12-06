@@ -81,7 +81,7 @@ it('keeps execution engines, drafts and model choices scoped to each ordinary co
 	const second = await owner.newConversation(project.id)
 	owner.saveDraft(first.id, 'Unsent Namzu draft')
 	owner.saveDraftSettings(first.id, {
-		choice: { provider: 'zen', model: 'space-bunny-free' },
+		choice: { provider: 'zen', model: 'opaque-model-one' },
 	})
 	await owner.selectHarness(second.id, 'codex-cli')
 	expect((await owner.harnesses(project.id, first.id)).selected).toBe('namzu')

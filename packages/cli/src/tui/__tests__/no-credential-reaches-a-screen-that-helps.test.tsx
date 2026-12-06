@@ -155,8 +155,8 @@ vi.mock('../agent.js', async (importOriginal) => {
 			models:
 				id === 'zen'
 					? [
-							{ id: 'space-bunny-free', name: 'Space Bunny Free' },
-							{ id: 'muse-spark-1.3-contributor-free', name: 'Muse Spark Free' },
+							{ id: 'glm-5.3-flash', name: 'GLM Flash' },
+							{ id: 'big-pickle', name: 'Big Pickle' },
 						]
 					: [
 							{ id: 'gemini-2.5-flash', name: 'Flash' },
@@ -248,59 +248,15 @@ beforeEach(() => {
 })
 
 describe('launching with a saved provider and no credential', () => {
-	it('offers a keyless Zen recovery for a saved model that is no longer anonymously available', async () => {
+	it('asks for a Zen key for a saved Zen model, and offers no free way', async () => {
 		const pinned = 'glm-5.3-flash'
 		world.prefs = { ...SAVED_PREFS, providers: [{ id: 'zen', model: pinned }] }
-		world.detected = [
-			{ entry: PROVIDER_REGISTRY.zen, source: { kind: 'public' }, alternatives: [] },
-		]
-		const screen = await launch('No credential found')
+		world.detected = []
+		const screen = await launch('No API key found for Zen')
 		try {
-			const notice = text(screen)
-			expect(notice).toContain(pinned)
-			expect(notice.replace(/[│\s]+/g, ' ')).toContain(
-				'To try without a key, pick a Zen free model such as Space Bunny Free',
-			)
-			expect(notice.replace(/[│\s]+/g, ' ')).toContain(
-				'“k” to enter a Zen API key and use the saved model',
-			)
+			const notice = text(screen).replace(/[│\s]+/g, ' ')
+			expect(notice).not.toMatch(/free model|Space Bunny|without a key/i)
 			expect(world.built).toBeNull()
-			expect(world.savedPrefs).toEqual([])
-
-			screen.press('\r')
-			await until(screen, 'Choose a way to use Zen')
-			screen.press('\r')
-			await until(screen, 'Choose a model')
-			// The heading draws before the provider has answered ("Asking Zen what it
-			// has…"); wait for the list itself, not just the box around it.
-			await until(screen, 'Muse Spark Free')
-			expect(text(screen)).toContain('Space Bunny Free')
-			screen.press('\r')
-			await until(screen, 'Type a message')
-			expect(world.built?.providers[0]).toEqual({
-				id: 'zen',
-				model: 'space-bunny-free',
-			})
-			expect(world.savedPrefs[0]?.providers[0]).toEqual({
-				id: 'zen',
-				model: 'space-bunny-free',
-			})
-			expect(world.credentials).toEqual([])
-		} finally {
-			await screen.unmount()
-		}
-	})
-
-	it('resumes a saved experimental free Zen model without asking for a credential', async () => {
-		const pinned = 'muse-spark-1.3-contributor-free'
-		world.prefs = { ...SAVED_PREFS, providers: [{ id: 'zen', model: pinned }] }
-		world.detected = [
-			{ entry: PROVIDER_REGISTRY.zen, source: { kind: 'public' }, alternatives: [] },
-		]
-		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 100, rows: 40 })
-		try {
-			await until(screen, 'Type a message')
-			expect(world.built?.providers[0]).toEqual({ id: 'zen', model: pinned })
 			expect(world.savedPrefs).toEqual([])
 		} finally {
 			await screen.unmount()

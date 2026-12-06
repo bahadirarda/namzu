@@ -519,7 +519,7 @@ describe('public message and reasoning lifecycle', () => {
 		{
 			failure: {
 				code: 'provider_error',
-				message: 'zen — could not reach the provider: model "space-bunny-free": request timed out',
+				message: 'zen — could not reach the provider: model "glm-5.3-flash": request timed out',
 				retryable: true,
 			},
 		},
@@ -533,8 +533,7 @@ describe('public message and reasoning lifecycle', () => {
 	])(
 		'preserves a checkpointed provider failure explanation without calling the turn cancelled',
 		(fault) => {
-			const reason =
-				'zen — could not reach the provider: model "space-bunny-free": request timed out'
+			const reason = 'zen — could not reach the provider: model "glm-5.3-flash": request timed out'
 			expect(
 				toAcpSessionUpdate(
 					{

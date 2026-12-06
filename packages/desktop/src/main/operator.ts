@@ -6972,7 +6972,7 @@ export class Operator {
 		if (!observer || project.view.palId || !Array.isArray(live?.available)) return []
 		const kept = observer.last()
 		const present = new Set(live.available.map((row) => row.id))
-		const gone = (kept?.available ?? []).filter((row) => !row.anonymous && !present.has(row.id))
+		const gone = (kept?.available ?? []).filter((row) => !present.has(row.id))
 		// A live answer with nothing in it is a failed read as often as a real one: never overwrite
 		// what was kept with it.
 		if (live.available.length > 0) {
@@ -6982,6 +6982,10 @@ export class Operator {
 		// Side by side: this runs before the list is handed to a send, so it waits one read, not three.
 		return Promise.all(
 			gone.slice(0, 3).map(async (row) => {
+				// The keyless free models of an older engine were removed: said once, because the
+				// list kept from this run no longer carries the row.
+				if (row.anonymous === true)
+					return { id: row.id, label: row.label, freeRemoved: true as const }
 				let reason: string | undefined
 				try {
 					await project.client.request('namzu/providers/models', { provider: row.id }, 4_000)

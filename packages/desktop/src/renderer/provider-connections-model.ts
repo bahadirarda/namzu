@@ -5,7 +5,6 @@ import type { ProviderConnectionView, ProviderTestResult } from '../shared/proto
 export function connectionStatus(row: ProviderConnectionView): string {
 	if (row.state === 'unknown') return 'Status not known'
 	if (row.state === 'not-connected') return 'Not connected'
-	if (row.state === 'free') return 'Free models, experimental. Zen may refuse them.'
 	switch (row.how) {
 		case 'environment':
 			return 'Connected with a key from your computer’s settings'
@@ -120,9 +119,6 @@ export function keyProblem(text: string): string | undefined {
 	if (value.length > 4096) return 'That is too long to be an API key.'
 	return undefined
 }
-
-/** Where a person gets the free Zen key. */
-export const ZEN_KEY_URL = 'https://opencode.ai/zen'
 
 /** How many providers can answer a message right now. */
 export function connectedCount(rows: readonly ProviderConnectionView[]): number {

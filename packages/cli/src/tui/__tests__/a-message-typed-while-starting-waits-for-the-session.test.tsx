@@ -202,6 +202,6 @@ describe('typing while Namzu starts', () => {
 		await settleUntil(() => !text().includes('sends when ready'))
 		expect(sent).toHaveLength(0)
 		// The picker owns the screen, so the message is not sent; it waits in the box behind it.
-		expect(text()).toContain('No providers detected')
+		expect(text()).toContain('Connect a model to start')
 	})
 })

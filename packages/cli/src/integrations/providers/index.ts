@@ -6,7 +6,6 @@ export {
 	automaticChoice,
 	automaticKind,
 	describeAutomaticChoice,
-	isAnonymousZen,
 	discoverProviders,
 	findDetected,
 	signedInSubscriptionProviders,

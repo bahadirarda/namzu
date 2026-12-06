@@ -10,7 +10,6 @@
  * takes precedence, so a person who exported a key is never silently overridden.
  */
 
-import { hasApiCredential } from './access.js'
 import {
 	clearStoredApiKey,
 	clearStoredGeminiApiKey,
@@ -32,13 +31,11 @@ export type ProviderConnectionHow =
 	| 'namzu-sign-in'
 	| 'opencode-key'
 	| 'local'
-	| 'free'
 
 export interface ProviderConnection {
 	id: string
 	label: string
-	/** `free` is the anonymous tier: listed, but not a connection. */
-	state: 'connected' | 'free' | 'not-connected'
+	state: 'connected' | 'not-connected'
 	how?: ProviderConnectionHow
 	/** The environment variable that supplied the key; a name, never a value. */
 	envName?: string
@@ -103,8 +100,6 @@ function howOf(detected: DetectedProvider): {
 		case 'probe':
 		case 'session':
 			return { how: 'local' }
-		case 'public':
-			return { how: 'free' }
 	}
 }
 
@@ -128,7 +123,6 @@ export function connectionsFrom(
 		const entry = PROVIDER_REGISTRY[id]
 		if (!entry.constructible) continue
 		const found = detected.find((item) => item.entry.id === id)
-		const anonymous = Boolean(found && id === 'zen' && !hasApiCredential(entry, found.apiKey))
 		const hasSavedKey =
 			entry.acceptsTypedCredential &&
 			(id === 'google' ? readStoredGeminiApiKey(home) : readStoredApiKey(id, home)) !== null
@@ -141,9 +135,8 @@ export function connectionsFrom(
 		rows.push({
 			id,
 			label: entry.label,
-			state: !found ? 'not-connected' : anonymous ? 'free' : 'connected',
-			...(how && !anonymous ? how : {}),
-			...(anonymous ? { how: 'free' as const } : {}),
+			state: found ? 'connected' : 'not-connected',
+			...(how ? how : {}),
 			canSaveKey: entry.acceptsTypedCredential,
 			hasSavedKey,
 			...(help ? { help } : {}),
@@ -151,8 +144,7 @@ export function connectionsFrom(
 		})
 	}
 	// Connected first, then the rest in registry order.
-	const rank = (row: ProviderConnection) =>
-		row.state === 'connected' ? 0 : row.state === 'free' ? 1 : 2
+	const rank = (row: ProviderConnection) => (row.state === 'connected' ? 0 : 1)
 	return rows
 		.map((row, index) => ({ row, index }))
 		.sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index)

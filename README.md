@@ -263,7 +263,7 @@ Each driver implements the same `LLMProvider` contract and registers through `Pr
 | `@namzu/google` | Sign-in reuse or an API key |
 | `@namzu/ollama` | Local models, no key needed |
 | `@namzu/lmstudio` | Local models through a desktop model server. Not yet selectable in the terminal app. |
-| `@namzu/zen` | Hosted models, with native wire routing. The free tier is experimental. |
+| `@namzu/zen` | Hosted models, with native wire routing. Needs a Zen API key. |
 | `@namzu/http` | A dependency-free driver for any compatible HTTP endpoint |
 
 ## Requirements

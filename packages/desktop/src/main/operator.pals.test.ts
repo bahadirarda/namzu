@@ -339,10 +339,10 @@ it('loads onboarding and saved Pal catalogues without starting a computer or con
 	const provider = {
 		id: 'zen',
 		label: 'Zen',
-		defaultModel: 'space-bunny-free',
+		defaultModel: 'opaque-model-one',
 	}
 	const catalogue = {
-		models: [{ id: provider.defaultModel, label: 'Space Bunny Free' }],
+		models: [{ id: provider.defaultModel, label: 'Opaque Model One' }],
 		notice: null,
 	}
 	transport.requestHook = async (_cwd, method) => {

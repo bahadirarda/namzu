@@ -293,7 +293,7 @@ it('retains a streamed provider pause explanation through settlement and UI reat
 	)
 	owner.send(session.id, 'Provider pause with fixture')
 	await stopped
-	const message = 'zen — could not reach the provider: model "space-bunny-free": request timed out'
+	const message = 'zen — could not reach the provider: model "opaque-model-one": request timed out'
 	expect(turnEndings(recorded, session.id)).toEqual([
 		expect.objectContaining({
 			update: { kind: 'turn_ended', stopReason: 'cancelled', reason: 'paused', error: message },

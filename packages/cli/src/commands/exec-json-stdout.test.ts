@@ -46,7 +46,14 @@ it('writes only events on stdout and the logs on stderr, with --debug and --verb
 				],
 				{
 					cwd: home,
-					env: { PATH: process.env.PATH ?? '', HOME: home, CI: '1', LANG: 'C.UTF-8' },
+					env: {
+						PATH: process.env.PATH ?? '',
+						HOME: home,
+						CI: '1',
+						LANG: 'C.UTF-8',
+						// A connected provider, so the unknown --provider is what fails.
+						OPENAI_API_KEY: 'sk-fixture-not-a-key',
+					},
 				},
 			)
 			let out = ''

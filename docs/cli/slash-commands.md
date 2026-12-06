@@ -615,7 +615,7 @@ budget checks; dismissing the picker leaves automatic work stopped. Completed
 or blocked goals are not automatically offered for continuation.
 
 Provider setup is also reachable with `s` in the provider picker. Namzu does not
-require an external CLI for its own Codex/Claude sign-in or anonymous Zen models.
+require an external CLI for its own Codex/Claude sign-in.
 The setup screen probes `--version` with bounded subprocesses and displays only
 credential source kinds, never credentials. When no Claude credential is found,
 it says "Not signed in for Namzu" (Claude Desktop's sign-in does not always give

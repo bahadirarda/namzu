@@ -36,7 +36,7 @@ describe('persistent Pal identity and revision ownership', () => {
 		const one = store.create({
 			name: 'Research',
 			purpose: 'Read primary sources.\nSummarize clearly.',
-			model: { provider: 'zen', model: 'space-bunny-free' },
+			model: { provider: 'zen', model: 'glm-5.3-flash' },
 		})
 		const two = store.create({ name: 'Review' })
 		const restarted = new DiskPalStore({

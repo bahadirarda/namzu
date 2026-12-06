@@ -31,14 +31,12 @@ function check(env: Record<string, string> = {}) {
 }
 
 describe('the provider chain check', () => {
-	it('warns that keyless Zen free-model access is experimental', async () => {
+	it('fails a saved Zen choice with no Zen key', async () => {
 		writePrefs({ version: 3, providers: [{ id: 'zen' }] })
 		const result = await check()
-		expect(result.status).toBe('warn')
-		expect(result.message).toContain('experimental free models (gateway may refuse)')
-		expect(result.message).not.toContain('reachable')
-		expect(result.remediation).toContain('OPENCODE_API_KEY')
-		expect(result.remediation).toContain('OpenCode installation is recommended')
+		expect(result.status).toBe('fail')
+		expect(result.message).toContain('NO CREDENTIAL')
+		expect(result.message).not.toContain('experimental free models')
 	})
 	it('requires a credential for a paid saved Zen model', async () => {
 		writePrefs({

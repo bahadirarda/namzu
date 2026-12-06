@@ -107,9 +107,9 @@ calls (the prompt never says "workflow"), (b) concurrent `create_task` through
 `SupervisorAgent` and `AgentManager` from the SDK, (c) the `workflow` tool
 (`namzu exec --permission-mode auto`, prompt says "use a workflow").
 
-**Real model**, `space-bunny-free` on the keyless Zen free route (every request
-went to `opencode.ai/inference/v1/chat/completions` from an `env -i` process
-with no credential, and none returned a non-200 in the rows below). Frozen
+**Real model**, a free Zen model on the keyless route that has since been removed (every request
+went to a free endpoint from an `env -i` process with no credential, and none returned a non-200
+in the rows below). Frozen
 build `d8a7e2f23`. Median (min-max) over the reps that finished:
 
 | Task | Way | Reps | Parent requests | Parent tokens | Child requests | Child tokens | Wall time | Correct |

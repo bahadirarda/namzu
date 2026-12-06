@@ -1,8 +1,6 @@
-import { isExperimentalFreeZenModel } from '@namzu/zen/catalogue'
 import type { ProviderRegistryEntry } from './registry.js'
-import { findActiveZenModel } from './zen-catalogue.js'
 
-/** The service's public marker is not an account credential. */
+/** The retired `public` marker of the removed free path is not an account credential. */
 export function hasApiCredential(
 	entry: ProviderRegistryEntry,
 	apiKey: string | undefined,
@@ -13,17 +11,8 @@ export function hasApiCredential(
 	return Boolean(apiKey)
 }
 
-/**
- * Anonymous Zen selection admits the driver's explicit experimental free list.
- * The helper also checks zero prices on the session's active catalogue, which
- * the background refresh can replace. The separate supportsAnonymousAccess
- * flag retains its meaning of verified direct access.
- */
-export function requiresCredentialForModel(entry: ProviderRegistryEntry, model: string): boolean {
-	return (
-		entry.requiresApiKey ||
-		(entry.id === 'zen' && !isExperimentalFreeZenModel('zen', findActiveZenModel('zen', model)))
-	)
+export function requiresCredentialForModel(entry: ProviderRegistryEntry, _model: string): boolean {
+	return entry.requiresApiKey
 }
 
 export function canSelectModel(

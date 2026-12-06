@@ -55,9 +55,8 @@ function describeSource(source: DetectionSource): { kind: AuthKind; account: str
 			return { kind: 'api-key', account: 'from your API key helper' }
 		case 'opencode-file':
 			return { kind: 'api-key', account: 'saved by OpenCode' }
-		// Local servers, the anonymous free option and typed-in keys are not stored credentials.
+		// Local servers, and typed-in keys are not stored credentials.
 		case 'probe':
-		case 'public':
 		case 'session':
 			return null
 	}
