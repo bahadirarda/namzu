@@ -1146,7 +1146,7 @@ export function createDesktopHostExtensions(
 		withReadScope((state) => ownedSessionIn(params, state))
 	const withAgents = <T>(
 		params: Record<string, unknown>,
-		method: 'list' | 'read' | 'stop',
+		method: 'list' | 'read' | 'stop' | 'send',
 		run: (id: string, history: ReturnType<typeof createSavedAgentHistory>) => Promise<T>,
 	) => {
 		const fields =
@@ -1154,7 +1154,9 @@ export function createDesktopHostExtensions(
 				? ['sessionId']
 				: method === 'stop'
 					? ['sessionId', 'childSessionId']
-					: ['sessionId', 'childSessionId', 'cursor']
+					: method === 'send'
+						? ['sessionId', 'childSessionId', 'message']
+						: ['sessionId', 'childSessionId', 'cursor']
 		if (
 			!isEntityId(params.sessionId, 'session') ||
 			Object.keys(params).some((field) => !fields.includes(field)) ||
@@ -2778,6 +2780,13 @@ export function createDesktopHostExtensions(
 										status: child.status,
 										running: child.completedAt === undefined,
 										activity: child.latestActivity?.slice(0, 240),
+										...(child.description ? { title: child.description.slice(0, 200) } : {}),
+										...(child.model ? { model: child.model } : {}),
+										...(child.tokens !== undefined ? { tokens: child.tokens } : {}),
+										...(child.toolCalls !== undefined ? { toolCalls: child.toolCalls } : {}),
+										...(child.startedAt !== undefined ? { startedAt: child.startedAt } : {}),
+										...(child.completedAt !== undefined ? { completedAt: child.completedAt } : {}),
+										...(child.stoppedBy ? { stoppedBy: child.stoppedBy } : {}),
 									},
 								]
 							: [],
@@ -2822,12 +2831,51 @@ export function createDesktopHostExtensions(
 				const rows = display.slice(start, start + 50)
 				const end = start + rows.length
 				const live = runtime.liveAgents?.(id)?.find((row) => row.sessionId === child)
+				// The task the child was given: its first message, which the list above leaves out.
+				const first = messages.find((message) => message.role === 'user' && !message.source)
+				const task =
+					first && typeof first.content === 'string' ? first.content.slice(0, 16_000) : undefined
 				return {
 					messages: rows,
 					work: historyWork(records, rows),
 					running: live !== undefined && live.completedAt === undefined,
 					...(end < display.length ? { nextCursor: end } : {}),
+					...(start === 0 && task ? { task } : {}),
+					...(live
+						? {
+								status: live.status,
+								...(live.description ? { title: live.description.slice(0, 200) } : {}),
+								...(live.model ? { model: live.model } : {}),
+								...(live.startedAt !== undefined ? { startedAt: live.startedAt } : {}),
+								...(live.runStartedAt !== undefined
+									? { runStartedAt: live.runStartedAt, activeBeforeMs: live.activeBeforeMs ?? 0 }
+									: {}),
+								...(live.completedAt !== undefined ? { completedAt: live.completedAt } : {}),
+								...(live.stoppedBy ? { stoppedBy: live.stoppedBy } : {}),
+								stats: {
+									toolCalls: live.toolCalls ?? 0,
+									tokens: live.tokens ?? 0,
+									// Active time: a continued agent counts the runs it worked, not the wait between them.
+									durationMs:
+										(live.activeBeforeMs ?? 0) +
+										Math.max(
+											0,
+											(live.completedAt ?? Date.now()) -
+												(live.runStartedAt ?? live.startedAt ?? Date.now()),
+										),
+								},
+							}
+						: { replayed: true }),
 				}
+			}),
+		'namzu/agents/send': (params: Record<string, unknown>) =>
+			withAgents(params, 'send', async (id) => {
+				const message = typeof params.message === 'string' ? params.message.trim() : ''
+				if (message.length < 1 || message.length > 16_000)
+					throw new Error('A message to an agent must be 1 to 16000 characters.')
+				if (!runtime.messageAgent) throw new Error('This engine cannot message an agent.')
+				const receipt = await runtime.messageAgent(id, text(params, 'childSessionId'), message)
+				return { accepted: true, kind: receipt.kind }
 			}),
 		'namzu/agents/stop': (params: Record<string, unknown>) =>
 			withAgents(params, 'stop', async (id) => ({

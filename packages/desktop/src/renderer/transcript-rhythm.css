@@ -159,7 +159,7 @@
 	opacity: 0.6;
 }
 .normal-transcript .message.user.unsent {
-	padding-bottom: calc(var(--turn-message-gap) + 22px);
+	padding-bottom: calc(var(--turn-message-gap) + 20px);
 }
 .normal-transcript .message.user > .unsent-row {
 	position: absolute;

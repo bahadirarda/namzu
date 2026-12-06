@@ -1922,6 +1922,14 @@ export interface DesktopApi {
 		cursor?: number,
 	): Promise<AgentTranscriptPage>
 	stopAgent?(sessionId: string, childSessionId: string): Promise<{ stopped: boolean }>
+	/** Whether the engine takes a message the person writes to one of its agents. */
+	agentMessageSupport?(sessionId: string): Promise<boolean>
+	/** The person writes to an agent: queued into a running one, or a finished one starts again. */
+	sendAgent?(
+		sessionId: string,
+		childSessionId: string,
+		message: string,
+	): Promise<{ accepted: boolean; kind: 'queued' | 'started' }>
 	readJob(
 		sessionId: string,
 		jobId: string,
@@ -2007,6 +2015,20 @@ export interface AgentTranscriptPage {
 	work?: import('./history-work.js').HistoryWorkSnapshot
 	running: boolean
 	nextCursor?: number
+	/** What the agent was asked to do: its first message, on the first page only. */
+	task?: string
+	title?: string
+	model?: string
+	status?: string
+	startedAt?: number
+	/** A continued agent: when its present run began and how long the earlier runs worked. */
+	runStartedAt?: number
+	activeBeforeMs?: number
+	completedAt?: number
+	stoppedBy?: 'user' | 'parent'
+	stats?: { toolCalls: number; tokens: number; durationMs: number }
+	/** A saved record: nothing is attached to it, so nobody can write to it. */
+	replayed?: boolean
 }
 
 export interface LiveAgentActivity {
@@ -2015,6 +2037,13 @@ export interface LiveAgentActivity {
 	status: string
 	running: boolean
 	activity?: string
+	title?: string
+	model?: string
+	tokens?: number
+	toolCalls?: number
+	startedAt?: number
+	completedAt?: number
+	stoppedBy?: 'user' | 'parent'
 }
 
 export interface SavedToolOutput {

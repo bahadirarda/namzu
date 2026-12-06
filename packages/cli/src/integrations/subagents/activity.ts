@@ -188,6 +188,13 @@ export interface SubagentActivity {
 	readonly status: SubagentActivityStatus
 	readonly startedAt: number
 	/**
+	 * A continued child only: when its present run began, and how long its earlier runs worked, so
+	 * a reading of "how long did it work" counts the time it was active and not the time it sat idle
+	 * between two runs.
+	 */
+	readonly runStartedAt?: number
+	readonly activeBeforeMs?: number
+	/**
 	 * When the child last did anything this monitor saw (any session event: a
 	 * token, a tool, a status change). Absent until the first one. This is the
 	 * progress signal a status read judges silence by.
@@ -400,6 +407,8 @@ interface MutableActivity {
 	labels: SubagentDisplayLabels
 	status: SubagentActivityStatus
 	startedAt: number
+	runStartedAt?: number
+	activeBeforeMs?: number
 	lastProgressAt?: number
 	completedAt?: number
 	latestActivity?: string
@@ -465,6 +474,14 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			throw new Error('This agent has finished and cannot be continued.')
 		const opened = this.open(input, viewId)
 		opened.record.resumed = true
+		opened.record.runStartedAt = opened.record.startedAt
+		opened.record.activeBeforeMs =
+			(prior.activeBeforeMs ?? 0) +
+			Math.max(
+				0,
+				(prior.completedAt ?? prior.lastProgressAt ?? Date.now()) -
+					(prior.runStartedAt ?? prior.startedAt),
+			)
 		// The same agent carries on: it keeps its place in the rail and what it
 		// had already spent, instead of starting again from nothing.
 		opened.record.startedAt = prior.startedAt
@@ -834,6 +851,9 @@ export class SubagentActivityMonitor implements SubagentActivitySource {
 			status: record.status,
 			...(this.options.replay ? { replayed: true } : {}),
 			startedAt: record.startedAt,
+			...(record.resumed && record.runStartedAt !== undefined
+				? { runStartedAt: record.runStartedAt, activeBeforeMs: record.activeBeforeMs ?? 0 }
+				: {}),
 			...(record.lastProgressAt !== undefined ? { lastProgressAt: record.lastProgressAt } : {}),
 			...(record.completedAt !== undefined ? { completedAt: record.completedAt } : {}),
 			...(record.latestActivity ? { latestActivity: record.latestActivity } : {}),

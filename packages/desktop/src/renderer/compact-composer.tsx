@@ -1,0 +1,82 @@
+import { type ReactNode, useRef, useState } from 'react'
+
+import { ArrowUpIcon } from './icons.js'
+import { Button } from './ui/button.js'
+
+/**
+ * The small message box that side panels share: one growing text field and a send arrow, with the
+ * main composer's keys (Enter sends, Shift+Enter breaks the line).
+ */
+export function CompactComposer({
+	placeholder,
+	label,
+	disabled,
+	disabledReason,
+	maxLength = 16_000,
+	onSend,
+	notice,
+	autoFocus,
+}: {
+	placeholder: string
+	label: string
+	disabled?: boolean
+	disabledReason?: string
+	maxLength?: number
+	/** Resolves when the message was taken; the box clears then and keeps the text when it throws. */
+	onSend: (text: string) => Promise<void> | void
+	notice?: ReactNode
+	autoFocus?: boolean
+}) {
+	const [draft, setDraft] = useState('')
+	const [failure, setFailure] = useState('')
+	const sending = useRef(false)
+	const send = async () => {
+		const text = draft.trim()
+		if (!text || disabled || sending.current) return
+		sending.current = true
+		setFailure('')
+		try {
+			await onSend(text)
+			setDraft('')
+		} catch (error) {
+			setFailure(error instanceof Error ? error.message : 'Could not send the message.')
+		} finally {
+			sending.current = false
+		}
+	}
+	return (
+		<form
+			className="compact-composer"
+			onSubmit={(event) => {
+				event.preventDefault()
+				void send()
+			}}
+		>
+			{notice}
+			{failure && <p role="alert">{failure}</p>}
+			<div className="compact-composer-box">
+				<textarea
+					aria-label={label}
+					placeholder={placeholder}
+					title={disabled ? disabledReason : undefined}
+					rows={1}
+					maxLength={maxLength}
+					value={draft}
+					disabled={disabled}
+					// biome-ignore lint/a11y/noAutofocus: the person just opened this box to write in it.
+					autoFocus={autoFocus}
+					onChange={(event) => setDraft(event.target.value)}
+					onKeyDown={(event) => {
+						if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+							event.preventDefault()
+							void send()
+						}
+					}}
+				/>
+				<Button type="submit" size="icon-xs" aria-label="Send" disabled={disabled || !draft.trim()}>
+					<ArrowUpIcon aria-hidden="true" />
+				</Button>
+			</div>
+		</form>
+	)
+}

@@ -1,5 +1,17 @@
 # @namzu/cli
 
+## 66.7.0
+
+### Minor Changes
+
+- 576a056: The desktop host answers a new `namzu/agents/send` method, which writes a message to a running subagent of an open conversation, and the `namzu/agents/list` and `namzu/agents/read` answers carry more fields (title, model, tokens, tool calls, start and end times, the agent's task, and whether it was stopped or saved). Nothing is removed or changed for an existing caller; an application that does not use the new method and fields needs no change. Desktop shows a subagent as a row, a working chip and a right panel with a message box.
+
+### Patch Changes
+
+- ba2e1fa: The automatic wait before a paused reply is resumed now ends at once when the person sends a new message, presses Try again, changes the model or closes the reply, and the reply is shown as stopped instead of being resumed behind their back.
+- Updated dependencies [36fda5d]
+  - @namzu/sdk@78.3.1
+
 ## 66.6.0
 
 ### Minor Changes

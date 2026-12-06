@@ -144,6 +144,38 @@ describe('a turn that pauses on a failure a wait can fix', () => {
 		expect(seen.map((event) => event.type)).toEqual(['turn_paused'])
 	})
 
+	it('ends the wait at once when the person acts, and shows the pause as a stop', async () => {
+		const seen: SessionEvent[] = []
+		let wakeUp: (() => void) | undefined
+		let resumed = 0
+		const result = await runWithAutoResume({
+			run: async (onEvent) => {
+				onEvent(paused())
+				return { stopReason: 'error' }
+			},
+			resume: async () => {
+				resumed += 1
+				return { stopReason: 'end_turn' }
+			},
+			resumable: async () => ({ turnId: 'turn_1', checkpointId: 'chk_1' }),
+			onEvent: (event) => seen.push(event),
+			signal: new AbortController().signal,
+			onPersonAction: (wake) => {
+				wakeUp = wake
+				return () => {}
+			},
+			// A wait that only the signal can end, as a real one that lasts minutes.
+			sleep: (_ms, signal) =>
+				new Promise<void>((resolve) => {
+					signal.addEventListener('abort', () => resolve(), { once: true })
+					wakeUp?.()
+				}),
+		})
+		expect(resumed).toBe(0)
+		expect(result.stopReason).toBe('error')
+		expect(seen.map((event) => event.type)).toEqual(['provider_retry', 'turn_paused'])
+	})
+
 	it('does not touch a failure that is not a pause', async () => {
 		const { seen, waits, run } = harness([
 			(emit) => {

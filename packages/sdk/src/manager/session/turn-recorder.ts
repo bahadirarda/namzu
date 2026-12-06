@@ -826,6 +826,7 @@ export class TurnRecorder {
 					// a sync client) says nothing about who owns the session. Keep the
 					// lease we hold and ask again on the next tick or the next write.
 					if (error instanceof StaleSessionLeaseError) throw error
+					this.#assertLeaseNotExpired(current)
 					this.#leaseRenewalRetryAt = Date.now() + LEASE_RENEWAL_RETRY_PAUSE_MS
 					this.#config.log.warn(
 						'Session lease renewal failed; keeping the lease and retrying on the next tick.',
@@ -851,6 +852,20 @@ export class TurnRecorder {
 			})
 	}
 
+	/**
+	 * A failed renewal is transient only while the lease we last renewed is
+	 * still inside its life. Past that, another process may already have claimed
+	 * the session, so this recorder must stop writing.
+	 */
+	#assertLeaseNotExpired(lease: SessionLease): void {
+		if (Date.now() < lease.expiresAt) return
+		throw new NamzuError({
+			code: 'invalid_config',
+			message: `The writer lease on session ${this.sessionId} expired while renewals kept failing, so the turn stopped to keep the session consistent.`,
+			details: { sessionId: this.sessionId },
+		})
+	}
+
 	/** Renew a lease this recorder claimed when it is past half its life. */
 	async #leaseForWrite(): Promise<SessionLease> {
 		if (!this.#lease) throw new Error('TurnRecorder.open must run before the turn writes.')
@@ -864,6 +879,12 @@ export class TurnRecorder {
 				this.#queueLeaseRenewal()
 				await this.#leaseRenewal
 				if (this.#leaseRenewalError !== undefined) throw this.#leaseRenewalError
+			}
+			try {
+				this.#assertLeaseNotExpired(this.#lease)
+			} catch (error) {
+				this.#leaseRenewalError ??= error
+				throw error
 			}
 		}
 		return this.#lease as SessionLease
