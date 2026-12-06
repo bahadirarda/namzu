@@ -64,6 +64,8 @@ export interface InstallRequest {
 	readonly atBoot?: boolean
 	/** Overrides the runtime mode read from the environment (a migration runs from any host). */
 	readonly electron?: boolean
+	/** Test seam: does this path exist (the versioned launcher is found by it). */
+	readonly exists?: (path: string) => boolean
 }
 
 /**
@@ -198,6 +200,7 @@ export async function installService(
 					root,
 					request.program,
 					request.electron ?? ctx.env.ELECTRON_RUN_AS_NODE === '1',
+					...(request.exists !== undefined ? [request.exists] : []),
 				),
 			})
 			const file = join(paths.daemon, `${request.name}.task.xml`)

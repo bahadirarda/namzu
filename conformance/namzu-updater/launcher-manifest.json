@@ -1,0 +1,67 @@
+{
+"about": "manifest.json of an app folder as namzu-launcher-core::manifest reads it and checks a folder against it. digests: SHA-256 of a text (UTF-8). parse_ok: manifests that are read; parse_bad: texts that are refused (an unsafe or ambiguous path, a duplicate path ignoring case, a digest that is not 64 lowercase hex digits). verify: a tree is a map of relative path to the file's text; problems are the codes the check returns, in order (the manifest's files first, then the files the manifest does not name, in the tree's own order, which is sorted by path); manifest.json and .ready are never unexpected. ready: whether a .ready marker's text, trimmed, is the digest of the manifest text.",
+"digests": [
+  {"text":"","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+  {"text":"abc","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+  {"text":"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq","sha256":"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
+  {"text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"},
+  {"text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"},
+  {"text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"},
+  {"text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"},
+  {"text":"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş","sha256":"049b79cf703aaa6a35bf498ff4c9af06a979b3b03988ed7a5d0f2ef51216b231"},
+  {"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sha256":"44f8354494a5ba03ba1792a8d3e9c534c47a9181980fde7a3f44b06ef2ae7c7f"}
+],
+"parse_ok": [
+  {"version":"0.8.47","files":[]},
+  {"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},
+  {"version":"0.8.47","files":[{"path":"locales/tr.pak","size":1,"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"},{"path":"resources/ünïcode ş.txt","size":1,"sha256":"a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa"}]},
+  {"version":"0.8.47","files":[{"path":"com10.txt","size":1,"sha256":"594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06"},{"path":"console.log","size":1,"sha256":"594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06"},{"path":"a.b.c","size":1,"sha256":"8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf"}]}
+],
+"parse_bad": [
+  "",
+  "{",
+  "[]",
+  "{\"version\":\"1\"}",
+  "{\"files\":[]}",
+  "{\"version\": \"../x\", \"files\": []}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"../evil\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a/../b\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"/abs\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"C:/x\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a\\\\b\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a//b\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"./a\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a/\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"trailing.\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"trailing \", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"nul\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"dir/COM1.txt\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"aux.dll\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a:stream\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a?b\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"dup\", \"size\": 1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}, {\"path\": \"DUP\", \"size\": 1, \"sha256\": \"3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a\", \"size\": 1, \"sha256\": \"XYZ\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a\", \"size\": 1, \"sha256\": \"CA978112CA1BBDCAFAC231B39A23DC4DA786EFF8147C4E72B9807785AFEE48BB\"}]}",
+  "{\"version\": \"0.8.47\", \"files\": [{\"path\": \"a\", \"size\": -1, \"sha256\": \"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\"}]}"
+],
+"verify": [
+  {"name":"a whole folder has no problems","manifest":{"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},"tree":{"Namzu-app.exe":"exe bytes","resources/app.asar":"asar bytes","locales/tr.pak":"tr","manifest.json":"{}",".ready":"x"},"problems":[]},
+  {"name":"a missing file","manifest":{"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},"tree":{"Namzu-app.exe":"exe bytes","resources/app.asar":"asar bytes"},"problems":["missing locales/tr.pak"]},
+  {"name":"a changed file of the same size","manifest":{"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},"tree":{"Namzu-app.exe":"exe bytez","resources/app.asar":"asar bytes","locales/tr.pak":"tr"},"problems":["hash Namzu-app.exe"]},
+  {"name":"a changed file of another size","manifest":{"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},"tree":{"Namzu-app.exe":"exe bytes","resources/app.asar":"asar bytes!","locales/tr.pak":"tr"},"problems":["size resources/app.asar"]},
+  {"name":"a file the manifest does not name","manifest":{"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},"tree":{"Namzu-app.exe":"exe bytes","resources/app.asar":"asar bytes","locales/tr.pak":"tr","extra.dll":"x","Resources/Other.txt":"y"},"problems":["unexpected Resources/Other.txt","unexpected extra.dll"]},
+  {"name":"a file's case may differ, as on a Windows disk (the tree finds names without regard to case)","manifest":{"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},"tree":{"namzu-app.EXE":"exe bytes","Resources/app.asar":"asar bytes","locales/tr.pak":"tr"},"problems":[]},
+  {"name":"an empty manifest and an empty folder","manifest":{"version":"0.8.47","files":[]},"tree":{},"problems":[]},
+  {"name":"an empty manifest and a stray file","manifest":{"version":"0.8.47","files":[]},"tree":{"a":"b"},"problems":["unexpected a"]},
+  {"name":"several problems are all listed, in manifest order then folder order","manifest":{"version":"0.8.47","files":[{"path":"Namzu-app.exe","size":9,"sha256":"0bc0c6f5cb086b1629249c5d6b37d267cd5b8e999567ee1ccd9afc8694e371b1"},{"path":"resources/app.asar","size":10,"sha256":"e52be48027535ad3eda4065d22b61e67485b3c51733a73a5cb4bbd1e03ced2ed"},{"path":"locales/tr.pak","size":2,"sha256":"7817bb812e82168bd48fe1ea6783078d42be37e8db9bdaafdac5c45804aca64f"}]},"tree":{"resources/app.asar":"nope","z.txt":"z"},"problems":["missing Namzu-app.exe","size resources/app.asar","missing locales/tr.pak","unexpected z.txt"]}
+],
+"ready": [
+  {"manifest":"{\"version\":\"1\",\"files\":[]}","ready":"da670a6c1727e1e65d45dce7f7ff41ca1c7e239674af3b5ec4d1883454deb1e1","matches":true},
+  {"manifest":"{\"version\":\"1\",\"files\":[]}","ready":"da670a6c1727e1e65d45dce7f7ff41ca1c7e239674af3b5ec4d1883454deb1e1\n","matches":true},
+  {"manifest":"{\"version\":\"1\",\"files\":[]}","ready":"  da670a6c1727e1e65d45dce7f7ff41ca1c7e239674af3b5ec4d1883454deb1e1\r\n","matches":true},
+  {"manifest":"{\"version\":\"1\",\"files\":[]}","ready":"4ee4ca04f740516dfe44802ae85b3f728e58e658b3edc1cf7bfc34fbcde3e454","matches":false},
+  {"manifest":"{\"version\":\"1\",\"files\":[]}","ready":"","matches":false},
+  {"manifest":"{\"version\":\"1\",\"files\":[]}","ready":"DA670A6C1727E1E65D45DCE7F7FF41CA1C7E239674AF3B5EC4D1883454DEB1E1","matches":false}
+]
+}

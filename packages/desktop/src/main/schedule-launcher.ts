@@ -5,6 +5,12 @@
  * lock or opens a window, a tray or the updater. Namzu.exe is a GUI-subsystem program, so no console
  * appears, and no shell sits between the task and the app (a hidden, encoded PowerShell is what
  * security software blocks).
+ *
+ * In the versioned layout the task names the stable launcher (`Namzu.exe`), not this program: the
+ * launcher runs the CURRENT version's app attached with the same arguments and returns its exit
+ * code (`namzu-launcher-core::launch::daemon`), so the task never names a version folder and
+ * `--cli` is absent. The app then finds its own packaged CLI here, at run time. `--cli` is still
+ * read for a task a flat install registered.
  */
 
 import { spawn } from 'node:child_process'

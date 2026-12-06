@@ -104,6 +104,8 @@ installation, corrected UTF-8 inference, and observed device resource use.
 
 ## Installing and updating
 
+An install in the versioned layout (a launcher, one folder per version) updates in the background and opens the new version on the next start without an installer: [How Desktop updates itself in the versioned layout](desktop-versioned-updates.md). The rest of this section describes the flat layout and the installer it still uses.
+
 A host started for the app states two numbers in `initialize` (`kernel.desktopContract` and
 `kernel.dataEpoch`) so that an app can tell whether an engine newer than the one in its installer is safe for it.
 The inventory of what the app relies on, the tests that guard it and when to raise each number are in

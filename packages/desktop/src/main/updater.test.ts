@@ -18,6 +18,7 @@ import {
 	idleRetryMs,
 	installerCanStage,
 	installerLeftOldFiles,
+	layoutApplyFailed,
 	uiBlockers,
 	updateFailureDetail,
 	updateFeedFromEnv,
@@ -62,6 +63,7 @@ function build(
 		swap?: (version: string) => Promise<HandoverResult>
 		quit?: () => void
 		currentVersion?: string
+		layout?: boolean
 	} = {},
 ) {
 	const updater = new FakeUpdater()
@@ -82,6 +84,7 @@ function build(
 		...(overrides.stage ? { stage: overrides.stage } : {}),
 		...(overrides.swap ? { swap: overrides.swap } : {}),
 		...(overrides.quit ? { quit: overrides.quit } : {}),
+		...(overrides.layout ? { layout: true } : {}),
 		currentVersion: overrides.currentVersion ?? '1.2.3',
 		feed: { provider: 'generic', url: 'http://127.0.0.1:9/feed/' },
 		mainBlockers: overrides.blockers ?? (() => []),
@@ -1048,5 +1051,52 @@ describe('the words logged for a failed update step', () => {
 		expect(updateFailureDetail('checking', Object.assign(new Error('x'), { code: 'lower' }))).toBe(
 			'step checking',
 		)
+	})
+})
+
+describe('the versioned layout', () => {
+	const downloaded = { version: '2.0.0', downloadedFile: undefined }
+
+	async function ready(overrides: Parameters<typeof build>[0] = {}) {
+		const made = build({ layout: true, stage: async () => ({ ok: true }), ...overrides })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		return made
+	}
+
+	it('stages a version that was unpacked in an earlier run (no downloaded file)', async () => {
+		const { controller } = await ready()
+		expect(controller.state).toMatchObject({ status: 'ready', version: '2.0.0', staged: true })
+	})
+
+	it('hands Restart to the launcher and quits', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const quit = vi.fn()
+		const { controller, log } = await ready({ swap, quit })
+		await expect(controller.install()).resolves.toEqual({ ok: true })
+		expect(quit).toHaveBeenCalledTimes(1)
+		expect(log.some((line) => line.startsWith('quitAndInstall'))).toBe(false)
+	})
+
+	it.each(['missing', 'failed'] as const)(
+		'never runs an installer when the launcher answers %s: the app starts again and says so',
+		async (answer) => {
+			const { controller, log, states } = await ready({
+				swap: async () => answer,
+				quit: () => undefined,
+			})
+			await expect(controller.install()).resolves.toEqual({ ok: false, error: layoutApplyFailed })
+			expect(log).toContain('relaunch')
+			expect(log.some((line) => line.startsWith('quitAndInstall'))).toBe(false)
+			expect(states.at(-1)).toMatchObject({ status: 'ready', error: layoutApplyFailed })
+		},
+	)
+
+	it('does not start anything at quit: the launcher applies the version on the next start', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const { controller } = await ready({ swap })
+		await controller.beforeQuit()
+		expect(swap).not.toHaveBeenCalled()
 	})
 })

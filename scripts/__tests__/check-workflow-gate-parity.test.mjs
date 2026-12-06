@@ -28,6 +28,7 @@ const EXEMPT = [
 	'Process-level regression tests',
 	'Build the Windows helper',
 	'Build the Windows updater',
+	'Build the Windows launcher',
 	'Test the Windows helper',
 	'Desktop end-to-end flows',
 ]

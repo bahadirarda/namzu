@@ -54,6 +54,7 @@ const EXECUTABLE = {
 /** What the files of `bin/` say, by platform. The app's executable runs as Node through ELECTRON_RUN_AS_NODE. */
 export function shimFiles(platform) {
 	const exe = EXECUTABLE[platform]
+	const exeInLayout = platform === 'win32' ? String.raw`..\..\..\Namzu-app.exe` : exe
 	if (!exe) throw new Error(`There is no toolchain shim for ${platform}.`)
 	const programs = {
 		node: '',
@@ -65,7 +66,8 @@ export function shimFiles(platform) {
 	for (const [name, cli] of Object.entries(programs)) {
 		if (platform === 'win32') {
 			const script = cli ? ` "%~dp0..\\${cli.replaceAll('/', '\\')}"` : ''
-			files[`${name}.cmd`] = `@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%~dp0${exe}"${script} %*\r\nexit /b %ERRORLEVEL%\r\n`
+			// The versioned layout renames the program to Namzu-app.exe (Namzu.exe beside the app folders is the launcher): prefer it, fall back to the flat install's Namzu.exe.
+			files[`${name}.cmd`] = `@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\nset "NAMZU_APP=%~dp0${exe}"\r\nif exist "%~dp0${exeInLayout}" set "NAMZU_APP=%~dp0${exeInLayout}"\r\n"%NAMZU_APP%"${script} %*\r\nexit /b %ERRORLEVEL%\r\n`
 		} else {
 			const script = cli ? ` "$here/../${cli}"` : ''
 			files[name] = `#!/bin/sh\nhere=$(cd "$(dirname "$0")" && pwd)\nELECTRON_RUN_AS_NODE=1 exec "$here/${exe}"${script} "$@"\n`

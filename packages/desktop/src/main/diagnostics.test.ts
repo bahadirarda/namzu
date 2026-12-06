@@ -16,6 +16,7 @@ import {
 	DesktopDiagnostics,
 	desktopFailure,
 	desktopStderrDetails,
+	errorWhere,
 	isBenignResizeObserverNote,
 	observeDesktopIpc,
 	observeRendererConsole,
@@ -591,4 +592,17 @@ it('records a stalled main process, whichever way it stalled', async () => {
 		'ui_stalled',
 		expect.objectContaining({ operation: 'addAttachments', request: 7 }),
 	)
+})
+
+it('errorWhere names frames by function and file line, never by folder or message', () => {
+	const error = new Error('secret C:\\Users\\ada\\file')
+	error.stack = [
+		'Error: secret C:\\Users\\ada\\file',
+		'    at LayoutUpdater.stage (C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu\\app-1\\resources\\app.asar\\dist\\index-abc.js:120:15)',
+		'    at async file:///C:/Users/ada/x/main.js:7:3',
+	].join('\n')
+	const where = errorWhere(error)
+	expect(where).toBe('LayoutUpdater.stage index-abc.js:120 < - main.js:7')
+	expect(where).not.toMatch(/ada|secret/)
+	expect(errorWhere('text')).toBeUndefined()
 })

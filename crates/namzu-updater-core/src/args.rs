@@ -39,6 +39,76 @@ pub enum Command {
         user_data: Option<String>,
     },
     Update(UpdateArgs),
+    /// Prints the layout commands this helper has (`layout/1`), see [`LAYOUT`].
+    Capabilities,
+    /// Unpacks and verifies a package into `app-<version>`.
+    #[serde(rename_all = "camelCase")]
+    Stage(StageArgs),
+    /// Runs the staged version's `--self-check`.
+    #[serde(rename_all = "camelCase")]
+    Health(HealthArgs),
+    /// `--stage` then `--health`: the whole background preparation.
+    #[serde(rename_all = "camelCase")]
+    Prepare {
+        stage: StageArgs,
+        health: HealthArgs,
+    },
+    /// Removes what the layout no longer keeps.
+    #[serde(rename_all = "camelCase")]
+    Cleanup {
+        install: String,
+    },
+    /// Writes the running version into the uninstall entry (`DisplayVersion`) once it was marked good.
+    #[serde(rename_all = "camelCase")]
+    RecordVersion {
+        install: String,
+        version: String,
+    },
+    /// Puts the package's `Namzu.exe.new` in place of the launcher.
+    #[serde(rename_all = "camelCase")]
+    UpdateLauncher {
+        install: String,
+        version: String,
+        launcher_version: String,
+    },
+}
+
+/// The layout commands' own protocol number, separate from the swap's `namzu-updater/1`: the
+/// swap protocol stays what the apps of the bridge period expect.
+pub const LAYOUT: &str = "layout/1";
+pub const LAYOUT_COMMANDS: [&str; 6] = [
+    "--stage",
+    "--health",
+    "--prepare",
+    "--cleanup",
+    "--update-launcher",
+    "--record-version",
+];
+
+pub fn capabilities_text() -> String {
+    format!("{LAYOUT}\n{}", LAYOUT_COMMANDS.join(" "))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageArgs {
+    pub install: String,
+    pub version: String,
+    pub archive: String,
+    /// The digest the feed gives for the manifest.
+    pub manifest_digest: Option<String>,
+    /// The archive's SHA-512 from the feed, lower-case hex.
+    pub archive_sha512: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthArgs {
+    pub install: String,
+    pub version: String,
+    pub timeout_ms: Option<u64>,
+    /// The engine protocols the installed engine speaks, `<min>-<max>`.
+    pub engine_protocol: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +148,9 @@ pub fn parse(args: &[String]) -> Result<Command, ArgsError> {
     };
     match first.as_str() {
         "--selftest" => Ok(Command::Selftest),
+        "--capabilities" => Ok(Command::Capabilities),
+        "--stage" | "--health" | "--prepare" | "--cleanup" | "--update-launcher"
+        | "--record-version" => parse_layout(first, &args[1..]),
         "--gc" | "--recover" => {
             let recover = first == "--recover";
             let mut it = args[1..].iter();
@@ -179,4 +252,98 @@ pub fn build_update(a: &UpdateArgs) -> Vec<String> {
         v.extend(a.relaunch_args.iter().cloned());
     }
     v
+}
+
+fn number<T: std::str::FromStr>(v: &str) -> Result<T, ArgsError> {
+    v.parse().map_err(|_| ArgsError::NotANumber(v.to_string()))
+}
+
+fn range(v: &str) -> Result<(u32, u32), ArgsError> {
+    let (a, b) = v
+        .split_once('-')
+        .ok_or_else(|| ArgsError::NotANumber(v.to_string()))?;
+    let (min, max): (u32, u32) = (number(a)?, number(b)?);
+    if min > max {
+        return Err(ArgsError::NotANumber(v.to_string()));
+    }
+    Ok((min, max))
+}
+
+fn hex_of(v: &str, len: usize) -> Result<String, ArgsError> {
+    if v.len() == len && v.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(v.to_ascii_lowercase())
+    } else {
+        Err(ArgsError::NotANumber(v.to_string()))
+    }
+}
+
+/// `--stage`, `--health`, `--prepare`, `--cleanup` and `--update-launcher`: flags in any order.
+fn parse_layout(command: &str, rest: &[String]) -> Result<Command, ArgsError> {
+    let (mut install, mut version, mut archive) = (None, None, None);
+    let (mut digest, mut sha512, mut timeout, mut engine, mut launcher) =
+        (None, None, None, None, None);
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--install" => install = Some(take(&mut it, "--install")?.clone()),
+            "--version" if command != "--cleanup" => {
+                version = Some(take(&mut it, "--version")?.clone())
+            }
+            "--archive" if matches!(command, "--stage" | "--prepare") => {
+                archive = Some(take(&mut it, "--archive")?.clone())
+            }
+            "--manifest-digest" if matches!(command, "--stage" | "--prepare") => {
+                digest = Some(hex_of(take(&mut it, "--manifest-digest")?, 64)?)
+            }
+            "--archive-sha512" if matches!(command, "--stage" | "--prepare") => {
+                sha512 = Some(hex_of(take(&mut it, "--archive-sha512")?, 128)?)
+            }
+            "--timeout-ms" if matches!(command, "--health" | "--prepare") => {
+                timeout = Some(number(take(&mut it, "--timeout-ms")?)?)
+            }
+            "--engine-protocol" if matches!(command, "--health" | "--prepare") => {
+                engine = Some(range(take(&mut it, "--engine-protocol")?)?)
+            }
+            "--launcher-version" if command == "--update-launcher" => {
+                launcher = Some(take(&mut it, "--launcher-version")?.clone())
+            }
+            other => return Err(ArgsError::Unknown(other.to_string())),
+        }
+    }
+    let install = install.ok_or(ArgsError::Missing("--install"))?;
+    if command == "--cleanup" {
+        return Ok(Command::Cleanup { install });
+    }
+    let version = version.ok_or(ArgsError::Missing("--version"))?;
+    if command == "--record-version" {
+        return Ok(Command::RecordVersion { install, version });
+    }
+    if command == "--update-launcher" {
+        return Ok(Command::UpdateLauncher {
+            install,
+            version,
+            launcher_version: launcher.ok_or(ArgsError::Missing("--launcher-version"))?,
+        });
+    }
+    let health = HealthArgs {
+        install: install.clone(),
+        version: version.clone(),
+        timeout_ms: timeout,
+        engine_protocol: engine,
+    };
+    if command == "--health" {
+        return Ok(Command::Health(health));
+    }
+    let stage = StageArgs {
+        install,
+        version,
+        archive: archive.ok_or(ArgsError::Missing("--archive"))?,
+        manifest_digest: digest,
+        archive_sha512: sha512,
+    };
+    if command == "--stage" {
+        Ok(Command::Stage(stage))
+    } else {
+        Ok(Command::Prepare { stage, health })
+    }
 }

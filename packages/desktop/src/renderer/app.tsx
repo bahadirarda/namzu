@@ -1143,8 +1143,6 @@ export function App({
 	const pageOpen = railSection === 'customize' || railSection === 'scheduled'
 	/** The chip the Plugins page opens on: the one left last, for as long as the window lives. */
 	const [pluginFilter, setPluginFilter] = useState<PluginFilter>('all')
-	/** The chip of the list inside Settings, Plugins. */
-	const [settingsPluginFilter, setSettingsPluginFilter] = useState<PluginFilter>('all')
 	// Read at all times: it decides whether the strip of tabs or the bar stands above the conversation.
 	const desktopSettings = useDesktopSettings(api, true)
 	const commandShortcuts = desktopSettings.settings?.commandShortcuts
@@ -9581,48 +9579,7 @@ export function App({
 						listening={listening}
 						info={desktopInfo.info}
 						infoError={desktopInfo.error}
-						onOpenPlugins={() => openCustomize('all')}
-						setPluginFilter={setSettingsPluginFilter}
-						renderPlugins={(handlers) => (
-							<CustomizePage
-								mode="settings"
-								api={api}
-								projectId={project?.trusted && project.status === 'ready' ? projectId : undefined}
-								filter={settingsPluginFilter}
-								onFilterChange={setSettingsPluginFilter}
-								scope={pluginsKey}
-								view={pluginStates[pluginsKey]?.value}
-								loading={pluginStates[pluginsKey]?.loading ?? false}
-								disabled={!project?.trusted || project.status !== 'ready'}
-								contextLabel={project?.name}
-								onLoadPlugins={loadPlugins}
-								onSetEnabled={setPluginEnabled}
-								onChooseSpace={() => {
-									closeSettings()
-									showSpaces()
-								}}
-								onCreateSkill={() => {
-									closeSettings()
-									window.dispatchEvent(new Event(NEW_SKILL_EVENT))
-								}}
-								onTryInChat={(name) => {
-									closeSettings()
-									pendingSeed.current = `/${name} `
-									void act(newConversation)
-								}}
-								onOpenConnector={handlers.onOpenConnector}
-								onAddConnector={handlers.onAddConnector}
-								onBrowse={() => openCustomize('all')}
-								onRecordScreen={
-									recording.available
-										? () => {
-												closeSettings()
-												void act(startRecording)
-											}
-										: undefined
-								}
-							/>
-						)}
+						onOpenPlugins={(chip) => openCustomize(chip ?? 'all')}
 						onOpenFolder={
 							api.openDataFolder
 								? (kind: DataFolderKind) =>
@@ -9659,8 +9616,7 @@ export function App({
 							openSettings('plugins', 'mcpServers')
 						}}
 						onOpenExtension={() => {
-							// The extension's screen opens in Settings; the chip you left is the one back returns to.
-							setSettingsPluginFilter(pluginFilter)
+							// The extension's screen opens in Settings.
 							openSettings('plugins')
 						}}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}

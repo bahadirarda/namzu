@@ -113,10 +113,23 @@ impl Host for WinHost {
         let done = registry::record_version(install, version);
         self.log.line(&format!("uninstall-entry updated={done}"));
     }
+
+    fn installed_version(&mut self, install: &str) -> Option<String> {
+        registry::installed_version(install)
+    }
 }
 
 /// Exit codes: see the crate's `main.rs`.
+/// Writes `DisplayVersion` into the uninstall entry of `install`. Best effort, answers whether it did.
+pub fn record_version(install: &str, version: &str) -> bool {
+    registry::record_version(install, version)
+}
+
 pub fn run_update(args: UpdateArgs) -> ExitCode {
+    // The helper is a copy in the temp folder, but it inherits the app's working folder, which on a
+    // start from a shortcut is the install folder: a process whose working folder is a folder
+    // cannot have that folder renamed. Move off it before anything is renamed.
+    let _ = std::env::set_current_dir(std::env::temp_dir());
     let mut log = Log::open(&args.log);
     let lang = locale();
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -163,5 +176,16 @@ pub fn run_update(args: UpdateArgs) -> ExitCode {
         RunOutcome::Updated | RunOutcome::NotApplied(_) => ExitCode::SUCCESS,
         RunOutcome::RolledBack(_) => ExitCode::from(1),
         RunOutcome::Manual(_) => ExitCode::from(2),
+    }
+}
+
+/// Below-normal priority for this process, so unpacking in the background does not slow the app.
+pub fn below_normal() {
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
+    };
+    // SAFETY: the pseudo-handle of the current process is always valid.
+    unsafe {
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     }
 }

@@ -18,19 +18,21 @@
 # the installer carries the manifest only, and the app downloads the archive on first use, which
 # this smoke never reaches). It publishes
 # nothing and has a read-only token. The checks themselves are in packages/desktop/scripts/install-smoke.ps1.
-# update-smoke (Windows, one fresh machine per scenario) installs the newest published installer,
-# starts it, and updates it with the installer built here the way the updater does
-# (--updated /S --force-run): the update must finish (success), stop with the old copy whole and
-# running when a file is held (locked), and be recoverable when the installer is killed after it moved
-# the old folder aside (killed). Six more scenarios do the same with the new copy staged first, as
-# the app does after a download: stage then Restart now (stage-restart), stage then quit
-# (later-quit), a failure during the swap (swap-locked, swap-missing, swap-killed) and a failed
-# stage run (stage-failure). Seven more run the swap helper (namzu-updater.exe) from the staged copy's
-# own resources: helper-update (with a time per step, and the installer fallback beside it as a ratio),
-# helper-reopen (a second start during the swap shows the waiting window and starts nothing),
-# helper-killed (killed between its two renames, recovered), helper-locked (rolled back) and
-# helper-missing (the installer fallback), helper-changed (a staged helper with a newer protocol still
-# updates through itself) and helper-broken (a staged helper that fails its self test falls to the installer). The last one, auto-stage, installs the NEW copy and serves a higher version from a local feed (python on the runner): the app checks, downloads and stages on its own and must stay up. The script is packages/desktop/scripts/install-smoke-update.ps1.
+# update-smoke (Windows, one fresh machine per scenario) is the versioned layout's own update path
+# (docs/cli/desktop-launcher.md): the installer built here is installed (Namzu.exe is the launcher,
+# the app is app-<version>\Namzu-app.exe), a local feed on 127.0.0.1 serves the NEXT version (a second
+# build of the same app under a higher number), and the app downloads, unpacks and checks it on its own
+# while it runs: background; then the new version opens on the next start with no installer
+# (next-launch), also when the shortcut's working folder is the install folder (shortcut-cwd) or an
+# old file is held open (lingering). A tampered or corrupt archive is refused and the running version
+# stays (tampered, corrupt); a new version that dies before it is marked good is rolled back and not
+# tried again (rollback-crash); old versions and legacy leftovers are removed after a good start
+# (cleanup); uninstall leaves nothing (uninstall); fresh checks the install itself. The last three
+# start from the newest published installer (the flat layout) and update into the layout the three ways
+# the bridge allows: the old swap helper of the staged copy (migrate-swap), the installer as the
+# fallback when that swap fails (migrate-installer) and an unfinished staging folder (migrate-unfinished);
+# data must be intact and the old version must be the previous one, so a rollback goes back to it.
+# The script is packages/desktop/scripts/install-smoke-update.ps1.
 # Not part of the ci.yml/release.yml gate parity. Actions are pinned to the same commit SHAs as
 # desktop-release.yml.
 name: Desktop install smoke
@@ -86,9 +88,9 @@ jobs:
       - name: Build and test the swap helper
         shell: pwsh
         run: |
-          cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater -p namzu-launcher
           if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
-          cargo test --locked --target x86_64-pc-windows-msvc -p namzu-updater-core -p namzu-updater
+          cargo test --locked --target x86_64-pc-windows-msvc -p namzu-updater-core -p namzu-updater -p namzu-launcher-core -p namzu-launcher
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
           $exe = 'target\x86_64-pc-windows-msvc\release\namzu-updater.exe'
           $said = ((& $exe --selftest | Out-String) -split "`n")[0].Trim()
@@ -103,7 +105,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: namzu-updater
-          path: target/x86_64-pc-windows-msvc/release/namzu-updater.exe
+          path: |
+            target/x86_64-pc-windows-msvc/release/namzu-updater.exe
+            target/x86_64-pc-windows-msvc/release/namzu-launcher.exe
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -189,6 +193,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: |
+            packages/desktop/scripts/pack-layout.mjs
+            packages/desktop/scripts/zip-writer.mjs
             Cargo.toml
             Cargo.lock
             rust-toolchain.toml
@@ -205,6 +211,11 @@ jobs:
           name: smoke-stage
           path: ${{ runner.temp }}
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: namzu-updater
+          path: ${{ runner.temp }}/updater-build
+
       - name: Unpack the staged project and install electron-builder
         shell: pwsh
         run: |
@@ -213,7 +224,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\tools" | Out-Null
           Push-Location "$env:RUNNER_TEMP\tools"
-          npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@$env:ELECTRON_BUILDER_VERSION"
+          npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@$env:ELECTRON_BUILDER_VERSION" rcedit@4.0.1
           if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
           Pop-Location
           # The staged update needs two hooks in electron-builder's NSIS template (build/installer.nsh).
@@ -240,11 +251,47 @@ jobs:
           Copy-Item -LiteralPath $exe -Destination "$target\namzu-native.exe"
           if ((Get-Item "$target\namzu-native.exe").Length -eq 0) { throw 'the helper is empty' }
 
-      - name: Build the NSIS installer (unsigned)
+      # The app is packed twice as a folder: as the version under test, and as a higher version that
+      # the update scenarios serve from a local feed (the app's own version decides what its
+      # health check prints, so the next version has to be a real build of it).
+      - name: Pack the app folder as the version under test
         shell: pwsh
         working-directory: ${{ runner.temp }}/stage
         run: |
-          node "$env:RUNNER_TEMP\tools\node_modules\electron-builder\cli.js" --win nsis --x64 --publish never --config electron-builder.yml "--config.electronVersion=$env:ELECTRON"
+          node "$env:RUNNER_TEMP\tools\node_modules\electron-builder\cli.js" --win dir --x64 --publish never --config electron-builder.yml "--config.electronVersion=$env:ELECTRON"
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+
+      - name: Pack the app folder as the next version
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/stage
+        run: |
+          $parts = $env:VERSION.Split('.')
+          $next = $parts[0] + '.' + $parts[1] + '.' + ([int]$parts[2] + 100)
+          "NEXT=$next" >> $env:GITHUB_ENV
+          node "$env:RUNNER_TEMP\tools\node_modules\electron-builder\cli.js" --win dir --x64 --publish never --config electron-builder.yml "--config.electronVersion=$env:ELECTRON" "--config.extraMetadata.version=$next" "--config.directories.output=out-next"
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+
+      - name: Give the launcher the app icon and names
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tools
+        run: |
+          $launcher = "$env:RUNNER_TEMP\updater-build\namzu-launcher.exe"
+          node -e "const rcedit=require('rcedit');rcedit(process.argv[1],{icon:process.argv[2],'version-string':{ProductName:'Namzu',FileDescription:'Namzu',OriginalFilename:'Namzu.exe',InternalName:'Namzu'}}).catch(e=>{console.error(e);process.exit(1)})" $launcher "$env:RUNNER_TEMP\stage\build\icon.ico"
+          if ($LASTEXITCODE -ne 0) { throw 'rcedit failed' }
+
+      - name: Build both layouts and archives
+        shell: pwsh
+        run: |
+          node packages\desktop\scripts\pack-layout.mjs --unpacked "$env:RUNNER_TEMP\stage\out\win-unpacked" --launcher "$env:RUNNER_TEMP\updater-build\namzu-launcher.exe" --version $env:VERSION --out "$env:RUNNER_TEMP\layout"
+          if ($LASTEXITCODE -ne 0) { throw 'pack-layout failed' }
+          node packages\desktop\scripts\pack-layout.mjs --unpacked "$env:RUNNER_TEMP\stage\out-next\win-unpacked" --launcher "$env:RUNNER_TEMP\updater-build\namzu-launcher.exe" --version $env:NEXT --out "$env:RUNNER_TEMP\layout-next"
+          if ($LASTEXITCODE -ne 0) { throw 'pack-layout failed' }
+
+      - name: Build the NSIS installer around the layout (unsigned)
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/stage
+        run: |
+          node "$env:RUNNER_TEMP\tools\node_modules\electron-builder\cli.js" --win nsis --x64 --publish never --prepackaged "$env:RUNNER_TEMP\layout\root" --config electron-builder.yml "--config.electronVersion=$env:ELECTRON"
           if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
           Get-ChildItem out
           if (-not (Test-Path "out\Namzu-Setup-$env:VERSION.exe")) { throw "missing out\Namzu-Setup-$env:VERSION.exe" }
@@ -253,6 +300,18 @@ jobs:
         with:
           name: smoke-installer
           path: ${{ runner.temp }}/stage/out/Namzu-Setup-${{ needs.stage.outputs.version }}.exe
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+      # What a local feed serves to the update scenarios: the next version's archive and feed file,
+      # and the same archive and feed file of the version under test (for a refused or rolled-back update).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smoke-next
+          path: |
+            ${{ runner.temp }}/layout-next/Namzu-app-*.zip
+            ${{ runner.temp }}/layout-next/latest.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -317,23 +376,19 @@ jobs:
       fail-fast: false
       matrix:
         scenario:
-          - success
-          - locked
-          - killed
-          - stage-restart
-          - later-quit
-          - swap-locked
-          - swap-missing
-          - swap-killed
-          - stage-failure
-          - helper-update
-          - helper-reopen
-          - helper-killed
-          - helper-locked
-          - helper-missing
-          - helper-changed
-          - helper-broken
-          - auto-stage
+          - fresh
+          - background
+          - next-launch
+          - shortcut-cwd
+          - lingering
+          - tampered
+          - corrupt
+          - rollback-crash
+          - cleanup
+          - uninstall
+          - migrate-swap
+          - migrate-installer
+          - migrate-unfinished
     env:
       VERSION: ${{ needs.stage.outputs.version }}
       OLD_URL: ${{ inputs.old_installer_url }}
@@ -351,11 +406,11 @@ jobs:
           name: smoke-installer
           path: ${{ runner.temp }}/installer
 
-      # The helper built with the next protocol number, for helper-changed.
+      # The next version's archive and feed file, served from a local feed by the scenarios.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: namzu-updater-next
-          path: ${{ runner.temp }}/updater-next
+          name: smoke-next
+          path: ${{ runner.temp }}/next
 
       # The installer the update starts from: the newest one on the update feed, checked against the
       # sha512 in latest.yml, or the one named in the dispatch input.
@@ -398,7 +453,7 @@ jobs:
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File packages\desktop\scripts\install-smoke-update.ps1 `
             -OldInstaller "${{ steps.previous.outputs.installer }}" `
             -NewInstaller "$env:RUNNER_TEMP\installer\Namzu-Setup-$env:VERSION.exe" `
-            -NextHelper "$env:RUNNER_TEMP\updater-next\namzu-updater.exe" `
+            -NextDir "$env:RUNNER_TEMP\next" `
             -Scenario ${{ matrix.scenario }} -Out C:\smoke\update
           if ($LASTEXITCODE -ne 0) { throw "the update smoke (${{ matrix.scenario }}) failed ($LASTEXITCODE)" }
 
