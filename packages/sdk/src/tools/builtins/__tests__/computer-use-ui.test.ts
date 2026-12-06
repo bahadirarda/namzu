@@ -716,10 +716,12 @@ describe('computer_use UI tree', () => {
 			type: 'batch',
 			actions: [
 				{ type: 'ui_act', ref: 'e2', action: 'invoke' },
-				{ type: 'ui_act', ref: 'e2', action: 'toggle' },
+				{ type: 'ui_act', ref: 'e2', action: 'select' },
 			],
 		})
-		expect(toggle.error).toContain('Button "Beş" (e2) offers invoke, not toggle. Nothing was run.')
+		expect(toggle.error).toContain('Button "Beş" (e2) offers invoke, not select;')
+		expect(toggle.error).toContain('click at its centre from a window screenshot')
+		expect(toggle.error).toContain('Nothing was run.')
 		const empty = await run(tool, {
 			type: 'ui_act',
 			ref: 'e4',
@@ -727,6 +729,60 @@ describe('computer_use UI tree', () => {
 		})
 		expect(empty.error).toContain('set_value needs value')
 		expect(acts).toEqual([])
+	})
+
+	describe('press on a control that offers another pattern', () => {
+		const mixed = (): UiSnapshot => ({
+			windowId: '0x1',
+			title: 'Chat',
+			app: 'app',
+			root: {
+				ref: '',
+				role: 'Window',
+				name: 'Chat',
+				children: [
+					{ ref: 'a', role: 'Button', name: 'Chat', actions: ['toggle'] },
+					{ ref: 'b', role: 'Button', name: 'Both', actions: ['select', 'toggle'] },
+					{ ref: 'c', role: 'Button', name: 'Plain', actions: ['invoke'] },
+					{ ref: 'd', role: 'ComboBox', name: 'Search', actions: ['expand', 'collapse'] },
+				],
+			},
+		})
+		const setup = async () => {
+			const made = makeUiHost({
+				snapshot: mixed,
+				act: () => ({ ok: true, delivery: 'delivered_verified' }),
+			})
+			const tool = createComputerUseTool(made.host, { settleMs: 0 })
+			await run(tool, { type: 'screenshot' })
+			await run(tool, { type: 'ui_snapshot' })
+			return { tool, acts: made.acts }
+		}
+
+		it('runs toggle for invoke on a toggle-only control and says so', async () => {
+			const { tool, acts } = await setup()
+			const result = await run(tool, { type: 'ui_act', ref: 'e1', action: 'invoke' })
+			expect(result.success).toBe(true)
+			expect(acts.map((a) => a.action)).toEqual(['toggle'])
+			expect(text(result)).toContain('pressed as toggle: done, verified')
+		})
+
+		it('prefers toggle over select, and expand for a control that only expands', async () => {
+			const { tool, acts } = await setup()
+			await run(tool, { type: 'ui_act', ref: 'e2', action: 'invoke' })
+			await run(tool, { type: 'ui_act', ref: 'e4', action: 'invoke' })
+			expect(acts.map((a) => a.action)).toEqual(['toggle', 'expand'])
+		})
+
+		it('runs invoke for toggle on an invoke-only control, and still refuses select on it', async () => {
+			const { tool, acts } = await setup()
+			const ok = await run(tool, { type: 'ui_act', ref: 'e3', action: 'toggle' })
+			expect(ok.success).toBe(true)
+			const refused = await run(tool, { type: 'ui_act', ref: 'e3', action: 'select' })
+			expect(refused.success).toBe(false)
+			expect(refused.error).toContain('offers invoke, not select; use invoke')
+			expect(acts.map((a) => a.action)).toEqual(['invoke'])
+		})
 	})
 
 	it('reports a host that could not act, in its own words', async () => {

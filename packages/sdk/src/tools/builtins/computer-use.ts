@@ -894,7 +894,7 @@ function buildDescription(
 	}
 	if (available.includes('ui_act'))
 		lines.push(
-			`ui_act {ref, action, value} acts on one control: ${UI_ACTIONS.join(', ')}. Use invoke to press a button or open a menu item, and set_value to replace a field's text with value.`,
+			`ui_act {ref, action, value} acts on one control: ${UI_ACTIONS.join(', ')}. Use invoke to press a button or open a menu item (on a control that only toggles, selects or expands, invoke runs that action), and set_value to replace a field's text with value.`,
 		)
 	if (available.includes('ui_do'))
 		lines.push(
@@ -1300,6 +1300,25 @@ function quotedText(value: string): string {
 
 function waitLabel(ms: number): string {
 	return ms >= 1000 ? `Wait ${Number((ms / 1000).toFixed(1))} s` : `Wait ${ms} ms`
+}
+
+/**
+ * The action to run for the one the model asked, given what the control offers: the same one when it
+ * is offered (or nothing is listed), `invoke` on a control that only toggles, selects or expands runs
+ * that pattern (toggle first, then select, then expand), and `toggle` on a control that only
+ * invokes runs `invoke`. Any other mismatch is refused, since a wrong pattern changes meaning.
+ */
+function resolveOffered(
+	requested: UiElementAction,
+	offered: readonly UiElementAction[] | undefined,
+): UiElementAction | undefined {
+	if (!offered || offered.length === 0 || offered.includes(requested)) return requested
+	if (requested === 'invoke') {
+		for (const own of ['toggle', 'select', 'expand'] as const) if (offered.includes(own)) return own
+		return undefined
+	}
+	if (requested === 'toggle' && offered.includes('invoke')) return 'invoke'
+	return undefined
 }
 
 /** What a ui_act does, as a verb phrase over the control's description. */
@@ -2366,9 +2385,10 @@ export function createComputerUseTool(
 						`${describeUiRef(item.ref)} is a region with ${entry.element.hiddenChildren} controls not shown, not a control. Open it with ui_snapshot {root: "${item.ref}"} and act on a control inside it.`,
 					)
 				const offered = entry.element.actions
-				if (offered && offered.length > 0 && !offered.includes(item.action))
+				const action = resolveOffered(item.action, offered)
+				if (offered && offered.length > 0 && action === undefined)
 					throw new StepFailure(
-						`${describeUiRef(item.ref)} offers ${offered.join(', ')}, not ${item.action}`,
+						`${describeUiRef(item.ref)} offers ${offered.join(', ')}, not ${item.action}; use ${offered[0]}, or click at its centre from a window screenshot`,
 					)
 				if (item.action === 'set_value' && item.value === undefined)
 					throw new StepFailure('set_value needs value, the text to put in the control')
@@ -2385,7 +2405,7 @@ export function createComputerUseTool(
 					try {
 						outcome = await (host.uiAct as NonNullable<ComputerUseHost['uiAct']>)(
 							entry.hostRef,
-							item.action,
+							action ?? item.action,
 							item.value,
 							callSignal,
 						)
@@ -2401,7 +2421,10 @@ export function createComputerUseTool(
 									: (outcome.detail ??
 										`${item.action} did not take effect on ${describeUiRef(item.ref)}`),
 						})
-					return deliveryOutcome(outcome)
+					const done = deliveryOutcome(outcome, undefined)
+					return action !== undefined && action !== item.action
+						? { ...done, note: `pressed as ${action}: ${done.note}` }
+						: done
 				})
 			}
 			case 'ui_do': {

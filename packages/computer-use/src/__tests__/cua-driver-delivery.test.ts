@@ -34,6 +34,8 @@ interface Control {
 	label: string
 	value?: string
 	selected?: boolean
+	toggle_state?: string
+	expanded?: boolean
 	actions: string[]
 	id?: string
 }
@@ -77,6 +79,8 @@ function page(
 							label: control.label,
 							...(control.value !== undefined ? { value: control.value } : {}),
 							...(control.selected ? { selected: true } : {}),
+							...(control.toggle_state !== undefined ? { toggle_state: control.toggle_state } : {}),
+							...(control.expanded !== undefined ? { expanded: control.expanded } : {}),
 							enabled: true,
 							actions: control.actions,
 						})),
@@ -219,9 +223,9 @@ describe('set_value read-back', () => {
 			ok: true,
 			delivery: 'delivered_verified',
 		})
-		// The click used the token of the newest read, not the stale first one.
+		// The click used the token of the newest read (a toggle reads the window twice before it, to watch it), not the stale first one.
 		const click = calls.filter((call) => call.name === 'click').at(-1)
-		expect(click?.arguments).toMatchObject({ element_token: 'r2:1' })
+		expect(click?.arguments).toMatchObject({ element_token: 'r4:1' })
 		await adapter.dispose()
 	})
 })
@@ -249,6 +253,86 @@ describe('toggle and select read-back', () => {
 			retrySafety: 'unsafe',
 		})
 		expect(result.detail).toMatch(/undo/)
+		await adapter.dispose()
+	})
+
+	it("verifies a toggle by the control's own toggle state when it flips", async () => {
+		const { adapter, controls } = page([
+			{ index: 0, role: 'Button', label: 'Chat', toggle_state: 'off', actions: ['toggle'] },
+		])
+		const snapshot = await adapter.uiSnapshot('0x64')
+		const ref = refOf(snapshot, 'Button', 'Chat')
+		controls[0]!.toggle_state = 'on'
+		await expect(adapter.uiAct(ref, 'toggle')).resolves.toMatchObject({
+			ok: true,
+			delivery: 'delivered_verified',
+			readBack: { expected: 'on', observed: 'on' },
+		})
+		await adapter.dispose()
+	})
+
+	it('says a toggle that reports its state and did not change had no effect, and is safe to send again', async () => {
+		const { adapter } = page([
+			{ index: 0, role: 'Button', label: 'Chat', toggle_state: 'off', actions: ['toggle'] },
+		])
+		const snapshot = await adapter.uiSnapshot('0x64')
+		const result = await adapter.uiAct(refOf(snapshot, 'Button', 'Chat'), 'toggle')
+		expect(result).toMatchObject({
+			ok: true,
+			delivery: 'delivered_unverified',
+			retrySafety: 'safe',
+			detail: 'pressed, nothing changed (state: off).',
+		})
+		await adapter.dispose()
+	})
+
+	it('verifies a navigation toggle whose own state never reports but whose panel appears', async () => {
+		const added: Control = { index: 1, role: 'Pane', label: 'Conversations list', actions: [] }
+		const { adapter, controls } = page(
+			[{ index: 0, role: 'Button', label: 'Chat', actions: ['toggle'] }],
+			(tool) => {
+				if (tool === 'click') controls.push(added)
+			},
+		)
+		const snapshot = await adapter.uiSnapshot('0x64')
+		const result = await adapter.uiAct(refOf(snapshot, 'Button', 'Chat'), 'toggle')
+		expect(result).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		await adapter.dispose()
+	})
+
+	it('judges a flipped state, a changed name and an unchanged one apart', () => {
+		const base = {
+			role: 'Button',
+			name: 'Mute',
+			selected: false,
+			actions: [] as never[],
+			path: [] as number[],
+		}
+		expect(judgeToggle({ ...base, toggled: 'off' }, { ...base, toggled: 'on' }).delivery).toBe(
+			'delivered_verified',
+		)
+		expect(judgeToggle({ ...base, toggled: 'on' }, { ...base, toggled: 'mixed' }).delivery).toBe(
+			'delivered_verified',
+		)
+		expect(judgeToggle(base, { ...base, name: 'Unmute' }).delivery).toBe('delivered_verified')
+		expect(judgeToggle(base, base)).toMatchObject({
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+	})
+
+	it("verifies an expand by the control's own expand state", async () => {
+		const { adapter, controls } = page([
+			{ index: 0, role: 'ComboBox', label: 'Search', expanded: false, actions: ['expand'] },
+		])
+		const snapshot = await adapter.uiSnapshot('0x64')
+		const ref = refOf(snapshot, 'ComboBox', 'Search')
+		controls[0]!.expanded = true
+		await expect(adapter.uiAct(ref, 'expand')).resolves.toMatchObject({
+			ok: true,
+			delivery: 'delivered_verified',
+			readBack: { observed: 'expanded' },
+		})
 		await adapter.dispose()
 	})
 
