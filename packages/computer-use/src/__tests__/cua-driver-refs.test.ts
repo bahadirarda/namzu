@@ -288,9 +288,10 @@ describe('locate', () => {
 			kind: 'found',
 			node: { token: 't1' },
 		})
-		expect(locate(ev({ path: [5, 5] }), tree, { actionable: true })).toEqual({
+		expect(locate(ev({ path: [5, 5] }), tree, { actionable: true })).toMatchObject({
 			kind: 'ambiguous',
 			count: 2,
+			reason: 'tie',
 		})
 	})
 
@@ -647,32 +648,133 @@ describe('identical controls without an id', () => {
 		})
 	})
 
-	it('answers AMBIGUOUS_TARGET after the rows swap, and sends nothing', async () => {
+	// Changed on purpose: the row the control sits in is evidence, so a swap is no tie.
+	it('acts on the control in its own row after the rows swap', async () => {
 		const w = window(page(row('A'), row('B')))
 		const snapshot = await w.adapter.uiSnapshot('0x64')
 		const deleteB = deleteIn(snapshot, 'B')
 		w.state.root = page(row('B'), row('A'))
 		w.state.clock = 10_000
 		const result = await w.adapter.uiAct(deleteB, 'invoke')
-		expect(result).toMatchObject({
-			ok: false,
-			code: 'AMBIGUOUS_TARGET',
-			delivery: 'not_delivered',
-		})
-		expect(w.clicks).toHaveLength(0)
+		expect(result).toMatchObject({ ok: true })
+		// B is now the first row: handle 0 of the newest read.
+		expect(w.clicks[0]?.token).toBe(`s${w.clicks[0]?.read}:0`)
 		await w.adapter.dispose()
 	})
 
-	it('answers AMBIGUOUS_TARGET when the other identical control was removed', async () => {
+	// Changed on purpose: the one left sits in another row, so it is not the control the ref named.
+	it('answers STALE_REF when the row of the control was removed and another is left', async () => {
 		const w = window(page(row('A'), row('B')))
 		const snapshot = await w.adapter.uiSnapshot('0x64')
 		const deleteB = deleteIn(snapshot, 'B')
 		w.state.root = page(row('A'))
 		w.state.clock = 10_000
 		const result = await w.adapter.uiAct(deleteB, 'invoke')
-		expect(result).toMatchObject({ ok: false, code: 'AMBIGUOUS_TARGET' })
+		expect(result).toMatchObject({ ok: false, code: 'STALE_REF' })
 		expect(w.clicks).toHaveLength(0)
 		await w.adapter.dispose()
+	})
+
+	describe('a ref names exactly its control', () => {
+		const search = (): Node => ({
+			role: 'ComboBox',
+			label: 'Search (Ctrl+Alt+E)',
+			actions: ['invoke'],
+		})
+		const pane = (label: string, ...children: Node[]): Node => ({
+			role: 'Group',
+			label,
+			children,
+		})
+		const twinsWindow = (extra: Node[] = []) =>
+			page(pane('Title bar', search()), pane('Side bar', search()), ...extra)
+		const searchIn = (snapshot: UiSnapshot, paneName: string): string =>
+			find(snapshot, 'Group', paneName).children?.[0]?.ref ?? ''
+
+		it('acts on the second of two same-named controls after the tree changed', async () => {
+			const w = window(twinsWindow())
+			const snapshot = await w.adapter.uiSnapshot('0x64')
+			const second = searchIn(snapshot, 'Side bar')
+			expect(second).not.toBe('')
+			// A live app changes between any two reads: a status line appears.
+			w.state.root = twinsWindow([{ role: 'Text', label: 'Saved just now' }])
+			w.state.clock = 10_000
+			const result = await w.adapter.uiAct(second, 'invoke')
+			expect(result).toMatchObject({ ok: true })
+			expect(w.clicks).toHaveLength(1)
+			// Handle 1 of the newest read is the second ComboBox (handle 0 is the first).
+			expect(w.clicks[0]?.token).toBe(`s${w.clicks[0]?.read}:1`)
+			await w.adapter.dispose()
+		})
+
+		it('acts on the first when the two swapped places', async () => {
+			const w = window(twinsWindow())
+			const snapshot = await w.adapter.uiSnapshot('0x64')
+			const first = searchIn(snapshot, 'Title bar')
+			w.state.root = page(pane('Side bar', search()), pane('Title bar', search()))
+			w.state.clock = 10_000
+			await expect(w.adapter.uiAct(first, 'invoke')).resolves.toMatchObject({ ok: true })
+			expect(w.clicks[0]?.token).toBe(`s${w.clicks[0]?.read}:1`)
+			await w.adapter.dispose()
+		})
+
+		it('acts on the one left when it is the one the ref named', async () => {
+			const w = window(twinsWindow())
+			const snapshot = await w.adapter.uiSnapshot('0x64')
+			const second = searchIn(snapshot, 'Side bar')
+			w.state.root = page(pane('Side bar', search()))
+			w.state.clock = 10_000
+			await expect(w.adapter.uiAct(second, 'invoke')).resolves.toMatchObject({ ok: true })
+			expect(w.clicks[0]?.token).toBe(`s${w.clicks[0]?.read}:0`)
+			await w.adapter.dispose()
+		})
+
+		it('says STALE_REF, not several fit, when the one left is the other control', async () => {
+			const w = window(twinsWindow())
+			const snapshot = await w.adapter.uiSnapshot('0x64')
+			const second = searchIn(snapshot, 'Side bar')
+			w.state.root = page(pane('Title bar', search()))
+			w.state.clock = 10_000
+			const result = await w.adapter.uiAct(second, 'invoke')
+			expect(result).toMatchObject({ ok: false, code: 'STALE_REF', delivery: 'not_delivered' })
+			expect(w.clicks).toHaveLength(0)
+			await w.adapter.dispose()
+		})
+
+		it('still answers AMBIGUOUS_TARGET on a true tie, lists the candidates with refs, and sends nothing', async () => {
+			// Twins with the same ancestors and no id: nothing tells them apart once one is gone.
+			const w = window(page(search(), search()))
+			const snapshot = await w.adapter.uiSnapshot('0x64')
+			const second = snapshot.root.children?.[1]?.ref ?? ''
+			w.state.root = page(search(), search(), search())
+			w.state.clock = 10_000
+			const result = await w.adapter.uiAct(second, 'invoke')
+			expect(result).toMatchObject({ ok: false, code: 'AMBIGUOUS_TARGET' })
+			const detail = (result as { detail?: string }).detail ?? ''
+			// The window gained a twin: the answer says so and names the candidates with refs.
+			expect(detail).toContain('the window changed')
+			expect(detail.match(/cua-ui:/g)?.length).toBe(3)
+			expect(w.clicks).toHaveLength(0)
+			await w.adapter.dispose()
+		})
+
+		it('acts on a unique control through a ref another snapshot also handed out', async () => {
+			const w = window(page(button('Save'), button('Cancel')))
+			await w.adapter.uiSnapshot('0x64')
+			// A filtered read gives the same control a second ref.
+			w.state.queryRoot = page(button('Cancel'))
+			const queried = await w.adapter.uiSnapshot('0x64', { query: 'Cancel' })
+			const viaQuery = find(queried, 'Button', 'Cancel').ref
+			w.state.root = page(
+				{ role: 'Group', label: 'Banner', children: [button('Dismiss')] },
+				button('Save'),
+				button('Cancel'),
+			)
+			w.state.clock = 10_000
+			await expect(w.adapter.uiAct(viaQuery, 'invoke')).resolves.toMatchObject({ ok: true })
+			expect(w.clicks).toHaveLength(1)
+			await w.adapter.dispose()
+		})
 	})
 
 	it('still acts on the right one when the window kept its shape', async () => {
