@@ -5500,7 +5500,8 @@ export class Operator {
 	private async projectRoots(projectId: unknown): Promise<string[]> {
 		const project = this.project(projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
-		if (project.view.isChat || project.view.palId)
+		// A chat's own scratch folder is its work folder; the shared chat folder is not one chat's.
+		if ((project.view.isChat && !project.view.scratch) || project.view.palId)
 			throw new ExpectedHostAnswer('Files are only available in a project folder.')
 		let real: string
 		try {
@@ -5512,7 +5513,13 @@ export class Operator {
 	}
 	async projectWatchRoot(projectId: string): Promise<string | undefined> {
 		const view = this.projects.get(projectId)?.view
-		if (!view?.trusted || view.status !== 'ready' || view.isChat || view.palId || view.missing)
+		if (
+			!view?.trusted ||
+			view.status !== 'ready' ||
+			(view.isChat && !view.scratch) ||
+			view.palId ||
+			view.missing
+		)
 			return undefined
 		return (await this.projectRoots(projectId).catch(() => []))[0]
 	}

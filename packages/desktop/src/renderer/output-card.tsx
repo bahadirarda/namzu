@@ -383,6 +383,18 @@ export function textNamesFile(text: string, card: Pick<OutputCard, 'name' | 'pat
 }
 
 /**
+ * The cards that stay under a reply whose text is `answerText`. A file the agent handed over always
+ * keeps its card: a name in the reply is no promise that a link there opens it, and a card that comes
+ * and goes while the reply streams makes the page jump.
+ */
+export function visibleCards(cards: readonly OutputCard[], answerText: string): OutputCard[] {
+	return cards.filter(
+		(card) =>
+			card.generated || card.shared || card.state !== 'done' || !textNamesFile(answerText, card),
+	)
+}
+
+/**
  * The cards one reply shows under its text. A file the reply's text already links or names has no
  * card of its own: the link opens it. Generated pictures and files still being written, failed or
  * declined always keep one.
@@ -430,13 +442,7 @@ export function useTurnOutputCards(
 			details,
 		],
 	)
-	const cards = useMemo(
-		() =>
-			all.filter(
-				(card) => card.generated || card.state !== 'done' || !textNamesFile(answerText, card),
-			),
-		[all, answerText],
-	)
+	const cards = useMemo(() => visibleCards(all, answerText), [all, answerText])
 	return { ctx, cards }
 }
 
