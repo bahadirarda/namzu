@@ -1237,3 +1237,28 @@ describe('loading', () => {
 		expect(act.loadsWith).toEqual(['browser'])
 	})
 })
+
+describe('a page that failed to open reads as not loaded', () => {
+	it.each([
+		{ action: 'navigate', url: 'https://shop.example.com/a' },
+		{ action: 'tabs', op: 'new', url: 'https://shop.example.com/a' },
+	])('says NOT LOADED for %j, never success', async (input) => {
+		const host = fakeHost()
+		host.throwNext = new Error(
+			'The browser pane has no open tab and does not let the agent open one.',
+		)
+		const result = await run(host, 'browser', input)
+		expect(result.success).toBe(false)
+		expect(result.error).toMatch(/NOT LOADED/)
+		expect(result.error).toMatch(/does not let the agent open one/)
+		expect(result.data).toMatchObject({ loaded: false })
+	})
+
+	it('leaves other actions failing as they did', async () => {
+		const host = fakeHost()
+		host.throwNext = new Error('boom')
+		const result = await run(host, 'browser', { action: 'snapshot' })
+		expect(result.success).toBe(false)
+		expect(result.error ?? result.output).not.toMatch(/NOT LOADED/)
+	})
+})

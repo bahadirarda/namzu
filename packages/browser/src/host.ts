@@ -768,10 +768,17 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		const context = await this.ensureContext()
 		const current = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined
 		if (current && !current.page.isClosed()) return current
-		if (paneReusesTabs(context))
+		if (paneReusesTabs(context)) {
+			// The pane cannot open a tab, but a tab it already has is ours to use.
+			const existing = [...this.tabs.values()].find((t) => !t.page.isClosed())
+			if (existing) {
+				this.selectTab(existing.id)
+				return existing
+			}
 			throw new BrowserUnavailableError(
-				'The browser pane does not let the agent open tabs. Open a tab in the Browser pane first.',
+				'The browser pane has no open tab and does not let the agent open one. Open a tab in the Browser pane first.',
 			)
+		}
 		const page = await this.openOwnPage(context)
 		const tab = this.adopt(page, false)
 		this.activeTabId = tab.id

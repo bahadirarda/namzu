@@ -59,7 +59,14 @@ export function describeValidationIssue(issue: ValidationIssueLike): string {
 			break
 		case 'too_big':
 			if (issue.maximum !== undefined) {
-				return `${name} is too large; the largest accepted is ${issue.maximum}`
+				const max = issue.maximum
+				if (issue.origin === 'array') {
+					return `${name} is a list with too many entries; send at most ${plural(max, 'entry').replace('entrys', 'entries')}`
+				}
+				if (issue.origin === 'string') {
+					return `${name} is too long; send at most ${plural(max, 'character')}`
+				}
+				return `${name} is too large; the largest accepted is ${max}`
 			}
 			break
 		case 'invalid_type': {
@@ -68,7 +75,13 @@ export function describeValidationIssue(issue: ValidationIssueLike): string {
 				return `${name} is missing; send it as ${withArticle(issue.expected)}`
 			}
 			if (issue.expected !== undefined && got !== undefined) {
-				return `${name} must be ${withArticle(issue.expected)}, not ${got === 'null' ? 'null' : `a ${got}`}`
+				const shape =
+					issue.expected === 'array'
+						? ' (a JSON list such as ["a", "b"], not text holding a list)'
+						: issue.expected === 'object'
+							? ' (a JSON object such as {"key": "value"})'
+							: ''
+				return `${name} must be ${withArticle(issue.expected)}${shape}, not ${got === 'null' ? 'null' : `a ${got}`}`
 			}
 			break
 		}

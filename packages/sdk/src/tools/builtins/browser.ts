@@ -925,12 +925,21 @@ async function call(
 	tool: string,
 	run: () => Promise<BrowserResult>,
 	host: BrowserHost,
+	opensPage = false,
 ): Promise<ToolResult> {
 	try {
 		return renderResult(host, await run())
 	} catch (error) {
 		const known = browserHostErrorOf(error)
 		if (known) return hostErrorToResult(tool, known)
+		if (opensPage && error instanceof Error) {
+			// A page that did not open is not a page that opened: say so first, so a
+			// reader of the result cannot take the call for a success.
+			return refusal(
+				`${tool}: NOT LOADED. ${oneLine(error.message, 500)} Nothing was opened; do not describe a page you have not seen. Tell the user it failed, or try another address.`,
+				{ loaded: false },
+			)
+		}
 		throw error
 	}
 }
@@ -1266,6 +1275,7 @@ export function createBrowserTools(
 								}),
 							),
 						host,
+						input.action === 'navigate' || (input.action === 'tabs' && input.op === 'new'),
 					),
 			)
 		},

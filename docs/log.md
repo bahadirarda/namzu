@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Handing a file to the person](sdk/present-file.md), [Browser host](sdk/browser-host.md): `present_file` also reads a single `path`, a bare string or a JSON list sent as text; validation messages say a list is too long or has too many entries (not "too large") and show the shape a list field expects; a page that failed to open reads as NOT LOADED, and a pane that cannot open tabs uses the tab it has. `.changeset/tool-truth.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.
