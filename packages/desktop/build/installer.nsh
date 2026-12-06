@@ -434,17 +434,31 @@
         RMDir /r "$namzuStageDir"
         Return
       ${EndIf}
-      ; The install folder was recreated empty by the section; it must not be the working directory.
+      ; The install folder was recreated by the section and is not empty: the template has already
+      ; written uninstallerIcon.ico into it (the rename below cannot land on a folder that exists).
+      ; Only loose files are removed here, never a folder, and the folder must not be the working
+      ; directory.
       SetOutPath $TEMP
+      Delete "$INSTDIR\*.*"
       RMDir "$INSTDIR"
-      ClearErrors
-      Rename "$namzuStageDir" "$INSTDIR"
-      ${If} ${Errors}
-        !insertmacro namzuLog "could not move the staged copy into $INSTDIR; unpacking now"
-        CreateDirectory "$INSTDIR"
-        SetOutPath "$INSTDIR"
-        Return
-      ${EndIf}
+      StrCpy $namzuTry 0
+      swapRetry:
+        IntOp $namzuTry $namzuTry + 1
+        ClearErrors
+        Rename "$namzuStageDir" "$INSTDIR"
+        ${IfNot} ${Errors}
+          Goto swapRenamed
+        ${EndIf}
+        !insertmacro namzuLog "could not move the staged copy into $INSTDIR (try $namzuTry of 5)"
+        ${If} $namzuTry < 5
+          Sleep 1000
+          Goto swapRetry
+        ${EndIf}
+      !insertmacro namzuLog "could not move the staged copy into $INSTDIR; unpacking now"
+      CreateDirectory "$INSTDIR"
+      SetOutPath "$INSTDIR"
+      Return
+      swapRenamed:
       SetOutPath "$INSTDIR"
       StrCpy $namzuSwapped "1"
       !insertmacro namzuLog "swapped in the staged copy of ${VERSION}"
@@ -454,7 +468,10 @@
     Function NamzuStartOld
       ${If} ${isUpdated}
       ${AndIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        !insertmacro namzuLog "starting the previous copy again"
         Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+      ${Else}
+        !insertmacro namzuLog "not starting the previous copy (not an update run, or no Namzu.exe)"
       ${EndIf}
     FunctionEnd
 
@@ -517,6 +534,12 @@
     ${Else}
       !insertmacro namzuLog "removed $INSTDIR.old"
     ${EndIf}
+  ${EndIf}
+  ; A staged copy of this version that was not renamed in (the swap fell back to unpacking) is
+  ; now a second copy of what is installed: a finished install leaves none behind.
+  ${If} ${FileExists} "$INSTDIR.update-${VERSION}\*.*"
+    RMDir /r "$INSTDIR.update-${VERSION}"
+    !insertmacro namzuLog "removed the unused staged copy $INSTDIR.update-${VERSION}"
   ${EndIf}
 !macroend
 

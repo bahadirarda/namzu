@@ -131,6 +131,25 @@ test('the staged copy is swapped in only after the old copy was moved aside, and
 	assert.doesNotMatch(verifier, /UNINSTALL_FILENAME/)
 })
 
+test('the swap clears what the template wrote into the install folder before it renames onto it', () => {
+	// The template writes uninstallerIcon.ico into the folder before the hook runs, so the folder is
+	// never empty there; a rename onto it fails and the swap used to fall back to unpacking every time.
+	const swap = fn('NamzuSwapStaged')
+	const clear = swap.indexOf('Delete "$INSTDIR\\*.*"')
+	assert.ok(clear !== -1, 'loose files in the install folder are deleted first')
+	assert.ok(clear < swap.indexOf('RMDir "$INSTDIR"'))
+	assert.ok(swap.indexOf('RMDir "$INSTDIR"') < swap.indexOf('Rename "$namzuStageDir" "$INSTDIR"'))
+	assert.doesNotMatch(swap, /RMDir \/r "\$INSTDIR"/, 'never removes a folder tree of the install folder')
+	// A busy folder is retried before the fallback.
+	assert.match(swap, /try \$namzuTry of 5/)
+})
+
+test('a finished install leaves no staged copy and says when the previous copy is started again', () => {
+	const after = macro('customInstall')
+	assert.match(after, /RMDir \/r "\$INSTDIR\.update-\$\{VERSION\}"/)
+	assert.match(fn('NamzuStartOld'), /starting the previous copy again/)
+})
+
 test('the uninstaller removes what an update leaves beside the install folder', () => {
 	const un = macro('customUnInstall')
 	for (const suffix of ['.staging', '.old', '.failed', '.update-*'])
