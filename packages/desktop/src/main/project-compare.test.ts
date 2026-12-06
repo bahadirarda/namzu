@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { describeCompare } from '../renderer/changes-review/base.js'
 import {
@@ -266,6 +270,51 @@ describe('branches, commits and changes through git', () => {
 			await expect(
 				fault('/p', { op: 'changes', base: { kind: 'branch', ref: 'gone' } }),
 			).rejects.toThrow('Couldn’t compare with gone.')
+		})
+	})
+})
+
+describe('a repository with no commit yet, against real git', () => {
+	const make = () => {
+		const folder = mkdtempSync(join(tmpdir(), 'namzu-unborn-'))
+		const git = (...args: string[]) =>
+			execFileSync('git', args, {
+				cwd: folder,
+				stdio: 'pipe',
+				env: {
+					...process.env,
+					GIT_CONFIG_GLOBAL: '/dev/null',
+					GIT_CONFIG_SYSTEM: '/dev/null',
+				},
+			})
+		git('init', '-q')
+		return { folder, git }
+	}
+
+	it('says the working tree can be compared, and lists staged and untracked files', async () => {
+		const { folder, git } = make()
+		writeFileSync(join(folder, 'staged.txt'), 'one\ntwo\n')
+		git('add', 'staged.txt')
+		writeFileSync(join(folder, 'fresh.txt'), 'x\n')
+		writeFileSync(join(folder, 'doc.pdf'), Buffer.from([0x25, 0x50, 0, 1, 2]))
+		const compare = createProjectCompare()
+		expect(await compare(folder, { op: 'resolve', base: { kind: 'head' } })).toEqual({
+			op: 'resolve',
+			exists: true,
+		})
+		const reply = await compare(folder, { op: 'changes', base: { kind: 'head' } })
+		const byPath = Object.fromEntries(
+			(reply?.op === 'changes' ? reply.files : []).map((file) => [file.path, file]),
+		)
+		expect(byPath['staged.txt']).toMatchObject({ status: 'added', added: 2 })
+		expect(byPath['fresh.txt']).toMatchObject({ status: 'untracked', added: 1 })
+		// An untracked binary stays untracked; the flag says it has no text.
+		expect(byPath['doc.pdf']).toEqual({
+			path: 'doc.pdf',
+			status: 'untracked',
+			added: 0,
+			removed: 0,
+			binary: true,
 		})
 	})
 })

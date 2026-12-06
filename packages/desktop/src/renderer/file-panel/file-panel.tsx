@@ -19,6 +19,7 @@ export function FilePanelBody({
 	api,
 	projectId,
 	projectName,
+	projectFolder,
 	activePath,
 	line,
 	editors,
@@ -42,6 +43,8 @@ export function FilePanelBody({
 	api: DesktopApi
 	projectId: string
 	projectName: string
+	/** The project's folder on disk, whose name leads the breadcrumb. */
+	projectFolder?: string
 	/** The open file, and where it should scroll to. */
 	activePath?: string
 	line?: number
@@ -106,6 +109,7 @@ export function FilePanelBody({
 				{path ? (
 					<FileBreadcrumb
 						projectName={projectName}
+						projectFolder={projectFolder}
 						path={path}
 						onReveal={(folder) => {
 							setTreeChoice(true)
