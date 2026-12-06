@@ -38,6 +38,8 @@ pub trait Fs {
     /// The size of a regular file, `None` when there is no such file.
     fn file_size(&self, path: &str) -> Option<u64>;
     fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError>;
+    /// A copy of one file; the target is replaced if it is there.
+    fn copy_file(&mut self, from: &str, to: &str) -> Result<(), FsError>;
     fn read_to_string(&self, path: &str) -> Option<String>;
     fn write(&mut self, path: &str, contents: &str) -> Result<(), FsError>;
     fn remove_file(&mut self, path: &str) -> Result<(), FsError>;
@@ -83,6 +85,9 @@ impl Fs for RealFs {
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
         std::fs::rename(from, to).map_err(io_error)
+    }
+    fn copy_file(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        std::fs::copy(from, to).map(|_| ()).map_err(io_error)
     }
     fn read_to_string(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
@@ -224,6 +229,22 @@ impl Fs for MemFs {
         }
         self.rename_log.push((from.to_string(), to.to_string()));
         Ok(())
+    }
+    fn copy_file(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        let mut found = false;
+        if let Some(v) = self.files.get(from).cloned() {
+            self.files.insert(to.to_string(), v);
+            found = true;
+        }
+        if let Some(v) = self.sizes.get(from).copied() {
+            self.sizes.insert(to.to_string(), v);
+            found = true;
+        }
+        if found {
+            Ok(())
+        } else {
+            Err(FsError::new(FsErrorKind::NotFound, "no such file"))
+        }
     }
     fn read_to_string(&self, path: &str) -> Option<String> {
         self.files.get(path).cloned()

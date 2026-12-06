@@ -153,6 +153,39 @@ fn a_clean_update() {
 }
 
 #[test]
+fn the_old_copys_uninstaller_goes_with_the_new_copy() {
+    let uninstaller = format!("{INSTALL}/Uninstall Namzu.exe");
+    let (mut fs, mut h) = (tree().file(&uninstaller, 400_000), host());
+    assert!(!fs.exists(&format!("{STAGED}/Uninstall Namzu.exe")));
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated);
+    assert!(
+        fs.exists(&uninstaller),
+        "the uninstaller is in the new install folder"
+    );
+    assert!(
+        h.log
+            .iter()
+            .any(|l| l.contains("carried Uninstall Namzu.exe"))
+    );
+}
+
+#[test]
+fn an_uninstaller_the_staged_copy_already_has_is_left_alone() {
+    let (mut fs, mut h) = (
+        tree()
+            .file(&format!("{INSTALL}/Uninstall Namzu.exe"), 400_000)
+            .file(&format!("{STAGED}/Uninstall Namzu.exe"), 500_000),
+        host(),
+    );
+    run(&mut fs, &mut h, &args());
+    assert_eq!(
+        fs.file_size(&format!("{INSTALL}/Uninstall Namzu.exe")),
+        Some(500_000)
+    );
+}
+
+#[test]
 fn it_waits_for_the_app_and_helpers_to_end() {
     let (mut fs, mut h) = (tree(), host());
     h.helpers.push(Proc {

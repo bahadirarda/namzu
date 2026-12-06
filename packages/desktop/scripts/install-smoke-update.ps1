@@ -303,6 +303,9 @@ function Start-Updater([int]$AppPid, [string]$Name, [string]$Source = '', [strin
 	$list = @('--install', $installDir, '--staged', (Staged-Dir), '--version', $newVersion, '--pid', [string]$AppPid, '--log', $script:updaterLog, '--user-data', $userData, '--protocol', '1', '--via', $Via)
 	$line = ($list | ForEach-Object { '"' + $_ + '"' }) -join ' '
 	$proc = Start-Process -FilePath $script:updaterExe -ArgumentList $line -PassThru -RedirectStandardOutput $stdout
+	# A process started with redirected output reports no ExitCode once it has ended unless its handle was
+	# taken while it ran (run 47589055597 printed "the helper exited with " for a helper that exited 0).
+	$null = $proc.Handle
 	$until = [DateTime]::UtcNow.AddSeconds(30)
 	$ready = $false
 	while ([DateTime]::UtcNow -lt $until -and -not $proc.HasExited) {
@@ -600,7 +603,8 @@ try {
 			# app the helper started is left.
 			$until = [DateTime]::UtcNow.AddSeconds(60)
 			while ([DateTime]::UtcNow -lt $until -and @(Get-MainApps).Count -gt 1) { Start-Sleep -Milliseconds 500 }
-			Check (@(Get-MainApps).Count -eq 1) ('there are ' + @(Get-MainApps).Count + ' Namzu main processes after the update, expected exactly one')
+			$mains = @(Get-MainApps)
+			Check ($mains.Count -eq 1) ('there are ' + $mains.Count + ' Namzu main processes after the update, expected exactly one: ' + (($mains | ForEach-Object { [string]$_.ProcessId + ' ' + $_.CommandLine }) -join ' | ') + '; all Namzu.exe: ' + ((@(Get-Process -Name Namzu -ErrorAction SilentlyContinue) | ForEach-Object { [string]$_.Id }) -join ','))
 			Check (-not (Lock-Held)) 'the update lock is still held after the update'
 			try { Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue } catch { }
 		}

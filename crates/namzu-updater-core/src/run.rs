@@ -157,6 +157,8 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
         return RunOutcome::NotApplied(failure);
     }
 
+    carry_uninstaller(fs, host, &plan);
+
     host.progress(Phase::Swapping);
     let began = host.now_ms();
     let swapped = swap::execute(fs, host, &plan, began, &mut |_| {});
@@ -216,6 +218,28 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
     let total = host.now_ms().saturating_sub(start);
     host.log(&format!("done total={total}ms"));
     RunOutcome::Updated
+}
+
+/// The installer writes the uninstaller after it swaps, so a staged copy has none: the entry
+/// in the registry points into the install folder, and without the file the new copy could not
+/// be removed from Settings. The old copy's uninstaller (the file that goes by "Uninstall
+/// *.exe" in the folder's top level) is copied into the staged folder before the swap.
+/// Best effort: a copy that cannot be made is said in the log and does not stop the update.
+fn carry_uninstaller<F: Fs, H: Host>(fs: &mut F, host: &mut H, plan: &SwapPlan) {
+    for name in fs.list_dir(&plan.install) {
+        let lower = name.to_ascii_lowercase();
+        if !(lower.starts_with("uninstall") && lower.ends_with(".exe")) {
+            continue;
+        }
+        let target = join(&plan.staged, &name);
+        if fs.exists(&target) {
+            continue;
+        }
+        match fs.copy_file(&join(&plan.install, &name), &target) {
+            Ok(()) => host.log(&format!("carried {name} into the staged copy")),
+            Err(e) => host.log(&format!("could not carry {name}: {e}")),
+        }
+    }
 }
 
 fn finish_rollback<F: Fs, H: Host>(

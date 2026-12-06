@@ -38,7 +38,9 @@ The helper is two crates in the Rust workspace:
 4. It waits for the app's process id and for every process whose program lives under the install folder,
    polling every 250 ms. After 15 s it ends what is left from the folder (never the app itself, which may still be saving: it is waited for up to the 30 s bound); after 5 s more, or 30 s in all, a process that
    will not end stops the update: nothing was renamed, the old app is started again.
-5. It checks the staged folder (`Namzu.exe` and `resources\app.asar`, not empty), writes the note
+5. It checks the staged folder (`Namzu.exe` and `resources\app.asar`, not empty), copies the old copy's
+   `Uninstall *.exe` into it (the installer writes the uninstaller after its own swap, so a staged copy has
+   none, and the uninstall entry points at that file), writes the note
    `<install>.swap-state.json` (`phase: swapping`), renames the install folder to
    `<install>.old-<version>` and the staged folder to the install folder (a busy folder is retried 20
    times, 250 ms apart), checks the result, writes the new version into the uninstall entry, and starts the
@@ -192,6 +194,13 @@ first, retries a busy folder, and a finished install removes any staged copy of 
 `locked` and `swap-locked` held `resources\app.asar` exclusively, the one file the old app needs to start,
 so "the old app starts again" could not be true; they now hold a file the app does not read, and
 `installer.log` says `starting the previous copy again`.
+
+The first run of the helper scenarios found two more. The swap left the new folder without
+`Uninstall Namzu.exe` (the staged copy never has one), so the helper now carries the old copy's uninstaller
+into the staged folder before it renames. And the smoke read the helper's exit code as empty for every
+helper it started with redirected output (a process started that way reports no code once it has ended
+unless its handle was taken while it ran), which failed `helper-update`, `helper-reopen`, `helper-changed`
+and `helper-locked` on the exit-code check alone; `Start-Updater` now takes the handle.
 
 The timings in this page are targets until a runner has measured them. Antivirus work moves into the
 background staging; it does not go away, and an unsigned helper started from `%TEMP%` may meet SmartScreen
