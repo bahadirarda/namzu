@@ -1,26 +1,43 @@
 import { ContextMenu } from '@base-ui/react/context-menu'
 import { Menu } from '@base-ui/react/menu'
-import { type ReactElement, type ReactNode, useRef } from 'react'
+import { Fragment, type KeyboardEvent, type ReactElement, type ReactNode, useRef } from 'react'
 import {
 	ArchiveIcon,
 	FolderOpenIcon,
 	MoreHorizontalIcon,
 	PencilIcon,
+	PinIcon,
+	PinOffIcon,
 	RefreshIcon,
 	XIcon,
 } from './icons.js'
 import { Button } from './ui/button.js'
 import './conversation-actions-menu.css'
 import { MENU_OFFSET } from './menu-metrics.js'
+import {
+	type ProjectMenuEntry,
+	projectMenuEntries,
+	projectMenuKeyFor,
+} from './project-row-model.js'
 
 /** What a project row can do. Removal is last, and only here: never a one-click button on the row. */
 export interface ProjectRowActions {
+	/** Pin the project to the top of the list, or take it off again. */
+	onPin?: () => void
+	/** Whether the project is pinned now: the item then reads "Unpin". */
+	pinned?: boolean
+	/** Edit the project: its name and folders. */
+	onEdit?: () => void
 	/** Show the folder in the system's file manager. */
 	onOpenFolder?: () => void
+	/** The item's words, by platform; absent reads "Open in File Manager". */
+	openFolderLabel?: string
+	/** Archive every chat of the project; the caller confirms and performs it. */
+	onArchiveChats?: () => void
+	/** There is nothing to archive: the item stays and reads as unavailable. */
+	archiveChatsDisabled?: boolean
 	/** Switch the sidebar to its archived conversations, from every project. */
 	onArchived?: () => void
-	/** Rename the project; a folder Namzu made is renamed with it, one the person chose keeps its name. */
-	onRename?: () => void
 	onRestart?: () => void
 	/** Leave Namzu; the caller confirms and performs it. */
 	onRemove: () => void
@@ -37,42 +54,65 @@ function ProjectMenuItems({
 		accepted.current = true
 		action()
 	}
-	const { onOpenFolder, onArchived, onRename, onRestart, onRemove } = actions
+	const handlers: Record<ProjectMenuEntry['id'], (() => void) | undefined> = {
+		pin: actions.onPin,
+		edit: actions.onEdit,
+		open: actions.onOpenFolder,
+		archive: actions.onArchiveChats,
+		archived: actions.onArchived,
+		// Restart stays open-ended: it keeps the menu's focus handling as before.
+		restart: actions.onRestart,
+		remove: actions.onRemove,
+	}
+	const icons = {
+		pin: actions.pinned ? PinOffIcon : PinIcon,
+		edit: PencilIcon,
+		open: FolderOpenIcon,
+		archive: ArchiveIcon,
+		archived: ArchiveIcon,
+		restart: RefreshIcon,
+		remove: XIcon,
+	}
 	return (
 		<>
-			{onRename && (
-				<Menu.Item className="conversation-actions-item" onClick={run(onRename)}>
-					<PencilIcon aria-hidden="true" />
-					<span className="conversation-actions-label">Rename project…</span>
-				</Menu.Item>
-			)}
-			{onOpenFolder && (
-				<Menu.Item className="conversation-actions-item" onClick={run(onOpenFolder)}>
-					<FolderOpenIcon aria-hidden="true" />
-					<span className="conversation-actions-label">Open folder</span>
-				</Menu.Item>
-			)}
-			{onArchived && (
-				<Menu.Item className="conversation-actions-item" onClick={run(onArchived)}>
-					<ArchiveIcon aria-hidden="true" />
-					<span className="conversation-actions-label">Archived conversations</span>
-				</Menu.Item>
-			)}
-			{onRestart && (
-				<Menu.Item className="conversation-actions-item" onClick={onRestart}>
-					<RefreshIcon aria-hidden="true" />
-					<span className="conversation-actions-label">Restart engine</span>
-				</Menu.Item>
-			)}
-			{(onRename || onOpenFolder || onArchived || onRestart) && (
-				<Menu.Separator className="conversation-actions-separator" />
-			)}
-			<Menu.Item className="conversation-actions-item" data-destructive onClick={run(onRemove)}>
-				<XIcon aria-hidden="true" />
-				<span className="conversation-actions-label">Remove project…</span>
-			</Menu.Item>
+			{projectMenuEntries(actions).map((entry) => {
+				const Icon = icons[entry.id]
+				const action = handlers[entry.id]
+				if (!action) return null
+				return (
+					<Fragment key={entry.id}>
+						{entry.separated && <Menu.Separator className="conversation-actions-separator" />}
+						<Menu.Item
+							className="conversation-actions-item"
+							data-menu-key={entry.key ? entry.id : undefined}
+							aria-keyshortcuts={entry.key}
+							data-destructive={entry.destructive ? '' : undefined}
+							disabled={entry.disabled}
+							onClick={entry.id === 'restart' ? action : run(action)}
+						>
+							<Icon aria-hidden="true" />
+							<span className="conversation-actions-label">{entry.label}</span>
+							{entry.key && (
+								<span className="conversation-actions-keys" aria-hidden="true">
+									{entry.key}
+								</span>
+							)}
+						</Menu.Item>
+					</Fragment>
+				)
+			})}
 		</>
 	)
+}
+
+/** P, E, O and A pick the item of that name while the menu is open, as the menu shows beside each. */
+function pressMenuKey(event: KeyboardEvent<HTMLElement>): void {
+	const name = projectMenuKeyFor(event)
+	if (!name) return
+	const item = event.currentTarget.querySelector<HTMLElement>(`[data-menu-key="${name}"]`)
+	if (!item || item.hasAttribute('data-disabled')) return
+	event.preventDefault()
+	item.click()
 }
 
 /** The project row's right-click menu (also Shift+F10 and the context-menu key). */
@@ -105,6 +145,7 @@ export function ProjectContextMenu({
 					<ContextMenu.Popup
 						className="conversation-actions-popup"
 						aria-label={label}
+						onKeyDown={pressMenuKey}
 						finalFocus={() => (accepted.current ? false : (restoreFocus() ?? true))}
 					>
 						<ProjectMenuItems actions={actions} accepted={accepted} />
@@ -158,6 +199,7 @@ export function ProjectMoreMenu({
 					<Menu.Popup
 						className="conversation-actions-popup"
 						aria-label={label}
+						onKeyDown={pressMenuKey}
 						finalFocus={() => (accepted.current ? false : (restoreFocus() ?? true))}
 					>
 						<ProjectMenuItems actions={actions} accepted={accepted} />

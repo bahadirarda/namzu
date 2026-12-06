@@ -94,6 +94,10 @@ import type {
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
 import type {
+	ArchiveProjectChatsOptions,
+	ArchiveProjectChatsResult,
+} from './project-archive-chats-protocol.js'
+import type {
 	PlanApprovalCard,
 	QuestionItem,
 	QuestionResponse,
@@ -1687,6 +1691,18 @@ export interface DesktopApi {
 	trustFolder?(token: string): Promise<ProjectView>
 	reconnectProject(projectId: string): Promise<ProjectView>
 	restartProject(projectId: string): Promise<ProjectView>
+	/**
+	 * Archive every conversation of the project (Pal conversations stay). A working one is stopped
+	 * first only when `stopRunning` is true; otherwise it stays and is counted as skipped.
+	 */
+	archiveProjectChats?(
+		projectId: string,
+		options: ArchiveProjectChatsOptions,
+	): Promise<ArchiveProjectChatsResult>
+	/** The folders pinned to the top of the project list. */
+	projectPins?(): Promise<string[]>
+	/** Pin or unpin a project; answers with the pinned folders afterwards. */
+	setProjectPinned?(projectId: string, pinned: boolean): Promise<string[]>
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
 	newConversation(projectId: string): Promise<ConversationView>

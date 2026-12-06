@@ -18,6 +18,7 @@ import {
 	ArchiveIcon,
 	FolderIcon,
 	FolderOpenIcon,
+	PinIcon,
 	PlusIcon,
 	RefreshIcon,
 	SearchIcon,
@@ -25,6 +26,13 @@ import {
 	XIcon,
 } from './icons.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
+import {
+	type ProjectCardModel,
+	archivableChats,
+	openFolderLabel,
+	pinnedFirst,
+	projectCardModel,
+} from './project-row-model.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
@@ -44,6 +52,7 @@ import {
 	selectSidebarRow,
 } from './sidebar-filter.js'
 import { createSidebarListMotion } from './sidebar-motion.js'
+import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
 import { conversationsAttention, hasVisibleBackgroundWork } from './sidebar-section-attention.js'
 import { SidebarSection } from './sidebar-section.js'
 import { TerminalBadge, TerminalMark, terminalStatusText } from './terminal-pane.js'
@@ -94,6 +103,8 @@ function visibleProjectRows(
 			hasVisibleBackgroundWork(item, options.backgroundWork?.[item.id]),
 	)
 }
+const NO_PINS: ReadonlySet<string> = new Set()
+
 export function Sidebar({
 	projects,
 	conversations,
@@ -115,6 +126,10 @@ export function Sidebar({
 	rowActions,
 	onRemoveProject,
 	onRenameProject,
+	onEditProject,
+	onPinProject,
+	pinnedFolders,
+	onArchiveProjectChats,
 	onRestartProject,
 	onLocateProject,
 	onOpenProjectFolder,
@@ -165,8 +180,20 @@ export function Sidebar({
 	rowActions?: ThreadRowActions
 	/** Absent when the host cannot remove a project; the hover button and menu are then not offered. */
 	onRemoveProject?: (project: ProjectView, trigger: HTMLElement | null) => void
-	/** Absent when the host cannot rename a project; the menu then has no Rename. */
+	/** Absent when the host cannot rename a project; Edit then has nothing to fall back on. */
 	onRenameProject?: (project: ProjectView, trigger: HTMLElement | null) => void
+	/** Opens the Edit project dialog; absent falls back to Rename, and without both the menu has no Edit. */
+	onEditProject?: (project: ProjectView, trigger: HTMLElement | null) => void
+	/** Pins a project to the top of the list or takes it off; absent when the host keeps no pins. */
+	onPinProject?: (project: ProjectView, pinned: boolean) => void
+	/** The project folders pinned to the top. */
+	pinnedFolders?: ReadonlySet<string>
+	/** Asks to archive every chat of a project (the caller confirms); absent hides the menu item. */
+	onArchiveProjectChats?: (
+		project: ProjectView,
+		trigger: HTMLElement | null,
+		chats: { total: number; running: number },
+	) => void
 	onRestartProject?: (id: string) => void
 	/** Absent when the host cannot relink a project; a missing folder then offers only Remove. */
 	onLocateProject?: (project: ProjectView) => void
@@ -221,12 +248,13 @@ export function Sidebar({
 			? (next: boolean) => onSectionCollapsedChange(id, next)
 			: undefined,
 	})
-	const groups = projects
-		.filter((project) => !project.isChat)
-		.map((project) => ({
-			project,
-			rows: conversations.filter((item) => item.projectId === project.id),
-		}))
+	const groups = pinnedFirst(
+		projects.filter((project) => !project.isChat),
+		pinnedFolders ?? NO_PINS,
+	).map((project) => ({
+		project,
+		rows: conversations.filter((item) => item.projectId === project.id),
+	}))
 	const projectById = new Map(projects.map((project) => [project.id, project]))
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
@@ -514,43 +542,76 @@ export function Sidebar({
 										<ProjectHeading
 											project={project}
 											selected={!sessionId && projectId === project.id}
+											pinned={pinnedFolders?.has(project.path) ?? false}
+											chats={{
+												total: archivableChats(rows, project.id).length,
+												running: archivableChats(rows, project.id).filter(
+													(row) => threads[row.id]?.running,
+												).length,
+											}}
 											onRemoveProject={onRemoveProject}
-											onRenameProject={onRenameProject}
+											onEditProject={onEditProject ?? onRenameProject}
+											onPinProject={onPinProject}
+											onArchiveChats={onArchiveProjectChats}
 											onRestartProject={onRestartProject}
 											onOpenProjectFolder={onOpenProjectFolder}
 											onOpenArchived={archive?.onShowArchived}
 										>
-											<CollapsibleTrigger
-												aria-label={`${collapsedProjects[project.id] === false ? 'Collapse' : 'Expand'} ${project.name} conversations`}
-												render={
-													<Button
-														variant="ghost-muted"
-														size="icon-xs"
-														className="sidebar-project-toggle"
-													/>
-												}
-											>
-												<span className="sidebar-project-folder" aria-hidden="true">
-													<FolderIcon className="sidebar-project-folder-closed" />
-													<FolderOpenIcon className="sidebar-project-folder-open" />
-												</span>
-											</CollapsibleTrigger>
-											<button
-												type="button"
-												className="project-row"
-												aria-label={`Open ${project.name}`}
-												aria-current={!sessionId && projectId === project.id ? 'page' : undefined}
-												onClick={() => {
-													panelTravels(project.id)
-													setCollapsedProjects((current) => ({
-														...current,
-														[project.id]: false,
-													}))
-													onProject(project.id)
-												}}
-											>
-												<span className="sidebar-project-name">{project.name}</span>
-											</button>
+											{({ menuOpen, card }) => (
+												<>
+													<CollapsibleTrigger
+														aria-label={`${collapsedProjects[project.id] === false ? 'Collapse' : 'Expand'} ${project.name} conversations`}
+														render={
+															<Button
+																variant="ghost-muted"
+																size="icon-xs"
+																className="sidebar-project-toggle"
+															/>
+														}
+													>
+														<span className="sidebar-project-folder" aria-hidden="true">
+															<FolderIcon className="sidebar-project-folder-closed" />
+															<FolderOpenIcon className="sidebar-project-folder-open" />
+														</span>
+													</CollapsibleTrigger>
+													<ProjectRowWithCard
+														model={card}
+														menuOpen={menuOpen}
+														onPin={
+															onPinProject ? () => onPinProject(project, !card.pinned) : undefined
+														}
+														onEdit={
+															(onEditProject ?? onRenameProject)
+																? () =>
+																		(onEditProject ?? onRenameProject)?.(
+																			project,
+																			document.querySelector<HTMLElement>(
+																				`[data-project-group="${project.id}"] .project-row`,
+																			),
+																		)
+																: undefined
+														}
+														className="project-row"
+														aria-label={`Open ${project.name}`}
+														aria-current={
+															!sessionId && projectId === project.id ? 'page' : undefined
+														}
+														onClick={() => {
+															panelTravels(project.id)
+															setCollapsedProjects((current) => ({
+																...current,
+																[project.id]: false,
+															}))
+															onProject(project.id)
+														}}
+													>
+														<span className="sidebar-project-name">{project.name}</span>
+														{card.pinned && (
+															<PinIcon className="sidebar-project-pin" aria-hidden="true" />
+														)}
+													</ProjectRowWithCard>
+												</>
+											)}
 										</ProjectHeading>
 										<CollapsiblePanel
 											className="sidebar-project-panel"
@@ -824,8 +885,12 @@ function MissingProjectRow({
 function ProjectHeading({
 	project,
 	selected,
+	pinned,
+	chats,
 	onRemoveProject,
-	onRenameProject,
+	onEditProject,
+	onPinProject,
+	onArchiveChats,
 	onRestartProject,
 	onOpenProjectFolder,
 	onOpenArchived,
@@ -833,12 +898,22 @@ function ProjectHeading({
 }: {
 	project: ProjectView
 	selected: boolean
+	pinned: boolean
+	/** How many chats the project has, and how many of them are working now. */
+	chats: { total: number; running: number }
 	onRemoveProject?: (project: ProjectView, trigger: HTMLElement | null) => void
-	onRenameProject?: (project: ProjectView, trigger: HTMLElement | null) => void
+	onEditProject?: (project: ProjectView, trigger: HTMLElement | null) => void
+	onPinProject?: (project: ProjectView, pinned: boolean) => void
+	onArchiveChats?: (
+		project: ProjectView,
+		trigger: HTMLElement | null,
+		chats: { total: number; running: number },
+	) => void
 	onRestartProject?: (id: string) => void
 	onOpenProjectFolder?: (project: ProjectView) => void
 	onOpenArchived?: () => void
-	children: ReactNode
+	/** Called with whether the menu is open and the hover card's words for this project. */
+	children: (state: { menuOpen: boolean; card: ProjectCardModel }) => ReactNode
 }) {
 	const row = useRef<HTMLDivElement>(null)
 	const [menuOpen, setMenuOpen] = useState(false)
@@ -850,23 +925,37 @@ function ProjectHeading({
 		'data-menu-open': menuOpen || undefined,
 	}
 	const trigger = () => row.current?.querySelector<HTMLElement>('.project-row') ?? null
+	const card = projectCardModel({ project, chatCount: chats.total, pinned })
 	const actions =
 		onRemoveProject && removable
 			? {
 					onRemove: () => onRemoveProject(project, trigger()),
-					...(onRenameProject ? { onRename: () => onRenameProject(project, trigger()) } : {}),
+					pinned,
+					...(onPinProject ? { onPin: () => onPinProject(project, !pinned) } : {}),
+					...(onEditProject ? { onEdit: () => onEditProject(project, trigger()) } : {}),
+					...(onArchiveChats
+						? {
+								onArchiveChats: () => onArchiveChats(project, trigger(), chats),
+								archiveChatsDisabled: chats.total === 0,
+							}
+						: {}),
 					...(onRestartProject && project.status === 'ready'
 						? { onRestart: () => onRestartProject(project.id) }
 						: {}),
 					...(onOpenProjectFolder && project.path
-						? { onOpenFolder: () => onOpenProjectFolder(project) }
+						? {
+								onOpenFolder: () => onOpenProjectFolder(project),
+								openFolderLabel: openFolderLabel(
+									typeof navigator === 'undefined' ? '' : navigator.platform,
+								),
+							}
 						: {}),
 					...(onOpenArchived ? { onArchived: onOpenArchived } : {}),
 				}
 			: undefined
 	const body = (
 		<>
-			{children}
+			{children({ menuOpen, card })}
 			{actions && (
 				<ProjectMoreMenu
 					label={`${project.name} actions`}
