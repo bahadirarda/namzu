@@ -292,7 +292,7 @@ function Start-Feed() {
 	try { $sha = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash($stream)) } finally { $stream.Dispose() }
 	$yml = @('version: ' + $script:servedVersion, 'files:', '  - url: ' + $name, '    sha512: ' + $sha, '    size: ' + $file.Length, 'path: ' + $name, 'sha512: ' + $sha, "releaseDate: '2026-12-06T00:00:00.000Z'") -join "`n"
 	[IO.File]::WriteAllText((Join-Path $feedDir 'latest.yml'), $yml + "`n", (New-Object Text.UTF8Encoding($false)))
-	$script:feedProc = Start-Process -FilePath $python.Source -ArgumentList @('-m', 'http.server', [string]$feedPort, '--bind', '127.0.0.1', '--directory', $feedDir) -PassThru -WindowStyle Hidden
+	$script:feedProc = Start-Process -FilePath $python.Source -ArgumentList @('-m', 'http.server', [string]$feedPort, '--bind', '127.0.0.1', '--directory', $feedDir) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $Out 'feed-requests.log') -RedirectStandardOutput (Join-Path $Out 'feed-stdout.log')
 	$until = [DateTime]::UtcNow.AddSeconds(30)
 	$up = $false
 	while ([DateTime]::UtcNow -lt $until -and -not $up) {
@@ -300,6 +300,7 @@ function Start-Feed() {
 	}
 	if (-not $up) { throw 'the local feed did not answer' }
 	$env:NAMZU_UPDATE_FEED_URL = 'http://127.0.0.1:' + $feedPort + '/'
+	Copy-Item -LiteralPath (Join-Path $feedDir 'latest.yml') -Destination (Join-Path $Out 'feed-latest.yml') -Force
 	Log ('feed on ' + $env:NAMZU_UPDATE_FEED_URL + ' offers ' + $script:servedVersion + ' (' + $file.Length + ' bytes), installed is ' + $newVersion)
 }
 # Every Namzu.exe and every installer process, with its parent, one line per sample.
@@ -753,7 +754,9 @@ try {
 				Start-Sleep -Milliseconds 250
 			}
 			Check ($title -match 'pdating|ncelleniyor') ('no waiting window was shown; the window title was "' + $title + '"')
-			Check ((Count-Event 'update_wait') -gt $waitBefore) 'the second start did not log update_wait'
+			# The app writes the line before it opens the window, so it is there once the title is; the wait
+			# is on the log and bounded, in case the read raced the append.
+			Check ((Wait-Event 'update_wait' $waitBefore 15)) 'the second start did not log update_wait'
 			Check ((Count-Event 'engine_ready') -eq $readyBefore) 'a second app came up while the update ran'
 			Check (Lock-Held) 'the update lock was not held while the second start waited'
 			$code = Wait-Updater $updater 180

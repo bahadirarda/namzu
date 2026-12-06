@@ -10,6 +10,63 @@ import type { HandoverResult } from './update-handover.js'
 import type { StageOutcome } from './update-stage.js'
 
 /**
+ * The first Desktop release whose installer understands `--stage`. An installer that does not know
+ * the flag takes `<installer> --stage /S` for a plain silent install, and electron-builder's own
+ * check then ends the running app and installs over it. A release the live feed may still offer
+ * from before this number is therefore never staged: it installs on quit, as it always did.
+ * Raise this to the version that ships the stage mode if the release lands above it.
+ */
+export const firstStageVersion = '0.8.39'
+
+function versionParts(version: string): number[] | undefined {
+	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version.trim())
+	return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined
+}
+
+/** Negative, zero or positive like a comparator; undefined when either is not a plain x.y.z. */
+export function compareVersions(a: string, b: string): number | undefined {
+	const left = versionParts(a)
+	const right = versionParts(b)
+	if (!left || !right) return undefined
+	for (let i = 0; i < 3; i++) {
+		const difference = (left[i] ?? 0) - (right[i] ?? 0)
+		if (difference !== 0) return difference
+	}
+	return 0
+}
+
+/**
+ * True when the downloaded installer is newer than the running app and from a release that has
+ * the stage mode. Anything unreadable answers no.
+ */
+export function installerCanStage(downloaded: string, running: string | undefined): boolean {
+	const known = compareVersions(downloaded, firstStageVersion)
+	if (known === undefined || known < 0) return false
+	if (running === undefined) return false
+	const newer = compareVersions(downloaded, running)
+	return newer !== undefined && newer > 0
+}
+
+/**
+ * Fixed words for the log about why an update step failed: the step, and a code the library or the
+ * network gave (never a message, which can hold paths).
+ */
+export function updateFailureDetail(stage: unknown, error: unknown): string {
+	const parts: string[] = []
+	if (typeof stage === 'string' && /^[a-z-]{2,24}$/.test(stage)) parts.push(`step ${stage}`)
+	if (error && typeof error === 'object') {
+		const { code, statusCode } = error as { code?: unknown; statusCode?: unknown }
+		if (typeof code === 'string' && /^E[A-Z0-9_]{2,60}$/.test(code)) parts.push(`code ${code}`)
+		if (typeof statusCode === 'number' && statusCode >= 100 && statusCode <= 599)
+			parts.push(`http ${statusCode}`)
+		const message = error instanceof Error ? error.message : ''
+		const net = /net::(ERR_[A-Z0-9_]{2,60})/.exec(message)
+		if (net) parts.push(`net ${net[1]}`)
+	}
+	return parts.join(', ')
+}
+
+/**
  * True when the feed answered that it holds no Desktop release yet (no `latest.yml` at the
  * rolling tag, which is what the repository answers before the first release is uploaded).
  */
@@ -430,6 +487,13 @@ export class UpdateController {
 	private async stageDownloaded(version: string): Promise<void> {
 		const file = this.downloadedFile
 		if (!this.options.stage || !file || this.staging) return
+		// An installer that cannot stage would install over the running app: never start it here.
+		if (!installerCanStage(version, this.options.currentVersion)) {
+			this.options.record('update_staged', {
+				detail: `not staged ${version}: the installer of that release has no stage mode`,
+			})
+			return
+		}
 		this.staging = true
 		let outcome: StageOutcome
 		try {

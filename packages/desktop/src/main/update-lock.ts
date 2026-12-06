@@ -63,8 +63,10 @@ export interface WaitDeps {
 export async function waitWhileUpdating(deps: WaitDeps): Promise<'free' | 'waited' | 'handed-off'> {
 	if (deps.probe() === 'free') return 'free'
 	const began = deps.now()
-	const notice = deps.showNotice()
+	// The line is written before the window exists: whoever sees the notice can rely on the log
+	// already saying the start is waiting (the update smoke reads it the moment the title shows).
 	deps.record('update_wait_started')
+	const notice = deps.showNotice()
 	try {
 		while (deps.probe() === 'held') {
 			if (deps.now() - began >= handOffAfterMs) {

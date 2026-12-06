@@ -77,8 +77,8 @@ describe('waitWhileUpdating', () => {
 		const { deps, events, clock } = setup(['held', 'held', 'held', 'free'])
 		await expect(waitWhileUpdating(deps)).resolves.toBe('waited')
 		expect(events).toEqual([
-			'notice:open',
 			'update_wait_started',
+			'notice:open',
 			'notice:close',
 			'update_wait_ended',
 		])
@@ -90,8 +90,8 @@ describe('waitWhileUpdating', () => {
 		await expect(waitWhileUpdating(deps)).resolves.toBe('handed-off')
 		expect(clock()).toBe(handOffAfterMs)
 		expect(events).toEqual([
-			'notice:open',
 			'update_wait_started',
+			'notice:open',
 			'update_wait_handed_off',
 			'notice:close',
 		])

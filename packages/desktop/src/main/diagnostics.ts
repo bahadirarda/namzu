@@ -627,7 +627,10 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					attributes[`namzu.desktop.${key}`] = value
 			}
 			if (
-				(event === 'cli_closed' || event === 'update_installer_log') &&
+				(event === 'cli_closed' ||
+					event === 'update_installer_log' ||
+					event === 'update_failed' ||
+					event === 'update_staged') &&
 				typeof context.detail === 'string' &&
 				context.detail
 			)

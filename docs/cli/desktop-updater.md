@@ -17,6 +17,14 @@ swap after the app quits. The first is done in the background (the installer's `
 [Desktop](desktop.md#staging-the-update-while-you-work)). The second is done by `namzu-updater.exe`
 when it is packed with the app. The NSIS installer stays the first install and the fallback.
 
+The app stages only an installer that has the stage mode: an installer from before it takes `--stage /S`
+for a plain silent install, which ends the running app. `firstStageVersion` in
+`packages/desktop/src/main/updater.ts` is the first release that has it; a downloaded update below that
+number, or one that is not newer than the running app, is never staged and installs on quit as before
+(the app logs `update_staged` with "not staged"). Raise the constant if the release that carries the
+stage mode is numbered higher. A failed update step now logs its step and a fixed code (an updater
+code, an HTTP status or a network error name), never the message.
+
 The helper is two crates in the Rust workspace:
 
 | Crate | What it holds |

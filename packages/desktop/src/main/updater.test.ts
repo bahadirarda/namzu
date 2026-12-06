@@ -9,12 +9,16 @@ import {
 	type UpdateFeed,
 	bakedFeedDeclared,
 	checkIntervalMs,
+	compareVersions,
 	feedHasNoRelease,
 	firstCheckDelayMs,
+	firstStageVersion,
 	handoverGuardMs,
 	idleRetryMs,
+	installerCanStage,
 	installerLeftOldFiles,
 	uiBlockers,
+	updateFailureDetail,
 	updateFeedFromEnv,
 } from './updater.js'
 
@@ -55,6 +59,7 @@ function build(
 		stage?: (file: string) => Promise<StageOutcome>
 		swap?: (version: string) => Promise<HandoverResult>
 		quit?: () => void
+		currentVersion?: string
 	} = {},
 ) {
 	const updater = new FakeUpdater()
@@ -74,7 +79,7 @@ function build(
 		...(overrides.stage ? { stage: overrides.stage } : {}),
 		...(overrides.swap ? { swap: overrides.swap } : {}),
 		...(overrides.quit ? { quit: overrides.quit } : {}),
-		currentVersion: '1.2.3',
+		currentVersion: overrides.currentVersion ?? '1.2.3',
 		feed: { provider: 'generic', url: 'http://127.0.0.1:9/feed/' },
 		mainBlockers: overrides.blockers ?? (() => []),
 		shutdown: async () => {
@@ -712,6 +717,45 @@ describe('staging the downloaded update', () => {
 		expect(controller.state).toMatchObject({ staged: true })
 	})
 
+	it('never runs an installer from a release without the stage mode, and leaves it to install on quit', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: true }))
+		const { updater, controller, records } = build({ stage, currentVersion: '0.8.32' })
+		controller.start()
+		// The live feed still offers the release that has no --stage: it would end the running app.
+		updater.emit('update-downloaded', {
+			version: '0.8.37',
+			downloadedFile: 'C:\\cache\\Namzu-Setup-0.8.37.exe',
+		})
+		await vi.advanceTimersByTimeAsync(0)
+		expect(stage).not.toHaveBeenCalled()
+		expect(controller.state).toEqual({ status: 'ready', version: '0.8.37', staged: false })
+		expect(records).toEqual(['update_staged'])
+		expect(records).not.toContain('update_failed')
+	})
+
+	it('does not stage a version that is not newer than the running app', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: true }))
+		const { updater, controller } = build({ stage, currentVersion: '3.0.0' })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(stage).not.toHaveBeenCalled()
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: false })
+	})
+
+	it('stages a newer release that has the stage mode', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: true }))
+		const { updater, controller } = build({ stage, currentVersion: '0.8.32' })
+		controller.start()
+		updater.emit('update-downloaded', {
+			version: firstStageVersion,
+			downloadedFile: 'C:\\cache\\next.exe',
+		})
+		await vi.advanceTimersByTimeAsync(0)
+		expect(stage).toHaveBeenCalledTimes(1)
+		expect(controller.state).toMatchObject({ staged: true })
+	})
+
 	it('does nothing about staging where the installer has no stage mode', async () => {
 		const { updater, controller } = build()
 		controller.start()
@@ -920,5 +964,48 @@ describe('handing the swap to namzu-updater', () => {
 			version: '2.0.0',
 			error: 'The update failed. Your previous version was restored.',
 		})
+	})
+})
+
+describe('which installers may stage', () => {
+	it('answers by the first release that understands --stage and by direction', () => {
+		expect(installerCanStage('0.8.37', '0.8.32')).toBe(false)
+		expect(installerCanStage('0.8.38', '0.8.32')).toBe(false)
+		expect(installerCanStage(firstStageVersion, '0.8.32')).toBe(true)
+		expect(installerCanStage('0.8.132', '0.8.32')).toBe(true)
+		expect(installerCanStage('1.0.0-beta.1', '0.8.32')).toBe(true)
+		// Equal and lower are not updates.
+		expect(installerCanStage('0.9.0', '0.9.0')).toBe(false)
+		expect(installerCanStage('0.9.0', '0.9.1')).toBe(false)
+		// Unreadable or unknown never stages.
+		expect(installerCanStage('new', '0.8.32')).toBe(false)
+		expect(installerCanStage('0.9.0', undefined)).toBe(false)
+		expect(installerCanStage('0.9.0', 'unknown')).toBe(false)
+	})
+
+	it('compares versions numerically, not as text', () => {
+		expect(compareVersions('0.8.100', '0.8.9')).toBeGreaterThan(0)
+		expect(compareVersions('0.10.0', '0.9.9')).toBeGreaterThan(0)
+		expect(compareVersions('1.0.0', '1.0.0')).toBe(0)
+		expect(compareVersions('x', '1.0.0')).toBeUndefined()
+	})
+})
+
+describe('the words logged for a failed update step', () => {
+	it('keeps the step and the fixed codes, never the message', () => {
+		const error = Object.assign(new Error('could not reach C:\\Users\\someone\\x'), {
+			code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND',
+			statusCode: 404,
+		})
+		expect(updateFailureDetail('checking', error)).toBe(
+			'step checking, code ERR_UPDATER_CHANNEL_FILE_NOT_FOUND, http 404',
+		)
+		expect(updateFailureDetail('downloading', new Error('net::ERR_CONNECTION_REFUSED at x'))).toBe(
+			'step downloading, net ERR_CONNECTION_REFUSED',
+		)
+		expect(updateFailureDetail('C:\\secret', 'text')).toBe('')
+		expect(updateFailureDetail('checking', Object.assign(new Error('x'), { code: 'lower' }))).toBe(
+			'step checking',
+		)
 	})
 })

@@ -235,6 +235,7 @@ import {
 	type AutoUpdaterLike,
 	UpdateController,
 	bakedFeedDeclared,
+	updateFailureDetail,
 	updateFeedFromEnv,
 } from './updater.js'
 import { UserMcpServers } from './user-mcp-servers.js'
@@ -3451,20 +3452,25 @@ const updates = new UpdateController({
 		for (const [, window] of windows.entries())
 			if (!window.isDestroyed()) window.webContents.send('namzu:update-state', state)
 	},
-	record: (_event, details) =>
-		diagnostics.record('update_failed', {
-			severity: 'warn',
-			// Which half failed: finding or fetching the update, or handing over to the installer.
-			operation:
-				details?.stage === 'shutdown' ||
-				details?.stage === 'install' ||
-				details?.stage === 'handover' ||
-				details?.stage === 'stage' ||
-				details?.stage === 'install-after-quit'
-					? 'installUpdate'
-					: 'checkForUpdate',
-			error: details?.error,
-		}),
+	record: (event, details) =>
+		event === 'update_staged'
+			? diagnostics.record('update_staged', {
+					detail: typeof details?.detail === 'string' ? details.detail : undefined,
+				})
+			: diagnostics.record('update_failed', {
+					severity: 'warn',
+					// Which half failed: finding or fetching the update, or handing over to the installer.
+					operation:
+						details?.stage === 'shutdown' ||
+						details?.stage === 'install' ||
+						details?.stage === 'handover' ||
+						details?.stage === 'stage' ||
+						details?.stage === 'install-after-quit'
+							? 'installUpdate'
+							: 'checkForUpdate',
+					error: details?.error,
+					detail: updateFailureDetail(details?.stage, details?.error),
+				}),
 })
 /**
  * After a restart that followed a hand-over: a version that reached the target ends the record, and
