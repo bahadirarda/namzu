@@ -129,6 +129,14 @@ test("collapsed: the rail is drawn, and the conversation moves by exactly the wi
 		await expect(rail.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 		await expect(w.page.locator(".sidebar-foot")).toHaveCount(1);
 		await expect(w.page.locator(".sidebar-foot").getByRole("button", { name: "Settings" })).toHaveCount(0);
+		// Only the gear sits at the bottom: Plugins is in the top stack, under Search, as in the open sidebar.
+		const ys = await rail.getByRole("button").evaluateAll((els) => els.map((e) => [e.getAttribute("aria-label"), Math.round(e.getBoundingClientRect().top)]));
+		const y = (n) => ys.find(([l]) => l === n)?.[1];
+		if (y("Plugins") !== undefined) {
+			assert.ok(y("Search") < y("Plugins"), `Plugins under Search: ${JSON.stringify(ys)}`);
+			assert.ok(y("Plugins") < y("Settings") - 200, `Plugins is not at the bottom: ${JSON.stringify(ys)}`);
+		}
+		if (process.env.RAIL_SHOT) await w.page.screenshot({ path: process.env.RAIL_SHOT });
 		const narrow = await left(w, "main.workspace");
 		assert.equal(Math.round(wide - narrow), 288 - 48, `the conversation moves ${wide - narrow}, the sidebar is 288 and the rail 48`);
 		const railLine = await w.page.evaluate(() => {

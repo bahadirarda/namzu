@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** The collapsed navigation rail lists Scheduled and Plugins under New conversation and Search, in the open sidebar's order, and keeps only the Settings gear at the bottom.
 - **Update** [Computer use settings](cli/computer-use-settings.md#the-glow-while-namzu-works): a project file can only keep `computerUse.screenSignal` on; its `false` is ignored, like the other settings a repository may only tighten. `.changeset/cu-screen-signal-project-tighten.md`.
 - **Update** The Plugins page uses the shared Customize page column again (960 px at most, centred, 32 px side padding) instead of a left-pinned one; the Plugins page test checks equal side gaps with the sidebar open and collapsed.
 - **Update** [The document runtime](sdk/document-runtime.md#the-writable-layer), [Building the document runtime](cli/desktop-document-runtime.md#namzu-runtime) and [Desktop settings](cli/desktop-settings.md#python-for-documents): a library added with `pip install` goes into a writable layer in Namzu's own folder (`~/.namzu/runtimes/python-env/<version>`, Desktop: its data folder) made from the read-only base with `--system-site-packages`, first on PATH in the shell tool; what was added is kept and reinstalled into the layer of a newer runtime; the prompt line and the document skills say to `pip install` what is missing; `namzu runtime status` and `namzu runtime setup` exist; the Desktop row shows how many libraries were added. `.changeset/python-writable-layer.md`.

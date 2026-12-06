@@ -58,8 +58,9 @@ export function NavigationRail({
 					<SquarePenIcon />
 				</RailButton>
 			</div>
-			{onSearch && (
-				<div className="rail-stack rail-stack-top">
+			{/* The same order as the open sidebar: New conversation, Search, Scheduled, Plugins. */}
+			<div className="rail-stack rail-stack-top">
+				{onSearch && (
 					<RailButton
 						control="search"
 						label="Search"
@@ -68,12 +69,7 @@ export function NavigationRail({
 					>
 						<SearchIcon />
 					</RailButton>
-				</div>
-			)}
-			<div className="rail-spacer" />
-			{/* The collapsed rail is one button wide: everything above the foot's line stacks in one column. */}
-			<div className="rail-stack">
-				<ExtensionsRailButton />
+				)}
 				{onScheduled && (
 					<ScheduledRailButton active={section === 'scheduled'} onClick={onScheduled} />
 				)}
@@ -87,6 +83,11 @@ export function NavigationRail({
 						<CustomizeIcon />
 					</RailButton>
 				)}
+			</div>
+			<div className="rail-spacer" />
+			{/* Programs' own pages stack above the foot's line; the foot holds only the Settings gear. */}
+			<div className="rail-stack">
+				<ExtensionsRailButton />
 			</div>
 			<div className="rail-foot">
 				<SettingsRailButton
