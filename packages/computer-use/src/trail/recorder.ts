@@ -88,7 +88,7 @@ export class TrailRecorder {
 	screen(action: ComputerUseAction, result: ComputerUseResult | undefined, picture?: Uint8Array) {
 		if (!this.enabled) return
 		const looked = action.type === 'screenshot' || action.type === 'cursor_position'
-		const ok = result === undefined ? false : true
+		const ok = result !== undefined
 		const delivery = result?.type === 'ok' ? result.delivery : undefined
 		const detail = result?.type === 'ok' ? result.detail : undefined
 		this.write(
@@ -104,7 +104,7 @@ export class TrailRecorder {
 	window(
 		captureId: string,
 		action: WindowInputAction,
-		result: WindowInputResult | undefined | void,
+		result: WindowInputResult | undefined,
 		failed: boolean,
 	): void {
 		if (!this.enabled) return
