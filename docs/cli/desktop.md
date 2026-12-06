@@ -462,6 +462,16 @@ state-file copy, ending helpers) runs after the app's own shutdown. It is off fo
 quit never starts a long silent unpack with no window, and off once Windows is ending the session. An
 uninstall also removes the `.staging`, `.old`, `.failed` and `.update-*` siblings.
 
+**The swap helper.** With a staged copy waiting and `resources\updater\namzu-updater.exe` packed,
+Restart now and a quit that installs no longer start the installer at all. The app copies the helper to
+the temp folder, starts it, waits (at most three seconds) for its `ready` line, then quits; the helper
+waits for the app and everything running from the install folder, renames the staged folder into place,
+checks it, starts the new app and rolls back when that app does not stay up. While it works it shows a
+small "Updating Namzu..." window with a bar, and a second launch during the swap shows "Namzu is updating
+and will open in a moment" instead of starting. If the helper is missing, cannot be started or says
+nothing before it ends, the installer does the swap as before. How it works, its files, messages and
+exit codes are on [The Desktop update helper](desktop-updater.md).
+
 When an update is ready a quiet one-line banner appears at the top of the window: "Namzu {version} is
 ready. Restart to update." with **Restart now** and **Later** (no dialog, no focus taken). While a restart
 waits it names what it waits for and offers **Later**; after a failed install it says nothing was changed

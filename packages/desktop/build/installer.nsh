@@ -25,6 +25,13 @@
 ;     nothing but the two sibling folders: not the install folder, the registry, the shortcuts or
 ;     any running program.
 ;
+;  4. On Windows the app hands the swap of a staged copy to namzu-updater.exe (crates/namzu-updater),
+;     which renames the staged folder into place itself, shows a small progress window and rolls
+;     back when the new copy does not start. This installer stays the way in and the fallback: it
+;     does the swap above whenever the helper is not packed, cannot be started or was not given a
+;     staged copy. The helper names the folder it sets aside "<folder>.old-<version>" (a name this
+;     file never uses), and the new app removes it a minute after it starts.
+;
 ; Every step is appended to %LOCALAPPDATA%\namzu-updater\installer.log (a silent installer shows
 ; nothing, so this is the only record). The running app reads the end of it at its next start.
 
