@@ -288,8 +288,10 @@ function Restart-To-Update([string]$FromVersion, [string]$ToVersion) {
 	[void](Start-Launcher $installDir @(('--launcher-wait-pid=' + $main.ProcessId)))
 	$process = Get-Process -Id $main.ProcessId -ErrorAction SilentlyContinue
 	if ($process) {
+		# The app quits itself right after it hands over; the script plays that quit. The launcher waits for
+		# the old app at most 10 s, so a window that stays after a close is ended after 3 s.
 		[void]$process.CloseMainWindow()
-		if (-not $process.WaitForExit(60000)) { Log 'the app did not quit by itself; ending it'; Kill-Main $FromVersion }
+		if (-not $process.WaitForExit(3000)) { Log 'the app did not quit by itself; ending it'; Kill-Main $FromVersion }
 	}
 	$gone = [DateTime]::UtcNow
 	Check (Wait-Watching { [bool](Get-Main $ToVersion) } 60) ('the new version ' + $ToVersion + ' did not start')
@@ -548,6 +550,8 @@ try {
 					$pointer = Read-Pointer
 					Check ($pointer.previous -eq $newVersion) ('previous is "' + $pointer.previous + '", expected ' + $newVersion)
 					Check (Wait-Until { (Read-Pointer).state -eq 'ok' } 120) 'the new version was not marked good (state stayed on trial)'
+					# The entry is rewritten right after the version is marked good, by the helper.
+					[void](Wait-Until { (Get-DisplayVersion) -eq $nextVersion } 30)
 					Check ((Get-DisplayVersion) -eq $nextVersion) ('the uninstall entry says "' + (Get-DisplayVersion) + '", expected ' + $nextVersion)
 					Check (Test-Path -LiteralPath (App-Exe $newVersion)) 'the old version is not kept as previous'
 					Check-Data $data 'by the update'

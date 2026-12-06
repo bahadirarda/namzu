@@ -136,13 +136,23 @@ pub fn rename_patiently(
     from: &str,
     to: &str,
 ) -> Result<(), FsError> {
-    const TRIES: u32 = 8;
+    rename_patiently_for(fs, sleeper, from, to, 8)
+}
+
+/// [`rename_patiently`] with its own number of tries, a quarter of a second apart.
+pub fn rename_patiently_for(
+    fs: &mut dyn Fs,
+    sleeper: &mut dyn Sleeper,
+    from: &str,
+    to: &str,
+    tries: u32,
+) -> Result<(), FsError> {
     const WAIT_MS: u64 = 250;
     let mut last = None;
-    for attempt in 0..TRIES {
+    for attempt in 0..tries {
         match fs.rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(e) if e.kind == FsErrorKind::Busy && attempt + 1 < TRIES => {
+            Err(e) if e.kind == FsErrorKind::Busy && attempt + 1 < tries => {
                 sleeper.sleep_ms(WAIT_MS);
                 last = Some(e);
             }

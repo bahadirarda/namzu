@@ -172,6 +172,19 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
     } else {
         None
     };
+    if layout {
+        // The new version's first start must not tidy beside the install folder: the folder the
+        // swap moves aside is the copy this helper still has to move into `app-<old version>`, and
+        // the launcher deletes such a folder as a leftover whenever `current.json` says `ok`. A
+        // trial that has not begun (no start time) makes the first start the first of the trial.
+        mark_bridge_trial(
+            fs,
+            host,
+            &plan.staged,
+            legacy_version.as_deref(),
+            &args.version,
+        );
+    }
 
     host.progress(Phase::Swapping);
     let began = host.now_ms();
@@ -271,11 +284,50 @@ fn carry_uninstaller<F: Fs, H: Host>(fs: &mut F, host: &mut H, plan: &SwapPlan) 
     }
 }
 
+/// Before the swap, the staged folder's `current.json` is made the bridge's: the old copy is its
+/// previous version and the new version's first start begins a trial (rolling back to the copy the
+/// person had, not a state the launcher takes as good). The launcher tidies only while the state is
+/// `ok`, so the folder the swap moves aside is safe until [`keep_legacy_as_previous`] has moved it.
+fn mark_bridge_trial<F: Fs, H: Host>(
+    fs: &mut F,
+    host: &mut H,
+    staged: &str,
+    old_version: Option<&str>,
+    new_version: &str,
+) {
+    let Some(old_version) =
+        old_version.filter(|v| crate::paths::valid_version(v) && *v != new_version)
+    else {
+        return;
+    };
+    let Some(mut current) = layout::read_current(fs, staged) else {
+        return;
+    };
+    current.previous = Some(old_version.to_string());
+    current.state = layout::TrialState::Trial;
+    current.trial_since = None;
+    if let Err(e) = layout::write_current(fs, staged, &current) {
+        host.log(&format!("current.json of the staged copy not updated: {e}"));
+    }
+}
+
+/// The installed `current.json` stops naming a previous version that never reached the layout, so
+/// nothing waits for a folder that is not coming and the leftover is tidied at a later start.
+fn forget_previous<F: Fs, H: Host>(fs: &mut F, host: &mut H, install: &str) {
+    if let Some(mut current) = layout::read_current(fs, install) {
+        current.previous = None;
+        if let Err(e) = layout::write_current(fs, install, &current) {
+            host.log(&format!("current.json not updated: {e}"));
+        }
+    }
+}
+
 /// After a swap into a versioned layout the old copy sits beside the install folder as
 /// `<install>.old-<new version>`. It moves into the new folder as `app-<old version>` with its
-/// program renamed to what the launcher starts, and `current.json` names it as the previous
-/// version, so a start that fails goes back to the app the person had. Best effort: when it cannot
-/// be done the old copy stays where it is and the update stands without a previous version.
+/// program renamed to what the launcher starts (`current.json` already names it as the previous
+/// version, see [`mark_bridge_trial`]), so a start that fails goes back to the app the person had.
+/// Best effort: when it cannot be done the old copy stays where it is and the update stands
+/// without a previous version.
 fn keep_legacy_as_previous<F: Fs, H: Host>(
     fs: &mut F,
     host: &mut H,
@@ -291,10 +343,14 @@ fn keep_legacy_as_previous<F: Fs, H: Host>(
     }
     let target = layout::app_dir(&plan.install, old_version);
     if fs.exists(&target) || !fs.exists(&plan.old) {
+        forget_previous(fs, host, &plan.install);
         return;
     }
-    if let Err(e) = layout::rename_patiently(fs, host, &plan.old, &target) {
+    // The new app has just started beside it; a scanner or a process of the old app that is still
+    // letting go can hold the folder for a few seconds.
+    if let Err(e) = layout::rename_patiently_for(fs, host, &plan.old, &target, 60) {
         host.log(&format!("legacy copy not moved into the layout: {e}"));
+        forget_previous(fs, host, &plan.install);
         return;
     }
     let old_exe = join(&target, layout::LAUNCHER_EXE);
@@ -302,17 +358,7 @@ fn keep_legacy_as_previous<F: Fs, H: Host>(
     if fs.exists(&old_exe) && !fs.exists(&new_exe) {
         if let Err(e) = fs.rename(&old_exe, &new_exe) {
             host.log(&format!("legacy program not renamed: {e}"));
-            return;
-        }
-    }
-    if let Some(mut current) = layout::read_current(fs, &plan.install) {
-        current.previous = Some(old_version.to_string());
-        // The bridge: the new version has not proved itself yet, so its first start is a trial
-        // that rolls back to the copy the person had, not a state the launcher takes as good.
-        current.state = layout::TrialState::Trial;
-        current.trial_since = Some(host.now_ms());
-        if let Err(e) = layout::write_current(fs, &plan.install, &current) {
-            host.log(&format!("current.json not updated: {e}"));
+            forget_previous(fs, host, &plan.install);
             return;
         }
     }

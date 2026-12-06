@@ -404,7 +404,8 @@ fn the_first_start_after_the_bridge_is_a_trial_that_rolls_back_to_the_converted_
     assert_eq!(out, RunOutcome::Updated, "{:?}", h.log);
     let current = fs.read_to_string("/p/Namzu/current.json").unwrap();
     assert!(current.contains("\"state\": \"trial\""), "{current}");
-    assert!(current.contains("\"trialSince\""), "{current}");
+    // No start time yet: the launcher's first start begins the trial.
+    assert!(!current.contains("\"trialSince\""), "{current}");
     assert!(current.contains("\"previous\": \"1.9.0\""), "{current}");
 }
 
