@@ -1,0 +1,28 @@
+[package]
+name = "namzu-launcher"
+description = "The stable program every Namzu Desktop shortcut starts: reads current.json, runs the current app-<version> folder, and rolls a new version back when it does not come up."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+namzu-launcher-core = { path = "../namzu-launcher-core" }
+namzu-updater-core = { path = "../namzu-updater-core" }
+
+# Raw calls, no COM: the launcher is small and a file a person may inspect.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[bin]]
+name = "namzu-launcher"
+path = "src/main.rs"

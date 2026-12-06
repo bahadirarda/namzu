@@ -1,0 +1,299 @@
+//! One start of the launcher, over a [`Host`] (the clock, the process list, the spawn and the log)
+//! and an [`Fs`], so the whole run is tested on any platform against an in-memory tree.
+//!
+//! The order is: wait for the old app if asked, read `current.json` (or rebuild it from the
+//! folders), let [`machine::decide`] pick the version, write the file when it changed, start the
+//! version, then clean up. The new version is started detached; the launcher never waits for it.
+
+use serde_json::{Value, json};
+
+use namzu_updater_core::fs::Fs;
+use namzu_updater_core::paths::{file_name, join, parent};
+
+use crate::args::WAIT_MS;
+use crate::cleanup::{self, Base, Listing};
+use crate::current::{self, CurrentFile, app_dir, app_exe, version_of_dir};
+use crate::machine::{self, Policy, Seen, Why};
+use crate::manifest;
+
+/// What the launcher asks of the machine it runs on.
+pub trait Host {
+    /// Milliseconds since the Unix epoch.
+    fn now_ms(&self) -> u64;
+    /// The versions that have a running app whose program lives in this install folder.
+    fn running_versions(&self, install: &str) -> Vec<String>;
+    /// Waits until a process has ended, at most `max_ms`; true when it has (or never existed).
+    fn wait_exit(&mut self, pid: u32, max_ms: u64) -> bool;
+    /// Starts a program detached, with this working folder and these arguments.
+    fn spawn(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<(), String>;
+    /// Appends one line to the launcher's log.
+    fn log(&mut self, line: &str);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// The process exit code: 0 started, 1 nothing could be started.
+    pub code: i32,
+    /// The version that was started.
+    pub started: Option<String>,
+}
+
+fn event(host: &mut dyn Host, name: &str, fields: Value) {
+    let mut line = json!({ "t": host.now_ms(), "event": name });
+    if let (Some(obj), Some(extra)) = (line.as_object_mut(), fields.as_object()) {
+        for (k, v) in extra {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    host.log(&line.to_string());
+}
+
+/// Versions whose folder is on disk with a program in it.
+pub fn present_versions(fs: &dyn Fs, install: &str) -> Vec<String> {
+    fs.list_dir(install)
+        .iter()
+        .filter_map(|name| version_of_dir(name))
+        .filter(|v| fs.file_size(&app_exe(install, v)).is_some_and(|n| n > 0))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Versions whose `.ready` marker holds the digest of their manifest.
+pub fn ready_versions(fs: &dyn Fs, install: &str, present: &[String]) -> Vec<String> {
+    present
+        .iter()
+        .filter(|v| {
+            let dir = app_dir(install, v);
+            match (
+                fs.read_to_string(&join(&dir, manifest::READY_NAME)),
+                fs.read_to_string(&join(&dir, manifest::FILE_NAME)),
+            ) {
+                (Some(ready), Some(text)) => manifest::ready_matches(&ready, &text),
+                _ => false,
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+fn write_file(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, file: &CurrentFile) -> bool {
+    let mut file = file.clone();
+    file.launcher_version = Some(env!("CARGO_PKG_VERSION").to_string());
+    match current::write(fs, install, &file) {
+        Ok(()) => true,
+        Err(e) => {
+            event(
+                host,
+                "write-failed",
+                json!({ "code": format!("{:?}", e.kind) }),
+            );
+            false
+        }
+    }
+}
+
+/// Starts the app.
+pub fn run(
+    fs: &mut dyn Fs,
+    host: &mut dyn Host,
+    install: &str,
+    wait_pid: Option<u32>,
+    pass: &[String],
+    policy: &Policy,
+) -> Outcome {
+    if let Some(pid) = wait_pid {
+        let gone = host.wait_exit(pid, WAIT_MS);
+        event(host, "waited", json!({ "pid": pid, "gone": gone }));
+    }
+
+    let present = present_versions(fs, install);
+    let ready = ready_versions(fs, install, &present);
+    let seen = Seen {
+        now: host.now_ms(),
+        running: host.running_versions(install),
+        present,
+        ready,
+    };
+
+    let read = current::read(fs, install);
+    let (file, rebuilt) = match read {
+        Some(Ok(file)) => (file, false),
+        other => {
+            if let Some(Err(e)) = &other {
+                event(host, "current-damaged", json!({ "reason": e.to_string() }));
+            }
+            match machine::recover(&seen.present) {
+                Some(file) => (file, true),
+                None => {
+                    event(host, "no-app", json!({}));
+                    return Outcome {
+                        code: 1,
+                        started: None,
+                    };
+                }
+            }
+        }
+    };
+
+    let decision = match machine::decide(&file, &seen, policy) {
+        Ok(d) => d,
+        Err(e) => {
+            event(host, "no-app", json!({ "reason": e.to_string() }));
+            return Outcome {
+                code: 1,
+                started: None,
+            };
+        }
+    };
+    event(
+        host,
+        "decided",
+        json!({
+            "start": decision.start,
+            "why": decision.why.word(),
+            "rebuilt": rebuilt,
+        }),
+    );
+    let mut decision = decision;
+    if rebuilt || decision.file != file {
+        write_file(fs, host, install, &decision.file);
+    }
+
+    let mut args = pass.to_vec();
+    let mut result = spawn(host, install, &decision.start, &args);
+
+    // A staged version that cannot be started at all is given up on at once, and the version
+    // before it is started in its place.
+    if result.is_err() && decision.why == Why::Promoted {
+        let previous_present = decision
+            .file
+            .previous
+            .as_ref()
+            .is_some_and(|p| seen.present.contains(p));
+        let back = machine::roll_back(
+            &decision.file,
+            "spawn-failed",
+            host.now_ms(),
+            previous_present,
+            policy,
+        );
+        event(
+            host,
+            "spawn-rolled-back",
+            json!({ "version": decision.start, "start": back.start }),
+        );
+        write_file(fs, host, install, &back.file);
+        decision = back;
+        args = pass.to_vec();
+        result = spawn(host, install, &decision.start, &args);
+    }
+
+    let code = match result {
+        Ok(()) => 0,
+        Err(reason) => {
+            event(
+                host,
+                "spawn-failed",
+                json!({ "version": decision.start, "reason": reason }),
+            );
+            1
+        }
+    };
+
+    if code == 0 {
+        tidy(fs, host, install, &decision.file, !seen.running.is_empty());
+    }
+    Outcome {
+        code,
+        started: (code == 0).then_some(decision.start),
+    }
+}
+
+fn spawn(host: &mut dyn Host, install: &str, version: &str, args: &[String]) -> Result<(), String> {
+    // The working folder is the install folder, never the caller's: a shortcut can start the
+    // launcher in a folder something else needs to rename or delete.
+    host.spawn(&app_exe(install, version), install, args)
+}
+
+/// Removes what [`cleanup::select`] names, by exact name, and skips what cannot be removed.
+fn tidy(
+    fs: &mut dyn Fs,
+    host: &mut dyn Host,
+    install: &str,
+    file: &CurrentFile,
+    app_running: bool,
+) {
+    let name = file_name(install);
+    let beside_dir = parent(install);
+    let staging = join(install, "staging");
+    let failed_dir = join(install, "failed");
+    let note = namzu_updater_core::paths::state_file(install);
+    let note_settled = match namzu_updater_core::state::read(fs, &note) {
+        Some(s) => s.phase != namzu_updater_core::state::Phase::Swapping,
+        None => true,
+    };
+    let list = Listing {
+        install: fs.list_dir(install),
+        staging: fs.list_dir(&staging),
+        failed_dir: fs.list_dir(&failed_dir),
+        beside: fs.list_dir(&beside_dir),
+        install_name: name,
+        app_running,
+        swap_note_settled: note_settled,
+    };
+    let (mut removed, mut skipped) = (0u32, 0u32);
+    for doomed in cleanup::select(file, &list) {
+        let dir = match doomed.base {
+            Base::Install => install.to_string(),
+            Base::Staging => staging.clone(),
+            Base::FailedDir => failed_dir.clone(),
+            Base::Beside => beside_dir.clone(),
+        };
+        let path = join(&dir, &doomed.name);
+        let done = if doomed.file {
+            fs.remove_file(&path)
+        } else {
+            fs.remove_tree(&path)
+        };
+        match done {
+            Ok(()) => removed += 1,
+            Err(_) => skipped += 1,
+        }
+    }
+    if removed + skipped > 0 {
+        event(
+            host,
+            "cleaned",
+            json!({ "removed": removed, "skipped": skipped }),
+        );
+    }
+}
+
+/// The app's `--launcher-mark-good`: the trial of this version ends well. Exit 0 when the file
+/// now says `ok`, 1 when it does not apply.
+pub fn mark_good(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, version: &str) -> i32 {
+    let Some(Ok(file)) = current::read(fs, install) else {
+        event(
+            host,
+            "mark-good-ignored",
+            json!({ "version": version, "why": "no-file" }),
+        );
+        return 1;
+    };
+    match machine::mark_good(&file, version) {
+        Some(next) => {
+            let ok = write_file(fs, host, install, &next);
+            event(host, "marked-good", json!({ "version": version }));
+            if ok { 0 } else { 1 }
+        }
+        None if file.state == current::State::Ok && file.current == version => 0,
+        None => {
+            event(
+                host,
+                "mark-good-ignored",
+                json!({ "version": version, "why": "not-in-trial" }),
+            );
+            1
+        }
+    }
+}

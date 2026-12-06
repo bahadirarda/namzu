@@ -8,6 +8,8 @@ members = [
     "crates/namzu-native",
     "crates/namzu-updater-core",
     "crates/namzu-updater",
+    "crates/namzu-launcher-core",
+    "crates/namzu-launcher",
 ]
 
 [workspace.package]

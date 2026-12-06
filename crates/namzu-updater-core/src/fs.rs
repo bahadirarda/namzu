@@ -43,6 +43,14 @@ pub trait Fs {
     fn read_to_string(&self, path: &str) -> Option<String>;
     fn write(&mut self, path: &str, contents: &str) -> Result<(), FsError>;
     fn remove_file(&mut self, path: &str) -> Result<(), FsError>;
+    /// Puts a file where another may already be. [`RealFs`] does it in one step (a reader sees
+    /// the old file or the new one); the default is a delete and a rename, for a fake.
+    fn replace_file(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        if self.exists(to) {
+            self.remove_file(to)?;
+        }
+        self.rename(from, to)
+    }
     /// The names (not paths) directly inside a folder.
     fn list_dir(&self, path: &str) -> Vec<String>;
     /// A folder and everything in it.
@@ -100,6 +108,10 @@ impl Fs for RealFs {
     }
     fn remove_file(&mut self, path: &str) -> Result<(), FsError> {
         std::fs::remove_file(path).map_err(io_error)
+    }
+    fn replace_file(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        // `rename` replaces a file on every platform (MoveFileEx with MOVEFILE_REPLACE_EXISTING on Windows).
+        std::fs::rename(from, to).map_err(io_error)
     }
     fn list_dir(&self, path: &str) -> Vec<String> {
         match std::fs::read_dir(path) {

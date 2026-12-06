@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Creation** [The Desktop launcher and the version folders](cli/desktop-launcher.md): `namzu-launcher` and `namzu-launcher-core`, the first lane of the updater that keeps one folder per version and runs the new one on the next start: the `current.json` model, the trial and rollback rules, cleanup by exact name, manifest verification, the launcher's command line, and `conformance/namzu-updater/launcher-*.json`. Nothing in the app uses it yet. `.changeset/updater-launcher-core.md`.
 - **Update** The collapsed navigation rail lists Scheduled and Plugins under New conversation and Search, in the open sidebar's order, and keeps only the Settings gear at the bottom.
 - **Update** [Computer use settings](cli/computer-use-settings.md#the-glow-while-namzu-works): a project file can only keep `computerUse.screenSignal` on; its `false` is ignored, like the other settings a repository may only tighten. `.changeset/cu-screen-signal-project-tighten.md`.
 - **Update** The Plugins page uses the shared Customize page column again (960 px at most, centred, 32 px side padding) instead of a left-pinned one; the Plugins page test checks equal side gaps with the sidebar open and collapsed.
