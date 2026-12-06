@@ -80,7 +80,7 @@ it('(b) steer delivered at a tool boundary, then text', () => {
 it('(c) first chunk without an id does not merge into the previous answer', () => {
 	let t = start()
 	t = update(t, { kind: 'agent_message', content: 'Done', stopReason: 'end_turn' })
-	t = steer(t, 'unknown')
+	t = steer(t, 'pending')
 	t = update(t, { kind: 'agent_message_chunk', text: 'Reply' })
 	expect(order(t)).toEqual([
 		'user:Task',
@@ -110,4 +110,13 @@ it('a steer still pending stays out of the transcript while the same message kee
 	t = update(t, { kind: 'agent_message_chunk', messageId: 'm1', text: ' more' })
 	expect(order(t)).toEqual(['user:Task', 'assistant:Part more'])
 	expect(t.liveInputs[0]?.status).toBe('pending')
+})
+
+it('an unknown (possibly failed) steer is not placed by a later reply', () => {
+	let t = start()
+	t = update(t, { kind: 'agent_message', messageId: 'm1', content: 'A', stopReason: 'end_turn' })
+	t = steer(t, 'unknown')
+	t = update(t, { kind: 'agent_message', messageId: 'm2', content: 'B', stopReason: 'end_turn' })
+	expect(order(t)).toEqual(['user:Task', 'assistant:A', 'assistant:B'])
+	expect(t.liveInputs[0]?.status).toBe('unknown')
 })

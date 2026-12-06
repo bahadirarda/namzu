@@ -413,7 +413,7 @@ function placeDeliveredInput(thread: ThreadState, inputId: string, insertion: nu
 /** True when a steer sent after the last timeline entry is still waiting for its receipt. */
 function hasUnplacedSteer(thread: ThreadState): boolean {
 	return thread.liveInputs.some(
-		(item) => item.status !== 'delivered' && item.timelineIndex >= thread.timeline.length,
+		(item) => item.status === 'pending' && item.timelineIndex >= thread.timeline.length,
 	)
 }
 function appendMessage(base: ThreadState, turn: number, message: ChatMessage): ThreadState {
@@ -422,7 +422,9 @@ function appendMessage(base: ThreadState, turn: number, message: ChatMessage): T
 	// message, rather than waiting for a receipt that may arrive after the reply and tools.
 	let thread = base
 	if (message.role === 'assistant') {
-		for (const item of base.liveInputs.filter((input) => input.status !== 'delivered')) {
+		// Only an input the engine acknowledged ('pending'). 'unknown' may be a send that failed;
+		// it must never turn into a delivered message on the strength of a later reply.
+		for (const item of base.liveInputs.filter((input) => input.status === 'pending')) {
 			thread = placeDeliveredInput(thread, item.id, thread.timeline.length)
 		}
 	}
