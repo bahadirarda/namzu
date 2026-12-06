@@ -1,5 +1,14 @@
 # @namzu/cli
 
+## 66.8.2
+
+### Patch Changes
+
+- 03e38f2: The authorization gate no longer refuses harmless command lines that only mention namzu as a search pattern or a path next to a command substitution or a variable (for example `ls "$(npm config get prefix)/bin" 2>&1 | grep -i namzu`). Lines that could run `namzu send`, `namzu mcp approve` or `namzu acp --desktop` stay refused in every spelling; nothing to change on your side. `namzu schedule say` and a verb behind `--` (`namzu mcp -- approve x`) are now refused in a command line too; `namzu send --help` and `git grep -n "namzu send"` are allowed.
+- Updated dependencies [86aee5e]
+- Updated dependencies [59b65bd]
+  - @namzu/sdk@78.5.0
+
 ## 66.8.1
 
 ### Patch Changes

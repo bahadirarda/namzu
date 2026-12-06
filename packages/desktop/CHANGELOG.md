@@ -1,5 +1,19 @@
 # @namzu/desktop
 
+## 0.8.44
+
+### Patch Changes
+
+- 629d1ea: Dropping files onto the window works while a conversation is still opening or a message is going out, and on the New conversation screen: the files wait and are added when it is ready. The drop overlay blurs only the conversation area and says "Drop to attach" in its middle. Attaching a file no longer holds the main process (the control-character scan, the drafts write and picture re-encoding were moved out of the way), and the diagnostic log records `ui_stalled` when the main process is held for a quarter of a second.
+- d41775b: Folder choosers such as "Use existing folder" open at once, starting in the last folder or Documents. Resolving the chosen folder no longer freezes the app, and the log records how long each chooser took.
+- fcafb76: Choosing an existing folder asks "Trust this folder?" at once, before anything is started in it, and checks the folder for programs that would start by themselves while the dialog is open. Trust adds the project row immediately and the engine starts behind it, so "Use existing folder" no longer waits for a slow check or an engine start. Cancel stops the check and adds nothing.
+- 151a68d: The bottom of the sidebar, open or collapsed, shows only the Settings gear. A waiting update is now a small dot on the gear, which opens Settings > Updates, instead of a separate download button beside it. Plugins stays as a row under Scheduled.
+- c110b5c: A program Namzu works with that is not installed (Codex CLI, Claude Code) now installs from an Install button in Settings and in the chat engine picker, in the background, with no terminal; the row shows the progress, the installed version or a plain reason, and the command is only behind "Install another way".
+- f48990c: Settings: the Updates rows lead the Desktop app page with the version, the update state and a Check for updates button, About shows the same state and buttons, and a waiting update puts a small dot on Settings and on Desktop app. Searching "update" or "güncelle" finds them. Nothing to do on upgrade; automatic downloads stay on.
+- Updated dependencies [86aee5e]
+- Updated dependencies [59b65bd]
+  - @namzu/sdk@78.5.0
+
 ## 0.8.43
 
 ### Patch Changes
