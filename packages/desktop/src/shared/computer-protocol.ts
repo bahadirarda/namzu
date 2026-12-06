@@ -156,6 +156,77 @@ export function keepFrames(
 }
 
 export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
+export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
+
+/** Steps kept per conversation for the "What I did" list; the oldest are let go first. */
+export const MAX_COMPUTER_STEPS = 200
+
+const STEP_VERDICTS = ['confirmed', 'sent', 'not_sent', 'failed', 'looked'] as const
+
+/** One thing the agent did on the screen, in words. Typed text and field values never reach it. */
+export interface ComputerStepView {
+	sessionId: string
+	/** ISO 8601. */
+	at: string
+	action: string
+	verdict: (typeof STEP_VERDICTS)[number]
+	app?: string
+	window?: string
+	control?: string
+	role?: string
+	note?: string
+}
+
+/** The step a host announced, or `undefined` when it does not read. */
+export function readComputerStep(value: unknown): ComputerStepView | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+	const raw = value as Record<string, unknown>
+	const sessionId = plain(raw.sessionId, MAX_ID)
+	const at = plain(raw.at, 40)
+	const action = plain(raw.action, MAX_TEXT)
+	const verdict = STEP_VERDICTS.find((item) => item === raw.verdict)
+	if (!sessionId || !at || !action || !verdict) return undefined
+	const app = plain(raw.app, 120)
+	const window = plain(raw.window, MAX_TEXT)
+	const control = plain(raw.control, MAX_TEXT)
+	const role = plain(raw.role, 60)
+	const note = plain(raw.note, MAX_TEXT)
+	return {
+		sessionId,
+		at,
+		action,
+		verdict,
+		...(app ? { app } : {}),
+		...(window ? { window } : {}),
+		...(control ? { control } : {}),
+		...(role ? { role } : {}),
+		...(note ? { note } : {}),
+	}
+}
+
+/** The steps after one more, the oldest dropped past {@link MAX_COMPUTER_STEPS}. */
+export function keepSteps(
+	steps: readonly ComputerStepView[],
+	next: ComputerStepView,
+): ComputerStepView[] {
+	return [...steps, next].slice(-MAX_COMPUTER_STEPS)
+}
+
+/** The words of a verdict for the list. */
+export function stepVerdictWords(verdict: ComputerStepView['verdict']): string {
+	switch (verdict) {
+		case 'confirmed':
+			return 'done, checked'
+		case 'sent':
+			return 'sent'
+		case 'not_sent':
+			return 'not sent'
+		case 'failed':
+			return 'failed'
+		case 'looked':
+			return 'looked'
+	}
+}
 export const ACTIVITY_NOTIFICATION = 'namzu/session/activity'
 
 export interface ComputerBackendView {

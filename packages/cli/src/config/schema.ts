@@ -602,6 +602,12 @@ export interface ComputerUseConfig {
 	 * file can only tighten it (`allow` to `ask` to `never`).
 	 */
 	readonly foreground?: 'ask' | 'never' | 'allow'
+	/**
+	 * What the step trail keeps of a computer use run, for the person to read afterwards: `text`
+	 * (the default; one line per step, never typed text or field values), `pictures` (the same
+	 * with small pictures, off until chosen) or `off`. A project file can only tighten it.
+	 */
+	readonly trail?: 'off' | 'text' | 'pictures'
 }
 
 /** See `NamzuCliConfig.browser`. */

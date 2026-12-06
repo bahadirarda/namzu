@@ -24,5 +24,10 @@ export interface ComputerFrameNotification {
 }
 
 export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
+/**
+ * One step the agent took on the screen, in words (never typed text, field values or pictures): the
+ * fields of a step trail row beside `sessionId`. The app lists them under "What I did".
+ */
+export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
 /** What the engine is waiting on between steps; the app shows it on the activity line. */
 export const ACTIVITY_NOTIFICATION = 'namzu/session/activity'

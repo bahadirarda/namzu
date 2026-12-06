@@ -253,3 +253,43 @@ it('loads the glow switch through the config layers', () => {
 		/computerUse.screenSignal.*must be true or false/,
 	)
 })
+
+describe('computerUse.trail', () => {
+	it('is absent unless a file says it, and reads off, text and pictures', () => {
+		expect(
+			load(layout({ user: { computerUse: { enabled: true } } })).computerUse,
+		).not.toHaveProperty('trail')
+		for (const value of ['off', 'text', 'pictures'] as const)
+			expect(load(layout({ user: { computerUse: { trail: value } } })).computerUse?.trail).toBe(
+				value,
+			)
+	})
+
+	it('refuses any other value', () => {
+		expect(() => load(layout({ user: { computerUse: { trail: 'video' } } }))).toThrow(
+			/off, text or pictures/,
+		)
+	})
+
+	it('cannot be raised to pictures by a project file, only lowered', () => {
+		expect(
+			load(layout({ project: { computerUse: { trail: 'pictures' } } })).computerUse?.trail,
+		).toBeUndefined()
+		expect(
+			load(
+				layout({
+					user: { computerUse: { trail: 'text' } },
+					project: { computerUse: { trail: 'pictures' } },
+				}),
+			).computerUse?.trail,
+		).toBe('text')
+		expect(
+			load(
+				layout({
+					user: { computerUse: { trail: 'pictures' } },
+					project: { computerUse: { trail: 'off' } },
+				}),
+			).computerUse?.trail,
+		).toBe('off')
+	})
+})

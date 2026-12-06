@@ -19,6 +19,7 @@ computerUse:
   timings: true            # show stage timings in the tool report
   browserWindows: ask      # look | ask (default) | act: what happens in a browser window you have open
   foreground: ask          # ask (default) | never | allow: whether a step may use your real keyboard and mouse
+  trail: text              # off | text (default) | pictures: what is kept so you can read what it did
 ```
 
 | Key | Default | Who may set it |
@@ -27,6 +28,7 @@ computerUse:
 | `browserWindows` | `ask` | The user file and the managed file set it (the managed one wins). A project or local file can only **tighten** it (`act` to `ask` to `look`); a looser value is dropped, so a repository cannot make a clone of itself click in your browser. |
 | `foreground` | `ask` | The user file and the managed file set it (the managed one wins). A project or local file can only **tighten** it (`allow` to `ask` to `never`); a looser value is dropped, so a repository cannot make a clone of itself take your keyboard. |
 | `deniedApps` | empty | Any file. The lists add up across files and no file removes another's entry (a name matches without regard to case, spaces or a trailing `.exe`). |
+| `trail` | `text` | The user file and the managed file set it (the managed one wins). A project or local file can only keep **less** (`pictures` to `text` to `off`); a larger value is dropped, so a repository cannot make a clone of itself keep pictures of your screen. |
 | `timings` | `true` | Any file. The highest-priority value wins. |
 
 These keys are read from settings files.
@@ -49,6 +51,24 @@ free; a display click, typing or key, and bringing a window to the front, are re
 the only input is the real one, so `never` refuses every action there (looking still works) until a
 background route exists. The setting is read at every action, so a change applies from the next one. The
 result is `not_delivered` and safe to retry once you switch it back.
+
+## What I did: the step trail
+
+Every step the agent takes on your screen is kept as one line, so you can read afterwards what happened. A line
+holds the time, what was done (`clicked`, `pressed ctrl+s`, `typed 12 characters`), the application and window,
+the control's name when it acted on one, and the verdict: `done, checked`, `sent`, `not sent`, `failed` or
+`looked`. Nothing you or the agent typed is kept, only how many characters; a field's value is never read into a
+line; an address in a window title is cut to its host; a key that is a single character is kept as a count too.
+
+`trail: text` (the default) keeps these lines. `trail: pictures` also keeps a small picture for each screenshot
+step, at most 40 pictures of at most 200 KB each (the oldest is deleted first); pictures can show what was on
+your screen, so they stay off until you choose them. `trail: off` keeps nothing. The setting is read at every
+step, so a change applies to the next one. A conversation that is not saved (`--ephemeral`) keeps no trail.
+
+The lines live beside the conversation, in `computer-trail/trail.jsonl` (rolled over to `trail.1.jsonl` at 500
+lines or 256 KB, so a long run keeps its newest steps). List them with
+[`namzu computer trail`](computer.md#what-the-agent-did); Namzu Desktop shows them live in the Session pane under
+**What I did**.
 
 ## Browser windows
 

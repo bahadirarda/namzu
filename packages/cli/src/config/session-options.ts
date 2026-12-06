@@ -434,6 +434,7 @@ export type HostCapabilityOptions = Pick<
 	| 'readForegroundPolicy'
 	| 'readComputerUseTimings'
 	| 'readComputerScreenSignal'
+	| 'readComputerTrail'
 	| 'readImageGenerationEnabled'
 >
 
@@ -463,6 +464,7 @@ export function capabilityOptionsFromConfig(
 		computerUseSwitch: () => computerUseEnabled(read()),
 		readComputerUseTimings: () => read().computerUse?.timings !== false,
 		readComputerScreenSignal: () => read().computerUse?.screenSignal !== false,
+		readComputerTrail: () => read().computerUse?.trail ?? 'text',
 		...(host.canAsk && host.hasScreenOwner ? {} : { computerUseUnattended: true }),
 		...(config.computerUse?.deniedApps?.length
 			? { deniedComputerApps: config.computerUse.deniedApps }

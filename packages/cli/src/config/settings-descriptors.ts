@@ -495,7 +495,7 @@ const fileOnly: SettingControl = { kind: 'file-only' }
  * so those keys reach the next conversation and never one that is already open. Every key not
  * traced to one of those readers defaults to `next-start`, the later and therefore safe claim.
  *
- * Three keys are read sooner than their prefix. `computerUse.timings` is read by the tool when it runs, and
+ * Three keys are read sooner than their prefix. `computerUse.timings` and `computerUse.trail` are read by the tool when it runs, and
  * `computerUse.screenSignal` by the host when a run begins or waits.
  * `computerUse.enabled` is read at the top of every turn
  * (`tui/computer-use-live.ts`), so it applies from the next message. `computerUse.deniedApps` stays
@@ -505,7 +505,8 @@ export function appliesWhenFor(path: string): AppliesWhen {
 	if (
 		path === 'computerUse.enabled' ||
 		path === 'computerUse.timings' ||
-		path === 'computerUse.screenSignal'
+		path === 'computerUse.screenSignal' ||
+		path === 'computerUse.trail'
 	)
 		return 'next-turn'
 	const startOnly = [
@@ -2455,6 +2456,35 @@ const DECLARED: readonly SettingDescriptor[] = [
 				path: 'computerUse.enabled',
 				is: 'true',
 				note: 'Computer use is off, so this does nothing yet.',
+			},
+		},
+	),
+	d(
+		'computerUse.trail',
+		'tools',
+		'Step trail',
+		'What Namzu keeps so you can read afterwards what it did on your screen.',
+		pick(
+			['off', 'Keep nothing', 'Namzu does not keep a list of its steps.'],
+			[
+				'text',
+				'Steps only',
+				'One line per step: what it did, in which app, and whether it worked. What it typed is kept only as a count of characters.',
+			],
+			[
+				'pictures',
+				'Steps and small pictures',
+				'The same lines, with a small picture of the screen kept for some steps. Pictures can show what was on your screen.',
+			],
+		),
+		{
+			group: 'computer-use',
+			keywords: ['step trail', 'what I did', 'history', 'steps', 'pictures', 'computer use'],
+			default: 'text',
+			requires: {
+				path: 'computerUse.enabled',
+				is: 'true',
+				note: 'Computer use is off, so there is nothing to keep yet.',
 			},
 		},
 	),

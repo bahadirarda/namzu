@@ -50,6 +50,7 @@ import {
 	createWindowsPresence,
 	screenSignalDisabledByEnv,
 } from './presence/index.js'
+import { TrailRecorder, type TrailRecorderOptions } from './trail/index.js'
 import { CallAbortedError, inCallScope } from './util/call-scope.js'
 import { SpawnError } from './util/spawn.js'
 import { timeStage, withTiming } from './util/stage-timing.js'
@@ -148,6 +149,13 @@ export interface SubprocessComputerUseHostOptions {
 	 * seconds; 0 keeps it for the life of the host.
 	 */
 	readonly idleReleaseMs?: number
+	/**
+	 * The step trail: where a row goes for every action the host takes and
+	 * which parts are kept (`off`, `text`, `pictures`; read at each step, so
+	 * a setting changed mid-conversation applies to the next one). Absent, no
+	 * trail is kept. Typed text and field values are never in a row.
+	 */
+	readonly trail?: TrailRecorderOptions
 }
 
 export interface SubprocessComputerUseHostForegroundOptions {
@@ -213,6 +221,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	readonly run = new RunScope()
 	private a11y: AccessibilityBackend | undefined
 	private macHelper: MacA11yHandle | undefined
+	private readonly trailRecorder: TrailRecorder | undefined
 	private idleTimer: NodeJS.Timeout | undefined
 	private busy = 0
 	/** Counts every call start, so a release can tell that one began while it was winding down. */
@@ -226,6 +235,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		})
 		this.ladder = options.foreground?.ladder
 		this.run.subscribe((state, reason) => this.followRun(state, reason))
+		this.trailRecorder = options.trail ? new TrailRecorder(options.trail) : undefined
 		if (options.adapter) {
 			this.adapter = options.adapter
 			this._capabilities = options.adapter.capabilities
@@ -390,6 +400,23 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async execute(action: ComputerUseAction, signal?: AbortSignal): Promise<ComputerUseResult> {
 		const adapter = this.requireAdapter()
 		const read = action.type === 'screenshot' || action.type === 'cursor_position'
+		return this.trailed(
+			(result, failed) =>
+				this.trailRecorder?.screen(
+					action,
+					failed ? undefined : result,
+					result?.type === 'screenshot' ? result.result.data : undefined,
+				),
+			() => this.executeUntrailed(adapter, action, read, signal),
+		)
+	}
+
+	private executeUntrailed(
+		adapter: Adapter,
+		action: ComputerUseAction,
+		read: boolean,
+		signal: AbortSignal | undefined,
+	): Promise<ComputerUseResult> {
 		return this.scoped(
 			signal,
 			async () => {
@@ -495,14 +522,17 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async captureWindow(id: string, signal?: AbortSignal): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureWindow) throw unsupported('captureWindow', this._capabilities.displayServer)
-		return this.scoped(signal, async () => {
+		const shot = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
-			const shot = await timeStage('capture_encode', () =>
+			const taken = await timeStage('capture_encode', () =>
 				(adapter.captureWindow as NonNullable<Adapter['captureWindow']>)(id),
 			)
 			await this.notCapturedLocked()
-			return shot
+			return taken
 		})
+		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
+		this.trailRecorder?.capture(shot.window, shot.data)
+		return shot
 	}
 
 	async executeWindow(
@@ -512,6 +542,18 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<WindowInputResult | undefined> {
 		const adapter = this.requireAdapter()
 		if (!adapter.executeWindow) throw unsupported('executeWindow', this._capabilities.displayServer)
+		return this.trailed(
+			(result, failed) => this.trailRecorder?.window(captureId, action, result, failed),
+			() => this.executeWindowUntrailed(adapter, captureId, action, signal),
+		)
+	}
+
+	private executeWindowUntrailed(
+		adapter: Adapter,
+		captureId: string,
+		action: WindowInputAction,
+		signal: AbortSignal | undefined,
+	): Promise<WindowInputResult | undefined> {
 		return this.scoped(
 			signal,
 			async () => {
@@ -591,12 +633,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<UiSnapshot> {
 		const adapter = this.requireAdapter()
 		if (!adapter.uiSnapshot) throw unsupported('uiSnapshot', this._capabilities.displayServer)
-		return this.scoped(signal, async () => {
+		const snapshot = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
 			return timeStage('ui_snapshot', () =>
 				(adapter.uiSnapshot as NonNullable<Adapter['uiSnapshot']>)(windowId, options),
 			)
 		})
+		this.trailRecorder?.noteSnapshot(snapshot)
+		return snapshot
 	}
 
 	/**
@@ -614,6 +658,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<UiActResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.uiAct) throw unsupported('uiAct', this._capabilities.displayServer)
+		return this.trailed(
+			(result, failed) =>
+				this.trailRecorder?.control(ref, action, value, failed ? undefined : result),
+			() => this.uiActUntrailed(adapter, ref, action, value, signal),
+		)
+	}
+
+	private uiActUntrailed(
+		adapter: Adapter,
+		ref: string,
+		action: UiElementAction,
+		value: string | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<UiActResult> {
 		return this.scoped(
 			signal,
 			async () => {
@@ -686,6 +744,22 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * at once with what is known (`onAbort`, told whether anything may have been
 	 * sent); a read has no answer to give and throws.
 	 */
+	/** Runs a step and tells the trail how it ended, whether it returned or threw. */
+	private async trailed<T>(
+		note: (result: T | undefined, failed: boolean) => void,
+		run: () => Promise<T>,
+	): Promise<T> {
+		if (!this.trailRecorder?.enabled) return run()
+		try {
+			const result = await run()
+			note(result, false)
+			return result
+		} catch (error) {
+			note(undefined, true)
+			throw error
+		}
+	}
+
 	private async scoped<T>(
 		signal: AbortSignal | undefined,
 		run: () => Promise<T>,

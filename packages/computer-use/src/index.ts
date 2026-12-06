@@ -98,3 +98,23 @@ export type {
 	NativeWatchKind,
 	NativeWatchPollReply,
 } from './native/protocol.js'
+
+export {
+	DEFAULT_TRAIL_LIMITS,
+	TRAIL_FILE,
+	TRAIL_OLDER_FILE,
+	TRAIL_PICTURE_DIR,
+	TrailRecorder,
+	createTrailStore,
+	formatTrailRow,
+	readTrail,
+} from './trail/index.js'
+export type {
+	TrailLimits,
+	TrailMode,
+	TrailPicture,
+	TrailRecorderOptions,
+	TrailRow,
+	TrailSink,
+	TrailVerdict,
+} from './trail/index.js'
