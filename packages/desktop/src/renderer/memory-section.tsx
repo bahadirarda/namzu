@@ -145,7 +145,7 @@ function ManageMemoryRow({
 	)
 }
 
-function MemoryDialog({
+export function MemoryDialog({
 	memory,
 	projectName,
 }: {

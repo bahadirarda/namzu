@@ -1322,7 +1322,7 @@ be reached; it closes when the pointer leaves for a moment, on **Esc**, on a pre
 the row's menu opens. Its open state is kept in `renderer/sidebar-project-hover-card.tsx`, not by the card
 primitive (a focus handed back by a closing dialog once left the primitive "open" with nothing drawn).
 
-The **…** menu (also right-click) lists **Pin** or **Unpin** (P), **Edit** (E), **Open in File Explorer** /
+The **…** menu (also right-click) lists **Pin** or **Unpin** (P), **Edit** (E), **Project settings**, **Open in File Explorer** /
 **Reveal in Finder** / **Open in File Manager** by platform (O), **Archive chats** (A, unavailable with no
 chats), then **Archived conversations**, **Restart engine** and, set apart, **Remove project…**. The letters
 are shown at the right of the item and pick it while the menu is open (`projectMenuEntries`,
@@ -1332,8 +1332,7 @@ are shown at the right of the item and pick it while the menu is open (`projectM
   after its name. Pins are the project folders, kept in `project-pins.json` in the profile folder (atomic
   write, a damaged file is set aside as `.bad`, at most 200). Host methods `projectPins` and
   `setProjectPinned` (`main/project-pins.ts`).
-- **Edit** opens the Edit project dialog once that dialog registers itself with `renderer/edit-project-open.ts`;
-  until then it opens the rename dialog, so Edit and **Edit project** always lead somewhere. The separate
+- **Edit** opens the Edit project dialog, which the app registers with `renderer/edit-project-open.ts`; if none is registered it falls back to the rename dialog, so Edit and **Edit project** always lead somewhere. The separate
   **Rename project…** item is gone: renaming is part of Edit.
 - **Archive chats** asks first: "Archive N chats?", "This will archive the chats in {name}. You can find them
   later in your archived chats." with **Archive all**. When some are still working the button reads **Stop and
@@ -1350,7 +1349,7 @@ The picture from the owner's reference also has a **Section** submenu; Namzu has
 Proof: `e2e/project-row-menu.test.mjs` (card, menu order and keys, pin kept over a restart, archive with its
 confirmation and notice, Edit, the removal confirmation).
 
-A project's **…** menu has **Edit**, which opens the rename dialog (see [the project row](#the-project-row-hover-card-and-menu)). The name Namzu shows is kept in `project-names.json` in the
+A project's **…** menu has **Edit**, which opens the Edit project dialog (see [the project row](#the-project-row-hover-card-and-menu)), and **Project settings**, a dialog with General, Memory, Environment, Usage and Advanced; see [Project settings in Desktop](desktop-project-settings.md). The name Namzu shows is kept in `project-names.json` in the
 profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
 (under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
 "New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."

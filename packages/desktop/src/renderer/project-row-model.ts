@@ -84,7 +84,7 @@ export function projectMenuKeyFor(event: {
 }
 
 export interface ProjectMenuEntry {
-	id: 'pin' | 'edit' | 'open' | 'archive' | 'archived' | 'restart' | 'remove'
+	id: 'pin' | 'edit' | 'settings' | 'open' | 'archive' | 'archived' | 'restart' | 'remove'
 	label: string
 	/** The key that picks it while the menu is open; absent for an item without one. */
 	key?: string
@@ -99,6 +99,7 @@ export function projectMenuEntries(can: {
 	onPin?: unknown
 	pinned?: boolean
 	onEdit?: unknown
+	onSettings?: unknown
 	onOpenFolder?: unknown
 	openFolderLabel?: string
 	onArchiveChats?: unknown
@@ -110,6 +111,7 @@ export function projectMenuEntries(can: {
 	if (can.onPin)
 		entries.push({ id: 'pin', label: can.pinned ? 'Unpin' : 'Pin', key: PROJECT_MENU_KEYS.pin })
 	if (can.onEdit) entries.push({ id: 'edit', label: 'Edit', key: PROJECT_MENU_KEYS.edit })
+	if (can.onSettings) entries.push({ id: 'settings', label: 'Project settings' })
 	if (can.onOpenFolder)
 		entries.push({
 			id: 'open',

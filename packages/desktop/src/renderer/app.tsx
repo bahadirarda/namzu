@@ -328,6 +328,7 @@ import {
 	projectHomeHeadingParts,
 } from './project-home.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
+import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { projectStage } from './project-stage.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { wslStoppedHint } from './provider-connections-model.js'
@@ -407,6 +408,7 @@ import {
 import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { useAppearancePrefs } from './use-appearance-prefs.js'
 import { useArchivedConversations } from './use-archived-conversations.js'
+import { useArchivedProjects } from './use-archived-projects.js'
 import { useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
 import { useConversationSearch } from './use-conversation-search.js'
@@ -572,6 +574,7 @@ export function App({
 		})
 	const api = facade.current.api
 	useStatusMarksSetting(api)
+	const hiddenProjects = useArchivedProjects()
 	const [projectsLoaded, setProjectsLoaded] = useState(false)
 	// A clicked notification's conversation, until the window can open it.
 	const [noticeConversation, setNoticeConversation] = useState<string | null>(null)
@@ -3249,6 +3252,7 @@ export function App({
 			if (event.kind === 'extensions-state') return
 			// A page of an extension speaks to its own host, not to a conversation.
 			if (event.kind === 'extension-page') return
+			if (event.kind === 'project-settings') return
 			if (event.kind === 'providers-changed') {
 				// A key was saved or removed. Forget what each pane remembered about providers
 				// and read them again; the send button follows the new answer.
@@ -8764,6 +8768,11 @@ export function App({
 									/>
 								)
 							})()}
+						<ProjectSettingsHost
+							openConversation={(tabId) =>
+								void onAction({ kind: 'open', tabId, groupId: context.current.group.id })
+							}
+						/>
 						{deletingPal && (
 							<ConfirmRemovalDialog
 								key={`delete-pal:${deletingPal.id}:${deletingPal.revision}`}
@@ -9124,7 +9133,9 @@ export function App({
 							onExpandedProjectsChange={reportExpanded}
 							quietMotion={() => quietSidebarMotion.current}
 							startSettled={sidebarSettled.current}
-							projects={projects.filter((item) => !item.palId)}
+							projects={projects.filter(
+								(item) => !item.palId && (!hiddenProjects.has(item.id) || item.id === project?.id),
+							)}
 							pals={
 								<PalSidebarSection
 									pals={sidebarPals}

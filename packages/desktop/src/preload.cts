@@ -145,6 +145,12 @@ const api: DesktopApi = {
 		invoke('setConfigSetting', change, token, projectId),
 	pickFolder: ((options?: unknown) => invoke('pickFolder', options)) as DesktopApi['pickFolder'],
 	existingFolders: (paths) => invoke('existingFolders', paths),
+	projectSettings: (id) => invoke('projectSettings', id),
+	updateProjectSettings: (id, change) => invoke('updateProjectSettings', id, change),
+	archivedProjects: () => invoke('archivedProjects'),
+	projectInstructions: (id) => invoke('projectInstructions', id),
+	saveProjectInstructions: (id, text, revision) =>
+		invoke('saveProjectInstructions', id, text, revision),
 	installedSkills: (projectId) => invoke('installedSkills', projectId),
 	skillCatalog: (projectId) => invoke('skillCatalog', projectId),
 	skillFiles: (name, projectId) => invoke('skillFiles', name, projectId),

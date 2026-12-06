@@ -9,6 +9,7 @@ import {
 	PinIcon,
 	PinOffIcon,
 	RefreshIcon,
+	SettingsIcon,
 	XIcon,
 } from './icons.js'
 import { Button } from './ui/button.js'
@@ -38,6 +39,8 @@ export interface ProjectRowActions {
 	archiveChatsDisabled?: boolean
 	/** Switch the sidebar to its archived conversations, from every project. */
 	onArchived?: () => void
+	/** Open Project settings for this project. */
+	onSettings?: () => void
 	onRestart?: () => void
 	/** Leave Namzu; the caller confirms and performs it. */
 	onRemove: () => void
@@ -57,6 +60,7 @@ function ProjectMenuItems({
 	const handlers: Record<ProjectMenuEntry['id'], (() => void) | undefined> = {
 		pin: actions.onPin,
 		edit: actions.onEdit,
+		settings: actions.onSettings,
 		open: actions.onOpenFolder,
 		archive: actions.onArchiveChats,
 		archived: actions.onArchived,
@@ -67,6 +71,7 @@ function ProjectMenuItems({
 	const icons = {
 		pin: actions.pinned ? PinOffIcon : PinIcon,
 		edit: PencilIcon,
+		settings: SettingsIcon,
 		open: FolderOpenIcon,
 		archive: ArchiveIcon,
 		archived: ArchiveIcon,

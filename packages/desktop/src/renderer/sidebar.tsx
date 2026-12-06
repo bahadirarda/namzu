@@ -33,6 +33,7 @@ import {
 	pinnedFirst,
 	projectCardModel,
 } from './project-row-model.js'
+import { openProjectSettings } from './project-settings-open.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
@@ -939,6 +940,7 @@ function ProjectHeading({
 								archiveChatsDisabled: chats.total === 0,
 							}
 						: {}),
+					...(!project.missing ? { onSettings: () => openProjectSettings(project.id) } : {}),
 					...(onRestartProject && project.status === 'ready'
 						? { onRestart: () => onRestartProject(project.id) }
 						: {}),

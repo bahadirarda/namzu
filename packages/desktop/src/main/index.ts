@@ -172,11 +172,13 @@ import { PendingQueue } from './pending-entries.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
 import { ProjectFolderStore, checkFolders } from './project-folders.js'
+import { readProjectInstructions, saveProjectInstructions } from './project-instructions-file.js'
 import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
 import { ProjectPins } from './project-pins.js'
 import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
+import { ProjectSettingsStore } from './project-settings-store.js'
 import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
@@ -1102,7 +1104,14 @@ const operator = new Operator(
 	// A host that drops under an open conversation is reopened once, without a click.
 	{
 		autoReconnect: true,
-		newConversationModel: () => settingsStore.get().newConversationModel,
+		newConversationModel: (projectId) => {
+			// The project's own main model first (new conversations only), then the app-wide choice.
+			const own = projectId ? projectSettingsStore.get(projectId).models?.main : undefined
+			const cut = own ? own.indexOf('/') : -1
+			if (own && cut > 0 && cut < own.length - 1)
+				return { engine: 'namzu', provider: own.slice(0, cut), model: own.slice(cut + 1) }
+			return settingsStore.get().newConversationModel
+		},
 		projectNames: projectNameStore,
 		extraFolders: (path) => projectFolderStore.extra(path),
 		// A folder Namzu made is renamed with its project; one the person chose never is.
@@ -1307,6 +1316,19 @@ const settingsStore = new DesktopSettingsStore({
 			error,
 		}),
 	onDamaged: (movedAside) => noteDamagedFile('settings', movedAside),
+})
+const projectSettingsStore = new ProjectSettingsStore({
+	file: join(app.getPath('userData'), 'project-settings.json'),
+	onChange: (projectId, settings) =>
+		windows.fanout({ kind: 'project-settings', projectId, settings }, (error) =>
+			diagnostics.record('renderer_failed', { error }),
+		),
+	onError: (error, operation) =>
+		diagnostics.record('ipc_failed', {
+			operation: operation === 'read' ? 'projectSettings' : 'updateProjectSettings',
+			error,
+		}),
+	onDamaged: (movedAside) => noteDamagedFile('projects', movedAside),
 })
 // Read before the app is ready, the only time Electron lets the graphics card be turned off.
 if (!settingsStore.get().hardwareAcceleration) app.disableHardwareAcceleration()
@@ -2264,6 +2286,28 @@ function register(): void {
 			diagnostics.record('ipc_failed', { operation: 'saveProject', error })
 		}
 		return { project, folders: projectFolderStore.view(project.path), ...(note ? { note } : {}) }
+	})
+	// Project settings (shell, General, Memory). Each lane writes only its own keys.
+	const projectFolder = (id: unknown): string => {
+		const project =
+			typeof id === 'string' ? operator.listProjects().find((p) => p.id === id) : undefined
+		if (!project || project.palId) throw new ExpectedHostAnswer('This project is not open.')
+		return project.path
+	}
+	handle('projectSettings', (id: unknown) => {
+		projectFolder(id)
+		return projectSettingsStore.get(id as string)
+	})
+	handle('updateProjectSettings', (id: unknown, change: unknown) => {
+		projectFolder(id)
+		return projectSettingsStore.patch(id as string, change)
+	})
+	handle('archivedProjects', () => projectSettingsStore.idsWith('archived'))
+	handle('projectInstructions', (id: unknown) => readProjectInstructions(projectFolder(id)))
+	handle('saveProjectInstructions', (id: unknown, text: unknown, revision: unknown) => {
+		if (typeof text !== 'string' || typeof revision !== 'string')
+			throw new ExpectedHostAnswer('The instructions are not text.')
+		return saveProjectInstructions(projectFolder(id), text, revision)
 	})
 	handle('existingFolders', (paths: unknown) => existingFolders(paths))
 	handle('installedSkills', (projectId?: string) => operator.installedSkills(projectId))
