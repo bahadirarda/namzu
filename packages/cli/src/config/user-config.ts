@@ -24,6 +24,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from 'node:fs'
 import { platform } from 'node:os'
@@ -33,7 +34,7 @@ import { Document, isMap, isScalar, parseDocument } from 'yaml'
 
 import {
 	CredentialStoreError,
-	restrictToOwnerBounded,
+	restrictToOwnerOnceBounded,
 } from '../integrations/providers/credential-store.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import {
@@ -190,7 +191,7 @@ export interface UserConfigWriteIo {
 
 const REAL_IO: UserConfigWriteIo = {
 	platform,
-	restrict: (path) => restrictToOwnerBounded(path, ACL_PROCESS_TIMEOUT_MS),
+	restrict: (path) => restrictToOwnerOnceBounded(path, ACL_PROCESS_TIMEOUT_MS),
 	rename: renameSync,
 	makeWritable: (file) => chmodSync(file, 0o666),
 	pause: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
@@ -211,6 +212,24 @@ const ACL_SAVE_BUDGET_MS = 6_000
 const REFUSED_FOR_MS = 5 * 60_000
 const refusedFolders = new Map<string, number>()
 const RENAME_ATTEMPTS = 6
+/**
+ * Folders this process has proved private on Windows, by path, with the folder's identity (device,
+ * file id, creation time) so a folder that was deleted and made again is proved again. A file
+ * created in such a folder (inheritance removed, the owner the only entry) inherits only the
+ * owner's access, so later saves start no helper process at all.
+ */
+const provenFolders = new Map<string, string>()
+
+function folderIdentity(folder: string): string {
+	const entry = statSync(folder, { bigint: true })
+	return `${entry.dev}:${entry.ino}:${entry.birthtimeNs}`
+}
+
+/** Forget what was proved (a test starts from a machine that has proved nothing). */
+export function forgetProvenUserConfigFolders(): void {
+	provenFolders.clear()
+	refusedFolders.clear()
+}
 
 export type UserConfigWriteProblem = 'in-use' | 'read-only'
 
@@ -367,21 +386,32 @@ export function writePrivateUserConfigWith(
 	// POSIX 0600 has no ACL meaning on Windows. Narrow the folder and the file where the machine
 	// lets us; where it does not, the setting is still saved (see restrictBestEffort).
 	const deadline = Date.now() + ACL_SAVE_BUDGET_MS
-	let narrowed = windows ? restrictBestEffort(io, parent, deadline, { key: parent }) : true
+	// A folder proved private earlier in this process, and still the same folder, needs no proof:
+	// that is every save after the first, and it starts no process.
+	const identity = windows ? folderIdentity(parent) : ''
+	const proven = windows && provenFolders.get(parent) === identity
+	let narrowed = windows
+		? proven || restrictBestEffort(io, parent, deadline, { key: parent })
+		: true
 	// The settings as they were, kept in backups/ before they are replaced.
 	backupStateFile(file, { home: parent })
 	const temp = temporaryNameFor(file)
 	let fd: number | undefined
 	try {
 		fd = openSync(temp, 'wx', 0o600)
-		if (windows) narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
-		else io.restrict(temp)
+		// In a folder this process proved private the new file inherits only the owner, so it is
+		// proved once, when it is complete, the first time that folder is saved to. In any other
+		// folder (refused, or not proved) it is proved before and after it holds the settings.
+		if (!windows) io.restrict(temp)
+		else if (!narrowed)
+			narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
 		writeFileSync(fd, doc.toString())
 		fsyncSync(fd)
 		closeSync(fd)
 		fd = undefined
-		if (windows) narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
-		else io.restrict(temp)
+		if (!windows) io.restrict(temp)
+		else if (!proven) narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
+		if (windows && narrowed && !proven) provenFolders.set(parent, identity)
 		renameIntoPlace(io, temp, file)
 		if (!narrowed) noteUnprotected(file, doc)
 	} catch (error) {

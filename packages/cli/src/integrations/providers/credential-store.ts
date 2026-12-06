@@ -54,7 +54,6 @@ import {
 	openSync,
 	readFileSync,
 	readdirSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -63,7 +62,7 @@ import {
 import { platform, tmpdir } from 'node:os'
 import { basename, dirname, join, toNamespacedPath } from 'node:path'
 
-import { createAccountRegistry } from '@namzu/sdk'
+import { createAccountRegistry, renameResilientSync } from '@namzu/sdk'
 
 import { createAccountActivityStore } from '../accounts/activity.js'
 import { namzuHomePath } from '../state/home.js'
@@ -743,7 +742,7 @@ function writeCredentialBodyUnlocked(
 		// Re-check after the write, before the name becomes discoverable.
 		if (!pairedWindowsStore) restrictToOwner(tmp)
 		placing = true
-		renameSync(tmp, path)
+		renameResilientSync(tmp, path, { cleanup: true })
 		return path
 	} catch (err) {
 		if (fd !== undefined) {
@@ -997,6 +996,15 @@ const ACL_PROCESS_TIMEOUT_MS = 10_000
  */
 export function restrictToOwnerBounded(path: string, processTimeoutMs: number): void {
 	restrictToOwnerWith(path, false, processTimeoutMs)
+}
+
+/**
+ * `restrictToOwnerBounded` for a folder the caller opens again and again (the settings folder): a
+ * folder this process already proved private, and that is still the same directory, is not proved
+ * again. Never used for a credential file or the folder that holds one.
+ */
+export function restrictToOwnerOnceBounded(path: string, processTimeoutMs: number): void {
+	restrictToOwnerWith(path, true, processTimeoutMs)
 }
 
 function restrictToOwnerWith(

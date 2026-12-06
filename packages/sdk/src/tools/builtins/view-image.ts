@@ -8,7 +8,7 @@ import { defineTool } from '../defineTool.js'
 import { resolveWithinAnyReal, toolRoots } from '../paths.js'
 import { STANDARD_SCREENSHOT_LIMITS, fitPng, screenshotTargetSize } from './computer-use-image.js'
 
-// 16 MiB becomes less than the runtime's 24 MiB encoded rich-content budget.
+// 16 MiB becomes less than the runtime's 64 MiB encoded rich-content budget.
 // Admission is per artifact; the runtime still budgets accumulated images.
 export const MAX_BYTES = 16 * 1024 * 1024
 const READ_CHUNK_BYTES = 1024 * 1024

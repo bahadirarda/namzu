@@ -35,3 +35,28 @@ it('opens one ordinary context without creating a Pal or conversation before the
 	expect(conversation.projectId).toBe(a.id)
 	expect(conversation.palId).toBeUndefined()
 })
+
+it('gives each chat its own temporary folder once the earlier one has been written in', async () => {
+	const userData = await mkdtemp(join(tmpdir(), 'namzu-chat-operator-'))
+	directories.push(userData)
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+		},
+		() => {},
+		userData,
+	)
+	owners.push(owner)
+	const first = await owner.openChat()
+	expect(first).toMatchObject({ isChat: true, scratch: true, trusted: true, status: 'ready' })
+	expect(first.path).toMatch(/[\\/]scratch[\\/]\d{4}-\d{2}-\d{2}-[0-9a-f]{6}$/)
+	// Nothing was said yet, so opening "New chat" again does not leave another folder behind.
+	expect((await owner.openChat()).id).toBe(first.id)
+	await owner.newConversation(first.id)
+	const second = await owner.openChat()
+	expect(second.id).not.toBe(first.id)
+	expect(second.path).not.toBe(first.path)
+	expect(second.scratch).toBe(true)
+	expect(owner.scratchPathsInUse()).toEqual(new Set([first.path, second.path]))
+})

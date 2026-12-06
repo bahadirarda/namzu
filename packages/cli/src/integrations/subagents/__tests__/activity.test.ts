@@ -75,6 +75,22 @@ afterEach(() => {
 })
 
 describe('the CLI sub-agent activity monitor', () => {
+	it('keeps how long a continued agent worked, not the time it sat idle between two runs', () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(1_000)
+		const monitor = new SubagentActivityMonitor()
+		const first = monitor.begin({ agentId: 'researcher', description: 'Look', prompt: 'p' })
+		vi.setSystemTime(5_000)
+		first.fail(new Error('done for now'))
+		const shown = () => monitor.getSnapshot().find((entry) => entry.viewId === first.viewId)
+		expect(shown()?.runStartedAt).toBeUndefined()
+		vi.setSystemTime(60_000)
+		monitor.resume(first.viewId, { agentId: 'researcher', description: 'Look', prompt: 'again' })
+		expect(shown()?.startedAt).toBe(1_000)
+		expect(shown()?.runStartedAt).toBe(60_000)
+		expect(shown()?.activeBeforeMs).toBe(4_000)
+	})
+
 	it('records who stopped a running agent once, and ignores one that has ended', () => {
 		const monitor = new SubagentActivityMonitor()
 		const tracker = monitor.begin({ agentId: 'researcher', description: 'Look', prompt: 'p' })

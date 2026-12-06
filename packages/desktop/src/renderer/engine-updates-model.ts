@@ -17,17 +17,15 @@ export interface EngineRowView {
 	tone: 'neutral' | 'attention' | 'error'
 	/** The muted line: how it was installed, or why Namzu does not run the update. */
 	note: string
-	/** The button the state calls for. `copy` shows the command instead of running it. */
-	action?: 'update' | 'retry' | 'copy'
+	/** The button the state calls for. */
+	action?: 'update' | 'retry'
 	/** The update server did not answer for this installed program: one note says so for all rows. */
 	unreachable?: true
 	/** The update server answered with an error or something unreadable: one note says so for all rows. */
 	serverError?: true
-	/** The command a click runs or a person copies. */
-	command?: string
 	/** The button is busy and cannot be pressed again. */
 	busy: boolean
-	/** The program is installed but has no account signed in: the row offers a terminal. */
+	/** The program is installed but has no account signed in: the row offers its sign-in. */
 	signedOut?: boolean
 }
 
@@ -48,7 +46,7 @@ export function engineRowView(
 ): EngineRowView {
 	const view = rowView(item, options)
 	if (!options.signedOut || item.missing) return view
-	const sentence = `Signed out \u2014 sign in to ${item.name} in a terminal`
+	const sentence = `Signed out \u2014 sign in to ${item.name}`
 	// A version that cannot be compared is explained by the missing account; otherwise the row keeps
 	// its own state and adds the sentence beside it.
 	return item.status === 'unknown'
@@ -74,7 +72,7 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 			versions: '',
 			status: 'Not installed',
 			tone: 'neutral',
-			note: 'Namzu does not install it for you. Run one of these in a terminal, then choose Check again to look for the program on this computer.',
+			note: 'Namzu does not install it for you. Install it with one of these, then choose Check again to look for the program on this computer.',
 			busy: false,
 		}
 	// The command line that comes with the app is behind the registry: the row says so and says how
@@ -102,7 +100,6 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 	]
 		.filter(Boolean)
 		.join(' · ')
-	const copy = Boolean(item.command) && (!item.runnable || /administrator/iu.test(item.error ?? ''))
 	switch (item.status) {
 		case 'updating':
 			return {
@@ -120,8 +117,7 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 				status: 'Update available',
 				tone: 'attention',
 				note,
-				action: copy ? 'copy' : 'update',
-				...(item.command ? { command: item.command } : {}),
+				...(item.runnable ? { action: 'update' as const } : {}),
 				busy: false,
 			}
 		case 'failed':
@@ -131,8 +127,7 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 				status: 'Update failed',
 				tone: 'error',
 				note: item.error ?? `${item.name} update failed. The terminal tab shows why.`,
-				action: copy ? 'copy' : 'retry',
-				...(item.command ? { command: item.command } : {}),
+				...(item.runnable ? { action: 'retry' as const } : {}),
 				busy: false,
 			}
 		case 'current':

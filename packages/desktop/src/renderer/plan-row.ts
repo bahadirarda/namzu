@@ -29,6 +29,9 @@ type Tools = Pick<ThreadState, 'tools'> & Partial<Pick<ThreadState, 'tasks'>>
 const engineTools = new Set(['todowrite', 'updateplan'])
 
 function isEngineTaskTool(name: string | undefined): boolean {
+	// Namzu's own checklist tool feeds the task events like `task_create` does; only an engine's
+	// differently spelled tools (`TodoWrite`, `update_plan`) are label-only.
+	if (name === 'todo_write') return false
 	const last =
 		name
 			?.split(/[.:]|__/)
@@ -37,6 +40,14 @@ function isEngineTaskTool(name: string | undefined): boolean {
 		name ??
 		''
 	return engineTools.has(last.toLowerCase().replace(/[^a-z0-9]/g, ''))
+}
+
+/**
+ * Owner decision (2026-12-06): loading deferred tools is the engine's bookkeeping, not work the
+ * person asked for, so no row, count or live step names it. The record keeps it.
+ */
+export function isToolLoadEntry(thread: Tools, entry: TimelineEntry): boolean {
+	return entry.kind === 'tool' && thread.tools[entry.id]?.title === 'search_tools'
 }
 
 export function isTaskEntry(thread: Tools, entry: TimelineEntry): boolean {

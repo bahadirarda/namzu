@@ -1,10 +1,12 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { DesktopApi } from '../../shared/protocol.js'
 import { hasTableView } from '../document-preview/preview-kind.js'
-import { FileTextIcon } from '../icons.js'
+import { DownloadIcon, FileTextIcon } from '../icons.js'
 import { LineFeedback } from '../line-feedback.js'
+import { ActionTip } from '../message-actions.js'
 import { isHtmlPage } from '../outputs-model.js'
 import { Button } from '../ui/button.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip.js'
 import type { FileEdits } from './file-editor.js'
 import { FolderTreeIcon } from './file-icons.js'
 import { type FileMark, FileTree, type TreeReveal } from './file-tree.js'
@@ -19,6 +21,7 @@ export function FilePanelBody({
 	api,
 	projectId,
 	projectName,
+	projectFolder,
 	activePath,
 	line,
 	editors,
@@ -27,6 +30,7 @@ export function FilePanelBody({
 	browsing,
 	onOpenPath,
 	onOpenInBrowser,
+	onSaveCopy,
 	onNotice,
 	refreshToken,
 	previewRefreshToken,
@@ -42,6 +46,8 @@ export function FilePanelBody({
 	api: DesktopApi
 	projectId: string
 	projectName: string
+	/** The project's folder on disk, whose name leads the breadcrumb. */
+	projectFolder?: string
 	/** The open file, and where it should scroll to. */
 	activePath?: string
 	line?: number
@@ -52,6 +58,8 @@ export function FilePanelBody({
 	browsing: boolean
 	onOpenPath: (path: string, line?: number) => void
 	onOpenInBrowser?: (path: string) => void
+	/** Saves a copy of the open file where the person chooses; absent when the host cannot. */
+	onSaveCopy?: (path: string) => void
 	onNotice: (text: string) => void
 }) {
 	const path = browsing ? undefined : activePath
@@ -106,6 +114,7 @@ export function FilePanelBody({
 				{path ? (
 					<FileBreadcrumb
 						projectName={projectName}
+						projectFolder={projectFolder}
 						path={path}
 						onReveal={(folder) => {
 							setTreeChoice(true)
@@ -149,6 +158,30 @@ export function FilePanelBody({
 					>
 						<FolderTreeIcon className="size-4" />
 					</Button>
+					{path && onSaveCopy && (
+						<Tooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										type="button"
+										size="xs"
+										variant="ghost"
+										aria-label="Save a copy"
+										onClick={() => onSaveCopy(path)}
+									/>
+								}
+							>
+								<DownloadIcon className="size-4" />
+								Save a copy
+							</TooltipTrigger>
+							<TooltipPopup>
+								<ActionTip
+									title="Save a copy"
+									description="Saves a copy of the file where you choose."
+								/>
+							</TooltipPopup>
+						</Tooltip>
+					)}
 					{path && (
 						<OpenInButton
 							editors={editors}

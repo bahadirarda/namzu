@@ -367,6 +367,17 @@ export {
 } from './utils/file-lock.js'
 export { temporaryPathFor } from './utils/atomic-write.js'
 export {
+	RENAME_BUDGET_MS,
+	RENAME_SYNC_MAX_BUDGET_MS,
+	renameResilient,
+	renameResilientSync,
+} from './utils/resilient-rename.js'
+export type {
+	ResilientRenameIo,
+	ResilientRenameOptions,
+	ResilientRenameSyncIo,
+} from './utils/resilient-rename.js'
+export {
 	STATE_BACKUPS_DIR,
 	STATE_BACKUP_KEEP,
 	STATE_BACKUP_MIN_INTERVAL_MS,
@@ -2208,6 +2219,15 @@ export {
 	parseCheckpoint,
 } from './types/session/checkpoint.js'
 export { NamzuHomeError, resolveNamzuHome } from './session/home.js'
+export {
+	ProjectRehomeError,
+	rehomeProject,
+} from './session/project-rehome.js'
+export type {
+	ProjectRehomeFailure,
+	RehomeProjectOptions,
+	RehomeProjectResult,
+} from './session/project-rehome.js'
 export {
 	ProjectDocumentError,
 	SessionPathError,

@@ -1,8 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { chmodSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { type Server, type Socket, connect, createServer } from 'node:net'
 import { join } from 'node:path'
-import { type RosterView, startedBySession } from '@namzu/sdk'
+import { type RosterView, renameResilientSync, startedBySession } from '@namzu/sdk'
 import { temporaryNameFor } from '../../temp-name.js'
 import type { NetworkControl } from './types.js'
 
@@ -54,7 +54,7 @@ export function readControlInfo(dir: string): ControlInfo | undefined {
 export function writeControlInfo(dir: string, info: ControlInfo): void {
 	const temp = temporaryNameFor(join(dir, INFO_FILE))
 	writeFileSync(temp, `${JSON.stringify(info)}\n`, { mode: 0o600 })
-	renameSync(temp, join(dir, INFO_FILE))
+	renameResilientSync(temp, join(dir, INFO_FILE), { cleanup: true })
 }
 
 export function removeControlInfo(dir: string, pid: number): void {

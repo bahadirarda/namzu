@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { renameSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,12 +10,14 @@ import { CredentialStoreError } from '../integrations/providers/credential-store
 import { explainFailure } from '../tui/plain-failure.js'
 import {
 	type UserConfigWriteIo,
+	forgetProvenUserConfigFolders,
 	holdsInlineSecret,
 	writePrivateUserConfigWith,
 } from './user-config.js'
 
 const dirs: string[] = []
 afterEach(() => {
+	forgetProvenUserConfigFolders()
 	for (const dir of dirs.splice(0)) removeTempDir(dir)
 })
 function home(): string {
@@ -49,7 +51,8 @@ describe('the user config write on Windows', () => {
 		writePrivateUserConfigWith(file, doc(), io({ restrict: (path) => void seen.push(path) }))
 		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
 		expect(seen[0]).toBe(dir)
-		expect(seen).toHaveLength(3)
+		// The folder once, then the finished file once.
+		expect(seen).toHaveLength(2)
 	})
 
 	it('asks again when Windows does not answer once, and writes', () => {
@@ -264,5 +267,39 @@ describe('the user config write on Windows', () => {
 		writePrivateUserConfigWith(file, new Document({ a: 1 }), io())
 		writePrivateUserConfigWith(file, new Document({ a: 2 }), io())
 		expect(readFileSync(file, 'utf8')).toBe('a: 2\n')
+	})
+
+	it('starts no helper process on the second save into a folder it already proved', () => {
+		const dir = home()
+		const file = join(dir, 'config.yaml')
+		let calls = 0
+		const counting = io({
+			restrict: () => {
+				calls += 1
+			},
+		})
+		writePrivateUserConfigWith(file, doc(), counting)
+		expect(calls).toBe(2)
+		for (let i = 0; i < 9; i += 1) writePrivateUserConfigWith(file, doc(), counting)
+		expect(calls).toBe(2)
+		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
+	})
+
+	it('proves a folder again when it was deleted and made again', () => {
+		const dir = join(home(), 'inner')
+		mkdirSync(dir)
+		const file = join(dir, 'config.yaml')
+		let calls = 0
+		const counting = io({
+			restrict: () => {
+				calls += 1
+			},
+		})
+		writePrivateUserConfigWith(file, doc(), counting)
+		const first = calls
+		rmSync(file)
+		rmSync(dir, { recursive: true })
+		writePrivateUserConfigWith(file, doc(), counting)
+		expect(calls).toBe(first * 2)
 	})
 })

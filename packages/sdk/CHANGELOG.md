@@ -1,5 +1,51 @@
 # Changelog
 
+## 78.3.1
+
+### Patch Changes
+
+- 36fda5d: A session writer lease that keeps failing to renew now ends the turn once the lease's lifetime has passed without a successful renewal. Short failures inside the lifetime (a virus scan or sync client holding the file) still keep the lease and retry; a takeover or stale fence still stops the turn at once. Nothing to change in callers.
+
+## 78.3.0
+
+### Minor Changes
+
+- 5608ef4: New tool `todo_write` (also exported as `buildTodoWriteTool`): an agent keeps a checklist for an ordinary multi-step turn in one call, so the plan card in Desktop and the plan block in the terminal fill without plan mode or delegation. It is added by `buildTaskTools` for a list only one session uses, and nothing changes for a caller that already passes `runtimeToolOverrides` for the other task tools except that `todo_write` is a new key there. The built-in instructions now tell the model to write the list before the first step of work with three or more steps. The CLI offers it with the other planning tools.
+
+### Patch Changes
+
+- 9b44fed: `present_file` now accepts a single `path`, a bare string or a JSON list written as text, instead of refusing them. Tool-input messages say "too many entries" or "too long" for a list or text over its limit, and show an example when a list or object field got the wrong type. A browser `navigate` or `tabs new` that fails comes back as a failure marked NOT LOADED, and a pane that cannot open tabs uses the tab it already has. No change needed on your side.
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+- dbc3767: A message that failed before its reply started is now shown as not sent. The host tells Desktop when a prompt never reached its conversation, and Desktop draws the message muted with a "Not sent" mark and a Send again button, puts its text back in an empty message box, and no longer says "Your message is saved" or offers Try again when nothing was saved. Nothing to change on upgrade.
+
+## 78.2.0
+
+### Minor Changes
+
+- f8dd6de: On Windows, a reply no longer fails with "EPERM: operation not permitted, rename" when an antivirus scan, the search indexer or a sync client briefly holds a Namzu file. The SDK adds `renameResilient` and `renameResilientSync` (and `RENAME_BUDGET_MS`), which retry a held rename with a growing pause (up to 10 s async, under a second synchronously), then throw the original error and remove the temporary file; its own atomic writes use them. A session lease renewal that fails is kept and retried instead of ending the turn; only another process taking the session stops it. The CLI and Desktop saves (settings, credentials, conversations, checkpoints and others) use the same helper. Nothing to change for callers.
+
+### Patch Changes
+
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+
+## 78.1.0
+
+### Minor Changes
+
+- 5180e99: Adds `rehomeProject({ home, from, to })` and `ProjectRehomeError`: when a project's folder is renamed or moved, this moves its records under `$NAMZU_HOME/projects/` to the slug of the new folder, rewrites `project.json` (same project id), and brings the session index up to date, undoing every step if one fails. It refuses while a session holds a live lease or the project has git worktrees. Nothing existing changes; call it only from a host that renames project folders.
+
+## 78.0.0
+
+### Major Changes
+
+- 2a909e2: The default per-request picture budget (`maxRequestRichContentBytes`) rises from 24 MiB (25165824 bytes) to 64 MiB (67108864 bytes), so a request that used to leave pictures out for size now sends them. A host that wants the old limit sets `maxRequestRichContentBytes: 24 * 1024 * 1024` on the agent or turn config. Also: the prompt over the agent protocol takes up to 40 attachments of 12 MiB each and 64 MiB together (it stopped at 8 files and 3 MiB), and a picture left out of a request only for its size is reported through a `capability_warning` with `contentSource: 'media-budget'`.
+
+## 77.3.0
+
+### Minor Changes
+
+- a00da6e: The `bash` tool's call facts now carry the model's `description` of the command (`ToolFacts` command variant, optional `description`), so a host can title the step with it. Nothing breaks: the field is optional and absent when the model gave none.
+
 ## 77.2.1
 
 ### Patch Changes

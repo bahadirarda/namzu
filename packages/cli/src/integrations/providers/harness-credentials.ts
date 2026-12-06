@@ -5,7 +5,6 @@ import {
 	fsyncSync,
 	openSync,
 	readFileSync,
-	renameSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
@@ -14,6 +13,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { temporaryNameFor } from '../../temp-name.js'
 
+import { renameResilientSync } from '@namzu/sdk'
 import type { AgentOAuthCredential } from './keychain.js'
 import { peekWindowsHome, windowsPathToWsl } from './windows-home.js'
 
@@ -66,8 +66,15 @@ export function readClaudeFileCredentialCandidates(
 	home: string | undefined,
 	env: NodeJS.ProcessEnv = process.env,
 	windowsHome: string | null | undefined = home === undefined ? wslWindowsHome(env) : null,
+	wslHomes: readonly string[] = [],
 ): readonly HarnessCredentialCandidate<AgentOAuthCredential>[] {
-	return claudeCredentialSearchPaths(home, env, windowsHome).flatMap((path) => {
+	// A home inside a WSL distribution is read where it is. An explicit config folder names one
+	// owner store and cannot be seen across the boundary, so it turns this off.
+	const inside = env.CLAUDE_CONFIG_DIR
+		? []
+		: wslHomes.map((wslHome) => join(wslHome, '.claude', '.credentials.json'))
+	const paths = [...new Set([...claudeCredentialSearchPaths(home, env, windowsHome), ...inside])]
+	return paths.flatMap((path) => {
 		const credential = readClaudeCredentialFile(path)
 		return credential ? [{ path, credential }] : []
 	})
@@ -288,7 +295,7 @@ export function replaceClaudeCredentialFile(
 		if (!beforeCommit || !sameClaudeCredential(beforeCommit, expected)) {
 			return { replaced: false, current: beforeCommit }
 		}
-		renameSync(tempPath, path)
+		renameResilientSync(tempPath, path, { cleanup: true })
 		return { replaced: true, current: replacement }
 	} finally {
 		if (descriptor !== undefined) {
@@ -382,6 +389,7 @@ export function readCodexFileCredentialCandidates(
 	home: string | undefined,
 	env: NodeJS.ProcessEnv = process.env,
 	windowsHome: string | null | undefined = home === undefined ? wslWindowsHome(env) : null,
+	wslHomes: readonly string[] = [],
 ): readonly HarnessCredentialCandidate<CodexOAuthCredential>[] {
 	// CODEX_HOME is an explicit authority choice. Do not silently add another
 	// store beside it, because two owners could then refresh independently.
@@ -390,6 +398,7 @@ export function readCodexFileCredentialCandidates(
 		: [
 				codexCredentialsPath(home, env),
 				...(windowsHome ? [codexCredentialsPath(windowsHome, {})] : []),
+				...wslHomes.map((wslHome) => join(wslHome, '.codex', 'auth.json')),
 			]
 	return [...new Set(paths)].flatMap((path) => {
 		const credential = readCodexCredentialFile(path)

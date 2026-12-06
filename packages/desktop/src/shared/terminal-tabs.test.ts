@@ -510,3 +510,32 @@ describe('findWindowsProgram', () => {
 		expect(findWindowsProgram('missing', input)).toBeUndefined()
 	})
 })
+
+describe('an outside engine’s own sign-in', () => {
+	it('runs `codex login` alone, with nothing of the composer', () => {
+		const launch = buildEngineLaunch(
+			{
+				engine: 'codex-cli',
+				model: 'gpt-5-codex',
+				permissionMode: 'plan',
+				prompt: 'hi',
+				signIn: true,
+			},
+			linux,
+			{ name: 'api' },
+		)
+		expect(launch.command).toBe('/usr/bin/codex')
+		expect(launch.args).toEqual(['login'])
+		expect(launch.omitted).toEqual([])
+	})
+
+	it('runs Claude Code bare, which asks for the account on its first run', () => {
+		const launch = buildEngineLaunch(
+			{ engine: 'claude-code', effort: 'high', permissionMode: 'plan', signIn: true },
+			linux,
+			{ name: 'api' },
+		)
+		expect(launch.command).toBe('/usr/bin/claude')
+		expect(launch.args).toEqual([])
+	})
+})

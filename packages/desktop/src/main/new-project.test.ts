@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createNewProject, discardNewProject } from './new-project.js'
+import {
+	createNewProject,
+	discardNewProject,
+	initNewProjectGit,
+	sanitiseFolderName,
+} from './new-project.js'
 
 let documents: string
 beforeEach(async () => {
@@ -110,5 +115,84 @@ describe('leftover folders', () => {
 		await writeFile(join(path, 'draft.md'), 'work')
 		expect(await discardNewProject(path)).toBe(false)
 		expect(await readdir(path)).toEqual(['draft.md'])
+	})
+})
+
+describe('sanitiseFolderName', () => {
+	it.each([
+		['Copenhagen Trip', 'Copenhagen Trip'],
+		['  spaced   out  ', 'spaced out'],
+		['a/b\\c:d*e?f"g<h>i|j', 'a-b-c-d-e-f-g-h-i-j'],
+		['trailing dots...', 'trailing dots'],
+		['trailing space .', 'trailing space'],
+		['Işık’ın Çalışması', 'Işık’ın Çalışması'],
+		['CON', 'CON project'],
+		['nul.txt', 'nul.txt project'],
+		['COM1', 'COM1 project'],
+		['console', 'console'],
+		['', 'New project'],
+		['...', 'New project'],
+		['tab\there', 'tab here'],
+		['bell\u0007ring', 'bell-ring'],
+	])('turns %j into %j', (name, folder) => {
+		expect(sanitiseFolderName(name)).toBe(folder)
+	})
+	it('caps the name at 60 characters without cutting a character in two', () => {
+		expect(sanitiseFolderName('x'.repeat(61))).toBe('x'.repeat(60))
+		expect(Array.from(sanitiseFolderName('😀'.repeat(70)))).toHaveLength(60)
+	})
+})
+
+describe('createNewProject with a name', () => {
+	it('names the folder after the project, made safe', async () => {
+		const path = await createNewProject({
+			documents,
+			name: 'Trip: Copenhagen/Malmö',
+			git: async () => undefined,
+		})
+		expect(path).toBe(join(documents, 'Namzu', 'Trip- Copenhagen-Malmö'))
+	})
+	it('numbers a taken name from 2 and never reuses a folder holding files', async () => {
+		const first = await createNewProject({ documents, name: 'Garden', git: async () => undefined })
+		await writeFile(join(first, 'plan.txt'), 'mine')
+		const second = await createNewProject({ documents, name: 'Garden', git: async () => undefined })
+		expect(second).toBe(join(documents, 'Namzu', 'Garden 2'))
+		await writeFile(join(second, 'plan.txt'), 'mine')
+		expect(await createNewProject({ documents, name: 'Garden', git: async () => undefined })).toBe(
+			join(documents, 'Namzu', 'Garden 3'),
+		)
+	})
+})
+
+describe('git setup behind the folder', () => {
+	it('returns the folder before git has answered when git is deferred', async () => {
+		let finish: () => void = () => undefined
+		const slow = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		const ran: string[] = []
+		const path = await createNewProject({
+			documents,
+			deferGit: true,
+			git: async (cwd) => {
+				ran.push(cwd)
+				await slow
+			},
+		})
+		expect(ran).toEqual([])
+		const git = initNewProjectGit(path, async (cwd) => {
+			ran.push(cwd)
+			await slow
+		})
+		expect(ran).toEqual([path])
+		finish()
+		expect(await git).toBe(true)
+	})
+	it('says git failed instead of rejecting', async () => {
+		expect(
+			await initNewProjectGit('/x', async () => {
+				throw new Error('spawn git ENOENT')
+			}),
+		).toBe(false)
 	})
 })

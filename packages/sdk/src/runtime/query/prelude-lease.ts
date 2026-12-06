@@ -2,6 +2,7 @@ import { DEFAULT_TURN_LEASE_TTL_MS } from '../../manager/session/turn-recorder.j
 import {
 	type SessionLease,
 	type SessionLog,
+	StaleSessionLeaseError,
 	isLeaseLive,
 	turnHolder,
 } from '../../store/session-log/index.js'
@@ -65,16 +66,25 @@ export class PreludeSessionLease {
 		this.#renewal = this.#renewal
 			.then(async () => {
 				if (this.#renewalError !== undefined) return
-				const renewed = await this.#log.claim({
-					holder: this.#holder,
-					ttlMs: DEFAULT_TURN_LEASE_TTL_MS,
-					repairTornTail: false,
-				})
+				let renewed: SessionLease | null
+				try {
+					renewed = await this.#log.claim({
+						holder: this.#holder,
+						ttlMs: DEFAULT_TURN_LEASE_TTL_MS,
+						repairTornTail: false,
+					})
+				} catch (error) {
+					// A file the machine would not let us replace just now says nothing
+					// about who owns the session: keep the holding and ask again.
+					if (error instanceof StaleSessionLeaseError) throw error
+					this.#assertNotExpired()
+					return
+				}
 				if (renewed === null || renewed.fence !== this.#current.fence) {
 					if (renewed !== null) await this.#log.release(renewed).catch(() => undefined)
 					throw new NamzuError({
 						code: 'invalid_config',
-						message: `Session ${this.#log.sessionId} lost its writer lease during turn preparation.`,
+						message: `Session ${this.#log.sessionId} was taken over by another process while the turn was being prepared.`,
 						details: { sessionId: this.#log.sessionId },
 					})
 				}
@@ -83,6 +93,16 @@ export class PreludeSessionLease {
 			.catch((error: unknown) => {
 				this.#renewalError ??= error
 			})
+	}
+
+	/** A failed renewal is transient only while the last renewed lease is inside its life. */
+	#assertNotExpired(): void {
+		if (Date.now() < this.#current.expiresAt) return
+		throw new NamzuError({
+			code: 'invalid_config',
+			message: `The writer lease on session ${this.#log.sessionId} expired while renewals kept failing.`,
+			details: { sessionId: this.#log.sessionId },
+		})
 	}
 
 	/** Confirm the holding before the next prelude side effect. */
@@ -118,6 +138,12 @@ export class PreludeSessionLease {
 		this.#queueRenewal()
 		await this.#renewal
 		if (this.#renewalError !== undefined) throw this.#renewalError
+		try {
+			this.#assertNotExpired()
+		} catch (error) {
+			this.#renewalError ??= error
+			throw error
+		}
 	}
 
 	/** Hand the freshest token to TurnRecorder while this heartbeat covers open(). */

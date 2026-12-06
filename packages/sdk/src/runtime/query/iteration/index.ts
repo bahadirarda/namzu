@@ -82,7 +82,9 @@ import {
 } from '../request-context.js'
 import { withInterruptedRequestsMarked } from '../request-interrupted-turns.js'
 import {
+	type BudgetOmittedPicture,
 	type RequestImageIdentity,
+	describeBudgetOmission,
 	markProviderRejectedImage,
 	projectRequestRichContent,
 	resolveMaxRequestRichContentBytes,
@@ -1100,6 +1102,7 @@ export class IterationOrchestrator {
 					// of the conversation moves the prefix every cached request shares,
 					// and a mode change would re-key the whole conversation.
 					if (policyNotice) requestHistory.push(stepContextMessage(policyNotice))
+					const budgetOmitted: BudgetOmittedPicture[] = []
 					const projected = projectRequestRichContent(
 						// After the empty entries are dropped: an interrupted turn can leave
 						// one behind, and it answered nothing.
@@ -1109,8 +1112,12 @@ export class IterationOrchestrator {
 							),
 						),
 						this.richContentBudget(),
-						{ imagesReadable: this.modelReadsImages(stepModel) },
+						{
+							imagesReadable: this.modelReadsImages(stepModel),
+							onBudgetOmission: (picture) => budgetOmitted.push(picture),
+						},
 					)
+					await this.noteBudgetOmitted(budgetOmitted)
 					// Request-only data (the context contributions, notes about the
 					// search, the work context) goes last on every call, after the
 					// whole history, so the history a caching driver reads never
@@ -3324,6 +3331,32 @@ export class IterationOrchestrator {
 			.some((t) => t.state !== 'completed' && t.state !== 'failed' && t.state !== 'canceled')
 	}
 
+	private readonly budgetOmissionsTold = new Set<string>()
+
+	/**
+	 * Pictures left out of a request only to fit its size: the model is told by a marker in the
+	 * request, and the person is told here, once for each set of pictures.
+	 */
+	private async noteBudgetOmitted(pictures: readonly BudgetOmittedPicture[]): Promise<void> {
+		if (pictures.length === 0) return
+		const key = pictures.map((p) => `${p.messageText.length}:${p.position}:${p.bytes}`).join('|')
+		if (this.budgetOmissionsTold.has(key)) return
+		this.budgetOmissionsTold.add(key)
+		const budget = this.richContentBudget()
+		this.ctx.log.warn('Pictures were left out of a request to fit its size budget', {
+			[GENAI.SYSTEM]: this.ctx.provider.id,
+			'namzu.request.media_budget_omitted': pictures.length,
+		})
+		await this.ctx.emitEvent?.({
+			type: 'capability_warning',
+			turnId: this.ctx.recorder.turnId,
+			capability: 'vision',
+			contentSource: 'media-budget',
+			providerId: this.ctx.provider.id,
+			message: describeBudgetOmission(pictures, budget),
+		})
+	}
+
 	/** Media the provider could not process was left out of a request that then went through. */
 	private async noteMediaRemoved(removal: MediaRemoval): Promise<void> {
 		this.ctx.log.warn('Media the provider rejected was left out of the request', {
@@ -3888,11 +3921,16 @@ export class IterationOrchestrator {
 				...workingMemory.history,
 				...(workingMemory.context ? [workingMemory.context] : []),
 			]
+			const finalOmitted: BudgetOmittedPicture[] = []
 			const finalMessages = projectRequestRichContent(
 				withoutVoidAssistantTurns(this.projectObservations(framePastedMessages(finalHistory))),
 				this.richContentBudget(),
-				{ imagesReadable: this.modelReadsImages(model) },
+				{
+					imagesReadable: this.modelReadsImages(model),
+					onBudgetOmission: (picture) => finalOmitted.push(picture),
+				},
 			)
+			await this.noteBudgetOmitted(finalOmitted)
 			// The closing directive is the last thing the model reads: after
 			// the working memory above.
 			finalMessages.push(

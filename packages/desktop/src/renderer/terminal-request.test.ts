@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { engineTerminalRequest, shellTerminalRequest } from './terminal-request.js'
+import {
+	engineTerminalRequest,
+	shellTerminalRequest,
+	signInTerminalRequest,
+} from './terminal-request.js'
 
 const base = { projectId: 'p', groupId: 'g', draft: '' }
 
@@ -80,6 +84,21 @@ describe('shellTerminalRequest', () => {
 			groupId: 'g',
 			cols: 100,
 			rows: 30,
+		})
+	})
+})
+
+describe('signInTerminalRequest', () => {
+	it('asks for the engine’s own sign-in and nothing else', () => {
+		expect(signInTerminalRequest('codex-cli', 'p', 'g')).toEqual({
+			kind: 'engine',
+			engine: 'codex-cli',
+			projectId: 'p',
+			groupId: 'g',
+			cols: 100,
+			rows: 30,
+			permissionMode: 'prompt',
+			signIn: true,
 		})
 	})
 })

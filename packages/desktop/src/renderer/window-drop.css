@@ -1,0 +1,68 @@
+.window-drop {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-overlay);
+	pointer-events: none;
+	background: color-mix(in srgb, var(--background) 60%, transparent);
+	-webkit-backdrop-filter: blur(12px);
+	backdrop-filter: blur(12px);
+	animation: window-drop-in 120ms var(--motion-ease);
+}
+.window-drop-frame {
+	position: absolute;
+	inset: 6px;
+	border-radius: var(--radius-panel);
+	box-shadow: inset 0 0 0 2px var(--primary), inset 0 0 48px
+		color-mix(in srgb, var(--primary) 18%, transparent);
+}
+.window-drop-pill {
+	position: absolute;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	max-width: min(320px, calc(100vw - 16px));
+	padding: 8px 14px;
+	border-radius: var(--radius-pill);
+	background: var(--primary);
+	color: var(--primary-foreground, var(--background));
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	white-space: nowrap;
+	box-shadow: var(--shadow-popover);
+}
+.window-drop-pill svg {
+	width: 16px;
+	height: 16px;
+	flex: none;
+}
+.window-drop-pill span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.window-drop-refusal {
+	position: fixed;
+	left: 50%;
+	bottom: 24px;
+	z-index: var(--z-toast);
+	transform: translateX(-50%);
+	padding: 8px 14px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--popover);
+	color: var(--foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+@keyframes window-drop-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .window-drop {
+		animation: none;
+	}
+}

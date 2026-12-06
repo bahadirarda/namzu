@@ -4,7 +4,12 @@ import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
 import type { SidebarFilter, SidebarSectionId } from '../shared/sidebar-sections.js'
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
-import { ADD_PROJECT_LABEL, AddProjectMenu } from './add-project-menu.js'
+import {
+	ADD_PROJECT_LABEL,
+	AddProjectMenu,
+	NEW_PROJECT_LABEL,
+	USE_EXISTING_FOLDER_LABEL,
+} from './add-project-menu.js'
 import { ArchivedThreadRow } from './archived-thread-row.js'
 import type { ConversationBatchAction } from './conversation-actions.js'
 import { compareConversationOrder } from './conversation-order.js'
@@ -395,7 +400,7 @@ export function Sidebar({
 					selectRow(id)
 				}}
 			>
-				<div className="sidebar-chrome relative flex h-(--frame-header-height) shrink-0 items-center gap-2 px-3 md:px-0">
+				<div className="sidebar-chrome relative flex shrink-0 items-center gap-2 px-3 md:px-0">
 					<span className="sidebar-wordmark" data-sidebar-wordmark>
 						Namzu
 					</span>
@@ -455,23 +460,30 @@ export function Sidebar({
 								: undefined)
 						}
 						actions={
-							<AddProjectMenu
-								disabled={opening}
-								onCreate={onCreateProject}
-								onOpen={onOpenProject}
-								align="end"
-								trigger={
-									<Button
-										variant="ghost-muted"
-										size="icon-xs"
-										className="sidebar-add-project"
-										aria-label={ADD_PROJECT_LABEL}
-										title={ADD_PROJECT_LABEL}
-									>
-										<PlusIcon aria-hidden="true" />
-									</Button>
-								}
-							/>
+							<>
+								<Button
+									variant="ghost-muted"
+									size="icon-xs"
+									className="sidebar-open-project"
+									aria-label={USE_EXISTING_FOLDER_LABEL}
+									title={USE_EXISTING_FOLDER_LABEL}
+									disabled={opening}
+									onClick={onOpenProject}
+								>
+									<FolderOpenIcon aria-hidden="true" />
+								</Button>
+								<Button
+									variant="ghost-muted"
+									size="icon-xs"
+									className="sidebar-add-project"
+									aria-label={NEW_PROJECT_LABEL}
+									title={NEW_PROJECT_LABEL}
+									disabled={opening || !onCreateProject}
+									onClick={onCreateProject}
+								>
+									<PlusIcon aria-hidden="true" />
+								</Button>
+							</>
 						}
 					>
 						<nav

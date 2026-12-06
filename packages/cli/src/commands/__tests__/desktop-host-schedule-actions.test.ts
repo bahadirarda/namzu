@@ -62,13 +62,14 @@ describe('pause and resume', () => {
 		).toEqual(['paused', 'resumed'])
 	})
 
-	it('cannot resume a job whose confirmation no longer holds, and says to confirm it in the terminal', async () => {
+	it('cannot resume a job whose confirmation no longer holds, and says to confirm it on the page first', async () => {
 		const job = confirmedJob(sb, {}, NOW)
 		await call('namzu/schedule/pause', { id: job.id })
 		hold(job.id)
 		const answer = await call('namzu/schedule/resume', { id: job.id })
 		expect(answer.ok).toBe(false)
-		expect(answer.message).toContain('namzu schedule confirm')
+		expect(answer.message).toContain('Scheduled tasks page')
+		expect(answer.message).not.toContain('namzu ')
 		expect(readJob(sb.paths, job.id)?.state).toBe('paused')
 	})
 
@@ -94,7 +95,8 @@ describe('run now', () => {
 		const job = confirmedJob(sb, {}, NOW)
 		const answer = await call('namzu/schedule/run', { id: job.id })
 		expect(answer.ok).toBe(false)
-		expect(answer.message).toContain(`namzu schedule run ${job.name}`)
+		expect(answer.message).toContain('No schedule service is answering')
+		expect(answer.message).not.toContain('namzu ')
 		expect(readHistory(sb.paths, job.id)).toEqual([])
 	})
 
@@ -105,7 +107,8 @@ describe('run now', () => {
 		hold(job.id)
 		const held = await call('namzu/schedule/run', { id: job.id })
 		expect(held.ok).toBe(false)
-		expect(held.message).toContain('namzu schedule confirm')
+		expect(held.message).toContain('Scheduled tasks page')
+		expect(held.message).not.toContain('namzu ')
 		expect(endpoint.calls).toEqual([])
 	})
 
@@ -153,7 +156,7 @@ describe('delete', () => {
 		expect(readHistory(sb.paths, job.id).at(-1)).toMatchObject({ kind: 'job', action: 'removed' })
 	})
 
-	it('leaves a job with a run in progress to the terminal', async () => {
+	it('leaves a job with a run in progress until it has finished', async () => {
 		const job = confirmedJob(sb, {}, NOW)
 		writeState(sb.paths, {
 			v: 1,
@@ -171,7 +174,8 @@ describe('delete', () => {
 		} as never)
 		const answer = await call('namzu/schedule/delete', { id: job.id })
 		expect(answer.ok).toBe(false)
-		expect(answer.message).toContain(`namzu schedule remove ${job.name}`)
+		expect(answer.message).not.toContain('namzu ')
+		expect(answer.message).toContain('Delete it once that has finished')
 		expect(existsSync(sb.paths.job(job.id))).toBe(true)
 	})
 })
@@ -234,5 +238,66 @@ describe('a decoy name', () => {
 		expect(readJob(sb.paths, decoy.id)?.state).toBe('active')
 		const resumed = await call('namzu/schedule/resume', { id: real.id })
 		expect(resumed).toMatchObject({ ok: true, state: 'active' })
+	})
+})
+
+describe('confirming from Desktop', () => {
+	const review = (id: string) =>
+		call('namzu/schedule/confirm/review', { id }) as unknown as Promise<{
+			ok: boolean
+			message: string
+			review?: string
+			token?: string
+			name?: string
+		}>
+
+	it('shows exactly what will run, then confirms it with the token it was shown', async () => {
+		const job = confirmedJob(sb, {}, NOW)
+		hold(job.id)
+		const shown = await review(job.id)
+		expect(shown.ok).toBe(true)
+		expect(shown.review).toContain('something else')
+		expect(shown.token).toMatch(/^[0-9a-f]{64}$/)
+		expect(shown.review).not.toContain('namzu ')
+		const done = await call('namzu/schedule/confirm', { id: job.id, token: shown.token })
+		expect(done).toMatchObject({ ok: true, state: 'active' })
+		const stored = readJob(sb.paths, job.id)
+		expect(stored?.confirmation?.surface).toBe('desktop')
+		expect(
+			readHistory(sb.paths, job.id).some(
+				(r) => r.kind === 'job' && r.action === 'confirmed' && r.by === 'desktop',
+			),
+		).toBe(true)
+	})
+
+	it('refuses when the task changed after it was shown', async () => {
+		const job = confirmedJob(sb, {}, NOW)
+		hold(job.id)
+		const shown = await review(job.id)
+		const file = sb.paths.job(job.id)
+		const raw = JSON.parse(readFileSync(file, 'utf8'))
+		writeFileSync(file, JSON.stringify({ ...raw, prompt: 'a different prompt' }))
+		const done = await call('namzu/schedule/confirm', { id: job.id, token: shown.token })
+		expect(done.ok).toBe(false)
+		expect(done.message).toContain('changed since you looked at it')
+		expect(readJob(sb.paths, job.id)?.confirmation?.surface).not.toBe('desktop')
+	})
+
+	it('needs a token and a job id, takes nothing else, and leaves a confirmed task alone', async () => {
+		const job = confirmedJob(sb, {}, NOW)
+		await expect(call('namzu/schedule/confirm', { id: job.id })).rejects.toThrow(/Invalid/)
+		await expect(
+			call('namzu/schedule/confirm', { id: job.id, token: 'a'.repeat(64), extra: 1 }),
+		).rejects.toThrow(/Invalid/)
+		const shown = await review(job.id)
+		expect(shown).toMatchObject({ ok: false })
+		expect(shown.message).toContain('already confirmed')
+	})
+
+	it('a Pal host does not confirm', async () => {
+		const job = confirmedJob(sb, {}, NOW)
+		hold(job.id)
+		pal = true
+		await expect(review(job.id)).rejects.toThrow(/Pals/)
 	})
 })

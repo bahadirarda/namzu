@@ -163,3 +163,31 @@ describe('present_file', () => {
 		expect(PresentFileTool.description).toContain('scratch folder')
 	})
 })
+
+describe('present_file input shapes', () => {
+	const parse = (raw: unknown) => PresentFileTool.inputSchema.safeParse(raw)
+
+	it('reads a single path as a one-file list', () => {
+		const r = parse({ path: 'a.md' })
+		expect(r.success && r.data.paths).toEqual(['a.md'])
+	})
+
+	it('reads a JSON list written as text', () => {
+		const r = parse({ paths: '["a.md","b.md"]', caption: 'x' })
+		expect(r.success && r.data).toEqual({ paths: ['a.md', 'b.md'], caption: 'x' })
+	})
+
+	it('reads a bare string as one path, and a broken list as that path', () => {
+		const a = parse({ paths: 'a.md' })
+		expect(a.success && a.data.paths).toEqual(['a.md'])
+		const b = parse({ path: '[draft].md' })
+		expect(b.success && b.data.paths).toEqual(['[draft].md'])
+	})
+
+	it('keeps the limit and the real list form', () => {
+		expect(parse({ paths: ['a.md'] }).success).toBe(true)
+		expect(parse({ paths: Array.from({ length: 11 }, (_, i) => `f${i}`) }).success).toBe(false)
+		expect(parse({ paths: '[]' }).success).toBe(false)
+		expect(parse({}).success).toBe(false)
+	})
+})

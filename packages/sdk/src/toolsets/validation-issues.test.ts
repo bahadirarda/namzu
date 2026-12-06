@@ -53,3 +53,20 @@ describe('validation issues as plain sentences', () => {
 		)
 	})
 })
+
+describe('wrong shape and too many entries', () => {
+	const schema = z.object({ paths: z.array(z.string()).max(2), note: z.string().max(3) })
+	it('says what shape a list field expects, with an example', () => {
+		const text = render(schema, { paths: 'a, b', note: 'x' })
+		expect(text).toContain('"paths" must be an array (a JSON list such as ["a", "b"]')
+		expect(text).toContain('not a string')
+	})
+	it('says too many entries, not too large', () => {
+		expect(render(schema, { paths: ['a', 'b', 'c'], note: 'x' })).toBe(
+			'"paths" is a list with too many entries; send at most 2 entries',
+		)
+		expect(render(schema, { paths: [], note: 'long!' })).toBe(
+			'"note" is too long; send at most 3 characters',
+		)
+	})
+})

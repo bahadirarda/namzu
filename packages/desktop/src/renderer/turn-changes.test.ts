@@ -7,8 +7,6 @@ import type { ChatMessage } from '../shared/protocol.js'
 import { ChangesPanel } from './changes-panel.js'
 import { Transcript } from './transcript.js'
 import { turnChanges } from './turn-changes.js'
-import { TurnResultLine } from './turn-result-line.js'
-import { turnResultModel } from './turn-result-model.js'
 
 const diff = (path: string, before: string, after: string) => ({
 	kind: 'diff' as const,
@@ -124,47 +122,11 @@ describe('per-reply edit summary', () => {
 		])
 	})
 
-	const line = (turn: number) => {
-		const changes = turnChanges(thread).get(turn)
-		const model = turnResultModel({ reason: 'end_turn', durationMs: 3000, changes })
-		if (!changes || !model) throw new Error('no result line')
-		return renderToStaticMarkup(
-			createElement(TurnResultLine, { model, changes, onOpen: () => {}, onOpenFile: () => {} }),
-		)
-	}
-
-	it('says how the turn ended, its size, and opens the changes from the whole row', () => {
-		const html = line(1)
-		expect(html).toContain('Done in 3s')
-		expect(html).toContain('1 file')
-		expect(html).toContain('aria-label="Done in 3s, 1 file changed, ')
-		expect(html).toContain('. Open changes"')
-		expect(html).toContain('aria-label="More about this reply"')
-		// The line names View changes; with no undo offered it names no Undo.
-		expect(html).toContain('data-turn-action="view-changes"')
-		expect(html).not.toContain('data-turn-action="undo"')
-		expect(html).not.toContain('data-undo=')
-	})
-
-	it('counts several files in one line instead of a list to expand', () => {
-		const html = line(2)
-		expect(html).toContain('2 files')
-		expect(html).not.toContain('aria-expanded')
-		expect(html).not.toContain('turn-changes-files')
-	})
-
-	it('places the line after its own reply and never in a turn without edits', () => {
-		const html = renderToStaticMarkup(
-			createElement(Transcript, { thread, onOpenTurnChanges: () => {} }),
-		)
-		expect(html.match(/data-turn-result="/g)).toHaveLength(2)
-		expect(html.indexOf('first reply')).toBeLessThan(html.indexOf('data-turn-result="1"'))
-		expect(html.indexOf('data-turn-result="1"')).toBeLessThan(html.indexOf('second reply'))
-		expect(html.indexOf('second reply')).toBeLessThan(html.indexOf('data-turn-result="2"'))
-		expect(html.indexOf('data-turn-result="2"')).toBeLessThan(html.indexOf('third reply'))
-		expect(renderToStaticMarkup(createElement(Transcript, { thread }))).not.toContain(
-			'data-turn-result',
-		)
+	it('draws no result line under a reply, with or without the pane to open', () => {
+		for (const props of [{ onOpenTurnChanges: () => {} }, {}])
+			expect(renderToStaticMarkup(createElement(Transcript, { thread, ...props }))).not.toContain(
+				'data-turn-result',
+			)
 	})
 
 	it('stacks every changed file and has no switch between this reply and all changes', () => {

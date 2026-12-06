@@ -71,7 +71,7 @@ export function replacedModelNotice(
 	providers: ProviderView,
 	draftChoice: ModelChoice | undefined,
 	shown: ModelChoice,
-): { text: string; signIn: boolean } | undefined {
+): { text: string; signIn: boolean; key: string; own: boolean } | undefined {
 	const goneId =
 		providers.selected?.replaced?.id ??
 		(choiceGone(providers, draftChoice) ? draftChoice?.provider : undefined)
@@ -82,9 +82,13 @@ export function replacedModelNotice(
 	const now = shown.label || shown.model
 	return {
 		text: now
-			? `${name} needs signing in again on this computer, so this conversation uses ${now}.`
-			: `${name} needs signing in again on this computer.`,
+			? `Switched to ${now}. ${name} needs signing in again.`
+			: `${name} needs signing in again.`,
 		signIn: true,
+		// What a dismissal is remembered under: the replaced service and why (its sign-in).
+		key: `${goneId}|sign-in`,
+		// The conversation itself is on the missing service, not only the saved default.
+		own: choiceGone(providers, draftChoice),
 	}
 }
 
@@ -353,6 +357,20 @@ export function effortLabel(effort: ReasoningEffort): string {
 		xhigh: 'Extra High',
 		max: 'Max',
 		ultra: 'Ultra',
+	}[effort]
+}
+
+/** The level's short form, for a footer with no room for the full word; the full word stays in the accessible name. */
+export function effortShortLabel(effort: ReasoningEffort): string {
+	return {
+		none: 'Off',
+		minimal: 'Min',
+		low: 'Lo',
+		medium: 'Med',
+		high: 'Hi',
+		xhigh: 'XHi',
+		max: 'Max',
+		ultra: 'Ult',
 	}[effort]
 }
 

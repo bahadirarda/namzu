@@ -1,0 +1,47 @@
+.reply-undo {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	border-bottom: 1px solid var(--border);
+	padding: 4px 8px;
+}
+.reply-undo-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 32px;
+	min-width: 0;
+	font-size: var(--text-small);
+}
+.reply-undo-name {
+	flex: none;
+	font-weight: 500;
+}
+.reply-undo-size,
+.reply-undo-note {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.reply-undo-actions {
+	display: flex;
+	flex: none;
+	gap: 4px;
+	margin-inline-start: auto;
+}
+.reply-undo-action {
+	border-radius: var(--radius-control);
+	padding: 2px 8px;
+	font-size: var(--text-small);
+}
+.reply-undo-action:hover {
+	background: var(--accent);
+}
+.reply-undo-action:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring);
+}

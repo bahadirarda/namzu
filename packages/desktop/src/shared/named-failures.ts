@@ -25,7 +25,7 @@ export const NAMED_FAILURE_SENTENCES: Record<NamedFailureReason, string> = {
 	'provider-not-configured':
 		'This model is not set up yet. Open the model list to set it up, or choose another model.',
 	'provider-sign-in-expired':
-		'Your Claude sign-in on this computer has expired. Sign in to Claude again in Settings, under Models, or choose another model.',
+		'Your Claude sign-in on this computer has expired. Sign in to Claude again, or choose another model.',
 	'provider-sign-in-unreadable':
 		'Your sign-in could not be read right now. Choose Retry setup, or sign in again.',
 	'provider-setup-unavailable':

@@ -271,11 +271,12 @@ test("the detail page: runs, history, instructions and the details column", { sk
 		await size(world, 900, 900);
 		await clean(world, "detail 900");
 		await shoot(world, "detail", 900, 900);
-		// A held task's page says to confirm it in the terminal.
+		// A held task's page asks for the confirmation in the app, never with a command.
 		await page.getByRole("button", { name: "Scheduled tasks", exact: true }).click();
 		await page.getByRole("button", { name: "Open quarterly-invoice-sweep" }).click();
-		await expect(page.getByText("namzu schedule confirm quarterly-invoice-sweep")).toBeVisible({ timeout: T });
-		await expect(page.locator("[data-schedule-run-why]")).toContainText("Confirm this task in the terminal first.");
+		await expect(page.getByRole("button", { name: "Review and confirm" })).toBeVisible({ timeout: T });
+		await expect(page.getByText("namzu schedule confirm")).toHaveCount(0);
+		await expect(page.locator("[data-schedule-run-why]")).toContainText("Confirm this task first.");
 		await expect(page.locator("[data-schedule-page] .schedule-run-label")).toBeVisible();
 		await shoot(world, "detail-held", 1440, 960);
 		failed = false;
@@ -321,7 +322,7 @@ test("pause, resume and delete go through the engine's own rules", { skip: PHASE
 	}
 });
 
-test("edit, Set up manually and the templates show the terminal text, and say it is for now", { skip: PHASE === "before", timeout: 600000 }, async () => {
+test("edit, New task and the templates open a conversation with Namzu and show no terminal text", { skip: PHASE === "before", timeout: 600000 }, async () => {
 	const world = await createWorld(worldOpts());
 	let failed = true;
 	try {
@@ -331,27 +332,15 @@ test("edit, Set up manually and the templates show the terminal text, and say it
 		const page = world.page;
 		await expect(page.locator("li.schedule-card")).toHaveCount(5, { timeout: T });
 		await cardOf(world, "morning-pr-digest").getByRole("button", { name: "Edit morning-pr-digest" }).click();
-		const dialog = page.getByRole("dialog");
-		await expect(dialog.getByText("namzu schedule edit morning-pr-digest")).toBeVisible();
-		await expect(dialog.getByText(/comes in a later version/)).toBeVisible();
-		await shoot(world, "edit-terminal", 1440, 960);
-		await dialog.getByRole("button", { name: "Done" }).click();
-		await page.getByRole("button", { name: "New task" }).click();
-		await shoot(world, "new-task-menu", 1440, 960);
-		await page.getByRole("menuitem", { name: "Set up manually" }).click();
-		await expect(page.getByRole("dialog").getByText(/namzu schedule add/)).toBeVisible();
-		await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
-		await page.getByRole("tab", { name: "Templates" }).click();
-		await expect(page.locator("ul.schedule-templates li")).toHaveCount(6);
-		await page.getByRole("button", { name: /Daily briefing/ }).click();
-		await expect(page.getByRole("dialog").getByText(/--when "0 8 \* \* 1-5"/)).toBeVisible();
+		await expect(page.getByRole("heading", { name: "Scheduled tasks" })).toBeHidden({ timeout: T });
+		await expect(page.getByText("namzu schedule edit")).toHaveCount(0);
 		failed = false;
 	} finally {
 		await dispose(world, { failed });
 	}
 });
 
-test("the empty state: stopwatch, Set up manually, six templates, the New task menu", { skip: PHASE === "before", timeout: 600000 }, async () => {
+test("the empty state: stopwatch, Create with Namzu, six templates, the New task button", { skip: PHASE === "before", timeout: 600000 }, async () => {
 	const world = await createWorld(emptyOpts());
 	let failed = true;
 	try {
@@ -360,19 +349,15 @@ test("the empty state: stopwatch, Set up manually, six templates, the New task m
 		await open(world);
 		const page = world.page;
 		await expect(page.getByText("No scheduled tasks yet.")).toBeVisible({ timeout: T });
-		await expect(page.getByRole("button", { name: "Set up manually" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "Create with Namzu" })).toBeVisible();
 		await expect(page.locator("ul.schedule-templates li")).toHaveCount(6);
 		// No task, nothing waiting: no mark on the sidebar button.
 		await expect(page.locator("[data-schedule-mark]")).toHaveCount(0);
 		await shoot(world, "empty", 1440, 960);
-		await page.getByRole("button", { name: "New task" }).click();
-		await expect(page.getByRole("menuitem", { name: "Create with Namzu" })).toBeVisible();
-		await expect(page.getByRole("menuitem", { name: "Set up manually" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "New task" })).toBeVisible();
 		await clean(world, "empty 1440");
-		await shoot(world, "empty-menu", 1440, 960);
 		await size(world, 900, 900);
-		await shoot(world, "empty-menu", 900, 900);
-		await page.keyboard.press("Escape");
+		await shoot(world, "empty", 900, 900);
 		await clean(world, "empty 900");
 		failed = false;
 	} finally {

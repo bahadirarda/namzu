@@ -114,6 +114,7 @@ import { Button } from './ui/button.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import { Textarea } from './ui/textarea.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
+import { windowDrop } from './window-drop.js'
 import './composer.css'
 import type { ThreadUsage } from '../shared/projection.js'
 import { tasksButtonText } from './background-tasks-model.js'
@@ -236,7 +237,10 @@ export function Composer({
 	slashHandlers,
 	loadProjectFiles,
 	toolServers,
+	modelMenuRequest = 0,
 }: {
+	/** Raised by one each time something outside the composer asks for the model menu to open. */
+	modelMenuRequest?: number
 	/** What the "/" list can run here; a command without a handler is not listed. */
 	slashHandlers?: SlashHandlers
 	/** Reads the project's file list for the "@" list; absent where files cannot be named. */
@@ -377,10 +381,27 @@ export function Composer({
 	const commandShortcuts = useCommandShortcuts()
 	const [trayPresent, trayDone] = usePresence(trayWanted, sessionId)
 	const approvalDisabled = !connected || !toolsAvailable || draftDisabled || harnessBusy
-	const [dragging, setDragging] = useState(false)
-	const dragDepth = useRef(0)
-	const importDisabled =
-		sending || attachmentsBusy || draftDisabled || !connected || !attachmentsSupported
+	// Files arriving while an earlier add is still being prepared wait their turn; they are not refused.
+	const importDisabled = sending || draftDisabled || !connected || !attachmentsSupported
+	const dropBlocked = !connected
+		? 'Namzu is not connected yet.'
+		: !attachmentsSupported
+			? UNSUPPORTED_ATTACHMENTS_HINT
+			: sending
+				? 'Wait for the message to finish sending.'
+				: draftDisabled
+					? 'Files can’t be added to this conversation right now.'
+					: undefined
+	const addFilesRef = useRef(onAddFiles)
+	addFilesRef.current = onAddFiles
+	// The whole window takes the drop; this box is where the files land. One composer takes it, never Pal's.
+	useEffect(() => {
+		if (compact) return
+		return windowDrop.register({
+			blocked: dropBlocked,
+			onFiles: (files) => addFilesRef.current(files),
+		})
+	}, [compact, dropBlocked])
 	// Removal stays possible on engines that cannot take attachments, so a draft is never stranded.
 	const removeDisabled = sending || attachmentsBusy || draftDisabled || !connected
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
@@ -414,6 +435,12 @@ export function Composer({
 	const [dismissed, setDismissed] = useState<string | null>(null)
 	const [highlight, setHighlight] = useState({ key: '', index: 0 })
 	const [modelRequest, setModelRequest] = useState(0)
+	const seenMenuRequest = useRef(modelMenuRequest)
+	useEffect(() => {
+		if (seenMenuRequest.current === modelMenuRequest) return
+		seenMenuRequest.current = modelMenuRequest
+		setModelRequest((count) => count + 1)
+	}, [modelMenuRequest])
 	const [permissionRequest, setPermissionRequest] = useState(0)
 	const [, setViewport] = useState(0)
 	const hostRef = useRef<HTMLElement | null>(null)
@@ -1104,28 +1131,6 @@ export function Composer({
 					)}
 					<ComposerSurface.Shell
 						className={compact ? 'pal-composer-shell' : 'normal-composer-shell'}
-						onDragEnter={(event) => {
-							if (!event.dataTransfer.types.includes('Files')) return
-							event.preventDefault()
-							dragDepth.current += 1
-							if (!importDisabled) setDragging(true)
-						}}
-						onDragOver={(event) => {
-							if (!event.dataTransfer.types.includes('Files')) return
-							event.preventDefault()
-							event.dataTransfer.dropEffect = importDisabled ? 'none' : 'copy'
-						}}
-						onDragLeave={() => {
-							dragDepth.current = Math.max(0, dragDepth.current - 1)
-							if (!dragDepth.current) setDragging(false)
-						}}
-						onDrop={(event) => {
-							if (!event.dataTransfer.types.includes('Files')) return
-							event.preventDefault()
-							dragDepth.current = 0
-							setDragging(false)
-							if (!importDisabled) onAddFiles(Array.from(event.dataTransfer.files))
-						}}
 					>
 						<ComposerSurface.Host>
 							<ComposerSurface.Main className={waiting ? 'composer-waiting' : undefined}>
@@ -1167,6 +1172,7 @@ export function Composer({
 										<div className="pb-3">
 											<AttachmentList
 												attachments={attachments}
+												layout="tray"
 												disabled={removeDisabled}
 												fallbackFocus={inputRef}
 												onRemove={onRemoveAttachment}
@@ -1194,12 +1200,6 @@ export function Composer({
 									)}
 									{attachmentsBusy && (
 										<output className="pb-2 text-xs text-muted-foreground">Adding files…</output>
-									)}
-									{dragging && (
-										<div className="composer-drop-target" aria-hidden="true">
-											<PaperclipIcon />
-											<span>Drop files to attach</span>
-										</div>
 									)}
 									{blockedNotice && (
 										<output className="block pb-2 text-xs text-muted-foreground">

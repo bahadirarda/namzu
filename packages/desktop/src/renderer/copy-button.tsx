@@ -1,6 +1,7 @@
 import { Check, Copy, LoaderCircle, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { copyTextPayload } from '../shared/clipboard-text.js'
+import { copyReplyText } from './copy-rich.js'
 import { cn } from './lib/utils.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
@@ -62,12 +63,15 @@ export function CopyButton({
 	label = 'Copy reply',
 	description,
 	className,
-	writeText = copyPlainText,
+	markdown = false,
+	writeText = markdown ? copyReplyText : copyPlainText,
 }: {
 	text: string
 	label?: string
 	description?: string
 	className?: string
+	/** The text is a reply's Markdown source: copy it rendered (HTML plus plain text), never as source. */
+	markdown?: boolean
 	/** An explicit writer seam for isolated rendering; native uses its owned bridge. */
 	writeText?: (text: string) => Promise<void>
 }) {

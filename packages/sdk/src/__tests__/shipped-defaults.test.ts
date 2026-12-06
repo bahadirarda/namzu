@@ -85,7 +85,7 @@ describe('a turn cannot be killed by one bad response', () => {
 
 describe('a turn cannot blow its own context', () => {
 	it('bounds the accumulated inline image and document request payload', () => {
-		expect(DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES).toBe(24 * 1024 * 1024)
+		expect(DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES).toBe(64 * 1024 * 1024)
 	})
 
 	it('tool output is capped, and the cap is a fraction of a small window', () => {

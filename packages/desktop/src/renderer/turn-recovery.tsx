@@ -1,9 +1,9 @@
-import { useId, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import type { ChatMessage, DesktopTurnRetry } from '../shared/protocol.js'
 import type { FailureAction, FriendlyFailure } from './friendly-errors.js'
-import { MessageActions } from './message-actions.js'
+import { ArrowRightIcon, InfoIcon, SettingsIcon } from './icons.js'
+import { MessageActionButton, MessageActions } from './message-actions.js'
 import { MessageTime } from './message.js'
-import { Button } from './ui/button.js'
 import './turn-recovery.css'
 
 type OtherAction = Exclude<FailureAction, 'try-again'>
@@ -11,6 +11,16 @@ type OtherAction = Exclude<FailureAction, 'try-again'>
 const ACTION_LABEL: Record<OtherAction, string> = {
 	settings: 'Open model settings',
 	continue: 'Continue without this reply',
+}
+
+const ACTION_HINT: Record<OtherAction, string> = {
+	settings: 'Opens the settings for the model that stopped.',
+	continue: 'Keeps the conversation going without this reply.',
+}
+
+const ACTION_ICON: Record<OtherAction, ReactNode> = {
+	settings: <SettingsIcon aria-hidden="true" />,
+	continue: <ArrowRightIcon aria-hidden="true" />,
 }
 
 /** The actions a set of failures offers, once each, with Retry only where it can really run. */
@@ -45,7 +55,7 @@ export function recoveryKey(conversationId: string, failures: readonly FriendlyF
  */
 export function TurnRecovery({
 	retry,
-	failures = [],
+	failures: failuresIn = [],
 	disabled,
 	model,
 	time,
@@ -69,7 +79,14 @@ export function TurnRecovery({
 	const [open, setOpen] = useState(false)
 	const detailsId = useId()
 	const canRetry = Boolean(retry && onRetry)
+	let failures = failuresIn
 	if (failures.length === 0 && !canRetry) return null
+	// With nothing to repeat, the card must not say the message is saved or tell the person to try again.
+	if (!canRetry && !retrySavedMessage)
+		failures = failures.map((failure) => ({
+			...failure,
+			text: failure.text.replace(/\s*Your message is saved\.?/i, '').trim(),
+		}))
 	const actions = recoveryActions(failures, canRetry || !!retrySavedMessage)
 	const others = actions.filter((action): action is OtherAction => action !== 'try-again')
 	const details = failures.map((failure) => failure.details).filter(Boolean)
@@ -101,7 +118,9 @@ export function TurnRecovery({
 			)}
 			<MessageActions
 				className="message-actions-wrap"
+				retryFirst
 				text={copyText}
+				markdown={false}
 				copyLabel="Copy"
 				lead={
 					time ? (
@@ -114,33 +133,30 @@ export function TurnRecovery({
 				retryText={retrySavedMessage && actions.includes('try-again') ? 'Try again' : undefined}
 				retryUnavailable={retrySavedMessage ? retryUnavailable : undefined}
 				retryLabel={retryLabel}
-				showRetryLabel={networkFailure}
 				retryTooltip={retryLabel}
 				retryDisabled={disabled}
 				after={
 					<>
 						{others.map((action) => (
-							<Button
+							<MessageActionButton
 								key={action}
-								size="xs"
-								variant="ghost-muted"
-								className="message-actions-text"
+								label={ACTION_LABEL[action]}
+								description={ACTION_HINT[action]}
 								onClick={() => onAction?.(action)}
 							>
-								{ACTION_LABEL[action]}
-							</Button>
+								{ACTION_ICON[action]}
+							</MessageActionButton>
 						))}
 						{details.length > 0 && (
-							<Button
-								size="xs"
-								variant="ghost-muted"
-								className="message-actions-text"
-								aria-expanded={open}
-								aria-controls={detailsId}
+							<MessageActionButton
+								label="Details"
+								description="Shows what the engine reported."
+								expanded={open}
+								controls={detailsId}
 								onClick={() => setOpen((value) => !value)}
 							>
-								Details
-							</Button>
+								<InfoIcon aria-hidden="true" />
+							</MessageActionButton>
 						)}
 					</>
 				}

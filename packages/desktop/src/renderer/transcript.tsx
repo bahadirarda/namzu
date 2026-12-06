@@ -18,7 +18,12 @@ import {
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
-import { describeFailure, providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
+import {
+	describeFailure,
+	providerWaitAnnouncement,
+	providerWaitText,
+	withoutSavedClaim,
+} from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs, useTurnOutputCards } from './output-card.js'
@@ -26,12 +31,13 @@ import { PalMessageReceipts } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
 import { PlanBox, PlanRow, PlanTouched } from './plan-row-view.js'
-import { isTaskEntry, latestPlanTurn } from './plan-row.js'
+import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
+import { reportRowsBefore } from './subagent-pane-model.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
-import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
+import { SubagentReportRow, ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
 	actionRunKind,
 	actionRunLabel,
@@ -46,7 +52,6 @@ import {
 	terminalNotice,
 	toolGroupLabel,
 	transcriptTurns,
-	turnDurationMs,
 	turnNotice,
 	workBlockOpen,
 } from './transcript-layout.js'
@@ -67,14 +72,11 @@ import {
 	useTranscriptPhaseMotion,
 } from './transcript-motion.js'
 import { attentionFlags, turnAttention } from './turn-attention.js'
-import { type TurnChanges, turnChanges, turnUndo } from './turn-changes.js'
+import { turnChanges } from './turn-changes.js'
 import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-line.js'
 import { TurnRecovery } from './turn-recovery.js'
-import { TurnResultLine } from './turn-result-line.js'
-import { turnResultModel } from './turn-result-model.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
-import type { UndoCardView } from './undo-model.js'
 import { type WorkDisclosureChoices, workDisclosureKey } from './workspace-presentation.js'
 import './transcript-motion.css'
 import './transcript-rhythm.css'
@@ -146,7 +148,7 @@ function Entry({
 	return message?.text.trim() || message?.attachments?.length ? (
 		<Message
 			from={message.role}
-			className={`message ${message.role}${message.phase === 'commentary' ? ' commentary' : ''}`}
+			className={`message ${message.role}${message.phase === 'commentary' ? ' commentary' : ''}${message.unsent ? ' unsent' : ''}`}
 			role={message.phase === 'commentary' ? 'group' : undefined}
 			aria-label={message.phase === 'commentary' ? 'Progress update' : undefined}
 			title={
@@ -178,7 +180,13 @@ function Entry({
 					<AttachmentList attachments={message.attachments} />
 				</div>
 			)}
-			{!footerBelow && (
+			{message.unsent && (
+				<div className="unsent-row">
+					<span className="unsent-mark">Not sent</span>
+					{action}
+				</div>
+			)}
+			{!footerBelow && !message.unsent && (
 				<MessageFooter
 					time={quiet || !showTime ? undefined : message.time}
 					direction={timeRoleOf(message.role)}
@@ -241,7 +249,7 @@ function FoldChevron() {
 }
 
 /** Four square dots in two rows of two, lit in turn; still while the turn waits on the person. */
-function WorkMark({ state, className }: { state?: string; className?: string }) {
+export function WorkMark({ state, className }: { state?: string; className?: string }) {
 	return (
 		<span
 			className={className ? `working-mark ${className}` : 'working-mark'}
@@ -387,7 +395,10 @@ function ActivityEntries({
 		entries.filter(
 			(entry) =>
 				!(entry.kind === 'reasoning' && entry.id === hiddenReasoningId) &&
-				(entry.kind !== 'tool' || (Boolean(thread.tools[entry.id]) && !isTaskEntry(thread, entry))),
+				(entry.kind !== 'tool' ||
+					(Boolean(thread.tools[entry.id]) &&
+						!isTaskEntry(thread, entry) &&
+						!isToolLoadEntry(thread, entry))),
 		),
 	)
 	return parts.map((part, index) => {
@@ -424,7 +435,8 @@ function ActivityEntries({
 
 function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boolean {
 	return entries.some((entry) => {
-		if (entry.kind === 'tool') return Boolean(thread.tools[entry.id])
+		if (entry.kind === 'tool')
+			return Boolean(thread.tools[entry.id]) && !isToolLoadEntry(thread, entry)
 		if (entry.kind === 'reasoning') return Boolean(thread.reasoning[entry.id]?.text.trim())
 		const message = thread.messages[entry.index]
 		return Boolean(message?.text.trim() || message?.attachments?.length)
@@ -810,59 +822,6 @@ function shallowEqual(a: object | undefined, b: object | undefined): boolean {
 }
 
 /**
- * What a finished turn ends with: the result line when it changed files or its record names a
- * failing check, otherwise the record's own sentence if it has one, otherwise nothing.
- */
-function TurnFoot({
-	thread,
-	turn,
-	changes,
-	onOpen,
-	onOpenFile,
-	onCopy,
-	undo,
-	onUndo,
-	onRedo,
-}: {
-	thread: ThreadState
-	turn: number
-	changes?: TurnChanges
-	onOpen?: (path?: string) => void
-	onOpenFile?: (path: string) => void
-	onCopy?: (text: string) => void
-	undo?: UndoCardView
-	onUndo?: () => void
-	onRedo?: () => void
-}) {
-	const outcome = visibleOutcome(thread, turn)
-	const timing = thread.turns[turn]
-	const model = turnResultModel({
-		reason:
-			timing?.reason ??
-			timing?.stopReason ??
-			(turn === thread.turn ? thread.stopReason : undefined),
-		failed: turn === thread.turn && Boolean(thread.error),
-		durationMs: turnDurationMs(thread, turn),
-		changes,
-		outcome,
-		undo,
-	})
-	if (!model) return <TurnOutcomeLine outcome={outcome} />
-	return (
-		<TurnResultLine
-			model={model}
-			changes={changes}
-			onOpen={onOpen}
-			onOpenFile={onOpenFile}
-			undo={undo}
-			onUndo={onUndo}
-			onRedo={onRedo}
-			onCopy={onCopy}
-		/>
-	)
-}
-
-/**
  * A turn that is not being written redraws only when its own rows' data changes, so a streamed
  * delta in the last turn no longer reconciles every earlier turn.
  */
@@ -881,14 +840,10 @@ const TurnGroupView = memo(function TurnGroupView({
 	animate,
 	now,
 	workDisclosures,
-	undoKept,
 	onWorkDisclosureChange,
 	onOpenTurnChanges,
 	onOpenChangedFile,
 	onOpenPalInbox,
-	onUndoTurn,
-	onRedoTurn,
-	onCopySummary,
 	projectRoot,
 	planTurn,
 	onOpenTasks,
@@ -916,10 +871,15 @@ const TurnGroupView = memo(function TurnGroupView({
 		],
 	)
 	const turn = thread.turns[group.turn]
-	const failure =
+	// A turn whose message the engine never received has no saved reply to try again.
+	const unsentTurn = group.segments.some((segment) =>
+		segment.user.some((entry) => entry.kind === 'message' && thread.messages[entry.index]?.unsent),
+	)
+	const described =
 		!live && !clockShownBelow && (turn?.error || turn?.stopReason === 'error')
 			? describeFailure(turn.error || unfinishedReply)
 			: undefined
+	const failure = described && unsentTurn ? withoutSavedClaim(described) : described
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
 	const answerText = group.segments
@@ -930,6 +890,7 @@ const TurnGroupView = memo(function TurnGroupView({
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them.
 	const footerBelow = !live && outputs.cards.length > 0 && clock !== undefined
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
+	const reports = reportRowsBefore(thread, group, delegation?.live)
 	const clockMessage =
 		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
 	return (
@@ -1009,6 +970,17 @@ const TurnGroupView = memo(function TurnGroupView({
 									{entryKey(entry) in separators && (
 										<DateSeparator at={separators[entryKey(entry)] as number} />
 									)}
+									{entry.kind === 'message' &&
+										delegation &&
+										reports
+											.get(entry.index)
+											?.map((report) => (
+												<SubagentReportRow
+													key={`report:${report.child}`}
+													title={report.title}
+													open={() => delegation.open(report.child, report.title)}
+												/>
+											))}
 									<Entry
 										entry={entry}
 										thread={thread}
@@ -1044,17 +1016,7 @@ const TurnGroupView = memo(function TurnGroupView({
 							</MessageFooter>
 						</Message>
 					)}
-					{!live && (
-						<TurnFoot
-							thread={thread}
-							turn={group.turn}
-							changes={onOpenTurnChanges ? changes : undefined}
-							onOpen={actionsValue.onOpenTurnChanges}
-							onOpenFile={onOpenChangedFile}
-							onCopy={onCopySummary}
-							{...turnUndo(thread, group.turn, onUndoTurn, undoKept, onRedoTurn)}
-						/>
-					)}
+					{!live && <TurnOutcomeLine outcome={visibleOutcome(thread, group.turn)} />}
 					{failure && (
 						<TurnRecovery
 							failures={[{ ...failure, actions: retry ? ['try-again'] : [] }]}
@@ -1116,6 +1078,7 @@ export function Transcript({
 	animate = false,
 	renderMessageAction,
 	renderPromptAction,
+	renderUnsentAction,
 	workDisclosures,
 	onWorkDisclosureChange,
 	onOpenTurnChanges,
@@ -1142,6 +1105,8 @@ export function Transcript({
 	animate?: boolean
 	renderMessageAction?: (message: ChatMessage, key: string) => ReactNode
 	renderPromptAction?: (message: ChatMessage, userOrdinal: number) => ReactNode
+	/** The action under a message the engine never received (Send again). */
+	renderUnsentAction?: (message: ChatMessage) => ReactNode
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 	/** Receipt ids of the edits one reply made; without it no per-reply edit card shows. */
@@ -1270,7 +1235,8 @@ export function Transcript({
 	const promptOrdinals = new Map<ChatMessage, number>()
 	if (renderPromptAction)
 		for (const message of thread.messages)
-			if (message.role === 'user') promptOrdinals.set(message, promptOrdinals.size)
+			if (message.role === 'user' && !message.unsent)
+				promptOrdinals.set(message, promptOrdinals.size)
 	return (
 		<div className="normal-transcript" ref={ref}>
 			{thread.historyWorkPartial && (
@@ -1286,6 +1252,10 @@ export function Transcript({
 				])) {
 					const at = separators.get(entryKey(entry))
 					if (at !== undefined) groupSeparators[entryKey(entry)] = at
+					if (renderUnsentAction && entry.kind === 'message') {
+						const unsent = thread.messages[entry.index]
+						if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
+					}
 					if (renderPromptAction && entry.kind === 'message') {
 						const message = thread.messages[entry.index]
 						const ordinal = message && promptOrdinals.get(message)
@@ -1356,6 +1326,11 @@ export function Transcript({
 				visuallyHidden={visuallyHidden}
 				showElapsed={!hasLiveActivity}
 			/>
+			{thread.mediaNotice && (
+				<output className="notice" data-media-notice>
+					{thread.mediaNotice}
+				</output>
+			)}
 			{notice && <p className="notice">{notice}</p>}
 			{notice && closedWhileRunning && (
 				<div className="stopped-continue">

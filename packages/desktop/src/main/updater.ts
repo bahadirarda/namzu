@@ -80,6 +80,9 @@ export function feedHasNoRelease(error: unknown): boolean {
 	)
 }
 
+/** Shown when the feed file answered 404: the check did not happen, which is not the same as being current. */
+export const feedUnreachable = "Couldn't reach the update feed. Try again later."
+
 /** The slice of electron-updater's `AppUpdater` this controller drives. */
 export interface AutoUpdaterLike {
 	autoDownload: boolean
@@ -167,6 +170,8 @@ export interface UpdateControllerOptions {
 	/** False in an unpackaged app that has no feed: nothing is checked and nothing is shown. */
 	enabled: boolean
 	feed?: UpdateFeed
+	/** A feed that may legitimately have no release yet (a named test feed): a missing feed file there means current. */
+	feedMayHoldNoRelease?: boolean
 	/** Facts the main process owns: turns, permissions, background work. */
 	mainBlockers: () => UpdateBlocker[]
 	/** Our own graceful shutdown. It runs completely before the installer starts. */
@@ -696,10 +701,16 @@ export class UpdateController {
 		}
 		this.options.record('update_failed', { stage: status, error })
 		// No release published yet is not a failure: stay current, only the diagnostic remains.
-		if (status === 'checking' || status === 'idle') {
+		if (status === 'checking' || status === 'idle' || status === 'error') {
 			if (feedHasNoRelease(error)) {
-				this.checked()
-				this.set({ status: 'idle' })
+				if (this.options.feedMayHoldNoRelease && status !== 'error') {
+					this.checked()
+					this.set({ status: 'idle' })
+					return
+				}
+				// A published build always has a feed file; a 404 is a feed that could not be read
+				// (for instance while a release is being replaced), so the check did not happen.
+				this.set({ status: 'error', message: feedUnreachable })
 				return
 			}
 		}

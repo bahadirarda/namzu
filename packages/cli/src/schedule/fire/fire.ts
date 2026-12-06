@@ -51,6 +51,7 @@ import {
 import { resolveTrustedProjectContext } from '../../config/trusted-project-context.js'
 import { sanitizeLine, summaryOf } from '../../integrations/notifications/desktop/sanitize.js'
 import type { Preferences, ProviderId } from '../../integrations/providers/index.js'
+import { wslDistroOfPath } from '../../integrations/providers/wsl-credentials.js'
 import {
 	closeSessions,
 	openSessions,
@@ -163,6 +164,13 @@ export function parseFireArgs(argv: readonly string[]): FireArgs | { error: stri
 	}
 }
 
+/** A sign-in inside a WSL distribution is named by the distribution, not by its home folder. */
+function shownPath(path: string | undefined): string {
+	if (!path) return ''
+	const distro = wslDistroOfPath(path)
+	return distro ? `in WSL ${distro}` : path
+}
+
 /** Where a credential came from, in words, and whether it is another program's. */
 function credentialSource(source: {
 	kind: string
@@ -180,11 +188,11 @@ function credentialSource(source: {
 			}
 		case 'claude-file':
 			return {
-				text: `Claude Code’s sign-in (${source.path ?? ''})`,
+				text: `Claude Code’s sign-in (${shownPath(source.path)})`,
 				borrowed: true,
 			}
 		case 'codex-file':
-			return { text: `Codex’s sign-in (${source.path ?? ''})`, borrowed: true }
+			return { text: `Codex’s sign-in (${shownPath(source.path)})`, borrowed: true }
 		case 'gemini-file':
 			return {
 				text: `Gemini CLI’s sign-in (${source.path ?? ''})`,

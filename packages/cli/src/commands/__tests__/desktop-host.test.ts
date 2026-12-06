@@ -2561,6 +2561,69 @@ it('validates delegated work requests and checks project and child ownership', a
 	}
 })
 
+it('passes the person\u2019s message to an agent through the engine and says why it was refused', async () => {
+	const messageAgent = vi.fn(async (_id: string, _child: string, _message: string) => ({
+		kind: 'queued' as const,
+	}))
+	const owner = Object.assign(runtime(), {
+		messageAgent,
+		liveAgents: () => [
+			{
+				sessionId: undefined,
+				status: 'working',
+				toolUseId: 'call-1',
+				description: 'Summarise the folder',
+				model: 'mock-model',
+				tokens: 1200,
+				toolCalls: 2,
+				startedAt: 1000,
+			},
+		],
+	})
+	const host = createDesktopHostExtensions(owner, cwd)
+	const send = host['namzu/agents/send']!
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	const child = generateSessionId()
+	try {
+		expect(() => send({ sessionId, childSessionId: '../x', message: 'hi' })).toThrow(
+			'Invalid delegated work request',
+		)
+		expect(() => send({ sessionId, childSessionId: child, message: 'hi', cursor: 0 })).toThrow(
+			'Invalid delegated work request',
+		)
+		await expect(send({ sessionId, childSessionId: child, message: '   ' })).rejects.toThrow(
+			'1 to 16000',
+		)
+		await expect(
+			send({ sessionId, childSessionId: child, message: 'x'.repeat(16_001) }),
+		).rejects.toThrow('1 to 16000')
+		await expect(
+			send({ sessionId, childSessionId: child, message: ' look at tests too ' }),
+		).resolves.toEqual({ accepted: true, kind: 'queued' })
+		expect(messageAgent).toHaveBeenCalledWith(sessionId, child, 'look at tests too')
+		messageAgent.mockRejectedValueOnce(
+			new Error('This agent is a saved record and cannot receive messages.'),
+		)
+		await expect(send({ sessionId, childSessionId: child, message: 'hi' })).rejects.toThrow(
+			'saved record',
+		)
+		const listed = (await host['namzu/agents/list']!({ sessionId })) as {
+			live: Record<string, unknown>[]
+		}
+		expect(listed.live[0]).toMatchObject({
+			title: 'Summarise the folder',
+			model: 'mock-model',
+			tokens: 1200,
+			toolCalls: 2,
+			startedAt: 1000,
+		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('pages a cold shell result by owned turn and UTF-8 byte offset', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)

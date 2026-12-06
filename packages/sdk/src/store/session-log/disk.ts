@@ -46,6 +46,36 @@ function isErrno(error: unknown, code: string): boolean {
 	return (error as NodeJS.ErrnoException | undefined)?.code === code
 }
 
+/**
+ * Codes that mean "another process holds this file right now": an indexer, a virus scanner or a
+ * sync client on Windows (`EBUSY`, `EPERM`, `EACCES`), or the process being out of descriptors for
+ * a moment (`EMFILE`). Opening a log fails with one of them before a single byte is written, so
+ * trying again is always safe and the turn need not end over it.
+ */
+const TRANSIENT_OPEN_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENFILE'])
+
+/** Waits between tries to open a log that something else holds; about 1.5 s in all. */
+export const OPEN_RETRY_DELAYS_MS: readonly number[] = [25, 75, 200, 500, 700]
+
+const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Open a log for appending, waiting out a short hold by another process instead of failing the record. */
+export async function openForAppend(
+	file: string,
+	wait: (ms: number) => Promise<void> = sleepMs,
+): Promise<FileHandle> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await open(file, 'a+', 0o600)
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException | undefined)?.code
+			const delay = OPEN_RETRY_DELAYS_MS[attempt]
+			if (code === undefined || !TRANSIENT_OPEN_CODES.has(code) || delay === undefined) throw error
+			await wait(delay)
+		}
+	}
+}
+
 /** The bytes of one log file. */
 export class DiskLogMedium implements LogMedium {
 	constructor(readonly file: string) {}
@@ -120,7 +150,7 @@ export class DiskLogMedium implements LogMedium {
 
 	async append(bytes: Uint8Array, expectedOffset: number, sync: boolean): Promise<void> {
 		await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
-		const handle = await open(this.file, 'a+', 0o600)
+		const handle = await openForAppend(this.file)
 		try {
 			const before = (await handle.stat()).size
 			if (before !== expectedOffset) {

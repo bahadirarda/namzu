@@ -1,5 +1,5 @@
 // Projects and trust against the real Electron app, the real CLI host and the scripted model: the
-// trust and broad-folder dialogs, Start from scratch, chats without a project, removing a project
+// trust and broad-folder dialogs, the new-project screen, chats without a project, removing a project
 // and a project whose folder is gone. Pictures go to research/ux-20261009/projects-trust/.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-projects-trust.test.mjs
 import { test } from "node:test";
@@ -160,13 +160,20 @@ flow(
 	},
 );
 
-flow("Start from scratch says where the project was made and can show it", {}, async (w) => {
-	await addMenu(w, "Start from scratch");
-	const notice = w.page.getByText(/Created “New project” in /);
+// The new-project screen: type a name and create, as a person does.
+const createNamed = async (w, name) => {
+	await addMenu(w, "New project");
+	await w.page.getByLabel("Project name").fill(name);
+	await w.page.getByRole("button", { name: "Create project" }).click();
+};
+
+flow("A new project says where it was made and can show it", {}, async (w) => {
+	await createNamed(w, "Copenhagen Trip");
+	const notice = w.page.getByText(/Created “Copenhagen Trip” in /);
 	await expect(notice).toBeVisible({ timeout: T });
 	await expect(notice).toContainText("Namzu");
 	await expect(w.page.getByRole("button", { name: "Show in folder" })).toBeVisible();
-	assert.equal(existsSync(join(w.osHome, "Namzu", "New project")), true);
+	assert.equal(existsSync(join(w.osHome, "Namzu", "Copenhagen Trip")), true);
 	// An empty folder has nothing to explore or review: the starters fit it.
 	const starters = w.page.getByLabel("Ideas to get started");
 	await expect(starters).toBeVisible({ timeout: T });
@@ -175,20 +182,20 @@ flow("Start from scratch says where the project was made and can show it", {}, a
 	await expect(starters).toContainText("Describe what you want to build");
 	await expect(starters).not.toContainText("Explore this project");
 	await expect(starters).not.toContainText("Review a change");
-	await shot(w, "start-from-scratch");
+	await shot(w, "new-project-made");
 	// Rename changes the name Namzu shows, never the folder, and survives a restart.
 	const group = w.page.locator("[data-project-group]").first();
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
 	const rename = w.page.getByRole("dialog", { name: "Rename project" });
-	await expect(rename).toContainText("The folder keeps its name");
+	await expect(rename).toContainText("This folder is yours, so it keeps its name");
 	await shot(w, "rename-project");
 	await rename.getByLabel("Project name").fill("Garden plan");
 	await rename.getByRole("button", { name: "Save" }).click();
 	await expect(rename).toHaveCount(0, { timeout: T });
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden plan");
-	assert.equal(existsSync(join(w.osHome, "Namzu", "New project")), true);
+	assert.equal(existsSync(join(w.osHome, "Namzu", "Copenhagen Trip")), true);
 	await relaunch(w);
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden plan", {
 		timeout: T,
@@ -221,7 +228,7 @@ flow(
 		await expect(row).toContainText("Add new project");
 		await shot(w, "chat-sidebar");
 		await row.click();
-		await expect(w.page.getByRole("menuitem", { name: "Start from scratch" })).toBeVisible();
+		await expect(w.page.getByRole("menuitem", { name: "New project" })).toBeVisible();
 		await w.page.keyboard.press("Escape");
 	},
 );

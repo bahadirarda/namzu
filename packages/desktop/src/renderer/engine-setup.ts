@@ -1,3 +1,4 @@
+import { namedFailure } from '../shared/named-failures.js'
 import type { HarnessView } from '../shared/protocol.js'
 
 /** What a person needs to get an outside engine going: how to install it and how to sign in. */
@@ -15,7 +16,6 @@ export interface EngineSetup {
 	/** The program a terminal runs. */
 	program: string
 	install: InstallCommand[]
-	signIn: { command: string; hint: string }
 }
 
 export function setupPlatform(userAgent: string): SetupPlatform {
@@ -34,10 +34,6 @@ export function engineSetup(engine: ExternalEngine, platform: SetupPlatform): En
 			name: 'Codex',
 			program: 'codex',
 			install: [{ label: 'With npm', command: 'npm install -g @openai/codex' }],
-			signIn: {
-				command: 'codex login',
-				hint: 'Finish signing in with the external engine in your terminal.',
-			},
 		}
 	return {
 		name: 'Claude Code',
@@ -48,18 +44,12 @@ export function engineSetup(engine: ExternalEngine, platform: SetupPlatform): En
 				: { label: 'In a terminal', command: 'curl -fsSL https://claude.ai/install.sh | bash' },
 			{ label: 'Or with npm', command: 'npm install -g @anthropic-ai/claude-code' },
 		],
-		signIn: {
-			command: 'claude',
-			hint: 'The external engine asks you to sign in the first time you run it in your terminal.',
-		},
 	}
 }
 
 export interface SignInHelp {
 	engine: ExternalEngine
 	name: string
-	command: string
-	hint: string
 }
 
 /**
@@ -68,6 +58,9 @@ export interface SignInHelp {
  * own text and no sign-in advice.
  */
 export function signInHelpFor(message: string): SignInHelp | undefined {
+	// Namzu's own provider sentences (a sign-in that expired, a model not set up) are about
+	// Namzu's sign-in, never about an external engine's.
+	if (namedFailure(message)) return undefined
 	if (!/signed[- ]in|sign in|log ?in|logged in|not authenticated|authenticat/iu.test(message))
 		return undefined
 	const engine: ExternalEngine | undefined = message.toLowerCase().includes('codex')
@@ -77,5 +70,16 @@ export function signInHelpFor(message: string): SignInHelp | undefined {
 			: undefined
 	if (!engine) return undefined
 	const setup = engineSetup(engine, 'linux')
-	return { engine, name: setup.name, command: setup.signIn.command, hint: setup.signIn.hint }
+	return { engine, name: setup.name }
+}
+
+/**
+ * The sign-in advice for a conversation: only one that runs an outside engine can need that
+ * engine's own sign-in. A conversation on Namzu's own provider never shows terminal advice.
+ */
+export function signInHelpForConversation(
+	message: string,
+	externalHarness: boolean,
+): SignInHelp | undefined {
+	return externalHarness ? signInHelpFor(message) : undefined
 }

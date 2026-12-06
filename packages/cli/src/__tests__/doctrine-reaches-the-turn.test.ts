@@ -265,6 +265,7 @@ describe('the task tools', () => {
 			task_create: 'active',
 			task_update: 'active',
 			task_list: 'active',
+			todo_write: 'active',
 		})
 	})
 })

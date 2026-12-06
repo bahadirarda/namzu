@@ -27,7 +27,6 @@ const codex: EngineUpdateItem = {
 	method: 'npm-global',
 	status: 'available',
 	checkedAt: 5,
-	command: 'npm install -g @openai/codex@latest',
 	runnable: true,
 	note: 'Installed from the npm package list',
 }
@@ -56,7 +55,7 @@ const namzu: EngineUpdateItem = {
 const state = (...items: EngineUpdateItem[]): EngineUpdatesState => ({ items, checking: false })
 
 describe('a row of Settings ▸ Updates', () => {
-	it('reads installed → latest, offers Update and shows the command before it runs', () => {
+	it('reads installed → latest, offers Update, which runs in a terminal tab the person can watch', () => {
 		expect(engineRowView(codex)).toEqual({
 			title: 'Codex CLI',
 			versions: '0.154.0 → 0.162.0',
@@ -64,7 +63,6 @@ describe('a row of Settings ▸ Updates', () => {
 			tone: 'attention',
 			note: 'Installed from the npm package list',
 			action: 'update',
-			command: 'npm install -g @openai/codex@latest',
 			busy: false,
 		})
 	})
@@ -153,10 +151,10 @@ describe('a row of Settings ▸ Updates', () => {
 			'answered with an error',
 		)
 	})
-	it('shows a signed-out engine as signed out, not offline, and offers a terminal', () => {
+	it('shows a signed-out engine as signed out, not offline, and offers its sign-in', () => {
 		const unknown: EngineUpdateItem = { ...codex, status: 'unknown', latest: undefined }
 		expect(engineRowView(unknown, { signedOut: true })).toMatchObject({
-			status: 'Signed out \u2014 sign in to Codex CLI in a terminal',
+			status: 'Signed out \u2014 sign in to Codex CLI',
 			signedOut: true,
 			note: '',
 		})
@@ -196,10 +194,10 @@ describe('a row of Settings ▸ Updates', () => {
 			note: 'Close other Codex CLI windows and try again.',
 		})
 	})
-	it('offers Copy instead of a run for an install Namzu does not know', () => {
-		expect(
-			engineRowView({ ...codex, method: 'unknown', runnable: false, command: 'codex update' }),
-		).toMatchObject({ action: 'copy', command: 'codex update' })
+	it('offers no button and no command for an install Namzu does not know', () => {
+		const view = engineRowView({ ...codex, method: 'unknown', runnable: false })
+		expect(view.action).toBeUndefined()
+		expect(JSON.stringify(view)).not.toContain('install -g')
 	})
 	it('says Could not check quietly when the registry could not be reached, and Not installed for a missing program', () => {
 		expect(engineRowView({ ...codex, status: 'unknown', latest: undefined })).toMatchObject({
@@ -254,7 +252,6 @@ describe('the bundled command line when the registry knows a newer one', () => {
 	it('offers no button and names no command to run', () => {
 		const view = engineRowView(behind)
 		expect(view.action).toBeUndefined()
-		expect(view.command).toBeUndefined()
 		expect(JSON.stringify(view)).not.toMatch(/npm|install|Update\b/u)
 	})
 	it('is not an update to announce, badge or count', () => {
@@ -382,13 +379,21 @@ describe('the rows in Settings', () => {
 		// Without a place to show the output there is no link to nowhere.
 		expect(rows(controls(state(running)))).not.toContain('Show terminal output')
 	})
-	it('offers Copy and no Update for an install it does not know', () => {
+	it('offers no Update and no command for an install it does not know', () => {
 		const markup = rows(
-			controls(state({ ...codex, method: 'unknown', runnable: false, command: 'codex update' })),
+			controls(
+				state({
+					...codex,
+					method: 'unknown',
+					runnable: false,
+					note: 'Namzu can’t tell how this was installed, so it won’t run the update. Update it the way you installed it.',
+				}),
+			),
 		)
-		expect(markup).toContain('aria-label="Copy the Codex CLI update command"')
+		expect(markup).not.toContain('Copy')
 		expect(markup).not.toContain('aria-label="Update Codex CLI"')
-		expect(markup).toContain('Run: <code>codex update</code>')
+		expect(markup).not.toContain('<code>')
+		expect(markup).toContain('Update it the way you installed it')
 	})
 	it('renders nothing where the window has no engine updates', () => {
 		expect(rows(undefined)).toBe('')

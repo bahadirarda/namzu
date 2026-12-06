@@ -34,3 +34,26 @@
 	min-height: 24px;
 	margin-inline-end: 4px;
 }
+/* A button's tooltip reads in two lines: the name in bold, then one plain sentence under it. */
+.message-action-tip {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-width: 232px;
+	padding-block: 3px;
+	text-align: start;
+}
+.message-action-tip-title {
+	font-weight: var(--weight-strong);
+	line-height: 16px;
+}
+.message-action-tip-text {
+	color: var(--muted-foreground);
+	line-height: 16px;
+	text-wrap: pretty;
+}
+/* An action that cannot be used now stays in its place, dimmed, and its tooltip says why. */
+.message-actions > button[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: default;
+}

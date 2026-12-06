@@ -21,6 +21,10 @@ export interface UsageLimitsControl {
 	onBudget: (provider: string, usd: number | undefined) => void
 	/** Called when the popover opens; the host asks a vendor at most once a minute. */
 	onOpen: () => void
+	/** Settings, Usage: asks every account again now; resolves when the answer is in. */
+	onRefresh?: () => Promise<void>
+	/** Settings, Usage: opens where a sign-in is made again; absent when it cannot. */
+	onSignIn?: () => void
 	/** The clock the reset words are read against. */
 	now: () => number
 	/** Opens Settings at Usage, where every provider's limits are listed; the link is absent when it cannot. */
@@ -47,7 +51,13 @@ export function LimitRowView({
 	variant?: 'popover' | 'settings'
 }) {
 	if (row.shape === 'window') {
-		const note = [row.reset, row.state, row.asOf].filter(Boolean).join(' · ')
+		const note = [
+			variant === 'settings' ? (row.resetIn ?? row.reset) : row.reset,
+			row.state,
+			row.asOf,
+		]
+			.filter(Boolean)
+			.join(' · ')
 		return (
 			<div className="limits-row" data-row="window" data-tone={row.tone} data-variant={variant}>
 				<div className="limits-line">

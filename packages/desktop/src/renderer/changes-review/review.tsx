@@ -1,5 +1,6 @@
 import type { AcpSessionUpdate } from '@namzu/sdk'
 import {
+	type ReactNode,
 	useCallback,
 	useContext,
 	useEffect,
@@ -131,6 +132,7 @@ export function ChangesReview({
 	onOpenWorkingInEditor,
 	onShowInFolder,
 	onCopy,
+	top,
 }: {
 	tools: Record<string, Tool>
 	timeline?: ThreadState['timeline']
@@ -151,6 +153,8 @@ export function ChangesReview({
 	onOpenWorkingInEditor?: (path: string) => void
 	onShowInFolder?: (path: string) => void
 	onCopy?: (text: string, done: string) => void
+	/** Drawn above the files: the replies' Undo and Redo. */
+	top?: ReactNode
 }) {
 	const [display, setDisplayState] = useState<ChangesDisplay>(loadDisplay)
 	const setDisplay = useCallback((patch: Partial<ChangesDisplay>) => {
@@ -711,6 +715,7 @@ export function ChangesReview({
 			style={{ '--changes-list-width': `min(${display.listWidth}px, 38%)` } as React.CSSProperties}
 			onKeyDown={onKeyDown}
 		>
+			{top}
 			{empty ? (
 				<div className="changes-state" role={failed ? 'alert' : 'status'}>
 					<p className="changes-state-title">{emptyText}</p>

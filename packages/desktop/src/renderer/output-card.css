@@ -143,9 +143,9 @@ div.output-card-main {
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
-/* The actions take the state word's slot at the row's right: the word and the chevron fade out as
-   they arrive, so the row never widens or grows taller. A touch screen has no hover, so there the
-   actions stay out of the row and the card opens on a press. */
+/* The main actions (Open, Save a copy) stay in view at rest, in the card's own quiet colours, and take
+   the state word's slot at the row's right. The rest (page, folder, copy) join them while the card is
+   hovered or focused. A touch screen has no hover, so there only the main actions show. */
 .output-card-actions {
 	position: absolute;
 	top: 11px;
@@ -153,31 +153,36 @@ div.output-card-main {
 	display: flex;
 	align-items: center;
 	gap: 2px;
-	padding-left: var(--space-2, 8px);
 	border-radius: var(--radius-chip);
-	background: var(--accent);
-	opacity: 0;
-	pointer-events: none;
-	transition: opacity 120ms ease-out;
+}
+.output-card[data-actions] .output-card-main {
+	padding-right: 64px;
+}
+.output-card[data-actions] .output-card-state,
+.output-card[data-actions] .output-card-chevron {
+	display: none;
+}
+.output-card-action[data-extra] {
+	display: none;
 }
 .output-card:hover .output-card-actions,
 .output-card:has(:focus-visible) .output-card-actions {
-	opacity: 1;
-	pointer-events: auto;
+	padding-left: var(--space-2, 8px);
+	background: var(--accent);
 }
-.output-card:hover .output-card-state,
-.output-card:hover .output-card-chevron,
-.output-card:has(:focus-visible) .output-card-state,
-.output-card:has(:focus-visible) .output-card-chevron {
-	opacity: 0;
+.output-card:hover .output-card-action[data-extra],
+.output-card:has(:focus-visible) .output-card-action[data-extra] {
+	display: inline-flex;
 }
-@media (pointer: coarse), (forced-colors: active) {
-	.output-card-actions {
+@media (pointer: coarse) {
+	.output-card:hover .output-card-action[data-extra],
+	.output-card:has(:focus-visible) .output-card-action[data-extra] {
 		display: none;
 	}
-	.output-card:hover .output-card-state,
-	.output-card:hover .output-card-chevron {
-		opacity: 1;
+	.output-card:hover .output-card-actions,
+	.output-card:has(:focus-visible) .output-card-actions {
+		padding-left: 0;
+		background: none;
 	}
 }
 .output-card-action {
@@ -233,8 +238,7 @@ div.output-card-main {
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	:root:not([data-motion="full"]) .output-card,
-	:root:not([data-motion="full"]) .output-card-actions {
+	:root:not([data-motion="full"]) .output-card {
 		animation: none;
 		transition: none;
 	}

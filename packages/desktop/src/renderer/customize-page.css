@@ -14,7 +14,7 @@
 	width: 100%;
 	max-width: 960px;
 	margin: 0 auto;
-	padding: 56px 32px 64px;
+	padding: var(--page-title-space) 32px 64px;
 	box-sizing: border-box;
 	animation: customize-arrive 180ms var(--motion-ease) both;
 }
@@ -1108,9 +1108,8 @@
 	opacity: 0.55;
 }
 .customize-input:focus-visible {
-	outline: 2px solid transparent;
-	border-color: var(--muted-foreground);
-	box-shadow: var(--focus-ring);
+	outline: none;
+	border-color: var(--field-focus-border);
 }
 .customize-mono {
 	font-family: var(--font-mono, ui-monospace, monospace);

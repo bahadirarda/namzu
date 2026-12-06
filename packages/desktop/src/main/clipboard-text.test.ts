@@ -80,3 +80,16 @@ it('serializes at most four admitted writes and releases capacity after failure'
 	await writer.copy('five')
 	expect(write.mock.calls.map(([text]) => text)).toEqual(['one', 'two', 'three', 'four', 'five'])
 })
+
+it('writes the HTML and the plain text of a reply in one operation, in order with plain writes', async () => {
+	const order: string[] = []
+	const text = vi.fn(async (value: string) => void order.push(`text:${value}`))
+	const rich = vi.fn(
+		async (value: { text: string; html: string }) => void order.push(`rich:${value.text}`),
+	)
+	const writer = new ClipboardTextWriter(text, rich)
+	await Promise.all([writer.copy('a'), writer.copyRich({ text: 'b', html: '<p>b</p>' })])
+	expect(order).toEqual(['text:a', 'rich:b'])
+	expect(rich).toHaveBeenCalledExactlyOnceWith({ text: 'b', html: '<p>b</p>' })
+	await expect(writer.copyRich({ text: 'b', html: '<script>x</script>' })).rejects.toThrow()
+})

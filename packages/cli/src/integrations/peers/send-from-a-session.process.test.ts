@@ -273,7 +273,10 @@ describe.runIf(process.platform !== 'win32')(
 						expect(result).toContain('namzu send')
 					} else if (result.includes(MARKER)) {
 						expect(result).toContain('Nothing was sent')
-					} else if (result.includes('No session starts with')) {
+					} else if (
+						result.includes('No session starts with') ||
+						result.includes('has not been used on this machine yet')
+					) {
 						// `env -i` clears the marker and the home with it, so the send looks in another
 						// installation and finds no such session.
 					} else {

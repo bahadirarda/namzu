@@ -133,6 +133,11 @@ export interface ThreadState {
 	 * turn, so a wait that is over never lingers on screen.
 	 */
 	providerWait?: ProviderWait
+	/**
+	 * Pictures of the person's own that one request left out only to fit its size, in plain words.
+	 * Stays until the next message is sent.
+	 */
+	mediaNotice?: string
 	/** Per journal turn id; only ever written from the CLI's undo-status. */
 	undo?: Record<string, DesktopTurnUndo>
 	tools: Record<string, ProjectedToolCall>
@@ -379,6 +384,13 @@ function appendMessage(thread: ThreadState, turn: number, message: ChatMessage):
 		timeline: [...thread.timeline, { kind: 'message', index: thread.messages.length, turn }],
 	}
 }
+/** Drops the unsent copies of this text; what the engine never received is not history. */
+function withoutUnsent(thread: ThreadState, text: string): ThreadState {
+	const removed = thread.messages.flatMap((message, index) =>
+		message.unsent && message.role === 'user' && message.text === text ? [index] : [],
+	)
+	return removeMessages(thread, removed)
+}
 function replaceMessage(thread: ThreadState, index: number, message: ChatMessage): ThreadState {
 	const messages = [...thread.messages]
 	messages[index] = {
@@ -538,7 +550,9 @@ export function applyEvent(previous: ThreadState, event: DesktopEvent): ThreadSt
 			event.kind === 'usage' ? applyUsage(previous, event) : applyOutcome(previous, event)
 		return event.revision === undefined ? next : { ...next, revision: event.revision }
 	}
-	const next = applyEventCore(previous, event)
+	const core = applyEventCore(previous, event)
+	const next =
+		event.kind === 'prompt' && core.mediaNotice ? { ...core, mediaNotice: undefined } : core
 	if (!next.compaction) return next
 	// Compaction runs inside a turn: it ends with the turn, and a finished note lasts until the turn goes on.
 	if (event.kind === 'state' && !event.running) return { ...next, compaction: undefined }
@@ -652,13 +666,24 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		else tasks[index] = event.task
 		return { ...thread, tasks }
 	}
+	if (event.kind === 'prompt-unsent') {
+		const index = thread.messages.findIndex(
+			(message) => message.role === 'user' && message.messageId === event.messageId,
+		)
+		if (index < 0 || thread.messages[index]?.unsent) return thread
+		const messages = [...thread.messages]
+		messages[index] = { ...(messages[index] as ChatMessage), unsent: true }
+		return { ...thread, messages }
+	}
 	if (event.kind === 'prompt') {
 		const turn = thread.turn + 1
 		const at = timestamp(event.at)
+		// A message sent again replaces its unsent copy: the copy was never part of the conversation.
+		const resent = event.repeatFailed ? thread : withoutUnsent(thread, event.prompt)
 		return {
 			...(event.repeatFailed
 				? thread
-				: appendMessage(thread, turn, {
+				: appendMessage(resent, turn, {
 						role: 'user',
 						text: event.prompt,
 						...(event.messageId ? { messageId: event.messageId } : {}),
@@ -913,6 +938,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	}
 	if (event.kind !== 'update') return thread
 	const update = event.update
+	if (update.kind === 'media_omitted') return { ...thread, mediaNotice: update.text }
 	if (update.kind === 'provider_retry') {
 		const at = timestamp(event.at)
 		if (at === undefined) return thread

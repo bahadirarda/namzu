@@ -183,6 +183,13 @@
       "namzu/schedule/run",
       "namzu/schedule/delete"
     ],
+    "scheduleService": [
+      "namzu/schedule/service/set"
+    ],
+    "scheduleConfirm": [
+      "namzu/schedule/confirm/review",
+      "namzu/schedule/confirm"
+    ],
     "standingInstructions": [
       "namzu/instructions/get",
       "namzu/instructions/set"
@@ -218,6 +225,9 @@
       "namzu/agents/list",
       "namzu/agents/read",
       "namzu/agents/stop"
+    ],
+    "agentMessage": [
+      "namzu/agents/send"
     ],
     "toolImage": [
       "namzu/tools/image"
@@ -609,7 +619,7 @@
           "LIMITS_NOTIFICATION": "92443c4fcbd87d8d",
           "LIMITS_REFRESH_METHOD": "e307fd5f7617ba91",
           "LimitsNotification": "842e963143614812",
-          "LimitsProviderNotice": "eafa584cf3e3a13f",
+          "LimitsProviderNotice": "60a43b81d3cdb837",
           "LimitsWindowNotice": "7a44c7ebb0af914d"
         },
         "names": [

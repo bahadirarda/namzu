@@ -146,6 +146,8 @@ export type ToolFacts =
 			readonly kind: 'command'
 			/** The command line, on the call. */
 			readonly command?: string
+			/** What the model said the command is for, in its own words, on the call. */
+			readonly description?: string
 			readonly exitCode?: number
 			/**
 			 * A non-zero `exitCode` that is the command's answer and not a failure

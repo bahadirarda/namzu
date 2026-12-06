@@ -45,7 +45,7 @@ export interface SkillSaveCard {
 	hiddenCharacters: boolean
 	warnings: string[]
 	suggested: 'user' | 'project'
-	/** User first, project second. */
+	/** User first; the project one second, and only when the chat has a project of its own. */
 	targets: { scope: 'user' | 'project'; path: string; shadows: string[] }[]
 	shadowsExisting: boolean
 }
@@ -233,7 +233,8 @@ export function readSkillSaveCard(value: unknown): SkillSaveCard | undefined {
 		value.suggested === 'project' ? 'project' : value.suggested === 'user' ? 'user' : ''
 	if (!name || !description || !file.trim() || !warnings || !suggested) return undefined
 	if (!flag(value.hiddenCharacters) || !flag(value.shadowsExisting)) return undefined
-	if (!Array.isArray(value.targets) || value.targets.length !== 2) return undefined
+	if (!Array.isArray(value.targets) || (value.targets.length !== 1 && value.targets.length !== 2))
+		return undefined
 	const targets: SkillSaveCard['targets'] = []
 	for (const [index, entry] of value.targets.entries()) {
 		if (!record(entry)) return undefined

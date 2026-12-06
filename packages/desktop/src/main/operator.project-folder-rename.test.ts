@@ -1,0 +1,233 @@
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ensureProject, slugForCwd } from '@namzu/sdk'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { DesktopEvent } from '../shared/protocol.js'
+import { Operator } from './operator.js'
+import { ProjectNameStore } from './project-names.js'
+import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
+import { tmpRoot } from './test-temp-root.js'
+
+const owners: Operator[] = []
+const directories: string[] = []
+afterEach(async () => {
+	await Promise.all(owners.splice(0).map((owner) => owner.close()))
+	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
+})
+
+async function setup(
+	options: {
+		rename?: (from: string, to: string) => Promise<void>
+		saveListFails?: number
+		journal?: { begin(entry: { from: string; to: string; name: string }): void; end(): void }
+	} = {},
+) {
+	const root = tmpRoot('namzu-folder-rename-')
+	directories.push(root)
+	const namzuParent = join(root, 'Documents', 'Namzu')
+	const home = join(root, 'home')
+	await mkdir(namzuParent, { recursive: true })
+	await mkdir(home, { recursive: true })
+	const names = new ProjectNameStore(join(root, 'project-names.json'))
+	const origins = new ProjectOriginStore(join(root, 'project-origins.json'))
+	const saved: string[][] = []
+	let failures = options.saveListFails ?? 0
+	const events: DesktopEvent[] = []
+	const owner: Operator = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env },
+		},
+		(event) => events.push(event),
+		root,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{
+			projectNames: names,
+			projectFolders: {
+				owns: (path) => isNamzuFolder(path, namzuParent, origins),
+				home: () => home,
+				moved: (from, to) => origins.move(from, to),
+				saveList: () => {
+					if (failures > 0) {
+						failures -= 1
+						throw new Error('disk full')
+					}
+					saved.push(owner.listProjects().map((item) => item.path))
+				},
+				...(options.rename ? { rename: options.rename } : {}),
+				...(options.journal ? { journal: options.journal } : {}),
+			},
+		},
+	)
+	owners.push(owner)
+	return { owner, root, namzuParent, home, names, origins, saved, events }
+}
+
+async function namzuProject(env: Awaited<ReturnType<typeof setup>>, folder = 'New project') {
+	const path = join(env.namzuParent, folder)
+	await mkdir(path)
+	env.origins.add(path)
+	const project = await env.owner.openProject(path)
+	// A conversation record under the Namzu home, as the engine would have written one.
+	const ensured = await ensureProject({ home: env.home, cwd: path })
+	await writeFile(join(ensured.projectDir, 'one.jsonl'), '{"line":1}\n')
+	return { project, path, ensured }
+}
+
+describe('renameProjectAndFolder', () => {
+	it('renames the folder Namzu made and moves everything that holds its path', async () => {
+		const env = await setup()
+		const { project, path, ensured } = await namzuProject(env)
+		expect(project.folderIsNamzus).toBe(true)
+		const renamed = await env.owner.renameProjectAndFolder(project.id, 'Copenhagen Trip')
+		const target = join(env.namzuParent, 'Copenhagen Trip')
+		expect(renamed).toMatchObject({
+			id: project.id,
+			path: target,
+			name: 'Copenhagen Trip',
+			folderRenamed: true,
+		})
+		await expect(stat(path)).rejects.toThrow()
+		expect((await stat(target)).isDirectory()).toBe(true)
+		// The conversation records followed the folder.
+		expect(await readdir(join(env.home, 'projects'))).toEqual([slugForCwd(target)])
+		expect(
+			await readFile(join(env.home, 'projects', slugForCwd(target), 'one.jsonl'), 'utf8'),
+		).toBe('{"line":1}\n')
+		expect(ensured.slug).not.toBe(slugForCwd(target))
+		// The stores that key by path.
+		expect(env.names.get(path)).toBeUndefined()
+		expect(env.names.get(target)).toBe('Copenhagen Trip')
+		expect(env.origins.has(path)).toBe(false)
+		expect(env.origins.has(target)).toBe(true)
+		expect(env.saved.at(-1)).toEqual([target])
+		// Still one project, ready and trusted at the new place, with the same id.
+		const listed = env.owner.listProjects()
+		expect(listed).toHaveLength(1)
+		expect(listed[0]).toMatchObject({
+			id: project.id,
+			path: target,
+			status: 'ready',
+			trusted: true,
+		})
+	})
+
+	it('clears the line about the engine closing from an open conversation', async () => {
+		const env = await setup()
+		const { project } = await namzuProject(env)
+		const session = await env.owner.newConversation(project.id)
+		env.events.length = 0
+		await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		const states = env.events.filter(
+			(event) => event.kind === 'state' && event.sessionId === session.id,
+		)
+		expect(states[0]).toMatchObject({ error: 'Renaming the project…' })
+		expect(states.at(-1)).toMatchObject({ clearError: true })
+		expect(states.at(-1)).not.toHaveProperty('error')
+	})
+
+	it('takes the next free name when the folder name is taken', async () => {
+		const env = await setup()
+		await mkdir(join(env.namzuParent, 'Trip'))
+		const { project } = await namzuProject(env)
+		const renamed = await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		expect(renamed.path).toBe(join(env.namzuParent, 'Trip 2'))
+		expect(renamed.name).toBe('Trip')
+	})
+
+	it('never renames a folder the person chose; only the shown name changes', async () => {
+		const env = await setup()
+		const chosen = join(env.root, 'my-own-folder')
+		await mkdir(chosen)
+		const project = await env.owner.openProject(chosen)
+		expect(project.folderIsNamzus).toBeUndefined()
+		const renamed = await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		expect(renamed).toMatchObject({ path: chosen, name: 'Trip' })
+		expect(renamed.folderRenamed).toBeUndefined()
+		expect((await stat(chosen)).isDirectory()).toBe(true)
+	})
+
+	it('keeps the folder name and says so when something holds the folder', async () => {
+		const env = await setup({
+			rename: async () => {
+				throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+			},
+		})
+		const { project, path, ensured } = await namzuProject(env)
+		const renamed = await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		expect(renamed.folderNote).toBe('The folder keeps its name because something is using it.')
+		expect(renamed).toMatchObject({ id: project.id, path, name: 'Trip', status: 'ready' })
+		expect(renamed.folderRenamed).toBeUndefined()
+		expect((await stat(path)).isDirectory()).toBe(true)
+		expect(await readdir(join(env.home, 'projects'))).toEqual([ensured.slug])
+		expect(env.names.get(path)).toBe('Trip')
+		expect(env.origins.has(path)).toBe(true)
+	})
+
+	it('puts everything back when a step after the move fails', async () => {
+		const env = await setup({ saveListFails: 1 })
+		const { project, path, ensured } = await namzuProject(env)
+		await expect(env.owner.renameProjectAndFolder(project.id, 'Trip')).rejects.toThrow(
+			'Could not rename the folder; the name was kept as it was.',
+		)
+		expect((await stat(path)).isDirectory()).toBe(true)
+		await expect(stat(join(env.namzuParent, 'Trip'))).rejects.toThrow()
+		expect(await readdir(join(env.home, 'projects'))).toEqual([ensured.slug])
+		const doc = JSON.parse(await readFile(join(ensured.projectDir, 'project.json'), 'utf8'))
+		expect(doc.cwd).toBe(path)
+		expect(env.names.get(path)).toBeUndefined()
+		expect(env.names.get(join(env.namzuParent, 'Trip'))).toBeUndefined()
+		expect(env.origins.has(path)).toBe(true)
+		expect(env.origins.has(join(env.namzuParent, 'Trip'))).toBe(false)
+		const listed = env.owner.listProjects()
+		expect(listed).toHaveLength(1)
+		expect(listed[0]).toMatchObject({ id: project.id, path, status: 'ready', name: 'New project' })
+	})
+
+	it('gives two projects renamed to the same name at once two different folders', async () => {
+		const env = await setup()
+		const first = await namzuProject(env, 'New project')
+		const second = await namzuProject(env, 'New project 2')
+		const [a, b] = await Promise.all([
+			env.owner.renameProjectAndFolder(first.project.id, 'Trip'),
+			env.owner.renameProjectAndFolder(second.project.id, 'Trip'),
+		])
+		expect(new Set([a.path, b.path]).size).toBe(2)
+		expect([a.path, b.path].sort()).toEqual([
+			join(env.namzuParent, 'Trip'),
+			join(env.namzuParent, 'Trip 2'),
+		])
+	})
+
+	it('keeps a note of the move while it runs and drops it when it ends', async () => {
+		const begun: Array<{ from: string; to: string; name: string }> = []
+		let ended = 0
+		const env = await setup({
+			journal: {
+				begin: (entry) => {
+					begun.push(entry)
+				},
+				end: () => {
+					ended += 1
+				},
+			},
+		})
+		const { project, path } = await namzuProject(env)
+		await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		expect(begun).toEqual([{ from: path, to: join(env.namzuParent, 'Trip'), name: 'Trip' }])
+		expect(ended).toBe(1)
+	})
+
+	it('does not move a folder with a label-only rename when the name is cleared', async () => {
+		const env = await setup()
+		const { project, path } = await namzuProject(env)
+		const renamed = await env.owner.renameProjectAndFolder(project.id, '')
+		expect(renamed.path).toBe(path)
+		expect((await stat(path)).isDirectory()).toBe(true)
+	})
+})

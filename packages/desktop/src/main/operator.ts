@@ -7,16 +7,18 @@ import {
 	open as openFile,
 	readdir,
 	realpath,
+	rename as renameEntry,
 	stat,
 	writeFile,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import type {
 	AcpRequestPermissionParams,
 	AcpSessionPromptResult,
 	AcpSessionUpdateNotification,
 } from '@namzu/sdk'
+import { ProjectRehomeError, rehomeProject } from '@namzu/sdk'
 import {
 	ATTACHMENT_COUNT_MESSAGE,
 	MAX_ATTACHMENT_COUNT,
@@ -154,7 +156,7 @@ import type {
 } from '../shared/pal-communication-protocol.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
-import { engineFailureText } from '../shared/plain-error.js'
+import { engineFailureText, notSentText, wasNotSent } from '../shared/plain-error.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import type {
@@ -227,8 +229,12 @@ import { lastReplyText } from '../shared/reply.js'
 import { isReviewModeId } from '../shared/review-modes.js'
 import {
 	SCHEDULE_ACTION_METHODS,
+	SCHEDULE_CONFIRM_METHOD,
+	SCHEDULE_CONFIRM_REVIEW_METHOD,
 	SCHEDULE_METHODS,
+	SCHEDULE_SERVICE_SET_METHOD,
 	type ScheduleActionAnswer,
+	type ScheduleConfirmReviewAnswer,
 	type ScheduleHistoryAnswer,
 	type ScheduleJobAnswer,
 	type ScheduleJobsView,
@@ -237,6 +243,7 @@ import {
 	isScheduleHistoryLimit,
 	isScheduleJobId,
 	readScheduleAction,
+	readScheduleConfirmReview,
 	readScheduleHistory,
 	readScheduleJob,
 	readScheduleJobs,
@@ -287,7 +294,7 @@ import { scrub } from './kernel/log.js'
 import { type MadeFile, madeSince, scanFolder } from './made-files.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
 import { ModelMemoryStore } from './model-memory-store.js'
-import { isNormalChatWorkspace, normalChatWorkspace } from './normal-chat-workspace.js'
+import { isNormalChatWorkspace } from './normal-chat-workspace.js'
 import type { OpenIn, OpenTarget } from './open-in.js'
 import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
@@ -301,9 +308,17 @@ import {
 	confineProjectPath,
 	resolveProjectLinks,
 } from './project-files.js'
+import {
+	type ProjectFolderMover,
+	type UndoableStep,
+	folderIsHeld,
+	planFolderRename,
+	runUndoable,
+} from './project-folder-rename.js'
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
 import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
+import { createScratchWorkspace, isScratchWorkspace } from './scratch-workspace.js'
 import {
 	type OutputAccess,
 	type OutputDetail,
@@ -648,6 +663,28 @@ export function hostUnavailableText(reason: string): string {
 	return `Namzu's engine keeps closing right after it starts${reason ? ` (${reason})` : ''}. Open the log folder, update Namzu or reinstall it.`
 }
 
+/** What a person is told when a project's folder keeps its name. */
+const FOLDER_KEPT_BUSY = 'The folder keeps its name until work in this project finishes.'
+const FOLDER_KEPT_HELD = 'The folder keeps its name because something is using it.'
+const FOLDER_KEPT_SCHEDULED =
+	'The folder keeps its name because a scheduled task works in it. Change the task first.'
+
+/** A step found a reason to leave the folder's name alone; not a failure of the rename. */
+function foldPath(path: string): string {
+	return process.platform === 'win32' || process.platform === 'darwin' ? path.toLowerCase() : path
+}
+function withinFolder(path: string, folder: string): boolean {
+	const a = foldPath(path)
+	const b = foldPath(folder)
+	return a === b || a.startsWith(`${b}${sep}`)
+}
+
+class FolderKept extends Error {
+	constructor(readonly note: string) {
+		super(note)
+	}
+}
+
 export class Operator {
 	private readonly communication: PalCommunicationManager
 	private communicationScope(sessionId: string, palId: string) {
@@ -786,6 +823,10 @@ export class Operator {
 	private readonly projects = new Map<string, Project>()
 	private readonly removingProjects = new Set<string>()
 	private readonly projectStarting = new Map<string, Promise<ProjectView>>()
+	/** Folders a rename just moved: their next connection trusts them, as the creation did. */
+	private readonly trustOnConnect = new Set<string>()
+	/** Folder names a rename is moving a folder to right now (case folded where folders ignore case). */
+	private readonly renamingTargets = new Set<string>()
 	private readonly conversations = new Map<string, Conversation>()
 	private readonly projectDrafts = new Map<
 		string,
@@ -830,6 +871,11 @@ export class Operator {
 			autoReconnect?: boolean
 			newConversationModel?: () => DesktopSettings['newConversationModel']
 			projectNames?: ProjectNameStore
+			/**
+			 * Lets renaming a project rename its folder too, for a folder Namzu made. Absent: a
+			 * rename changes the shown name only.
+			 */
+			projectFolders?: ProjectFolderMover
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
 			openConversationTabs?: () => ReadonlySet<string>
@@ -1047,7 +1093,9 @@ export class Operator {
 					!!item.needsHistory ||
 					(item.hasPrompted &&
 						(!item.view.palId ||
-							item.projection.messages.some((message) => message.role === 'user'))),
+							item.projection.messages.some(
+								(message) => message.role === 'user' && !message.unsent,
+							))),
 				draft: item.draft,
 				...(item.draftSettings ? { draftSettings: structuredClone(item.draftSettings) } : {}),
 				...(item.providerSelection ? { providerSelection: { ...item.providerSelection } } : {}),
@@ -3355,7 +3403,16 @@ export class Operator {
 			throw new ExpectedHostAnswer('The native chat workspace is unavailable.')
 		if (this.chatStarting) return this.chatStarting
 		const operation = (async () => {
-			const path = await normalChatWorkspace(this.registryDirectory as string)
+			// A chat that has not been written in yet keeps its folder, so opening "New chat" over and
+			// over does not leave a folder (and an engine) behind for each click.
+			const idle = [...this.projects.values()].find(
+				({ view }) =>
+					view.scratch === true &&
+					view.status === 'ready' &&
+					!this.projectHasConversations(view.id),
+			)
+			const path =
+				idle?.view.path ?? (await createScratchWorkspace(this.registryDirectory as string))
 			const view = await this.openProject(path)
 			if (view.palId) throw new Error('A Pal workspace cannot become a normal conversation.')
 			if (view.status !== 'ready') return view
@@ -3367,6 +3424,21 @@ export class Operator {
 		} finally {
 			if (this.chatStarting === operation) this.chatStarting = undefined
 		}
+	}
+	/** True when any conversation, open or saved, belongs to this project. */
+	projectHasConversations(projectId: string): boolean {
+		return (
+			[...this.conversations.values()].some((item) => item.view.projectId === projectId) ||
+			(this.savedDesktop?.conversations ?? []).some((item) => item.view.projectId === projectId)
+		)
+	}
+	/** Paths of the chat folders something still uses: an open chat project or one with conversations. */
+	scratchPathsInUse(): Set<string> {
+		const used = new Set<string>()
+		for (const { view } of this.projects.values()) if (view.scratch) used.add(view.path)
+		for (const saved of this.savedDesktop?.projects ?? [])
+			if (this.projectHasConversations(saved.id)) used.add(saved.path)
+		return used
 	}
 	/** A folder that vanished or cannot be read is said once, plainly, instead of as an operating-system code. */
 	private async reachableFolder<T>(read: () => Promise<T>): Promise<T> {
@@ -3386,9 +3458,34 @@ export class Operator {
 	async openProject(path: string): Promise<ProjectView> {
 		return this.openProjectDirectory(path)
 	}
+	/**
+	 * Opens a folder Desktop itself just made: the project's row exists, connecting and already
+	 * trusted (creating the folder was the consent), as soon as it is registered, and the engine
+	 * starts behind it. `ready` settles when the engine is up and the folder trusted, or fails; an
+	 * `updated` connection event reaches every window at both points. `before` is awaited first by
+	 * the engine's start (the folder's own setup), never by the row.
+	 */
+	async openCreatedProject(
+		path: string,
+		before: Promise<unknown> = Promise.resolve(),
+	): Promise<{ row: ProjectView; ready: Promise<ProjectView> }> {
+		let register: (view: ProjectView) => void = () => undefined
+		const registered = new Promise<ProjectView>((resolveRow) => {
+			register = resolveRow
+		})
+		const ready = this.openProjectDirectory(path, false, {
+			registered: (view) => register({ ...view }),
+			before,
+		})
+		// A failure after the row went out is read from `ready`; here it must not go unhandled.
+		ready.catch(() => undefined)
+		const row = await Promise.race([registered, ready])
+		return { row, ready }
+	}
 	private async openProjectDirectory(
 		path: string,
 		ownedPalWorkspace = false,
+		created?: CreatedProjectStart,
 	): Promise<ProjectView> {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const canonical = await this.reachableFolder(() => realpath(path))
@@ -3427,7 +3524,7 @@ export class Operator {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const pending = this.projectStarting.get(cwd)
 		if (pending) return pending
-		const operation = this.connectProject(cwd, ownedPalWorkspace ? canonical : undefined)
+		const operation = this.connectProject(cwd, ownedPalWorkspace ? canonical : undefined, created)
 		this.projectStarting.set(cwd, operation)
 		try {
 			return await operation
@@ -3435,7 +3532,11 @@ export class Operator {
 			if (this.projectStarting.get(cwd) === operation) this.projectStarting.delete(cwd)
 		}
 	}
-	private async connectProject(cwd: string, ownedPalCanonical?: string): Promise<ProjectView> {
+	private async connectProject(
+		cwd: string,
+		ownedPalCanonical?: string,
+		created?: CreatedProjectStart,
+	): Promise<ProjectView> {
 		const existing = [...this.projects.values()].find(
 			({ view }) =>
 				view.path === cwd ||
@@ -3459,8 +3560,9 @@ export class Operator {
 			this.projects.delete(existing.view.id)
 		}
 		// Read together, so noticing an empty folder adds no step to opening a project.
-		const [isChat, noWork] = await Promise.all([
+		const [isChat, isScratch, noWork] = await Promise.all([
 			isNormalChatWorkspace(cwd, this.registryDirectory),
+			isScratchWorkspace(cwd, this.registryDirectory),
 			ownedPalCanonical ? Promise.resolve(false) : folderHasNoWork(cwd),
 		])
 		const emptyFolder = !isChat && noWork
@@ -3473,8 +3575,12 @@ export class Operator {
 			path: cwd,
 			name: isChat ? 'Chat' : (this.options.projectNames?.get(cwd) ?? basename(cwd)),
 			...(isChat ? { isChat: true } : {}),
+			...(isScratch ? { scratch: true } : {}),
 			...(emptyFolder ? { emptyFolder: true as const } : {}),
-			trusted: false,
+			...(!isChat && this.options.projectFolders?.owns(cwd)
+				? { folderIsNamzus: true as const }
+				: {}),
+			trusted: created !== undefined,
 			status: 'connecting',
 		}
 		const client = new RuntimeClient(cwd, this.command, this.diagnostics)
@@ -3566,7 +3672,13 @@ export class Operator {
 			this.emit({ kind: 'connection', project: { ...view } })
 			if (lost && this.options.autoReconnect) void this.reconnectAfterLoss(view.id)
 		})
+		if (created) {
+			// The row is on screen now; the engine starts behind it.
+			this.emit({ kind: 'connection', project: { ...view } })
+			created.registered(view)
+		}
 		try {
+			if (created) await created.before.catch(() => undefined)
 			await client.start()
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 			const status = (await client.request('namzu/project/status')) as {
@@ -3575,6 +3687,15 @@ export class Operator {
 			}
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 			view.trusted = status.trusted === true
+			// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
+			// created by the person's own click: either way the creation is the consent, and asking now,
+			// before the first event, keeps the window from reading it twice.
+			if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
+				await client.request('namzu/project/trust', { cwd, confirmed: true })
+				view.trusted = true
+				await this.recordTrustedSettings(cwd)
+				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+			}
 			if (view.trusted && !status.pal) {
 				// The host says trusted, but the folder's automatic settings may have changed since
 				// this app trusted it: until the person confirms again it behaves as untrusted.
@@ -3597,6 +3718,8 @@ export class Operator {
 		} catch (error) {
 			view.status = 'error'
 			view.error = engineFailureText(error)
+			// The early row said trusted; a failed start must not leave that claim standing.
+			if (created) view.trusted = false
 			await this.closeClient(client)
 			if (this.closing) throw error
 		}
@@ -3630,7 +3753,7 @@ export class Operator {
 	 * on the person's machine like the agent's own tools do, so the folder must be trusted first.
 	 */
 	async terminalHost(projectId: unknown): Promise<{
-		project: { id: string; name: string; path: string }
+		project: { id: string; name: string; path: string; isChat?: boolean }
 		connection: RuntimeClient
 	}> {
 		if (typeof projectId === 'string') this.assertFolderPresent(projectId)
@@ -3645,6 +3768,7 @@ export class Operator {
 				id: project.view.id,
 				name: project.view.name,
 				path: terminalFolder(project.view, homedir()),
+				...(project.view.isChat ? { isChat: true } : {}),
 			},
 			connection: project.client,
 		}
@@ -3915,7 +4039,9 @@ export class Operator {
 			session &&
 				!session.hasPrompted &&
 				!session.needsHistory &&
-				!session.projection.messages.some((message) => message.role === 'user') &&
+				!session.projection.messages.some(
+					(message) => message.role === 'user' && !message.unsent,
+				) &&
 				!session.projection.timeline.some((entry) => entry.kind !== 'message'),
 		)
 		// Only a row that was never live this run (unsent, catalogue-only, or restored from the
@@ -4107,6 +4233,304 @@ export class Operator {
 		this.emit({ kind: 'connection', project: { ...known } })
 		return { ...known }
 	}
+	/**
+	 * Renames a project and, for a folder Namzu made, the folder with it. The folder moves only
+	 * when nothing is running in the project and nothing holds the folder; otherwise the shown
+	 * name changes and `folderNote` says why the folder kept its name. Every store that keeps
+	 * the folder's path (the saved project list, names, the origin record, trust, the saved
+	 * conversations, the conversation records under the Namzu home) follows the folder in one
+	 * transaction: if any step fails, the steps already taken are undone and the project is
+	 * reopened where it was.
+	 */
+	async renameProjectAndFolder(
+		projectId: unknown,
+		name: unknown,
+	): Promise<ProjectView & { folderRenamed?: true; folderNote?: string }> {
+		const labelOnly = (folderNote?: string) => ({
+			...this.renameProject(projectId, name),
+			...(folderNote ? { folderNote } : {}),
+		})
+		const folders = this.options.projectFolders
+		const names = this.options.projectNames
+		if (typeof projectId !== 'string' || typeof name !== 'string' || !folders || !names)
+			return labelOnly()
+		const project = this.projects.get(projectId)
+		const trimmed = name.trim()
+		// A bad name, an unknown project or a Pal are refused by `renameProject` with its own words.
+		if (!project || trimmed.length === 0 || project.view.palId || project.view.isChat)
+			return labelOnly()
+		const problem = projectNameProblem(trimmed)
+		if (problem) throw new ExpectedHostAnswer(problem)
+		const { view } = project
+		const oldPath = view.path
+		if (view.status !== 'ready' || !folders.owns(oldPath)) return labelOnly()
+		// A name is claimed in the same step that finds it free, so two renames running at once
+		// never plan the same folder. The claim is held to the end of the rename.
+		const claimed = new Set<string>()
+		let plan: Awaited<ReturnType<typeof planFolderRename>>
+		try {
+			plan = await planFolderRename({
+				path: oldPath,
+				name: trimmed,
+				owned: true,
+				exists: async (path) => {
+					const key = foldPath(path)
+					if (this.renamingTargets.has(key)) return true
+					const found = await stat(path).then(
+						() => true,
+						() => false,
+					)
+					if (this.renamingTargets.has(key)) return true
+					if (!found) {
+						this.renamingTargets.add(key)
+						claimed.add(key)
+					}
+					return found
+				},
+				caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
+			})
+		} catch (error) {
+			for (const key of claimed) this.renamingTargets.delete(key)
+			throw error
+		}
+		const releaseClaims = () => {
+			for (const key of claimed) this.renamingTargets.delete(key)
+		}
+		if (plan.kind === 'keep') {
+			releaseClaims()
+			return labelOnly()
+		}
+		if (!claimed.has(foldPath(plan.target))) {
+			// The same name in other letters (case only): nobody else can be moving to it.
+			this.renamingTargets.add(foldPath(plan.target))
+			claimed.add(foldPath(plan.target))
+		}
+		// Only the name the plan chose stays claimed.
+		for (const key of [...claimed])
+			if (key !== foldPath(plan.target)) {
+				this.renamingTargets.delete(key)
+				claimed.delete(key)
+			}
+		const release = <T>(value: T): T => {
+			releaseClaims()
+			return value
+		}
+		const kept = (note: string) => {
+			try {
+				return labelOnly(note)
+			} finally {
+				releaseClaims()
+			}
+		}
+		const ofProject = () =>
+			[...this.conversations.values()].filter((item) => item.view.projectId === projectId)
+		const isBusy = () => {
+			const background = this.backgroundWork.snapshot()
+			return (
+				projectBusyReason(view.name, ofProject(), this.changingPlugins) !== undefined ||
+				this.restartingProjects.has(projectId) ||
+				this.removingProjects.has(projectId) ||
+				ofProject().some(
+					(item) =>
+						this.archivingConversations.has(item.view.id) ||
+						this.pendingConversationRemovals.has(item.view.id) ||
+						this.hasRunningBackgroundWork(background[item.view.id]),
+				)
+			)
+		}
+		if (isBusy()) return kept(FOLDER_KEPT_BUSY)
+		if (this.closing) throw release(new ExpectedHostAnswer('Namzu is closing.'))
+		// A scheduled task keeps the folder's path as written; moving the folder would leave it
+		// pointing at nothing. Where the list cannot be read the move goes ahead.
+		const scheduled = await this.scheduleJobs().catch(() => null)
+		if (
+			scheduled?.jobs.some((job) => job.folder !== undefined && withinFolder(job.folder, oldPath))
+		)
+			return kept(FOLDER_KEPT_SCHEDULED)
+		// A folder that was not trusted (or whose settings changed since) stays untrusted at its
+		// new name: only a trusted one carries its trust along.
+		const wasTrusted =
+			view.trusted === true && (await this.settingsChangedSinceTrust(oldPath)).length === 0
+		if (this.closing) throw release(new ExpectedHostAnswer('Namzu is closing.'))
+		// Nothing may have started in the project while the awaits above ran.
+		if (isBusy()) return kept(FOLDER_KEPT_BUSY)
+
+		const target = plan.target
+		const oldLabel = names.get(oldPath)
+		const oldName = view.name
+		let newPath = target
+		const fsRename = folders.rename ?? ((from: string, to: string) => renameEntry(from, to))
+		const restorePaths = () => {
+			view.path = oldPath
+			view.name = oldName
+			names.set(newPath, undefined)
+			names.set(oldPath, oldLabel)
+			folders.moved(newPath, oldPath)
+			folders.saveList()
+			this.persistDesktop(true)
+		}
+		// The connection opened at the new path is closed and the old one put back in its place.
+		const dropReopened = async () => {
+			const current = this.projects.get(projectId)
+			if (!current || current === project) return
+			this.projects.set(projectId, project)
+			await this.closeClient(current.client)
+		}
+		const steps: UndoableStep[] = [
+			{
+				name: 'stop the project engine',
+				run: async () => {
+					view.status = 'error'
+					view.error = 'Renaming the project…'
+					view.lost = true
+					view.reconnecting = true
+					this.emit({ kind: 'connection', project: { ...view } })
+					await this.closeClient(project.client)
+				},
+				undo: () => undefined,
+			},
+			{
+				name: 'rename the folder',
+				run: async () => {
+					folders.journal?.begin({ from: oldPath, to: target, name: trimmed })
+					try {
+						await fsRename(oldPath, target)
+					} catch (error) {
+						if (folderIsHeld(error)) throw new FolderKept(FOLDER_KEPT_HELD)
+						throw error
+					}
+					newPath = await realpath(target).catch(() => target)
+				},
+				undo: () => fsRename(target, oldPath),
+			},
+			{
+				name: 'move the conversation records',
+				run: async () => {
+					try {
+						await rehomeProject({ home: folders.home(), from: oldPath, to: newPath })
+					} catch (error) {
+						if (error instanceof ProjectRehomeError && error.reason !== 'failed')
+							throw new FolderKept(FOLDER_KEPT_HELD)
+						throw error
+					}
+				},
+				undo: async () => {
+					await rehomeProject({ home: folders.home(), from: newPath, to: oldPath })
+				},
+			},
+			{
+				name: 'update the saved paths',
+				run: () => {
+					try {
+						view.path = newPath
+						view.name = trimmed
+						names.set(oldPath, undefined)
+						names.set(newPath, trimmed)
+						folders.moved(oldPath, newPath)
+						folders.saveList()
+						this.persistDesktop(false)
+					} catch (error) {
+						restorePaths()
+						throw error
+					}
+				},
+				undo: restorePaths,
+			},
+			{
+				name: 'reopen the project',
+				run: async () => {
+					// Namzu made this folder, so making it is the consent that covers its new name.
+					if (wasTrusted) this.trustOnConnect.add(newPath)
+					try {
+						const reopened = await this.openProject(newPath)
+						if (reopened.status !== 'ready' || (wasTrusted && !reopened.trusted))
+							throw new Error(reopened.error ?? 'The engine did not start.')
+					} catch (error) {
+						await dropReopened()
+						throw error
+					} finally {
+						this.trustOnConnect.delete(newPath)
+					}
+				},
+				undo: dropReopened,
+			},
+		]
+		let done!: (view: ProjectView) => void
+		let fail!: (error: unknown) => void
+		const settled = new Promise<ProjectView>((resolveSettled, rejectSettled) => {
+			done = resolveSettled
+			fail = rejectSettled
+		})
+		// Registered before anything runs, so the engine's closing is read as a restart.
+		this.restartingProjects.set(projectId, settled)
+		void (async () => {
+			const result = await runUndoable(steps)
+			// A note is kept only while the folder and its records may disagree.
+			if (result.ok || result.undoFailed.length === 0) {
+				try {
+					folders.journal?.end()
+				} catch (error) {
+					this.diagnostics?.record('ipc_failed', { operation: 'renameProjectJournal', error })
+				}
+			}
+			if (result.ok) return done({ ...view })
+			// Whatever failed, the project is reopened where it was.
+			const current = this.projects.get(projectId)
+			if (current) current.view.reconnecting = undefined
+			let reopenedOld = true
+			try {
+				const old = await this.openProject(oldPath)
+				if (old.status !== 'ready') reopenedOld = false
+			} catch (error) {
+				reopenedOld = false
+				this.diagnostics?.record('ipc_failed', { operation: 'renameProjectFolder', error })
+			}
+			if (result.error instanceof FolderKept && result.undoFailed.length === 0 && reopenedOld) {
+				names.set(oldPath, trimmed)
+				const kept = this.projects.get(projectId)
+				if (kept) kept.view.name = trimmed
+				this.persistDesktop(true)
+				return done({
+					...(this.projects.get(projectId)?.view ?? view),
+					folderNote: result.error.note,
+				})
+			}
+			this.diagnostics?.record('ipc_failed', {
+				operation: 'renameProjectFolder',
+				error: result.error,
+			})
+			fail(
+				new ExpectedHostAnswer(
+					reopenedOld && result.undoFailed.length === 0
+						? 'Could not rename the folder; the name was kept as it was.'
+						: `Could not rename the folder, and Namzu could not put everything back (${[...result.undoFailed, ...(reopenedOld ? [] : ['reopen the project'])].join(', ')}). Check the folder “${basename(oldPath)}” and reopen the project.`,
+				),
+			)
+		})()
+		try {
+			const finished = (await settled) as ProjectView & { folderNote?: string }
+			// The reopened connection has already told every window; one more event would make
+			// a window read the conversation again.
+			const live = this.projects.get(projectId)?.view ?? finished
+			return finished.folderNote
+				? { ...live, folderNote: finished.folderNote }
+				: { ...live, folderRenamed: true as const }
+		} finally {
+			if (this.restartingProjects.get(projectId) === settled)
+				this.restartingProjects.delete(projectId)
+			releaseClaims()
+			this.forgetFolderRecordIfMoved(oldPath, projectId)
+		}
+	}
+	private hasRunningBackgroundWork(status: BackgroundWorkStatus | undefined): boolean {
+		return status?.state === 'known' && status.runningCount > 0
+	}
+	/** After a folder moved, Desktop's record of the old path's automatic settings is dropped. */
+	private forgetFolderRecordIfMoved(oldPath: string, projectId: string): void {
+		const now = this.projects.get(projectId)?.view.path
+		if (now && now !== oldPath) this.forgetFolderRecord(oldPath)
+	}
+
 	/**
 	 * Takes a project out of Namzu. Its host connection is closed, its row, tabs, drafts and
 	 * pins are forgotten, and its folder leaves the trust list. Nothing on disk is deleted:
@@ -4458,7 +4882,9 @@ export class Operator {
 			!before.messageId
 		)
 			throw new ExpectedHostAnswer('Invalid conversation fork request.')
-		const prompts = session.projection.messages.filter((message) => message.role === 'user')
+		const prompts = session.projection.messages.filter(
+			(message) => message.role === 'user' && !message.unsent,
+		)
 		const selected = prompts[before.userOrdinal]
 		const changed = () =>
 			new ExpectedHostAnswer('The selected prompt has changed. Open the conversation again.')
@@ -4595,13 +5021,13 @@ export class Operator {
 	 * What each provider in use says about its account. The host makes any request itself and at most
 	 * once a minute per vendor; the answer is read strictly, kept nowhere and logged never.
 	 */
-	async refreshLimits(projectId: string): Promise<LimitsNotification | null> {
+	async refreshLimits(projectId: string, force = false): Promise<LimitsNotification | null> {
 		const project = this.project(projectId)
 		if (!project.view.trusted || project.view.palId || !project.client.supportsLimits()) return null
 		const client = project.client
 		let result: unknown
 		try {
-			result = await client.request(LIMITS_REFRESH_METHOD, {})
+			result = await client.request(LIMITS_REFRESH_METHOD, force ? { force: true } : {})
 		} catch {
 			return null
 		}
@@ -4847,6 +5273,40 @@ export class Operator {
 		const answer = readScheduleAction(await client.request(SCHEDULE_ACTION_METHODS[action], { id }))
 		if (!answer)
 			throw new Error('Namzu answered the scheduled job action in a way this app cannot read.')
+		return answer
+	}
+	/** Turns the optional schedule service on or off. Only a boolean is sent; the engine does the work and answers in one line. */
+	async scheduleServiceSet(enabled: unknown): Promise<ScheduleActionAnswer | null> {
+		if (typeof enabled !== 'boolean') throw new Error('Invalid schedule service request.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleServiceSwitch()) return null
+		const answer = readScheduleAction(
+			await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled }),
+		)
+		if (!answer)
+			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
+		return answer
+	}
+	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
+	async scheduleConfirmReview(id: unknown): Promise<ScheduleConfirmReviewAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleConfirm()) return null
+		const answer = readScheduleConfirmReview(
+			await client.request(SCHEDULE_CONFIRM_REVIEW_METHOD, { id }),
+		)
+		if (!answer) throw new Error('Namzu answered the task review in a way this app cannot read.')
+		return answer
+	}
+	/** Confirms one task. Reached only from the person's click on the review dialog's Confirm button. */
+	async scheduleConfirm(id: unknown, token: unknown): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token))
+			throw new Error('Invalid confirmation.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleConfirm()) return null
+		const answer = readScheduleAction(await client.request(SCHEDULE_CONFIRM_METHOD, { id, token }))
+		if (!answer) throw new Error('Namzu answered the confirmation in a way this app cannot read.')
 		return answer
 	}
 	async hooksView(projectId?: unknown): Promise<HooksView | null> {
@@ -8438,7 +8898,7 @@ export class Operator {
 		const hadPrompted =
 			session.hasPrompted &&
 			(!session.view.palId ||
-				session.projection.messages.some((message) => message.role === 'user'))
+				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
 		if (session.view.title === 'New conversation') {
 			session.view.title = (prompt.trim() || files.map((file) => file.view.name).join(', ')).slice(
@@ -8447,18 +8907,20 @@ export class Operator {
 			)
 			session.promptTitle = session.view.title
 		}
+		const messageId = `live:${randomUUID()}`
 		this.emit({
 			kind: 'prompt',
 			sessionId: session.view.id,
 			prompt,
 			...(repeatFailed ? { repeatFailed } : {}),
-			messageId: `live:${randomUUID()}`,
+			messageId,
 			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
 		})
 		this.state(session)
 		let completed = false
 		let failed = false
 		let restoredDraft: string | undefined
+		let notSent = false
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
 			await this.reattach(session)
@@ -8541,8 +9003,23 @@ export class Operator {
 					sessionId: session.view.id,
 					update: { kind: 'turn_ended', stopReason: 'error' },
 				})
-			this.state(session, engineFailureText(error))
+			// The engine says the prompt failed before its turn started: no message or turn was
+			// recorded. The bubble stays, marked unsent, and the text goes back to an empty box.
+			if (!repeatFailed && wasNotSent(error)) {
+				notSent = true
+				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
+				this.state(session, notSentText(error))
+			} else this.state(session, engineFailureText(error))
 		} finally {
+			if (
+				notSent &&
+				!this.closing &&
+				!session.draft &&
+				(session.draftRevision ?? 0) === item.draftRevision
+			) {
+				session.draft = prompt
+				restoredDraft = prompt
+			}
 			if (
 				!repeatFailed &&
 				!hadPrompted &&
@@ -8916,7 +9393,7 @@ export class Operator {
 	private lastUserMessage(session: Conversation): ChatMessage {
 		const last = [...session.projection.messages]
 			.reverse()
-			.find((message) => message.role === 'user')
+			.find((message) => message.role === 'user' && !message.unsent)
 		if (!last) throw new ExpectedHostAnswer('This conversation has no message to put back.')
 		return last
 	}
@@ -9552,6 +10029,18 @@ export class Operator {
 			childSessionId,
 		})
 	}
+	agentMessageSupport(sessionId: string): boolean {
+		return this.agentSupport(sessionId) && this.session(sessionId).client.agentMessage
+	}
+	async sendAgent(sessionId: string, childSessionId: string, message: string) {
+		if (!this.agentMessageSupport(sessionId)) throw new Error('Messaging an agent is unavailable.')
+		const session = this.session(sessionId)
+		return (await session.client.request('namzu/agents/send', {
+			sessionId: session.runtimeSessionId,
+			childSessionId,
+			message,
+		})) as { accepted: boolean; kind: 'queued' | 'started' }
+	}
 	async readJob(sessionId: string, jobId: string): Promise<unknown> {
 		const session = this.session(sessionId)
 		if (typeof jobId !== 'string' || jobId.length > 400) throw new Error('Invalid job.')
@@ -9626,6 +10115,12 @@ export class Operator {
 const BACKGROUND_ENTRIES = new Set(['.git', '.DS_Store', 'desktop.ini', 'Thumbs.db'])
 
 /** True when the folder holds nothing the person made: it is empty, or has only what the system adds. */
+/** What a project Desktop made itself adds to a normal open: an early row, and the setup the engine waits for. */
+interface CreatedProjectStart {
+	registered: (view: ProjectView) => void
+	before: Promise<unknown>
+}
+
 export async function folderHasNoWork(path: string): Promise<boolean> {
 	try {
 		const entries = await readdir(path)

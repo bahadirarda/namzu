@@ -1,7 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { type FileHandle, link, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
+import { type FileHandle, link, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 
+import {
+	RENAME_BUDGET_MS,
+	type ResilientRenameOptions,
+	renameResilient,
+} from '../../utils/resilient-rename.js'
 import { decode, openEvidence, readBytes, stamp } from '../evidence/io.js'
 
 /**
@@ -109,21 +114,13 @@ export async function syncDirectory(directory: string): Promise<void> {
 	}
 }
 
-const CONTENDED = new Set(['EPERM', 'EACCES', 'EBUSY'])
-const RENAME_ATTEMPTS = 5
-
-/** Rename, retrying briefly while Windows reports the target contended. */
-export async function renameWithRetry(from: string, to: string): Promise<void> {
-	for (let attempt = 1; ; attempt++) {
-		try {
-			await rename(from, to)
-			return
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code ?? ''
-			if (!CONTENDED.has(code) || attempt >= RENAME_ATTEMPTS) throw err
-			await new Promise((resolve) => setTimeout(resolve, attempt))
-		}
-	}
+/** Rename, riding out a Windows lock on the target (see `renameResilient`). */
+export function renameWithRetry(
+	from: string,
+	to: string,
+	options: ResilientRenameOptions = {},
+): Promise<void> {
+	return renameResilient(from, to, { budgetMs: RENAME_BUDGET_MS.save, ...options })
 }
 
 /**
@@ -151,10 +148,14 @@ export async function writeSyncedTemporary(target: string, content: string): Pro
  * Publish `content` at `target` atomically and durably, replacing whatever is
  * there: fsynced body, rename, fsynced directory.
  */
-export async function durableReplaceFile(target: string, content: string): Promise<void> {
+export async function durableReplaceFile(
+	target: string,
+	content: string,
+	options: ResilientRenameOptions = {},
+): Promise<void> {
 	const temporary = await writeSyncedTemporary(target, content)
 	try {
-		await renameWithRetry(temporary, target)
+		await renameWithRetry(temporary, target, options)
 	} catch (err) {
 		await unlink(temporary).catch(() => undefined)
 		throw err

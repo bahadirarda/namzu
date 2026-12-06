@@ -7,12 +7,12 @@ import {
 	lstatSync,
 	openSync,
 	readSync,
-	renameSync,
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
 
+import { renameResilientSync } from '@namzu/sdk'
 import { restrictToOwner } from '../providers/credential-store.js'
 import { ensurePrivateStateDirectory } from '../state/private-directory.js'
 
@@ -113,7 +113,7 @@ export class PluginSettingsStore {
 			restrictToOwner(temporary)
 			// Separate plugins never overwrite each other's settings. For this
 			// plugin the last complete replacement wins, without a stale RMW merge.
-			renameSync(temporary, path)
+			renameResilientSync(temporary, path, { cleanup: true })
 		} finally {
 			try {
 				unlinkSync(temporary)

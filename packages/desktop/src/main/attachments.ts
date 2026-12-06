@@ -3,9 +3,11 @@ import { open } from 'node:fs/promises'
 import { basename } from 'node:path'
 import type { ImageAttachment } from '@namzu/sdk'
 import {
-	ATTACHMENT_COUNT_MESSAGE,
 	ATTACHMENT_TOTAL_MESSAGE,
-	MAX_ATTACHMENT_COUNT,
+	FILE_COUNT_MESSAGE,
+	IMAGE_COUNT_MESSAGE,
+	MAX_FILE_COUNT,
+	MAX_IMAGE_COUNT,
 	MAX_TEXT_BYTES,
 	MAX_TOTAL_DOCUMENT_BYTES,
 	MAX_TOTAL_IMAGE_BYTES,
@@ -14,6 +16,7 @@ import {
 	documentMediaType,
 	imageMediaType,
 	isHeifPicture,
+	unsupportedPictureMessage,
 } from '../shared/attachment-limits.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { formatSize, shortFileName } from '../shared/format-size.js'
@@ -33,8 +36,6 @@ export interface AdmittedAttachment {
 	retained?: number
 }
 const quoted = (name: string) => `“${shortFileName(name)}”`
-const NOT_A_SUPPORTED_PICTURE = (name: string) =>
-	`${quoted(name)} is a HEIC picture. Namzu reads PNG, JPEG, GIF and WebP pictures. Save this one as JPEG or PNG.`
 export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 	if (!file || typeof file.name !== 'string' || !(file.bytes instanceof Uint8Array))
 		throw new ExpectedHostAnswer('Choose an image or a text file.')
@@ -48,7 +49,7 @@ export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 		throw new ExpectedHostAnswer(`${quoted(name)} is empty. Choose another file.`)
 	const mediaType = imageMediaType(file.bytes)
 	if (!mediaType && isHeifPicture(file.bytes))
-		throw new ExpectedHostAnswer(NOT_A_SUPPORTED_PICTURE(name))
+		throw new ExpectedHostAnswer(unsupportedPictureMessage(name))
 	const sizeError = attachmentSizeError(name, file.bytes.byteLength, !!mediaType)
 	if (sizeError) throw new ExpectedHostAnswer(sizeError)
 	const bytes = Buffer.from(file.bytes)
@@ -158,7 +159,10 @@ export function validateAttachmentBatch(all: readonly AdmittedAttachment[]): voi
 	if (all.filter((file) => file.recording).length > 1)
 		throw new ExpectedHostAnswer('A message can carry one screen recording.')
 	const files = all.filter((file) => !file.recording)
-	if (files.length > MAX_ATTACHMENT_COUNT) throw new ExpectedHostAnswer(ATTACHMENT_COUNT_MESSAGE)
+	if (files.filter((file) => file.view.kind === 'image').length > MAX_IMAGE_COUNT)
+		throw new ExpectedHostAnswer(IMAGE_COUNT_MESSAGE)
+	if (files.filter((file) => file.view.kind !== 'image').length > MAX_FILE_COUNT)
+		throw new ExpectedHostAnswer(FILE_COUNT_MESSAGE)
 	if (
 		files.reduce((total, file) => total + (file.view.kind === 'image' ? file.view.size : 0), 0) >
 		MAX_TOTAL_IMAGE_BYTES
@@ -192,7 +196,7 @@ export async function readChosenFile(path: string): Promise<AttachmentInput> {
 		const header = Buffer.alloc(12)
 		const { bytesRead } = await file.read(header, 0, header.length, 0)
 		if (isHeifPicture(header.subarray(0, bytesRead)))
-			throw new ExpectedHostAnswer(NOT_A_SUPPORTED_PICTURE(name))
+			throw new ExpectedHostAnswer(unsupportedPictureMessage(name))
 		const sizeError = attachmentSizeError(
 			name,
 			info.size,

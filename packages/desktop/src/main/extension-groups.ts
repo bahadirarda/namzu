@@ -12,6 +12,7 @@ import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
 export const OPTIONAL_EXTENSION_GROUPS = {
 	tasks: ['namzu/tasks/list'],
 	agents: ['namzu/agents/list', 'namzu/agents/read', 'namzu/agents/stop'],
+	agentMessage: ['namzu/agents/send'],
 	palCommunication: PAL_COMMUNICATION_METHODS,
 	sideChat: ['namzu/side-chat/ask', 'namzu/side-chat/cancel'],
 	conversationActions: [
@@ -96,6 +97,10 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleView: Object.values(SCHEDULE_METHODS),
 	/** Pause, resume, run now and delete go through the engine's own lifecycle functions; the app starts no scheduler. */
 	scheduleActions: Object.values(SCHEDULE_ACTION_METHODS),
+	/** The switch that installs or removes the optional schedule service, through the engine's own service code. */
+	scheduleService: ['namzu/schedule/service/set'],
+	/** Review what a held or unconfirmed task will run, then confirm it; only the person's click in Desktop sends the second. */
+	scheduleConfirm: ['namzu/schedule/confirm/review', 'namzu/schedule/confirm'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],
 	savedMemory: [
 		'namzu/memory/list',

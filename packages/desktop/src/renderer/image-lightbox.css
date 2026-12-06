@@ -1,0 +1,95 @@
+.image-lightbox-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-overlay-scrim);
+	background: color-mix(in srgb, #000 78%, transparent);
+	transition: opacity 160ms ease;
+}
+.image-lightbox {
+	position: fixed;
+	inset: 0;
+	z-index: var(--z-overlay);
+	display: grid;
+	place-items: center;
+	padding: 56px 72px 72px;
+	outline: none;
+	transition: opacity 160ms ease;
+}
+.image-lightbox-picture {
+	display: block;
+	max-width: min(100%, 960px);
+	max-height: 100%;
+	object-fit: contain;
+	border-radius: var(--radius-panel);
+}
+.image-lightbox-missing {
+	color: #fff;
+	font-size: var(--text-small);
+}
+.image-lightbox-close {
+	position: absolute;
+	top: 16px;
+	right: 16px;
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	border: 0;
+	border-radius: var(--radius-pill);
+	background: transparent;
+	color: #fff;
+	cursor: pointer;
+}
+.image-lightbox-close:hover,
+.image-lightbox-step:hover:not(:disabled) {
+	background: color-mix(in srgb, #fff 16%, transparent);
+}
+.image-lightbox-close svg {
+	width: 22px;
+	height: 22px;
+}
+.image-lightbox-pager {
+	position: absolute;
+	bottom: 20px;
+	left: 50%;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	transform: translateX(-50%);
+	color: #fff;
+	font-size: var(--text-small);
+}
+.image-lightbox-step {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border: 0;
+	border-radius: var(--radius-pill);
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.image-lightbox-step:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+.image-lightbox-prev svg {
+	transform: rotate(180deg);
+}
+.image-lightbox-count {
+	min-width: 4.5em;
+	text-align: center;
+}
+.image-lightbox[data-starting-style],
+.image-lightbox[data-ending-style],
+.image-lightbox-backdrop[data-starting-style],
+.image-lightbox-backdrop[data-ending-style] {
+	opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .image-lightbox,
+	:root:not([data-motion="full"]) .image-lightbox-backdrop {
+		transition: none;
+	}
+}

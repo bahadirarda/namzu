@@ -23,8 +23,8 @@
 	right: 12px;
 	bottom: 8px;
 	padding: 1px 8px;
-	border-radius: 999px;
-	font-size: 11px;
+	border-radius: var(--radius-pill);
+	font-size: var(--text-caption);
 	color: var(--muted-foreground, #6a7078);
 	background: color-mix(in srgb, var(--background, #fff) 85%, transparent);
 	border: 1px solid var(--border, #d9dce1);

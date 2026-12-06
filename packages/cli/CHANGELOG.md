@@ -1,5 +1,87 @@
 # @namzu/cli
 
+## 66.7.0
+
+### Minor Changes
+
+- 576a056: The desktop host answers a new `namzu/agents/send` method, which writes a message to a running subagent of an open conversation, and the `namzu/agents/list` and `namzu/agents/read` answers carry more fields (title, model, tokens, tool calls, start and end times, the agent's task, and whether it was stopped or saved). Nothing is removed or changed for an existing caller; an application that does not use the new method and fields needs no change. Desktop shows a subagent as a row, a working chip and a right panel with a message box.
+
+### Patch Changes
+
+- ba2e1fa: The automatic wait before a paused reply is resumed now ends at once when the person sends a new message, presses Try again, changes the model or closes the reply, and the reply is shown as stopped instead of being resumed behind their back.
+- Updated dependencies [36fda5d]
+  - @namzu/sdk@78.3.1
+
+## 66.6.0
+
+### Minor Changes
+
+- 713e272: On Windows, when there is no usable Claude Code or Codex sign-in in your Windows account, Namzu now also looks in the WSL distributions that are already running and uses the sign-in it finds there, in place; a stopped distribution is never started, and a credential is never copied out of WSL. The provider list gains two optional fields, `fromWsl` (the distribution in use) and `wslStopped` (stopped distributions that may hold a sign-in); nothing existing changes. In Desktop, a conversation on Namzu's own provider never shows terminal sign-in advice any more. The card for an expired Claude sign-in has Sign in to Claude (opens the browser, takes the pasted code, then tries the failed reply again), Use another model, and a Retry that says "Still signed out" when nothing changed. Settings, under Models, says when a sign-in comes from WSL.
+- 78938cd: Namzu Desktop no longer shows a terminal command to use the app. A held or unconfirmed scheduled task has Review and confirm, which shows what the task will run and confirms it; a signed-out outside engine has a Sign in button that opens its own sign-in in a terminal tab; New task, templates and Edit start a conversation with Namzu; an update Namzu cannot run says to update the program the way it was installed. The desktop host gains `namzu/schedule/confirm/review` and `namzu/schedule/confirm` (group `scheduleConfirm`), additive; the schedule job file may now record `desktop` as the surface that confirmed it. Messages the schedule actions return to Desktop no longer carry terminal commands. Nothing existing is removed.
+- acc5e1f: The Scheduled tasks page in Namzu Desktop no longer shows a terminal command; a switch "Also run tasks when Namzu is closed" installs or removes the optional schedule service. The desktop host gains the method `namzu/schedule/service/set` (`{ enabled: boolean }`), an additive surface; nothing existing changes.
+
+### Patch Changes
+
+- e3a4789: The host's project changes keep an untracked binary file as `untracked` and add `binary: true` to it, where it used to report status `binary`. A client that reads only the status now shows such a file as new instead of modified.
+- b00f705: Saving a setting on Windows no longer starts six helper processes: the settings folder is proved private once per process, and each later save writes the file without asking Windows again. A folder Windows refuses is still saved to, as before. Nothing to change on your side.
+- 5608ef4: New tool `todo_write` (also exported as `buildTodoWriteTool`): an agent keeps a checklist for an ordinary multi-step turn in one call, so the plan card in Desktop and the plan block in the terminal fill without plan mode or delegation. It is added by `buildTaskTools` for a list only one session uses, and nothing changes for a caller that already passes `runtimeToolOverrides` for the other task tools except that `todo_write` is a new key there. The built-in instructions now tell the model to write the list before the first step of work with three or more steps. The CLI offers it with the other planning tools.
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+- dbc3767: A message that failed before its reply started is now shown as not sent. The host tells Desktop when a prompt never reached its conversation, and Desktop draws the message muted with a "Not sent" mark and a Send again button, puts its text back in an empty message box, and no longer says "Your message is saved" or offers Try again when nothing was saved. Nothing to change on upgrade.
+- Updated dependencies [5608ef4]
+- Updated dependencies [9b44fed]
+- Updated dependencies [7bae2ad]
+- Updated dependencies [dbc3767]
+  - @namzu/sdk@78.3.0
+  - @namzu/browser@3.4.1
+
+## 66.5.0
+
+### Minor Changes
+
+- 78938cd: Namzu Desktop no longer shows a terminal command to use the app. A held or unconfirmed scheduled task has Review and confirm, which shows what the task will run and confirms it; a signed-out outside engine has a Sign in button that opens its own sign-in in a terminal tab; New task, templates and Edit start a conversation with Namzu; an update Namzu cannot run says to update the program the way it was installed. The desktop host gains `namzu/schedule/confirm/review` and `namzu/schedule/confirm` (group `scheduleConfirm`), additive; the schedule job file may now record `desktop` as the surface that confirmed it. Messages the schedule actions return to Desktop no longer carry terminal commands. Nothing existing is removed.
+- acc5e1f: The Scheduled tasks page in Namzu Desktop no longer shows a terminal command; a switch "Also run tasks when Namzu is closed" installs or removes the optional schedule service. The desktop host gains the method `namzu/schedule/service/set` (`{ enabled: boolean }`), an additive surface; nothing existing changes.
+
+### Patch Changes
+
+- 64bf31c: The skill save screen now shows full paths and labels the two places by meaning (All projects, This project). In a conversation with no project of its own, such as one run from the home folder or a Desktop chat folder, it offers only the user place, and `save_skill` refuses a project answer there instead of writing the same file twice.
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+- f8dd6de: On Windows, a reply no longer fails with "EPERM: operation not permitted, rename" when an antivirus scan, the search indexer or a sync client briefly holds a Namzu file. The SDK adds `renameResilient` and `renameResilientSync` (and `RENAME_BUDGET_MS`), which retry a held rename with a growing pause (up to 10 s async, under a second synchronously), then throw the original error and remove the temporary file; its own atomic writes use them. A session lease renewal that fails is kept and retried instead of ending the turn; only another process taking the session stops it. The CLI and Desktop saves (settings, credentials, conversations, checkpoints and others) use the same helper. Nothing to change for callers.
+- Updated dependencies [7bae2ad]
+- Updated dependencies [f8dd6de]
+  - @namzu/sdk@78.2.0
+
+## 66.4.1
+
+### Patch Changes
+
+- 440a6f4: The Terminal pane in Namzu Desktop now starts a shell as soon as it opens, in the project folder or the home folder when the conversation has no project, instead of showing "No terminal is open"; closing the last terminal closes the pane. The terminal host also lets a terminal start in the home folder itself. Nothing to change on your side.
+- Updated dependencies [5180e99]
+  - @namzu/sdk@78.1.0
+
+## 66.4.0
+
+### Minor Changes
+
+- 0791775: Settings > Usage in Desktop is no longer empty until a reply. The Desktop host now answers `namzu/limits/refresh` by asking each signed-in Anthropic and Codex subscription for its current usage (read-only requests, never a message; an answer is kept for a minute) and takes an optional `force: true` for the new Refresh button; the notice gains an optional `unavailable.reason` for an account whose usage cannot be read. Additions only: nothing to change when upgrading.
+
+### Patch Changes
+
+- ace901f: Files dragged over any part of the window are taken: the window blurs and dims, a frame and a "Drop files here" pill show, and the files attach to the open conversation, or the pill says why they cannot. A drop made while an earlier one is still being added now waits its turn instead of being ignored, so several pictures all attach. Pictures in the message box show as a row of large thumbnails that scrolls sideways.
+
+  Pictures are shrunk before they are sent (only when over 2000 px or 512,000 bytes), a message takes up to 20 pictures and 20 other files of up to 30 MB each, and the file chooser opens on "All Files". Sent pictures show as a grid of up to four per row and open large in a viewer with a "7 of 10" pager, Escape to close and the arrow keys to step.
+
+- 682ec68: Desktop: a chat without a project now works in a temporary folder of its own instead of one folder shared by every chat, so files one chat makes no longer mix with another's. The folder is made when the chat is opened, the model is told it is a temporary folder (the engine reads the folder's marker), and an empty one nobody came back to is removed after a week; a folder with any file in it is never deleted. Chats you already have keep their old shared folder. Nothing to change on your side.
+- Updated dependencies [2a909e2]
+  - @namzu/sdk@78.0.0
+  - @namzu/browser@3.4.0
+  - @namzu/computer-use@4.9.0
+  - @namzu/anthropic@7.3.2
+  - @namzu/http@6.1.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@53.0.0
+
 ## 66.3.2
 
 ### Patch Changes

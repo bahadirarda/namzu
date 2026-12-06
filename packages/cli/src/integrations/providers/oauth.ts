@@ -35,6 +35,8 @@
  * launch.
  */
 
+import { accessSync, constants as fsConstants } from 'node:fs'
+import { dirname } from 'node:path'
 import { buildProbeContext, probe } from '@namzu/sdk'
 
 import { SUBSCRIPTION_CREDENTIAL_REF } from './credential-provider.js'
@@ -46,6 +48,7 @@ import {
 import { readClaudeCredentialFile, replaceClaudeCredentialFile } from './harness-credentials.js'
 import { OAUTH_CLIENT_ID, OAUTH_SCOPES, OAUTH_TOKEN_URL } from './identity.js'
 import { type AgentOAuthCredential, readAgentKeychainCredential } from './keychain.js'
+import { wslDistroKnownStopped, wslDistroOfPath, wslDistroStillRunning } from './wsl-credentials.js'
 
 /** Refresh a few seconds early so an about-to-expire token isn't used. */
 const EXPIRY_SKEW_MS = 60_000
@@ -107,7 +110,11 @@ export function readSubscriptionCredential(
 ): AgentOAuthCredential | null {
 	if (origin === 'stored') return readStoredSubscriptionCredential()
 	if (origin === 'claude-file') {
-		return sourcePath ? readClaudeCredentialFile(sourcePath) : null
+		if (!sourcePath) return null
+		// Opening a file inside a stopped WSL distribution would start it.
+		const distro = wslDistroOfPath(sourcePath)
+		if (distro && wslDistroKnownStopped(distro)) return null
+		return readClaudeCredentialFile(sourcePath)
 	}
 	return readAgentKeychainCredential()
 }
@@ -186,9 +193,18 @@ export async function ensureFreshAnthropicCredential(
 		scopes: oauth.scopes,
 	}
 	const read = () => readSubscriptionCredential(origin, sourcePath)
+	// A file inside a WSL distribution is touched only while that distribution runs: reading it
+	// from Windows would start a stopped one. The held credential is used as it is.
+	const wslDistro = origin === 'claude-file' && sourcePath ? wslDistroOfPath(sourcePath) : undefined
+	if (wslDistro && !(await wslDistroStillRunning(wslDistro))) return held
 	let current = read() ?? held
 	for (let attempt = 0; ; attempt++) {
 		if (!anthropicCredentialIsDue(current) || !current.refreshToken) return current
+		// A refresh may rotate the grant. For a file inside a WSL distribution, spend it only
+		// while that file can still be written (the distribution is up); otherwise the new grant
+		// could not be published and the old one would be dead for both sides.
+		if (origin === 'claude-file' && sourcePath && !(await wslFileWritable(sourcePath)))
+			return current
 
 		let refreshed: AgentOAuthCredential | null
 		try {
@@ -211,6 +227,18 @@ export async function ensureFreshAnthropicCredential(
 		}
 		signal?.throwIfAborted()
 		return refreshed ? publishRefreshed(current, refreshed, origin, sourcePath) : current
+	}
+}
+
+async function wslFileWritable(path: string): Promise<boolean> {
+	const distro = wslDistroOfPath(path)
+	if (!distro) return true
+	if (!(await wslDistroStillRunning(distro))) return false
+	try {
+		accessSync(dirname(path), fsConstants.W_OK)
+		return true
+	} catch {
+		return false
 	}
 }
 

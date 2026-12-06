@@ -15,6 +15,8 @@ export interface ShellCellData {
 	failed: boolean
 	command?: string
 	clipped?: boolean
+	/** The non-zero code it ended with, drawn as its own line between the command and its output. */
+	exitCode?: number
 	/** How it ended, once: "Exit code 3", "Timed out", "Stopped before it finished". */
 	status?: string
 	/** The command was handed to a background job. */

@@ -83,6 +83,7 @@ import type {
 	StandingInstructionsView,
 } from './memory-protocol.js'
 import type { ModelMemory, RememberedModel } from './model-memory.js'
+import type { NewProjectInput, ProjectFolderChoice } from './new-project-form.js'
 import type { OutcomeNotice } from './outcome-protocol.js'
 import type {
 	PalCommunicationView,
@@ -102,6 +103,7 @@ import type {
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
+	ScheduleConfirmReviewAnswer,
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
@@ -339,6 +341,8 @@ export interface ProjectView {
 	permissionModes?: ('bypass' | 'classify')[]
 	/** App-created ordinary chat context, not a user project or Pal workspace. */
 	isChat?: boolean
+	/** The chat's own temporary folder (one per chat), as opposed to the shared folder older chats use. */
+	scratch?: boolean
 	/**
 	 * The folder is gone (moved, renamed or deleted). The project stays listed, without a
 	 * connection, so the person can point Namzu at the new place (`locateProject`) or remove it.
@@ -346,6 +350,10 @@ export interface ProjectView {
 	missing?: true
 	/** The folder held nothing the person made when the project connected: a project to start from scratch. */
 	emptyFolder?: true
+	/** Namzu made this folder, so renaming the project renames it too; a folder the person chose keeps its name. */
+	folderIsNamzus?: true
+	/** Said once, on the answer to a rename: why the folder kept its name. */
+	folderNote?: string
 	/**
 	 * Present only on the answer to a pick or a trust request for a broad folder: it was
 	 * not trusted, and `token` is the one-time proof to send back to `trustProject`.
@@ -514,6 +522,11 @@ export interface ChatMessage {
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
 	attachments?: AttachmentView[]
+	/**
+	 * A message the engine never received (the prompt failed before its turn started). It is shown,
+	 * muted, with Send again; the model has not seen it and no saved record of it exists.
+	 */
+	unsent?: true
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 }
@@ -571,6 +584,10 @@ export interface ProviderConnectionView {
 	/** A pasted key Namzu holds, which Remove deletes. */
 	hasSavedKey: boolean
 	help?: string
+	/** The WSL distribution whose sign-in is in use (Windows only). */
+	fromWsl?: string
+	/** Stopped WSL distributions that may hold a sign-in (Windows only); not started or read. */
+	wslStopped?: string[]
 }
 /**
  * `unchecked` means the provider offers no cheap check; `quota`, `busy`, `down` and `no-answer`
@@ -814,7 +831,7 @@ export interface DesktopTurnHandoff {
 	cause?: string
 	origin?: string
 	profile?: string
-	/** What opens a window to do it when the browser has none. */
+	/** What opens a window when the browser has none. Read from the host, never shown: Desktop does not put terminal commands in front of a person. */
 	loginCommand?: string
 	/** `pane`: the page is a tab in the Browser pane, so there is no separate window or login command. */
 	window?: 'visible' | 'none' | 'pane'
@@ -960,6 +977,8 @@ export type DesktopEvent = (
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
+	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
+	| { kind: 'prompt-unsent'; sessionId: string; messageId: string }
 	/** Display-only retirement; admitted, queued and retry file bytes are unchanged. */
 	| {
 			kind: 'attachment-previews-evicted'
@@ -1061,7 +1080,7 @@ export interface ProjectChangeFile {
 	removed: number
 	/** Previous path when `status` is 'renamed'. */
 	oldPath?: string
-	/** Set on a renamed file whose content is not text. */
+	/** Set on a renamed or untracked file whose content is not text. */
 	binary?: true
 	/** With whitespace hidden, a file whose only changes were whitespace. */
 	whitespaceOnly?: true
@@ -1207,6 +1226,8 @@ export interface DesktopApi {
 	openExternal?(url: string): Promise<void>
 	/** Explicit plain-text copy; bounded to 4 MiB UTF-8 and never truncated. */
 	copyText?(text: string): Promise<void>
+	/** Copy a reply in two formats at once: rendered HTML and plain text without Markdown marks. */
+	copyRich?(payload: { text: string; html: string }): Promise<void>
 	/** The visible project's folders to watch in this window. An absent project clears the watch. */
 	watchProjectFiles?(projectId?: string, folders?: readonly string[]): Promise<void>
 	pasteTerminal?(): Promise<void>
@@ -1370,7 +1391,12 @@ export interface DesktopApi {
 	setSettings?(patch: Partial<DesktopSettings>, token?: string): Promise<SettingsChangeResult>
 	/** Settings the engine owns (limits, tools, sandbox, ...); the engine describes and validates them. */
 	configSettings?(projectId?: string): Promise<ConfigSettingsView>
-	setConfigSetting?(change: ConfigSettingChange, token?: string): Promise<ConfigSettingResult>
+	setConfigSetting?(
+		change: ConfigSettingChange,
+		token?: string,
+		/** The open project: the reply then carries that project's layers. */
+		projectId?: string,
+	): Promise<ConfigSettingResult>
 	/** The system folder picker; the chosen folder's path, or null when the person cancels. */
 	pickFolder?(): Promise<string | null>
 	/** Which of these folders exist (a folder, not a file), asked with absolute paths only. */
@@ -1628,8 +1654,12 @@ export interface DesktopApi {
 	 * the trust list. Refused while work is running. Files and conversation journals stay.
 	 */
 	removeProject?(projectId: string): Promise<ProjectRemovalResult>
-	/** Gives a project the name Namzu shows for it; the folder keeps its name. An empty name clears the choice. */
-	renameProject?(projectId: string, name: string): Promise<ProjectView>
+	/**
+	 * Gives a project the name Namzu shows for it. A folder Namzu made is renamed with it
+	 * (`folderRenamed`); a folder the person chose keeps its name, and `folderNote` says why when
+	 * a Namzu folder could not move. An empty name clears the choice.
+	 */
+	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
 	 * project's conversations with it. Resolves null when the picker is cancelled.
@@ -1638,8 +1668,17 @@ export interface DesktopApi {
 	/** Adds a just-removed folder back (`token` came from the removal); a risky or broad one still asks. */
 	restoreProject?(token: string): Promise<ProjectView>
 	openChat?(): Promise<ProjectView>
-	/** Creates a new project folder in Documents, trusted and open. */
-	createProject?(): Promise<ProjectView>
+	/**
+	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
+	 * `Documents/Namzu` named after the project; with one from `pickProjectFolder`, that folder is
+	 * used as it is. A folder that needs the person's say first comes back pending, as from a pick.
+	 */
+	createProject?(input: NewProjectInput): Promise<ProjectView>
+	/**
+	 * Opens the folder picker for the new-project form, or takes one dropped on it (`dropped` is
+	 * the path the preload read). The answer is the only kind of folder `createProject` accepts.
+	 */
+	pickProjectFolder?(dropped?: File): Promise<ProjectFolderChoice | null>
 	/** Adds a pending picked folder after the in-app trust dialog; `token` came from the pick. */
 	trustFolder?(token: string): Promise<ProjectView>
 	reconnectProject(projectId: string): Promise<ProjectView>
@@ -1675,7 +1714,7 @@ export interface DesktopApi {
 	 * What each provider in use says about its account, read again. The host asks a vendor at most once
 	 * a minute; null where the engine cannot say. Account data: never stored or logged.
 	 */
-	refreshLimits?(projectId: string): Promise<LimitsNotification | null>
+	refreshLimits?(projectId: string, force?: boolean): Promise<LimitsNotification | null>
 	/**
 	 * Which of the conversation's changed files would be committed, with a suggested message; null
 	 * where the engine cannot say. Reads only. `paths` are the files the conversation changed.
@@ -1711,6 +1750,12 @@ export interface DesktopApi {
 	scheduleService?(): Promise<ScheduleServiceAnswer | null>
 	/** Pause, resume, run now or delete one job; the engine answers whether it was done. Null where the engine cannot. */
 	scheduleAction?(action: ScheduleActionName, id: string): Promise<ScheduleActionAnswer | null>
+	/** Turns the optional schedule service on or off; null where the engine predates the switch. */
+	scheduleServiceSet?(enabled: boolean): Promise<ScheduleActionAnswer | null>
+	/** What a held or unconfirmed task will run, word for word, with a token to confirm it; null where the engine cannot. */
+	scheduleConfirmReview?(id: string): Promise<ScheduleConfirmReviewAnswer | null>
+	/** Confirms the task the review described; the engine refuses when it changed since. */
+	scheduleConfirm?(id: string, token: string): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.
@@ -1877,6 +1922,14 @@ export interface DesktopApi {
 		cursor?: number,
 	): Promise<AgentTranscriptPage>
 	stopAgent?(sessionId: string, childSessionId: string): Promise<{ stopped: boolean }>
+	/** Whether the engine takes a message the person writes to one of its agents. */
+	agentMessageSupport?(sessionId: string): Promise<boolean>
+	/** The person writes to an agent: queued into a running one, or a finished one starts again. */
+	sendAgent?(
+		sessionId: string,
+		childSessionId: string,
+		message: string,
+	): Promise<{ accepted: boolean; kind: 'queued' | 'started' }>
 	readJob(
 		sessionId: string,
 		jobId: string,
@@ -1962,6 +2015,20 @@ export interface AgentTranscriptPage {
 	work?: import('./history-work.js').HistoryWorkSnapshot
 	running: boolean
 	nextCursor?: number
+	/** What the agent was asked to do: its first message, on the first page only. */
+	task?: string
+	title?: string
+	model?: string
+	status?: string
+	startedAt?: number
+	/** A continued agent: when its present run began and how long the earlier runs worked. */
+	runStartedAt?: number
+	activeBeforeMs?: number
+	completedAt?: number
+	stoppedBy?: 'user' | 'parent'
+	stats?: { toolCalls: number; tokens: number; durationMs: number }
+	/** A saved record: nothing is attached to it, so nobody can write to it. */
+	replayed?: boolean
 }
 
 export interface LiveAgentActivity {
@@ -1970,6 +2037,13 @@ export interface LiveAgentActivity {
 	status: string
 	running: boolean
 	activity?: string
+	title?: string
+	model?: string
+	tokens?: number
+	toolCalls?: number
+	startedAt?: number
+	completedAt?: number
+	stoppedBy?: 'user' | 'parent'
 }
 
 export interface SavedToolOutput {

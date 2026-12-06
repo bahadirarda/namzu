@@ -170,7 +170,7 @@
 }
 /* Left: the project (home only), the permission mode, the chips. The mode is never cut. */
 .composer-row-start {
-	flex: 0 1 auto;
+	flex: 0 6 auto;
 }
 /* Right: the model, then the context. Under pressure the model's name gives way first (its own ellipsis). */
 .composer-row-end {
@@ -359,7 +359,12 @@
 	max-width: min(300px, 100%);
 }
 .composer-row .model-picker-trigger {
+	/* The trigger is a shrinking flex item (the control's own class says shrink-0), so a narrow row
+	   cuts the model's name with its ellipsis instead of pushing the trigger past the box. */
+	flex-shrink: 1;
+	min-width: 0;
 	max-width: 100%;
+	justify-content: flex-start;
 	gap: 5px;
 	padding-inline: var(--row-control-padding);
 	font-size: var(--text-small);
@@ -492,8 +497,9 @@
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	min-height: 32px;
-	padding: 0 8px;
+	position: relative;
+	min-height: var(--menu-row-height);
+	padding: 0 var(--menu-check-reserve) 0 var(--menu-text-inset);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
@@ -508,9 +514,12 @@
 	min-width: 0;
 }
 .composer-project-computer-row > svg:last-child {
-	flex: none;
-	width: 14px;
-	height: 14px;
+	position: absolute;
+	inset-block: 0;
+	inset-inline-end: var(--menu-check-inset);
+	width: var(--menu-icon-size);
+	height: 100%;
+	margin-block: auto;
 }
 .composer-project-list {
 	flex: 1 1 auto;
@@ -589,6 +598,7 @@
 	box-shadow: var(--focus-ring-inset);
 }
 .composer-project-row > svg,
+.composer-project-selection > svg,
 .composer-project-check > svg {
 	width: 16px;
 	height: 16px;
@@ -623,7 +633,8 @@
 }
 .composer-project-row > .composer-project-selection {
 	position: absolute;
-	inset-block-start: var(--menu-row-padding-block);
+	inset-block: 0;
+	height: auto;
 	inset-inline-end: var(--menu-check-inset);
 }
 .composer-project-empty {

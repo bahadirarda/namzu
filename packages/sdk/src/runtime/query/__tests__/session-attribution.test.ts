@@ -285,7 +285,7 @@ describe('session attribution at durable read and write boundaries', () => {
 		}
 	})
 
-	it('observes a failed background renewal and frees its owned lease', async () => {
+	it('keeps its lease through a transient renewal failure inside the lease life', async () => {
 		vi.useFakeTimers()
 		try {
 			const owner = scope()
@@ -293,9 +293,26 @@ describe('session attribution at durable read and write boundaries', () => {
 			const holding = await PreludeSessionLease.acquire(log, owner.sessionId, generateTurnId())
 			vi.spyOn(log, 'claim').mockRejectedValueOnce(new Error('renewal failed'))
 			await vi.advanceTimersByTimeAsync(DEFAULT_TURN_LEASE_TTL_MS / 2)
-			await expect(holding.assertCurrent()).rejects.toThrow('renewal failed')
+			await expect(holding.assertCurrent()).resolves.toBeUndefined()
 			await holding.release()
 			expect(vi.getTimerCount()).toBe(0)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('observes renewals failing past the lease life and frees its owned lease', async () => {
+		vi.useFakeTimers()
+		try {
+			const owner = scope()
+			const log = new InMemorySessionLog({ sessionId: owner.sessionId })
+			const holding = await PreludeSessionLease.acquire(log, owner.sessionId, generateTurnId())
+			vi.spyOn(log, 'claim').mockRejectedValue(new Error('renewal failed'))
+			await vi.advanceTimersByTimeAsync(DEFAULT_TURN_LEASE_TTL_MS + 1_000)
+			await expect(holding.assertCurrent()).rejects.toMatchObject({ code: 'invalid_config' })
+			await holding.release()
+			expect(vi.getTimerCount()).toBe(0)
+			vi.restoreAllMocks()
 			const next = await log.claim({ holder: 'next writer', ttlMs: 60_000 })
 			expect(next).not.toBeNull()
 			if (next) await log.release(next)
@@ -523,7 +540,7 @@ describe('session attribution at durable read and write boundaries', () => {
 		},
 	)
 
-	it('a direct recorder renews a short lease and releases its latest token after a heartbeat error', async () => {
+	it('a direct recorder renews a short lease and releases its latest token once renewals fail past its life', async () => {
 		vi.useFakeTimers()
 		try {
 			const owner = scope()
@@ -553,9 +570,19 @@ describe('session attribution at durable read and write boundaries', () => {
 			expect(renewed?.fence).toBe(first?.fence)
 			expect(renewed?.expiresAt).toBeGreaterThan(first?.expiresAt ?? 0)
 			expect(renewed?.expiresAt).toBeGreaterThan(Date.now())
-			vi.spyOn(log, 'claim').mockRejectedValueOnce(new Error('recorder heartbeat failed'))
+			// One failed renewal inside the lease life is transient: the writer keeps going.
+			const claim = vi
+				.spyOn(log, 'claim')
+				.mockRejectedValueOnce(new Error('recorder heartbeat failed'))
 			await vi.advanceTimersByTimeAsync(500)
-			await expect(recorder.begin()).rejects.toThrow('recorder heartbeat failed')
+			expect((await log.lease())?.fence).toBe(first?.fence)
+			// Renewals that keep failing past the lease life end the writer's ownership.
+			claim.mockRejectedValue(new Error('recorder heartbeat failed'))
+			await vi.advanceTimersByTimeAsync(2_000)
+			await expect(recorder.begin()).rejects.toMatchObject({
+				code: 'invalid_config',
+			})
+			claim.mockRestore()
 			await recorder.release()
 			expect(vi.getTimerCount()).toBe(0)
 			const next = await log.claim({ holder: 'next writer', ttlMs: 60_000 })

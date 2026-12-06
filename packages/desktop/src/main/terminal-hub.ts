@@ -82,6 +82,8 @@ export interface HubProject {
 	id: string
 	name: string
 	path: string
+	/** Namzu's own chat workspace: the terminal starts in the home folder and its tab carries no folder name. */
+	isChat?: boolean
 }
 
 export interface TerminalHubOptions {
@@ -276,6 +278,7 @@ export class TerminalHub {
 						effort: request.effort,
 						permissionMode: request.permissionMode,
 						prompt: request.prompt,
+						signIn: request.signIn,
 					},
 					host,
 					project,
@@ -347,7 +350,7 @@ export class TerminalHub {
 	}): Promise<TerminalOpenResult> {
 		const { project, connection, launch, omitted, cols, rows } = input
 		const title = uniqueTabTitle(
-			input.kind === 'shell' && !input.watched
+			input.kind === 'shell' && !input.watched && !project.isChat
 				? `${launch.title} · ${folderName(project.path) || project.name}`
 				: launch.title,
 			[...this.entries.values()]

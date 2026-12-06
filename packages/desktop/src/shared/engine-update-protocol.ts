@@ -39,9 +39,7 @@ export interface EngineUpdateItem {
 	missing?: boolean
 	/** Where the program was found. */
 	path?: string
-	/** The command a click runs, or the one to run by hand when Namzu does not know the install. */
-	command?: string
-	/** Set when the command can be run for the person; false means show it and offer Copy. */
+	/** Set when Namzu can run the update for the person; false means it does not know how this was installed and offers no button. */
 	runnable: boolean
 	/** A muted line under the row. */
 	note?: string
@@ -100,7 +98,7 @@ export interface EngineUpdatesState {
 	kernel?: KernelNewer
 }
 
-/** What a window sends to start an update. The command comes from main, never from the window. */
+/** What a window sends to start an update. The command a click runs comes from main, never from the window, and is never shown. */
 export interface EngineUpdateRequest {
 	engine: EngineUpdateId
 	/** The pane the visible terminal tab joins. */
@@ -110,12 +108,10 @@ export interface EngineUpdateRequest {
 }
 
 export type EngineUpdateResult =
-	| { ok: true; tabId: string }
+	| { ok: true; tabId?: string }
 	| {
 			ok: false
 			reason: string
-			/** Present when the person can run the update by hand. */
-			command?: string
 	  }
 
 /** A quiet message for the window that started an update. */

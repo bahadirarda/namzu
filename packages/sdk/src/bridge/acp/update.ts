@@ -270,6 +270,16 @@ export function toAcpSessionUpdate(
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 			}
 
+		case 'capability_warning':
+			// Only the one a person must read: their own pictures left out of a request.
+			return event.contentSource === 'media-budget'
+				? {
+						kind: 'media_omitted',
+						text: event.message,
+						...(event.turnId === undefined ? {} : { turnId: event.turnId }),
+					}
+				: null
+
 		case 'turn_completed':
 			return {
 				kind: 'turn_ended',

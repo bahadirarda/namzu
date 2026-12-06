@@ -156,30 +156,63 @@ function appendPermissionRule(
  */
 export class ConfigSettings {
 	private readonly tokens: FolderAccessTokens
-	private permissionWrites: Promise<unknown> = Promise.resolve()
+	/** One write at a time per setting, in the order the changes arrived. */
+	private readonly writes = new Map<string, Promise<unknown>>()
+	/**
+	 * The last view the engine gave. A setting that never asks (no `confirm` on its descriptor)
+	 * needs only its descriptor, which does not change while the app runs, so it is applied without
+	 * reading the whole view first. One that asks is always read fresh: whether it widens or
+	 * loosens is decided against what the file holds now, not what it held a while ago.
+	 */
+	private known: ConfigSettingsView | undefined
 	constructor(private readonly deps: ConfigSettingsDeps) {
 		this.tokens = deps.tokens ?? new FolderAccessTokens()
 	}
 
-	read(projectId?: string): Promise<ConfigSettingsView> {
-		return this.deps.read(projectId)
+	async read(projectId?: string): Promise<ConfigSettingsView> {
+		const view = await this.deps.read(projectId)
+		this.known = view
+		return view
 	}
 
-	async change(windowId: string, raw: unknown, token?: unknown): Promise<ConfigSettingResult> {
+	async change(
+		windowId: string,
+		raw: unknown,
+		token?: unknown,
+		projectId?: unknown,
+	): Promise<ConfigSettingResult> {
 		const change = readConfigSettingChange(raw)
 		if (token !== undefined && typeof token !== 'string') throw new Error('Invalid confirmation.')
-		if (change.path !== 'permissions') return this.applyChange(windowId, change, token)
-		const result = this.permissionWrites.then(() => this.applyChange(windowId, change, token))
-		this.permissionWrites = result.catch(() => undefined)
+		const project = typeof projectId === 'string' && projectId !== '' ? projectId : undefined
+		const before = this.writes.get(change.path) ?? Promise.resolve()
+		const result = before.then(() => this.applyChange(windowId, change, token, project))
+		const tail = result.then(
+			() => undefined,
+			() => undefined,
+		)
+		this.writes.set(change.path, tail)
+		void tail.then(() => {
+			if (this.writes.get(change.path) === tail) this.writes.delete(change.path)
+		})
 		return result
+	}
+
+	private async viewFor(path: string): Promise<ConfigSettingsView> {
+		const known = this.known
+		const entry = known?.descriptors.find((d) => d.path === path)
+		if (known && entry && !entry.confirm && path !== 'permissions') return known
+		const view = await this.deps.read()
+		this.known = view
+		return view
 	}
 
 	private async applyChange(
 		windowId: string,
 		change: ConfigSettingChange,
 		token: string | undefined,
+		projectId: string | undefined,
 	): Promise<ConfigSettingResult> {
-		const view = await this.deps.read()
+		const view = await this.viewFor(change.path)
 		const entry = view.descriptors.find((d) => d.path === change.path)
 		if (!entry) throw new Error('That is not a setting Namzu can change here.')
 		// Saving what the setting already holds changes nothing, so it never asks.
@@ -207,6 +240,9 @@ export class ConfigSettings {
 			if (!this.tokens.redeem(token, windowId, key))
 				throw new ExpectedHostAnswer('The confirmation expired.')
 		}
-		return { status: 'saved', view: await this.deps.write(change.path, value) }
+		const written = await this.deps.write(change.path, value)
+		this.known = written
+		// With a project open the reply carries that project's layers, so the window needs no read of its own.
+		return { status: 'saved', view: projectId ? await this.read(projectId) : written }
 	}
 }

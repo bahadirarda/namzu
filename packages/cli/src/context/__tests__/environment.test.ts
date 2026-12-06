@@ -8,7 +8,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -21,6 +21,7 @@ import {
 	type EnvironmentFacts,
 	MONITOR_OFF_FACT,
 	SINGLE_SHOT_WAIT_FACT,
+	TEMPORARY_FOLDER_FACT,
 	composeEnvironmentPrompt,
 	environmentFactLines,
 	localIsoDate,
@@ -283,6 +284,31 @@ describe('the desktop host', () => {
 	it('says nothing about a preview anywhere else', () => {
 		expect(composeEnvironmentPrompt(base)).not.toContain('Browser pane')
 		expect(composeEnvironmentPrompt(base, { stable: true })).not.toContain('Browser pane')
+	})
+})
+
+describe("a chat's temporary folder", () => {
+	const base: EnvironmentFacts = { today: '2026-12-06', branch: null, isRepository: false }
+
+	it('is told to the model once, in the cached block too, and only for such a folder', () => {
+		for (const stable of [false, true]) {
+			const told = composeEnvironmentPrompt({ ...base, temporaryFolder: true }, { stable })
+			expect(told.split('\n').filter((line) => line === TEMPORARY_FOLDER_FACT)).toHaveLength(1)
+			expect(composeEnvironmentPrompt(base, { stable })).not.toContain('temporary folder')
+		}
+		expect(TEMPORARY_FOLDER_FACT).toMatch(/not a project and not a git repository/)
+	})
+
+	it('is read from the marker the desktop application writes, and from nothing else', async () => {
+		const folder = join(root, 'chat')
+		mkdirSync(folder)
+		expect((await readEnvironmentFacts(folder)).temporaryFolder).toBeUndefined()
+		writeFileSync(join(folder, '.desktop-scratch.json'), '{}')
+		expect((await readEnvironmentFacts(folder)).temporaryFolder).toBe(true)
+		const link = join(root, 'other')
+		mkdirSync(link)
+		mkdirSync(join(link, '.desktop-scratch.json'))
+		expect((await readEnvironmentFacts(link)).temporaryFolder).toBeUndefined()
 	})
 })
 

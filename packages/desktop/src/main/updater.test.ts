@@ -11,6 +11,7 @@ import {
 	checkIntervalMs,
 	compareVersions,
 	feedHasNoRelease,
+	feedUnreachable,
 	firstCheckDelayMs,
 	firstStageVersion,
 	handoverGuardMs,
@@ -54,6 +55,7 @@ function build(
 		blockers?: () => UpdateBlocker[]
 		autoDownload?: () => boolean
 		now?: () => number
+		feedMayHoldNoRelease?: boolean
 		beforeHandover?: (version: string) => Promise<void>
 		failedAttempt?: { to: string; message?: string }
 		stage?: (file: string) => Promise<StageOutcome>
@@ -74,6 +76,7 @@ function build(
 		enabled: overrides.enabled ?? true,
 		...(overrides.autoDownload ? { autoDownload: overrides.autoDownload } : {}),
 		...(overrides.now ? { now: overrides.now } : {}),
+		...(overrides.feedMayHoldNoRelease ? { feedMayHoldNoRelease: true } : {}),
 		...(overrides.beforeHandover ? { beforeHandover: overrides.beforeHandover } : {}),
 		...(overrides.failedAttempt ? { failedAttempt: overrides.failedAttempt } : {}),
 		...(overrides.stage ? { stage: overrides.stage } : {}),
@@ -296,8 +299,25 @@ describe('states', () => {
 		expect(controller.state.status).toBe('checking')
 	})
 
+	it('a 404 on the feed file of a published build is a failed check, not up to date, and is not counted as checked', async () => {
+		const { updater, controller, records } = build()
+		controller.start()
+		const missing = Object.assign(new Error('Cannot find latest.yml'), {
+			code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND',
+		})
+		updater.checkResult = async () => {
+			updater.emit('checking-for-update')
+			updater.emit('error', missing)
+			throw missing
+		}
+		await controller.check()
+		expect(controller.state).toEqual({ status: 'error', message: feedUnreachable })
+		expect(controller.info().lastCheckedAt).toBeUndefined()
+		expect(records.length).toBeGreaterThan(0)
+	})
+
 	it('treats a feed with no latest.yml as no release yet: current, no error, only a diagnostic', async () => {
-		const { updater, controller, records, states } = build()
+		const { updater, controller, records, states } = build({ feedMayHoldNoRelease: true })
 		controller.start()
 		const missing = Object.assign(
 			new Error('Cannot find latest.yml in the latest release artifacts'),
@@ -319,7 +339,7 @@ describe('states', () => {
 	})
 
 	it('still reports another failure after a no-release answer', async () => {
-		const { updater, controller } = build()
+		const { updater, controller } = build({ feedMayHoldNoRelease: true })
 		controller.start()
 		updater.checkResult = async () => {
 			throw Object.assign(new Error('x'), {

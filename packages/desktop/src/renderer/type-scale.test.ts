@@ -290,7 +290,7 @@ describe('the serif face', () => {
 	const DOCUMENT_HEADINGS =
 		/^\.document-page-sheet \.document-markdown h[1-4](, \.document-page-sheet \.document-markdown h[1-4])*$/
 
-	it('is named only in theme.css, on the sidebar wordmark, the Customize and Scheduled titles and the document headings', () => {
+	it('is named only in theme.css, on the sidebar wordmark, the Customize and Scheduled titles, the document headings and the new-project heading', () => {
 		const bad = uses
 			.filter(
 				(d) =>
@@ -301,7 +301,9 @@ describe('the serif face', () => {
 						(d.file === 'customize-page.css' && d.selector === '.customize-title') ||
 						(d.file === 'schedule-page.css' &&
 							(d.selector === '.schedule-title' || d.selector === '.schedule-detail-copy h2')) ||
-						(d.file === 'document-page.css' && DOCUMENT_HEADINGS.test(d.selector))
+						(d.file === 'document-page.css' && DOCUMENT_HEADINGS.test(d.selector)) ||
+						// Owner design: the new-project screen's heading is a serif title, as in the reference image.
+						(d.file === 'new-project-screen.css' && d.selector === '.new-project-heading')
 					),
 			)
 			.map((d) => `${d.file}: ${d.selector} { ${d.prop}: ${d.value} }`)

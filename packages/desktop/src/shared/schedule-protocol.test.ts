@@ -3,6 +3,7 @@ import {
 	SCHEDULE_HISTORY_MAX,
 	isScheduleHistoryLimit,
 	isScheduleJobId,
+	readScheduleConfirmReview,
 	readScheduleHistory,
 	readScheduleJob,
 	readScheduleJobs,
@@ -134,5 +135,28 @@ describe('reading history and the service', () => {
 			name: 'n',
 		})
 		expect(readScheduleService({ v: 1, status: 'weird', installed: true })).toBeUndefined()
+	})
+})
+
+describe('the confirmation review', () => {
+	const token = 'a'.repeat(64)
+	it('passes the whole text and the token', () => {
+		const text = 'Preview\n\nScript\n  echo hi'
+		expect(readScheduleConfirmReview({ v: 1, ok: true, review: text, token })).toMatchObject({
+			ok: true,
+			review: text,
+			token,
+		})
+	})
+	it('never shows a text in part: a longer one is refused', () => {
+		const answer = readScheduleConfirmReview({ v: 1, ok: true, review: 'x'.repeat(300_000), token })
+		expect(answer).toMatchObject({ ok: false })
+		expect(answer).not.toHaveProperty('review')
+	})
+	it('needs a review and a well-formed token', () => {
+		expect(
+			readScheduleConfirmReview({ v: 1, ok: true, review: 'x', token: 'nope' }),
+		).toBeUndefined()
+		expect(readScheduleConfirmReview({ v: 1, ok: true, review: ' ', token })).toBeUndefined()
 	})
 })

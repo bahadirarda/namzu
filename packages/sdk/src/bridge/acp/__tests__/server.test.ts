@@ -1889,8 +1889,8 @@ describe('inline prompt attachment admission', () => {
 			[3, [{ data: 'not-base64', mediaType: 'image/png' }]],
 			[
 				4,
-				Array.from({ length: 2 }, () => ({
-					data: Buffer.alloc(2 * 1024 * 1024).toString('base64'),
+				Array.from({ length: 9 }, () => ({
+					data: Buffer.alloc(8 * 1024 * 1024).toString('base64'),
 					mediaType: 'image/png',
 				})),
 			],
@@ -1914,6 +1914,45 @@ describe('inline prompt attachment admission', () => {
 		})
 		await settle()
 		expect(calls).toBe(1)
+		await fixture.server.stop()
+	})
+})
+
+describe('a message of many pictures', () => {
+	it('takes twenty pictures and twenty files, and refuses a forty-first', async () => {
+		const seen: number[] = []
+		const fixture = build({
+			supportsPromptAttachments: true,
+			gateway: {
+				prompt: async (request) => {
+					seen.push(request.attachments?.length ?? 0)
+					return { stopReason: 'end_turn' }
+				},
+			},
+		})
+		await handshake(fixture)
+		const picture = { data: Buffer.alloc(400 * 1024).toString('base64'), mediaType: 'image/png' }
+		for (const [id, count] of [
+			[3, 12],
+			[4, 40],
+			[5, 41],
+		] as const) {
+			fixture.deliver({
+				jsonrpc: '2.0',
+				id,
+				method: 'session/prompt',
+				params: {
+					sessionId: '7532c215-cbb2-46ec-9aaf-02bc9c60d6af',
+					prompt: 'Pictures',
+					attachments: Array.from({ length: count }, () => picture),
+				},
+			})
+			await settle()
+		}
+		expect(seen).toEqual([12, 40])
+		expect(fixture.sent.find((frame) => frame.id === 5)?.error?.code).toBe(
+			ACP_ERROR_CODES.INVALID_PARAMS,
+		)
 		await fixture.server.stop()
 	})
 })
@@ -2247,6 +2286,28 @@ describe('a failure the host gives a stable code', () => {
 			message: 'Namzu has no AI service set up yet.',
 			data: { code: 'no-provider' },
 		})
+	})
+
+	it('says a failed prompt was not sent, beside its own code when it has one', async () => {
+		for (const [thrown, data] of [
+			[Object.assign(new Error('EPERM'), { data: { notSent: true } }), { notSent: true }],
+			[
+				Object.assign(new Error('no'), { data: { code: 'no-provider', notSent: true } }),
+				{ code: 'no-provider', notSent: true },
+			],
+		] as const) {
+			const fixture = build({
+				gateway: {
+					prompt: async () => {
+						throw thrown
+					},
+				},
+			})
+			await handshake(fixture)
+			prompt(fixture)
+			await settle()
+			expect(fixture.sent.find((frame) => frame.id === 3)?.error).toMatchObject({ data })
+		}
 	})
 
 	it('sends no data for a plain error or a code that is not a stable name', async () => {

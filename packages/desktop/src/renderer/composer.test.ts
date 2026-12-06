@@ -506,7 +506,7 @@ it('offers only actual ordinary projects with current selection and connection/t
 		html.indexOf('aria-label="Available projects"'),
 	)
 	expect(html).toContain('Use an existing folder')
-	expect(html).toContain('Start from scratch')
+	expect(html).toContain('New project')
 	expect(html).toContain('aria-label="Search projects"')
 	expect(html).not.toContain('Private Pal workspace')
 	expect(html).not.toContain('/owned/private')

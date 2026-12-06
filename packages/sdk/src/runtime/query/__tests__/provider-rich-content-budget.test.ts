@@ -14,7 +14,7 @@ describe('request rich-content budget resolution', () => {
 		expect(resolveMaxRequestRichContentBytes(undefined, undefined)).toBe(
 			DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES,
 		)
-		expect(DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES).toBe(24 * MIB)
+		expect(DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES).toBe(64 * MIB)
 	})
 
 	it('takes the provider declaration over the default', () => {
@@ -52,7 +52,7 @@ describe('a fallback chain', () => {
 			{ provider: member('a', 100 * MIB), model: 'm' },
 			{ provider: member('b'), model: 'm' },
 		])
-		expect(chain.capabilities?.maxRequestRichContentBytes).toBe(24 * MIB)
+		expect(chain.capabilities?.maxRequestRichContentBytes).toBe(64 * MIB)
 		const wide = withProviderFallback([
 			{ provider: member('a', 100 * MIB), model: 'm' },
 			{ provider: member('b', 50 * MIB), model: 'm' },

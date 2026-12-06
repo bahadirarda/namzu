@@ -1,7 +1,7 @@
 import { LoaderCircle } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import type { ProviderConnectionView } from '../shared/protocol.js'
-import { CustomEndpoints } from './custom-endpoints.js'
+import { AddEndpointButton, CustomEndpoints, useCustomEndpoints } from './custom-endpoints.js'
 import {
 	REJECTED_KEY_STATUS,
 	ZEN_KEY_URL,
@@ -12,8 +12,10 @@ import {
 	savedKeyIgnoredNote,
 	testOutcome,
 	unconnectedHint,
+	wslStoppedHint,
 } from './provider-connections-model.js'
 import { ProviderSignIn } from './provider-sign-in.js'
+import { DialogField, SettingsDialog, SettingsSectionHeader } from './settings-dialog.js'
 import { Button } from './ui/button.js'
 import type { ProviderConnectionsControls } from './use-provider-connections.js'
 import './models-section.css'
@@ -25,15 +27,24 @@ import './models-section.css'
  */
 export function ModelsSection({ connections }: { connections: ProviderConnectionsControls }) {
 	const heading = useId()
+	const endpoints = useCustomEndpoints()
+	const addOpener = useRef<HTMLButtonElement | null>(null)
 	const { rows, loading, error, supported } = connections
 	if (!supported)
 		return (
-			<p className="settings-empty">
-				This version of Namzu can’t connect providers from here. Update Namzu, then come back.
-			</p>
+			<>
+				<SettingsSectionHeader title="Providers" />
+				<p className="settings-empty">
+					This version of Namzu can’t connect providers from here. Update Namzu, then come back.
+				</p>
+			</>
 		)
 	return (
 		<div id="setting-models" className="models-section">
+			<SettingsSectionHeader
+				title="Providers"
+				actions={<AddEndpointButton endpoints={endpoints} opener={addOpener} />}
+			/>
 			<p className="settings-help" id={heading}>
 				{connectedCount(rows) > 0
 					? 'Namzu answers with the providers marked connected.'
@@ -52,7 +63,7 @@ export function ModelsSection({ connections }: { connections: ProviderConnection
 					{error}
 				</p>
 			)}
-			<CustomEndpoints />
+			<CustomEndpoints endpoints={endpoints} addOpener={addOpener} />
 			{loading && rows.length === 0 ? (
 				<p className="settings-empty">Looking for your providers…</p>
 			) : (
@@ -71,7 +82,6 @@ function ProviderRow({
 	connections,
 }: { row: ProviderConnectionView; connections: ProviderConnectionsControls }) {
 	const inputId = useId()
-	const messageId = useId()
 	const input = useRef<HTMLInputElement>(null)
 	const opener = useRef<HTMLButtonElement>(null)
 	const [editing, setEditing] = useState(false)
@@ -91,8 +101,6 @@ function ProviderRow({
 		setEditing(false)
 		setDraft('')
 		setProblem(undefined)
-		// The button that opened the box is back after it closes; put focus there.
-		queueMicrotask(() => opener.current?.focus())
 	}
 	const check = async () => {
 		setOutcome(undefined)
@@ -138,11 +146,11 @@ function ProviderRow({
 					>
 						{rejected
 							? REJECTED_KEY_STATUS
-							: signedIn
+							: signedIn && !row.fromWsl
 								? 'Connected via sign-in'
 								: connectionStatus(row)}
 					</p>
-					{!row.canSignIn && unconnectedHint(row) && (
+					{(!row.canSignIn || wslStoppedHint(row)) && unconnectedHint(row) && (
 						<p className="models-row-help">{unconnectedHint(row)}</p>
 					)}
 					{savedKeyIgnoredNote(row) && (
@@ -167,7 +175,7 @@ function ProviderRow({
 							Check
 						</Button>
 					)}
-					{row.canSaveKey && !editing && (
+					{row.canSaveKey && (
 						<Button
 							ref={opener}
 							size="sm"
@@ -181,7 +189,6 @@ function ProviderRow({
 							onClick={() => {
 								setOutcome(undefined)
 								setEditing(true)
-								queueMicrotask(() => input.current?.focus())
 							}}
 						>
 							{row.hasSavedKey ? 'Replace key' : 'Add key'}
@@ -237,17 +244,23 @@ function ProviderRow({
 					/>
 				)}
 			{editing && (
-				<form
-					className="models-key-form"
-					onSubmit={(event) => {
-						event.preventDefault()
-						void submit()
-					}}
+				<SettingsDialog
+					name="api-key"
+					title={
+						row.hasSavedKey
+							? `Replace the API key for ${row.label}`
+							: `Add an API key for ${row.label}`
+					}
+					description="The key is stored on this computer, in Namzu’s private folder, and is never shown again."
+					submitLabel="Save key"
+					busy={busy}
+					canSubmit={draft.length > 0}
+					error={problem ?? connections.error}
+					onSubmit={() => void submit()}
+					onCancel={close}
+					returnFocus={() => opener.current}
 				>
-					<label htmlFor={inputId} className="models-key-label">
-						{row.label} API key
-					</label>
-					<div className="models-key-controls">
+					<DialogField label={`${row.label} API key`}>
 						<input
 							ref={input}
 							id={inputId}
@@ -260,45 +273,14 @@ function ProviderRow({
 							value={draft}
 							disabled={busy}
 							aria-invalid={problem ? true : undefined}
-							aria-describedby={problem ? messageId : undefined}
+							placeholder="Paste your API key"
 							onChange={(event) => {
 								setDraft(event.target.value)
 								if (problem) setProblem(undefined)
 							}}
-							onKeyDown={(event) => {
-								if (event.key === 'Escape') {
-									event.stopPropagation()
-									close()
-								}
-							}}
 						/>
-						<Button
-							type="submit"
-							size="sm"
-							disabled={busy || draft.length === 0}
-							title={draft.length === 0 ? 'Paste your API key first.' : undefined}
-						>
-							{busy ? (
-								<LoaderCircle
-									aria-hidden="true"
-									className="animate-spin motion-reduce:animate-none"
-								/>
-							) : null}
-							Save key
-						</Button>
-						<Button type="button" size="sm" variant="ghost-muted" disabled={busy} onClick={close}>
-							Cancel
-						</Button>
-					</div>
-					{draft.length === 0 && !problem && !busy && (
-						<p className="models-key-hint">Paste your API key to save it.</p>
-					)}
-					{problem && (
-						<p id={messageId} role="alert" className="models-key-problem">
-							{problem}
-						</p>
-					)}
-				</form>
+					</DialogField>
+				</SettingsDialog>
 			)}
 			<output className="models-row-result" data-tone={outcome?.tone} aria-live="polite">
 				{outcome?.text}

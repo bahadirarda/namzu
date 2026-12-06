@@ -150,32 +150,40 @@ const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
 }
 
 /**
- * The left column: the search field on top, then the sections in groups with a hairline between
- * them. While a search is typed only the sections with a match are listed. It never scrolls.
+ * The settings search, in the middle of the dialog's title bar. A narrow dialog collapses it to an
+ * icon button that opens the field across the bar; Escape (or leaving it empty) closes it again.
  */
-export function SettingsSidebar({
-	section,
-	onSection,
-	query = '',
-	onQuery = () => undefined,
-	matches,
-	searchRef,
+function SettingsSearchField({
+	query,
+	onQuery,
+	open,
+	onOpen,
+	inputRef,
 }: {
-	section: SettingsSection
-	onSection: (section: SettingsSection) => void
-	query?: string
-	onQuery?: (query: string) => void
-	/** The search results; their sections are the ones listed. Absent: every section. */
-	matches?: readonly SettingsEntry[]
-	searchRef?: React.RefObject<HTMLInputElement | null>
+	query: string
+	onQuery: (query: string) => void
+	open: boolean
+	onOpen: (open: boolean) => void
+	inputRef: React.RefObject<HTMLInputElement | null>
 }) {
-	const groups = visibleNavGroups(matches)
 	return (
-		<div className="settings-sidebar-content">
-			<div className="settings-nav-search">
+		<div className="settings-title-search" data-open={open ? 'true' : undefined}>
+			<Button
+				variant="ghost-muted"
+				size="icon-xs"
+				className="settings-title-search-toggle"
+				aria-label="Open settings search"
+				onClick={() => {
+					onOpen(true)
+					requestAnimationFrame(() => inputRef.current?.focus())
+				}}
+			>
+				<SearchIcon aria-hidden="true" />
+			</Button>
+			<div className="settings-title-search-field">
 				<SearchIcon aria-hidden="true" />
 				<input
-					ref={searchRef}
+					ref={inputRef}
 					type="search"
 					aria-label="Search settings"
 					placeholder="Search"
@@ -183,6 +191,9 @@ export function SettingsSidebar({
 					autoComplete="off"
 					spellCheck={false}
 					onChange={(event) => onQuery(event.target.value)}
+					onBlur={() => {
+						if (!query) onOpen(false)
+					}}
 				/>
 				{query && (
 					<Button
@@ -191,13 +202,34 @@ export function SettingsSidebar({
 						aria-label="Clear settings search"
 						onClick={() => {
 							onQuery('')
-							searchRef?.current?.focus()
+							inputRef.current?.focus()
 						}}
 					>
 						<XIcon aria-hidden="true" />
 					</Button>
 				)}
 			</div>
+		</div>
+	)
+}
+
+/**
+ * The left column: the sections in groups with a hairline between them (the search sits in the
+ * dialog's title bar). While a search is typed only the sections with a match are listed. It never scrolls.
+ */
+export function SettingsSidebar({
+	section,
+	onSection,
+	matches,
+}: {
+	section: SettingsSection
+	onSection: (section: SettingsSection) => void
+	/** The search results; their sections are the ones listed. Absent: every section. */
+	matches?: readonly SettingsEntry[]
+}) {
+	const groups = visibleNavGroups(matches)
+	return (
+		<div className="settings-sidebar-content">
 			<nav className="settings-sidebar-navigation" aria-label="Settings sections">
 				{groups.map((group, index) => (
 					// biome-ignore lint/suspicious/noArrayIndexKey: the groups are a fixed list
@@ -485,20 +517,41 @@ export interface SettingsDialogProps extends SettingsPageProps {
 }
 
 /**
- * Settings as a dialog over the app: a title band, the sections and their search on the left, the
+ * Settings as a dialog over the app: a title band with the search in its middle, the sections on the left, the
  * chosen section on the right. The app behind is inert and dimmed. Esc clears a typed search first
  * and then closes; so do the X button and a click on the dimmed area.
  */
 export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: SettingsDialogProps) {
-	// Set by the layout while it is mounted: clears a typed search and says whether there was one.
-	const clearSearch = useRef<() => boolean>(() => false)
 	const search = useRef<HTMLInputElement>(null)
+	const [query, setQuery] = useState('')
+	// Only a narrow dialog shows the field behind an icon; this is whether that icon was pressed.
+	const [searchOpen, setSearchOpen] = useState(false)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: an ask from outside is the trigger
+	useEffect(() => setQuery(''), [props.section, props.focusId, props.request])
+	// Ctrl+F (Cmd+F on macOS) goes to the search, as in a browser's page find.
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+			if (event.key.toLowerCase() !== 'f') return
+			event.preventDefault()
+			setSearchOpen(true)
+			requestAnimationFrame(() => search.current?.focus())
+		}
+		document.addEventListener('keydown', onKey)
+		return () => document.removeEventListener('keydown', onKey)
+	}, [])
 	return (
 		<Dialog.Root
 			open
 			onOpenChange={(open, details) => {
 				if (open) return
-				if (details.reason === 'escape-key' && clearSearch.current()) {
+				if (details.reason === 'escape-key' && searchOpen) {
+					setSearchOpen(false)
+					details.cancel()
+					return
+				}
+				if (details.reason === 'escape-key' && query) {
+					setQuery('')
 					details.cancel()
 					return
 				}
@@ -516,6 +569,13 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 					>
 						<header className="settings-dialog-title">
 							<Dialog.Title>Settings</Dialog.Title>
+							<SettingsSearchField
+								query={query}
+								onQuery={setQuery}
+								open={searchOpen}
+								onOpen={setSearchOpen}
+								inputRef={search}
+							/>
 							<Dialog.Close
 								className="settings-dialog-close"
 								aria-label="Close settings"
@@ -524,7 +584,7 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 								<XIcon aria-hidden="true" />
 							</Dialog.Close>
 						</header>
-						<SettingsDialogLayout {...props} clearSearch={clearSearch} searchRef={search} />
+						<SettingsDialogLayout {...props} query={query} onQuery={setQuery} />
 						{stacked}
 					</Dialog.Popup>
 				</Dialog.Viewport>
@@ -534,23 +594,12 @@ export function SettingsDialog({ onClose, returnFocus, stacked, ...props }: Sett
 }
 
 function SettingsDialogLayout({
-	clearSearch,
-	searchRef,
+	query,
+	onQuery: setQuery,
 	...props
-}: SettingsPageProps & {
-	clearSearch: React.RefObject<() => boolean>
-	searchRef: React.RefObject<HTMLInputElement | null>
-}) {
-	const [query, setQuery] = useState('')
+}: SettingsPageProps & { query: string; onQuery: (query: string) => void }) {
 	const search = useSettingsSearch(query, props.update, props.engineTarget?.projectId)
 	const searching = query.trim().length > 0
-	// biome-ignore lint/correctness/useExhaustiveDependencies: an ask from outside is the trigger
-	useEffect(() => setQuery(''), [props.section, props.focusId, props.request])
-	clearSearch.current = () => {
-		if (!query) return false
-		setQuery('')
-		return true
-	}
 	return (
 		<div className="settings-dialog-body">
 			<aside className="settings-dialog-nav" aria-label="Settings navigation">
@@ -560,10 +609,7 @@ function SettingsDialogLayout({
 						setQuery('')
 						props.onSection(section)
 					}}
-					query={query}
-					onQuery={setQuery}
 					matches={searching ? search.results : undefined}
-					searchRef={searchRef}
 				/>
 			</aside>
 			<SettingsContent {...props} search={search} onQuery={setQuery} />
@@ -605,7 +651,6 @@ function SectionBody(props: SectionProps) {
 						settings={props.settings}
 						target={props.modelSettingsTarget}
 					/>
-					<h2 className="settings-section-title">Providers</h2>
 					<ModelsContainer />
 				</>
 			)}

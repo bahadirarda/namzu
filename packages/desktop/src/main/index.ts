@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
 	net,
 	BrowserWindow,
+	ClipboardItem,
 	Menu,
 	Notification,
 	Tray,
@@ -25,7 +28,7 @@ import {
 	session,
 	shell,
 } from 'electron'
-import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
+import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
@@ -51,6 +54,7 @@ import type {
 	PalComputerInput,
 	PalCreateInput,
 	PermissionResponse,
+	ProjectView,
 	WindowAppearance,
 	WorkspaceAction,
 } from '../shared/protocol.js'
@@ -96,6 +100,7 @@ import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
 import {
 	engineUpdateCacheFile,
+	quietRunner,
 	realPathOf,
 	registryBase,
 	registryLatest,
@@ -131,7 +136,8 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
-import { createNewProject, discardNewProject } from './new-project.js'
+import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
+import { createNewProject, discardNewProject, initNewProjectGit } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -154,7 +160,10 @@ import { PalStreamProxy } from './pal-stream-proxy.js'
 import { PendingQueue } from './pending-entries.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
+import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
+import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
+import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
 import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
@@ -181,11 +190,19 @@ import {
 	desktopRuntimeNodeFlags,
 } from './runtime-node-args.js'
 import { readRuntimeVersions } from './runtime-versions.js'
+import { sweepScratchFolders } from './scratch-cleanup.js'
 import { createSessionEndFlush } from './session-end.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
 import { SidebarSnapshotStore } from './sidebar-snapshot-store.js'
+import {
+	answeredSince,
+	findOwnAppProcesses,
+	handleRefusedLaunch,
+	killProcess,
+	noteSecondLaunchAnswered,
+} from './single-instance.js'
 import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
@@ -260,7 +277,50 @@ import {
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
-if (!app.requestSingleInstanceLock()) app.exit(0)
+if (!app.requestSingleInstanceLock()) {
+	// A second launch does nothing visible unless the running instance answers; a stale or hung
+	// one is offered to the person to end. The module stops here and never starts a second app.
+	const refusedLog = new DesktopDiagnostics(app.getPath('userData'))
+	await handleRefusedLaunch({
+		userData: app.getPath('userData'),
+		record: (event) => refusedLog.record(event),
+		now: Date.now,
+		sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+		answered: (since) => answeredSince(app.getPath('userData'), since),
+		askEndOld: async () => {
+			await app.whenReady()
+			return (
+				(
+					await dialog.showMessageBox({
+						type: 'question',
+						buttons: ['End the old Namzu and start', 'Cancel'],
+						defaultId: 0,
+						cancelId: 1,
+						title: 'Namzu',
+						message: 'Namzu is already running but not responding.',
+						detail:
+							'Ending it closes the old Namzu process of this account so a new one can start. Unsaved typing in it is lost.',
+					})
+				).response === 0
+			)
+		},
+		findOthers: () =>
+			findOwnAppProcesses({
+				platform: process.platform,
+				execPath: process.execPath,
+				ownPid: process.pid,
+				userName:
+					process.platform === 'win32'
+						? `${process.env.USERDOMAIN ?? ''}\\${process.env.USERNAME ?? ''}`
+						: (process.env.USER ?? ''),
+				packaged: app.isPackaged,
+			}),
+		kill: (pid) => killProcess(pid, process.platform),
+		relaunch: () => app.relaunch(),
+		exit: (code) => app.exit(code),
+	})
+	await new Promise<never>(() => undefined)
+}
 // Windows shows a notification only under the identity the installer registered for the app; without
 // this, a toast is dropped or credited to the runtime instead of Namzu.
 if (process.platform === 'win32') app.setAppUserModelId('com.cogitave.namzu')
@@ -444,10 +504,11 @@ const workspace = new WorkspaceWindows(
 			windows: layout.windows,
 		})
 		if (content === savedWorkspaceContent) return
-		writeFileSync(`${workspaceFile}.tmp`, JSON.stringify(layout), {
+		const temporary = temporaryPathFor(workspaceFile)
+		writeFileSync(temporary, JSON.stringify(layout), {
 			mode: 0o600,
 		})
-		renameSync(`${workspaceFile}.tmp`, workspaceFile)
+		renameResilientSync(temporary, workspaceFile, { cleanup: true })
 		savedWorkspaceContent = content
 	},
 )
@@ -573,14 +634,17 @@ function watchTransfer(id: string): void {
 	timer.unref()
 	transferTimers.set(id, timer)
 }
-app.on('second-instance', (_event, argv) =>
+app.on('second-instance', (_event, argv) => {
+	// Tell the refused launch someone is home; while quitting there is no window to show, so it
+	// stays unanswered and that launch offers to end this process.
+	if (!quitting && !stopped) noteSecondLaunchAnswered(app.getPath('userData'))
 	secondInstance(
 		argv,
 		CONTINUE_SETUP_FLAG,
 		() => void palComputerSetup.continueAfterRestart(),
 		showMainWindow,
-	),
-)
+	)
+})
 const SAFE_START_FLAG = '--safe-start'
 const safeStart = process.argv.includes(SAFE_START_FLAG)
 const normalLaunchArgs = process.argv.slice(1).filter((arg) => arg !== SAFE_START_FLAG)
@@ -897,6 +961,12 @@ const storageLayout = (): StorageLayout => ({
 	userData: app.getPath('userData'),
 	namzuHome: namzuHome(),
 })
+/** The folders Namzu made for new projects; only these are renamed with their project. */
+const projectOrigins = new ProjectOriginStore(join(app.getPath('userData'), 'project-origins.json'))
+const projectNameStore = new ProjectNameStore(join(app.getPath('userData'), 'project-names.json'))
+const projectRenameJournal = new ProjectRenameJournal(
+	join(app.getPath('userData'), 'project-rename-pending.json'),
+)
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -985,7 +1055,29 @@ const operator = new Operator(
 	{
 		autoReconnect: true,
 		newConversationModel: () => settingsStore.get().newConversationModel,
-		projectNames: new ProjectNameStore(join(app.getPath('userData'), 'project-names.json')),
+		projectNames: projectNameStore,
+		// A folder Namzu made is renamed with its project; one the person chose never is.
+		projectFolders: {
+			owns: (path) =>
+				isNamzuFolder(
+					path,
+					canonicalFolder(join(documentsFolder(), 'Namzu')),
+					projectOrigins,
+					(a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b),
+				),
+			home: () => namzuHome(),
+			journal: projectRenameJournal,
+			moved: (from, to) => projectOrigins.move(from, to),
+			saveList: () => saveProjects(),
+			// A test copy can make the folder look held (as it is on Windows by an open file).
+			...(testProfile !== undefined && process.env.NAMZU_E2E_FOLDER_HELD === '1'
+				? {
+						rename: async () => {
+							throw Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' })
+						},
+					}
+				: {}),
+		},
 		viewedConversations,
 		openConversationTabs: () =>
 			new Set(
@@ -1027,6 +1119,11 @@ working.pill = new WorkingPill({
 })
 operatorReady = true
 /** Documents as the platform names it; the home folder's Documents when the platform has none. */
+/** The folders each window chose for the new-project form, until its create has run. */
+const newProjectFolders = createNewProjectFolders()
+/** What a new-project form asked for, kept while its folder waits for the trust dialog. */
+const pendingNewProjects = new Map<string, { name: string; brief: string }>()
+
 function documentsFolder(): string {
 	try {
 		return app.getPath('documents')
@@ -1036,20 +1133,23 @@ function documentsFolder(): string {
 }
 function saveProjects(): void {
 	const file = join(app.getPath('userData'), 'projects.json')
+	const temporary = temporaryPathFor(file)
 	writeFileSync(
-		`${file}.tmp`,
+		temporary,
 		JSON.stringify([
 			...new Set(
 				operator
 					.projectsForWindow()
 					.filter((project) => !project.palId)
+					// A chat's temporary folder is remembered once something was said in it.
+					.filter((project) => !project.scratch || operator.projectHasConversations(project.id))
 					// A folder that is gone stays listed (Locate or Remove), so it must come back next launch.
 					.map((project) => project.path),
 			),
 		]),
 		{ mode: 0o600 },
 	)
-	renameSync(`${file}.tmp`, file)
+	renameResilientSync(temporary, file, { cleanup: true })
 }
 const sidebarSnapshot = new SidebarSnapshotStore(
 	join(app.getPath('userData'), 'sidebar-snapshot.json'),
@@ -1575,7 +1675,13 @@ async function openDataFolder(kind: unknown): Promise<void> {
 }
 function register(): void {
 	let sequence = 0
-	const clipboardWriter = new ClipboardTextWriter((text) => clipboard.writeText(text))
+	const clipboardWriter = new ClipboardTextWriter(
+		(text) => clipboard.writeText(text),
+		(payload) =>
+			clipboard.write([
+				new ClipboardItem({ 'text/plain': payload.text, 'text/html': payload.html }),
+			]),
+	)
 	// In-memory partition (no `persist:`): isolated from the app's cookies and cache.
 	const linkPreview = createLinkPreviewService({
 		network: electronLinkPreviewNetwork(session.fromPartition('namzu-link-preview')),
@@ -1598,6 +1704,8 @@ function register(): void {
 		['listAgents', 0],
 		['readAgent', 0],
 		['stopAgent', 0],
+		['agentMessageSupport', 0],
+		['sendAgent', 0],
 		['contextUsage', 0],
 		['harnesses', 1],
 		['providers', 1],
@@ -1670,6 +1778,8 @@ function register(): void {
 		'completeProviderSignIn',
 		'setSettings',
 		'scheduleAction',
+		'scheduleServiceSet',
+		'scheduleConfirm',
 		'removeProject',
 		'renameProject',
 		'locateProject',
@@ -2015,8 +2125,8 @@ function register(): void {
 		validate: (path, value) => operator.validateConfigSetting(path, value),
 	})
 	handle('configSettings', (projectId?: string) => configSettings.read(projectId))
-	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown) =>
-		configSettings.change(id, change, token),
+	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown, projectId: unknown) =>
+		configSettings.change(id, change, token, projectId),
 	)
 	const userMcpServers = new UserMcpServers({
 		read: () => operator.userMcpServers(),
@@ -2224,6 +2334,7 @@ function register(): void {
 	// registerHandler authenticates the exact owned main frame before this
 	// narrow write-only capability; no browser permission or read API is added.
 	handle('copyText', (text: unknown) => clipboardWriter.copy(text))
+	handle('copyRich', (payload: unknown) => clipboardWriter.copyRich(payload))
 	handleWindow('pasteTerminal', ({ window }) => {
 		if (window.isFocused()) window.webContents.paste()
 	})
@@ -2432,7 +2543,16 @@ function register(): void {
 		saveProjects()
 		return project
 	})
-	handle('renameProject', (id: string, name: string) => operator.renameProject(id, name))
+	handle('renameProject', async (id: string, name: string) => {
+		const renamed = await operator.renameProjectAndFolder(id, name)
+		// projects.json holds folder paths; the operator saves it as the folder moves, and again here.
+		try {
+			saveProjects()
+		} catch (error) {
+			diagnostics.record('ipc_failed', { operation: 'renameProject', error })
+		}
+		return renamed
+	})
 	handle('renameConversation', (id: string, title: string) =>
 		operator.renameConversation(id, title),
 	)
@@ -2450,7 +2570,9 @@ function register(): void {
 	)
 	handle('conversationMarkdown', (id: string) => operator.conversationMarkdown(id))
 	handle('projectGit', (id: string) => operator.projectGit(id))
-	handle('refreshLimits', (id: string) => operator.refreshLimits(id))
+	handle('refreshLimits', (id: string, force?: boolean) =>
+		operator.refreshLimits(id, force === true),
+	)
 	handle('commitPreview', (id: string, paths: string[]) => operator.commitPreview(id, paths))
 	handle('commit', (id: string, request: CommitRequestView) => operator.commit(id, request))
 	handle('startMcpSignIn', (projectId: string, name: unknown) =>
@@ -2469,6 +2591,9 @@ function register(): void {
 	handle('scheduleHistory', (id: unknown, limit?: unknown) => operator.scheduleHistory(id, limit))
 	handle('scheduleService', () => operator.scheduleService())
 	handle('scheduleAction', (action: unknown, id: unknown) => operator.scheduleAction(action, id))
+	handle('scheduleServiceSet', (enabled: unknown) => operator.scheduleServiceSet(enabled))
+	handle('scheduleConfirmReview', (id: unknown) => operator.scheduleConfirmReview(id))
+	handle('scheduleConfirm', (id: unknown, token: unknown) => operator.scheduleConfirm(id, token))
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever
 	// the file the person picked in the native dialog, never a path the page names.
 	handle('extensionsCall', (method: string, params?: Record<string, unknown>) => {
@@ -2694,6 +2819,23 @@ function register(): void {
 		saveProjects()
 		return project
 	})
+	// Chats without a project keep their files in a folder of their own; the empty ones that
+	// nobody came back to are taken away, once at start and then daily. Nothing with a file in it
+	// is ever deleted.
+	// Paths are compared as the file system does: Windows folds case, so a differently cased
+	// path for an open chat's folder still counts as in use.
+	const folded = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path)
+	const sweepScratch = () =>
+		void sweepScratchFolders({
+			userData: app.getPath('userData'),
+			now: Date.now(),
+			inUse: (path) => {
+				const target = folded(path)
+				return [...operator.scratchPathsInUse()].some((used) => folded(used) === target)
+			},
+		}).catch((error) => diagnostics.record('ipc_failed', { operation: 'openChat', error }))
+	sweepScratch()
+	setInterval(sweepScratch, 24 * 60 * 60 * 1000).unref()
 	const folderAccess = new FolderAccess({
 		openProject: (path) => operator.openProject(path),
 		findProject: (id) => operator.listProjects().find((item) => item.id === id),
@@ -2731,22 +2873,105 @@ function register(): void {
 		saveProjects()
 		return project
 	})
-	handle('createProject', async () => {
-		const path = await createNewProject({ documents: documentsFolder() })
+	handleWindow('pickProjectFolder', async ({ id: windowId, window }, dropped?: unknown) => {
+		if (dropped !== undefined) return newProjectFolders.remember(windowId, dropped)
+		if (!window) return null
+		const picked = await dialog.showOpenDialog(window, {
+			title: 'Add a folder',
+			properties: ['openDirectory'],
+		})
+		if (picked.canceled || !picked.filePaths[0]) return null
+		return newProjectFolders.remember(windowId, picked.filePaths[0])
+	})
+	handleWindow('createProject', async ({ id: windowId }, input: unknown) => {
+		const form = readNewProjectInput(input)
+		const chosen = newProjectFolders.take(windowId, form.folders)
 		try {
-			const project = await folderAccess.created(path)
-			saveProjects()
-			return project
-		} catch (failure) {
-			// The project never got registered (the host is away, say): do not leave its folder behind.
-			await discardNewProject(path)
-			throw failure
+			if (chosen[0]) {
+				// A folder the person chose is used as it is: the pick is the consent, as for any project.
+				const project = await folderAccess.picked(windowId, chosen[0])
+				if (project.pending) {
+					// The name and instructions wait for the person's answer; `trustFolder` applies them.
+					const token = project.broadFolder?.token ?? project.riskySettings?.token
+					if (token) {
+						pendingNewProjects.set(token, { name: form.name, brief: form.brief })
+						if (pendingNewProjects.size > 16)
+							pendingNewProjects.delete(pendingNewProjects.keys().next().value as string)
+					}
+					return project
+				}
+				if (project.alreadyAdded) return project
+				saveProjects()
+				await saveInstructions(project.path)
+				return nameNewProject(project)
+			}
+			// The row comes back as soon as the folder exists and is registered. `git init` and the
+			// project's engine start behind it; an `updated` connection event says when it is ready.
+			const path = await createNewProject({
+				documents: documentsFolder(),
+				name: form.name,
+				deferGit: true,
+			})
+			let project: ProjectView
+			// Recorded before the project connects, so its view already says Namzu made the folder.
+			const origin = canonicalFolder(path)
+			try {
+				projectOrigins.add(origin)
+				const git = initNewProjectGit(path)
+				const opened = await operator.openCreatedProject(path, git)
+				project = opened.row
+				saveProjects()
+				void opened.ready.then(
+					() => saveProjects(),
+					// The row stays, in its error state with Try again; the folder is the person's now.
+					() => undefined,
+				)
+			} catch (failure) {
+				// The project never got registered (the host is away, say): do not leave its folder behind.
+				try {
+					projectOrigins.delete(origin)
+				} catch {
+					// A record that cannot be dropped names a folder that is gone; it is never matched again.
+				}
+				await discardNewProject(path)
+				throw failure
+			}
+			// Registered now: a failure past this point never removes the folder.
+			await saveInstructions(path)
+			return nameNewProject(project)
+		} finally {
+			newProjectFolders.forget(windowId, chosen)
+		}
+		async function saveInstructions(folder: string): Promise<void> {
+			if (!form.brief) return
+			try {
+				await writeProjectInstructions(folder, form.brief)
+			} catch (failure) {
+				diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
+				throw new ExpectedHostAnswer(
+					'The project was created, but its instructions could not be saved. Add them in the project’s AGENTS.md.',
+				)
+			}
+		}
+		function nameNewProject(project: ProjectView): ProjectView {
+			// What the person typed is what the sidebar shows, even where the folder name was made safe.
+			return project.name === form.name ? project : operator.renameProject(project.id, form.name)
 		}
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
+		const asked = pendingNewProjects.get(token)
 		const project = await folderAccess.admit(windowId, token)
 		saveProjects()
-		return project
+		if (!asked) return project
+		pendingNewProjects.delete(token)
+		if (asked.brief) {
+			try {
+				await writeProjectInstructions(project.path, asked.brief)
+			} catch (failure) {
+				diagnostics.record('ipc_failed', { operation: 'trustFolder', error: failure })
+			}
+		}
+		return project.name === asked.name ? project : operator.renameProject(project.id, asked.name)
 	})
 	handle('reconnectProject', (id: string) => operator.reconnect(id))
 	handleWindow('restartProject', async ({ window }, id: string) => {
@@ -2884,41 +3109,7 @@ function register(): void {
 				title: `Attach files (${ATTACHMENT_PICKER_HINT})`,
 				message: ATTACHMENT_PICKER_HINT,
 				properties: ['openFile', 'multiSelections'],
-				filters: [
-					{
-						name: 'Pictures, documents and text',
-						extensions: [
-							'pdf',
-							'docx',
-							'pptx',
-							'xlsx',
-							'odt',
-							'rtf',
-							'png',
-							'jpg',
-							'jpeg',
-							'webp',
-							'gif',
-							'txt',
-							'md',
-							'json',
-							'yaml',
-							'yml',
-							'toml',
-							'csv',
-							'ts',
-							'tsx',
-							'js',
-							'jsx',
-							'py',
-							'rs',
-							'css',
-							'html',
-							'log',
-						],
-					},
-					{ name: 'All files', extensions: ['*'] },
-				],
+				filters: ATTACHMENT_PICKER_FILTERS,
 			})
 			if (!owner.startsWith('project:')) workspace.assertOwner(windowId, owner)
 			const projectOwner = projectDraftOwner(owner)
@@ -3029,6 +3220,10 @@ function register(): void {
 		operator.readAgent(id, child, cursor),
 	)
 	handle('stopAgent', (id: string, child: string) => operator.stopAgent(id, child))
+	handle('agentMessageSupport', (id: string) => operator.agentMessageSupport(id))
+	handle('sendAgent', (id: string, child: string, message: string) =>
+		operator.sendAgent(id, child, message),
+	)
 	handle('readJob', (id: string, job: string) => operator.readJob(id, job))
 	handle('contextUsage', (id: string, detail?: 'summary' | 'full') =>
 		operator.contextUsage(id, detail),
@@ -3155,6 +3350,7 @@ async function createWindow(
 	window.webContents.on('will-attach-webview', (event) => event.preventDefault())
 	const abortTransfers = () => {
 		localSpeechRouting.cancelWindow(windowId)
+		newProjectFolders.closeWindow(windowId)
 		voiceInput.stopWindow(windowId)
 		workspace.abortTransfers(windowId)
 		discardAbortedWindows()
@@ -3364,6 +3560,9 @@ const updates = new UpdateController({
 	// Nothing is checked unless a feed was named (environment) or the build itself declares one.
 	enabled: appCanUpdate,
 	feed: updateFeed,
+	// Only a feed named by the environment can legitimately hold no release; an installed build
+	// came from one, so a missing feed file there is a failed check, not "up to date".
+	feedMayHoldNoRelease: updateFeed !== undefined,
 	autoDownload: () => settingsStore.get().autoDownloadUpdates && !downloadsPaused(),
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
@@ -3496,15 +3695,19 @@ function settleUpdateAttempt(): void {
 		buttons: ['OK'],
 	})
 }
-/** The project an update's terminal tab starts in: the one asked for if it can run one, else any that can. */
+/**
+ * The project an update's terminal tab starts in: the one asked for if it can run one, else any
+ * that can, else Namzu's own conversation folder under the home folder. An update never needs a
+ * folder of the person's.
+ */
 function updateTerminalProject(preferred: string | undefined): string {
-	const usable = operator
-		.listProjects()
-		.filter((item) => item.status === 'ready' && item.trusted && !item.palId && !item.isChat)
-	const chosen = usable.find((item) => item.id === preferred) ?? usable[0]
+	const ready = operator.listProjects().filter((item) => item.status === 'ready' && !item.palId)
+	const usable = ready.filter((item) => item.trusted && !item.isChat)
+	const chosen =
+		usable.find((item) => item.id === preferred) ?? usable[0] ?? ready.find((item) => item.isChat)
 	if (!chosen)
 		throw new ExpectedHostAnswer(
-			'Open a trusted folder in Namzu first, or run the command yourself.',
+			'Namzu has no folder to run the update in yet. Restart Namzu, then try again.',
 		)
 	return chosen.id
 }
@@ -3578,6 +3781,7 @@ const engineUpdates = new EngineUpdates({
 	stopServers: async (id) => {
 		if (id !== 'namzu-cli') await operator.releaseEngine(id)
 	},
+	runQuietly: quietRunner({}),
 	open: async (context, launch) => {
 		const result = await terminals.openCommand({
 			projectId: updateTerminalProject(context.projectId),
@@ -3997,6 +4201,37 @@ void app
 		const saved = workspace.snapshot().windows
 		const tabs = layoutTabs()
 		for (const layout of saved) launchWindows.add(layout.id)
+		// A rename cut short by a crash is finished before the saved list is read.
+		await recoverProjectRename({
+			journal: projectRenameJournal,
+			exists: (path) =>
+				stat(path).then(
+					() => true,
+					() => false,
+				),
+			rehome: async (from, to) => {
+				const canonicalTo = await realpath(to).catch(() => to)
+				await rehomeProject({ home: namzuHome(), from, to: canonicalTo })
+			},
+			followFolder: (from, to, name) => {
+				projectNameStore.set(from, undefined)
+				projectNameStore.set(to, name)
+				projectOrigins.move(from, to)
+				const file = join(app.getPath('userData'), 'projects.json')
+				try {
+					const list: unknown = JSON.parse(readFileSync(file, 'utf8'))
+					if (Array.isArray(list) && list.includes(from)) {
+						const next = [...new Set(list.map((item) => (item === from ? to : item)))]
+						const temporary = temporaryPathFor(file)
+						writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 })
+						renameResilientSync(temporary, file, { cleanup: true })
+					}
+				} catch (error) {
+					diagnostics.record('project_restore_failed', { error })
+				}
+			},
+			failed: (error) => diagnostics.record('project_restore_failed', { error }),
+		})
 		const storedPaths = readStoredFile({
 			file: join(app.getPath('userData'), 'projects.json'),
 			parse: (text) => parseJsonShape(text, 'array'),

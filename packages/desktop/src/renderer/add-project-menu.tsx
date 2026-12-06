@@ -4,7 +4,7 @@ import { FolderIcon, FolderPlusIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 
 export const ADD_PROJECT_LABEL = 'Add new project'
-export const START_FROM_SCRATCH_LABEL = 'Start from scratch'
+export const NEW_PROJECT_LABEL = 'New project'
 export const USE_EXISTING_FOLDER_LABEL = 'Use an existing folder'
 
 /**
@@ -28,7 +28,7 @@ export function AddProjectItems({
 			{onCreate && (
 				<Menu.Item className={itemClassName} onClick={onCreate} disabled={disabled}>
 					<FolderPlusIcon aria-hidden="true" />
-					<span>{START_FROM_SCRATCH_LABEL}</span>
+					<span>{NEW_PROJECT_LABEL}</span>
 				</Menu.Item>
 			)}
 			<Menu.Item className={itemClassName} onClick={onOpen} disabled={disabled}>

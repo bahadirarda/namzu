@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 import { COMMANDS, COMMAND_IDS, shortcutConflict } from '../shared/commands.js'
 import {
 	DEFAULT_DESKTOP_SETTINGS,
@@ -60,7 +61,7 @@ export class DesktopSettingsStore {
 			mkdirSync(dirname(this.options.file), { recursive: true, mode: 0o700 })
 			const temporary = `${this.options.file}.${process.pid}.${randomUUID()}.tmp`
 			writeFileSync(temporary, JSON.stringify({ version: FILE_VERSION, ...next }), { mode: 0o600 })
-			renameSync(temporary, this.options.file)
+			renameResilientSync(temporary, this.options.file, { cleanup: true })
 		} catch (error) {
 			this.options.onError?.(error, 'write')
 			throw new Error('Namzu could not save this setting. Check that its data folder is writable.')

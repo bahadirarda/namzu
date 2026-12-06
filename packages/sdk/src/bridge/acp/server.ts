@@ -216,6 +216,13 @@ interface Session {
 type Handler = (params: Record<string, unknown>) => Promise<unknown> | unknown
 
 /** A JSON-RPC error this bridge answers with, rather than throwing out. */
+/** Twenty pictures and twenty other files: what one message may carry. */
+const MAX_PROMPT_ATTACHMENTS = 40
+/** One attachment's base64: a picture of up to 8 MiB, with its encoding overhead. */
+const MAX_PROMPT_ATTACHMENT_BASE64 = 12 * 1024 * 1024
+/** All attachments of one message, decoded. */
+const MAX_PROMPT_ATTACHMENT_BYTES = 64 * 1024 * 1024
+
 class AcpError extends Error {
 	constructor(
 		readonly code: number,
@@ -229,14 +236,19 @@ class AcpError extends Error {
 /**
  * A stable machine code a host may attach to a failure it throws (`data: { code }` on the error).
  * It goes out as the JSON-RPC error's `data`, so a client can pick its own wording by code and
- * keep the sentence as the fallback. Anything else on the error is not sent.
+ * keep the sentence as the fallback. `data.notSent` says the failed prompt never reached its
+ * conversation. Anything else on the error is not sent.
  */
-function stableErrorData(err: unknown): { code: string } | undefined {
+function stableErrorData(err: unknown): { code?: string; notSent?: true } | undefined {
 	if (!err || typeof err !== 'object') return undefined
 	const data = (err as { data?: unknown }).data
 	if (!data || typeof data !== 'object') return undefined
-	const code = (data as { code?: unknown }).code
-	return typeof code === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(code) ? { code } : undefined
+	const raw = (data as { code?: unknown }).code
+	const code = typeof raw === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(raw) ? raw : undefined
+	// `notSent`: the prompt failed before its turn started, so the session holds no record of it.
+	const notSent = (data as { notSent?: unknown }).notSent === true
+	if (code === undefined && !notSent) return undefined
+	return { ...(code === undefined ? {} : { code }), ...(notSent ? { notSent: true as const } : {}) }
 }
 
 export class ACPServer {
@@ -505,7 +517,7 @@ export class ACPServer {
 		id: MCPJsonRpcMessage['id'],
 		code: number,
 		message: string,
-		data?: { code: string },
+		data?: { code?: string; notSent?: true },
 	): Promise<void> {
 		// A notification (no id) that failed has nowhere to send an error, so
 		// it is logged instead of dropped silently — on stderr, where it does
@@ -1034,8 +1046,11 @@ export class ACPServer {
 		value: unknown,
 	): NonNullable<AcpSessionPromptParams['attachments']> {
 		if (value === undefined) return []
-		if (!Array.isArray(value) || value.length > 8)
-			throw new AcpError(ACP_ERROR_CODES.INVALID_PARAMS, 'Attach at most eight files.')
+		if (!Array.isArray(value) || value.length > MAX_PROMPT_ATTACHMENTS)
+			throw new AcpError(
+				ACP_ERROR_CODES.INVALID_PARAMS,
+				`Attach at most ${MAX_PROMPT_ATTACHMENTS} files.`,
+			)
 		let bytes = 0
 		return value.map((item) => {
 			if (!item || typeof item !== 'object' || Array.isArray(item))
@@ -1045,7 +1060,7 @@ export class ACPServer {
 				(type !== undefined && type !== 'image' && type !== 'document') ||
 				typeof data !== 'string' ||
 				!data.length ||
-				data.length > 4 * 1024 * 1024 ||
+				data.length > MAX_PROMPT_ATTACHMENT_BASE64 ||
 				data.length % 4 !== 0 ||
 				!/^[A-Za-z0-9+/]+={0,2}$/.test(data) ||
 				typeof mediaType !== 'string' ||
@@ -1060,10 +1075,10 @@ export class ACPServer {
 					'Invalid attachment bytes or media type.',
 				)
 			bytes += Buffer.from(data, 'base64').byteLength
-			if (bytes > 3 * 1024 * 1024)
+			if (bytes > MAX_PROMPT_ATTACHMENT_BYTES)
 				throw new AcpError(
 					ACP_ERROR_CODES.INVALID_PARAMS,
-					'Keep attachments under 3 MiB per message.',
+					'Keep attachments under 64 MiB per message.',
 				)
 			return type === 'document'
 				? {

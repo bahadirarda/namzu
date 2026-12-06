@@ -276,7 +276,8 @@ const ENGINE_CODE_ACTIONS: Record<
 	'folder-not-trusted': { kind: 'other', actions: [] },
 	'conversation-in-other-folder': { kind: 'other', actions: [] },
 	'conversation-opening': { kind: 'busy', actions: [] },
-	'message-not-sent': { kind: 'other', actions: ['try-again'] },
+	// Nothing was recorded, so there is no turn to repeat; the message's own Send again resends it.
+	'message-not-sent': { kind: 'other', actions: [] },
 	'too-many-messages': { kind: 'busy', actions: [] },
 	'permission-mode-needed': { kind: 'cannot-repeat', actions: ['continue'] },
 }
@@ -466,6 +467,12 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			text: 'Namzu is restarting its engine. Your conversation is safe.',
 			actions: [],
 		}
+	if (/renaming the project/i.test(message))
+		return {
+			kind: 'lost-connection',
+			text: 'Namzu is renaming the project. Your conversation is safe.',
+			actions: [],
+		}
 	if (
 		/connection (?:to namzu )?closed|not connected|did not answer|stopped responding|reopen (?:this|the) project/i.test(
 			message,
@@ -475,6 +482,17 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			{
 				kind: 'lost-connection',
 				text: 'Namzu lost its connection and is reconnecting. Your conversation is safe.',
+				actions: ['try-again'],
+			},
+			message,
+		)
+	// Windows refuses a file another program holds for a moment (a scanner, an indexer, a second
+	// Namzu window). That is a reason a person can act on, not "something went wrong".
+	if (/\b(?:EPERM|EBUSY|EACCES)\b|operation not permitted|resource busy or locked/i.test(message))
+		return withDetails(
+			{
+				kind: 'other',
+				text: 'Another program is using this conversation’s files, so this reply stopped. Your message is saved. Try again in a moment, or close the other window that has this conversation open.',
 				actions: ['try-again'],
 			},
 			message,
@@ -527,6 +545,22 @@ export function describeBlockedRetry(notice: string): FriendlyFailure {
 		kind: 'cannot-repeat',
 		text: 'Namzu can’t repeat this reply. Continue without this reply to put your message back in the message box and keep working here.',
 		actions: ['continue'],
+	}
+}
+
+/**
+ * A failure said for a message nothing saved, or with no retry to offer: the claim that the message
+ * is saved and the instruction to try again go, because nothing stands behind either. Details stay.
+ */
+export function withoutSavedClaim(failure: FriendlyFailure): FriendlyFailure {
+	const text = failure.text
+		.replace(/\s*Your message is saved\.?/i, '')
+		.replace(/\s*Try again(?: in a moment)?\.?\s*$/i, '')
+		.trim()
+	return {
+		...failure,
+		text: text || 'Your message wasn’t sent. Send it again.',
+		actions: failure.actions.filter((action) => action !== 'try-again'),
 	}
 }
 

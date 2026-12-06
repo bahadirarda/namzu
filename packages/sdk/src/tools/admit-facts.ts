@@ -155,6 +155,7 @@ export function admitToolFacts(value: unknown): ToolFacts | undefined {
 			return pick<ToolFacts>({
 				kind: 'command',
 				command: text(value.command),
+				description: text(value.description)?.slice(0, 240),
 				exitCode:
 					typeof value.exitCode === 'number' && Number.isSafeInteger(value.exitCode)
 						? value.exitCode

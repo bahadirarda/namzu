@@ -98,6 +98,8 @@ export class RuntimeClient extends EventEmitter {
 	turnRedo = false
 	turnRewind = false
 	private agents = false
+	/** The engine takes a message the person writes to one of its agents. */
+	agentMessage = false
 	supportsAgents(): boolean {
 		return this.agents
 	}
@@ -230,6 +232,16 @@ export class RuntimeClient extends EventEmitter {
 	/** A host that predates the Scheduled screen's actions does not list the four action methods. */
 	supportsScheduleActions(): boolean {
 		return this.scheduleActions
+	}
+	private scheduleConfirmation = false
+	/** A host that predates in-app confirmation does not list `namzu/schedule/confirm`. */
+	supportsScheduleConfirm(): boolean {
+		return this.scheduleConfirmation
+	}
+	private scheduleServiceSwitch = false
+	/** A host that predates the service switch does not list `namzu/schedule/service/set`. */
+	supportsScheduleServiceSwitch(): boolean {
+		return this.scheduleServiceSwitch
 	}
 	private standingInstructions = false
 	supportsStandingInstructions(): boolean {
@@ -560,6 +572,8 @@ export class RuntimeClient extends EventEmitter {
 		this.hooksView = offers('hooksView')
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')
+		this.scheduleServiceSwitch = offers('scheduleService')
+		this.scheduleConfirmation = offers('scheduleConfirm')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')
 		this.contextPanel = offers('contextPanel')
@@ -574,6 +588,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnRedo = offers('turnRedo')
 		this.turnRewind = offers('turnRewind')
 		this.agents = offers('agents')
+		this.agentMessage = offers('agentMessage')
 		this.toolOutput = offers('toolOutput')
 		this.toolImage = offers('toolImage')
 		this.attachmentImage = offers('attachmentImage')
@@ -712,6 +727,9 @@ export class RuntimeClient extends EventEmitter {
 								// A stable code the engine attached; Desktop words the failure by it.
 								const engineCode = (frame.error as { data?: { code?: unknown } }).data?.code
 								if (typeof engineCode === 'string') Object.assign(error, { engineCode })
+								// The prompt never reached its conversation: nothing was recorded.
+								if ((frame.error as { data?: { notSent?: unknown } }).data?.notSent === true)
+									Object.assign(error, { notSent: true })
 								this.report('cli_request_failed', {
 									operation: entry.method,
 									request: frame.id,

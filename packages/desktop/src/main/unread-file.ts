@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 
 const FILE = 'unread-conversations.json'
 
@@ -24,6 +25,7 @@ export function readUnreadFile(directory: string): string[] {
 export function writeUnreadFile(directory: string, ids: readonly string[]): void {
 	mkdirSync(directory, { recursive: true, mode: 0o700 })
 	const file = join(directory, FILE)
-	writeFileSync(`${file}.tmp`, JSON.stringify({ version: 1, ids }), { mode: 0o600 })
-	renameSync(`${file}.tmp`, file)
+	const temporary = temporaryPathFor(file)
+	writeFileSync(temporary, JSON.stringify({ version: 1, ids }), { mode: 0o600 })
+	renameResilientSync(temporary, file, { cleanup: true })
 }
