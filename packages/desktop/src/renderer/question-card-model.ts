@@ -18,8 +18,24 @@ export const emptyQuestionDraft: QuestionDraft = { picked: {}, other: {} }
 const picked = (draft: QuestionDraft, item: QuestionItem): readonly string[] =>
 	draft.picked[item.id] ?? []
 
+/** A text or number question: the box is the whole answer, there is no "Other" row to open. */
+export const isTyped = (item: QuestionItem): boolean => item.kind !== undefined
+
 export const otherOf = (draft: QuestionDraft, item: QuestionItem) =>
-	draft.other[item.id] ?? { open: false, text: '' }
+	draft.other[item.id] ??
+	(isTyped(item)
+		? { open: true, text: item.defaultValue !== undefined ? String(item.defaultValue) : '' }
+		: { open: false, text: '' })
+
+/** Whether typed words fit the question: any words for text, a number inside the bounds for number. */
+export function fits(item: QuestionItem, text: string): boolean {
+	if (item.kind !== 'number') return true
+	const value = Number(text)
+	if (text.trim() === '' || !Number.isFinite(value)) return false
+	return (
+		(item.min === undefined || value >= item.min) && (item.max === undefined || value <= item.max)
+	)
+}
 
 /**
  * Picking an option. A single-choice question holds one, and picking it closes "Other"; a
@@ -72,7 +88,7 @@ export function otherText(draft: QuestionDraft, item: QuestionItem): string | un
 	const other = otherOf(draft, item)
 	if (!item.allowFreeText || !other.open) return undefined
 	const trimmed = other.text.trim()
-	return trimmed ? trimmed : undefined
+	return trimmed && fits(item, trimmed) ? trimmed : undefined
 }
 
 export const isAnswered = (draft: QuestionDraft, item: QuestionItem): boolean =>

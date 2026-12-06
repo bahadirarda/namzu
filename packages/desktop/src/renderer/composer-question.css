@@ -243,3 +243,87 @@
 .question-card > .approval-footer {
 	margin-top: 8px;
 }
+
+/* One helper line under the question. */
+.question-description {
+	margin: 0 0 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	overflow-wrap: anywhere;
+}
+/* A question answered by typing: a plain box, then Skip and a round send at the end. */
+.question-typed {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0 0 6px;
+}
+.question-box {
+	width: 100%;
+	min-width: 0;
+	padding: 4px 0;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	outline: none;
+	resize: none;
+}
+.question-box::placeholder {
+	color: var(--placeholder);
+}
+.question-number {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.question-number-input {
+	width: 96px;
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--ask-button-radius);
+}
+.question-number-input:focus-visible {
+	box-shadow: var(--focus-ring);
+}
+.question-unit,
+.question-range {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.question-typed-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.question-send {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--ask-button);
+	height: var(--ask-button);
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: var(--ask-quiet);
+	color: var(--foreground);
+	cursor: pointer;
+}
+.question-send svg {
+	width: 14px;
+	height: 14px;
+}
+.question-send:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.question-send:focus-visible {
+	outline: 2px solid transparent;
+	outline-offset: 2px;
+	box-shadow: var(--focus-ring);
+}

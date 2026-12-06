@@ -773,7 +773,7 @@ export interface PermissionView {
 	 * card offers the choices and answers with `answerQuestion`, never with `respondPermission`.
 	 * Its one call is named for the question tool, so the status mark reads it as "Question waiting".
 	 */
-	question?: { questions: QuestionItem[] }
+	question?: { questions: QuestionItem[]; title?: string }
 	/**
 	 * Set with `question` on the request that asks whether to save a skill the agent drafted: the
 	 * card shows the file and answers with `answerQuestion` (`user`, `project` or `cancel`).

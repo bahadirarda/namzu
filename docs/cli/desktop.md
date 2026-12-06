@@ -6757,3 +6757,7 @@ dialog, settings, palette, update, Pal and viewer scrims), combines their streng
 with `setWindowScrim(strength)` when it changes; main dims the overlay's fill and symbol colours by
 it (`windowCaptionColors(appearance, strength)`) and keeps the strength per window, so a theme
 change while a dialog is open keeps them dimmed and closing the last scrim restores them.
+
+## Written and numeric questions
+
+When the agent asks a question with no options, the question card shows a muted line with the agent's title (or the question's short label), the bold question with the pager (chevrons and "2 of 3") and the close, an optional helper line, and a box for the answer. A text question is a multi-line box with the agent's placeholder (**Type your answer** when it sent none): Enter is a new line and Ctrl or Cmd with Enter sends. A number question is a number field with its unit and its range, and a value outside the range cannot be sent. **Skip** and a round button sit at the end: arrow up (**Submit**) on the last question, arrow right (**Next**) on the others, disabled while the box is empty. The code is `renderer/composer-question.tsx`, `renderer/question-card-model.ts` and `shared/question-protocol.ts`.

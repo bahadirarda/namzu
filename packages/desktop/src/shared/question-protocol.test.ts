@@ -126,3 +126,57 @@ describe('a question that does not read', () => {
 		expect(readQuestionNoticeIds(null)).toBeUndefined()
 	})
 })
+
+describe('typed questions', () => {
+	const read = (question: unknown) =>
+		readQuestionNotice({ sessionId: 's', requestId: 'r', question })
+	it('reads a text question with no options, its placeholder and the title', () => {
+		const notice = read({
+			title: 'Set up a task',
+			questions: [
+				{
+					id: 'q',
+					question: 'When?',
+					kind: 'text',
+					placeholder: 'e.g. 09:00',
+					description: 'Local.',
+				},
+			],
+		})
+		expect(notice?.title).toBe('Set up a task')
+		expect(notice?.questions[0]).toMatchObject({
+			kind: 'text',
+			options: [],
+			placeholder: 'e.g. 09:00',
+			description: 'Local.',
+			allowFreeText: true,
+		})
+	})
+	it('reads a number question with its range and refuses one without', () => {
+		const ok = read({
+			questions: [
+				{
+					id: 'q',
+					question: 'How many?',
+					kind: 'number',
+					min: 1,
+					max: 9,
+					step: 2,
+					defaultValue: 3,
+					unit: 'px',
+				},
+			],
+		})
+		expect(ok?.questions[0]).toMatchObject({
+			kind: 'number',
+			min: 1,
+			max: 9,
+			step: 2,
+			defaultValue: 3,
+			unit: 'px',
+		})
+		expect(
+			read({ questions: [{ id: 'q', question: 'How many?', kind: 'number', min: 5, max: 1 }] }),
+		).toBeUndefined()
+	})
+})
