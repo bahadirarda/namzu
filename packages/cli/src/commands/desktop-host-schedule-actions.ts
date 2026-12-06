@@ -8,16 +8,20 @@
  * Narrow by construction: every method takes exactly `{ id }`, the id has to be a UUID and has to
  * name a job file that exists, a Pal host refuses, and nothing here starts a scheduler. A job that
  * has not been confirmed (or changed since) cannot be resumed or run from here; the answer says to
- * confirm it in the terminal. Deleting a job with a run in progress, a run waiting for an answer or a
- * result still being delivered is left to the terminal, where `--force` says what it throws away.
+ * confirm it on the page first (see `namzu/schedule/confirm`). Deleting a job with a run in progress, a
+ * run waiting for an answer or a result still being delivered is refused until that has finished.
+ * No answer carries a terminal command.
  */
 
+import { createHash } from 'node:crypto'
 import { namzuHomePath } from '../integrations/state/home.js'
 import type { Formatter } from '../output/formatter.js'
+import { JobRequestError } from '../schedule/build.js'
+import { confirmJobFromDesktop, confirmationReview } from '../schedule/commands/add.js'
 import { pauseJob, performRemove, queueRunNow } from '../schedule/commands/lifecycle.js'
 import { installCommand, uninstallCommand } from '../schedule/commands/service.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
-import { readJob } from '../schedule/store/jobs.js'
+import { confirmationHolds, jobSecurityDigest, readJob } from '../schedule/store/jobs.js'
 import { readState } from '../schedule/store/state.js'
 import { SCHEDULE_JOB_ID } from './desktop-host-schedule.js'
 import type { CommandContext } from './types.js'
@@ -41,9 +45,53 @@ export const SCHEDULE_ACTION_METHODS = [
 /** The one switch for the optional schedule service: install it or remove it, through the terminal command's own code. */
 export const SCHEDULE_SERVICE_SET_METHOD = 'namzu/schedule/service/set'
 
+/**
+ * Confirming a held or unconfirmed task is a person's act. The review method answers with exactly what
+ * the terminal confirmation shows (the preview, the script as it runs, the prompt, what changed) and a
+ * token over it and the job's digest; the confirm method takes that token back and refuses when the job
+ * is not what was shown. The desktop app calls the confirm method only from the person's click.
+ */
+export const SCHEDULE_CONFIRM_REVIEW_METHOD = 'namzu/schedule/confirm/review'
+export const SCHEDULE_CONFIRM_METHOD = 'namzu/schedule/confirm'
+
+export interface ScheduleConfirmReviewAnswer {
+	v: 1
+	ok: boolean
+	message: string
+	name?: string
+	/** What the person reads before confirming, as plain text. */
+	review?: string
+	/** Sent back to confirm; it covers what was shown and the job's revision. */
+	token?: string
+}
+
 interface ActionDeps {
 	pal: () => boolean
 	home?: string
+}
+
+/**
+ * The lifecycle code words its refusals for a terminal, with the command to run. Desktop never shows a
+ * terminal command, so those clauses become what the person does in the app.
+ */
+export function withoutCommands(message: string): string {
+	return message
+		.replace(
+			/; confirm it with `namzu schedule confirm [^`]*`/g,
+			'; confirm it on the Scheduled tasks page first',
+		)
+		.replace(
+			/ Run it from a terminal: namzu schedule run .*$/s,
+			' Turn on “Also run tasks when Namzu is closed” on this page, then try again.',
+		)
+		.replace(/ follow it with `namzu schedule history [^`]*`\./g, ' its runs show on this page.')
+}
+
+/** The preview as a person in Desktop reads it: the one terminal command it names is dropped, its sentence stays. */
+function reviewText(shown: { sections: string[]; warning?: string }): string {
+	return [...shown.sections, ...(shown.warning ? [shown.warning] : [])]
+		.join('\n\n')
+		.replace(/ \(namzu send schedule:[^)]*\)/g, '')
 }
 
 function jobIdOf(params: unknown): string {
@@ -54,6 +102,12 @@ function jobIdOf(params: unknown): string {
 	const id = record.id
 	if (typeof id !== 'string' || !SCHEDULE_JOB_ID.test(id)) throw new Error('Invalid job id.')
 	return id
+}
+
+function confirmToken(job: NonNullable<ReturnType<typeof readJob>>, review: string): string {
+	return createHash('sha256')
+		.update(JSON.stringify([job.id, job.revision, jobSecurityDigest(job), review]))
+		.digest('hex')
 }
 
 export function createDesktopScheduleActions(deps: ActionDeps) {
@@ -78,7 +132,7 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 	}): ScheduleActionAnswer => ({
 		v: 1,
 		ok: step.ok,
-		message: step.message,
+		message: withoutCommands(step.message),
 		...(step.state ? { state: step.state } : {}),
 	})
 	return {
@@ -141,6 +195,56 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 					message: `Could not ${params.enabled ? 'turn on' : 'turn off'} the schedule service${why ? `: ${why}` : '.'}`,
 				})
 			},
+			[SCHEDULE_CONFIRM_REVIEW_METHOD]: async (
+				params?: Record<string, unknown>,
+			): Promise<ScheduleConfirmReviewAnswer> => {
+				const { paths, job } = target(params)
+				if (job.state !== 'pending-confirmation' && confirmationHolds(job))
+					return { v: 1, ok: false, message: `${job.name} is already confirmed.` }
+				try {
+					const shown = confirmationReview(paths, job)
+					const review = reviewText(shown)
+					return {
+						v: 1,
+						ok: true,
+						message: '',
+						name: job.name,
+						review,
+						token: confirmToken(job, review),
+					}
+				} catch (error) {
+					if (error instanceof JobRequestError)
+						return { v: 1, ok: false, message: error.message, name: job.name }
+					throw error
+				}
+			},
+			[SCHEDULE_CONFIRM_METHOD]: async (
+				params?: Record<string, unknown>,
+			): Promise<ScheduleActionAnswer> => {
+				const token = params && typeof params === 'object' ? params.token : undefined
+				if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token))
+					throw new Error('Invalid schedule request.')
+				const { paths, job } = target(
+					Object.fromEntries(Object.entries(params ?? {}).filter(([key]) => key !== 'token')),
+				)
+				try {
+					const shown = confirmationReview(paths, job)
+					const review = reviewText(shown)
+					if (confirmToken(job, review) !== token)
+						return answer({
+							ok: false,
+							message: `${job.name} changed since you looked at it. Review it again before confirming.`,
+						})
+					const next = confirmJobFromDesktop(paths, job)
+					return answer({ ok: true, message: `Confirmed ${next.name}.`, state: next.state })
+				} catch (error) {
+					if (error instanceof JobRequestError) return answer({ ok: false, message: error.message })
+					return answer({
+						ok: false,
+						message: `Could not confirm ${job.name}: ${error instanceof Error ? error.message : String(error)}`,
+					})
+				}
+			},
 			'namzu/schedule/pause': async (params?: Record<string, unknown>) => {
 				const { paths, job } = target(params)
 				return answer(pauseJob(paths, job, false))
@@ -161,13 +265,13 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				} catch {
 					return answer({
 						ok: false,
-						message: `${job.name} has a state file that cannot be read; remove it from a terminal: namzu schedule remove ${job.name}`,
+						message: `${job.name} has a state file that cannot be read, so it cannot be deleted from here.`,
 					})
 				}
 				if (state.activeRun || state.deliveryPending?.length) {
 					return answer({
 						ok: false,
-						message: `${job.name} has a run in progress, waiting for an answer, or a result still being delivered. Remove it from a terminal, where that is spelled out: namzu schedule remove ${job.name}`,
+						message: `${job.name} has a run in progress, waiting for an answer, or a result still being delivered. Delete it once that has finished.`,
 					})
 				}
 				return answer(await performRemove(paths, job, state, false))

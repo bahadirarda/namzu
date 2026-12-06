@@ -119,7 +119,7 @@ flow(
 );
 
 flow(
-	"a signed-out engine says how to sign in, opens a terminal, and the model pill is never a grey bar",
+	"a signed-out engine offers a Sign in button that opens its sign-in in a terminal tab, and the model pill is never a grey bar",
 	(bin) => install(bin, "codex", fakeCodex(true)),
 	async (w) => {
 		await openProject(w);
@@ -128,25 +128,25 @@ flow(
 		await w.page.getByRole("radio", { name: /Codex CLI/ }).click();
 		const banner = w.page.getByRole("alert").filter({ hasText: "sign in with its own account" });
 		await expect(banner).toBeVisible({ timeout: T });
-		await expect(banner).toContainText("Sign in to Codex in a terminal first");
-		await expect(banner.locator("code")).toHaveText("codex login");
+		await expect(banner).toContainText("Choose Sign in to sign in to Codex");
+		await expect(banner.locator("code")).toHaveCount(0);
 		await expect(banner.getByRole("button", { name: "Retry setup" })).toBeVisible();
 		// The pill says so in words, and nothing of it is a placeholder bar.
 		const pill = w.page.getByRole("button", { name: /^Model, (not available|Sign in to .+|.+ unavailable)/ });
 		await expect(pill).toContainText(/Not available|Sign in to Codex| unavailable/);
 		await expect(w.page.locator(".model-picker-trigger-skeleton")).toHaveCount(0);
 		await shot(w, "04-signed-out");
-		await banner.getByRole("button", { name: "Open terminal" }).click();
+		await banner.getByRole("button", { name: "Sign in" }).click();
 		await expect(w.page.locator(".xterm").first()).toBeVisible({ timeout: T });
 		await shot(w, "05-terminal-opened");
 		// Settings > Updates says the same, in the same words, instead of suggesting the person is offline.
 		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
 		await w.page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Updates", exact: true }).click();
 		const row = w.page.locator("#setting-engine-codex-cli");
-		await expect(row).toContainText("Signed out \u2014 sign in to Codex CLI in a terminal", { timeout: T });
+		await expect(row).toContainText("Signed out \u2014 sign in to Codex CLI", { timeout: T });
 		await expect(row).not.toContainText("offline");
 		await shot(w, "06-updates-signed-out");
-		await row.getByRole("button", { name: /Open a terminal to sign in/ }).click();
+		await row.getByRole("button", { name: "Sign in to Codex CLI" }).click();
 		await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toHaveCount(0);
 	},	[
 		{

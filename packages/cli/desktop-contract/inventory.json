@@ -186,6 +186,10 @@
     "scheduleService": [
       "namzu/schedule/service/set"
     ],
+    "scheduleConfirm": [
+      "namzu/schedule/confirm/review",
+      "namzu/schedule/confirm"
+    ],
     "standingInstructions": [
       "namzu/instructions/get",
       "namzu/instructions/set"

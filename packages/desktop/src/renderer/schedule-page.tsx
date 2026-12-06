@@ -9,14 +9,11 @@ import type {
 	ScheduleJobSummaryAnswer,
 } from '../shared/schedule-protocol.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
-import { CopyButton } from './copy-button.js'
 import { MenuPopup } from './customize-parts.js'
 import {
 	CalendarIcon,
-	ChevronDownIcon,
 	CircleCheckIcon,
 	ClockIcon,
-	ConversationIcon,
 	FilterIcon,
 	LightbulbIcon,
 	ListChecksIcon,
@@ -25,7 +22,6 @@ import {
 	PlayIcon,
 	RadarIcon,
 	SearchIcon,
-	SettingsIcon,
 	SortIcon,
 	SunriseIcon,
 	TrashIcon,
@@ -36,7 +32,6 @@ import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
 import {
 	type Chip,
-	NEW_TASK_COMMAND,
 	SCHEDULE_FILTERS,
 	SCHEDULE_SORTS,
 	SCHEDULE_TEMPLATES,
@@ -44,10 +39,8 @@ import {
 	type ScheduleFilter,
 	type ScheduleSort,
 	type ScheduleTemplate,
-	confirmCommand,
 	controlsFor,
 	detailRows,
-	editTaskCommand,
 	extraChips,
 	historyRow,
 	listView,
@@ -58,9 +51,15 @@ import {
 	sentence,
 	serviceLine,
 	statusChip,
-	templateCommand,
 } from './schedule-model.js'
-import { runScheduleAction, setScheduleService, useSchedule } from './schedule-store.js'
+import {
+	type ConfirmReview,
+	confirmScheduleJob,
+	reviewScheduleConfirm,
+	runScheduleAction,
+	setScheduleService,
+	useSchedule,
+} from './schedule-store.js'
 import './schedule-page.css'
 
 type Bridge = Pick<
@@ -71,14 +70,9 @@ type Bridge = Pick<
 	| 'scheduleService'
 	| 'scheduleAction'
 	| 'scheduleServiceSet'
+	| 'scheduleConfirmReview'
+	| 'scheduleConfirm'
 >
-
-/** What the terminal-text dialog shows: a command to copy, and the sentence that says why. */
-interface HowTo {
-	title: string
-	body: string
-	command: string
-}
 
 const TEMPLATE_ICONS = {
 	sunrise: SunriseIcon,
@@ -88,9 +82,6 @@ const TEMPLATE_ICONS = {
 	lightbulb: LightbulbIcon,
 	radar: RadarIcon,
 } as const
-
-const LATER =
-	'Making and editing tasks inside Namzu Desktop comes in a later version. For now, run this in a terminal; the task then appears here.'
 
 export function SchedulePage({
 	api,
@@ -104,7 +95,7 @@ export function SchedulePage({
 	focusName?: string
 	onFocusHandled?: () => void
 	/** Starts a conversation with the request already in the box, unsent. */
-	onCreateWithNamzu: () => void
+	onCreateWithNamzu: (request?: string) => void
 	/** Opens a run's conversation; false when it is not one this window can open. */
 	onOpenSession: (sessionId: string, folder: string | undefined) => Promise<boolean>
 }) {
@@ -116,7 +107,7 @@ export function SchedulePage({
 	const [filter, setFilter] = useState<ScheduleFilter>('all')
 	const [sort, setSort] = useState<ScheduleSort>('next-run')
 	const [showCompleted, setShowCompleted] = useState(false)
-	const [howTo, setHowTo] = useState<HowTo>()
+	const [confirming, setConfirming] = useState<ScheduleJobSummaryAnswer>()
 	const [removing, setRemoving] = useState<ScheduleJobSummaryAnswer>()
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
 	const returnTo = useRef<HTMLElement | null>(null)
@@ -150,33 +141,28 @@ export function SchedulePage({
 		})
 		notify(result.ok ? done : result.message, { tone: result.ok ? 'success' : 'warning' })
 	}
-	const showHowTo = (value: HowTo) => {
+	const rememberFocus = () => {
 		returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-		setHowTo(value)
 	}
-	const setUpManually = () =>
-		showHowTo({ title: 'Set up a task in the terminal', body: LATER, command: NEW_TASK_COMMAND })
 	const useTemplate = (t: ScheduleTemplate) =>
-		showHowTo({
-			title: `Set up “${t.title}” in the terminal`,
-			body: `${LATER} It runs ${t.when.charAt(0).toLowerCase()}${t.when.slice(1)}, in the folder you run it from, and asks before anything it was not told it may do.`,
-			command: templateCommand(t),
-		})
+		onCreateWithNamzu(
+			`Set up a scheduled task from the “${t.title}” template. It should run ${t.when.charAt(0).toLowerCase()}${t.when.slice(1)} (${t.cron}) and do this: ${t.prompt} Ask me which folder it works in and anything else that is missing, then set it up so I can confirm it.`,
+		)
 	const edit = (job: ScheduleJobSummaryAnswer) =>
-		showHowTo({
-			title: `Edit “${job.name}” in the terminal`,
-			body: `${LATER} A changed task is shown to you again and confirmed before it runs.`,
-			command: editTaskCommand(job.name),
-		})
+		onCreateWithNamzu(
+			`I want to change the scheduled task “${job.name}”. Ask me what should change (its instructions, when it runs or anything else), then update it so I can confirm it again.`,
+		)
+	const review = (job: ScheduleJobSummaryAnswer) => {
+		rememberFocus()
+		setConfirming(job)
+	}
 	const openRun = async (sessionId: string, folder: string | undefined) => {
 		const opened = await onOpenSession(sessionId, folder).catch(() => false)
 		if (opened) return
-		const where = folder ? `cd ${shellWord(folder)} && ` : ''
-		showHowTo({
-			title: 'Open this run in the terminal',
-			body: 'This run’s conversation is kept with the task’s folder, which is not a project in this window.',
-			command: `${where}namzu resume ${shellWord(sessionId)}`,
-		})
+		notify(
+			'This run’s conversation is kept with the task’s folder, which is not a project in this window. Add that folder as a project to open it.',
+			{ tone: 'warning' },
+		)
 	}
 
 	const view = listView(jobs, { query, filter, sort, showCompleted })
@@ -216,6 +202,7 @@ export function SchedulePage({
 							)
 						}
 						onEdit={edit}
+						onReview={review}
 						onDelete={setRemoving}
 						onOpenSession={openRun}
 					/>
@@ -307,23 +294,13 @@ export function SchedulePage({
 										}))}
 									/>
 								</Menu.Root>
-								<Menu.Root>
-									<Menu.Trigger className="customize-add schedule-new">
-										New task
-										<ChevronDownIcon aria-hidden="true" />
-									</Menu.Trigger>
-									<MenuPopup
-										label="New task"
-										items={[
-											{
-												label: 'Create with Namzu',
-												icon: ConversationIcon,
-												onSelect: onCreateWithNamzu,
-											},
-											{ label: 'Set up manually', icon: SettingsIcon, onSelect: setUpManually },
-										]}
-									/>
-								</Menu.Root>
+								<button
+									type="button"
+									className="customize-add schedule-new"
+									onClick={() => onCreateWithNamzu()}
+								>
+									New task
+								</button>
 							</div>
 						</div>
 						{schedule.error && (
@@ -362,7 +339,7 @@ export function SchedulePage({
 						) : !schedule.loaded ? (
 							<p className="schedule-quiet">Reading your scheduled tasks…</p>
 						) : jobs.length === 0 ? (
-							<Empty onSetUp={setUpManually} onUse={useTemplate} />
+							<Empty onCreate={() => onCreateWithNamzu()} onUse={useTemplate} />
 						) : view.rows.length === 0 && view.hidden === 0 ? (
 							<p className="schedule-quiet">No task matches.</p>
 						) : (
@@ -420,11 +397,12 @@ export function SchedulePage({
 					</>
 				)}
 			</div>
-			{howTo && (
-				<HowToDialog
-					value={howTo}
-					onClose={() => setHowTo(undefined)}
+			{confirming && (
+				<ConfirmDialog
+					api={api}
+					job={confirming}
 					returnFocus={() => returnTo.current}
+					onClose={() => setConfirming(undefined)}
 				/>
 			)}
 			{removing && (
@@ -446,10 +424,6 @@ export function SchedulePage({
 		</main>
 	)
 }
-
-/** A path as a POSIX shell reads it back, for the one command that carries a folder. */
-const shellWord = (value: string): string =>
-	/^[A-Za-z0-9._/@+~-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`
 
 function ChipView({ chip }: { chip: Chip }) {
 	return (
@@ -666,14 +640,17 @@ function TemplateList({ onUse }: { onUse: (t: ScheduleTemplate) => void }) {
 	)
 }
 
-function Empty({ onSetUp, onUse }: { onSetUp: () => void; onUse: (t: ScheduleTemplate) => void }) {
+function Empty({
+	onCreate,
+	onUse,
+}: { onCreate: () => void; onUse: (t: ScheduleTemplate) => void }) {
 	return (
 		<div className="schedule-narrow">
 			<div className="schedule-empty">
 				<ClockIcon className="schedule-stopwatch" aria-hidden="true" />
 				<p>No scheduled tasks yet.</p>
-				<button type="button" className="schedule-secondary" onClick={onSetUp}>
-					Set up manually
+				<button type="button" className="schedule-secondary" onClick={onCreate}>
+					Create with Namzu
 				</button>
 			</div>
 			<div className="schedule-divider" aria-hidden="true" />
@@ -682,31 +659,93 @@ function Empty({ onSetUp, onUse }: { onSetUp: () => void; onUse: (t: ScheduleTem
 	)
 }
 
-function HowToDialog({
-	value,
+/**
+ * Confirming a task is the person's act: the engine words exactly what will run (the preview, a script
+ * as it runs, the prompt, what changed since it was last confirmed), and Confirm sends back a token
+ * over that text, so a task that changed in between is refused instead of confirmed.
+ */
+function ConfirmDialog({
+	api,
+	job,
 	onClose,
 	returnFocus,
-}: { value: HowTo; onClose: () => void; returnFocus: () => HTMLElement | null }) {
-	const done = useRef<HTMLButtonElement>(null)
+}: {
+	api: Bridge
+	job: ScheduleJobSummaryAnswer
+	onClose: () => void
+	returnFocus: () => HTMLElement | null
+}) {
+	const [shown, setShown] = useState<ConfirmReview>()
+	const [working, setWorking] = useState(false)
+	const [refusal, setRefusal] = useState<string>()
+	const cancel = useRef<HTMLButtonElement>(null)
+	useEffect(() => {
+		let current = true
+		void reviewScheduleConfirm(api, job.id).then((answer) => current && setShown(answer))
+		return () => {
+			current = false
+		}
+	}, [api, job.id])
+	const confirm = async () => {
+		if (!shown?.ok || working) return
+		setWorking(true)
+		setRefusal(undefined)
+		const result = await confirmScheduleJob(api, job.id, shown.token)
+		setWorking(false)
+		if (result.ok) {
+			notify(`${job.name} is confirmed.`, { tone: 'success' })
+			onClose()
+		} else setRefusal(result.message)
+	}
 	return (
-		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+		<Dialog.Root open onOpenChange={(open) => !open && !working && onClose()}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-scrim" />
 				<Dialog.Viewport className="dialog-viewport">
 					<Dialog.Popup
-						className="dialog-popup schedule-howto"
-						initialFocus={done}
+						className="dialog-popup schedule-howto schedule-review"
+						initialFocus={cancel}
 						finalFocus={returnFocus}
 					>
-						<Dialog.Title className="dialog-title">{value.title}</Dialog.Title>
-						<Dialog.Description className="dialog-body">{value.body}</Dialog.Description>
-						<div className="schedule-command">
-							<code>{value.command}</code>
-							<CopyButton text={value.command} label="Copy command" />
-						</div>
+						<Dialog.Title className="dialog-title">Confirm “{job.name}”?</Dialog.Title>
+						<Dialog.Description className="dialog-body">
+							This is exactly what the task will do each time it runs. Read it, then confirm.
+						</Dialog.Description>
+						{!shown ? (
+							<p className="schedule-quiet">Reading the task…</p>
+						) : shown.ok ? (
+							<pre className="schedule-review-text" data-schedule-review>
+								{shown.review}
+							</pre>
+						) : (
+							<p className="schedule-problem" role="alert">
+								<TriangleAlertIcon aria-hidden="true" />
+								{shown.message}
+							</p>
+						)}
+						{refusal && (
+							<p className="schedule-problem" role="alert">
+								<TriangleAlertIcon aria-hidden="true" />
+								{refusal}
+							</p>
+						)}
 						<div className="dialog-actions">
-							<button ref={done} type="button" className="schedule-secondary" onClick={onClose}>
-								Done
+							<button
+								ref={cancel}
+								type="button"
+								className="schedule-secondary"
+								disabled={working}
+								onClick={onClose}
+							>
+								Cancel
+							</button>
+							<button
+								type="button"
+								className="schedule-primary"
+								disabled={!shown?.ok || working}
+								onClick={() => void confirm()}
+							>
+								{working ? 'Confirming…' : 'Confirm'}
 							</button>
 						</div>
 					</Dialog.Popup>
@@ -727,6 +766,7 @@ function DetailPage({
 	onToggle,
 	onRun,
 	onEdit,
+	onReview,
 	onDelete,
 	onOpenSession,
 }: {
@@ -738,6 +778,7 @@ function DetailPage({
 	onToggle: (job: ScheduleJobSummaryAnswer) => void
 	onRun: (job: ScheduleJobSummaryAnswer) => void
 	onEdit: (job: ScheduleJobSummaryAnswer) => void
+	onReview: (job: ScheduleJobSummaryAnswer) => void
 	onDelete: (job: ScheduleJobSummaryAnswer) => void
 	onOpenSession: (sessionId: string, folder: string | undefined) => void
 }) {
@@ -831,29 +872,17 @@ function DetailPage({
 					</p>
 				) : null
 			})()}
-			{heldBanner && (
+			{(heldBanner || job.state === 'pending-confirmation') && (
 				<output className="schedule-banner">
 					<TriangleAlertIcon aria-hidden="true" />
-					<span>
-						A file in the folder that runs code changed. Confirm the task again in the terminal
-						before it runs.
-						<span className="schedule-command-line">
-							<code>{confirmCommand(job.name)}</code>
-							<CopyButton text={confirmCommand(job.name)} label="Copy command" />
-						</span>
+					<span className="schedule-banner-text">
+						{heldBanner
+							? 'A file in the folder that runs code changed. Confirm the task again before it runs.'
+							: 'Nobody has confirmed this task yet. Confirm it before it runs.'}
 					</span>
-				</output>
-			)}
-			{job.state === 'pending-confirmation' && (
-				<output className="schedule-banner">
-					<TriangleAlertIcon aria-hidden="true" />
-					<span>
-						Nobody has confirmed this task yet. Confirm it in the terminal.
-						<span className="schedule-command-line">
-							<code>{confirmCommand(job.name)}</code>
-							<CopyButton text={confirmCommand(job.name)} label="Copy command" />
-						</span>
-					</span>
+					<button type="button" className="schedule-secondary" onClick={() => onReview(job)}>
+						Review and confirm
+					</button>
 				</output>
 			)}
 			{failure && (

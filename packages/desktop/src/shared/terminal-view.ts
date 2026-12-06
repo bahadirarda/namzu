@@ -43,6 +43,8 @@ export type TerminalOpenRequest = {
 			permissionMode: ReviewMode
 			/** The composer's text, for an installed engine's CLI to start on. */
 			prompt?: string
+			/** Start the engine's own sign-in instead of a conversation; the person only follows its prompts. */
+			signIn?: boolean
 	  }
 )
 
@@ -144,6 +146,7 @@ export function readTerminalOpenRequest(value: unknown): TerminalOpenRequest {
 					'effort',
 					'permissionMode',
 					'prompt',
+					'signIn',
 				],
 		'request',
 	)
@@ -173,6 +176,8 @@ export function readTerminalOpenRequest(value: unknown): TerminalOpenRequest {
 	)
 		throw new Error('Invalid terminal prompt.')
 	const prompt = input.prompt as string | undefined
+	if (input.signIn !== undefined && typeof input.signIn !== 'boolean')
+		throw new Error('Invalid terminal request.')
 	const provider = optionalWord(input.provider, 'provider')
 	const model = optionalWord(input.model, 'model')
 	return {
@@ -184,6 +189,7 @@ export function readTerminalOpenRequest(value: unknown): TerminalOpenRequest {
 		...(input.effort ? { effort: input.effort as ReasoningEffort } : {}),
 		permissionMode: input.permissionMode as ReviewMode,
 		...(prompt?.trim() ? { prompt } : {}),
+		...(input.signIn ? { signIn: true } : {}),
 	}
 }
 

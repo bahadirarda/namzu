@@ -227,9 +227,12 @@ import { lastReplyText } from '../shared/reply.js'
 import { isReviewModeId } from '../shared/review-modes.js'
 import {
 	SCHEDULE_ACTION_METHODS,
+	SCHEDULE_CONFIRM_METHOD,
+	SCHEDULE_CONFIRM_REVIEW_METHOD,
 	SCHEDULE_METHODS,
 	SCHEDULE_SERVICE_SET_METHOD,
 	type ScheduleActionAnswer,
+	type ScheduleConfirmReviewAnswer,
 	type ScheduleHistoryAnswer,
 	type ScheduleJobAnswer,
 	type ScheduleJobsView,
@@ -238,6 +241,7 @@ import {
 	isScheduleHistoryLimit,
 	isScheduleJobId,
 	readScheduleAction,
+	readScheduleConfirmReview,
 	readScheduleHistory,
 	readScheduleJob,
 	readScheduleJobs,
@@ -4860,6 +4864,28 @@ export class Operator {
 		)
 		if (!answer)
 			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
+		return answer
+	}
+	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
+	async scheduleConfirmReview(id: unknown): Promise<ScheduleConfirmReviewAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleConfirm()) return null
+		const answer = readScheduleConfirmReview(
+			await client.request(SCHEDULE_CONFIRM_REVIEW_METHOD, { id }),
+		)
+		if (!answer) throw new Error('Namzu answered the task review in a way this app cannot read.')
+		return answer
+	}
+	/** Confirms one task. Reached only from the person's click on the review dialog's Confirm button. */
+	async scheduleConfirm(id: unknown, token: unknown): Promise<ScheduleActionAnswer | null> {
+		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
+		if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token))
+			throw new Error('Invalid confirmation.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleConfirm()) return null
+		const answer = readScheduleAction(await client.request(SCHEDULE_CONFIRM_METHOD, { id, token }))
+		if (!answer) throw new Error('Namzu answered the confirmation in a way this app cannot read.')
 		return answer
 	}
 	async hooksView(projectId?: unknown): Promise<HooksView | null> {

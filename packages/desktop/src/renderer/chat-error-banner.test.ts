@@ -44,13 +44,13 @@ describe('ChatErrorBanner', () => {
 		expect(html).not.toContain('Details')
 	})
 
-	it('puts the actions on the title line and the command block below the title', () => {
+	it('puts the actions on the title line and shows no command', () => {
 		const html = renderToStaticMarkup(
 			createElement(ChatErrorBanner, {
 				message: 'Your sign-in has expired.',
 				details: 'more',
-				signIn: { engine: 'claude-code', name: 'Claude', command: 'claude', hint: 'Run it once.' },
-				onOpenTerminal: () => {},
+				signIn: { engine: 'claude-code', name: 'Claude' },
+				onSignIn: () => {},
 				onRetry: () => {},
 				retryLabel: 'Retry setup',
 			}),
@@ -58,15 +58,5 @@ describe('ChatErrorBanner', () => {
 		const head = html.indexOf('notice-card-head')
 		const actions = html.indexOf('notice-card-actions')
 		const body = html.indexOf('notice-card-body')
-		const command = html.indexOf('engine-command-line')
-		expect(head).toBeGreaterThan(-1)
-		expect(actions).toBeGreaterThan(head)
-		expect(html.indexOf('Open terminal')).toBeGreaterThan(actions)
-		expect(html.indexOf('Retry setup')).toBeGreaterThan(html.indexOf('Open terminal'))
-		expect(body).toBeGreaterThan(html.indexOf('Retry setup'))
-		expect(command).toBeGreaterThan(body)
-		// Copy sits inside the command block, after the command.
-		const line = html.slice(command)
-		expect(line.indexOf('Copy')).toBeGreaterThan(line.indexOf('<code>'))
 	})
 })

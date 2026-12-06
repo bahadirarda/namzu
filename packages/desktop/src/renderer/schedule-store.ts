@@ -18,7 +18,12 @@ import { viewState } from './view-state.js'
 
 type Bridge = Pick<
 	DesktopApi,
-	'scheduleJobs' | 'scheduleService' | 'scheduleAction' | 'scheduleServiceSet'
+	| 'scheduleJobs'
+	| 'scheduleService'
+	| 'scheduleAction'
+	| 'scheduleServiceSet'
+	| 'scheduleConfirmReview'
+	| 'scheduleConfirm'
 >
 
 export interface ScheduleSnapshot {
@@ -137,6 +142,55 @@ export async function setScheduleService(
 		return { ok: answer.ok, message: answer.message }
 	} catch (failure) {
 		return { ok: false, message: plainErrorText(failure, 'change the schedule service') }
+	}
+}
+
+export type ConfirmReview =
+	| { ok: true; name?: string; review: string; token: string }
+	| { ok: false; message: string }
+
+/** What the engine will show the person before a confirmation: the task as it will run, and a token for it. */
+export async function reviewScheduleConfirm(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+): Promise<ConfirmReview> {
+	const unsupported = {
+		ok: false as const,
+		message: 'This version of Namzu cannot confirm a task from here.',
+	}
+	if (!bridge?.scheduleConfirmReview) return unsupported
+	try {
+		const answer = await bridge.scheduleConfirmReview(id)
+		if (!answer) return unsupported
+		if (!answer.ok || !answer.review || !answer.token)
+			return { ok: false, message: answer.message || 'This task cannot be confirmed now.' }
+		return {
+			ok: true,
+			...(answer.name ? { name: answer.name } : {}),
+			review: answer.review,
+			token: answer.token,
+		}
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'read this task') }
+	}
+}
+
+/** Confirms the task the review described, then reads again. A refusal is a result. */
+export async function confirmScheduleJob(
+	bridge: Partial<Bridge> | undefined,
+	id: string,
+	token: string,
+): Promise<ActionResult> {
+	if (!bridge?.scheduleConfirm)
+		return { ok: false, message: 'This version of Namzu cannot confirm a task from here.' }
+	try {
+		const answer = await bridge.scheduleConfirm(id, token)
+		if (!answer)
+			return { ok: false, message: 'This version of Namzu cannot confirm a task from here.' }
+		await refreshSchedule(bridge)
+		return { ok: answer.ok, message: answer.message }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'confirm this task') }
 	}
 }
 

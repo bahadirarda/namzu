@@ -73,12 +73,6 @@ export function ComposerHandoff({
 				<p className="handoff-text" id={textId}>
 					{card.body}
 				</p>
-				{card.fallback && (
-					<div className="handoff-fallback">
-						<p className="handoff-fallback-lead">{card.fallback.lead}</p>
-						<code className="handoff-command">{card.fallback.command}</code>
-					</div>
-				)}
 				<footer className="approval-footer handoff-footer">
 					{onShowTab && (
 						<button

@@ -24,17 +24,6 @@ export interface Chip {
 export const NEW_SCHEDULE_PROMPT =
 	'I want to set up a scheduled task. Ask me what it should do, which folder it works in and when it should run, then set it up so I can confirm it.'
 
-/** The command a person types to confirm a job again; the screen never confirms for them. */
-export const confirmCommand = (name: string): string => `namzu schedule confirm ${name}`
-export const NEW_TASK_COMMAND =
-	'namzu schedule add my-task --prompt "What it should do" --when "0 8 * * 1-5" --permissions read-only'
-const quoteArg = (text: string): string => `"${text.replace(/(["\\$`])/g, '\\$1')}"`
-export const editTaskCommand = (name: string): string =>
-	`namzu schedule edit ${name} --prompt "New instructions"`
-/** The terminal command that makes one of the templates; it is shown to be copied. */
-export function templateCommand(t: ScheduleTemplate): string {
-	return `namzu schedule add ${t.id} --prompt ${quoteArg(t.prompt)} --when ${quoteArg(t.cron)} --permissions read-only`
-}
 /** The label of the switch that keeps tasks running while Namzu is closed. */
 export const SERVICE_SWITCH_LABEL = 'Also run tasks when Namzu is closed'
 
@@ -68,13 +57,13 @@ export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 				label: 'Held',
 				tone: 'bad',
 				title:
-					'A file in the folder that runs code changed. Confirm the task again in the terminal before it runs.',
+					'A file in the folder that runs code changed. Confirm the task again before it runs.',
 			}
 		case 'pending-confirmation':
 			return {
 				label: 'Waiting for confirmation',
 				tone: 'warn',
-				title: 'Nobody has confirmed this task yet. Confirm it in the terminal.',
+				title: 'Nobody has confirmed this task yet. Confirm it before it runs.',
 			}
 		case 'completed':
 			return { label: 'Completed', tone: 'plain' }
@@ -290,7 +279,7 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 		return [
 			{
 				icon: 'alert',
-				text: 'A file that runs code changed. Confirm again in the terminal.',
+				text: 'A file that runs code changed. Confirm it again.',
 				tone: 'bad',
 			},
 		]
@@ -359,11 +348,11 @@ export interface Controls {
 
 /**
  * Which controls a job gets. A task nobody confirmed (or that changed since) cannot be switched on or
- * run from here: the screen says to confirm it in the terminal, as that is where the digest is read.
+ * run from here: the screen asks for the confirmation first, which the engine records.
  */
 export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 	const finished = isHiddenByDefault(job)
-	const confirmWhy = 'Confirm this task in the terminal first.'
+	const confirmWhy = 'Confirm this task first.'
 	const busy = !!job.activeRun
 	const canRun = job.state === 'active'
 	return {

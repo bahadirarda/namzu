@@ -770,15 +770,17 @@ function requestFrom(
 	}
 }
 
-/** Print the preview; ask on a terminal. Returns the confirmation surface, or null when declined. */
-async function confirmOnTerminal(
-	ctx: CommandContext,
+/**
+ * The checks a confirmation needs before anything is shown, and the text it shows: the preview, the
+ * script exactly as it runs, the prompt, what changed since the last confirmation. Throws a
+ * `JobRequestError` when the job cannot be confirmed (rules that do not compile, a script or gate
+ * that is refused). The terminal prints these sections; the desktop host sends them in one piece.
+ */
+export function confirmationSections(
 	paths: SchedulePaths,
 	job: ScheduleJob,
-	args: ParsedArgs,
-	verb: string,
 	changes: readonly string[] = [],
-): Promise<'cli-tty' | 'cli-noninteractive' | null> {
+): { sections: string[]; warning?: string } {
 	const layers = readPermissionLayers({
 		cwd: job.folder.canonical,
 		env: { ...process.env, NAMZU_HOME: paths.home },
@@ -816,7 +818,7 @@ async function confirmOnTerminal(
 	const gateProblem = gateRefusal(job, layers, paths.home)
 	if (gateProblem) throw new JobRequestError(gateProblem)
 	const now = new Date()
-	ctx.formatter.info(visibleScheduleMessage(previewLines(job, policy, now).join('\n')))
+	const sections: string[] = [visibleScheduleMessage(previewLines(job, policy, now).join('\n'))]
 	const indented = (text: string) =>
 		text
 			.split('\n')
@@ -831,30 +833,41 @@ async function confirmOnTerminal(
 				: job.runKind === 'script'
 					? 'shell commands are checked against the scheduled-run floor and deny rules; interpreter code (for example, Python) is not parsed and must be reviewed by you'
 					: 'the scheduled-run floor and every deny rule apply to the gate, and the permission set governs the agent phase'
-		ctx.formatter.info(
+		sections.push(
 			visibleScheduleMessage(
 				`${job.runKind === 'script' ? 'Script' : 'Wake-gate script'} (${job.script.shell}${job.script.shell === 'powershell' ? '' : ', shell checks passed'})\n${indented(job.script.body)}\nThe stored source runs as entered; ${scriptRules}`,
 			),
 		)
 	}
 	if (job.prompt.trim()) {
-		ctx.formatter.info(
+		sections.push(
 			visibleScheduleMessage(
 				`${job.runKind === 'script+agent' ? 'Prompt (used only when the wake-gate says wake: true)' : 'Prompt'}\n${indented(job.prompt)}`,
 			),
 		)
 	}
-	if (changes.length > 0)
-		ctx.formatter.info(visibleScheduleMessage(changesBlock(changes).join('\n')))
-	if (
+	if (changes.length > 0) sections.push(visibleScheduleMessage(changesBlock(changes).join('\n')))
+	const warning =
 		job.workspace !== 'none' &&
 		process.platform === 'darwin' &&
 		isPrivacyProtectedFolder(job.folder.canonical)
-	) {
-		ctx.formatter.info(
-			'Warning: this folder is under Documents, Desktop or Downloads; macOS may block the scheduler from reading it until you grant it Files and Folders access.',
-		)
-	}
+			? 'Warning: this folder is under Documents, Desktop or Downloads; macOS may block the scheduler from reading it until you grant it Files and Folders access.'
+			: undefined
+	return { sections, ...(warning ? { warning } : {}) }
+}
+
+/** Print the preview; ask on a terminal. Returns the confirmation surface, or null when declined. */
+async function confirmOnTerminal(
+	ctx: CommandContext,
+	paths: SchedulePaths,
+	job: ScheduleJob,
+	args: ParsedArgs,
+	verb: string,
+	changes: readonly string[] = [],
+): Promise<'cli-tty' | 'cli-noninteractive' | null> {
+	const shown = confirmationSections(paths, job, changes)
+	for (const section of shown.sections) ctx.formatter.info(section)
+	if (shown.warning) ctx.formatter.info(shown.warning)
 	if (!interactive()) {
 		if (!has(args, 'yes')) {
 			throw new JobRequestError(
@@ -960,6 +973,47 @@ function deliveryWaiverLines(paths: SchedulePaths, job: ScheduleJob): string[] {
 		}),
 		...(pending.length > 3 ? [`  and ${pending.length - 3} more result(s)`] : []),
 	]
+}
+
+/**
+ * What a person reviews before confirming a held or unconfirmed job, with the same refusals the terminal
+ * `schedule confirm` has (an unreviewed source-result waiver, rules or scripts that do not pass). Throws a
+ * `JobRequestError` when the job cannot be confirmed.
+ */
+export function confirmationReview(
+	paths: SchedulePaths,
+	current: ScheduleJob,
+): { sections: string[]; warning?: string } {
+	if (
+		!current.delivery &&
+		pendingSourceRunIds(paths, current.id).some(
+			(runId) => !current.deliveryWaiverRunIds?.includes(runId),
+		)
+	)
+		throw new JobRequestError(
+			'a pending source result has not been reviewed for waiver; run schedule edit with --delivery none again',
+		)
+	return confirmationSections(paths, current, [
+		...changesSinceConfirmed(readHistory(paths, current.id)),
+		...deliveryWaiverLines(paths, current),
+	])
+}
+
+/** Records a person's confirmation made in Desktop: the same update the terminal and the TUI make. */
+export function confirmJobFromDesktop(paths: SchedulePaths, current: ScheduleJob): ScheduleJob {
+	const now = new Date()
+	const next = updateJob(paths, current.id, current.revision, (job) =>
+		confirmJob(job, 'desktop', now, { paths }),
+	)
+	restartFailureStreak(paths, next.id)
+	appendHistory(paths, next.id, {
+		v: 1,
+		kind: 'job',
+		at: now.toISOString(),
+		action: 'confirmed',
+		by: 'desktop',
+	})
+	return next
 }
 
 /**

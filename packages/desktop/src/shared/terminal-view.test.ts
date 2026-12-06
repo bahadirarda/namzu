@@ -78,6 +78,16 @@ describe('readTerminalOpenRequest', () => {
 	})
 })
 
+describe('a sign-in request', () => {
+	const engine = { ...base, kind: 'engine', engine: 'codex-cli', permissionMode: 'prompt' }
+	it('reads the sign-in flag and refuses anything but a boolean', () => {
+		expect(readTerminalOpenRequest({ ...engine, signIn: true })).toMatchObject({ signIn: true })
+		expect(readTerminalOpenRequest(engine)).not.toHaveProperty('signIn')
+		expect(() => readTerminalOpenRequest({ ...engine, signIn: 'yes' })).toThrow()
+		expect(() => readTerminalOpenRequest({ ...base, kind: 'shell', signIn: true })).toThrow()
+	})
+})
+
 describe('readTerminalAttachOptions', () => {
 	it('reads the three options and nothing else', () => {
 		expect(readTerminalAttachOptions(undefined)).toEqual({})

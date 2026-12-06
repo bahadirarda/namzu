@@ -86,13 +86,6 @@ export function classifyInstall(
 	return 'unknown'
 }
 
-/** What a click runs (or what to run by hand), without any path: the line a person reads. */
-export function updateCommandText(id: EngineUpdateId, method: EngineInstallMethod): string {
-	if (method === 'npm-global' || id === 'namzu-cli')
-		return `npm install -g ${ENGINE_UPDATE_PACKAGES[id]}@latest`
-	return id === 'claude-code' ? 'claude update' : 'codex update'
-}
-
 const METHOD_NOTES: Record<EngineInstallMethod, string> = {
 	'npm-global': 'Installed from the npm package list',
 	native: 'Installed by its own installer',
@@ -100,7 +93,7 @@ const METHOD_NOTES: Record<EngineInstallMethod, string> = {
 	bundled:
 		'Bundled with Namzu Desktop, so it updates with the app. A copy you install yourself is listed here instead.',
 	unknown:
-		'Namzu can’t tell how this was installed, so it won’t run the update. Run this in a terminal:',
+		'Namzu can’t tell how this was installed, so it won’t run the update. Update it the way you installed it.',
 }
 
 const SELF_UPDATING_NOTE =
@@ -199,7 +192,7 @@ export function failureText(
 	)
 		return `${name} could not be replaced because it is still open. Close other ${name} windows, and any ${name} conversation or terminal tab in Namzu, then try again.`
 	if (/EACCES|permission denied|administrator/iu.test(plain))
-		return `${name} could not be updated: npm cannot write to its folder. Run the command in a terminal opened as administrator, or fix the folder’s permissions.`
+		return `${name} could not be updated: npm cannot write to its folder. Give your account permission to write to that folder, then try again.`
 	return `${name} update failed. The terminal tab shows why.`
 }
 
@@ -467,7 +460,6 @@ export class EngineUpdates {
 		const operation = this.operations.get(id)
 		const failure = this.failures.get(id)
 		const { method } = inspection
-		const command = updateCommandText(id, method)
 		// The bundled row names the engine that runs now: a fetched one replaces the installer's copy.
 		const installed =
 			inspection.bundled && id === 'namzu-cli'
@@ -508,7 +500,6 @@ export class EngineUpdates {
 			...(inspection.path ? { path: inspection.path } : {}),
 			...(inspection.bundled ? { bundled: true } : {}),
 			...(inspection.bundled && newer ? { newerThanBundled: newer } : {}),
-			...(inspection.missing || inspection.bundled ? {} : { command }),
 			runnable,
 			...(inspection.missing
 				? {}
@@ -554,8 +545,7 @@ export class EngineUpdates {
 		if (!item.runnable)
 			return {
 				ok: false,
-				reason: `Namzu does not run this update for ${name}. Run the command yourself.`,
-				...(item.command ? { command: item.command } : {}),
+				reason: `Namzu does not run this update for ${name}. Update it the way you installed it.`,
 			}
 		// One update at a time: two `npm install -g` runs would race on the same prefix.
 		if (this.starting.size > 0 || this.operations.size > 0)
@@ -591,8 +581,7 @@ export class EngineUpdates {
 		if (!launch)
 			return {
 				ok: false,
-				reason: `Namzu cannot run this update safely for ${name}. Run the command yourself.`,
-				...(item.command ? { command: item.command } : {}),
+				reason: `Namzu cannot run this update safely for ${name}. Update it the way you installed it.`,
 			}
 		try {
 			await this.deps.stopServers(id)
@@ -610,7 +599,6 @@ export class EngineUpdates {
 			return {
 				ok: false,
 				reason: error instanceof Error ? error.message : String(error),
-				...(item.command ? { command: item.command } : {}),
 			}
 		}
 		this.failures.delete(id)

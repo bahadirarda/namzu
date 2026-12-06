@@ -276,6 +276,7 @@ export class TerminalHub {
 						effort: request.effort,
 						permissionMode: request.permissionMode,
 						prompt: request.prompt,
+						signIn: request.signIn,
 					},
 					host,
 					project,

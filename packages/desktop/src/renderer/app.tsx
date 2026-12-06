@@ -139,7 +139,7 @@ import type { CustomizeTab } from './customize-model.js'
 import { CustomizePage } from './customize-page.js'
 import { DelegationPane, useBackgroundAgents } from './delegation-pane.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
-import { signInHelpFor } from './engine-setup.js'
+import { type ExternalEngine, signInHelpFor } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
 import { createFailingPoll } from './failing-poll.js'
@@ -353,7 +353,11 @@ import { type TabChord, movedTabIndex, selectedTabIndex, tabChord } from './tab-
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
 import { TerminalMark, TerminalPane } from './terminal-pane.js'
 import { openTerminalFind, terminalApi, terminalSessions } from './terminal-registry.js'
-import { engineTerminalRequest, shellTerminalRequest } from './terminal-request.js'
+import {
+	engineTerminalRequest,
+	shellTerminalRequest,
+	signInTerminalRequest,
+} from './terminal-request.js'
 import type { ThreadRowActions } from './thread-card.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
@@ -2348,6 +2352,11 @@ export function App({
 		const before = frontTabNow()
 		const opened = await window.namzu.openTerminal(shellTerminalRequest(project.id, group.id))
 		await placeNewTab(opened.terminal.id, place, before)
+	}
+	/** The outside engine's own sign-in, already running in a terminal tab: the person only follows its prompts. */
+	const openSignInTerminal = async (engine: ExternalEngine) => {
+		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
+		await window.namzu.openTerminal(signInTerminalRequest(engine, project.id, group.id))
 	}
 	const openConversationAt = async (place: NewTabPlacement) => {
 		if (context.current.frozen) return
@@ -8956,9 +8965,9 @@ export function App({
 							...(projectId ? { projectId } : {}),
 							...(terminalReady
 								? {
-										onOpenTerminal: () => {
+										onSignIn: (engine: ExternalEngine) => {
 											closeSettings()
-											void act(() => openShellTerminal())
+											void act(() => openSignInTerminal(engine))
 										},
 									}
 								: {}),
@@ -9040,8 +9049,8 @@ export function App({
 						api={api}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
 						onFocusHandled={() => setScheduledFocus(undefined)}
-						onCreateWithNamzu={() => {
-							pendingSeed.current = NEW_SCHEDULE_PROMPT
+						onCreateWithNamzu={(request) => {
+							pendingSeed.current = request ?? NEW_SCHEDULE_PROMPT
 							void act(newConversation)
 						}}
 						onOpenSession={async (runSessionId, folder) => {
@@ -9109,8 +9118,8 @@ export function App({
 											''
 								}
 								signIn={signInHelpFor(savedSettings.error || rawError || project?.error || '')}
-								onOpenTerminal={
-									terminalReady ? () => void act(() => openShellTerminal()) : undefined
+								onSignIn={
+									terminalReady ? (engine) => void act(() => openSignInTerminal(engine)) : undefined
 								}
 								onRetry={
 									project?.lost && project.reconnecting

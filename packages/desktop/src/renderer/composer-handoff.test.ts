@@ -37,10 +37,10 @@ it('says what is needed and offers Continue and Stop, with no dead-end sentence'
 	expect(html).not.toContain('namzu browser login')
 })
 
-it('shows the command to copy when the browser has no window', () => {
+it('never shows a terminal command, even when the browser has no window', () => {
 	const html = draw({ window: 'none' })
 	expect(html).toContain('has no window of its own')
-	expect(html).toContain('namzu browser login default https://github.com')
+	expect(html).not.toContain('namzu browser login')
 })
 
 it('disables both buttons while the conversation cannot take an answer', () => {

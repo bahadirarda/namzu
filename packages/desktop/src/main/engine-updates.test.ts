@@ -13,7 +13,6 @@ import {
 	classifyInstall,
 	emptyCache,
 	failureText,
-	updateCommandText,
 	updateLaunch,
 } from './engine-updates.js'
 import { checkIntervalMs } from './updater.js'
@@ -168,12 +167,6 @@ describe('the command an update runs', () => {
 			}),
 		).toBeUndefined()
 	})
-	it('names the command for a person without any path', () => {
-		expect(updateCommandText('codex-cli', 'npm-global')).toBe('npm install -g @openai/codex@latest')
-		expect(updateCommandText('claude-code', 'native')).toBe('claude update')
-		expect(updateCommandText('codex-cli', 'unknown')).toBe('codex update')
-		expect(updateCommandText('namzu-cli', 'unknown')).toBe('npm install -g @namzu/cli@latest')
-	})
 })
 
 describe('why an update stopped', () => {
@@ -187,9 +180,9 @@ describe('why an update stopped', () => {
 			failureText('codex-cli', 'win32', '\u001b[31mEPERM: operation not permitted\u001b[0m'),
 		).toMatch(/Close other Codex CLI windows/)
 	})
-	it('names missing rights and otherwise points at the terminal', () => {
+	it('names missing rights without a command, and otherwise points at the terminal tab', () => {
 		expect(failureText('codex-cli', 'linux', 'EACCES: permission denied')).toMatch(
-			/opened as administrator/,
+			/permission to write to that folder/,
 		)
 		expect(failureText('codex-cli', 'linux', 'EPERM')).toBe(
 			'Codex CLI update failed. The terminal tab shows why.',
@@ -674,7 +667,7 @@ describe('running an update', () => {
 		})
 	})
 
-	it('runs nothing for an install it cannot name, and hands over the command to copy', async () => {
+	it('runs nothing for an install it cannot name, and shows no command', async () => {
 		const fake = setup({
 			find: (name) =>
 				name === 'codex'
@@ -688,12 +681,11 @@ describe('running an update', () => {
 		expect(item(fake, 'codex-cli')).toMatchObject({
 			method: 'unknown',
 			runnable: false,
-			command: 'codex update',
 		})
-		expect(await fake.updates.update('codex-cli', context)).toMatchObject({
-			ok: false,
-			command: 'codex update',
-		})
+		expect(item(fake, 'codex-cli')).not.toHaveProperty('command')
+		const refused = await fake.updates.update('codex-cli', context)
+		expect(refused).toMatchObject({ ok: false })
+		expect(JSON.stringify(refused)).not.toMatch(/codex update|npm install/)
 		expect(fake.opened).toEqual([])
 	})
 
@@ -705,14 +697,13 @@ describe('running an update', () => {
 		expect(fake.opened).toEqual([])
 	})
 
-	it('carries the command when the terminal could not open', async () => {
+	it('says why when the terminal could not open, with no command', async () => {
 		const fake = setup()
 		await fake.updates.check()
-		fake.failOpen = 'Open a trusted folder in Namzu first, or run the command yourself.'
+		fake.failOpen = 'Open a trusted folder in Namzu first, then try again.'
 		expect(await fake.updates.update('codex-cli', context)).toEqual({
 			ok: false,
-			reason: 'Open a trusted folder in Namzu first, or run the command yourself.',
-			command: 'npm install -g @openai/codex@latest',
+			reason: 'Open a trusted folder in Namzu first, then try again.',
 		})
 		expect(item(fake, 'codex-cli').status).toBe('available')
 	})
@@ -865,7 +856,6 @@ describe('a newer kernel than the one bundled with the app', () => {
 			runnable: false,
 			newerThanBundled: '51.0.1',
 		})
-		expect(item(fake, 'namzu-cli').command).toBeUndefined()
 		expect(fake.updates.claimAnnouncements()).toEqual([])
 		expect(await fake.updates.update('namzu-cli', { groupId: 'g' })).toMatchObject({ ok: false })
 		expect(fake.opened).toEqual([])

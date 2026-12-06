@@ -533,6 +533,36 @@ export const SCHEDULE_ACTION_METHODS = {
 /** The switch that installs or removes the optional schedule service. */
 export const SCHEDULE_SERVICE_SET_METHOD = 'namzu/schedule/service/set'
 
+/** Review what a held or unconfirmed task will run, then confirm it. */
+export const SCHEDULE_CONFIRM_REVIEW_METHOD = 'namzu/schedule/confirm/review'
+export const SCHEDULE_CONFIRM_METHOD = 'namzu/schedule/confirm'
+
+export interface ScheduleConfirmReviewAnswer {
+	v: 1
+	ok: boolean
+	/** The reason, when `ok` is false. */
+	message: string
+	name?: string
+	/** What the person reads before confirming, as plain text. */
+	review?: string
+	/** Sent back with the confirmation; it covers what was shown. */
+	token?: string
+}
+
+export function readScheduleConfirmReview(value: unknown): ScheduleConfirmReviewAnswer | undefined {
+	const r = record(value)
+	if (!r || r.v !== 1 || typeof r.ok !== 'boolean') return undefined
+	const name = text(r.name, 200)
+	if (!r.ok) {
+		const message = text(r.message, 500)
+		return message ? { v: 1, ok: false, message, ...(name ? { name } : {}) } : undefined
+	}
+	const review = typeof r.review === 'string' ? r.review.slice(0, 60_000) : ''
+	const token = typeof r.token === 'string' && /^[0-9a-f]{64}$/.test(r.token) ? r.token : ''
+	if (!review.trim() || !token) return undefined
+	return { v: 1, ok: true, message: '', ...(name ? { name } : {}), review, token }
+}
+
 export type ScheduleActionName = keyof typeof SCHEDULE_ACTION_METHODS
 
 export const SCHEDULE_ACTION_NAMES: readonly ScheduleActionName[] = [

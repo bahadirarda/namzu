@@ -23,7 +23,7 @@ require an engine that advertises the three delegated-work methods.
 
 ## Notice cards
 
-A notice or error card has the icon and the title on its first line, with its actions (Open terminal, Retry, Dismiss) at the top right on the same line, the primary one last. Details and any command to run sit below at full width. A command is its own block with its Copy button inside it at the right edge. Long text wraps; below 480 px wide the actions drop under the title. The chat error card, the engine setup help and the scheduled-task banners use this one shape.
+A notice or error card has the icon and the title on its first line, with its actions (Sign in, Retry, Dismiss) at the top right on the same line, the primary one last. Details and, where a command truly has to be run (installing a program), the command sit below at full width; a command is its own block with its Copy button inside it at the right edge. Long text wraps; below 480 px wide the actions drop under the title. The chat error card, the engine setup help and the scheduled-task banners use this one shape. Desktop never asks a person to type a terminal command to use the app: a signed-out engine has a **Sign in** button, a held task has **Review and confirm**, an update that Namzu cannot run says to update the program the way it was installed. Only install steps for a program that is not on the computer still show a command to copy.
 
 ## The plan card
 
@@ -694,7 +694,7 @@ shortens the first delay; the end-to-end flows use both with a stand-in registry
 | `native` | `claude-code` in `~/.local/bin` | `claude update` |
 | `standalone` | Codex under `~/.codex/packages` | `codex update` |
 | `bundled` | the app's own command line, when no `namzu` is on `PATH` | none: it updates with the app, or by itself where the build carries a signing key ([engine updates](desktop-engine-updates.md)); then the row names the engine that runs now and says it keeps itself up to date (a newer one in the registry is said in the row and in About, see below) |
-| `unknown` | anything else (Homebrew, winget, scoop, a download) | none: the command is shown with **Copy** |
+| `unknown` | anything else (Homebrew, winget, scoop, a download) | none: the row says "Update it the way you installed it" and offers no button |
 
 **The update.** A click (never anything else) is refused while that program has a reply running,
 queued or waiting for an answer in a conversation, or has a live engine terminal tab ("Close the
@@ -702,7 +702,7 @@ Codex CLI tab first."); nothing is stopped for the person. Otherwise Namzu ends 
 servers for that engine (`namzu/harnesses/release` to each project's host, because a running
 `codex.exe` cannot be replaced on Windows), then opens a shell tab titled **Updating Codex CLI** in
 the pane and a trusted project in front (the host starts terminals in a project folder, so none open without one; the
-row then shows the command with **Copy**), running exactly that command. The person stays in Settings: the row
+row then says to open a trusted folder first), running exactly that command. The person stays in Settings: the row
 shows **Updating…** with a **Show terminal output** link that brings that tab to the front, and the row settles
 to Up to date or Update failed by itself. The tab stays after the command ends so its output can be read. When it ends
 Namzu reads the version again, drops every stored model list of that engine, emits
@@ -718,7 +718,7 @@ they restart, and the row says so.
 
 **Where it shows.** Settings ▸ Updates lists the three programs under the app's own row (name,
 `installed → latest`, how it was installed as a muted note, "The update runs in a terminal tab you can watch."
-(the command itself only where the person must run it and uses **Copy**), and
+(the command itself is never shown), and
 **Update**, **Updating…**, **Up to date** or **Check failed**). The download button (in the sidebar foot, or in the rail while the sidebar is collapsed) appears
 when any program is behind, labelled "Updates available. Open Settings to update" followed by the names of the programs
 that are behind, and opening Settings ▸ Updates; the app's own *ready* state keeps priority over it.
@@ -728,7 +728,7 @@ available" (versions found together share one toast, "Updates available for <nam
 none hides behind another) with **Update…**, which opens Settings ▸ Updates; which window announces is decided in
 main, so two windows do not both toast. The renderer API is `engineUpdates()`, `checkEngineUpdates()`,
 `updateEngine({ engine, groupId, projectId? })` (the command always comes from main, never from the
-window), `claimEngineUpdateAnnouncements()`, `onEngineUpdates` and `onEngineUpdateNotice`.
+window, and is never shown), `claimEngineUpdateAnnouncements()`, `onEngineUpdates` and `onEngineUpdateNotice`.
 Screenshots are in [`research/engines-20261009/`](../../research/engines-20261009/).
 
 ### Clean-machine test
@@ -1375,7 +1375,7 @@ What it holds, and where each value lives (one source of truth per value):
   a package, so the newer one reaches a person only inside a new installer; the rail badge, the toast and
   **Update** do not count it). A program that is
   installed but reported, when Namzu last started it, that no account is signed in shows "Signed out —
-  sign in to *name* in a terminal" with **Open terminal** (the window remembers the engine's own
+  sign in to *name*" with **Sign in** (a terminal tab already running the engine's own sign-in; the window remembers the engine's own
   "needs an account" error until the same engine connects without it; Namzu never runs an engine's
   login command to find out, because an unknown command could start a chat and spend tokens). A
   check that could not finish names its cause: one note above the list worded by what went wrong,
@@ -2588,9 +2588,9 @@ on Windows, a PowerShell one, and its npm package as the other way), each with *
 since turns into a choice without restarting the app ("Still not found." otherwise). Settings ▸
 Updates shows the same commands and a **Check again** for a program that is missing, and says "Not
 installed" once. An engine that is installed but signed out fails with its own error (Codex: "Codex
-needs you to sign in with its own account."); the banner then adds "Sign in to Codex in a terminal
-first" with the command to run (`codex login`; the second engine asks on its first run),
-**Copy**, **Open terminal** (a shell tab in the project) and **Retry setup**, and the model trigger
+needs you to sign in with its own account."); the banner then adds "Choose Sign in to sign in to Codex" with **Sign in** (a terminal tab in the project already
+running the engine's own sign-in, `codex login` for Codex, the program itself for the second engine, which asks on its first run;
+the person only follows its prompts and sees no command) and **Retry setup**, and the model trigger
 reads "Sign in to Codex" (or "Not available" when the cause is not a missing account) instead of staying a grey bar. "Not available" always carries its reason in the tooltip and the accessible name ("OpenAI isn’t connected. Connect it in Settings.", "This engine offers no models right now.", or that the list did not arrive). When the engine is not Namzu, the
 model trigger shows its small icon before the model name.
 
@@ -6045,9 +6045,9 @@ The Scheduled screen can pause, resume, run now and delete a job. Four more host
 | Method | Takes | What it does |
 |---|---|---|
 | `namzu/schedule/pause` | `{ id }` | `pauseJob`: an active job (or one still waiting for its first confirmation) becomes paused by the operator, and the history says so |
-| `namzu/schedule/resume` | `{ id }` | `pauseJob` with resume: only a paused job whose confirmation still holds becomes active again; one that changed since it was confirmed is refused with the line "confirm it with `namzu schedule confirm <name>`" |
-| `namzu/schedule/run` | `{ id }` | `queueRunNow`: asks a running scheduler to start the job. The job must be active and confirmed and have no run going or waiting; with no scheduler answering the answer says "run it from a terminal: `namzu schedule run <name>`" and nothing is started here |
-| `namzu/schedule/delete` | `{ id }` | `performRemove`, the part of `schedule remove` after its checks and question. A job with a run going, a run waiting for an answer or a result still being delivered is left to the terminal, where `--force` says what it throws away |
+| `namzu/schedule/resume` | `{ id }` | `pauseJob` with resume: only a paused job whose confirmation still holds becomes active again; one that changed since it was confirmed is refused with the line "confirm it on the Scheduled tasks page first" |
+| `namzu/schedule/run` | `{ id }` | `queueRunNow`: asks a running scheduler to start the job. The job must be active and confirmed and have no run going or waiting; with no scheduler answering the answer says to turn on "Also run tasks when Namzu is closed" and nothing is started here |
+| `namzu/schedule/delete` | `{ id }` | `performRemove`, the part of `schedule remove` after its checks and question. A job with a run going, a run waiting for an answer or a result still being delivered is refused with "Delete it once that has finished." |
 
 They are `commands/desktop-host-schedule-actions.ts` over three functions in `schedule/commands/lifecycle.ts`
 (`pauseJob`, `queueRunNow`, `performRemove`) that the terminal commands call too, so the claim on a job, the
@@ -6056,9 +6056,26 @@ confirmation digest and the permission floor mean what they mean in the terminal
 id that names no job file is "No such job.", and a Pal's host refuses all four ("Pals do not change the host
 schedule."). The answer is one fixed shape, `{ v: 1, ok, message, state? }`: a refusal for a reason the person can
 act on is `ok: false` with one plain line, and only a request that was never valid throws. Nothing here starts a
-scheduler, confirms a job or edits one. The app side is `main/operator.ts` `scheduleAction(action, id)`, which
+scheduler or edits a job. No answer carries a terminal command (`withoutCommands` rewrites the lifecycle code's terminal wording). The app side is `main/operator.ts` `scheduleAction(action, id)`, which
 checks the name against the four and the id against the UUID rule before anything is sent; the answer's shape
 is read back by `readScheduleAction` and pinned by digest in the desktop contract.
+
+### Confirming a task from Desktop
+
+A held task (a file that runs code changed) or one nobody has confirmed shows a banner with **Review and confirm**.
+Two host methods, the optional group `scheduleConfirm`, do it; the bridge has `scheduleConfirmReview(id)` and
+`scheduleConfirm(id, token)`, and `main/index.ts` lists `scheduleConfirm` among the calls that only the window's own
+click may send:
+
+| Method | Takes | What it does |
+|---|---|---|
+| `namzu/schedule/confirm/review` | `{ id }` | answers `{ v: 1, ok, message, name?, review?, token? }`: `review` is what the terminal confirmation prints (the preview, a script exactly as it runs, the prompt, what changed since the last confirmation, a pending-result waiver), refused with the terminal's own refusals (rules that do not compile, a script or gate that is refused); `token` is a SHA-256 over the job id, revision, security digest and that text |
+| `namzu/schedule/confirm` | `{ id, token }` | recomputes the review and refuses with "changed since you looked at it" unless the token matches; otherwise confirms with surface `desktop` (`confirmJob`, then the failure streak restarts and the history records "confirmed by desktop"), the same update the terminal and the TUI make |
+
+The dialog shows the review as it is, in a scrollable block, and **Confirm** is the only thing that sends the token, so
+what is confirmed is exactly what was read. A Pal host refuses both methods. The one terminal command the preview names
+(how to send a run a message) is dropped from the text, its sentence stays. `commands/desktop-host-schedule-actions.ts`
+over `confirmationReview` and `confirmJobFromDesktop` in `schedule/commands/add.ts`.
 
 ### Hooks in Settings and the trust dialog
 
