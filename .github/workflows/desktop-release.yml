@@ -153,7 +153,7 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-msvc -p namzu-updater-core -p namzu-updater
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
           $exe = 'target\x86_64-pc-windows-msvc\release\namzu-updater.exe'
-          $said = (& $exe --selftest | Out-String).Trim()
+          $said = ((& $exe --selftest | Out-String) -split "`n")[0].Trim()
           if ($said -ne 'namzu-updater/1') { throw "the helper says '$said'" }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
