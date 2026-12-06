@@ -59,6 +59,12 @@ export interface AutoResumeOptions<R extends AutoResumeRun> {
 	readonly signal: AbortSignal
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 	readonly maxResumes?: number
+	/**
+	 * Subscribes to the person acting on this conversation (a new message, Try again, a model
+	 * change, closing the reply). The callback ends the automatic wait at once and the pause is
+	 * shown as a stop; returns the unsubscribe.
+	 */
+	readonly onPersonAction?: (wake: () => void) => () => void
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -78,7 +84,7 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
  * Run a turn and, while it pauses on a failure a wait can fix, say so, wait and resume it. A pause
  * that will be resumed is held back from `onEvent` so the screen never shows the reply as stopped;
  * a pause that cannot be resumed, or that is still there after the last try, is delivered as it
- * would have been. The person stopping the turn ends the waiting at once.
+ * would have been. The person stopping the turn, or acting on the conversation, ends the waiting at once.
  */
 export async function runWithAutoResume<R extends AutoResumeRun>(
 	options: AutoResumeOptions<R>,
@@ -115,8 +121,23 @@ export async function runWithAutoResume<R extends AutoResumeRun>(
 				: {}),
 			serverDirected: paused.providerError?.retryAfterMs !== undefined,
 		})
-		await sleep(delayMs, signal)
-		if (signal.aborted) break
+		const waiting = new AbortController()
+		let woke = false
+		const wake = (): void => {
+			woke = true
+			waiting.abort()
+		}
+		const stopWatching = options.onPersonAction?.(wake)
+		const relay = (): void => waiting.abort()
+		signal.addEventListener('abort', relay, { once: true })
+		try {
+			await sleep(delayMs, waiting.signal)
+		} finally {
+			stopWatching?.()
+			signal.removeEventListener('abort', relay)
+		}
+		// The person acted: the automatic wait is over and the pause is shown as it was.
+		if (woke || signal.aborted) break
 		attempts += 1
 		held = undefined
 		result = await options.resume(target, sink)
