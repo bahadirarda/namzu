@@ -97,6 +97,7 @@ import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
 import {
 	engineUpdateCacheFile,
+	quietRunner,
 	realPathOf,
 	registryBase,
 	registryLatest,
@@ -3411,13 +3412,20 @@ function settleUpdateAttempt(): void {
 		buttons: ['OK'],
 	})
 }
-/** The project an update's terminal tab starts in: the one asked for if it can run one, else any that can. */
+/**
+ * The project an update's terminal tab starts in: the one asked for if it can run one, else any
+ * that can, else Namzu's own conversation folder under the home folder. An update never needs a
+ * folder of the person's.
+ */
 function updateTerminalProject(preferred: string | undefined): string {
-	const usable = operator
-		.listProjects()
-		.filter((item) => item.status === 'ready' && item.trusted && !item.palId && !item.isChat)
-	const chosen = usable.find((item) => item.id === preferred) ?? usable[0]
-	if (!chosen) throw new ExpectedHostAnswer('Open a trusted folder in Namzu first, then try again.')
+	const ready = operator.listProjects().filter((item) => item.status === 'ready' && !item.palId)
+	const usable = ready.filter((item) => item.trusted && !item.isChat)
+	const chosen =
+		usable.find((item) => item.id === preferred) ?? usable[0] ?? ready.find((item) => item.isChat)
+	if (!chosen)
+		throw new ExpectedHostAnswer(
+			'Namzu has no folder to run the update in yet. Restart Namzu, then try again.',
+		)
 	return chosen.id
 }
 function sendToWindow(windowId: string | undefined, channel: string, payload: unknown): void {
@@ -3490,6 +3498,7 @@ const engineUpdates = new EngineUpdates({
 	stopServers: async (id) => {
 		if (id !== 'namzu-cli') await operator.releaseEngine(id)
 	},
+	runQuietly: quietRunner({}),
 	open: async (context, launch) => {
 		const result = await terminals.openCommand({
 			projectId: updateTerminalProject(context.projectId),

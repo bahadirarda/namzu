@@ -241,3 +241,49 @@ export function engineUpdateCacheFile(file: string, onError?: (error: unknown) =
 		},
 	}
 }
+
+const QUIET_UPDATE_TIMEOUT_MS = 10 * 60_000
+const QUIET_TAIL_CHARS = 2000
+
+/**
+ * Runs an update Namzu itself shaped (program and arguments fixed by Namzu, never by a model or a
+ * window) with no terminal and no project, and keeps the end of its output to explain a failure.
+ */
+export function quietRunner(options: {
+	env?: NodeJS.ProcessEnv
+	run?: ExecFileLike
+	timeoutMs?: number
+}): (launch: {
+	command: string
+	args: string[]
+}) => Promise<{ exitCode?: number; tail?: string }> {
+	const run = options.run ?? (execFile as unknown as ExecFileLike)
+	return (launch) =>
+		new Promise((resolve) => {
+			const env = { ...(options.env ?? process.env) }
+			env.ELECTRON_RUN_AS_NODE = undefined
+			const done = (error: (Error & { code?: unknown }) | null, stdout: string, stderr: string) => {
+				const tail = `${stdout}\n${stderr}`.trim().slice(-QUIET_TAIL_CHARS)
+				if (!error) return resolve({ exitCode: 0, tail })
+				resolve({
+					exitCode: typeof error.code === 'number' ? error.code : 1,
+					tail: `${tail}\n${error.message}`.trim().slice(-QUIET_TAIL_CHARS),
+				})
+			}
+			try {
+				run(
+					launch.command,
+					launch.args,
+					{
+						timeout: options.timeoutMs ?? QUIET_UPDATE_TIMEOUT_MS,
+						windowsHide: true,
+						env,
+						maxBuffer: 1024 * 1024,
+					},
+					done as never,
+				)
+			} catch (error) {
+				resolve({ exitCode: 1, tail: error instanceof Error ? error.message : String(error) })
+			}
+		})
+}
