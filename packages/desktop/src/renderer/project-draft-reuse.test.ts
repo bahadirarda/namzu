@@ -27,6 +27,14 @@ it('creates a new draft when there is none, or it was used or removed', () => {
 	).toBeUndefined()
 	expect(reusableProjectDraft({ ...base, thread: { messages: [], running: true } })).toBeUndefined()
 	expect(reusableProjectDraft({ ...base, conversations: [] })).toBeUndefined()
+	// A conversation main knows holds a reply is never taken for a draft, whether or not its thread is loaded.
+	expect(
+		reusableProjectDraft({
+			...base,
+			thread: undefined,
+			conversations: [{ id: 'draft-1', projectId: 'app', replied: true }],
+		}),
+	).toBeUndefined()
 	expect(
 		reusableProjectDraft({
 			...base,

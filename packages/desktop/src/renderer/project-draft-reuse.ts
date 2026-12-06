@@ -16,12 +16,12 @@ export function reusableProjectDraft({
 }: {
 	candidate: string | undefined
 	projectId: string
-	conversations: readonly Pick<ConversationView, 'id' | 'projectId' | 'palId'>[]
+	conversations: readonly Pick<ConversationView, 'id' | 'projectId' | 'palId' | 'replied'>[]
 	thread: { messages: readonly unknown[]; running: boolean } | undefined
 }): string | undefined {
 	if (!candidate) return undefined
 	const view = conversations.find((item) => item.id === candidate)
-	if (!view || view.projectId !== projectId || view.palId) return undefined
+	if (!view || view.projectId !== projectId || view.palId || view.replied) return undefined
 	if (thread && (thread.messages.length > 0 || thread.running)) return undefined
 	return candidate
 }
