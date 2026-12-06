@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [State files](sdk/state-files.md): `renameResilient` and `renameResilientSync` ride out a Windows lock on the target for seconds, not 10 ms, and every write-then-rename in the SDK, the CLI and Desktop uses them; a session lease renewal that fails no longer ends the turn. `.changeset/windows-rename-resilience.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.

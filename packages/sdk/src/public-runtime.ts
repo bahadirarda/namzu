@@ -367,6 +367,16 @@ export {
 } from './utils/file-lock.js'
 export { temporaryPathFor } from './utils/atomic-write.js'
 export {
+	RENAME_BUDGET_MS,
+	renameResilient,
+	renameResilientSync,
+} from './utils/resilient-rename.js'
+export type {
+	ResilientRenameIo,
+	ResilientRenameOptions,
+	ResilientRenameSyncIo,
+} from './utils/resilient-rename.js'
+export {
 	STATE_BACKUPS_DIR,
 	STATE_BACKUP_KEEP,
 	STATE_BACKUP_MIN_INTERVAL_MS,

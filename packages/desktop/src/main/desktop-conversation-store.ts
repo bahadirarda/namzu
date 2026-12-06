@@ -6,12 +6,12 @@ import {
 	mkdirSync,
 	openSync,
 	readSync,
-	renameSync,
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
 import type { ImageAttachment } from '@namzu/sdk'
+import { renameResilientSync } from '@namzu/sdk'
 import { MAX_ATTACHMENT_BYTES } from '../shared/attachment-limits.js'
 import type { AttachmentView, ConversationView, DraftSettings } from '../shared/protocol.js'
 import { isReviewModeId } from '../shared/review-modes.js'
@@ -532,7 +532,7 @@ function atomicWrite(path: string, data: string): void {
 		fsyncSync(descriptor)
 		closeSync(descriptor)
 		descriptor = undefined
-		renameSync(temporary, path)
+		renameResilientSync(temporary, path, { cleanup: true })
 	} finally {
 		if (descriptor !== undefined) closeSync(descriptor)
 		try {

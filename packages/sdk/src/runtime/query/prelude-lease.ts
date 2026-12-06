@@ -2,6 +2,7 @@ import { DEFAULT_TURN_LEASE_TTL_MS } from '../../manager/session/turn-recorder.j
 import {
 	type SessionLease,
 	type SessionLog,
+	StaleSessionLeaseError,
 	isLeaseLive,
 	turnHolder,
 } from '../../store/session-log/index.js'
@@ -65,16 +66,24 @@ export class PreludeSessionLease {
 		this.#renewal = this.#renewal
 			.then(async () => {
 				if (this.#renewalError !== undefined) return
-				const renewed = await this.#log.claim({
-					holder: this.#holder,
-					ttlMs: DEFAULT_TURN_LEASE_TTL_MS,
-					repairTornTail: false,
-				})
+				let renewed: SessionLease | null
+				try {
+					renewed = await this.#log.claim({
+						holder: this.#holder,
+						ttlMs: DEFAULT_TURN_LEASE_TTL_MS,
+						repairTornTail: false,
+					})
+				} catch (error) {
+					// A file the machine would not let us replace just now says nothing
+					// about who owns the session: keep the holding and ask again.
+					if (error instanceof StaleSessionLeaseError) throw error
+					return
+				}
 				if (renewed === null || renewed.fence !== this.#current.fence) {
 					if (renewed !== null) await this.#log.release(renewed).catch(() => undefined)
 					throw new NamzuError({
 						code: 'invalid_config',
-						message: `Session ${this.#log.sessionId} lost its writer lease during turn preparation.`,
+						message: `Session ${this.#log.sessionId} was taken over by another process while the turn was being prepared.`,
 						details: { sessionId: this.#log.sessionId },
 					})
 				}

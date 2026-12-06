@@ -21,12 +21,12 @@ import {
 	openSync,
 	readFileSync,
 	readdirSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from 'node:fs'
 import { join, posix, win32 } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 import { temporaryNameFor } from '../../temp-name.js'
 
 export function updatesDir(home: string): string {
@@ -37,7 +37,7 @@ function writeJsonAtomic(path: string, value: unknown, pid: number): void {
 	mkdirSync(join(path, '..'), { recursive: true })
 	const temp = `${path}.${pid}.tmp`
 	writeFileSync(temp, `${JSON.stringify(value)}\n`)
-	renameSync(temp, path)
+	renameResilientSync(temp, path, { cleanup: true })
 }
 
 function readJson(path: string): unknown {

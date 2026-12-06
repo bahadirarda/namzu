@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import type { ComputerPlan } from './pal-computer-lines.js'
 
 /**
@@ -76,8 +77,9 @@ export class ConsentStore {
 
 	write(record: ConsentRecord): void {
 		mkdirSync(dirname(this.file), { recursive: true })
-		writeFileSync(`${this.file}.tmp`, JSON.stringify(record), { mode: 0o600 })
-		renameSync(`${this.file}.tmp`, this.file)
+		const temporary = temporaryPathFor(this.file)
+		writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 })
+		renameResilientSync(temporary, this.file, { cleanup: true })
 	}
 
 	clear(): void {

@@ -97,5 +97,9 @@ renamed over the target, and the folder flushed where the platform allows it.
 
 `temporaryPathFor(file)` is the scratch name any write-then-rename should use: `<file>.<pid>.<counter>.<random>.tmp`, in the same folder so the rename is atomic. Two writes of one file, in one process or two, never share it.
 
+`renameResilient(from, to, options?)` and `renameResilientSync` (with `RENAME_BUDGET_MS`) are the rename every write-then-rename should end with. On Windows, replacing a file that another program holds open (an antivirus scan, the search indexer, a sync client, another Namzu process) fails with `EPERM`, `EACCES` or `EBUSY` until the holder lets go, which takes milliseconds to a few seconds. The helper asks again with a doubling, jittered pause (25 ms up to 400 ms) until a time budget is spent: `RENAME_BUDGET_MS.hot` (2 s) for a path something is waiting on, `RENAME_BUDGET_MS.save` (10 s, the default) for a save a person asked for. When the budget is spent and the target is a plain file, it copies over the target as a last resort. With `cleanup: true` it removes the temporary file when it gives up, and it rethrows the original error. `copyFallback: false` is for folders. Any other error is thrown at once.
+
+The session lease uses the hot budget. A lease renewal the machine refuses never ends a turn: the recorder keeps the lease it holds, logs a warning and asks again on the next heartbeat or write. The `lease.json` view is a courtesy copy and a failed write of it is skipped. Only a renewal that finds another process holding the session stops the turn, with the message that another process took the session over.
+
 Nothing is restored on its own. Restoring is copying a `.backup.` file back over the
 file it copies, while no Namzu process is changing it.

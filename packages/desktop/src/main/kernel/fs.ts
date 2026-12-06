@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs'
-import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
+import { renameResilient } from '@namzu/sdk'
 
 /**
  * Every file operation the engine store makes goes through this, so a test can make any one
@@ -61,7 +62,8 @@ export const nodeFs: KernelFs = {
 			},
 		}
 	},
-	rename: (from, to) => rename(from, to),
+	// Also moves whole folders, so no copy fallback.
+	rename: (from, to) => renameResilient(from, to, { copyFallback: false }),
 	rm: (path) => rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 }),
 	async mkdir(path, options) {
 		await mkdir(path, options)

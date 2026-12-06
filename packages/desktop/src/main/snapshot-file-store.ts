@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 
 /**
  * A picture the page draws on its first frame, kept in one file beside the other per-profile files
@@ -46,8 +47,9 @@ export class SnapshotFileStore<T> {
 		if (pending === undefined) return
 		try {
 			mkdirSync(dirname(this.file), { recursive: true })
-			writeFileSync(`${this.file}.tmp`, JSON.stringify(pending), { mode: 0o600 })
-			renameSync(`${this.file}.tmp`, this.file)
+			const temporary = temporaryPathFor(this.file)
+			writeFileSync(temporary, JSON.stringify(pending), { mode: 0o600 })
+			renameResilientSync(temporary, this.file, { cleanup: true })
 		} catch (error) {
 			if (throwOnError) throw error
 			this.options.onError?.(error)

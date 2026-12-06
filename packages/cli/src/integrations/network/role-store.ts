@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 import { temporaryNameFor } from '../../temp-name.js'
 import type { SessionRole, SessionRoleStore } from '../peers/runtime.js'
 
@@ -84,7 +85,7 @@ export function createRoleStore(options: { readonly home: string }): RoleFileSto
 				writeFileSync(temp, `${JSON.stringify({ v: 1, roles: next.slice(-MAX_ROLES) })}\n`, {
 					mode: 0o600,
 				})
-				renameSync(temp, path)
+				renameResilientSync(temp, path, { cleanup: true })
 				cache = undefined
 				return true
 			} catch {

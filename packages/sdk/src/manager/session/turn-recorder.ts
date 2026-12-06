@@ -17,6 +17,7 @@ import {
 	type SessionLogHead,
 	type SessionLogWriteHealth,
 	SessionMessageFold,
+	StaleSessionLeaseError,
 	turnHolder,
 	withMessageId,
 } from '../../store/session-log/index.js'
@@ -96,7 +97,7 @@ export interface RecordedMessage {
  * through `withMessageId`, a copy, because nothing here owns it to mutate.
  */
 function stampMessageId(message: Message, id: MessageId | undefined): void {
-	if (id === undefined) delete (message as { id?: MessageId }).id
+	if (id === undefined) (message as { id?: MessageId }).id = undefined
 	else (message as { id?: MessageId }).id = id
 }
 
@@ -808,16 +809,32 @@ export class TurnRecorder {
 				if (!this.#ownsLease || this.#released || this.#leaseRenewalError !== undefined) return
 				const current = this.#lease
 				if (!current) return
-				const renewed = await this.log.claim({
-					holder: this.#leaseHolder,
-					ttlMs: this.#leaseTtlMs,
-					repairTornTail: false,
-				})
+				let renewed: SessionLease | null
+				try {
+					renewed = await this.log.claim({
+						holder: this.#leaseHolder,
+						ttlMs: this.#leaseTtlMs,
+						repairTornTail: false,
+					})
+				} catch (error) {
+					// A file the machine would not let us replace just now (a virus scan,
+					// a sync client) says nothing about who owns the session. Keep the
+					// lease we hold and ask again on the next tick or the next write.
+					if (error instanceof StaleSessionLeaseError) throw error
+					this.#config.log.warn(
+						'Session lease renewal failed; keeping the lease and retrying on the next tick.',
+						{
+							'namzu.session.id': this.sessionId,
+							'namzu.error.message': error instanceof Error ? error.message : String(error),
+						},
+					)
+					return
+				}
 				if (renewed === null || renewed.fence !== current.fence) {
 					if (renewed !== null) await this.log.release(renewed).catch(() => undefined)
 					throw new NamzuError({
 						code: 'invalid_config',
-						message: `Session ${this.sessionId} lost its writer lease during the turn.`,
+						message: `Another process took over session ${this.sessionId} while this turn was running, so the turn stopped to keep the session consistent.`,
 						details: { sessionId: this.sessionId },
 					})
 				}
