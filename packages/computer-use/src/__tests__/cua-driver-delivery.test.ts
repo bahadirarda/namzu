@@ -255,6 +255,7 @@ describe('toggle and select read-back', () => {
 	it('selects a list row by its selection pattern and never clicks it', async () => {
 		const asked: unknown[] = []
 		const ladder = {
+			quietFor: async () => ({ kind: 'go' }),
 			selectItem: async (request: unknown) => {
 				asked.push(request)
 				controls[3]!.selected = true
@@ -279,6 +280,7 @@ describe('toggle and select read-back', () => {
 		for (const ladder of [
 			undefined,
 			{
+				quietFor: async () => ({ kind: 'go' }),
 				selectItem: async () => ({ found: false, reason: 'no_pattern', selected: false }),
 			} as unknown as ConstructorParameters<typeof CuaDriverAdapter>[0]['foreground'],
 		]) {
@@ -298,6 +300,7 @@ describe('toggle and select read-back', () => {
 
 	it('reports a selected row that does not read as selected as unconfirmed', async () => {
 		const ladder = {
+			quietFor: async () => ({ kind: 'go' }),
 			selectItem: async () => ({ found: true, reason: '', selected: true }),
 		} as unknown as ConstructorParameters<typeof CuaDriverAdapter>[0]['foreground']
 		const { adapter } = page(FORM, undefined, ladder)

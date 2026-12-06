@@ -1,3 +1,5 @@
+import type { PauseReason } from '../presence/notice.js'
+
 /**
  * The foreground ladder: what lets a computer-use action use the user's screen
  * when it cannot be delivered in the background, without taking it from a
@@ -259,6 +261,7 @@ export type ForegroundBlockCode =
 	| 'lease_busy'
 	| 'declined'
 	| 'stopped'
+	| 'paused'
 	| 'monitor_unavailable'
 	| 'locked_desktop'
 	| 'secure_desktop'
@@ -350,3 +353,30 @@ export const PROTECTED_PROCESSES: ReadonlyMap<string, 'locked_desktop' | 'uac_pr
 	['winlogon.exe', 'locked_desktop'],
 	['consent.exe', 'uac_prompt'],
 ])
+
+/** The window a background action is for, so the ladder can tell whether the person is working in it. */
+export interface QuietTarget {
+	/** Window handle in hex (`0x1a2b`). */
+	readonly hwnd: string
+	/** Display name, as `list_windows` shows it. */
+	readonly app: string
+}
+
+/** Namzu stopped acting for the moment because the person is working. */
+export interface PauseState {
+	readonly reason: PauseReason
+	readonly app: string
+	/** The window the person is using, when the pause came from one; absent for a pause on the screen as such. */
+	readonly hwnd?: string
+	/** Clock time the pause began. */
+	readonly since: number
+}
+
+/**
+ * Whether a background action may go now. `deferred` and `stopped` mean
+ * nothing was sent; `text` is what the model reads.
+ */
+export type QuietOutcome =
+	| { readonly kind: 'go'; readonly unseen?: boolean }
+	| { readonly kind: 'deferred'; readonly text: string }
+	| { readonly kind: 'stopped'; readonly text: string }

@@ -647,6 +647,16 @@ const TERMINAL_APPS =
 	/^(WindowsTerminal|OpenConsole|conhost|cmd|powershell|pwsh|wsl|mintty|wezterm(-gui)?|alacritty|Hyper|Tabby|kitty|ConEmu(64)?|putty|Terminal|iTerm2?|gnome-terminal(-server)?|konsole|xterm|xfce4-terminal|tilix|terminator|foot|ghostty|Warp)$/i
 
 /**
+ * Remote-desktop and screen-sharing clients, by process name. Keys typed into
+ * one of these go to another computer the tool cannot see, so none are sent.
+ */
+const REMOTE_DESKTOP_APPS =
+	/^(mstsc|msrdc|msrdcw|vmconnect|vmrc|anydesk|teamviewer|teamviewer_desktop|rustdesk|parsecd|parsec|screenconnect(\.windowsclient)?|connectwisecontrol|splashtop(remote)?|vncviewer|tvnviewer|realvnc-viewer|remotedesktopmanager|remmina|rdesktop|xfreerdp|wlfreerdp|jump desktop|microsoft remote desktop|windows app)$/i
+
+/** Keys that only move between fields or cancel: pressing them in a password field types nothing. */
+const FIELD_NAVIGATION_KEYS = /^\s*(tab|shift\+tab|esc(ape)?)\s*$/i
+
+/**
  * Browser windows, by the process name a host reports in `WindowInfo.app` (on
  * Windows without `.exe`). The tool only looks at these: a page is worked
  * through the browser tool.
@@ -936,7 +946,7 @@ function buildDescription(
 		)
 	if (windowCaptureAvailable(host, caps))
 		lines.push(
-			`When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, puts their window back afterwards, and reports it as not delivered (safe to try again later) when the screen stays busy. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? 'Plain screenshot still shows the display. ' : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
+			`When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, puts their window back afterwards, and reports it as not delivered (safe to try again later) when the screen stays busy. A result that starts "Not sent: the user is using" means they are working in that window: nothing was done there, so work in another window or read it again later and do not repeat the action blind. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? 'Plain screenshot still shows the display. ' : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
 		)
 	if (available.includes('ui_snapshot'))
 		lines.push(
@@ -3911,6 +3921,18 @@ export function createComputerUseTool(
 				const tier = appTier(app)
 				const name = applicationName(app)
 				if (tier === 'view' && type === 'key' && onlyScrollKeys(item.keys)) continue
+				if (TYPING_ACTIONS.has(type) && appIs(REMOTE_DESKTOP_APPS, app))
+					return `computer_use does not type or press keys in ${name}: they would go to another computer this tool cannot see. Nothing was done. Ask the person to do this step in that window themselves.`
+				// A password field takes nothing typed by the tool, in any application: the person types it.
+				if (
+					focusedSecret &&
+					((type === 'type_text' && tier !== 'view') ||
+						(type === 'key' &&
+							typeof item.keys === 'string' &&
+							!FIELD_NAVIGATION_KEYS.test(item.keys) &&
+							tier !== 'view'))
+				)
+					return `computer_use does not type into a password field in ${name}. Nothing was done. Ask the person to type it themselves, then continue.`
 				if (tier === 'view') {
 					const refused = await checkBrowserWindowAccess(window, context)
 					if (refused) return refused

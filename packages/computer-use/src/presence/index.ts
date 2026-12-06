@@ -24,3 +24,5 @@ export {
 	previewCommandLine,
 } from './preview.js'
 export type { PreviewDpi, PreviewRequest, PreviewState } from './preview.js'
+export { CANNOT_SEE_INPUT_LINE, RESUMED_LINE, notSentText, pausedLine } from './notice.js'
+export type { PauseReason } from './notice.js'

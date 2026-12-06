@@ -186,6 +186,8 @@ interface InputRoute {
 	onScreen: boolean
 	/** The ladder did not run the attempt: why (nothing was sent). */
 	blocked?: string
+	/** The person was working in the window, so nothing was sent; it is not retried on the screen. */
+	deferred?: boolean
 	/** A person used the keyboard or mouse during the burst: what the window shows proves nothing. */
 	interfered?: boolean
 	/** What reading the window showed when the driver could not confirm the input. */
@@ -931,7 +933,7 @@ export class CuaDriverAdapter implements Adapter {
 	): Promise<WindowInputResult | undefined> {
 		const first: InputRoute = { foreground: false, onScreen: false }
 		const result = await this.attemptWindowInput(captureId, action, first)
-		if (!result || !canBeJudgedByStillness(action)) return result
+		if (!result || first.deferred || !canBeJudgedByStillness(action)) return result
 		const summary: AttemptSummary = {
 			delivery: result.delivery,
 			retrySafety: result.retrySafety,
@@ -987,6 +989,14 @@ export class CuaDriverAdapter implements Adapter {
 			action.type === 'type_text' || action.type === 'key' || action.type === 'mouse_click'
 		const hwnd = frame && frame.id === captureId ? parseWindowId(frame.window.id) : undefined
 		const target = hwnd !== undefined && frame ? { hwnd, pid: frame.window.pid } : undefined
+		// A background input never lands in the middle of what the person is doing in that window.
+		if (target && !route.foreground && !watchedOnScreen(action)) {
+			const held = await this.holdForPerson(windowIdOf(target.hwnd))
+			if (held) {
+				route.deferred = true
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: held }
+			}
+		}
 		const typed =
 			action.type === 'type_text'
 				? action.text
@@ -1813,6 +1823,21 @@ export class CuaDriverAdapter implements Adapter {
 		}
 	}
 
+	/**
+	 * Why a background action must not go now: the person is working in that
+	 * window (or Escape stopped the run while it waited). Undefined when it may
+	 * go, including where the person's input cannot be seen.
+	 */
+	private async holdForPerson(windowId: string): Promise<string | undefined> {
+		const ladder = this.foreground
+		if (!ladder) return undefined
+		const outcome = await ladder.quietFor(
+			{ hwnd: windowId, app: this.windowApps.get(windowId) ?? 'that window' },
+			currentCallSignal(),
+		)
+		return outcome.kind === 'go' ? undefined : outcome.text
+	}
+
 	async uiAct(ref: string, action: UiElementAction, value?: string): Promise<UiActResult> {
 		return this.withInput(() => this.actOn(ref, action, value, true))
 	}
@@ -1839,6 +1864,10 @@ export class CuaDriverAdapter implements Adapter {
 		const resolved = await this.resolveRef(ref, held)
 		if ('fail' in resolved) return resolved.fail
 		const facts = resolved.entry
+		// A press or a value never lands in the window the person is working in.
+		const yielded = await this.holdForPerson(windowIdOf(facts.hwnd))
+		if (yielded)
+			return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: yielded }
 		const { pid, token } = facts
 		const uiRef = { ref, facts }
 		// The window's change marker is taken before the control is acted on, so the wait that follows
@@ -2953,6 +2982,11 @@ export function judgeSelect(_before: UiRefFacts, after: UiRefFacts | undefined):
 }
 
 /** `0x…` hex, the form `bring_to_front` reports and `WindowInfo.id` carries. */
+/** An input that asked for the screen: the foreground ladder's own idle gate covers it. */
+function watchedOnScreen(action: WindowInputAction): boolean {
+	return 'delivery_mode' in action && action.delivery_mode === 'foreground'
+}
+
 export function windowIdOf(hwnd: number): string {
 	return `0x${hwnd.toString(16)}`
 }
