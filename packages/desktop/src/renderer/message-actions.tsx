@@ -222,11 +222,10 @@ export function MessageActions({
 							variant="ghost-muted"
 							className="message-retry-button size-6"
 							aria-label={retryLabel}
-							aria-disabled={retryUnavailable ? true : undefined}
-							data-unavailable={retryUnavailable ? '' : undefined}
-							disabled={retryDisabled}
+							aria-disabled={retryUnavailable || retryDisabled ? true : undefined}
+							data-unavailable={retryUnavailable || retryDisabled ? '' : undefined}
 							onClick={() => {
-								if (!retryUnavailable) onRetry?.()
+								if (!retryUnavailable && !retryDisabled) onRetry?.()
 							}}
 						/>
 					}

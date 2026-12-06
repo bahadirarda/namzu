@@ -17,7 +17,7 @@ it('offers Retry only for a host-supplied target and callable capability', () =>
 	const html = render({ retry, onRetry: () => {} })
 	expect(html).toContain('aria-label="Retry"')
 	expect(html).not.toContain('Try again')
-	expect(render({ retry, disabled: true, onRetry: () => {} })).toContain('disabled=""')
+	expect(render({ retry, disabled: true, onRetry: () => {} })).toContain('aria-disabled="true"')
 	expect(render({ retry, model: 'GPT-5', onRetry: () => {} })).toContain(
 		'aria-label="Retry with GPT-5"',
 	)
@@ -47,7 +47,7 @@ it('shows the engine’s reason and a way forward when a network retry is refuse
 	const html = render({ failures: combineStopped(cause, blocked) })
 	expect(html).not.toContain('aria-label="Try again"')
 	expect(html).toContain('this conversation has a limit')
-	expect(html).toContain('>Continue without this reply</button>')
+	expect(html).toContain('aria-label="Continue without this reply"')
 })
 
 it('says a failure in plain words with the original behind Details', () => {
@@ -111,7 +111,7 @@ it('puts the time, Retry, Copy, the quiet actions and Details on one row, in a s
 		'<time',
 		'aria-label="Retry"',
 		'aria-label="Copy"',
-		'>Continue without this reply<',
+		'aria-label="Continue without this reply"',
 		'aria-label="Details"',
 	]
 	const at = order.map((needle) => html.indexOf(needle))
@@ -155,7 +155,7 @@ it('shows a cause and a refusal to repeat as one message with one row and no Ret
 	expect(main).not.toMatch(/Your message is saved|Try again|receipt|retained|token/i)
 	expect(html).not.toContain('aria-label="Retry')
 	expect(html).toContain('aria-label="Copy"')
-	expect(html).toContain('>Continue without this reply<')
+	expect(html).toContain('aria-label="Continue without this reply"')
 	expect(html).toContain('<time')
 	expect(html).toMatch(/aria-label="Details"[^>]*aria-expanded="false" aria-controls="[^"]+"/)
 	// Details keep the labelled fields of the cause.
