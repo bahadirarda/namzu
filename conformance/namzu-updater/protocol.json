@@ -94,6 +94,20 @@
       "app": 1,
       "helper": null,
       "speaks": false
+    },
+    {
+      "name": "a second line that is not a range",
+      "output": "namzu-updater/2\nhello",
+      "app": 1,
+      "helper": null,
+      "speaks": false
+    },
+    {
+      "name": "a range with spaces",
+      "output": "namzu-updater/2\naccepts 1 - 2",
+      "app": 1,
+      "helper": null,
+      "speaks": false
     }
   ],
   "order": {

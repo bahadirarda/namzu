@@ -42,17 +42,26 @@ pub fn accepts(protocol: u32) -> bool {
     (MIN..=CURRENT).contains(&protocol)
 }
 
+/// Plain decimal digits only (the app reads the same text with `^\d+$`).
+fn digits(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// Reads `--selftest` output. A first line alone (an older helper) accepts 1 up to itself.
 pub fn parse_selftest(text: &str) -> Option<Helper> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let current: u32 = lines.next()?.strip_prefix("namzu-updater/")?.parse().ok()?;
+    let current: u32 = digits(lines.next()?.strip_prefix("namzu-updater/")?)?;
     if current == 0 {
         return None;
     }
-    let (min, max) = match lines.next().and_then(|l| l.strip_prefix("accepts ")) {
-        Some(range) => {
-            let (a, b) = range.split_once('-')?;
-            (a.trim().parse().ok()?, b.trim().parse().ok()?)
+    // A second line that is not `accepts <min>-<max>` is noise, not an older helper.
+    let (min, max) = match lines.next() {
+        Some(line) => {
+            let (a, b) = line.strip_prefix("accepts ")?.split_once('-')?;
+            (digits(a)?, digits(b)?)
         }
         None => (1, current),
     };
@@ -97,5 +106,14 @@ mod tests {
             assert!(parse_selftest(text).is_none(), "{text:?}");
         }
         assert!(parse_selftest("namzu-updater/2\naccepts 3-2").is_none());
+        // A second line that is not a range, or a range with signs or spaces, is noise.
+        for text in [
+            "namzu-updater/2\nhello",
+            "namzu-updater/2\naccepts 1 - 2",
+            "namzu-updater/2\naccepts +1-2",
+            "namzu-updater/+2",
+        ] {
+            assert!(parse_selftest(text).is_none(), "{text:?}");
+        }
     }
 }
