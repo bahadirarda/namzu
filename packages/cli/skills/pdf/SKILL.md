@@ -58,8 +58,16 @@ scratch, so paths in the person's folder stay as given.
   (`os.path.join(os.path.dirname(reportlab.__file__), "fonts", "Vera.ttf")`),
   and use that name in every style; for bold or italic also register `VeraBd.ttf`, `VeraIt.ttf`, `VeraBI.ttf` and `registerFontFamily`, or `<b>` falls back to a font without the letters. After writing, extract the text and check
   the accented letters are there. For scripts that font lacks (Arabic, CJK),
-  say plainly the PDF cannot show them and offer Markdown. A table with long
-  cells needs `Paragraph` cells so text wraps.
+  say plainly the PDF cannot show them and offer Markdown (reportlab does not
+  shape Arabic, Hebrew or Indic scripts, so a Word file is the better route for
+  them). The text inside the PDF keeps its own letters (title, headings, table
+  cells); only the file name is folded to ASCII. A table with long cells needs
+  `Paragraph` cells so text wraps. Lay it out plainly: A4 outside the US and
+  Canada (`reportlab.lib.pagesizes.A4`), Letter inside, 2 cm margins, one font
+  family, a heading style per level, page numbers in the footer through
+  `onFirstPage` and `onLaterPages`, a shaded header row with `repeatRows=1`,
+  numbers right aligned. A chart is a `matplotlib` picture at 200 dpi in that
+  same font family, placed under its heading.
 - **A scan with no text layer.** `extract_text()` returns nothing: look at the
   pages as pictures with `read` and transcribe them, and say it is your
   reading, not a text layer.
