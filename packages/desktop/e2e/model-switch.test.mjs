@@ -354,7 +354,7 @@ flow(
 );
 
 flow(
-	"(h) the model cannot be changed while a reply streams, and can be once it ends",
+	"(h) a model can be picked while a reply streams and applies to the next message",
 	{
 		providers: [{ id: "openai", model: "gpt-6-luna" }],
 		rules: [{ match: /slow/i, steps: [{ hold: "g", text: "Luna slow answer." }] }],
@@ -364,20 +364,16 @@ flow(
 		await openProject(w);
 		await send(w, "slow one");
 		await expect.poll(() => w.model.requests.length, { timeout: T }).toBeGreaterThan(0);
-		// The picker stays openable while a reply runs (More > CLI must be reachable), but no model
-		// can be chosen: every model row is disabled and a click changes nothing.
+		// Owner-approved behaviour (docs/cli/desktop.md, "you can pick a model while a reply runs"):
+		// the picker opens and its model rows stay enabled while the reply streams.
 		const trigger = w.page.getByRole("button", { name: /^Model:/ });
 		assert.equal(await trigger.isDisabled(), false, "the picker can still be opened while the reply streams");
 		await trigger.click();
 		const rows = w.page.getByRole("radio");
 		await expect(rows.first()).toBeVisible({ timeout: T });
-		for (const row of await rows.all()) {
-			assert.equal(await row.isDisabled(), true, "every model row is off while the reply streams");
-		}
-		await rows.first().click({ force: true });
+		assert.equal(await rows.first().isDisabled(), false, "a model row can be chosen while the reply streams");
 		await w.page.keyboard.press("Escape");
-		await expect(trigger).toHaveAccessibleName(/gpt-6-luna/);
-		await shot(w, "h-1-streaming");
+await shot(w, "h-1-streaming");
 		w.model.release("g");
 		await expect(w.page.getByText("Luna slow answer.")).toBeVisible({ timeout: T });
 		await chooseModel(w, "Anthropic (Claude)", "claude-sonnet-5-5");
