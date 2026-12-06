@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
@@ -40,6 +41,20 @@ const card = (over: Partial<OutputCard> = {}): OutputCard => ({
 const html = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node)
 
 describe('a card', () => {
+	it('keeps Open and Save a copy in view at rest, on touch too, and the rest for hover', () => {
+		const out = html(createElement(OutputCardView, { card: card({ canShowInFolder: true }), ctx }))
+		expect(out).toContain('data-actions')
+		expect(out).toMatch(/<button[^>]*aria-label="Save a copy of plan.md"(?![^>]*data-extra)/)
+		expect(out).toMatch(
+			/<button[^>]*aria-label="Open plan.md with the app for this kind of file"(?![^>]*data-extra)/,
+		)
+		expect(out).toMatch(/data-extra=""[^>]*aria-label="Show plan.md in its folder"/)
+		const css = readFileSync(new URL('./output-card.css', import.meta.url), 'utf8')
+		// Nothing hides the actions at rest, and no touch rule removes them.
+		expect(css).not.toMatch(/\.output-card-actions\s*\{[^}]*opacity:\s*0/)
+		expect(css).not.toMatch(/\.output-card-actions\s*\{[^}]*display:\s*none/)
+	})
+
 	it('is one compact row: icon, title, a state word and a chevron, with the kind in the tooltip', () => {
 		const out = html(createElement(OutputCardView, { card: card(), ctx }))
 		expect(out).toContain('output-card-icon')
