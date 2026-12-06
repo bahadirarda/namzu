@@ -10,27 +10,20 @@ const STOP =
 const base = { id: 'shell', title: 'Command shell', purpose: 'Runs the commands the agent writes.' }
 
 describe('a bundled program row', () => {
-	it('says Ready', () => {
+	it('says Installed', () => {
 		expect(bundledProgramRowView({ ...base, state: 'ready' })).toMatchObject({
-			status: 'Ready',
+			status: 'Installed',
 			tone: 'ok',
-			busy: false,
 		})
 	})
-	it('says Preparing while the app is fetching or checking it', () => {
-		expect(bundledProgramRowView({ ...base, state: 'preparing' })).toMatchObject({
-			status: 'Preparing…',
-			busy: true,
-		})
-	})
-	it('says Not working with the plain reason, and a default one when none came', () => {
+	it('says Missing with the plain reason, and a default one when none came', () => {
 		const withReason = bundledProgramRowView({
 			...base,
 			state: 'unavailable',
 			reason: 'Gone. Reinstall Namzu.',
 		})
 		expect(withReason).toMatchObject({
-			status: 'Not working',
+			status: 'Missing',
 			tone: 'error',
 			note: 'Gone. Reinstall Namzu.',
 		})
@@ -55,8 +48,8 @@ describe('a bundled program row', () => {
 		expect(markup.match(/<li /g)).toHaveLength(2)
 		expect(markup).toContain('id="setting-program-shell"')
 		expect(markup).toContain('Command shell')
-		expect(markup).toContain('Ready')
-		expect(markup).toContain('Not working')
+		expect(markup).toContain('Installed')
+		expect(markup).toContain('Missing')
 		expect(markup).toContain('Runs the commands the agent writes.')
 		expect(markup).toContain('Reinstall Namzu')
 	})

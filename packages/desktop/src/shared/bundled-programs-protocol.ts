@@ -5,11 +5,8 @@ export interface BundledProgramStatus {
 	title: string
 	/** What it is for, in one sentence. */
 	purpose: string
-	/**
-	 * `ready`: it is there. `preparing`: the app is fetching or checking it now (a program the app
-	 * provisions on first need). `unavailable`: it is not there or does not work; `reason` says why.
-	 */
-	state: 'ready' | 'preparing' | 'unavailable'
+	/** `ready`: its files are there (read from disk, nothing is started). `unavailable`: they are not; `reason` says why. */
+	state: 'ready' | 'unavailable'
 	reason?: string
 }
 

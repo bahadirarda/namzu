@@ -2,26 +2,22 @@ import type { BundledProgramStatus } from '../shared/bundled-programs-protocol.j
 
 export interface BundledProgramRowView {
 	title: string
-	status: 'Ready' | 'Preparing…' | 'Not working'
-	tone: 'ok' | 'neutral' | 'error'
+	status: 'Installed' | 'Missing'
+	tone: 'ok' | 'error'
 	/** What it is for, always shown. */
 	purpose: string
-	/** The plain reason, only when it does not work. */
+	/** The plain reason, only when its files are missing. */
 	note?: string
-	busy: boolean
 }
 
-/** One row of "Programs Namzu works with" for a program the app carries: one state, one sentence of why. */
+/** One row of "Programs Namzu works with" for a program the app carries: Installed or Missing, read from files; nothing is started. */
 export function bundledProgramRowView(program: BundledProgramStatus): BundledProgramRowView {
 	const base = { title: program.title, purpose: program.purpose }
-	if (program.state === 'ready') return { ...base, status: 'Ready', tone: 'ok', busy: false }
-	if (program.state === 'preparing')
-		return { ...base, status: 'Preparing…', tone: 'neutral', busy: true }
+	if (program.state === 'ready') return { ...base, status: 'Installed', tone: 'ok' }
 	return {
 		...base,
-		status: 'Not working',
+		status: 'Missing',
 		tone: 'error',
-		note: program.reason ?? 'It is not working. Reinstall Namzu to repair it.',
-		busy: false,
+		note: program.reason ?? 'It was not found. Reinstall Namzu to repair it.',
 	}
 }

@@ -98,8 +98,7 @@ runs. About 34 MB unpacked.
 `scripts/bundled-programs.mjs` lists every program the installer carries and the files each needs: Node.js and
 npm, Git, the command shell, the Windows helper, the computer use driver. The staging scripts, `check-packed.mjs`
 and the Settings rows read it (the app's copy, `src/main/bundled-programs.ts`, is held to it by a test). Settings
-▸ Desktop app ▸ Programs Namzu works with shows one row per program: **Ready**, **Preparing…** while the app is
-fetching or checking one, or **Not working** with a plain reason ("Reinstall Namzu to bring it back"). The
+▸ Desktop app ▸ Programs Namzu works with shows one row per program: **Installed** or **Missing**, read from the files on disk (nothing is started to look), with a plain reason when missing ("Reinstall Namzu to bring it back"). The
 Python for documents has its own row. A development run, which carries none of them, lists none.
 
 ## Build and checks
