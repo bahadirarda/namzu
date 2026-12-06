@@ -290,7 +290,18 @@ function Start-Feed() {
 	$file = Get-Item -LiteralPath (Join-Path $feedDir $name)
 	$stream = [IO.File]::OpenRead($file.FullName)
 	try { $sha = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash($stream)) } finally { $stream.Dispose() }
-	$yml = @('version: ' + $script:servedVersion, 'files:', '  - url: ' + $name, '    sha512: ' + $sha, '    size: ' + $file.Length, 'path: ' + $name, 'sha512: ' + $sha, "releaseDate: '2026-12-06T00:00:00.000Z'") -join "`n"
+	# Each element is parenthesised: the comma binds tighter than +, so an unparenthesised list collapses to one line.
+	$ymlLines = @(
+		('version: ' + $script:servedVersion),
+		'files:',
+		('  - url: ' + $name),
+		('    sha512: ' + $sha),
+		('    size: ' + $file.Length),
+		('path: ' + $name),
+		('sha512: ' + $sha),
+		"releaseDate: '2026-12-06T00:00:00.000Z'"
+	)
+	$yml = [string]::Join("`n", $ymlLines)
 	[IO.File]::WriteAllText((Join-Path $feedDir 'latest.yml'), $yml + "`n", (New-Object Text.UTF8Encoding($false)))
 	$script:feedProc = Start-Process -FilePath $python.Source -ArgumentList @('-m', 'http.server', [string]$feedPort, '--bind', '127.0.0.1', '--directory', $feedDir) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $Out 'feed-requests.log') -RedirectStandardOutput (Join-Path $Out 'feed-stdout.log')
 	$until = [DateTime]::UtcNow.AddSeconds(30)
@@ -300,6 +311,13 @@ function Start-Feed() {
 	}
 	if (-not $up) { throw 'the local feed did not answer' }
 	$env:NAMZU_UPDATE_FEED_URL = 'http://127.0.0.1:' + $feedPort + '/'
+	# The served file must be real multi-line YAML, or electron-updater answers ERR_UPDATER_INVALID_UPDATE_INFO.
+	$served = (Invoke-WebRequest -UseBasicParsing -Uri ('http://127.0.0.1:' + $feedPort + '/latest.yml')).Content
+	if ($served -is [byte[]]) { $served = [Text.Encoding]::UTF8.GetString($served) }
+	$servedLines = @($served -split "`r?`n" | Where-Object { $_ -ne '' })
+	if ($servedLines.Count -lt 7 -or $servedLines[0] -ne ('version: ' + $script:servedVersion) -or $served -notmatch '(?m)^files:\s*$' -or $served -notmatch '(?m)^  - url: \S+' -or $served -notmatch '(?m)^path: \S+' -or $served -notmatch '(?m)^sha512: \S+') {
+		throw ('the served latest.yml is not valid update info (' + $servedLines.Count + ' lines): ' + $served)
+	}
 	Copy-Item -LiteralPath (Join-Path $feedDir 'latest.yml') -Destination (Join-Path $Out 'feed-latest.yml') -Force
 	Log ('feed on ' + $env:NAMZU_UPDATE_FEED_URL + ' offers ' + $script:servedVersion + ' (' + $file.Length + ' bytes), installed is ' + $newVersion)
 }
