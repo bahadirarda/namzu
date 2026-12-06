@@ -373,7 +373,8 @@ describe('the run signal', () => {
 			await host.initialize()
 			await host.execute({ type: 'screenshot' })
 			await host.endTurn()
-			expect(calls).toEqual([])
+			// Never turned on; the end of the run only makes sure nothing is left up.
+			expect(calls).toEqual(['off'])
 			expect(states).toEqual(['active', 'idle'])
 		} finally {
 			await host.dispose()
@@ -391,6 +392,30 @@ describe('the run signal', () => {
 			await host.initialize()
 			await host.execute({ type: 'screenshot' })
 			expect(calls).toEqual([])
+			await host.endTurn()
+			expect(calls).toEqual(['off'])
+		} finally {
+			await host.dispose()
+		}
+	})
+
+	it('follows the setting live, and takes a glow down that was up when it went off', async () => {
+		const { presence, calls } = signalled()
+		let on = true
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			presence,
+			screenSignal: () => on,
+		})
+		try {
+			await host.initialize()
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on'])
+			on = false
+			await host.endTurn()
+			expect(calls).toEqual(['on', 'off'])
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on', 'off'])
 		} finally {
 			await host.dispose()
 		}

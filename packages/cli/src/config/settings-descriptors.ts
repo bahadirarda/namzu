@@ -495,13 +495,19 @@ const fileOnly: SettingControl = { kind: 'file-only' }
  * so those keys reach the next conversation and never one that is already open. Every key not
  * traced to one of those readers defaults to `next-start`, the later and therefore safe claim.
  *
- * Two keys are read sooner than their prefix. `computerUse.timings` is read by the tool when it runs.
+ * Three keys are read sooner than their prefix. `computerUse.timings` is read by the tool when it runs, and
+ * `computerUse.screenSignal` by the host when a run begins or waits.
  * `computerUse.enabled` is read at the top of every turn
  * (`tui/computer-use-live.ts`), so it applies from the next message. `computerUse.deniedApps` stays
  * with the conversation, which builds the tool.
  */
 export function appliesWhenFor(path: string): AppliesWhen {
-	if (path === 'computerUse.enabled' || path === 'computerUse.timings') return 'next-turn'
+	if (
+		path === 'computerUse.enabled' ||
+		path === 'computerUse.timings' ||
+		path === 'computerUse.screenSignal'
+	)
+		return 'next-turn'
 	const startOnly = [
 		'tui.',
 		'updates.',
@@ -2371,6 +2377,14 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'tools',
 		'Computer use timings',
 		'Show how long computer use spent on input, observation and waiting.',
+		on,
+		{ group: 'computer-use', default: true },
+	),
+	d(
+		'computerUse.screenSignal',
+		'tools',
+		'Glow while Namzu uses your computer',
+		'Draw a soft glow along the edge of every screen while Namzu works on your computer, so you can tell it is running. It is kept out of screenshots. Turn it off if a screen recorder cannot leave it out.',
 		on,
 		{ group: 'computer-use', default: true },
 	),

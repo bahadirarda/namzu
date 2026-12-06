@@ -317,6 +317,8 @@ export interface TuiContext {
 	 * call: switching it to `look` in an open conversation takes back what the person allowed.
 	 */
 	readonly readBrowserWindows?: () => 'look' | 'ask' | 'act'
+	/** `computerUse.screenSignal` as the settings files say it now, read when a run begins or waits. */
+	readonly readComputerScreenSignal?: () => boolean
 	/** See `NamzuCliConfig.codeAnalysis`. */
 	readonly codeAnalysis?: CodeAnalysisConfig
 	readonly semanticSearch?: NamzuCliConfig['semanticSearch']

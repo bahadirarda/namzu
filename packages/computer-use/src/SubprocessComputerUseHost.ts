@@ -117,7 +117,7 @@ export interface SubprocessComputerUseHostOptions {
 	 * cannot leave it out is the reason to switch it off. The cursor, the frame and the pill are not
 	 * affected.
 	 */
-	readonly screenSignal?: boolean
+	readonly screenSignal?: boolean | (() => boolean)
 	/**
 	 * Told when a run begins (the first computer call of a turn), when it waits for the model between
 	 * steps, and when it ends. The one source the pill, the terminal row and the Escape hint read.
@@ -229,17 +229,26 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return this.adapter?.fallbackReason
 	}
 
+	private screenSignalOff(): boolean {
+		const option = this.options.screenSignal
+		try {
+			return (typeof option === 'function' ? option() : option) === false
+		} catch {
+			return false
+		}
+	}
+
 	/** The run's state to the glow and to whoever listens (the pill, the terminal row). */
 	private followRun(state: RunState, reason?: RunEndReason): void {
-		const signal =
-			this.options.screenSignal === false ||
-			screenSignalDisabledByEnv(this.options.env ?? process.env)
-				? undefined
-				: (typeof this.options.presence === 'object' ? this.options.presence : this.presence)
-						?.screenSignal
+		const signal = (
+			typeof this.options.presence === 'object' ? this.options.presence : this.presence
+		)?.screenSignal
+		const wanted =
+			!this.screenSignalOff() && !screenSignalDisabledByEnv(this.options.env ?? process.env)
 		try {
+			// A glow that is up comes down with the run even when the setting went off meanwhile.
 			if (state === 'idle') signal?.off()
-			else signal?.on(state === 'waiting')
+			else if (wanted) signal?.on(state === 'waiting')
 		} catch {
 			// A signal that cannot be shown never fails the work.
 		}
