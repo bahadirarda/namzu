@@ -34,7 +34,6 @@ export function SubagentPane({
 	choices,
 	activeChild,
 	onChoose,
-	now = Date.now,
 }: {
 	title: string
 	read: (cursor?: number) => Promise<AgentTranscriptPage>
@@ -47,17 +46,14 @@ export function SubagentPane({
 	choices?: readonly SubagentChoice[]
 	activeChild?: string
 	onChoose?: (child: string) => void
-	now?: () => number
 }) {
 	const [pages, setPages] = useState<Map<number, AgentTranscriptPage>>(() => new Map())
 	const [error, setError] = useState(false)
 	const [cursor, setCursor] = useState(0)
 	const [queued, setQueued] = useState<{ text: string; seen: number }[]>([])
-	const [clock, setClock] = useState(() => now())
 	const [refreshKey, setRefreshKey] = useState(0)
 	const first = pages.get(0)
 	const last = pages.get(cursor)
-	const running = first?.running === true || last?.running === true
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a send asks for one more read at once.
 	useEffect(() => {
@@ -91,12 +87,6 @@ export function SubagentPane({
 			clearTimeout(timer)
 		}
 	}, [cursor, read, refreshKey])
-
-	useEffect(() => {
-		if (!running) return
-		const timer = setInterval(() => setClock(now()), 1000)
-		return () => clearInterval(timer)
-	}, [running, now])
 
 	// A message is confirmed once the agent's own transcript has one more line that holds it than it
 	// had when the message was sent (the task and earlier lines may hold the same words).
@@ -133,7 +123,6 @@ export function SubagentPane({
 			pages={pages}
 			error={error}
 			queued={queued.map((entry) => entry.text)}
-			clock={clock}
 			cursor={cursor}
 			setCursor={setCursor}
 			canSend={Boolean(send)}
@@ -197,7 +186,6 @@ export function SubagentPaneView({
 	pages,
 	error,
 	queued,
-	clock,
 	cursor,
 	setCursor,
 	canSend,
@@ -214,7 +202,6 @@ export function SubagentPaneView({
 	pages: ReadonlyMap<number, AgentTranscriptPage>
 	error: boolean
 	queued: readonly string[]
-	clock: number
 	cursor: number
 	setCursor: (cursor: number) => void
 	canSend: boolean
@@ -233,18 +220,8 @@ export function SubagentPaneView({
 	const running = first?.running === true || last?.running === true
 	const state = composerState(first, { supported: canSend })
 	const stats = first?.stats
-	// While it works the time ticks: the runs it finished before plus the one in progress, so a
-	// continued agent does not count the time it sat idle.
-	const runStart = first?.runStartedAt ?? first?.startedAt
-	const shownStats = stats
-		? {
-				...stats,
-				durationMs:
-					running && runStart !== undefined
-						? (first?.activeBeforeMs ?? 0) + Math.max(0, clock - runStart)
-						: stats.durationMs,
-			}
-		: undefined
+	// The totals belong to a finished agent; while it works the working line is enough.
+	const shownStats = running ? undefined : stats
 	const stopped = first ? stoppedLabel(first) : undefined
 	const others = choices && choices.length > 1 ? choices : undefined
 

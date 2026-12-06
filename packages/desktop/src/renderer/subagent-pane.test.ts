@@ -24,7 +24,6 @@ const render = (
 			pages: new Map(value ? [[0, value]] : []),
 			error: false,
 			queued: options.queued ?? [],
-			clock: 0,
 			cursor: 0,
 			setCursor: () => {},
 			canSend: options.canSend ?? true,
@@ -57,6 +56,8 @@ it('shows the header buttons, the task, the model and the footer of a finished a
 it('offers the message box while the agent works and not for a stopped or saved one', () => {
 	const working = page({ running: true, status: 'working', startedAt: 0 })
 	expect(render(working)).toContain('placeholder="Message this agent"')
+	// The totals wait for the agent to finish.
+	expect(render(working)).not.toContain('tool calls')
 	expect(render(working, { canSend: false })).not.toContain('Message this agent')
 	expect(render({ ...working, stoppedBy: 'user' })).not.toContain('Message this agent')
 	expect(render({ ...working, replayed: true })).not.toContain('Message this agent')
