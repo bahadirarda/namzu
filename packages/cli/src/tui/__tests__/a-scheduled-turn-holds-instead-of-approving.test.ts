@@ -181,11 +181,15 @@ describe('answering a parked scheduled turn', () => {
 		// The send floor first, then the session rules, then the one rule that consults the session's remembered allows.
 		expect(call.authorizationGate.rules[0]).toMatchObject({ type: 'predicate' })
 		expect(call.authorizationGate.rules.slice(1, 1 + sessionRules.length)).toEqual(sessionRules)
-		expect(call.authorizationGate.rules.at(-2)).toMatchObject({ type: 'predicate' })
-		// Last of all, search keeps running unasked; a page fetch is not covered.
-		expect(call.authorizationGate.rules.at(-1)).toEqual({
+		expect(call.authorizationGate.rules.at(-3)).toMatchObject({ type: 'predicate' })
+		// Last of all, search and loading a skill keep running unasked; a page fetch is not covered.
+		expect(call.authorizationGate.rules.at(-2)).toEqual({
 			type: 'allow_by_name',
 			toolNames: ['web_search'],
+		})
+		expect(call.authorizationGate.rules.at(-1)).toEqual({
+			type: 'allow_by_name',
+			toolNames: ['skill'],
 		})
 		expect(decisions).toEqual(['approve_tools'])
 	})
@@ -226,6 +230,7 @@ describe('answering a parked scheduled turn', () => {
 			}),
 			...jobRules,
 			{ type: 'allow_by_name', toolNames: ['web_search'] },
+			{ type: 'allow_by_name', toolNames: ['skill'] },
 		])
 		expect(asked).toHaveLength(1)
 		expect(decisions).toEqual(['reject_tools'])
