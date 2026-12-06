@@ -161,7 +161,9 @@ describe('Zen output limits at the native HTTP boundary', () => {
 			const transport = vi.fn()
 			vi.stubGlobal('fetch', transport)
 			await expect(
-				collectChatCompletion(new ZenProvider().chatStream(request('space-bunny-free', maxTokens))),
+				collectChatCompletion(
+					new ZenProvider({ apiKey: 'fixture' }).chatStream(request('space-bunny-free', maxTokens)),
+				),
 			).rejects.toMatchObject({ kind: 'bad_request' })
 			expect(transport).not.toHaveBeenCalled()
 		},
