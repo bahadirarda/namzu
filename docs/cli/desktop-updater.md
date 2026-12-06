@@ -25,6 +25,9 @@ number, or one that is not newer than the running app, is never staged and insta
 stage mode is numbered higher. A failed update step now logs its step and a fixed code (an updater
 code, an HTTP status or a network error name), never the message.
 
+The versioned layout that replaces the swap (new folder, pointer file, no rename of anything in use) has
+its own commands in the same helper: see [the layout commands](desktop-updater-layout.md).
+
 The helper is two crates in the Rust workspace:
 
 | Crate | What it holds |
@@ -147,6 +150,7 @@ namzu-updater --install <dir> --staged <dir> --version <v> --pid <n> --log <file
 namzu-updater --selftest                      prints namzu-updater/<n> and accepts <min>-<max>
 namzu-updater --gc <install> --version <v>    removes the leftovers
 namzu-updater --recover <install> [--user-data <dir>]
+namzu-updater --stage | --health | --prepare | --cleanup | --update-launcher | --capabilities   the versioned layout, see desktop-updater-layout.md
 ```
 
 Exit codes: 0 done, or not applied with its line left; 1 rolled back; 2 left for the installer; 3 another

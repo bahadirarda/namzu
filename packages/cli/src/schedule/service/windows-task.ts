@@ -17,6 +17,8 @@
  * match its declaration.
  */
 
+import { existsSync } from 'node:fs'
+import { win32 } from 'node:path'
 import { EXIT_STOP_REQUESTED } from '../daemon/exit.js'
 import { windowsArgument, xmlText } from './quote.js'
 import type { ServiceProgram } from './systemd.js'
@@ -41,10 +43,48 @@ export const SCHEDULE_DAEMON_FLAG = '--schedule-daemon'
 /** Names the packaged CLI entry the launcher starts, so an updated engine is not guessed at. */
 export const SCHEDULE_DAEMON_CLI_FLAG = '--cli'
 
+// A version folder is `app-` and a version that starts with a number (`app-0.8.47`); a folder
+// someone named `app-tools` is not one, or a task in it would be registered again at every start.
+const APP_FOLDER = /^app-\d+(\.\d+)*([-+._][A-Za-z0-9._+-]*)?$/i
+
+/**
+ * The stable launcher of a versioned Desktop install (docs/cli/desktop-launcher.md) for a path
+ * inside it: `<root>\\app-<version>\\Namzu-app.exe` or `<root>\\Namzu.exe` itself, when `<root>`
+ * holds `current.json` and `Namzu.exe`. Anything else (a flat install, a CLI install, a copy
+ * somewhere else) answers undefined. The path is read as a Windows path whatever host runs this.
+ */
+export function versionedLauncher(
+	exe: string,
+	exists: (path: string) => boolean = existsSync,
+): string | undefined {
+	if (!win32.isAbsolute(exe)) return undefined
+	const name = win32.basename(exe).toLowerCase()
+	let root: string
+	if (name === 'namzu-app.exe') {
+		const folder = win32.dirname(exe)
+		if (!APP_FOLDER.test(win32.basename(folder))) return undefined
+		root = win32.dirname(folder)
+	} else if (name === 'namzu.exe') root = win32.dirname(exe)
+	else return undefined
+	const launcher = win32.join(root, 'Namzu.exe')
+	return exists(win32.join(root, 'current.json')) && exists(launcher) ? launcher : undefined
+}
+
+/** True for a path inside an `app-<version>` folder: a place a cleanup removes. */
+function insideVersionFolder(path: string): boolean {
+	return win32
+		.normalize(path)
+		.split('\\')
+		.some((part) => APP_FOLDER.test(part))
+}
+
 /**
  * Launch the scheduler with the same runtime mode as the CLI that registered it.
  *
- * - A Desktop install (`electron`): the app's own executable with the launcher switch. It starts
+ * - A Desktop install in the versioned layout (`electron`): the launcher `Namzu.exe` with the
+ *   switch and the home, nothing from an `app-<version>` folder; the launcher passes the switch to
+ *   the current version's app, attached.
+ * - A Desktop install (`electron`) in the flat layout: the app's own executable with the launcher switch. It starts
  *   itself as a plain Node (ELECTRON_RUN_AS_NODE) on the CLI entry and waits for it.
  * - A CLI install: the Node that runs the CLI, behind `conhost.exe --headless` so a console program
  *   gets no window. No PowerShell and no encoded command in either form.
@@ -53,8 +93,15 @@ export function windowsTaskAction(
 	root: string,
 	program: ServiceProgram,
 	electron: boolean,
+	exists: (path: string) => boolean = existsSync,
 ): Pick<TaskDefinition, 'command' | 'args'> {
 	if (electron) {
+		// A versioned install: the task names the stable launcher and no path inside an
+		// `app-<version>` folder, so it survives every update and every cleanup. The launcher runs
+		// the CURRENT version's app, which finds its own CLI when it starts (no --cli).
+		const launcher = versionedLauncher(program.node, exists)
+		if (launcher !== undefined)
+			return { command: launcher, args: [SCHEDULE_DAEMON_FLAG, '--home', program.namzuHome] }
 		return {
 			command: program.node,
 			args: [
@@ -92,6 +139,40 @@ export function isPowerShellTaskAction(xml: string): boolean {
 	return (
 		/(^|[\\/])(powershell|pwsh)(\.exe)?\s*$/i.test(command.trim()) && /-EncodedCommand/i.test(args)
 	)
+}
+
+/** What a registered task's `<Exec>` names. */
+export function parseTaskAction(xml: string): { command: string; args: string } {
+	const exec = /<Exec>([\s\S]*?)<\/Exec>/i.exec(xml)?.[1] ?? ''
+	const unxml = (t: string) =>
+		t
+			.replaceAll('&lt;', '<')
+			.replaceAll('&gt;', '>')
+			.replaceAll('&quot;', '"')
+			.replaceAll('&apos;', "'")
+			.replaceAll('&amp;', '&')
+	return {
+		command: unxml(/<Command>([\s\S]*?)<\/Command>/i.exec(exec)?.[1] ?? '').trim(),
+		args: unxml(/<Arguments>([\s\S]*?)<\/Arguments>/i.exec(exec)?.[1] ?? ''),
+	}
+}
+
+/**
+ * True when a registered task (`schtasks /Query /XML` output) starts a program inside an
+ * `app-<version>` folder, or names one with `--cli`: after a cleanup removes that version it can no
+ * longer start. Such a task is registered again with the stable launcher. Returns the program the
+ * task named, so the new action can be built from it.
+ */
+export function versionFolderTaskProgram(xml: string): string | undefined {
+	const { command, args } = parseTaskAction(xml)
+	if (command === '') return undefined
+	if (insideVersionFolder(command)) return command
+	// Already the launcher but still naming a CLI in a version folder.
+	const cli = /--cli\s+("([^"]*)"|\S+)/i.exec(args)
+	const cliPath = cli?.[2] ?? cli?.[1]
+	if (cliPath !== undefined && insideVersionFolder(cliPath) && /--schedule-daemon/.test(args))
+		return command
+	return undefined
 }
 
 export function taskXml(task: TaskDefinition): string {

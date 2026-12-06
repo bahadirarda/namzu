@@ -1,0 +1,481 @@
+{
+  "about": "What cleanup::plan removes, by exact name. A delete entry is `app-<ver>` or a file in the root, `staging/<name>`, `failed/<name>` or `../<name>` for a name beside the root (what the old swap layout left). Nothing is removed unless current.state is ok.",
+  "cases": [
+    {
+      "name": "only the two kept versions",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": []
+    },
+    {
+      "name": "an older version goes",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1",
+          "app-0.9.0",
+          "app-0.8.47"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": [
+        "app-0.9.0",
+        "app-0.8.47"
+      ]
+    },
+    {
+      "name": "case does not matter for what is kept",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "APP-0.9.2",
+          "App-0.9.1"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": []
+    },
+    {
+      "name": "nothing goes while the version is on trial",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "trial"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1",
+          "app-0.9.0"
+        ],
+        "staging": [],
+        "failed": [
+          "0.9.3"
+        ],
+        "beside": []
+      },
+      "delete": []
+    },
+    {
+      "name": "nothing goes after a rolled-back switch",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "failed"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.0"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": []
+    },
+    {
+      "name": "no previous: only the current stays",
+      "current": {
+        "current": "0.9.2",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": [
+        "app-0.9.1"
+      ]
+    },
+    {
+      "name": "the failed folder is emptied",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1"
+        ],
+        "staging": [],
+        "failed": [
+          "0.9.3",
+          "0.9.3-2"
+        ],
+        "beside": []
+      },
+      "delete": [
+        "failed/0.9.3",
+        "failed/0.9.3-2"
+      ]
+    },
+    {
+      "name": "staging: what is not newer goes, a newer stage stays",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1"
+        ],
+        "staging": [
+          "0.9.1.partial",
+          "0.9.2.partial",
+          "0.9.2.selfcheck",
+          "0.9.3.partial",
+          "0.9.3.zip.partial",
+          "0.9.1.zip",
+          "junk",
+          ""
+        ],
+        "failed": [],
+        "beside": []
+      },
+      "delete": [
+        "staging/0.9.1.partial",
+        "staging/0.9.2.partial",
+        "staging/0.9.2.selfcheck",
+        "staging/0.9.1.zip",
+        "staging/junk"
+      ]
+    },
+    {
+      "name": "a replaced launcher and a stray pointer temp go",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1",
+          "Namzu.exe.old-1",
+          "Namzu.exe.old-2",
+          "Namzu.exe.next",
+          "current.json.tmp",
+          "Namzu.exe.new"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": [
+        "Namzu.exe.old-1",
+        "Namzu.exe.old-2",
+        "Namzu.exe.next",
+        "current.json.tmp"
+      ]
+    },
+    {
+      "name": "what the old swap layout left beside the root goes",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": [
+          "Namzu",
+          "Namzu.old-0.8.40",
+          "Namzu.failed-0.8.41",
+          "Namzu.staging",
+          "Namzu.update-0.8.42",
+          "Namzu.update-0.9.9",
+          "Namzu.swap-state.json",
+          "Other",
+          "Other.old-1"
+        ]
+      },
+      "delete": [
+        "../Namzu.old-0.8.40",
+        "../Namzu.failed-0.8.41",
+        "../Namzu.staging",
+        "../Namzu.update-0.8.42",
+        "../Namzu.swap-state.json"
+      ]
+    },
+    {
+      "name": "the folder the swap moved aside stays until it has become the previous version",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": [
+          "Namzu.old-0.9.1",
+          "Namzu.old-0.9.0"
+        ]
+      },
+      "delete": [
+        "../Namzu.old-0.9.0"
+      ]
+    },
+    {
+      "name": "once app-<previous> exists the moved-aside folder goes",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": [
+          "Namzu.old-0.9.1"
+        ]
+      },
+      "delete": [
+        "../Namzu.old-0.9.1"
+      ]
+    },
+    {
+      "name": "names that are not plain names are never touched",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1",
+          "app-a/b",
+          "app-c:d"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": []
+    },
+    {
+      "name": "a root with a Turkish name",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu Şule",
+        "root": [
+          "Namzu.exe",
+          "namzu-updater.exe",
+          "current.json",
+          "logs",
+          "staging",
+          "failed",
+          "app-0.9.2",
+          "app-0.9.1",
+          "app-0.9.0"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": [
+          "Namzu Şule.old-0.8.1"
+        ]
+      },
+      "delete": [
+        "app-0.9.0",
+        "../Namzu Şule.old-0.8.1"
+      ]
+    },
+    {
+      "name": "a staged newer version waits for its restart",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok"
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "current.json",
+          "app-0.9.2",
+          "app-0.9.1",
+          "app-0.9.3"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": []
+    },
+    {
+      "name": "a newer version that failed goes",
+      "current": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "ok",
+        "failed": [
+          {
+            "version": "0.9.3",
+            "reason": "exited-early",
+            "at": 1
+          }
+        ]
+      },
+      "listing": {
+        "rootName": "Namzu",
+        "root": [
+          "Namzu.exe",
+          "current.json",
+          "app-0.9.2",
+          "app-0.9.1",
+          "app-0.9.3",
+          "app-0.9.4"
+        ],
+        "staging": [],
+        "failed": [],
+        "beside": []
+      },
+      "delete": [
+        "app-0.9.3"
+      ]
+    }
+  ]
+}

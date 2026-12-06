@@ -125,3 +125,57 @@ pub fn record_version(install: &str, version: &str) -> bool {
     unsafe { RegCloseKey(root) };
     done
 }
+
+/// The DisplayVersion of the entry whose uninstaller lives in `install`.
+pub fn installed_version(install: &str) -> Option<String> {
+    let root = open(HKEY_CURRENT_USER, UNINSTALL, KEY_READ)?;
+    let mut found = None;
+    let mut index = 0u32;
+    loop {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: `name` holds `len` wide characters.
+        let status = unsafe {
+            RegEnumKeyExW(
+                root,
+                index,
+                name.as_mut_ptr(),
+                &mut len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut::<FILETIME>(),
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS || status != ERROR_SUCCESS {
+            break;
+        }
+        index += 1;
+        let sub = format!(
+            "{UNINSTALL}\\{}",
+            String::from_utf16_lossy(&name[..len as usize])
+        );
+        let Some(key) = open(HKEY_CURRENT_USER, &sub, KEY_READ) else {
+            continue;
+        };
+        let ours = read_string(key, "UninstallString")
+            .map(|s| {
+                is_within(
+                    install,
+                    s.trim_matches('"').split("\" ").next().unwrap_or(""),
+                )
+            })
+            .unwrap_or(false);
+        if ours {
+            found = read_string(key, "DisplayVersion");
+        }
+        // SAFETY: the key was opened above.
+        unsafe { RegCloseKey(key) };
+        if ours {
+            break;
+        }
+    }
+    // SAFETY: the root key was opened above.
+    unsafe { RegCloseKey(root) };
+    found
+}

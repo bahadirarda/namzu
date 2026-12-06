@@ -145,12 +145,12 @@ jobs:
 
       - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
 
-      - name: Build and test the swap helper
+      - name: Build and test the swap helper and the launcher
         shell: pwsh
         run: |
-          cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater -p namzu-launcher
           if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
-          cargo test --locked --target x86_64-pc-windows-msvc -p namzu-updater-core -p namzu-updater
+          cargo test --locked --target x86_64-pc-windows-msvc -p namzu-updater-core -p namzu-updater -p namzu-launcher-core -p namzu-launcher
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
           $exe = 'target\x86_64-pc-windows-msvc\release\namzu-updater.exe'
           $said = ((& $exe --selftest | Out-String) -split "`n")[0].Trim()
@@ -159,7 +159,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: namzu-updater
-          path: target/x86_64-pc-windows-msvc/release/namzu-updater.exe
+          path: |
+            target/x86_64-pc-windows-msvc/release/namzu-updater.exe
+            target/x86_64-pc-windows-msvc/release/namzu-launcher.exe
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -265,6 +267,8 @@ jobs:
           # The Windows helper is built on this runner too (below), so the Rust workspace comes along.
           sparse-checkout: |
             packages/desktop/scripts/check-pal-image.mjs
+            packages/desktop/scripts/pack-layout.mjs
+            packages/desktop/scripts/zip-writer.mjs
             Cargo.toml
             Cargo.lock
             rust-toolchain.toml
@@ -281,6 +285,11 @@ jobs:
           name: desktop-stage
           path: ${{ runner.temp }}
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: namzu-updater
+          path: ${{ runner.temp }}/updater-build
+
       - name: Unpack the staged project and install electron-builder
         shell: pwsh
         run: |
@@ -289,7 +298,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\tools" | Out-Null
           Push-Location "$env:RUNNER_TEMP\tools"
-          npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@$env:ELECTRON_BUILDER_VERSION"
+          npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@$env:ELECTRON_BUILDER_VERSION" rcedit@4.0.1
           if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
           Pop-Location
           # The staged update needs two hooks in electron-builder's NSIS template (build/installer.nsh).
@@ -317,11 +326,44 @@ jobs:
           Copy-Item -LiteralPath $exe -Destination "$target\namzu-native.exe"
           if ((Get-Item "$target\namzu-native.exe").Length -eq 0) { throw 'the helper is empty' }
 
-      - name: Build the NSIS installer (unsigned, never published by electron-builder)
+      # The app is packed once, as a folder (afterPack, icons, fuses as before). pack-layout.mjs then
+      # builds the versioned layout around it: the launcher as Namzu.exe, the Electron program as
+      # app-<version>\Namzu-app.exe, current.json, the per-file manifest and the archive the
+      # background update downloads. The installer packs that layout, not the bare folder.
+      - name: Pack the app folder (unsigned, never published by electron-builder)
         shell: pwsh
         working-directory: ${{ runner.temp }}/stage
         run: |
-          node "$env:RUNNER_TEMP\tools\node_modules\electron-builder\cli.js" --win nsis --x64 --publish never --config electron-builder.yml "--config.electronVersion=$env:ELECTRON"
+          node "$env:RUNNER_TEMP\tools\node_modules\electron-builder\cli.js" --win dir --x64 --publish never --config electron-builder.yml "--config.electronVersion=$env:ELECTRON"
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+          if (-not (Test-Path 'out\win-unpacked\Namzu.exe')) { throw 'out\win-unpacked\Namzu.exe is missing' }
+
+      # The launcher carries the product's icon and names, so shortcuts and the taskbar show Namzu.
+      - name: Give the launcher the app icon and names
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tools
+        run: |
+          $launcher = "$env:RUNNER_TEMP\updater-build\namzu-launcher.exe"
+          if (-not (Test-Path $launcher)) { throw "missing $launcher" }
+          node -e "const rcedit=require('rcedit');rcedit(process.argv[1],{icon:process.argv[2],'version-string':{ProductName:'Namzu',FileDescription:'Namzu',CompanyName:'Namzu Contributors',OriginalFilename:'Namzu.exe',InternalName:'Namzu'},'file-version':process.argv[3],'product-version':process.argv[3]}).catch(e=>{console.error(e);process.exit(1)})" $launcher "$env:RUNNER_TEMP\stage\build\icon.ico" $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'rcedit failed' }
+
+      - name: Build the layout and the app archive
+        shell: pwsh
+        run: |
+          node packages\desktop\scripts\pack-layout.mjs `
+            --unpacked "$env:RUNNER_TEMP\stage\out\win-unpacked" `
+            --launcher "$env:RUNNER_TEMP\updater-build\namzu-launcher.exe" `
+            --version $env:VERSION `
+            --out "$env:RUNNER_TEMP\layout"
+          if ($LASTEXITCODE -ne 0) { throw 'pack-layout failed' }
+          Get-ChildItem "$env:RUNNER_TEMP\layout"
+
+      - name: Build the NSIS installer around the layout (unsigned, never published by electron-builder)
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/stage
+        run: |
+          node "$env:RUNNER_TEMP\tools\node_modules\electron-builder\cli.js" --win nsis --x64 --publish never --prepackaged "$env:RUNNER_TEMP\layout\root" --config electron-builder.yml "--config.electronVersion=$env:ELECTRON"
           if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
           Get-ChildItem out
           foreach ($f in "Namzu-Setup-$env:VERSION.exe", "Namzu-Setup-$env:VERSION.exe.blockmap", 'latest.yml') {
@@ -346,6 +388,17 @@ jobs:
             ${{ runner.temp }}/stage/out/Namzu-Setup-${{ needs.stage.outputs.version }}.exe.blockmap
             ${{ runner.temp }}/stage/out/latest.yml
           # A dry run keeps the installer long enough to install it by hand.
+          retention-days: ${{ inputs.dry_run && 7 || 1 }}
+          if-no-files-found: error
+
+      # The files the layout's own updater reads: the app archive, latest.json naming it, and checksums.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-layout
+          path: |
+            ${{ runner.temp }}/layout/Namzu-app-${{ needs.stage.outputs.version }}.zip
+            ${{ runner.temp }}/layout/latest.json
+            ${{ runner.temp }}/layout/SHA256SUMS
           retention-days: ${{ inputs.dry_run && 7 || 1 }}
           if-no-files-found: error
 
@@ -433,6 +486,33 @@ jobs:
           name: pal-computer-image
           path: pal-computer
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: desktop-layout
+          path: layout
+
+      # latest.json is what the layout's updater trusts: it must name exactly this archive.
+      - name: The layout feed names exactly this archive
+        working-directory: layout
+        run: |
+          node --input-type=module -e "
+            import { createHash } from 'node:crypto'
+            import { readFileSync, readdirSync } from 'node:fs'
+            const v = process.env.VERSION
+            const name = 'Namzu-app-' + v + '.zip'
+            const feed = JSON.parse(readFileSync('latest.json', 'utf8'))
+            const bytes = readFileSync(name)
+            const fail = (m) => { console.error(m); process.exit(1) }
+            if (feed.schema !== 1) fail('latest.json schema is ' + feed.schema)
+            if (feed.version !== v) fail('latest.json version is ' + feed.version + ', expected ' + v)
+            if (feed.archive.name !== name) fail('latest.json archive is ' + feed.archive.name)
+            if (feed.archive.size !== bytes.length) fail('latest.json size does not match ' + name)
+            if (feed.archive.sha512 !== createHash('sha512').update(bytes).digest('hex')) fail('latest.json sha512 does not match ' + name)
+            if (!/^[0-9a-f]{64}\$/.test(feed.manifestDigest)) fail('latest.json manifestDigest is not a SHA-256')
+            const files = readdirSync('.').sort().join(',')
+            if (files !== ['SHA256SUMS', 'latest.json', name].sort().join(',')) fail('unexpected files: ' + files)
+          "
+
       # latest.yml is what every install trusts, and its sha512 is the only integrity check, so the
       # files are proven to agree before anything is uploaded.
       - name: The feed file names exactly this installer
@@ -516,11 +596,17 @@ jobs:
 
       # The installer and its blockmap go first and latest.yml last, so the feed never names a file
       # that is not there yet. Older blockmaps stay on the release for differential updates.
-      - name: Upload the installer, then the feed file
-        working-directory: installer
+      - name: Upload the archive and the installer, then the feed files
         run: |
-          gh release upload "$FEED_TAG" "Namzu-Setup-$VERSION.exe" "Namzu-Setup-$VERSION.exe.blockmap"
-          gh release upload "$FEED_TAG" --clobber latest.yml
+          # `file#label` only sets a display label: the asset keeps the file's name, so each release
+          # would collide with the one before. The copy carries the version in its real name.
+          cp layout/SHA256SUMS "layout/SHA256SUMS-$VERSION"
+          gh release upload "$FEED_TAG" "layout/Namzu-app-$VERSION.zip" "layout/SHA256SUMS-$VERSION"
+          gh release upload "$FEED_TAG" "installer/Namzu-Setup-$VERSION.exe" "installer/Namzu-Setup-$VERSION.exe.blockmap"
+          # Both feed files last, so neither names a file that is not there yet: latest.json is read by
+          # installs in the versioned layout, latest.yml by installs that still update the old way.
+          gh release upload "$FEED_TAG" --clobber layout/latest.json
+          gh release upload "$FEED_TAG" --clobber installer/latest.yml
 
       - name: Name the release and set its notes
         run: |
@@ -537,6 +623,18 @@ jobs:
                 echo "Removing $old"
                 gh release delete-asset "$FEED_TAG" "Namzu-Setup-$old.exe" --yes
                 gh release delete-asset "$FEED_TAG" "Namzu-Setup-$old.exe.blockmap" --yes || true
+              done
+
+      # The layout's archives follow the installers: this version and the one before it stay (a client
+      # one version behind downloads the newest only, but a download in progress names the older).
+      - name: Remove app archives older than the previous one
+        run: |
+          gh release view "$FEED_TAG" --json assets --jq '.assets[].name' \
+            | sed -n 's/^Namzu-app-\(.*\)\.zip$/\1/p' | sort -V -r | tail -n +3 \
+            | while read -r old; do
+                echo "Removing archive $old"
+                gh release delete-asset "$FEED_TAG" "Namzu-app-$old.zip" --yes
+                gh release delete-asset "$FEED_TAG" "SHA256SUMS-$old" --yes || true
               done
 
       # An installer on the feed names one image archive. The previous installer is kept, so the two

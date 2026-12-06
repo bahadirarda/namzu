@@ -1,0 +1,109 @@
+{
+  "about": "The names of the versioned layout and the shape of current.json. names: each is derived from root and version with the root's own separator. current: Current::from_json; keeps and hasFailed are answers to Current::keeps and has_failed; extra lists unknown fields that must survive a round trip.",
+  "names": [
+    {
+      "root": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu",
+      "version": "0.9.2",
+      "appDir": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu\\app-0.9.2",
+      "partialDir": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu\\staging\\0.9.2.partial",
+      "ready": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu\\app-0.9.2\\.ready",
+      "failedRoot": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu\\failed",
+      "current": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu\\current.json"
+    },
+    {
+      "root": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu",
+      "version": "1.0.0-beta.2",
+      "appDir": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu\\app-1.0.0-beta.2",
+      "partialDir": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu\\staging\\1.0.0-beta.2.partial",
+      "ready": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu\\app-1.0.0-beta.2\\.ready",
+      "failedRoot": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu\\failed",
+      "current": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu\\current.json"
+    },
+    {
+      "root": "/home/ada/.local/Namzu/",
+      "version": "0.9.2",
+      "appDir": "/home/ada/.local/Namzu/app-0.9.2",
+      "partialDir": "/home/ada/.local/Namzu/staging/0.9.2.partial",
+      "ready": "/home/ada/.local/Namzu/app-0.9.2/.ready",
+      "failedRoot": "/home/ada/.local/Namzu/failed",
+      "current": "/home/ada/.local/Namzu/current.json"
+    }
+  ],
+  "current": [
+    {
+      "name": "the shape the design writes",
+      "text": {
+        "current": "0.9.2",
+        "previous": "0.9.1",
+        "state": "trial",
+        "trialSince": 1765000000,
+        "failed": [
+          {
+            "version": "0.9.0",
+            "reason": "crash-before-good"
+          }
+        ],
+        "launcherVersion": "1"
+      },
+      "ok": true,
+      "keeps": {
+        "0.9.2": true,
+        "0.9.1": true,
+        "0.9.0": false
+      },
+      "hasFailed": {
+        "0.9.0": true,
+        "0.9.2": false
+      }
+    },
+    {
+      "name": "a first install has no previous",
+      "text": {
+        "current": "0.9.2",
+        "state": "ok"
+      },
+      "ok": true,
+      "keeps": {
+        "0.9.2": true,
+        "0.9.1": false
+      },
+      "hasFailed": {}
+    },
+    {
+      "name": "a field this reader does not know is kept",
+      "text": {
+        "current": "0.9.2",
+        "state": "ok",
+        "somethingNew": {
+          "a": [
+            1,
+            2
+          ]
+        }
+      },
+      "ok": true,
+      "keeps": {
+        "0.9.2": true
+      },
+      "hasFailed": {},
+      "extra": [
+        "somethingNew"
+      ]
+    },
+    {
+      "name": "a state that is not one of the three",
+      "text": {
+        "current": "0.9.2",
+        "state": "limbo"
+      },
+      "ok": false
+    },
+    {
+      "name": "no current version",
+      "text": {
+        "state": "ok"
+      },
+      "ok": false
+    }
+  ]
+}

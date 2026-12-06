@@ -1,0 +1,35 @@
+{
+"about": "current.json as namzu-launcher-core::current reads and writes it. valid: input is parsed and written again, and the written text, read as JSON, equals canonical (a field a newer writer added is kept; empty lists, zero counts and absent options are left out). invalid: text that must be refused; a version that could name a folder outside the install folder is among them.",
+"valid": [
+  {"name":"the smallest file","input":{"current":"0.8.47","state":"ok"},"canonical":{"current":"0.8.47","state":"ok"}},
+  {"name":"every field","input":{"current":"0.8.47","previous":"0.8.46","state":"trial","trialSince":123,"failed":[{"version":"0.8.45","reason":"exited-early","at":9}],"failures":1,"paused":"0.8.45","launcherVersion":"0.1.0"},"canonical":{"current":"0.8.47","previous":"0.8.46","state":"trial","trialSince":123,"failed":[{"version":"0.8.45","reason":"exited-early","at":9}],"failures":1,"paused":"0.8.45","launcherVersion":"0.1.0"}},
+  {"name":"a recorded normal quit","input":{"current":"0.8.47","previous":"0.8.46","state":"trial","trialSince":5,"quitClean":true},"canonical":{"current":"0.8.47","previous":"0.8.46","state":"trial","trialSince":5,"quitClean":true}},
+  {"name":"a quit flag that is false is left out","input":{"current":"0.8.47","state":"ok","quitClean":false},"canonical":{"current":"0.8.47","state":"ok"}},
+  {"name":"a field of a newer writer is kept","input":{"current":"1.0.0","state":"ok","futureThing":{"a":[1,2]}},"canonical":{"current":"1.0.0","state":"ok","futureThing":{"a":[1,2]}}},
+  {"name":"empty and zero fields are left out","input":{"current":"1.0.0","state":"ok","failed":[],"failures":0},"canonical":{"current":"1.0.0","state":"ok"}},
+  {"name":"a prerelease version","input":{"current":"1.0.0-beta.2+build_5","state":"failed"},"canonical":{"current":"1.0.0-beta.2+build_5","state":"failed"}}
+],
+"invalid": [
+  "",
+  "{",
+  "[]",
+  "null",
+  "{\"current\":\"1.0.0\"}",
+  "{\"state\":\"ok\"}",
+  "{\"current\":\"1.0.0\",\"state\":\"broken\"}",
+  "{\"current\":\"1.0.0\",\"state\":\"OK\"}",
+  "{\"current\":\"\",\"state\":\"ok\"}",
+  "{\"current\":\"..\",\"state\":\"ok\"}",
+  "{\"current\":\"../evil\",\"state\":\"ok\"}",
+  "{\"current\":\"a/b\",\"state\":\"ok\"}",
+  "{\"current\":\"a\\\\b\",\"state\":\"ok\"}",
+  "{\"current\":\"1.0.0 \",\"state\":\"ok\"}",
+  "{\"current\":\"1.0.0\",\"previous\":\"../x\",\"state\":\"ok\"}",
+  "{\"current\":\"1.0.0\",\"previous\":\"1.0.0\",\"state\":\"ok\"}",
+  "{\"current\":\"1.0.0\",\"state\":\"ok\",\"paused\":\"a/b\"}",
+  "{\"current\":\"1.0.0\",\"state\":\"ok\",\"failed\":[{\"version\":\"x/y\",\"reason\":\"r\",\"at\":1}]}",
+  "{\"current\":\"1.0.0\",\"state\":\"ok\",\"failed\":[{\"version\":\"1.0.1\",\"at\":1}]}",
+  "{\"current\":\"1.0.0\",\"state\":\"trial\",\"trialSince\":-1}",
+  "{\"current\":\"1.0.0\",\"state\":\"ok\",\"failures\":-1}"
+]
+}
