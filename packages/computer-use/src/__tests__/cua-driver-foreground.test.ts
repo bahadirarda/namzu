@@ -198,7 +198,8 @@ describe('foreground fallback for window input', () => {
 		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
 		expect(result?.detail).toContain(FOREGROUND_NEVER_TEXT)
 		expect(calls().filter((call) => call.name === 'click')).toHaveLength(1)
-		expect(monitor.calls).toEqual([])
+		// Only the read of the person's input before the background send; no burst, no raise.
+		expect(monitor.calls).toEqual(['state'])
 		expect(fs.files.size).toBe(0)
 		await adapter.dispose()
 	})
