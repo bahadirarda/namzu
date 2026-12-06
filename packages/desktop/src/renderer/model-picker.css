@@ -29,13 +29,48 @@
 	height: 14px;
 }
 .model-picker-trigger-effort {
+	display: inline-flex;
 	flex: none;
+	align-items: center;
 	color: var(--muted-foreground);
+	white-space: pre;
 }
-/* A narrow composer keeps the model name and leaves effort to the accessible name. */
-@container composer-surface (max-width: 420px) {
-	.model-picker-trigger-effort {
+.model-picker-level-short,
+.model-picker-hypermode-icon {
+	display: none;
+}
+.model-picker-hypermode-icon {
+	width: 12px;
+	height: 12px;
+}
+/* The trigger never runs past the box: its own box clips, and the name inside gives way first. */
+.model-picker-trigger {
+	min-width: 0;
+	overflow: hidden;
+}
+/* A narrow row gives up its words in steps, measured on the row itself (so a split pane counts too):
+   the effort level shortens, then the Hypermode word becomes its small icon (the word stays in the
+   tooltip and in the accessible name), and last the model's own name is cut with an ellipsis. */
+@container composer-row (max-width: 640px) {
+	.model-picker-level-full {
 		display: none;
+	}
+	.model-picker-level-short {
+		display: inline;
+	}
+}
+@container composer-row (max-width: 560px) {
+	.model-picker-hypermode-text {
+		display: none;
+	}
+	.model-picker-hypermode-icon {
+		display: inline-block;
+	}
+	.model-picker-trigger-dot {
+		display: none;
+	}
+	.model-picker-trigger-level {
+		margin-inline-end: 4px;
 	}
 }
 /* One width per engine for both views, so switching between them only changes the height. */
