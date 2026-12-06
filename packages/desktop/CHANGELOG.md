@@ -1,5 +1,21 @@
 # @namzu/desktop
 
+## 0.8.41
+
+### Patch Changes
+
+- 561dda0: `ask_user_question` can ask an open or numeric question: a question takes `kind` (`choice` by default, `text` or `number`), `placeholder` for text, `min`, `max`, `step`, `defaultValue` and `unit` for number, a `description` helper line, and the call takes an optional `title`. Options are required only for a choice; a field on the wrong kind is refused with the shape it expects. Nothing changes for existing calls. A host that draws questions should show `UserQuestionItem.kind` (absent means choice) and send the typed text back in `freeText`; the terminal, Desktop and AG-UI already do.
+- d30a9f1: The question card is tighter: a muted header, a bold question with the pager and a close, compact rows with number boxes and thin dividers, and a last row for your own words with Skip.
+- 58c02a3: Settings is regrouped by what a row does. The Agent page is gone: "Your Namzu" holds instructions, memory, replies and what Namzu learns, and "Capabilities" holds web and browser, computer use, helpers, goals, guardrails, long conversations and the network. Tools is split between Capabilities and Extensions, Telemetry moved into Privacy, Updates and Speech into Desktop app, the global shortcuts into Keyboard and the spending limits into Usage. Nothing you saved changes, and links or searches that use the old page names still land on the right rows.
+- 57964da: New conversation goes back to the draft you left in New (its text and attached files) after you visit a past conversation or restart the app, instead of opening another empty conversation and leaving your text behind. Nothing to change on your side.
+- b4f1f50: The Windows task behind background runs no longer starts a hidden, encoded PowerShell, which security software blocks and Windows answered with access denied so no daemon ran. A Desktop install now runs `Namzu.exe --schedule-daemon`, a launcher the app handles before it opens anything; a command-line install uses `conhost.exe --headless`. A task made by an earlier version is registered again in the new form when Namzu starts, with the same name and triggers, and **Repair** uses it too. Nothing to change on your side.
+- e6b5401: The Scheduled tasks page matches the reference layout and gains a Set up manually dialog; the "installed but not answering" line no longer sits on an empty page, and turning on background runs is now checked.
+
+  For callers of the desktop host: `namzu/schedule/create` is new (additive), `namzu/schedule/service` may carry a `reason`, and `namzu/schedule/service/set` accepts `repair: true` with `enabled: true`. Turning the service on now answers `ok: false` (and removes the task it made) when no daemon heartbeat appears within 15 seconds; before, it reported success after the task was only registered. Nothing to change in your code to keep the old calls; expect the refusal where the system will not start the task.
+
+- Updated dependencies [561dda0]
+  - @namzu/sdk@78.4.0
+
 ## 0.8.40
 
 ### Patch Changes
