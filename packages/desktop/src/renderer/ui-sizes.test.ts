@@ -203,14 +203,14 @@ describe('alerts and banners', () => {
 		const banner = sources.find((s) => s.file === 'chat-error-banner.tsx')?.text ?? ''
 		expect(banner).not.toMatch(/font-(medium|semibold|bold)/)
 		expect(banner).not.toMatch(/backdrop-blur/)
-		// The card's own title carries the body size.
+		// The card's own title carries the body size (the 14px interface token; there is no separate body token).
 		expect(
 			css.some(
 				(d) =>
 					d.file === 'harness-picker.css' &&
 					d.selector === '.notice-card-title' &&
 					d.prop === 'font-size' &&
-					d.value.startsWith('var(--text-body'),
+					d.value.startsWith('var(--text-interface)'),
 			),
 		).toBe(true)
 		expect(banner).not.toMatch(/text-(lg|xl|[2-9]xl)/)
