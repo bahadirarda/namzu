@@ -10,7 +10,8 @@
  * reads); the third is process ancestry, read by the sender and by the receiving terminal. Each covers
  * what the others miss.
  *
- * The same floor refuses `namzu mcp approve` and `namzu acp --desktop` (the operator commands that answer
+ * The same floor refuses `namzu schedule say` (the person's voice in a scheduled job, checked by its own
+ * command the same way), and `namzu mcp approve` and `namzu acp --desktop` (the operator commands that answer
  * a consent for whoever starts them), read the same way. Their own session checks (marker and process
  * ancestry) are lost by a process that detaches and clears its environment, so this reading of the line
  * is the layer that still sees it; it is a guard against a model's shell, not a sandbox.
@@ -66,7 +67,7 @@ import {
 
 /** Why the rule refused, in one plain sentence a model can act on. */
 export const SEND_FLOOR_REASON =
-	'a command line a session runs may not run `namzu send`: a message to another session must come from a person at their own terminal, not from a tool or an agent. It holds in every permission mode, so rewording the command will not help'
+	'a command line a session runs may not run `namzu send` or `namzu schedule say`: a message to another session or to a scheduled job must come from a person at their own terminal, not from a tool or an agent. It holds in every permission mode, so rewording the command will not help'
 
 /** Why the rule refused an operator command (`mcp approve`, `acp --desktop`), in one plain sentence. */
 export const OPERATOR_FLOOR_REASON =
@@ -380,7 +381,7 @@ const CLI_THEN_OPERATOR =
 	/(?:^|[^a-z0-9_.-])(?:namzu(?:\.(?:exe|cmd|bat|ps1))?|@namzu\/cli(?:@[a-z0-9._-]+)?|bin\.[cm]?js)(?![a-z0-9_-])[\s\S]{0,400}?(?:(?:^|[^a-z0-9_.-])mcp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|[^a-z0-9_.-])approve(?![a-z0-9_-])|(?:^|[^a-z0-9_.-])acp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|\s)--desktop(?![a-z0-9_-]))/
 
 const CLI_THEN_SEND =
-	/(?:^|[^a-z0-9_.-])(?:namzu(?:\.(?:exe|cmd|bat|ps1))?|@namzu\/cli(?:@[a-z0-9._-]+)?|bin\.[cm]?js)(?![a-z0-9_-])[\s\S]{0,400}?(?:^|[^a-z0-9_.-])send(?![a-z0-9_-])/
+	/(?:^|[^a-z0-9_.-])(?:namzu(?:\.(?:exe|cmd|bat|ps1))?|@namzu\/cli(?:@[a-z0-9._-]+)?|bin\.[cm]?js)(?![a-z0-9_-])[\s\S]{0,400}?(?:(?:^|[^a-z0-9_.-])send(?![a-z0-9_-])|(?:^|[^a-z0-9_.-])schedule(?![a-z0-9_-])[\s\S]{0,400}?(?:^|[^a-z0-9_.-])say(?![a-z0-9_-]))/
 
 function lower(text: string): string {
 	return text.toLowerCase()
@@ -470,6 +471,7 @@ function handsGuardedVerb(rest: readonly ShellWord[]): boolean {
 		if (value === 'send') return true
 		const after = rest[index + 1]
 		if (value === 'mcp') return !after || after.expands || lower(after.value) === 'approve'
+		if (value === 'schedule') return !after || after.expands || lower(after.value) === 'say'
 		if (value === 'acp')
 			return rest
 				.slice(index + 1)
@@ -609,23 +611,49 @@ function runsScriptOperand(words: readonly ShellWord[]): boolean {
 	return !/namzu/i.test(words[at]?.value ?? '')
 }
 
+/**
+ * Whether the arguments ask the CLI for help (`namzu send --help`, `namzu mcp approve -h`): a literal
+ * `--help` or `-h` before any `--`, with nothing ahead of it that expands (a word that might be `--`).
+ * The command registry answers it with the command's help text before the command runs, so nothing is
+ * sent, approved or answered.
+ */
+function asksForHelp(words: readonly ShellWord[]): boolean {
+	for (const word of words) {
+		if (word.expands || word.value === '--') return false
+		if (word.value === '--help' || word.value === '-h') return true
+	}
+	return false
+}
+
+/** The word a subcommand reads as its verb: the first one after it that is not a literal `--` (`namzu mcp -- approve x` runs `approve`). */
+function verbAfter(words: readonly ShellWord[], index: number): ShellWord | undefined {
+	return words.slice(index + 1).find((word) => word.expands || word.value !== '--')
+}
+
 function cliArguments(words: readonly ShellWord[], extraArguments = false): string | null {
+	const help = asksForHelp(words)
 	for (let index = 0; index < words.length; index++) {
 		const word = words[index]
 		if (!word) continue
 		if (word.expands) return DYNAMIC_COMMAND
 		const value = lower(word.value)
 		if (value === '--') continue
-		if (value === 'send') return 'it runs `namzu send`'
+		if (value === 'send') return help ? null : 'it runs `namzu send`'
 		if (value === 'mcp') {
-			const verb = words[index + 1]
+			const verb = verbAfter(words, index)
 			if (verb?.expands || (!verb && extraArguments)) return DYNAMIC_COMMAND
-			return lower(verb?.value ?? '') === 'approve' ? 'it runs `namzu mcp approve`' : null
+			return lower(verb?.value ?? '') === 'approve' && !help ? 'it runs `namzu mcp approve`' : null
+		}
+		if (value === 'schedule') {
+			const verb = verbAfter(words, index)
+			if (verb?.expands || (!verb && extraArguments)) return DYNAMIC_COMMAND
+			return lower(verb?.value ?? '') === 'say' && !help ? 'it runs `namzu schedule say`' : null
 		}
 		if (value === 'acp') {
 			for (const argument of words.slice(index + 1)) {
 				if (argument.expands) return DYNAMIC_COMMAND
-				if (/^--desktop(?:=|$)/.test(lower(argument.value))) return 'it runs `namzu acp --desktop`'
+				if (/^--desktop(?:=|$)/.test(lower(argument.value)))
+					return help ? null : 'it runs `namzu acp --desktop`'
 			}
 			return extraArguments ? DYNAMIC_COMMAND : null
 		}
@@ -726,7 +754,9 @@ function runsOnlyLiteralShellText(words: readonly ShellWord[]): boolean {
 	if (c < 0 || text === undefined) return false
 	const placeholder = replacementIn(words) ?? '{}'
 	if (text.trimStart().startsWith(placeholder)) return false
-	return !/namzu|bin\.[cm]?[jt]s|\bsend\b|\bapprove\b|\bacp\b|\beval\b|\bsh\b|\bbash\b/i.test(text)
+	return !/namzu|bin\.[cm]?[jt]s|\bsend\b|\bschedule\b|\bapprove\b|\bacp\b|\beval\b|\bsh\b|\bbash\b/i.test(
+		text,
+	)
 }
 
 /** Why the parsed program and its arguments can run a person-only command. */
@@ -952,6 +982,9 @@ function argumentsRunOperation(
 	if (at < 0) return null
 	const after = anyOrder ? tokens : tokens.slice(at + 1)
 	if (after.includes('send')) return 'it hands a program the words `namzu send`'
+	const schedule = after.indexOf('schedule')
+	if (schedule >= 0 && after.slice(schedule + 1).includes('say'))
+		return 'it hands a program the words `namzu schedule say`'
 	const mcp = after.indexOf('mcp')
 	if (mcp >= 0 && after.slice(mcp + 1).includes('approve'))
 		return 'it hands a program the words `namzu mcp approve`'
@@ -961,11 +994,44 @@ function argumentsRunOperation(
 	return null
 }
 
+/** Options of `git` before its subcommand that take the next word as their value. */
+const GIT_VALUE_OPTIONS = new Set([
+	'-c',
+	'-C',
+	'--git-dir',
+	'--work-tree',
+	'--namespace',
+	'--super-prefix',
+	'--config-env',
+	'--exec-path',
+])
+
+/**
+ * `git grep -n "namzu send"`: the words after a literal `grep` subcommand are a pattern and paths. Git
+ * does not let an alias shadow one of its own commands, so only the words before the subcommand (`-c
+ * alias.x='!…'`) and a pager (`-O<cmd>`, `--open-files-in-pager=<cmd>`) can name a program.
+ */
+function gitWords(words: readonly ShellWord[]): readonly ShellWord[] {
+	let at = 0
+	while (at < words.length) {
+		const word = words[at]
+		if (!word || word.expands || !word.value.startsWith('-')) break
+		at += GIT_VALUE_OPTIONS.has(word.value) ? 2 : 1
+	}
+	const subcommand = words[at]
+	if (!subcommand || subcommand.expands || subcommand.value !== 'grep') return words
+	return [
+		...words.slice(0, at + 1),
+		...words.slice(at + 1).filter((word) => /^(?:-O|--open-files-in-pager)/.test(word.value)),
+	]
+}
+
 /**
  * The words of a search or a forge command that can name a program. `rg` and `ag` run one only through
  * `--pre` and its kin; every other word is a pattern or a path (`rg -n "namzu send" docs`).
  */
 function handedWords(head: string, words: readonly ShellWord[]): readonly ShellWord[] {
+	if (head === 'git') return gitWords(words)
 	if (head !== 'rg' && head !== 'ag') return words
 	return words.filter(
 		(word, index) =>
@@ -1378,7 +1444,7 @@ function unreadOperation(line: string, decoded?: string): string | null {
 	const variants = [...textVariants(line), ...(decoded === undefined ? [] : [decoded])]
 	if (variants.some((value) => CLI_THEN_OPERATOR.test(value)))
 		return '`mcp approve` or `acp --desktop`'
-	if (variants.some((value) => CLI_THEN_SEND.test(value))) return '`send`'
+	if (variants.some((value) => CLI_THEN_SEND.test(value))) return '`send` or `schedule say`'
 	return null
 }
 
@@ -1441,7 +1507,8 @@ const RUNTIME_SOURCE =
  */
 function takesCommandFromRuntime(code: string): boolean {
 	if (LEAVES_SESSION.test(code)) return true
-	if (/namzu/i.test(code) && /\b(?:send|approve|--desktop|acp)\b/.test(code)) return true
+	if (/namzu/i.test(code) && /\b(?:send|approve|--desktop|acp)\b|\bschedule\W{1,8}say\b/.test(code))
+		return true
 	return RUNTIME_SOURCE.test(code.replace(BENIGN_RUNTIME_USE, ' '))
 }
 
@@ -1516,7 +1583,10 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 			/(?:^|[^a-z0-9_.-])(?:namzu(?:\.(?:exe|cmd|bat|ps1))?|@namzu\/cli|bin\.[cm]?js)(?![a-z0-9_-])/
 		const word = (name: string) => new RegExp(`(?:^|[^a-z0-9_.-])${name}(?![a-z0-9_-])`).test(plain)
 		const operator =
-			word('send') || (word('mcp') && word('approve')) || (word('acp') && /--desktop/.test(plain))
+			word('send') ||
+			(word('schedule') && word('say')) ||
+			(word('mcp') && word('approve')) ||
+			(word('acp') && /--desktop/.test(plain))
 		return unreadOperation(line) || (cli.test(plain) && operator)
 			? 'the command line names a person-only CLI command'
 			: null
