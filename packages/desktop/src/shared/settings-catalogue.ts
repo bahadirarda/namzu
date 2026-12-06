@@ -788,7 +788,6 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'connect',
 			'login',
 			'zen',
-			'free',
 		],
 	},
 

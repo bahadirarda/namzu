@@ -104,25 +104,22 @@ flow(
 	},
 	async (w) => {
 		await openProject(w);
-		// With nothing connected Namzu starts on the free Zen models, so the box is ready at once:
-		// no card, Send is enabled, and one quiet line says what was picked. Nothing is sent here,
-		// so no model is called.
+		// With nothing connected there is no automatic model: the box says so in one place, Send
+		// is visibly disabled and nothing is sent, so no model is called.
 		await expect(
-			w.page.getByRole("heading", { name: "Add an API key or sign in to start" }),
-		).toHaveCount(0);
-		await box(w).fill("make me a small website");
-		const send = w.page.getByRole("button", { name: "Send message" });
-		await expect(send).toBeEnabled({ timeout: T });
-		await expect(send).not.toHaveAttribute("aria-disabled", "true");
-		await expect(
-			w.page.getByText("Using Zen's free models (experimental)."),
+			w.page.getByRole("heading", { name: "Connect a model to start" }),
 		).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Connect a model", exact: true })).toBeVisible();
+		await box(w).fill("make me a small website");
+		await expect(w.page.getByRole("button", { name: "Send message" })).toHaveAttribute(
+			"aria-disabled",
+			"true",
+		);
 		assert.equal(w.model.requests.length, 0, "nothing was sent to a model");
-		await shots(w, "01-free-models-ready");
+		await shots(w, "01-connect-a-model");
 
 		await openModels(w);
 		await expect(w.page.getByText("Not connected").first()).toBeVisible({ timeout: T });
-		await expect(w.page.getByText("Free models, experimental. Zen may refuse them.")).toBeVisible();
 		await shots(w, "02-models-section-before");
 
 		const add = w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true });
@@ -159,7 +156,7 @@ flow(
 		await closeSettings(w);
 		await expect(box(w)).toBeVisible({ timeout: T });
 		await expect(
-			w.page.getByRole("heading", { name: "Add an API key or sign in to start" }),
+			w.page.getByRole("heading", { name: "Connect a model to start" }),
 		).toHaveCount(0, { timeout: T });
 		await sendText(w, "hello there");
 		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
@@ -175,10 +172,10 @@ flow(
 		await expect(w.page.getByText("The saved key was removed.")).toBeVisible({ timeout: T });
 		assert.equal(existsSync(stored), false, "the last key leaves no file behind");
 		await closeSettings(w);
-		// The free models are still there, so the box stays ready.
+		// Nothing is connected again, so the card is back.
 		await expect(
-			w.page.getByRole("heading", { name: "Add an API key or sign in to start" }),
-		).toHaveCount(0, { timeout: T });
+			w.page.getByRole("heading", { name: "Connect a model to start" }),
+		).toBeVisible({ timeout: T });
 	},
 );
 

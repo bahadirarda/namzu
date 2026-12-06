@@ -2,15 +2,23 @@ import { describe, expect, it } from 'vitest'
 import type { ProviderView } from './protocol.js'
 import { readProviderConnections, usableProviders } from './provider-connections.js'
 
-it('counts the keyless Zen free models as usable, as the terminal app does', () => {
+it('does not count the keyless Zen rows of an older engine as usable', () => {
 	const view: ProviderView = {
-		available: [{ id: 'zen', label: 'Zen', defaultModel: 'space-bunny-free', anonymous: true }],
+		available: [{ id: 'zen', label: 'Zen', defaultModel: 'glm-5.3-flash', anonymous: true }],
+		selected: null,
+	}
+	expect(usableProviders(view)).toEqual([])
+})
+
+it('counts a keyed Zen as usable', () => {
+	const view: ProviderView = {
+		available: [{ id: 'zen', label: 'Zen', defaultModel: 'glm-5.3-flash', via: 'key' }],
 		selected: null,
 	}
 	expect(usableProviders(view)).toHaveLength(1)
 })
 
-it('finds nothing usable only when nothing at all is available', () => {
+it('finds nothing usable only when nothing is connected', () => {
 	expect(usableProviders({ available: [], selected: null })).toEqual([])
 })
 

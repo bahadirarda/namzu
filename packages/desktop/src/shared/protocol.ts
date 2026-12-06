@@ -576,9 +576,15 @@ export interface ProviderView {
 		defaultModel: string
 		/** An external engine's installed build; a stored model list is keyed by it. */
 		identity?: string
-		/** Free models with no key: usable, but not a connection a person set up. */
+		/**
+		 * @deprecated Sent only by an engine older than the one that removed the free models; a row
+		 * carrying it is not a connection and is ignored.
+		 */
 		anonymous?: true
-		/** How Namzu found it: a sign-in or key already on this computer, a local server, or the free models. */
+		/**
+		 * How Namzu found it: a sign-in or key already on this computer, or a local server. `free`
+		 * comes only from an older engine and is ignored.
+		 */
 		via?: 'sign-in' | 'key' | 'local' | 'free'
 	}[]
 	/** `automatic`: nothing was saved, so this is what Namzu found and picked by itself. */
@@ -598,15 +604,14 @@ export interface ProviderView {
 	/** Set only on a list kept from the last run: the engine has not answered yet, so no send may use it. */
 	checking?: true
 	/** Set on a live list that no longer has a provider the kept list had: what the person should be told. */
-	dropped?: { id: string; label: string; reason?: string }[]
+	dropped?: { id: string; label: string; reason?: string; freeRemoved?: true }[]
 }
 /** One provider in Settings ▸ Models. Never carries a key. */
 export interface ProviderConnectionView {
 	canSignIn?: boolean
 	id: string
 	label: string
-	/** `free` is the keyless free tier: offered, not a connection. */
-	state: 'connected' | 'free' | 'not-connected' | 'unknown'
+	state: 'connected' | 'not-connected' | 'unknown'
 	how?:
 		| 'environment'
 		| 'saved-key'
@@ -616,7 +621,6 @@ export interface ProviderConnectionView {
 		| 'namzu-sign-in'
 		| 'opencode-key'
 		| 'local'
-		| 'free'
 	/** The environment variable's name that supplied the key; never its value. */
 	envName?: string
 	canSaveKey: boolean
@@ -651,7 +655,7 @@ export interface ModelCatalogueView {
 		default?: true
 		/** The source itself calls this model current (an engine's own alias or default), not an older release. */
 		current?: true
-		/** Zen only: `free` is a stated 0/0 price, `key` a stated non-zero one; absent when no price is published. */
+		/** Sent only by an engine older than the one that removed the free models; no longer drawn as a heading source. */
 		group?: 'free' | 'key'
 		/** Tokens the model's context holds, when its source published a window; absent when unknown. */
 		contextWindow?: number

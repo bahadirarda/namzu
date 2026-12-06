@@ -131,7 +131,7 @@ function composerPermissionMode(mode: ReviewMode | undefined): ComposerPermissio
 }
 
 const PROVIDER_EMPTY_HELP =
-	'Namzu needs an AI service to reply. Add a key for one, or sign in to Claude Code or Codex and Namzu will use that.'
+	'Namzu needs a model to reply. Sign in, or add a key, and it can answer. If you already use Claude Code or Codex here, Namzu will use that sign-in.'
 
 /** The review state in plain words, for the pull request chip's tooltip and name. */
 const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
@@ -477,7 +477,7 @@ export function Composer({
 	const mirrorRef = useRef<HTMLDivElement>(null)
 	const cliMode = !compact && surface?.value === 'cli'
 	const commandsEnabled = !compact && !cliMode && !draftDisabled
-	// Only a computer with nothing to answer with (not even the free models) shows the card.
+	// Only a computer with nothing connected shows the card.
 	const noProvider = !providersLoading && usableProviders(providers).length === 0 && !cliMode
 	// With nothing connected, Enter and the Send button lead to the card that fixes it.
 	const focusConnectCard = () =>
@@ -1594,7 +1594,7 @@ export function Composer({
 													{cliMode
 														? `Open ${cliLabel} in a terminal · Enter`
 														: noProvider
-															? 'Connect an AI service to send'
+															? 'Connect a model to send'
 															: sending
 																? 'Sending'
 																: running
@@ -1686,11 +1686,11 @@ export function Composer({
 					)}
 					{noProvider && (
 						<section className="provider-empty" aria-labelledby="provider-empty-title">
-							<h2 id="provider-empty-title">Add a key or sign in to start</h2>
+							<h2 id="provider-empty-title">Connect a model to start</h2>
 							<p>{PROVIDER_EMPTY_HELP}</p>
 							{onOpenModelSettings ? (
 								<Button id="provider-empty-connect" size="sm" onClick={onOpenModelSettings}>
-									Connect a provider
+									Connect a model
 								</Button>
 							) : (
 								<p>Open Settings, then Models.</p>
