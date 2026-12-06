@@ -85,6 +85,11 @@ export interface ProjectFolderMover {
 	moved(from: string, to: string): void
 	/** Writes the saved project list again, now that a path changed. */
 	saveList(): void
+	/** A note kept while the folder moves, so a crash in the middle can be finished at the next start. */
+	journal?: {
+		begin(entry: { from: string; to: string; name: string }): void
+		end(): void
+	}
 	/** The folder rename itself; tests make it fail here. Defaults to `fs.rename`. */
 	rename?(from: string, to: string): Promise<void>
 }

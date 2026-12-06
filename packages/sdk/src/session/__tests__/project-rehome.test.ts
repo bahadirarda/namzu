@@ -163,6 +163,23 @@ describe('rehomeProject', () => {
 		expect(result).toMatchObject({ status: 'moved', indexRefreshed: false })
 	})
 
+	it('finishes a move that stopped after the directory was renamed', async () => {
+		const { home, oldFolder, newFolder, project } = await setup()
+		await rename(oldFolder, newFolder)
+		// The state a crash leaves: the records are under the new name, project.json still names the old folder.
+		await rename(project.projectDir, join(home, 'projects', slugForCwd(newFolder)))
+		const result = await rehomeProject({ home, from: oldFolder, to: newFolder, syncIndex: noIndex })
+		expect(result).toMatchObject({ status: 'moved', projectId: project.projectId })
+		const dir = join(home, 'projects', slugForCwd(newFolder))
+		const doc = JSON.parse(await readFile(join(dir, 'project.json'), 'utf8'))
+		expect(doc).toMatchObject({ cwd: newFolder, slug: slugForCwd(newFolder) })
+		expect(await readFile(join(dir, 'abc.jsonl'), 'utf8')).toBe('{"line":1}\n')
+		// A second call has nothing left to do.
+		expect(
+			await rehomeProject({ home, from: oldFolder, to: newFolder, syncIndex: noIndex }),
+		).toEqual({ status: 'none' })
+	})
+
 	it('rejects relative paths and an unmoved folder', async () => {
 		const { home, oldFolder } = await setup()
 		await expect(rehomeProject({ home, from: 'a', to: oldFolder })).rejects.toMatchObject({

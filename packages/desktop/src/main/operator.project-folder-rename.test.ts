@@ -17,7 +17,11 @@ afterEach(async () => {
 })
 
 async function setup(
-	options: { rename?: (from: string, to: string) => Promise<void>; saveListFails?: number } = {},
+	options: {
+		rename?: (from: string, to: string) => Promise<void>
+		saveListFails?: number
+		journal?: { begin(entry: { from: string; to: string; name: string }): void; end(): void }
+	} = {},
 ) {
 	const root = tmpRoot('namzu-folder-rename-')
 	directories.push(root)
@@ -56,6 +60,7 @@ async function setup(
 					saved.push(owner.listProjects().map((item) => item.path))
 				},
 				...(options.rename ? { rename: options.rename } : {}),
+				...(options.journal ? { journal: options.journal } : {}),
 			},
 		},
 	)
@@ -182,6 +187,40 @@ describe('renameProjectAndFolder', () => {
 		const listed = env.owner.listProjects()
 		expect(listed).toHaveLength(1)
 		expect(listed[0]).toMatchObject({ id: project.id, path, status: 'ready', name: 'New project' })
+	})
+
+	it('gives two projects renamed to the same name at once two different folders', async () => {
+		const env = await setup()
+		const first = await namzuProject(env, 'New project')
+		const second = await namzuProject(env, 'New project 2')
+		const [a, b] = await Promise.all([
+			env.owner.renameProjectAndFolder(first.project.id, 'Trip'),
+			env.owner.renameProjectAndFolder(second.project.id, 'Trip'),
+		])
+		expect(new Set([a.path, b.path]).size).toBe(2)
+		expect([a.path, b.path].sort()).toEqual([
+			join(env.namzuParent, 'Trip'),
+			join(env.namzuParent, 'Trip 2'),
+		])
+	})
+
+	it('keeps a note of the move while it runs and drops it when it ends', async () => {
+		const begun: Array<{ from: string; to: string; name: string }> = []
+		let ended = 0
+		const env = await setup({
+			journal: {
+				begin: (entry) => {
+					begun.push(entry)
+				},
+				end: () => {
+					ended += 1
+				},
+			},
+		})
+		const { project, path } = await namzuProject(env)
+		await env.owner.renameProjectAndFolder(project.id, 'Trip')
+		expect(begun).toEqual([{ from: path, to: join(env.namzuParent, 'Trip'), name: 'Trip' }])
+		expect(ended).toBe(1)
 	})
 
 	it('does not move a folder with a label-only rename when the name is cleared', async () => {

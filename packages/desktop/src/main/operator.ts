@@ -12,7 +12,7 @@ import {
 	writeFile,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import type {
 	AcpRequestPermissionParams,
 	AcpSessionPromptResult,
@@ -660,8 +660,19 @@ export function hostUnavailableText(reason: string): string {
 /** What a person is told when a project's folder keeps its name. */
 const FOLDER_KEPT_BUSY = 'The folder keeps its name until work in this project finishes.'
 const FOLDER_KEPT_HELD = 'The folder keeps its name because something is using it.'
+const FOLDER_KEPT_SCHEDULED =
+	'The folder keeps its name because a scheduled task works in it. Change the task first.'
 
 /** A step found a reason to leave the folder's name alone; not a failure of the rename. */
+function foldPath(path: string): string {
+	return process.platform === 'win32' || process.platform === 'darwin' ? path.toLowerCase() : path
+}
+function withinFolder(path: string, folder: string): boolean {
+	const a = foldPath(path)
+	const b = foldPath(folder)
+	return a === b || a.startsWith(`${b}${sep}`)
+}
+
 class FolderKept extends Error {
 	constructor(readonly note: string) {
 		super(note)
@@ -808,6 +819,8 @@ export class Operator {
 	private readonly projectStarting = new Map<string, Promise<ProjectView>>()
 	/** Folders a rename just moved: their next connection trusts them, as the creation did. */
 	private readonly trustOnConnect = new Set<string>()
+	/** Folder names a rename is moving a folder to right now (case folded where folders ignore case). */
+	private readonly renamingTargets = new Set<string>()
 	private readonly conversations = new Map<string, Conversation>()
 	private readonly projectDrafts = new Map<
 		string,
@@ -4175,33 +4188,96 @@ export class Operator {
 		const { view } = project
 		const oldPath = view.path
 		if (view.status !== 'ready' || !folders.owns(oldPath)) return labelOnly()
-		const plan = await planFolderRename({
-			path: oldPath,
-			name: trimmed,
-			owned: true,
-			exists: (path) =>
-				stat(path).then(
-					() => true,
-					() => false,
-				),
-			caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
-		})
-		if (plan.kind === 'keep') return labelOnly()
+		// A name is claimed in the same step that finds it free, so two renames running at once
+		// never plan the same folder. The claim is held to the end of the rename.
+		const claimed = new Set<string>()
+		let plan: Awaited<ReturnType<typeof planFolderRename>>
+		try {
+			plan = await planFolderRename({
+				path: oldPath,
+				name: trimmed,
+				owned: true,
+				exists: async (path) => {
+					const key = foldPath(path)
+					if (this.renamingTargets.has(key)) return true
+					const found = await stat(path).then(
+						() => true,
+						() => false,
+					)
+					if (this.renamingTargets.has(key)) return true
+					if (!found) {
+						this.renamingTargets.add(key)
+						claimed.add(key)
+					}
+					return found
+				},
+				caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
+			})
+		} catch (error) {
+			for (const key of claimed) this.renamingTargets.delete(key)
+			throw error
+		}
+		const releaseClaims = () => {
+			for (const key of claimed) this.renamingTargets.delete(key)
+		}
+		if (plan.kind === 'keep') {
+			releaseClaims()
+			return labelOnly()
+		}
+		if (!claimed.has(foldPath(plan.target))) {
+			// The same name in other letters (case only): nobody else can be moving to it.
+			this.renamingTargets.add(foldPath(plan.target))
+			claimed.add(foldPath(plan.target))
+		}
+		// Only the name the plan chose stays claimed.
+		for (const key of [...claimed])
+			if (key !== foldPath(plan.target)) {
+				this.renamingTargets.delete(key)
+				claimed.delete(key)
+			}
+		const release = <T>(value: T): T => {
+			releaseClaims()
+			return value
+		}
+		const kept = (note: string) => {
+			try {
+				return labelOnly(note)
+			} finally {
+				releaseClaims()
+			}
+		}
 		const ofProject = () =>
 			[...this.conversations.values()].filter((item) => item.view.projectId === projectId)
-		const background = this.backgroundWork.snapshot()
-		const busy =
-			projectBusyReason(view.name, ofProject(), this.changingPlugins) !== undefined ||
-			this.restartingProjects.has(projectId) ||
-			this.removingProjects.has(projectId) ||
-			ofProject().some(
-				(item) =>
-					this.archivingConversations.has(item.view.id) ||
-					this.pendingConversationRemovals.has(item.view.id) ||
-					this.hasRunningBackgroundWork(background[item.view.id]),
+		const isBusy = () => {
+			const background = this.backgroundWork.snapshot()
+			return (
+				projectBusyReason(view.name, ofProject(), this.changingPlugins) !== undefined ||
+				this.restartingProjects.has(projectId) ||
+				this.removingProjects.has(projectId) ||
+				ofProject().some(
+					(item) =>
+						this.archivingConversations.has(item.view.id) ||
+						this.pendingConversationRemovals.has(item.view.id) ||
+						this.hasRunningBackgroundWork(background[item.view.id]),
+				)
 			)
-		if (busy) return labelOnly(FOLDER_KEPT_BUSY)
-		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		}
+		if (isBusy()) return kept(FOLDER_KEPT_BUSY)
+		if (this.closing) throw release(new ExpectedHostAnswer('Namzu is closing.'))
+		// A scheduled task keeps the folder's path as written; moving the folder would leave it
+		// pointing at nothing. Where the list cannot be read the move goes ahead.
+		const scheduled = await this.scheduleJobs().catch(() => null)
+		if (
+			scheduled?.jobs.some((job) => job.folder !== undefined && withinFolder(job.folder, oldPath))
+		)
+			return kept(FOLDER_KEPT_SCHEDULED)
+		// A folder that was not trusted (or whose settings changed since) stays untrusted at its
+		// new name: only a trusted one carries its trust along.
+		const wasTrusted =
+			view.trusted === true && (await this.settingsChangedSinceTrust(oldPath)).length === 0
+		if (this.closing) throw release(new ExpectedHostAnswer('Namzu is closing.'))
+		// Nothing may have started in the project while the awaits above ran.
+		if (isBusy()) return kept(FOLDER_KEPT_BUSY)
 
 		const target = plan.target
 		const oldLabel = names.get(oldPath)
@@ -4240,6 +4316,7 @@ export class Operator {
 			{
 				name: 'rename the folder',
 				run: async () => {
+					folders.journal?.begin({ from: oldPath, to: target, name: trimmed })
 					try {
 						await fsRename(oldPath, target)
 					} catch (error) {
@@ -4287,10 +4364,10 @@ export class Operator {
 				name: 'reopen the project',
 				run: async () => {
 					// Namzu made this folder, so making it is the consent that covers its new name.
-					this.trustOnConnect.add(newPath)
+					if (wasTrusted) this.trustOnConnect.add(newPath)
 					try {
 						const reopened = await this.openProject(newPath)
-						if (reopened.status !== 'ready' || !reopened.trusted)
+						if (reopened.status !== 'ready' || (wasTrusted && !reopened.trusted))
 							throw new Error(reopened.error ?? 'The engine did not start.')
 					} catch (error) {
 						await dropReopened()
@@ -4312,6 +4389,14 @@ export class Operator {
 		this.restartingProjects.set(projectId, settled)
 		void (async () => {
 			const result = await runUndoable(steps)
+			// A note is kept only while the folder and its records may disagree.
+			if (result.ok || result.undoFailed.length === 0) {
+				try {
+					folders.journal?.end()
+				} catch (error) {
+					this.diagnostics?.record('ipc_failed', { operation: 'renameProjectJournal', error })
+				}
+			}
 			if (result.ok) return done({ ...view })
 			// Whatever failed, the project is reopened where it was.
 			const current = this.projects.get(projectId)
@@ -4357,6 +4442,7 @@ export class Operator {
 		} finally {
 			if (this.restartingProjects.get(projectId) === settled)
 				this.restartingProjects.delete(projectId)
+			releaseClaims()
 			this.forgetFolderRecordIfMoved(oldPath, projectId)
 		}
 	}

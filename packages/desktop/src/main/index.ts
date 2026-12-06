@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { rehomeProject } from '@namzu/sdk'
 import {
 	net,
 	BrowserWindow,
@@ -154,6 +156,7 @@ import { setFileSortLocale } from './project-files.js'
 import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
+import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
 import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
@@ -883,6 +886,10 @@ const storageLayout = (): StorageLayout => ({
 })
 /** The folders Namzu made for new projects; only these are renamed with their project. */
 const projectOrigins = new ProjectOriginStore(join(app.getPath('userData'), 'project-origins.json'))
+const projectNameStore = new ProjectNameStore(join(app.getPath('userData'), 'project-names.json'))
+const projectRenameJournal = new ProjectRenameJournal(
+	join(app.getPath('userData'), 'project-rename-pending.json'),
+)
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -971,7 +978,7 @@ const operator = new Operator(
 	{
 		autoReconnect: true,
 		newConversationModel: () => settingsStore.get().newConversationModel,
-		projectNames: new ProjectNameStore(join(app.getPath('userData'), 'project-names.json')),
+		projectNames: projectNameStore,
 		// A folder Namzu made is renamed with its project; one the person chose never is.
 		projectFolders: {
 			owns: (path) =>
@@ -982,6 +989,7 @@ const operator = new Operator(
 					(a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b),
 				),
 			home: () => namzuHome(),
+			journal: projectRenameJournal,
 			moved: (from, to) => projectOrigins.move(from, to),
 			saveList: () => saveProjects(),
 			// A test copy can make the folder look held (as it is on Windows by an open file).
@@ -3957,6 +3965,36 @@ void app
 		const saved = workspace.snapshot().windows
 		const tabs = layoutTabs()
 		for (const layout of saved) launchWindows.add(layout.id)
+		// A rename cut short by a crash is finished before the saved list is read.
+		await recoverProjectRename({
+			journal: projectRenameJournal,
+			exists: (path) =>
+				stat(path).then(
+					() => true,
+					() => false,
+				),
+			rehome: async (from, to) => {
+				const canonicalTo = await realpath(to).catch(() => to)
+				await rehomeProject({ home: namzuHome(), from, to: canonicalTo })
+			},
+			followFolder: (from, to, name) => {
+				projectNameStore.set(from, undefined)
+				projectNameStore.set(to, name)
+				projectOrigins.move(from, to)
+				const file = join(app.getPath('userData'), 'projects.json')
+				try {
+					const list: unknown = JSON.parse(readFileSync(file, 'utf8'))
+					if (Array.isArray(list) && list.includes(from)) {
+						const next = [...new Set(list.map((item) => (item === from ? to : item)))]
+						writeFileSync(`${file}.tmp`, JSON.stringify(next), { mode: 0o600 })
+						renameSync(`${file}.tmp`, file)
+					}
+				} catch (error) {
+					diagnostics.record('project_restore_failed', { error })
+				}
+			},
+			failed: (error) => diagnostics.record('project_restore_failed', { error }),
+		})
 		const storedPaths = readStoredFile({
 			file: join(app.getPath('userData'), 'projects.json'),
 			parse: (text) => parseJsonShape(text, 'array'),

@@ -33,6 +33,9 @@ import { hashedSlugForCwd, slugForCwd } from './paths.js'
  * recording where the conversation began. Nothing is deleted except an empty
  * directory that stood in the way.
  *
+ * A move that was cut short between steps 4 and 5 is finished by calling this again
+ * with the same two paths.
+ *
  * To undo a completed move, call this again with the two paths swapped.
  */
 
@@ -182,7 +185,31 @@ export async function rehomeProject(options: RehomeProjectOptions): Promise<Reho
 			break
 		}
 	}
-	if (oldSlug === undefined || oldDocument === undefined) return { status: 'none' }
+	if (oldSlug === undefined || oldDocument === undefined) {
+		// A move that stopped after the directory was renamed and before `project.json` was
+		// rewritten (a crash, a power cut) leaves the records under the new name still naming
+		// the old folder: finish that one step.
+		for (const slug of [slugForCwd(to), hashedSlugForCwd(to)]) {
+			const file = join(projects, slug, 'project.json')
+			const half = await readDocument(file)
+			if (half === null || half.cwd !== from) continue
+			await writeDocument(file, `${JSON.stringify({ ...half, cwd: to, slug })}\n`, move)
+			let refreshed = true
+			try {
+				await (options.syncIndex ?? defaultSyncIndex)(home)
+			} catch {
+				refreshed = false
+			}
+			return {
+				status: 'moved',
+				projectId: half.projectId,
+				fromSlug: half.slug,
+				toSlug: slug,
+				indexRefreshed: refreshed,
+			}
+		}
+		return { status: 'none' }
+	}
 	const oldDir = join(projects, oldSlug)
 
 	if (await holdsLiveLease(oldDir, now)) {
