@@ -566,6 +566,50 @@ const actionSchema = z.discriminatedUnion('type', [
 ])
 
 /**
+ * Models trained on other computer-use tools name the operation `action`, not `type`.
+ * Read it as `type` before validation; the schema the model is shown is unchanged. Both
+ * fields naming different operations is refused rather than guessed at, except where
+ * `action` is a field of its own (`ui_act` and `ui_do` take one).
+ */
+const ACTION_FIELD_OWNERS = new Set(['ui_act', 'ui_do'])
+
+function aliasConflict(value: unknown): string | undefined {
+	if (!isRecord(value)) return undefined
+	if ('action' in value && 'type' in value && value.type !== value.action) {
+		if (typeof value.type === 'string' && ACTION_FIELD_OWNERS.has(value.type)) return undefined
+		return `The request names two operations: "type" is ${JSON.stringify(value.type)} and "action" is ${JSON.stringify(value.action)}. Send only "type".`
+	}
+	if (Array.isArray(value.actions)) {
+		for (const item of value.actions) {
+			const found = aliasConflict(item)
+			if (found !== undefined) return found
+		}
+	}
+	return undefined
+}
+
+export function normaliseActionAlias(value: unknown): unknown {
+	if (!isRecord(value)) return value
+	const { action, ...rest } = value
+	const out: Record<string, unknown> =
+		!('type' in value) && typeof action === 'string' ? { ...rest, type: action } : { ...value }
+	if (Array.isArray(out.actions)) out.actions = out.actions.map(normaliseActionAlias)
+	return out
+}
+
+const aliasedActionSchema = z
+	.unknown()
+	.transform((value, ctx) => {
+		const conflict = aliasConflict(value)
+		if (conflict !== undefined) {
+			ctx.addIssue({ code: 'custom', message: conflict })
+			return z.NEVER
+		}
+		return normaliseActionAlias(value)
+	})
+	.pipe(actionSchema)
+
+/**
  * The tool's input, inferred from its schema: one action, or
  * `{ type: 'batch', actions: [...] }`.
  *
@@ -3983,7 +4027,7 @@ export function createComputerUseTool(
 	const tool = defineTool({
 		name: COMPUTER_USE_TOOL_NAME,
 		description: buildDescription(host, caps, settings, options.advisor, browserSetting),
-		inputSchema: actionSchema,
+		inputSchema: aliasedActionSchema,
 		modelInputSchema: hostModelSchema(host, caps, settings, options.advisor),
 		validationErrorHint: `Action requirements: ${ALL_ACTIONS.map((action) => actionRequirement(action, host, caps)).join('; ')}. A batch is {"type":"batch","actions":[...]} with at most ${settings.maxBatchActions} actions and no screenshot, zoom, ui_snapshot or batch inside.`,
 		category: 'custom',

@@ -26,8 +26,14 @@
 		{
 			"file": "packages/cli/src/office/common.ts",
 			"symbol": "process.stderr.write",
+			"count": 2,
+			"reason": "the same helpers print the plain sentence saying what is wrong on stderr and exit 1, and the old-name notice goes there too; it is the command's error output, not a log."
+		},
+		{
+			"file": "packages/cli/src/commands/runtime.ts",
+			"symbol": "process.stdout.write",
 			"count": 1,
-			"reason": "the same helpers print the plain sentence saying what is wrong on stderr and exit 1; it is the command's error output, not a log."
+			"reason": "namzu runtime status and setup print their answer on stdout as the command's output; it is not a log."
 		},
 		{
 			"file": "packages/cli/src/integrations/auto-update/start-check.ts",

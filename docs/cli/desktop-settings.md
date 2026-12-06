@@ -228,3 +228,18 @@ In **Tools → Semantic code search**, choose **Local only**, **On**, or **Off**
 The embedding provider and model come from your user config. A remote
 provider receives project code only if you opt in with **On**. See
 [Semantic code search](semantic-code-search.md).
+
+## Python for documents
+
+The last row of Settings ▸ Desktop app ▸ Programs Namzu works with is **Python for documents**: the Python
+that comes with the app (under `<resources>/runtime/python`, described in the Desktop document runtime page) for
+spreadsheets, Word files, slides and PDFs. The main process (`src/main/document-runtime.ts`) reads its
+`runtime.json`, then really starts the interpreter once in the background (`-I -B`, five seconds at most, a clean
+environment, importing every document library) and answers `documentRuntimeStatus({ recheck? })` with `ready`
+(Python version, library count and, when some were added with `pip install`, how many were added; they live in `<app data>/python-env`, set for the engine as `NAMZU_PYTHON_ENV_DIR`), `checking`, or `unavailable` with one of four reasons (`missing`, `timeout`,
+`import`, `start`). The row shows **Ready**, **Checking…** or **Not working** with a plain sentence for the reason;
+**Check again** runs the check again. The app's own copy is looked at first, then the newest one `namzu runtime
+setup` put under `~/.namzu/runtimes/python`; `NAMZU_PYTHON_RUNTIME` in the app's environment is looked at before both.
+For the engine it starts, the app sets `NAMZU_PYTHON_RUNTIME` to its own folder when that folder is valid and the
+variable is not already set. Local speech looks for its Python in the same folder first and keeps the older
+`<resources>/python` as a fallback for an install updated in place.

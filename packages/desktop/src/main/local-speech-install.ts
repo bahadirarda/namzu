@@ -283,7 +283,7 @@ async function rollbackRuntime(
 }
 
 /**
- * The CPython that ships inside the installed app, under `<resources>/python`. It is a
+ * The CPython that ships inside the installed app, under `<resources>/runtime/python/python` (or the older `<resources>/python`). It is a
  * python-build-standalone build with venv and pip, so speech needs nothing from the machine.
  * Only a regular file counts: a missing, linked or foreign entry falls through to the lookup.
  */
@@ -292,14 +292,19 @@ export async function bundledLocalSpeechPython(
 	platform: NodeJS.Platform = process.platform,
 ): Promise<LocalSpeechPython | undefined> {
 	if (!resourcesPath) return undefined
-	const interpreter =
-		platform === 'win32'
-			? join(resourcesPath, 'python', 'python.exe')
-			: join(resourcesPath, 'python', 'bin', 'python3')
-	try {
-		if ((await lstat(interpreter)).isFile()) return { program: interpreter, args: [] }
-	} catch {
-		/* Not bundled in this build; the existing lookup follows. */
+	// The document runtime comes first (one Python for documents and speech); the older
+	// `<resources>/python` stays as the fallback for an install updated in place.
+	for (const base of [
+		join(resourcesPath, 'runtime', 'python', 'python'),
+		join(resourcesPath, 'python'),
+	]) {
+		const interpreter =
+			platform === 'win32' ? join(base, 'python.exe') : join(base, 'bin', 'python3')
+		try {
+			if ((await lstat(interpreter)).isFile()) return { program: interpreter, args: [] }
+		} catch {
+			/* Not here; the next place, then the existing lookup, follows. */
+		}
 	}
 	return undefined
 }

@@ -96,7 +96,10 @@ param(
 	[string]$NextHelper = '',
 	[int]$InstallTimeoutSec = 600,
 	[int]$UpdateTimeoutSec = 300,
-	[int]$ReadyTimeoutSec = 240
+	[int]$ReadyTimeoutSec = 240,
+	# update-gc.ts sweepDelayMs of the copies the update starts from, and room for the sweep to finish.
+	[int]$SweepDelaySec = 60,
+	[int]$SweepMarginSec = 10
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -248,8 +251,33 @@ function Get-TreeManifest() {
 	return (@(Get-ChildItem -LiteralPath $installDir -Recurse -Force -File -ErrorAction SilentlyContinue |
 		Sort-Object FullName | ForEach-Object { '{0}|{1}|{2}' -f $_.FullName.Substring($base), $_.Length, $_.LastWriteTimeUtc.Ticks }) -join "`n")
 }
+# Every copy up to 0.8.45 sweeps leftovers 60 s after it starts: it runs "namzu-updater --gc", which removes
+# "<folder>.staging" and cannot tell an unpacking in progress from a cut-short one (only the app's own stage
+# holds the sweep off, and this script stages by hand). The unpacked document runtime made a stage take
+# 45-70 s, so a stage that began early in the old copy's life lost its folder mid-unpack ("the staged
+# Namzu.exe is missing", exit 2). The stage waits until that one sweep has come and gone.
+function Wait-OldSweep() {
+	$old = $script:app
+	if ($null -eq $old) { return }
+	try {
+		if ($old.HasExited) { return }
+		$due = $old.StartTime.AddSeconds($SweepDelaySec + $SweepMarginSec)
+	} catch { return }
+	$left = [int][Math]::Ceiling(($due - [DateTime]::Now).TotalSeconds)
+	if ($left -gt 0) {
+		Log ('waiting ' + $left + ' s for the old copy''s leftover sweep before staging')
+		Start-Sleep -Seconds $left
+	}
+	$until = [DateTime]::UtcNow.AddSeconds(60)
+	while ([DateTime]::UtcNow -lt $until) {
+		$gc = @(Get-CimInstance Win32_Process -Filter "Name = 'namzu-updater.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match '--gc' })
+		if ($gc.Count -eq 0) { break }
+		Start-Sleep -Milliseconds 500
+	}
+}
 # Stages and checks the outcome; the elapsed time is the measurement the UI wording rests on.
 function Do-Stage() {
+	Wait-OldSweep
 	$watch = [Diagnostics.Stopwatch]::StartNew()
 	$stage = Start-Stage
 	$code = Wait-Installer $stage 660

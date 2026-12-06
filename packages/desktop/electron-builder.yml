@@ -32,8 +32,10 @@ afterPack: installer-after-pack.cjs
 extraResources:
   - from: extra/cli
     to: cli
-  - from: extra/python
-    to: python
+  # The document runtime: CPython 3.12 with the document libraries (scripts/runtime/build-python-runtime.mjs).
+  # Local speech builds its environment on the same interpreter. Docs: docs/cli/desktop-document-runtime.md.
+  - from: extra/runtime/python
+    to: runtime/python
   # node, npm and npx shims, a pinned npm and (Windows) a portable Git, so no tool is installed by hand.
   - from: extra/toolchain
     to: toolchain

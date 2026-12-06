@@ -146,50 +146,10 @@ body {
 	padding: 3px 6px;
 }
 
-.grid {
+.sheet-stage {
 	flex: 1;
-	overflow: auto;
 	min-height: 0;
-}
-.grid table {
-	border-collapse: separate;
-	border-spacing: 0;
-	font-size: 12.5px;
-}
-.grid th,
-.grid td {
-	border-right: 1px solid var(--line);
-	border-bottom: 1px solid var(--line);
-	padding: 2px 8px;
-	max-width: 360px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.grid thead th {
-	position: sticky;
-	top: 0;
-	background: var(--shade);
-	color: var(--muted);
-	font-weight: 500;
-	z-index: 2;
-}
-.grid tbody th {
-	position: sticky;
-	left: 0;
-	background: var(--shade);
-	color: var(--muted);
-	font-weight: 400;
-	text-align: right;
-	z-index: 1;
-}
-.grid thead th.corner {
-	left: 0;
-	z-index: 3;
-}
-.grid td.num {
-	text-align: right;
-	font-variant-numeric: tabular-nums;
+	position: relative;
 }
 .empty {
 	padding: 24px;

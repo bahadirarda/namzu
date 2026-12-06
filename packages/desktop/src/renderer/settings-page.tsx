@@ -53,7 +53,12 @@ import {
 import { ConfigSettingsGroup, type PageRows } from './config-settings-section.js'
 import { ConnectedBrowsersRow } from './connected-browsers.js'
 import { copyPlainText } from './copy-button.js'
-import { engineSourceText, engineStatusText, plainVersion } from './engine-delivery-model.js'
+import {
+	engineRowText,
+	engineSourceText,
+	engineStatusText,
+	plainVersion,
+} from './engine-delivery-model.js'
 import { EngineUpdateRows, type EngineUpdateTarget } from './engine-updates-section.js'
 import { ExtensionsSection } from './extensions-section.js'
 import { useExtensionsSnapshot } from './extensions-store.js'
@@ -2045,16 +2050,30 @@ function EngineDeliveryRows({ settings, now }: { settings: DesktopSettingsContro
 	const { view } = delivery
 	const status = engineStatusText(view.status, (at) => lastCheckedText(at, now), now)
 	const enabled = settings.settings?.keepEngineUpToDate ?? true
+	const bundledNote = view.bundled.commandLine
+		? ` (version ${plainVersion(view.bundled.commandLine)})`
+		: ''
 	return (
 		<>
 			<Row
 				id="engine-delivery"
 				label={labelOf('engine-delivery')}
-				description={`${
-					view.runs.engine ? `Running ${plainVersion(view.runs.engine)}. ` : ''
-				}${engineSourceText(view.runs, now)}`}
-			>
-				{view.canUseOwn && !chose && (
+				description={engineRowText({ runs: view.runs, enabled }, now)}
+			/>
+			<div className="settings-update-status" aria-live="polite">
+				<p>{chose ? 'Done. The next project you open starts this app’s own engine.' : status}</p>
+				{failed && (
+					<p role="alert" className="settings-error">
+						Could not change that. Try again.
+					</p>
+				)}
+			</div>
+			{view.canUseOwn && !chose && (
+				<details className="settings-advanced">
+					<summary>Advanced</summary>
+					<p>
+						{`Default: this app’s own engine, kept up to date. If an updated engine gives you trouble, you can go back to the engine that came with this app${bundledNote}. Developers testing a local build can set NAMZU_DESKTOP_CLI instead.`}
+					</p>
 					<Button
 						size="sm"
 						variant="outline"
@@ -2068,16 +2087,8 @@ function EngineDeliveryRows({ settings, now }: { settings: DesktopSettingsContro
 					>
 						Use this app’s own engine
 					</Button>
-				)}
-			</Row>
-			<div className="settings-update-status" aria-live="polite">
-				<p>{chose ? 'Done. The next project you open starts this app’s own engine.' : status}</p>
-				{failed && (
-					<p role="alert" className="settings-error">
-						Could not change that. Try again.
-					</p>
-				)}
-			</div>
+				</details>
+			)}
 			<CatalogueRow id="keep-engine">
 				<AppSwitch
 					settings={settings}

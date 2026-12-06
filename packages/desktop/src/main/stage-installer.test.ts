@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 type Options = {
 	out: string
-	pythonArchive?: string
+	runtimeDir?: string
 	palComputerImage?: string
 	palComputerManifest?: string
 }
@@ -59,11 +59,11 @@ function image(folder: string, overrides: Record<string, unknown> = {}) {
 }
 
 describe('stage-installer flags', () => {
-	it('keeps the existing usage: one folder, optionally a Python archive', () => {
+	it('keeps the existing usage: one folder, optionally a built document runtime', () => {
 		expect(parseOut(['stage'])).toBe(resolve('stage'))
-		expect(staging.parseArguments(['stage', '--python-archive', 'p.tar.gz'])).toMatchObject({
+		expect(staging.parseArguments(['stage', '--runtime-dir', 'runtime'])).toMatchObject({
 			out: resolve('stage'),
-			pythonArchive: resolve('p.tar.gz'),
+			runtimeDir: resolve('runtime'),
 			palComputerImage: undefined,
 		})
 	})
@@ -87,10 +87,7 @@ describe('stage-installer flags', () => {
 		[[], 'Usage: stage-installer.mjs'],
 		[['a', 'b'], 'Usage: stage-installer.mjs'],
 		[['stage', '--pal-computer-image'], '--pal-computer-image needs a file'],
-		[
-			['stage', '--pal-computer-image', '--python-archive', 'p'],
-			'--pal-computer-image needs a file',
-		],
+		[['stage', '--pal-computer-image', '--runtime-dir', 'p'], '--pal-computer-image needs a file'],
 		[['stage', '--pal-computer-manifest', 'm.json'], 'needs --pal-computer-image'],
 	])('rejects %j', (args, message) => {
 		expect(() => staging.parseArguments(args as string[])).toThrow(message as string)

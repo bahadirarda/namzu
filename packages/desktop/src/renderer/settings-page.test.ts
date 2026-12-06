@@ -642,7 +642,7 @@ describe('the engine the app keeps current', () => {
 	it('Updates has the engine row, the switch and nothing to press when this app’s own engine runs', () => {
 		const markup = page('desktop', { now: 1_000 + 5 * 60_000 }, undefined, view())
 		expect(markup).toContain('Namzu engine')
-		expect(markup).toContain('Running 25.2.1. This app’s own engine.')
+		expect(markup).toContain('Namzu uses its own engine and keeps it up to date. Version 25.3.0.')
 		expect(page('about', {}, undefined, view())).toContain('<dt>Namzu engine</dt><dd>25.2.1</dd>')
 		expect(markup).toContain('The engine is up to date. Last checked: 5 minutes ago.')
 		expect(markup).toContain('Keep the engine up to date')
@@ -654,13 +654,11 @@ describe('the engine the app keeps current', () => {
 		const say = (status: EngineDeliveryView['status'], over: Partial<EngineDeliveryView> = {}) =>
 			page('desktop', {}, undefined, view({ status, ...over }))
 		expect(say({ kind: 'ready', version: '26.0.0' }, { canUseOwn: true })).toContain(
-			'A newer engine (26.0.0) is ready. It takes effect the next time a project opens.',
+			'Update ready: version 26.0.0 starts the next time a project opens.',
 		)
 		expect(
 			say({ kind: 'went-back', version: '26.0.0', problem: 'did-not-start', to: '25.3.0' }),
-		).toContain(
-			'Couldn’t use the newer version 26.0.0 (it did not start). Namzu went back to 25.3.0.',
-		)
+		).toContain('Version 26.0.0 didn’t start, so Namzu kept 25.3.0.')
 		expect(say({ kind: 'needs-newer-app' })).toContain(
 			'A newer engine is out, but it needs a newer version of this app.',
 		)
@@ -697,13 +695,30 @@ describe('the engine the app keeps current', () => {
 		expect(off).toMatch(/aria-label="Keep the engine up to date"[^>]*/)
 		expect(off).not.toMatch(/aria-label="Keep the engine up to date"[^>]*aria-checked="true"/)
 		expect(off).toContain('Use this app’s own engine')
-		expect(off).toMatch(/Running 25\.9\.0\. Updated by itself on (12 Nov|Nov 12)\./u)
+		expect(off).toMatch(/Version 26\.0\.0\. Updated by itself on (12 Nov|Nov 12)\./u)
+		expect(off).toContain('<summary>Advanced</summary>')
+	})
+
+	it('the owner’s stale case: an older give-up draws no failure note and the row shows one number family', () => {
+		const markup = page(
+			'desktop',
+			{ now: 1_000 + 5 * 60_000 },
+			undefined,
+			view({
+				runs: { source: 'bundled', commandLine: '66.8.2', engine: '78.5.0' },
+				bundled: { commandLine: '66.8.2', engine: '78.5.0' },
+			}),
+		)
+		expect(markup).toContain('Version 66.8.2.')
+		expect(markup).not.toContain('78.5.0')
+		expect(markup).not.toContain('Couldn’t use')
+		expect(markup).not.toContain('did not pass')
 	})
 
 	it('Updates shows the source when the running engine version is unknown', () => {
 		const delivery = view({ runs: { source: 'override', commandLine: '99.0.0' } })
 		const markup = page('desktop', {}, undefined, delivery)
-		expect(markup).toContain('Developer override.')
+		expect(markup).toContain('A developer override is in use.')
 		expect(markup).not.toContain('Running 99.0.0.')
 	})
 

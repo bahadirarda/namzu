@@ -99,6 +99,13 @@ async function verifyComplete(context, { check, log = console.log } = {}) {
 	const carriesUpdater = !existsSync(join(resources, 'updater', 'README.txt'))
 	const result = lib.checkPackedResources(resources, {
 		requireToolchain: true,
+		requirePythonRuntime: true,
+		// The Windows build machine really runs the packed interpreter, with no PATH at all.
+		runPython:
+			process.platform === 'win32' && context.electronPlatformName === 'win32'
+				? (file, args) =>
+						require('node:child_process').execFileSync(file, args, { encoding: 'utf8', timeout: 120_000, env: { SystemRoot: process.env.SystemRoot ?? 'C:\\Windows' } })
+				: undefined,
 		requireUpdater: carriesUpdater,
 		runUpdater:
 			process.platform === 'win32' && context.electronPlatformName === 'win32'

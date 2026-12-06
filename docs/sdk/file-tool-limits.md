@@ -54,9 +54,9 @@ does not apply; the token rule does.
 - A binary file is named by its first bytes in the failed read: a zip, gzip, tar, 7z, bzip2 or RAR archive, a
   Windows or Linux executable, an old binary Office file, or a HEIC/HEIF picture. The message gives the
   command that lists or converts it (`unzip -l`, `tar -tf`, `sips`, `soffice --headless --convert-to`).
-- `.doc`, `.xls`, `.ppt`, `.ods`, `.odp` and `.epub` are named as document types `read` does not open, with the
-  `soffice --headless --convert-to` command when `bash` is available to call. `.docx`, `.xlsx`, `.pptx` and
-  `.odt` are read (below).
+- `.doc`, `.ppt`, `.odp` and `.epub` are named as document types `read` does not open, with the
+  `soffice --headless --convert-to` command when `bash` is available to call. `.docx`, `.xlsx`, `.xls`, `.ods`,
+  `.pptx` and `.odt` are read (below).
 
 ### Pictures, PDFs, Office files and notebooks
 
@@ -67,7 +67,7 @@ does not apply; the token rule does.
 | PNG | The picture itself, checked and fitted exactly as `view_image` does (the result names the source and delivered size, and when it was reduced says how to map coordinates back to the original). | 16 MiB |
 | JPEG, WebP, GIF | The picture as it is. A JPEG or WebP over the standard vision size is passed on unresized when it is under 3.75 MB and 8000 pixels on its long edge; a larger one is refused with the size, the limit and a `magick` or `sips` command that shrinks it. A GIF shows its first frame. | 16 MiB; 3.75 MB for one over the standard size |
 | `.docx`, `.docm` | Paragraphs as lines, headings marked with `#`, table rows tab-separated. | 50 MiB package |
-| `.xlsx`, `.xlsm` | Each sheet as `## Sheet: name (N non-empty rows, M columns)` and tab-separated rows (the first 200, with a note when there are more); shared strings are resolved and a formula shows the value it last computed. | 50 MiB package |
+| `.xlsx`, `.xlsm`, `.xls`, `.ods` | Each sheet as `## Sheet: name (N non-empty rows, M columns)` and tab-separated rows (the first 200, with a note when there are more). A formula shows the value the file holds for it; when the file holds none (an app that writes formulas without results), the value is worked out and marked `*`, with one line saying so. The same reader serves every program that writes workbooks, including those that put a prefix such as `x:` on every element. | 160 MiB unpacked, 64 MiB per part, 5,000 parts |
 | `.pptx`, `.pptm` | Each slide in presentation order as `## Slide N`, its text, then its speaker notes. | 50 MiB package |
 | `.odt` | Headings and paragraphs. | 50 MiB package |
 | PDF | The text layer of the pages (from `pdftotext -layout`, when installed), then its pages as JPEG pictures at 100 dpi, with a 4096-pixel initial render edge ceiling (a page too large for the image budget is rendered smaller). | 100 MiB input; 16 MiB per rendered page; 24 MiB encoded output |

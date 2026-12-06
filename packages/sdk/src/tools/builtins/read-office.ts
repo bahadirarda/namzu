@@ -1,4 +1,5 @@
 import { inflateRawSync } from 'node:zlib'
+import { SpreadsheetError, readSpreadsheet } from './spreadsheet-read.js'
 
 /**
  * Text out of the Office packages `read` meets: Word (docx), Excel (xlsx),
@@ -24,13 +25,15 @@ export const OFFICE_EXTENSIONS = [
 	'.docm',
 	'.xlsx',
 	'.xlsm',
+	'.xls',
+	'.ods',
 	'.pptx',
 	'.pptm',
 	'.odt',
 ] as const
 
 /** Old binary Office formats and others `read` cannot open itself. */
-export const LEGACY_DOCUMENT_EXTENSIONS = ['.doc', '.xls', '.ppt', '.rtf', '.epub', '.ods', '.odp']
+export const LEGACY_DOCUMENT_EXTENSIONS = ['.doc', '.ppt', '.rtf', '.epub', '.odp']
 
 export type OfficeRead =
 	| { readonly ok: true; readonly text: string; readonly format: string }
@@ -178,13 +181,6 @@ function* elements(xml: string, tag: string): Generator<{ open: string; inner: s
 	}
 }
 
-/** The concatenated text of every `<tag>...</tag>` (any prefix) inside `xml`. */
-function runsText(xml: string, tag: string): string {
-	let out = ''
-	for (const element of elements(xml, tag)) out += decodeXml(element.inner)
-	return out
-}
-
 // ----- Word ---------------------------------------------------------------
 
 function headingLevel(style: string | undefined): number {
@@ -248,13 +244,6 @@ function paragraphText(paragraph: string): string {
 
 // ----- Excel --------------------------------------------------------------
 
-function columnIndex(reference: string): number {
-	const letters = /^[A-Z]+/i.exec(reference)?.[0].toUpperCase() ?? 'A'
-	let index = 0
-	for (const letter of letters) index = index * 26 + (letter.charCodeAt(0) - 64)
-	return index - 1
-}
-
 function relationships(zip: Zip, path: string): Map<string, string> {
 	const out = new Map<string, string>()
 	const xml = zip.text(path)
@@ -278,86 +267,46 @@ function resolveTarget(base: string, target: string): string {
 	return parts.join('/')
 }
 
-function sharedStrings(zip: Zip): string[] {
-	const xml = zip.text('xl/sharedStrings.xml')
-	if (xml === undefined) return []
-	const out: string[] = []
-	for (const item of elements(xml, 'si')) {
-		// Phonetic guides are not the cell's text.
-		let body = ''
-		let rest = item.inner
-		for (let at = rest.indexOf('<rPh'); at >= 0; at = rest.indexOf('<rPh')) {
-			const end = rest.indexOf('</rPh>', at)
-			if (end < 0) break
-			body += rest.slice(0, at)
-			rest = rest.slice(end + 6)
-		}
-		out.push(runsText(body + rest, 't'))
-	}
-	return out
+/** A cell's text on a tab-separated row: a worked-out value carries a star. */
+function cellText(cell: { value: unknown; computed?: boolean }): string {
+	const text = (cell.value === null ? '' : String(cell.value)).replace(/[\t\r\n]+/g, ' ')
+	return cell.computed && text !== '' ? `${text}*` : text
 }
 
-function xlsxText(zip: Zip): string {
-	const workbook = zip.text('xl/workbook.xml')
-	if (workbook === undefined) throw new ZipError('xl/workbook.xml is missing')
-	const rels = relationships(zip, 'xl/_rels/workbook.xml.rels')
-	const strings = sharedStrings(zip)
+async function xlsxText(bytes: Buffer): Promise<string> {
+	const book = await readSpreadsheet(bytes, {
+		maxRows: XLSX_MAX_ROWS * 50,
+		maxColumns: XLSX_MAX_COLUMNS,
+	})
 	const sections: string[] = []
-	for (const sheet of workbook.matchAll(/<sheet\s[^<>]*>/g)) {
-		const name = attribute(sheet[0], 'name') ?? 'Sheet'
-		const id = attribute(sheet[0], 'r:id')
-		const target = id ? rels.get(id) : undefined
-		const path = target ? resolveTarget('xl/workbook.xml', target) : undefined
-		const xml = path ? zip.text(path) : undefined
-		if (xml === undefined) {
-			sections.push(`## Sheet: ${name}\n(sheet data is missing from the package)`)
-			continue
+	let computedAny = false
+	for (const sheet of book.sheets) {
+		const rows = new Map<number, string[]>()
+		for (const cell of sheet.cells) {
+			const text = cellText(cell)
+			if (cell.computed) computedAny = true
+			const row = rows.get(cell.row) ?? []
+			while (row.length < cell.column - 1) row.push('')
+			row[cell.column - 1] = text
+			rows.set(cell.row, row)
 		}
-		sections.push(sheetText(name, xml, strings))
+		const filled = [...rows.entries()]
+			.filter(([, cells]) => cells.some((c) => c !== ''))
+			.sort(([a], [b]) => a - b)
+		const totalRows = Math.max(sheet.rowCount, filled.length)
+		const widest = sheet.columnCount
+		const lines = filled.slice(0, XLSX_MAX_ROWS).map(([, cells]) => cells.join('\t'))
+		const head = `## Sheet: ${sheet.name} (${totalRows} non-empty ${totalRows === 1 ? 'row' : 'rows'}, ${widest} ${widest === 1 ? 'column' : 'columns'})`
+		const tail =
+			totalRows > lines.length
+				? `\n[Showing the first ${lines.length} rows of ${totalRows}. Use a shell command or a spreadsheet tool for the rest.]`
+				: ''
+		sections.push(`${head}\n${lines.join('\n')}${tail}`)
 	}
-	return sections.join('\n\n')
-}
-
-function sheetText(name: string, xml: string, strings: readonly string[]): string {
-	const lines: string[] = []
-	let totalRows = 0
-	let widest = 0
-	for (const rowElement of elements(xml, 'row')) {
-		const cells: string[] = []
-		let any = false
-		for (const cellElement of elements(rowElement.inner, 'c')) {
-			const attrs = cellElement.open.slice(2, -1).replace(/\/$/, '')
-			const index = columnIndex(attribute(attrs, 'r') ?? 'A')
-			if (index >= XLSX_MAX_COLUMNS) {
-				widest = Math.max(widest, index + 1)
-				continue
-			}
-			const body = cellElement.inner
-			const kind = attribute(attrs, 't')
-			const raw = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1]
-			let value = ''
-			if (kind === 's') value = raw === undefined ? '' : (strings[Number(raw)] ?? '')
-			else if (kind === 'inlineStr') value = runsText(body, 't')
-			else if (kind === 'b') value = raw === '1' ? 'TRUE' : 'FALSE'
-			else if (raw !== undefined) value = decodeXml(raw)
-			// A formula shows the value it last computed, which is the `<v>` above.
-			value = value.replace(/[\t\r\n]+/g, ' ')
-			if (value !== '') any = true
-			while (cells.length < index) cells.push('')
-			cells[index] = value
-			widest = Math.max(widest, index + 1)
-		}
-		if (!any) continue
-		totalRows += 1
-		if (lines.length < XLSX_MAX_ROWS) lines.push(cells.join('\t'))
-	}
-	const shown = lines.length
-	const head = `## Sheet: ${name} (${totalRows} non-empty ${totalRows === 1 ? 'row' : 'rows'}, ${widest} ${widest === 1 ? 'column' : 'columns'})`
-	const tail =
-		totalRows > shown
-			? `\n[Showing the first ${shown} rows of ${totalRows}. Use a shell command or a spreadsheet tool for the rest.]`
-			: ''
-	return `${head}\n${lines.join('\n')}${tail}`
+	const note = computedAny
+		? '\n\n[* The file held no value for these formulas, so they were worked out here.]'
+		: ''
+	return sections.join('\n\n') + note
 }
 
 // ----- PowerPoint ---------------------------------------------------------
@@ -450,17 +399,21 @@ function odtText(zip: Zip): string {
  * package that is not a zip, is damaged or expands past the caps comes back as
  * a message.
  */
-export function readOfficeText(bytes: Buffer, extension: string): OfficeRead {
+export async function readOfficeText(bytes: Buffer, extension: string): Promise<OfficeRead> {
 	const ext = extension.toLowerCase()
 	try {
+		if (ext === '.xlsx' || ext === '.xlsm' || ext === '.xls' || ext === '.ods') {
+			return {
+				ok: true,
+				text: await xlsxText(bytes),
+				format: ext === '.ods' ? 'OpenDocument spreadsheet' : 'Excel workbook',
+			}
+		}
 		const zip = new Zip(bytes)
 		switch (ext) {
 			case '.docx':
 			case '.docm':
 				return { ok: true, text: docxText(zip), format: 'Word document' }
-			case '.xlsx':
-			case '.xlsm':
-				return { ok: true, text: xlsxText(zip), format: 'Excel workbook' }
 			case '.pptx':
 			case '.pptm':
 				return { ok: true, text: pptxText(zip), format: 'PowerPoint presentation' }
@@ -470,6 +423,7 @@ export function readOfficeText(bytes: Buffer, extension: string): OfficeRead {
 				return { ok: false, message: `${ext} is not an Office format this tool reads.` }
 		}
 	} catch (error) {
+		if (error instanceof SpreadsheetError) return { ok: false, message: error.message }
 		if (error instanceof ZipError)
 			return {
 				ok: false,
@@ -488,15 +442,12 @@ export function describeLegacyDocument(
 	const ext = extension.toLowerCase()
 	const names: Record<string, string> = {
 		'.doc': 'Word 97-2003 document',
-		'.xls': 'Excel 97-2003 workbook',
 		'.ppt': 'PowerPoint 97-2003 presentation',
 		'.rtf': 'Rich Text Format document',
 		'.epub': 'EPUB e-book',
-		'.ods': 'OpenDocument spreadsheet',
 		'.odp': 'OpenDocument presentation',
 	}
-	const target =
-		ext === '.xls' || ext === '.ods' ? 'xlsx' : ext === '.ppt' || ext === '.odp' ? 'pptx' : 'docx'
+	const target = ext === '.ppt' || ext === '.odp' ? 'pptx' : 'docx'
 	const head = `"${path}" is a ${names[ext] ?? `${ext} document`}, which this tool does not read directly.`
 	if (!shellAvailable) return head
 	return `${head} Convert it first, for example \`soffice --headless --convert-to ${target} --outdir <folder> "${path}"\`, then read the converted file.`

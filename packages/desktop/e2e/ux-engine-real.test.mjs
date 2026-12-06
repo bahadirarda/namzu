@@ -378,7 +378,7 @@ async function reachReady(w, feed) {
 	holdUntilHost(feed, w, release.v.A);
 	await launch(w);
 	await openSettings(w, "Desktop app");
-	await expect(settingsPage(w).getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: 240000 });
+	await expect(settingsPage(w).getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
 }
 
 /** The app with the good update installed and current, closed; the folder is the template for the next worlds. */
@@ -431,8 +431,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		await launch(w);
 		await openSettings(w, "Desktop app");
 		const page = settingsPage(w);
-		await expect(page.getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: 240000 });
-		await expect(page.getByText("It takes effect the next time a project opens.")).toBeVisible();
+		await expect(page.getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
 		await shotBoth(w, "1-updates-ready");
 		assert.deepEqual(feed.requests.map((r) => r.name), ["kernel-latest.json", "kernel-latest.json.sig", `namzu-kernel-${release.v.B}-${TARGET}.tar.gz`]);
 		for (const { headers } of feed.requests) {
@@ -535,7 +534,7 @@ test("4: C passes the self-check, fails the next project, and the app goes back 
 		holdUntilHost(feed, w, release.v.B);
 		await launch(w);
 		await openSettings(w, "Desktop app");
-		await expect(settingsPage(w).getByText(`A newer engine (${release.v.C}) is ready.`)).toBeVisible({ timeout: 240000 });
+		await expect(settingsPage(w).getByText(`Update ready: version ${release.v.C} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
 		assert.equal(readState(w).pending, release.v.C);
 		assert.ok(!existsSync(w.env.NAMZU_E2E_C_LOG), "C has not been started as a host yet");
 		const hostsBefore = w.startsOn(release.v.B).length;
@@ -551,7 +550,7 @@ test("4: C passes the self-check, fails the next project, and the app goes back 
 		// C was only given up for what it could not do. A running host is never swapped, so it stays until the app quits.
 		console.log("hosts still on C:", JSON.stringify(hostsOn(w, release.v.C).map((p) => p.cwd.replace(w.root, "<root>"))));
 		await openSettings(w, "Desktop app");
-		await expect(settingsPage(w).getByText(new RegExp(`Couldn’t use the newer version ${release.v.C}.*Namzu went back to ${release.v.B}`))).toBeVisible({ timeout: T });
+		await expect(settingsPage(w).getByText(new RegExp(`Version ${release.v.C} .*so Namzu kept ${release.v.B}`))).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("alert")).toHaveCount(0);
 		await shotBoth(w, "4-went-back");
 		const state = readState(w);
@@ -737,7 +736,7 @@ test("9: the app killed in the middle of the download and of the unpacking start
 		assert.deepEqual(readdirSync(join(kernelDir(w), "tmp")), []);
 		assert.deepEqual(versionsOnDisk(w).filter((n) => !/manifest|sig/u.test(n)), [release.v.B]);
 		await openSettings(w, "Desktop app");
-		await expect(settingsPage(w).getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: T });
+		await expect(settingsPage(w).getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: T });
 		await shot(w, "9-after-download-kill");
 		console.log("after the download kill: restart installed B; requests:", feed.requests.map((r) => r.name).join(", "));
 		failed = false;
@@ -794,7 +793,7 @@ test("11: a newer engine becoming ready while a reply runs, and a second project
 		await send(w, "keep going please");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
 		await openSettings(w, "Desktop app");
-		await expect(settingsPage(w).getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: 240000 });
+		await expect(settingsPage(w).getByText(`Update ready: version ${release.v.B} starts the next time a project opens.`)).toBeVisible({ timeout: 240000 });
 		await goHome(w);
 		// A second project opens on the newer engine while the first reply still runs.
 		await openAnotherProject(w, secondProject(w));

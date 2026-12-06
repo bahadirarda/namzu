@@ -239,12 +239,12 @@ The installed app is self-contained under `resources/`:
   drawn on its own whole-pixel grid, never downscaled). `electron-builder.yml` uses it for the
   executable, shortcuts, installer, uninstaller and installer header; the development app sets
   it as the window icon.
-- `python/` is a standalone CPython 3.14 from python-build-standalone with `venv`, `pip` and
-  `ssl` (the python.org embeddable zip has none of them). Local speech prefers it, then the
-  Python Install Manager's `%LOCALAPPDATA%\Python`, then `python.exe` on `PATH`. The release,
-  URL and SHA-256 are pinned in `scripts/stage-installer.mjs`, and `PYTHON-BUILD-STANDALONE.txt`
-  and `LICENSE.txt` ship beside the interpreter. The pinned wheel and model hashes of local
-  speech are unchanged.
+- `runtime/python/` is the document runtime: a standalone CPython 3.12 from python-build-standalone with `venv`, `pip`
+  and `ssl`, and the document libraries (see [Building the document runtime](desktop-document-runtime.md)). Local
+  speech uses it first (the older `python/` folder of an installer that is updated in place is the fallback), then the
+  Python Install Manager's `%LOCALAPPDATA%\Python`, then `python.exe` on `PATH`. The release, URL and SHA-256 are pinned
+  in `scripts/runtime/pins.json`, and `LICENSES/` ships beside the interpreter. The pinned wheel and model hashes of
+  local speech are unchanged.
   A clean Windows image has no Visual C++ runtime, so torch fails to load `c10.dll`; the
   speech installer therefore also installs the pinned `msvc-runtime` wheel into the venv and
   copies its DLLs into torch's own `lib` folder (the wheel alone is not enough, because the
@@ -264,7 +264,7 @@ The installed app is self-contained under `resources/`:
   SHA-256, release name, `imageRef` of `namzu-local-computer:<revision>` so a test-tagged build is never carried) and
   stages the manifest only; without the flag a `README.txt` stands there and a Pal's computer cannot be set up.
   The installer is the size of the app without the image. Measured on 2026-12-02 for version 0.8.15 on Linux,
-  staged without an image: 315 MB (`extra/cli` 152 MB, `extra/python` 65 MB), and packed with
+  staged without an image: 315 MB (`extra/cli` 152 MB, `extra/python` 65 MB; the 2026-12-06 runtime replaces it at about 160 MB unpacked before precompiling, about 205 MB after), and packed with
   `electron-builder --win --dir` (`signAndEditExecutable=false`) it unpacked to 623 MB, of which `resources/` holds
   the app archive 47 MB, the CLI 122 MB, Python 65 MB and `pal-computer/` under 1 MB. The compressed installer was not
   built on that machine (the NSIS step runs on Windows), so its download size is not measured here; an installer
@@ -1667,8 +1667,8 @@ What it holds, and where each value lives (one source of truth per value):
   with no answer at all reads "Could not check" (or
   "*name* didn't answer when asked for its version"). And
   *Download updates automatically* (default on; not drawn where the app cannot update itself). Where
-  the build carries a signing key, the row **Namzu engine** (the engine version when known, its source, one
-  sentence about the check, **Use this app's own engine**) and the switch *Keep the engine up to date*
+  the build carries a signing key, the row **Namzu engine** (the default in words, the command line version, one
+  sentence about the check, and **Advanced** with **Use this app's own engine**) and the switch *Keep the engine up to date*
   (default on; off means no request) follow, see [Desktop engine updates](desktop-engine-updates.md).
 - **Speech** — its subtitle says what the voice does, so the section itself says only the language
   ("Available in Turkish for now.") and the size before the download; after it the voice status,
@@ -4685,7 +4685,7 @@ A command the agent starts in the background, and a monitor it starts to watch a
 
 **The Files pane draws documents.** A Word file (`.docx`), a spreadsheet (`.xlsx`), a presentation (`.pptx`) and a PDF open in the Files pane from the same press on a card, and a `.csv` or `.tsv` file has a **Table** view beside its **Source**. The pane asks the host for the file's bytes (`readProjectDocument`, `src/main/document-preview.ts`), which applies the same confinement as every other project file read (inside the folder after symlinks, never `.git`), refuses a file over 25 MiB, an old or password-protected Office file (`D0CF11E0` header, whatever the name), and a file whose first bytes are not the kind its name says. The refusal is a plain sentence with **Show in folder**, never a path.
 
-- **What each kind shows.** A Word file as laid-out pages shrunk to the pane's width (a plainer view marked "Simplified view" when the pages cannot be laid out). A spreadsheet as a grid with row numbers, column letters and one tab per sheet, the first 1,000 rows and 50 columns with a line saying how much more the file has; dates and percentages as the file formats them, formulas as their saved values, no charts. A presentation as its slides one under another with their text, sizes, bullets, colours, pictures and plain tables, no animations. A PDF as pages with a page counter, previous and next, and zoom. A table of delimited text as the same grid as a spreadsheet.
+- **What each kind shows.** A Word file as laid-out pages shrunk to the pane's width (a plainer view marked "Simplified view" when the pages cannot be laid out). A spreadsheet as the usual read-only grid (`src/viewer/sheet-view.ts`): sheet tabs along the bottom with their full names and a scroll or menu when they overflow, a name box and a formula bar for the selected cell (click or arrow keys, copy works), column letters and row numbers, and the workbook's own fills, fonts, borders, alignment, number and date formats, merged cells, column widths, row heights and frozen panes. The cells are read with SheetJS (`src/viewer/xlsx-reader.ts`), which also reads a workbook whose elements all carry a prefix, as the Open XML SDK writes them; a small overlay reads the style table and the frozen panes by element name. A formula with no stored result is calculated by the grid. The grid draws only the cells in view; a sheet is cut at 50,000 rows, 200 columns or 500,000 cells in all, with a line saying how much more the file has, and a package that unpacks to more than 150 MiB (or any one part over 64 MiB) is refused. In a dark window the grid is dark and the grid's own dark mode adjusts the lightness of the workbook's fills and text colours so they stay readable; no charts or pictures. The grid's code loads only when a spreadsheet or a table of delimited text is opened. A presentation as its slides one under another with their text, sizes, bullets, colours, pictures and plain tables, no animations. A PDF as pages with a page counter, previous and next, and zoom. A table of delimited text as the same grid as a spreadsheet.
 - **Where it is drawn.** In a separate page served from its own `namzu-viewer://` address (`src/viewer`, built by `vite.viewer.config.ts` into `dist/viewer-app`), embedded as a frame whose `sandbox` is exactly `allow-scripts`, never `allow-same-origin`. The page's own policy is `default-src 'none'` with `connect-src 'none'`, so a document cannot fetch anything, and the window's policy only gained `frame-src namzu-viewer:`. The pane and the page speak by messages: the page says it is ready, the pane sends the bytes once, and the page answers shown or failed; the pane ignores a message that does not come from its own frame. Everything a document brings (scripts, handlers, outside addresses, forms) is removed after it is drawn, and a picture stays only when its data is in the file.
 - **Limits against a hostile file.** A package with more than 5,000 parts, more than 150 MB unpacked or a part over 20 MB is refused before anything reads it; macros are never run; an address outside the file is never followed.
 - **Not covered.** The older `.doc`, `.ppt`, `.xls`, `.odt` and `.rtf` files, which are answered with a sentence and **Show in folder**; chat attachments (the composer still takes text and pictures only); charts in spreadsheets and animations in slides. Whether a file written by an engine inside WSL reaches the pane with a path the host accepts is checked on Windows, not in the Linux test.

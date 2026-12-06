@@ -39,7 +39,7 @@ describe('the "Where files go" guidance', () => {
 		for (const phrase of [
 			'Do not create documentation, report or README files unless the person asked for one',
 			"follows the project's own file names and folders",
-			'hyphenated English name with no spaces',
+			"a content name in the person's language in plain ASCII, as Satis_Raporu",
 			'add the new one to that list',
 			'never retyped',
 		]) {
