@@ -866,7 +866,11 @@ describe('ToolManager — execute (pipeline moved from ToolRegistry)', () => {
 		const result = await m.execute('needs', {}, makeContext())
 		expect(result.success).toBe(false)
 		expect(result.error).toMatch(/called with no arguments/)
-		expect(result.facts).toEqual({ kind: 'failure', reason: 'invalid_arguments' })
+		expect(result.facts).toEqual({
+			kind: 'failure',
+			reason: 'invalid_arguments',
+			note: 'The request left out a required field: q',
+		})
 		expect(result.error).toContain('q: string — the query')
 		expect(result.error).toContain('n: number')
 	})
