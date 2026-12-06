@@ -1309,7 +1309,7 @@ export interface DesktopApi {
 	/** Size and a one-line start for each file a conversation made, for its cards. */
 	describeSessionOutputs?(sessionId: string, paths: string[]): Promise<SessionOutputDetail[]>
 	/** Result files a turn made by running something, with the turn; empty when none were found. */
-	madeSessionFiles?(sessionId: string): Promise<{ path: string; turn: number }[]>
+	madeSessionFiles?(sessionId: string): Promise<{ path: string; turn: number; temporary?: true }[]>
 	/**
 	 * Saves a copy of such a file where the person chooses, in the system's save dialog. `saved` is
 	 * false when they closed the dialog.

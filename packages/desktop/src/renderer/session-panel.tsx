@@ -78,6 +78,8 @@ export interface SessionPanelProps {
 	outputs?: readonly OutputFile[]
 	/** Opens one output where its kind belongs: a page in the browser, a document or code in Files. */
 	onOpenOutput?: (file: OutputFile) => void
+	/** Saves a copy of one output where the person chooses; absent when the host cannot. */
+	onSaveOutput?: (file: OutputFile) => void
 }
 
 const COLLAPSED_SOURCES = 3
@@ -227,6 +229,7 @@ export function SessionPanel({
 	usage,
 	outputs,
 	onOpenOutput,
+	onSaveOutput,
 }: SessionPanelProps) {
 	const [serversOpen, setServersOpen] = useState(false)
 	const [showAllSources, setShowAllSources] = useState(false)
@@ -352,12 +355,31 @@ export function SessionPanel({
 										type="button"
 										className="session-output"
 										data-output-row={file.path}
-										title={file.path}
+										title={
+											file.temporary
+												? `${file.path}\nThis file is in a temporary folder and goes with the conversation.`
+												: file.path
+										}
 										onClick={() => onOpenOutput?.(file)}
 									>
 										<FileTypeIcon path={file.name} />
 										<span className="session-label">{file.name}</span>
+										{file.temporary && (
+											<span className="session-output-hint" data-testid="output-temporary">
+												Temporary folder
+											</span>
+										)}
 									</button>
+									{file.temporary && onSaveOutput && (
+										<button
+											type="button"
+											className="session-output-save"
+											aria-label={`Save a copy of ${file.name}`}
+											onClick={() => onSaveOutput(file)}
+										>
+											Save a copy
+										</button>
+									)}
 								</li>
 							))}
 						</ul>

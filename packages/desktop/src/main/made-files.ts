@@ -150,3 +150,39 @@ export function madeBetween(before: FolderSnapshot, after: FolderSnapshot): Made
 	}
 	return made.sort((a, b) => a.modified - b.modified || a.path.localeCompare(b.path))
 }
+
+const MAX_REPORTED = 24
+const ABSOLUTE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|*?:;,()[\]{}]+/g
+const BARE_NAME = /[\w.-]+\.[A-Za-z0-9]{2,5}\b/g
+
+/**
+ * Places a command's own text names: the absolute paths it printed or ran. A result file one of
+ * them names, or a bare result-file name found beside a printed folder, is where a turn may have
+ * left what it made outside the work folder. The caller checks each on disk against the turn's time.
+ */
+export function reportedCandidates(texts: readonly string[]): string[] {
+	const folders = new Set<string>()
+	const files = new Set<string>()
+	const names = new Set<string>()
+	for (const text of texts) {
+		for (const match of text.match(ABSOLUTE) ?? []) {
+			const path = match.replace(/[.\\/]+$/, '')
+			if (isMadeFileKind(path)) files.add(path)
+			else folders.add(path)
+			const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+			if (slash > 0) folders.add(path.slice(0, slash))
+		}
+		for (const match of text.match(BARE_NAME) ?? []) if (isMadeFileKind(match)) names.add(match)
+	}
+	for (const path of files) {
+		const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+		const base = path.slice(slash + 1)
+		names.delete(base)
+	}
+	const found = [...files]
+	for (const folder of [...folders].slice(0, 8)) {
+		const sep = folder.includes('\\') && !folder.includes('/') ? '\\' : '/'
+		for (const name of names) found.push(`${folder}${sep}${name}`)
+	}
+	return found.slice(0, MAX_REPORTED)
+}

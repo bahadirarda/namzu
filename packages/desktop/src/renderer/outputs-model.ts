@@ -1,4 +1,4 @@
-import { type OutputCardKind, outputCardKind } from '../shared/output-files.js'
+import { type OutputCardKind, inTemporaryFolder, outputCardKind } from '../shared/output-files.js'
 import type { ThreadState } from '../shared/projection.js'
 import { baseName, turnChanges } from './turn-changes.js'
 
@@ -28,12 +28,15 @@ export interface OutputFile {
 	cardKind: OutputCardKind
 	/** A command or a tool made it, so no edit receipt names it. */
 	made?: true
+	/** It sits in a temporary folder that goes with the session; a copy can be saved. */
+	temporary?: true
 }
 
 /** A result file the host found a turn made by running something. */
 export interface MadeOutput {
 	path: string
 	turn: number
+	temporary?: true
 }
 
 const HTML = /\.html?$/i
@@ -93,6 +96,7 @@ function folderOf(path: string): string {
 export function outputFiles(
 	thread: Pick<ThreadState, 'timeline' | 'tools' | 'turns' | 'undo'>,
 	made: readonly MadeOutput[] = [],
+	workFolder?: string,
 ): OutputFile[] {
 	const byPath = new Map<string, OutputFile>()
 	const turns = [...turnChanges(thread).values()].sort((a, b) => a.turn - b.turn)
@@ -138,7 +142,36 @@ export function outputFiles(
 			created: true,
 			cardKind: outputCardKind(file.path),
 			made: true,
+			...(file.temporary && inTemporaryFolder(file.path, workFolder)
+				? { temporary: true as const }
+				: {}),
 		})
+	}
+	// A file the agent handed over is an output too, wherever it is, unless a source above has it.
+	for (const entry of thread.timeline) {
+		if (entry.kind !== 'tool') continue
+		const tool = thread.tools[entry.id]
+		if (!tool || tool.status !== 'completed' || tool.facts?.kind !== 'shared') continue
+		const turnId = thread.turns[entry.turn]?.turnId
+		if (turnId && thread.undo?.[turnId]?.status === 'undone') continue
+		for (const shared of tool.facts.files) {
+			const path = shared.path
+			if (!path || byPath.has(path)) continue
+			const flat = path.replace(/\\/g, '/')
+			if (written.some((old) => flat === old || flat.endsWith(`/${old}`))) continue
+			byPath.set(path, {
+				path,
+				name: baseName(path),
+				folder: folderOf(path),
+				kind: previewKind(path),
+				turn: entry.turn,
+				version: 1,
+				created: true,
+				cardKind: outputCardKind(path),
+				made: true,
+				...(inTemporaryFolder(path, workFolder) ? { temporary: true as const } : {}),
+			})
+		}
 	}
 	return [...byPath.values()].sort((a, b) => b.turn - a.turn || a.name.localeCompare(b.name))
 }
