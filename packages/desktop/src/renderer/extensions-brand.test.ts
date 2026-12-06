@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readExtensionRow } from '../shared/extensions-view.js'
 import { mainAction, publisherLine, stateWord } from './extensions-model.js'
+import { kindWord, shipsSubtitle, toRows } from './plugins-view-model.js'
 
 const raw = (extra: Record<string, unknown> = {}) => ({
 	id: 'com.cogitave.brand.dtharness',
@@ -63,5 +64,19 @@ describe('a brand pack in the Plugins list', () => {
 		const plain = readExtensionRow(raw({ kind: undefined }))
 		expect(plain?.kind).toBeUndefined()
 		expect(plain?.brand).toBeUndefined()
+	})
+
+	it('is tagged Brand pack in the Plugins list, with who it belongs to as its origin', () => {
+		const extension = readExtensionRow(raw())
+		const rows = toRows({ plugins: [], skills: [], extensions: extension ? [extension] : [] } as never)
+		expect(rows).toHaveLength(1)
+		expect(rows[0]?.brand).toBe(true)
+		expect(rows[0] && kindWord(rows[0])).toBe('Brand pack')
+		expect(rows[0] && shipsSubtitle(rows[0])).toBe(
+			'Brand pack · Branded by DT Harness Ltd · verified by Cogitave',
+		)
+		const plain = readExtensionRow(raw({ kind: undefined }))
+		const plainRows = toRows({ plugins: [], skills: [], extensions: plain ? [plain] : [] } as never)
+		expect(plainRows[0] && kindWord(plainRows[0])).toBe('Extension')
 	})
 })

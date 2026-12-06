@@ -1,10 +1,21 @@
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
 import { type ResolvedBrand, brandAgentName, brandName, resolveBrand } from '@namzu/sdk/brand'
 import { namzuHomePath } from '../state/home.js'
 
 /**
- * The brand in force for this process: resolved once per home folder, because a pack added or removed
- * takes effect at the next start. A process that cannot read it has no brand.
+ * The brand in force for this process: resolved again only when the brand folder changed (a pack added,
+ * replaced or removed), so a long-running engine follows its person's change at the next turn without
+ * reading the pack on every prompt. A process that cannot read it has no brand.
  */
+const stamp = (path: string): string => {
+	try {
+		return String(statSync(path).mtimeMs)
+	} catch {
+		return '-'
+	}
+}
+
 const cache = new Map<string, ResolvedBrand | null>()
 
 export function activeBrand(env: NodeJS.ProcessEnv = process.env): ResolvedBrand | null {
@@ -14,7 +25,8 @@ export function activeBrand(env: NodeJS.ProcessEnv = process.env): ResolvedBrand
 	} catch {
 		return null
 	}
-	const key = `${home}\u0000${env.NAMZU_BRAND ?? ''}\u0000${env.NAMZU_BRAND_POLICY_DIR ?? ''}`
+	const folder = join(home, 'brand')
+	const key = [home, env.NAMZU_BRAND ?? '', env.NAMZU_BRAND_POLICY_DIR ?? '', stamp(folder), stamp(join(folder, 'pack'))].join('\u0000')
 	const hit = cache.get(key)
 	if (hit !== undefined) return hit
 	let brand: ResolvedBrand | null = null

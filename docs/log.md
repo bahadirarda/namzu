@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Creation** [Brand packs](cli/brand-packs.md): a data-only `brand` extension kind (signed `.nzx` or an unsigned local `brand.json`) that sets the product name, wordmark, accent, About text and the agent's name in Desktop and the terminal; `namzu extension add|list|remove|validate` handle it, About says who vouches for it and that it is built on Namzu.
 - **Update** The collapsed navigation rail lists Scheduled and Plugins under New conversation and Search, in the open sidebar's order, and keeps only the Settings gear at the bottom.
 - **Update** [Computer use settings](cli/computer-use-settings.md#the-glow-while-namzu-works): a project file can only keep `computerUse.screenSignal` on; its `false` is ignored, like the other settings a repository may only tighten. `.changeset/cu-screen-signal-project-tighten.md`.
 - **Update** The Plugins page uses the shared Customize page column again (960 px at most, centred, 32 px side padding) instead of a left-pinned one; the Plugins page test checks equal side gaps with the sidebar open and collapsed.

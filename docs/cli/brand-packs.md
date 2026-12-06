@@ -1,0 +1,63 @@
+---
+type: Reference
+title: Brand packs
+description: A data-only extension kind that renames and recolours the Desktop app and the agent for one organisation: manifest fields, signing, where the file goes, who vouches for it in About, machine-wide folder, removal, and what still shows Namzu.
+resource: packages/sdk/src/brand
+tags: [cli, desktop, extensions, brand, signing]
+status: stable
+generated: { by: process:agent, at: 2026-12-06T00:00:00Z }
+---
+
+# Brand packs
+
+A brand pack says what the app is called and how it looks for one organisation. It is an
+extension kind that **runs nothing**: no process, no permission, no network, no page. The
+app and the engine stay one product on one update feed; the pack is a small file in the
+person's own Namzu folder, so an app update never touches it.
+
+## The manifest
+
+A `.nzx` whose `namzu-extension.json` has `"kind": "brand"`. Same package format and signature as any extension.
+
+| Field | Rule |
+| --- | --- |
+| `manifestVersion`, `kind` | `1`, `"brand"` |
+| `id` | `com.cogitave.brand.<tenant>` while Cogitave signs packs |
+| `version`, `publisher`, `signing` | as for an extension |
+| `tenant` | who the brand belongs to, 1-60 characters; About shows "Branded by <tenant>" |
+| `brand.productName` | 1-40 characters, plain words |
+| `brand.shortName` | optional, up to 16; sidebar and tray |
+| `brand.agentName` | optional, up to 40; what the agent calls itself (default the product name) |
+| `brand.wordmark`, `brand.logo` | optional paths to an `.svg` (up to 32 KiB, nothing that runs or loads) or `.png` (up to 128 KiB, longest side 1024) inside the pack |
+| `brand.accent` | optional `#rrggbb`; at least 3:1 contrast on both the light and the dark surface |
+| `brand.aboutText`, `brand.legalFooter`, `brand.supportUrl` | optional; `supportUrl` is `https:` or `mailto:` |
+
+Any key that would run or reach something (`entry`, `contributes`, `permissions`, `network`, `licensing`, ...) is refused by name. Text may not contain markup, control characters, or the words About uses itself ("verified by", "branded by", "built on").
+
+## Signing and trust
+
+Cogitave signs tenant packs for now, with the publisher key the extension platform already trusts (`cogitave-2026`); the id must start with `com.cogitave.brand.`. A signed pack shows "Branded by <tenant> · verified by Cogitave" in Settings, About. A local unsigned `brand.json` is accepted for demos and shows "Custom brand (not verified)". About always also says "Built on Namzu"; a pack cannot hide either line.
+
+## Where it goes
+
+```
+namzu extension add dt-harness.nzx            # for this person: <Namzu home>/brand/pack/
+namzu extension validate dt-harness.nzx       # check without installing
+```
+
+For a machine-wide brand an administrator controls, put the unpacked pack (`pack/`) or a `brand.json` in `NAMZU_BRAND_POLICY_DIR`, else `%ProgramData%\Namzu\brand` (Windows), `/Library/Application Support/Namzu/brand` (macOS) or `/etc/namzu/brand`. The machine-wide folder wins over the person's pack. Desktop verifies the pack at every start; a pack that fails is not used, and Plugins says why. `NAMZU_BRAND=off` ignores brands.
+
+An unsigned file is `<Namzu home>/brand/brand.json`: the manifest without `id`, `version`, `publisher` and `signing`; image paths are relative to its folder.
+
+## Removal
+
+`namzu extension remove <id>` (or the Plugins list). The app is Namzu again at the next start; a new conversation says Namzu, one already under way keeps the name its first prompt was written with.
+
+## What it changes
+
+Sidebar wordmark and tab marks, window titles, tray, native dialogs and notifications, the recovery card, Settings, About, the Plugins list (tagged Brand pack), the accent colour, the computer-use own-window guard (the brand name is treated as the app's own window), and the agent's identity line in the Desktop and the terminal.
+Remaining interface words are rewritten by a text layer that never touches the conversation, the composer's text, code, a terminal, a conversation's title, paths, package names or commands.
+
+## What still shows Namzu
+
+The installer name, `Namzu.exe`, Start menu and uninstall entries, the Windows toast header, folder names (`~/.namzu`, the user-data folder), the update feed, engine logs, real command names the agent quotes, the component names in About (command line, engine) and "Built on Namzu".

@@ -1,4 +1,9 @@
-import type { ExtensionFailure, ExtensionRow, ExtensionState } from '../shared/extensions-view.js'
+import {
+	type ExtensionFailure,
+	type ExtensionRow,
+	type ExtensionState,
+	brandLine,
+} from '../shared/extensions-view.js'
 
 /** The words and the small decisions of the Extensions page, apart from the screen so they can be tested as data. */
 
@@ -360,7 +365,7 @@ export function stateWord(row: ExtensionRow): { text: string; tone: StateTone } 
 /** The line under an extension's name in a row: who published it and which version. */
 export const publisherLine = (row: ExtensionRow): string =>
 	row.kind === 'brand' && row.brand
-		? `${row.brand.trust === 'signed' ? `Branded by ${row.brand.tenant} · verified by ${row.brand.verifiedBy ?? 'the publisher'}` : 'Custom brand (not verified)'} · ${row.version}`
+		? `${brandLine(row.brand)} · ${row.version}`
 		: `${row.publisher} · ${row.version}`
 
 /** The line Namzu draws above every extension page: who drew it, and that Namzu never asks for secrets in it. */

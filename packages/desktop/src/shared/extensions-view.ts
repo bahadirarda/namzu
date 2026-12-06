@@ -114,6 +114,13 @@ export interface ExtensionRow {
 	brand?: ExtensionBrand
 }
 
+/** Who a brand pack belongs to and who vouches for it, in the words About uses. */
+export function brandLine(brand: ExtensionBrand): string {
+	return brand.trust === 'signed'
+		? `Branded by ${brand.tenant} · verified by ${brand.verifiedBy ?? 'the publisher'}`
+		: 'Custom brand (not verified)'
+}
+
 export interface ExtensionBrand {
 	productName: string
 	tenant: string
