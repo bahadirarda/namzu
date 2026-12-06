@@ -291,7 +291,14 @@ try {
 	$installDir = Join-Path $localAppData 'Programs\Namzu'
 	$receipt.installDir = $installDir
 	$exe = Join-Path $installDir 'Namzu.exe'
-	foreach ($need in @($exe, (Join-Path $installDir 'resources\app.asar'), (Join-Path $installDir 'resources\cli'), (Join-Path $installDir 'Uninstall Namzu.exe'))) {
+	# The install is a versioned layout: Namzu.exe is the launcher and the app lives in app-<version>\.
+	$pointerFile = Join-Path $installDir 'current.json'
+	if (-not (Test-Path -LiteralPath $pointerFile)) { throw ('the install is missing ' + $pointerFile) }
+	$pointer = Get-Content -Raw -LiteralPath $pointerFile | ConvertFrom-Json
+	$appDir = Join-Path $installDir ('app-' + $pointer.current)
+	$appExe = Join-Path $appDir 'Namzu-app.exe'
+	if ((Get-Item -LiteralPath $exe).Length -gt 5MB) { throw 'Namzu.exe is the whole app, not the launcher' }
+	foreach ($need in @($exe, $appExe, (Join-Path $appDir '.ready'), (Join-Path $appDir 'resources\app.asar'), (Join-Path $appDir 'resources\cli'), (Join-Path $appDir 'resources\updater\namzu-updater.exe'), (Join-Path $installDir 'Uninstall Namzu.exe'))) {
 		if (-not (Test-Path -LiteralPath $need)) { throw ('the install is missing {0}' -f $need) }
 	}
 	$entry = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
@@ -302,7 +309,7 @@ try {
 	# The document runtime the installer packs runs on a machine that has nothing else: the installed
 	# interpreter, started with an empty environment (no PATH, no Python of the machine's own), imports
 	# every document library, and a pip install into it is refused with the plain message.
-	$runtimeRoot = Join-Path $installDir 'resources\runtime\python'
+	$runtimeRoot = Join-Path $appDir 'resources\runtime\python'
 	$runtimePython = Join-Path $runtimeRoot 'python\python.exe'
 	foreach ($need in @($runtimePython, (Join-Path $runtimeRoot 'python\python3.exe'), (Join-Path $runtimeRoot 'runtime.json'), (Join-Path $runtimeRoot 'LICENSES\THIRD-PARTY.txt'))) {
 		if (-not (Test-Path -LiteralPath $need)) { throw ('the install is missing the document runtime file {0}' -f $need) }
@@ -337,7 +344,7 @@ try {
 	# The native helper the installer packs answers its handshake. It is asked two things that touch
 	# nothing: hello (its protocol and version) and quit. It is never asked to read or drive the desktop.
 	try {
-		$helper = Join-Path $installDir 'resources\native\namzu-native.exe'
+		$helper = Join-Path $appDir 'resources\native\namzu-native.exe'
 		if (-not (Test-Path -LiteralPath $helper)) { throw ('the install is missing {0}' -f $helper) }
 		$psi = New-Object Diagnostics.ProcessStartInfo
 		$psi.FileName = $helper
@@ -400,7 +407,7 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', 
 		$env:ELECTRON_RUN_AS_NODE = '1'
 		$env:NAMZU_HOME = $palHome
 		$env:NAMZU_NETWORK = 'off'
-		try { $palOut = (& $exe $palJs $exe (Join-Path $installDir 'resources\cli') $Work 2>&1 | Out-String) } finally { Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
+		try { $palOut = (& $appExe $palJs $appExe (Join-Path $appDir 'resources\cli') $Work 2>&1 | Out-String) } finally { Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
 		$palLine = @($palOut -split "`r?`n" | Where-Object { $_ -like 'PAL-LIST *' })
 		if ($palLine.Count -ne 1) { throw ('the installed engine did not answer the Pal list: ' + $palOut) }
 		$palReply = $palLine[0].Substring('PAL-LIST '.Length)
@@ -419,9 +426,20 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', 
 	$env:NAMZU_NETWORK = 'off'
 	Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 
-	$app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru
+	# The shortcut starts the launcher with the install folder as its working folder; the launcher starts
+	# app-<version>\Namzu-app.exe detached and ends, so the app is found by its program path.
+	$launcher = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru
+	$app = $null
+	$until = [DateTime]::UtcNow.AddSeconds(60)
+	while ([DateTime]::UtcNow -lt $until -and -not $app) {
+		$mains = @(Get-CimInstance Win32_Process -Filter "Name = 'Namzu-app.exe'" -ErrorAction SilentlyContinue |
+			Where-Object { $_.ExecutablePath -eq $appExe -and $_.CommandLine -and $_.CommandLine -notmatch '--type=' })
+		if ($mains.Count -gt 0) { $app = Get-Process -Id $mains[0].ProcessId -ErrorAction SilentlyContinue }
+		if (-not $app) { Start-Sleep -Milliseconds 200 }
+	}
+	if (-not $app) { throw ('the launcher (exit ' + $(if ($launcher.HasExited) { $launcher.ExitCode } else { 'still running' }) + ') started no Namzu-app.exe') }
 	$appId = $app.Id
-	Log ('started Namzu.exe as process {0}' -f $appId)
+	Log ('started Namzu.exe (the launcher), which started Namzu-app.exe as process {0}' -f $appId)
 	$deadline = [DateTime]::UtcNow.AddSeconds($ReadyTimeoutSec)
 	$want = @('window_shown', 'cli_started', 'engine_ready')
 	$events = @()
@@ -505,7 +523,7 @@ if ($installDir -and (Test-Path -LiteralPath (Join-Path $installDir 'Uninstall N
 		}
 		if ($un.ExitCode -ne 0) { throw ('the uninstaller exited with {0}' -f $un.ExitCode) }
 		if (Test-Path -LiteralPath (Join-Path $installDir 'Namzu.exe')) { throw 'Namzu.exe is still in the install folder after the uninstall' }
-		if (Test-Path -LiteralPath (Join-Path $installDir 'resources\app.asar')) { throw 'the packed app is still in the install folder after the uninstall' }
+		if (@(Get-ChildItem -LiteralPath $installDir -Filter 'app-*' -Directory -ErrorAction SilentlyContinue).Count -gt 0) { throw 'an app folder is still in the install folder after the uninstall' }
 		$left = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
 			Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath).DisplayName -eq 'Namzu' })
 		if ($left.Count -gt 0) { throw 'the per-user uninstall entry is still registered after the uninstall' }
