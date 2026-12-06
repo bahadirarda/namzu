@@ -132,10 +132,9 @@ export function ComposerProjectPicker({
 					/>
 				</div>
 				{onLeaveProject && (
-					<Button
-						variant="ghost"
-						size="sm"
-						className="composer-project-none"
+					<button
+						type="button"
+						className="composer-project-row composer-project-none"
 						aria-pressed={choices.find((project) => project.id === projectId)?.isChat === true}
 						onClick={() => {
 							setOpen(false)
@@ -143,11 +142,16 @@ export function ComposerProjectPicker({
 							onLeaveProject()
 						}}
 					>
-						<XIcon aria-hidden="true" /> Don’t work in a project
+						<XIcon aria-hidden="true" />
+						<span className="composer-project-name">
+							<span>Don’t work in a project</span>
+						</span>
 						{choices.find((project) => project.id === projectId)?.isChat ? (
-							<CheckIcon aria-hidden="true" />
+							<span className="composer-project-selection" aria-hidden="true">
+								<CheckIcon />
+							</span>
 						) : null}
-					</Button>
+					</button>
 				)}
 				<RadioGroup
 					value={projectId}

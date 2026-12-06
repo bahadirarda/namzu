@@ -388,24 +388,22 @@
 }
 .model-picker-number {
 	position: absolute;
-	inset-block-start: var(--menu-row-padding-block);
+	inset-block: 0;
 	inset-inline-end: var(--menu-check-inset);
 	display: grid;
 	place-items: center;
 	min-width: 12px;
-	height: var(--leading-interface);
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	font-variant-numeric: tabular-nums;
 }
 .model-picker-selection {
 	position: absolute;
-	inset-block-start: var(--menu-row-padding-block);
+	inset-block: 0;
 	inset-inline-end: calc(var(--menu-check-inset) + 18px);
 	display: grid;
 	place-items: center;
 	width: var(--menu-check-size);
-	height: var(--leading-interface);
 }
 .model-picker-checked {
 	display: grid;
@@ -785,6 +783,10 @@
 	flex-direction: column;
 	padding: var(--menu-separator-space);
 }
+/* No shortcut number in this menu, so the check takes the shared right-edge place. */
 .model-speed-row {
-	align-items: flex-start;
+	padding-inline-end: var(--menu-check-reserve);
+}
+.model-speed-row .model-picker-selection {
+	inset-inline-end: var(--menu-check-inset);
 }

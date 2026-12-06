@@ -93,6 +93,9 @@ describe('menu tokens', () => {
 		expect(rule(menu, '.conversation-actions-separator')).toContain('var(--menu-separator-inset)')
 		expect(rule(menu, '.menu-caption')).toContain('height: var(--menu-caption-block)')
 		expect(rule(menu, '.menu-check')).toContain('inset-inline-end: var(--menu-check-inset)')
+		// Centred on the whole row, not pinned to its first line.
+		expect(rule(menu, '.menu-check')).toContain('inset-block: 0')
+		expect(rule(menu, '.menu-check')).not.toContain('inset-block-start')
 	})
 
 	it('has every menu family read the shared rules or the tokens', () => {
