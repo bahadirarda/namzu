@@ -18,6 +18,7 @@ import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
+import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
@@ -140,7 +141,7 @@ import type { CustomizeTab } from './customize-model.js'
 import { CustomizePage } from './customize-page.js'
 import { DelegationPane, useBackgroundAgents } from './delegation-pane.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
-import { type ExternalEngine, signInHelpFor } from './engine-setup.js'
+import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
 import { createFailingPoll } from './failing-poll.js'
@@ -318,6 +319,7 @@ import {
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { projectStage } from './project-stage.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
+import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
 import { reconnectFailure } from './reconnect-outcome.js'
@@ -2734,8 +2736,8 @@ export function App({
 			operations.current.delete(pending)
 		}
 	}
-	const retryConversationSetup = async () => {
-		if (!project || !project.trusted || project.status !== 'ready' || harnessBusy) return
+	const retryConversationSetup = async (): Promise<ProviderView | undefined> => {
+		if (!project || !project.trusted || project.status !== 'ready' || harnessBusy) return undefined
 		invalidateModelCatalogueDisplayCache(window.namzu, project.id)
 		const owner = providerKey
 		const epoch = ++providerGeneration.current
@@ -2743,8 +2745,10 @@ export function App({
 		warmSessions.current.read(sessionId, projectId)?.modelSettings.clear()
 		setModelSettings(null)
 		savedSettings.retry()
+		let reread: ProviderView | undefined
 		await Promise.all([
 			api.providers(project.id, sessionId || undefined).then((available) => {
+				reread = available
 				if (providerReadOwner.current !== owner || providerGeneration.current !== epoch) return
 				setProviders(available)
 				setProviderOwner(owner)
@@ -2757,6 +2761,7 @@ export function App({
 					})
 				: Promise.resolve(),
 		])
+		return reread
 	}
 	const [palsRetry, setPalsRetry] = useState(0)
 	useEffect(() => {
@@ -6533,6 +6538,98 @@ export function App({
 				: !api.retryLastTurn
 					? 'Update Namzu to try this saved message again.'
 					: thread.retryLastTurnUnavailable
+	// The provider sign-in Namzu keeps expired or is missing: the error card signs in on the spot and tries
+	// the failed reply again. An external engine keeps its own sign-in advice instead.
+	const failureText = savedSettings.error || rawError || project?.error || error
+	const failureReason = namedFailure(failureText)
+	const accountSignInFailed =
+		!externalHarness &&
+		!project?.lost &&
+		!restoringTabs &&
+		project?.status !== 'error' &&
+		(failureReason === 'provider-sign-in-expired' ||
+			(failureReason === 'provider-not-configured' && choice.provider === 'anthropic'))
+	const [stillSignedOut, setStillSignedOut] = useState<string>()
+	const [modelMenuRequest, setModelMenuRequest] = useState(0)
+	const [wslHint, setWslHint] = useState<string>()
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the card showing is the whole input.
+	useEffect(() => {
+		if (!accountSignInFailed || !api.providerConnections) return
+		let live = true
+		void api
+			.providerConnections()
+			.then((rows) => {
+				const row = rows.find((item) => item.id === 'anthropic')
+				if (live) setWslHint(row ? wslStoppedHint(row) : undefined)
+			})
+			.catch(() => {})
+		return () => {
+			live = false
+		}
+	}, [accountSignInFailed])
+	const retryFailedReply = async () => {
+		if (api.retryTurn && thread.retry) {
+			if (choice.provider) await applyRoute(sessionId, { ...choice }, autoRouting.active)
+			await api.retryTurn(sessionId, thread.retry.turnId, thread.retry.checkpointId)
+		} else if (retrySavedMessage && !retryUnavailable) {
+			if (choice.provider) await applyRoute(sessionId, choice, autoRouting.active)
+			await api.retryLastTurn?.(sessionId)
+		}
+	}
+	// Whether the account sign-in is there now, asked of a fresh look at the computer's sign-ins (never of a
+	// list kept from before), so Retry can say honestly that nothing changed.
+	const signedInNow = async (view: ProviderView | undefined) => {
+		if (api.providerConnections) {
+			const rows = await api.providerConnections().catch(() => undefined)
+			const row = rows?.find((item) => item.id === 'anthropic')
+			if (row) return row.state === 'connected'
+		}
+		return Boolean(view?.available.some((item) => item.id === 'anthropic'))
+	}
+	const accountRetry = () => {
+		// `act` clears the shown error before it runs; a re-read that changed nothing puts it back.
+		const shown = error
+		void act(async () => {
+			const view = await retryConversationSetup()
+			if (!view) {
+				setError(shown)
+				return
+			}
+			if (await signedInNow(view)) {
+				setStillSignedOut(undefined)
+				await retryFailedReply()
+			} else {
+				setStillSignedOut(failureText)
+				setError(shown)
+			}
+		})
+	}
+	const accountCard =
+		accountSignInFailed &&
+		api.startProviderSignIn &&
+		api.providerSignInStatus &&
+		api.cancelProviderSignIn &&
+		api.completeProviderSignIn
+			? {
+					api: {
+						startProviderSignIn: api.startProviderSignIn,
+						providerSignInStatus: api.providerSignInStatus,
+						cancelProviderSignIn: api.cancelProviderSignIn,
+						completeProviderSignIn: api.completeProviderSignIn,
+					},
+					openUrl: (url: string) => void api.openExternal?.(url).catch(() => {}),
+					onSignedIn: () =>
+						act(async () => {
+							await retryConversationSetup()
+							setStillSignedOut(undefined)
+							setError('')
+							await retryFailedReply()
+						}),
+					onUseAnotherModel: () => setModelMenuRequest((count) => count + 1),
+					stillSignedOut: stillSignedOut === failureText,
+					wslHint,
+				}
+			: undefined
 	const stopTime = turnEndTime(thread, thread.turn) ?? thread.messages.at(-1)?.time
 	const promptForkInput = conversation ? conversationActionInput(conversation) : undefined
 	const promptForkReason =
@@ -8153,8 +8250,9 @@ export function App({
 		) : null
 	// An engine that says it needs an account is remembered as signed out, so Settings > Updates can
 	// say so. It is forgotten only on proof: a finished reply from a conversation on that engine.
-	const signInEngine = signInHelpFor(
+	const signInEngine = signInHelpForConversation(
 		savedSettings.error || rawError || project?.error || '',
+		externalHarness,
 	)?.engine
 	const repliedEngine = thread.messages.some(
 		(message) => message.role === 'assistant' && message.status !== 'pending' && message.text,
@@ -9307,61 +9405,69 @@ export function App({
 											project?.error ||
 											''
 								}
-								signIn={signInHelpFor(savedSettings.error || rawError || project?.error || '')}
+								signIn={signInHelpForConversation(
+									savedSettings.error || rawError || project?.error || '',
+									externalHarness,
+								)}
+								accountSignIn={accountCard}
 								onSignIn={
 									terminalReady ? (engine) => void act(() => openSignInTerminal(engine)) : undefined
 								}
 								onRetry={
-									project?.lost && project.reconnecting
-										? undefined
-										: restoringTabs
-											? () =>
-													void act(async () => {
-														const generation = navigation.current
-														const failedId =
-															project?.status === 'error'
-																? project.id
-																: projects.find(
-																		(item) =>
-																			item.status === 'error' &&
-																			item.id ===
-																				savedViews.find(
-																					(row) => row.id === context.current.group.activeTabId,
-																				)?.projectId,
-																	)?.id
-														if (failedId) {
-															const next = await api.reconnectProject(failedId)
-															updateProject(next)
-															// Still failed: keep the diagnostic and the way forward, do not retry the restore.
-															const still = reconnectFailure(next)
-															if (still) {
-																setError(still)
-																return
-															}
-														}
-														if (generation === navigation.current) {
-															activation.current = null
-															missingActivation.current = null
-															setCatalogueReady(false)
-															setError('')
-															setTabRestoreAttempt((attempt) => attempt + 1)
-														}
-													})
-											: project?.status === 'error'
+									accountCard
+										? accountRetry
+										: project?.lost && project.reconnecting
+											? undefined
+											: restoringTabs
 												? () =>
 														void act(async () => {
-															const next = await api.reconnectProject(project.id)
-															updateProject(next)
-															const still = reconnectFailure(next)
-															if (still) setError(still)
+															const generation = navigation.current
+															const failedId =
+																project?.status === 'error'
+																	? project.id
+																	: projects.find(
+																			(item) =>
+																				item.status === 'error' &&
+																				item.id ===
+																					savedViews.find(
+																						(row) => row.id === context.current.group.activeTabId,
+																					)?.projectId,
+																		)?.id
+															if (failedId) {
+																const next = await api.reconnectProject(failedId)
+																updateProject(next)
+																// Still failed: keep the diagnostic and the way forward, do not retry the restore.
+																const still = reconnectFailure(next)
+																if (still) {
+																	setError(still)
+																	return
+																}
+															}
+															if (generation === navigation.current) {
+																activation.current = null
+																missingActivation.current = null
+																setCatalogueReady(false)
+																setError('')
+																setTabRestoreAttempt((attempt) => attempt + 1)
+															}
 														})
-												: savedSettings.error ||
-														(project?.trusted &&
-															(!providerReady || (!pal && api.harnesses && !harnessView)))
-													? () => void act(retryConversationSetup)
-													: undefined
+												: project?.status === 'error'
+													? () =>
+															void act(async () => {
+																const next = await api.reconnectProject(project.id)
+																updateProject(next)
+																const still = reconnectFailure(next)
+																if (still) setError(still)
+															})
+													: savedSettings.error ||
+															(project?.trusted &&
+																(!providerReady || (!pal && api.harnesses && !harnessView)))
+														? () => void act(retryConversationSetup)
+														: undefined
 								}
-								retryLabel={project?.status === 'error' ? 'Reconnect' : 'Retry setup'}
+								retryLabel={
+									accountCard ? 'Retry' : project?.status === 'error' ? 'Reconnect' : 'Retry setup'
+								}
 								onDismiss={
 									!restoringTabs && project?.status !== 'error' && !savedSettings.error
 										? () => setError('')
@@ -9762,6 +9868,7 @@ export function App({
 								</Button>
 							)}
 							<Composer
+								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
 								loadProjectFiles={
 									filesEnabled && api.projectFileIndex

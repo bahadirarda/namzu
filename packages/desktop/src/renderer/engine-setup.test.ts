@@ -1,8 +1,14 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { NAMED_FAILURE_SENTENCES } from '../shared/named-failures.js'
 import { ChatErrorBanner } from './chat-error-banner.js'
-import { engineSetup, setupPlatform, signInHelpFor } from './engine-setup.js'
+import {
+	engineSetup,
+	setupPlatform,
+	signInHelpFor,
+	signInHelpForConversation,
+} from './engine-setup.js'
 
 describe('setupPlatform', () => {
 	it('reads the system from the user agent', () => {
@@ -57,5 +63,21 @@ describe('ChatErrorBanner sign-in help', () => {
 	it('shows no sign-in lines for an ordinary error', () => {
 		const html = renderToStaticMarkup(createElement(ChatErrorBanner, { message: 'Offline' }))
 		expect(html).not.toContain('Sign in')
+	})
+})
+
+describe('sign-in advice only for an outside engine', () => {
+	const own = NAMED_FAILURE_SENTENCES['provider-sign-in-expired']
+	it('never matches Namzu’s own Claude sign-in sentence', () => {
+		expect(signInHelpFor(own)).toBeUndefined()
+		expect(signInHelpForConversation(own, false)).toBeUndefined()
+		expect(
+			signInHelpForConversation('The Claude sign-in on this computer has expired.', false),
+		).toBeUndefined()
+	})
+	it('keeps an outside engine’s own advice', () => {
+		const text = 'Claude Code needs you to sign in.'
+		expect(signInHelpForConversation(text, false)).toBeUndefined()
+		expect(signInHelpForConversation(text, true)).toMatchObject({ engine: 'claude-code' })
 	})
 })

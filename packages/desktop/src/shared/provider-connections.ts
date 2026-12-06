@@ -59,6 +59,14 @@ export function readProviderConnections(value: unknown): ProviderConnectionView[
 			canSaveKey: item.canSaveKey,
 			hasSavedKey: item.hasSavedKey,
 			...(typeof item.help === 'string' && item.help.length <= 400 ? { help: item.help } : {}),
+			...(typeof item.fromWsl === 'string' && item.fromWsl.length <= 64
+				? { fromWsl: item.fromWsl }
+				: {}),
+			...(Array.isArray(item.wslStopped) &&
+			item.wslStopped.length <= 16 &&
+			item.wslStopped.every((name) => typeof name === 'string' && name.length <= 64)
+				? { wslStopped: item.wslStopped as string[] }
+				: {}),
 		})
 	}
 	return rows
