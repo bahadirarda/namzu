@@ -7,6 +7,9 @@
 export const MAX_ROWS = 50_000
 export const MAX_COLUMNS = 200
 export const MAX_CELLS = 500_000
+/** The header band the grid draws, which charts are positioned under. */
+export const ROW_HEADER_WIDTH = 46
+export const COLUMN_HEADER_HEIGHT = 20
 
 export interface GridColor {
 	rgb: string
@@ -61,6 +64,8 @@ export interface GridSheet {
 	showGridlines?: 0 | 1
 	defaultColumnWidth: number
 	defaultRowHeight: number
+	rowHeader: { width: number }
+	columnHeader: { height: number }
 }
 
 export interface GridWorkbook {
@@ -82,9 +87,76 @@ export interface SheetCut {
 	cut: boolean
 }
 
+/** Where a chart sits on its sheet: cell corners plus offsets in EMU (9525 per pixel). */
+export interface ChartCorner {
+	col: number
+	row: number
+	colOff: number
+	rowOff: number
+}
+
+export interface ChartAnchor {
+	from?: ChartCorner
+	to?: ChartCorner
+	/** Size in EMU for a one-cell or absolute anchor. */
+	size?: { cx: number; cy: number }
+	/** Position in EMU for an absolute anchor. */
+	pos?: { x: number; y: number }
+}
+
+export interface ChartSeries {
+	name: string
+	kind: 'bar' | 'line' | 'area' | 'scatter' | 'pie'
+	color?: string
+	values: (number | null)[]
+	/** X values of a scatter series. */
+	xs?: (number | null)[]
+	stack?: 'stacked' | 'percent'
+	/** Line and scatter: draw a marker / draw the joining line. */
+	marker: boolean
+	line: boolean
+	labels?: 'value' | 'percent'
+	pointColors?: Record<number, string>
+}
+
+export interface ChartModel {
+	/** 'unsupported' charts are shown as a plain box with their title. */
+	type: 'plot' | 'pie' | 'unsupported'
+	title?: string
+	horizontal: boolean
+	categories: string[]
+	series: ChartSeries[]
+	/** Doughnut hole, percent of the radius. */
+	hole?: number
+	/** Gap between bar groups, percent of a bar. */
+	gap: number
+	legend?: 'b' | 't' | 'l' | 'r'
+	xTitle?: string
+	yTitle?: string
+	xHidden?: boolean
+	yHidden?: boolean
+	xMin?: number
+	xMax?: number
+	yMin?: number
+	yMax?: number
+	gridlines: boolean
+	reverseCategories: boolean
+	/** Name of a kind that is not drawn. */
+	unsupportedKind?: string
+}
+
+export interface SheetChart {
+	anchor: ChartAnchor
+	model: ChartModel
+}
+
 export interface Book {
 	workbook: GridWorkbook
 	cuts: SheetCut[]
+	/** Charts per grid sheet id. */
+	charts?: Record<string, SheetChart[]>
+	/** One line about charts left out, or empty. */
+	chartNote?: string
 }
 
 /** 0 -> A, 25 -> Z, 26 -> AA */
@@ -110,6 +182,8 @@ export function emptySheet(id: string, name: string): GridSheet {
 		rowData: {},
 		defaultColumnWidth: 88,
 		defaultRowHeight: 24,
+		rowHeader: { width: ROW_HEADER_WIDTH },
+		columnHeader: { height: COLUMN_HEADER_HEIGHT },
 	}
 }
 

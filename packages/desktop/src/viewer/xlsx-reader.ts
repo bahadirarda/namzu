@@ -1,3 +1,5 @@
+import { MAX_CHARTS_PER_SHEET, parseRange, readSheetCharts } from './chart-reader.js'
+import { tinted } from './color.js'
 import {
 	type Book,
 	type GridBorderSide,
@@ -7,6 +9,7 @@ import {
 	MAX_CELLS,
 	MAX_COLUMNS,
 	MAX_ROWS,
+	type SheetChart,
 	type SheetCut,
 	emptySheet,
 	emptyWorkbook,
@@ -45,52 +48,6 @@ const THEME_ORDER = [
 	'hlink',
 	'folHlink',
 ]
-
-/** Applies a spreadsheet tint (-1 darkest, 1 lightest) to a six-digit colour. */
-function tinted(hex: string, tint: number): string {
-	if (!tint) return hex
-	const r = Number.parseInt(hex.slice(0, 2), 16) / 255
-	const g = Number.parseInt(hex.slice(2, 4), 16) / 255
-	const b = Number.parseInt(hex.slice(4, 6), 16) / 255
-	const max = Math.max(r, g, b)
-	const min = Math.min(r, g, b)
-	let h = 0
-	let s = 0
-	let l = (max + min) / 2
-	if (max !== min) {
-		const d = max - min
-		s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
-		if (max === r) h = (g - b) / d + (g < b ? 6 : 0)
-		else if (max === g) h = (b - r) / d + 2
-		else h = (r - g) / d + 4
-		h /= 6
-	}
-	l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint
-	const hue = (p: number, q: number, t: number) => {
-		let x = t
-		if (x < 0) x += 1
-		if (x > 1) x -= 1
-		if (x < 1 / 6) return p + (q - p) * 6 * x
-		if (x < 1 / 2) return q
-		if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6
-		return p
-	}
-	let out: [number, number, number]
-	if (s === 0) out = [l, l, l]
-	else {
-		const q = l < 0.5 ? l * (1 + s) : l + s - l * s
-		const p = 2 * l - q
-		out = [hue(p, q, h + 1 / 3), hue(p, q, h), hue(p, q, h - 1 / 3)]
-	}
-	return out
-		.map((v) =>
-			Math.round(Math.min(1, Math.max(0, v)) * 255)
-				.toString(16)
-				.padStart(2, '0'),
-		)
-		.join('')
-		.toUpperCase()
-}
 
 /** The colours of the workbook's theme, in the order a spreadsheet numbers them. */
 function readTheme(doc: Document | undefined): string[] {
@@ -299,6 +256,29 @@ function plainFormula(formula: string): string {
 	return `=${formula.replace(/_xl(?:fn|ws)\.(?:_xlws\.)?/g, '')}`
 }
 
+/** The cells a range such as 'Sheet'!$B$2:$B$5 names, row by row then column by column; undefined when the sheet is not there. */
+function resolveRange(
+	read: import('@e965/xlsx').WorkBook,
+	home: string,
+	ref: string,
+): (string | number | null)[] | undefined {
+	const range = parseRange(ref)
+	if (!range) return undefined
+	const ws = read.Sheets[range.sheet ?? home]
+	if (!ws) return undefined
+	const data = (ws['!data'] ?? []) as (import('@e965/xlsx').CellObject | undefined)[][]
+	const out: (string | number | null)[] = []
+	for (let r = range.r1; r <= Math.min(range.r2, range.r1 + 5000); r += 1) {
+		for (let c = range.c1; c <= Math.min(range.c2, range.c1 + 200); c += 1) {
+			const cell = data[r]?.[c]
+			if (!cell || cell.v === undefined || cell.v === null || cell.v === '') out.push(null)
+			else if (cell.t === 'n' && typeof cell.v === 'number') out.push(cell.v)
+			else out.push(String(cell.w ?? cell.v))
+		}
+	}
+	return out
+}
+
 /** A workbook as the grid's data: values, formulas, the workbook's own styles, widths, merges, panes. */
 export async function readXlsx(
 	bytes: ArrayBuffer | Uint8Array,
@@ -348,6 +328,8 @@ export async function readXlsx(
 
 	const book = emptyWorkbook('Spreadsheet')
 	const cuts: SheetCut[] = []
+	const chartsBySheet: Record<string, SheetChart[]> = {}
+	let droppedCharts = 0
 	const styleIds = new Map<string, string>()
 	let budget = MAX_CELLS
 	const styleFor = (xf: number, format: string | undefined): string | undefined => {
@@ -378,6 +360,18 @@ export async function readXlsx(
 		const xmlText = target ? await readText(zip, target, MAX_PART_BYTES) : undefined
 		const found = xmlText ? scanSheet(xmlText) : undefined
 		const id = `sheet-${position}`
+		if (target && xmlText) {
+			const { charts, dropped } = await readSheetCharts(
+				zip,
+				target,
+				xmlText,
+				parse,
+				{ theme, resolve: (ref) => resolveRange(read, name, ref) },
+				MAX_PART_BYTES,
+			)
+			if (charts.length > 0) chartsBySheet[id] = charts
+			droppedCharts += dropped
+		}
 		const sheet: GridSheet = emptySheet(id, name)
 		const data = (ws['!data'] ?? []) as (import('@e965/xlsx').CellObject | undefined)[][]
 		const full = XLSX.utils.decode_range((ws['!fullref'] ?? ws['!ref'] ?? 'A1') as string)
@@ -471,5 +465,9 @@ export async function readXlsx(
 		cuts.push({ name, rows: realRows, columns: realColumns, cells, cut })
 	}
 	if (book.sheetOrder.length === 0) throw new ViewerRefusal('This spreadsheet has no sheets.')
-	return { workbook: book, cuts }
+	const chartNote =
+		droppedCharts > 0
+			? `${droppedCharts} more ${droppedCharts === 1 ? 'chart was' : 'charts were'} left out (at most ${MAX_CHARTS_PER_SHEET} per sheet are drawn). Open the file with its own app to see all of them.`
+			: ''
+	return { workbook: book, cuts, charts: chartsBySheet, chartNote }
 }
