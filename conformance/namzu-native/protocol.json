@@ -53,7 +53,11 @@
 {"name":"presence.act, a click","wire":{"id":76,"op":"presence.act","windowId":"w:0000000000010a2c:4120","kind":"click","at":{"x":640,"y":480}}},
 {"name":"presence.act, typing","wire":{"id":77,"op":"presence.act","windowId":"w:0000000000010a2c:4120","kind":"type"}},
 {"name":"presence.act, a move","wire":{"id":78,"op":"presence.act","windowId":"w:0000000000010a2c:4120","kind":"move","at":{"x":1,"y":2}}},
-{"name":"presence.hide","wire":{"id":79,"op":"presence.hide"}}
+{"name":"presence.hide","wire":{"id":79,"op":"presence.hide"}},
+{"name":"presence.glow_on","wire":{"id":80,"op":"presence.glow_on"}},
+{"name":"presence.glow_on, waiting for the model","wire":{"id":81,"op":"presence.glow_on","dim":true}},
+{"name":"presence.glow_off","wire":{"id":85,"op":"presence.glow_off"}},
+{"name":"presence.heartbeat","wire":{"id":86,"op":"presence.heartbeat"}}
 ],
 "badRequests": [
 {"name":"not JSON","line":"hello","id":null,"code":"bad_request"},
@@ -92,6 +96,7 @@
 {"name":"presence.act without a kind","line":"{\"id\":82,\"op\":\"presence.act\",\"windowId\":\"w:1\"}","id":82,"code":"bad_request"},
 {"name":"presence.act with a kind that does not exist","line":"{\"id\":83,\"op\":\"presence.act\",\"windowId\":\"w:1\",\"kind\":\"swipe\"}","id":83,"code":"bad_request"},
 {"name":"presence.act without a window","line":"{\"id\":84,\"op\":\"presence.act\",\"kind\":\"click\"}","id":84,"code":"bad_request"},
+{"name":"presence.glow_on, dim that is text","line":"{\"id\":87,\"op\":\"presence.glow_on\",\"dim\":\"yes\"}","id":87,"code":"bad_request"},
 {"name":"the old spelling of a monitor op","line":"{\"id\":85,\"op\":\"monitor_poll\"}","id":85,"code":"unknown_op"},
 {"name":"watch.start, a kind that does not exist","line":"{\"id\":94,\"op\":\"watch.start\",\"kinds\":[\"keys\"]}","id":94,"code":"bad_request"},
 {"name":"watch.start, a keyboard kind","line":"{\"id\":95,\"op\":\"watch.start\",\"kinds\":[\"keyboard\"]}","id":95,"code":"bad_request"},
@@ -156,6 +161,10 @@
 {"name":"watch.poll, a session","op":"watch.poll","wire":{"id":94,"ok":true,"events":[{"kind":"app","tMs":1180,"window":"q3-report.xlsx","process":"spreadsheet.exe","windowId":"w:0000000000010a2c:4120"},{"kind":"focus","tMs":2500,"role":"Edit","name":"Search","window":"q3-report.xlsx","process":"spreadsheet.exe","windowId":"w:0000000000010a2c:4120"},{"kind":"value","tMs":4100,"role":"Edit","name":"Search","value":"overdue invoices","window":"q3-report.xlsx","process":"spreadsheet.exe","windowId":"w:0000000000010a2c:4120"},{"kind":"menu","tMs":5000,"role":"Menu","name":"File","phase":"open","window":"q3-report.xlsx","process":"spreadsheet.exe"},{"kind":"invoke","tMs":6200,"role":"MenuItem","name":"Export","window":"q3-report.xlsx","process":"spreadsheet.exe"},{"kind":"value","tMs":9000,"role":"Edit","name":"Password","secure":true,"window":"Sign in","process":"spreadsheet.exe"},{"kind":"window","tMs":9500,"role":"Window","name":"Sign in","phase":"close","process":"spreadsheet.exe"}],"dropped":3}},
 {"name":"presence.act","op":"presence.act","wire":{"id":76,"ok":true,"cursorWindow":263458,"frameWindow":263460}},
 {"name":"presence.hide","op":"presence.hide","wire":{"id":79,"ok":true}},
+{"name":"presence.glow_on, two monitors kept out of capture","op":"presence.glow_on","wire":{"id":80,"ok":true,"monitors":2,"excluded":true}},
+{"name":"presence.glow_on, a system that cannot keep it out of capture","op":"presence.glow_on","wire":{"id":81,"ok":true,"monitors":1,"excluded":false}},
+{"name":"presence.glow_off","op":"presence.glow_off","wire":{"id":85,"ok":true}},
+{"name":"presence.heartbeat","op":"presence.heartbeat","wire":{"id":86,"ok":true}},
 {"name":"lease.end, with the count of a person's input","op":"lease.end","wire":{"id":42,"ok":true,"restoredForeground":true,"restoredCursor":false,"inputMoved":true,"frontElevated":false,"released":false,"inputsDuring":3,"personInputDuringBurst":true,"escapesDuring":0}},
 {"name":"lease.end, a burst stopped by Escape","op":"lease.end","wire":{"id":43,"ok":true,"restoredForeground":true,"restoredCursor":true,"inputMoved":true,"frontElevated":false,"released":true,"inputsDuring":0,"personInputDuringBurst":false,"escapesDuring":1}}
 ],
@@ -192,6 +201,7 @@
 {"name":"a watch event with no time","op":"watch.poll","line":"{\"id\":1,\"ok\":true,\"events\":[{\"kind\":\"focus\"}],\"dropped\":0}"},
 {"name":"a watch event with a phase that does not exist","op":"watch.poll","line":"{\"id\":1,\"ok\":true,\"events\":[{\"kind\":\"menu\",\"tMs\":1,\"phase\":\"toggle\"}],\"dropped\":0}"},
 {"name":"a watch start with no controls flag","op":"watch.start","line":"{\"id\":1,\"ok\":true,\"foreground\":true,\"kinds\":[]}"},
-{"name":"a presence act with no frame window","op":"presence.act","line":"{\"id\":1,\"ok\":true,\"cursorWindow\":1}"}
+{"name":"a presence act with no frame window","op":"presence.act","line":"{\"id\":1,\"ok\":true,\"cursorWindow\":1}"},
+{"name":"a glow reply with no capture flag","op":"presence.glow_on","line":"{\"id\":1,\"ok\":true,\"monitors\":1}"}
 ]
 }

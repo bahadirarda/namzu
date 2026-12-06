@@ -41,8 +41,10 @@ import {
 	ACTIVITY_NOTIFICATION,
 	COMPUTER_BACKEND_NOTIFICATION,
 	COMPUTER_FRAME_NOTIFICATION,
+	COMPUTER_STEP_NOTIFICATION,
 	readComputerBackend,
 	readComputerFrame,
+	readComputerStep,
 } from '../shared/computer-protocol.js'
 import {
 	type EngineBrowserView,
@@ -9952,6 +9954,17 @@ export class Operator {
 					kind: 'computer-backend',
 					sessionId: session.view.id,
 					backend: { ...on, sessionId: session.view.id },
+				})
+		} else if (frame.method === COMPUTER_STEP_NOTIFICATION) {
+			// One step in words. One that does not read, or names a conversation this connection does
+			// not own, is dropped.
+			const step = readComputerStep(frame.params)
+			const session = step ? this.runtimeSession(project, step.sessionId) : undefined
+			if (step && session && (!session.view.harness || session.view.harness === 'namzu'))
+				this.emit({
+					kind: 'computer-step',
+					sessionId: session.view.id,
+					step: { ...step, sessionId: session.view.id },
 				})
 		} else if (frame.method === COMPUTER_FRAME_NOTIFICATION) {
 			// What the model saw after a computer action, small. One that does not read, or names a

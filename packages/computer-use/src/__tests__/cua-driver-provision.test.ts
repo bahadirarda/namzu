@@ -94,21 +94,21 @@ describe('taking one file out of a ZIP archive', () => {
 
 describe('the pinned cua-driver build', () => {
 	it('is pinned for both Windows architectures cua-driver publishes, and nothing else', () => {
-		expect(cuaDriverAsset('x64')?.archive).toBe('cua-driver-rs-0.38.0-windows-x86_64-binary.zip')
-		expect(cuaDriverAsset('arm64')?.archive).toBe('cua-driver-rs-0.38.0-windows-arm64-binary.zip')
+		expect(cuaDriverAsset('x64')?.archive).toBe('cua-driver-rs-0.73.1-windows-x86_64-binary.zip')
+		expect(cuaDriverAsset('arm64')?.archive).toBe('cua-driver-rs-0.73.1-windows-arm64-binary.zip')
 		expect(cuaDriverAsset('ia32')).toBeUndefined()
 		for (const pin of Object.values(CUA_DRIVER_RELEASE.windows)) {
 			expect(pin.archiveSha256).toMatch(/^[0-9a-f]{64}$/)
 			expect(pin.exeSha256).toMatch(/^[0-9a-f]{64}$/)
 		}
 		expect(cuaDriverDownloadUrl('a.zip')).toBe(
-			'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/a.zip',
+			'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.1/a.zip',
 		)
 	})
 
 	it('lives under NAMZU_HOME, versioned', () => {
 		expect(defaultCuaDriverCacheDir({ NAMZU_HOME: '/srv/namzu' })).toBe(
-			'/srv/namzu/computer-use/cua-driver/0.38.0',
+			'/srv/namzu/computer-use/cua-driver/0.73.1',
 		)
 	})
 })
@@ -271,12 +271,12 @@ describe('the cache of cua-driver builds', () => {
 	})
 
 	it('removes only older version folders, never the one in use or anything else', async () => {
-		const keep = join(cache, '0.38.0')
+		const keep = join(cache, '0.73.1')
 		await mkdir(keep)
 		await mkdir(join(cache, '0.30.1'))
 		await age(join(cache, '0.30.1'))
-		await mkdir(join(cache, '0.39.0'))
-		await age(join(cache, '0.39.0'))
+		await mkdir(join(cache, '0.80.0'))
+		await age(join(cache, '0.80.0'))
 		await mkdir(join(cache, 'notes'))
 		await mkdir(join(cache, '0.30'))
 		await writeFile(join(cache, '0.31.0'), 'a file named like a version')
@@ -289,8 +289,8 @@ describe('the cache of cua-driver builds', () => {
 			'0.30',
 			'0.31.0',
 			'0.32.0',
-			'0.38.0',
-			'0.39.0',
+			'0.73.1',
+			'0.80.0',
 			'notes',
 		])
 		expect(await readdir(outside)).toEqual([])
@@ -314,7 +314,7 @@ describe('the cache of cua-driver builds', () => {
 	})
 
 	it('leaves a folder with a download in progress or touched recently', async () => {
-		const keep = join(cache, '0.38.0')
+		const keep = join(cache, '0.73.1')
 		await mkdir(keep)
 		const partial = join(cache, '0.30.1')
 		await mkdir(partial)
@@ -323,7 +323,7 @@ describe('the cache of cua-driver builds', () => {
 		await mkdir(join(cache, '0.31.1')) // just created: recent
 		const removed = await removeSupersededCuaDrivers(keep, { env: env() })
 		expect(removed).toEqual(['0.28.2'])
-		expect((await readdir(cache)).sort()).toEqual(['0.30.1', '0.31.1', '0.38.0'])
+		expect((await readdir(cache)).sort()).toEqual(['0.30.1', '0.31.1', '0.73.1'])
 	})
 
 	it('does not tell the person anything for a build that is already cached', async () => {

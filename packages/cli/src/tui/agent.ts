@@ -1,3 +1,4 @@
+import { trailDirectory } from '../computer/trail.js'
 import { childScratchpadFact } from '../context/subagent-scratchpad-fact.js'
 import { debugRequested } from '../debug-requested.js'
 import { isDefaultAccountId } from '../integrations/accounts/binding.js'
@@ -256,7 +257,13 @@ import {
 	type ResolvedAccountCredential,
 } from '@namzu/sdk'
 
-import { type ComputerUseBackendNotice, SubprocessComputerUseHost } from '@namzu/computer-use'
+import {
+	type ComputerUseBackendNotice,
+	SubprocessComputerUseHost,
+	type TrailRow,
+	createTrailStore,
+	pausedLine,
+} from '@namzu/computer-use'
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
 import { appendFile, mkdir, realpath, stat } from 'node:fs/promises'
@@ -3378,15 +3385,38 @@ export interface AgentSessionOptions {
 	readonly browserWindows?: 'look' | 'ask' | 'act'
 	/** The live value of `browserWindows`, read at every computer use call. Wins over `browserWindows`. */
 	readonly readBrowserWindows?: () => 'look' | 'ask' | 'act'
+	/** `computerUse.foreground` at launch (`ask` when absent). */
+	readonly foregroundPolicy?: 'ask' | 'never' | 'allow'
+	/** The live value of `computerUse.foreground`, read at every computer use action. Wins over `foregroundPolicy`. */
+	readonly readForegroundPolicy?: () => 'ask' | 'never' | 'allow'
+	/**
+	 * What the step trail keeps (`computerUse.trail`), read at every step. Absent means `text`; a
+	 * run without a saved conversation (`ephemeral`) keeps nothing.
+	 */
+	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
+	/** Told each step of the trail as it is kept (never the pictures), so Desktop can list it live. */
+	readonly onComputerStep?: (sessionId: string, row: TrailRow) => void
 	/**
 	 * Told what the model saw after a `computer_use` call that returned a screenshot,
 	 * made small. The desktop shows it beside the call; it never changes what the
 	 * model is given.
 	 */
 	readonly readComputerUseTimings?: () => boolean
+	/** The live value of `computerUse.screenSignal` (the glow along the screen edge). Absent means on. */
+	readonly readComputerScreenSignal?: () => boolean
+	/**
+	 * Told when a computer-use run begins (`active`), waits for the model between steps (`waiting`)
+	 * and ends (`idle`). The terminal's working row and Desktop's pill read it.
+	 */
+	readonly onComputerRunState?: (sessionId: string, state: 'idle' | 'active' | 'waiting') => void
 	readonly onComputerStartup?: (sessionId: string, starting: boolean) => void
 	readonly onComputerBackend?: (sessionId: string, notice: ComputerUseBackendNotice) => void
 	readonly onComputerObservation?: (observation: ComputerUseObservation) => void
+	/**
+	 * Told, in plain words, when computer use pauses because the person is working in the
+	 * window it was about to act in (and with `undefined` when it goes on). Where the line is shown.
+	 */
+	readonly onComputerPause?: (line: string | undefined) => void
 	/**
 	 * See `NamzuCliConfig.decision`. When set, the optional, advisory
 	 * fail-open `decide` tool is mounted. Absent mounts nothing.
@@ -4553,6 +4583,7 @@ export async function createAgentSession(
 		const startHost = async (): Promise<void> => {
 			let backend: ComputerUseBackendNotice | undefined
 			const publishedSessions = new Set<string>()
+			const trailSessionId = scope.sessionId
 			const candidate = new SubprocessComputerUseHost({
 				onBackend: (notice) => {
 					backend = notice
@@ -4569,13 +4600,43 @@ export async function createAgentSession(
 							`Computer use is using ${notice.backend}. ${scriptText(notice.fallbackReason)}`,
 						)
 				},
+				screenSignal: () => options.readComputerScreenSignal?.() !== false,
+				onRunState: (state) => options.onComputerRunState?.(scope.sessionId, state),
 				foreground: {
 					approve: screenApprover(
 						() => elicitationHost.ask,
 						() => options.computerUseUnattended === true,
 					),
+					// A message from the person ends a pause; an exec or scheduled run has none and waits for idle.
+					resumeOnNewTurn: options.computerUseUnattended !== true,
+					onPause: (state) => {
+						cliLogger().info('Computer use paused for the person', {
+							'namzu.computer_use.paused': state !== undefined,
+							'namzu.computer_use.pause_reason': state?.reason ?? '',
+						})
+						options.onComputerPause?.(state ? pausedLine(state.app) : undefined)
+					},
+					policy: () => options.readForegroundPolicy?.() ?? options.foregroundPolicy ?? 'ask',
 				},
 				windows: { onNotice: (notice) => computerUseNotices.push(notice) },
+				...(options.ephemeral
+					? {}
+					: (() => {
+							const store = createTrailStore(
+								trailDirectory(paths.sessionDir({ sessionId: trailSessionId })),
+							)
+							return {
+								trail: {
+									sink: {
+										record: (row: TrailRow, picture?: Parameters<typeof store.record>[1]) => {
+											options.onComputerStep?.(trailSessionId, row)
+											return store.record(row, picture)
+										},
+									},
+									mode: () => options.readComputerTrail?.() ?? 'text',
+								},
+							}
+						})()),
 			})
 			options.onComputerStartup?.(scope.sessionId, true)
 			try {

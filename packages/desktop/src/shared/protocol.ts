@@ -14,6 +14,7 @@ import type {
 	ComputerAppsView,
 	ComputerBackendView,
 	ComputerFrameView,
+	ComputerStepView,
 } from './computer-protocol.js'
 import type {
 	EngineBrowserView,
@@ -1011,6 +1012,8 @@ export type DesktopEvent = (
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }
+	/** One step the agent took on the screen, in words, for the "What I did" list. */
+	| { kind: 'computer-step'; sessionId: string; step: ComputerStepView }
 	/** The applications this conversation has allowed and the ones it has used. */
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }

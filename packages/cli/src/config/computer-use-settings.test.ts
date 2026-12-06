@@ -165,6 +165,60 @@ describe('computerUse.browserWindows', () => {
 	})
 })
 
+describe('computerUse.foreground', () => {
+	it('is absent unless a file says it, and reads ask, never and allow', () => {
+		expect(
+			load(layout({ user: { computerUse: { enabled: true } } })).computerUse,
+		).not.toHaveProperty('foreground')
+		for (const value of ['ask', 'never', 'allow'] as const)
+			expect(
+				load(layout({ user: { computerUse: { foreground: value } } })).computerUse?.foreground,
+			).toBe(value)
+	})
+
+	it('refuses any other value', () => {
+		expect(() => load(layout({ user: { computerUse: { foreground: 'sometimes' } } }))).toThrow(
+			/ask, never or allow/,
+		)
+	})
+
+	it('cannot be loosened by a project file, only tightened', () => {
+		expect(
+			load(
+				layout({
+					user: { computerUse: { foreground: 'never' } },
+					project: { computerUse: { foreground: 'allow' } },
+				}),
+			).computerUse?.foreground,
+		).toBe('never')
+		expect(
+			load(layout({ project: { computerUse: { foreground: 'allow' } } })).computerUse?.foreground,
+		).toBeUndefined()
+		expect(
+			load(
+				layout({
+					user: { computerUse: { foreground: 'allow' } },
+					project: { computerUse: { foreground: 'never' } },
+				}),
+			).computerUse?.foreground,
+		).toBe('never')
+		expect(
+			load(layout({ project: { computerUse: { foreground: 'never' } } })).computerUse?.foreground,
+		).toBe('never')
+	})
+
+	it('lets the administrator set it over the user value, either way', () => {
+		expect(
+			load(
+				layout({
+					user: { computerUse: { foreground: 'allow' } },
+					managed: { computerUse: { foreground: 'never' } },
+				}),
+			).computerUse?.foreground,
+		).toBe('never')
+	})
+})
+
 it('loads a boolean timing display preference through the config layers', () => {
 	expect(load(layout({ user: { computerUse: { timings: false } } })).computerUse?.timings).toBe(
 		false,
@@ -180,4 +234,62 @@ it('loads a boolean timing display preference through the config layers', () => 
 	expect(() => load(layout({ user: { computerUse: { timings: 'off' } } }))).toThrow(
 		/computerUse.timings.*must be true or false/,
 	)
+})
+
+it('loads the glow switch through the config layers', () => {
+	expect(
+		load(layout({ user: { computerUse: { screenSignal: false } } })).computerUse?.screenSignal,
+	).toBe(false)
+	expect(
+		load(
+			layout({
+				user: { computerUse: { screenSignal: false } },
+				managed: { computerUse: { screenSignal: true } },
+			}),
+		).computerUse?.screenSignal,
+	).toBe(true)
+	expect(load(layout({ user: { computerUse: {} } })).computerUse?.screenSignal).toBeUndefined()
+	expect(() => load(layout({ user: { computerUse: { screenSignal: 'off' } } }))).toThrow(
+		/computerUse.screenSignal.*must be true or false/,
+	)
+})
+
+describe('computerUse.trail', () => {
+	it('is absent unless a file says it, and reads off, text and pictures', () => {
+		expect(
+			load(layout({ user: { computerUse: { enabled: true } } })).computerUse,
+		).not.toHaveProperty('trail')
+		for (const value of ['off', 'text', 'pictures'] as const)
+			expect(load(layout({ user: { computerUse: { trail: value } } })).computerUse?.trail).toBe(
+				value,
+			)
+	})
+
+	it('refuses any other value', () => {
+		expect(() => load(layout({ user: { computerUse: { trail: 'video' } } }))).toThrow(
+			/off, text or pictures/,
+		)
+	})
+
+	it('cannot be raised to pictures by a project file, only lowered', () => {
+		expect(
+			load(layout({ project: { computerUse: { trail: 'pictures' } } })).computerUse?.trail,
+		).toBeUndefined()
+		expect(
+			load(
+				layout({
+					user: { computerUse: { trail: 'text' } },
+					project: { computerUse: { trail: 'pictures' } },
+				}),
+			).computerUse?.trail,
+		).toBe('text')
+		expect(
+			load(
+				layout({
+					user: { computerUse: { trail: 'pictures' } },
+					project: { computerUse: { trail: 'off' } },
+				}),
+			).computerUse?.trail,
+		).toBe('off')
+	})
 })

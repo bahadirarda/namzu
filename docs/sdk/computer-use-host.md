@@ -194,6 +194,18 @@ detail }`.
 `@namzu/computer-use` implements this on Windows; see
 [the foreground ladder](foreground-ladder.md).
 
+A host also yields to the person's own use of the computer: a background action
+is not sent into the window the person is working in, and answers `delivery:
+'not_delivered'`, `retrySafety: 'safe'` with a `Not sent: the user is using
+<app>` detail. The tool tells the model what that means; see
+[the person's own use during a run](foreground-ladder.md#the-persons-own-use-during-a-run).
+`SubprocessComputerUseHost` takes `foreground.onPause` (the notice hook) and
+`foreground.resumeOnNewTurn`, and has `resume()` and `paused`.
+
+The tool also sends no text or key into a remote-desktop or screen-sharing
+window (the keys would go to another computer) and none into a focused
+password field of any application (Tab and Escape may leave it).
+
 ## Showing that an agent is at work: the presence overlay
 
 While the Windows adapter operates a window, a person must be able to see that
@@ -278,6 +290,33 @@ On by default on Windows and WSL. Turn it off with the host option
 `presence: false` (`SubprocessComputerUseHostOptions`) or the environment
 variable `NAMZU_COMPUTER_USE_PRESENCE=off` (`0`, `false`, `no` and `none` also
 work). A failure of the overlay never fails or delays an action.
+
+## The run signal: the glow, the pill and the stop key
+
+The cursor and the frame above follow single actions and fade 2.5 s after the last one. A person
+also needs to know that a run is going on between steps, in whatever program they are looking at.
+`RunScope` (`presence/run-scope.ts`, `host.run`) is the one source for that:
+
+- A run **begins** with the first computer call of a turn and is `active` while calls come.
+- After 1.5 s with no call in flight it is `waiting` (the model is thinking): the glow dims to a low
+  steady strength instead of going out, so the person can tell the run is alive.
+- It **ends** with the turn (`endTurn`), a stop (Escape), an idle release of the helper and
+  `dispose`.
+
+`SubprocessComputerUseHostOptions.onRunState(state, reason)` is told every change; the terminal's
+working row and Desktop's pill read the same states. The glow itself is drawn by the presence when it
+can: the native helper on Windows (see [the screen-edge glow](native-helper.md#the-screen-edge-glow)),
+and Namzu Desktop on macOS and Linux (a transparent, click-through window per display, left out of
+screenshots where the system allows it; on Linux it is a thin ring and cannot be left out). Where the
+helper does not run (no `NAMZU_NATIVE_HELPER`, the PowerShell overlay) there is no glow.
+
+One switch turns the glow off: the host option `screenSignal` (a boolean or a function read at every
+change), the setting `computerUse.screenSignal` or the environment variable
+`NAMZU_COMPUTER_USE_SCREEN_SIGNAL=off`. The reason to switch it off is a screen recorder that cannot
+leave a window out. The pill, the terminal row and the stop hint stay, and a glow that is up when the
+setting goes off still comes down with its run. The physical Escape key stops a run only during a foreground burst (Windows), and everywhere else
+the pill's Stop button does, so the pill carries no Escape hint. The terminal's row says "Esc to stop"
+because Esc interrupts the reply there.
 
 ## The accessibility host: the window list and waiting for a window to settle
 
@@ -627,7 +666,7 @@ stored place when it is still the same role and name, else a search of the
 tree for that role and name. One fit is the control; several are
 `AMBIGUOUS_TARGET`; none, or a control that lost its patterns, is `STALE_REF`;
 a window that closed is `STALE_REF`. The same id under another name is not the
-control. A control that had identical twins (same role and name, no id) is found by its stored place only while the whole tree kept its shape; after any change it is `AMBIGUOUS_TARGET`, even when only one twin is left, because which one that is cannot be told. A nameless container is found by its place only while it holds as many children. A `query` snapshot adds refs but records no places for the refs it did not create, a read creates at most 1,000 new refs, and a handle that another program now owns never adopts the old program's refs. A control that lost its patterns is `STALE_REF`. A driver refusal of a token a newer read replaced is not an error
+control. A control that had identical twins (same role and name, no id) is told apart by what the snapshot recorded: the nearest named containers above it (up to three, not the window itself) and its number among the twins. After the tree changed, the twin in the same containers is the control; if several sit in them, the recorded number decides while the number of twins is unchanged. When the containers no longer hold any twin the ref is `STALE_REF`; only a tie on all of that evidence is `AMBIGUOUS_TARGET`, and when the window gained or lost twins the answer says so. An `AMBIGUOUS_TARGET` answer lists up to four candidates, each with a ref of its own, so the next call is one step. A second ref to a control that already has one (for example from a `query` snapshot) is an alias and resolves to the same control. The driver's records carry no stable runtime id; moving `ui_snapshot` on Windows to the native helper's UIA tree (which has one) is a separate decision. A nameless container is found by its place only while it holds as many children. A `query` snapshot adds refs but records no places for the refs it did not create, a read creates at most 1,000 new refs, and a handle that another program now owns never adopts the old program's refs. A control that lost its patterns is `STALE_REF`. A driver refusal of a token a newer read replaced is not an error
 either: the adapter reads again and retries once, since the driver refused
 before acting. After a session expiry or a driver restart the refs are
 resolved the same way. A driver crash, timeout, or any response without the
@@ -719,3 +758,15 @@ When a batch ends with a control-tree observation, the tool can use the final
 step's verified tree for the diff and skip the extra settle and tree walk.
 It still lists windows to report new ones. A later step, a stale sequence,
 or explicit foreground delivery uses the usual observation path.
+
+## The step trail
+
+`SubprocessComputerUseHost` takes `trail: { sink, mode, now? }`. For each `execute`, `executeWindow`, `uiAct`,
+`captureWindow` it hands the sink one `TrailRow` (`at`, `action`, `verdict`, and `app`, `window`, `control`,
+`role`, `note` when known); `mode()` is read at every step and answers `off`, `text` or `pictures`. A row is
+words only: `type_text` and `set_value` become a character count, a lone key becomes a count and a chord or a
+named key is kept, an address in a title is cut to its host, a field's value is never read. A picture goes to
+the sink only in `pictures` mode and only for a screenshot or window capture. A sink that throws or rejects never
+stops the step. `createTrailStore(directory, limits?)` is a sink that appends `trail.jsonl`, rolls it to
+`trail.1.jsonl` at 500 rows or 256 KB and keeps at most 40 pictures of at most 200 KB; `readTrail(directory)`
+reads both files back oldest first and skips a half-written line; `formatTrailRow` is the one-line text.

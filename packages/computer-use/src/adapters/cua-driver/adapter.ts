@@ -60,6 +60,7 @@ import {
 	observationOf,
 	sameObservation,
 } from './observe.js'
+import { type DriverSignal, driverSignalOf, escalationAdvice } from './signal.js'
 import {
 	type ParsedUiTree,
 	type UiEvidence,
@@ -68,6 +69,7 @@ import {
 	locate,
 	toUiTree,
 } from './ui-tree.js'
+import { assertDriverVersion } from './version.js'
 
 /**
  * The Windows desktop through cua-driver (github.com/trycua/cua, MIT): one
@@ -102,6 +104,8 @@ export interface CuaDriverAdapterOptions {
 	readonly cwd?: string
 	/** For the backend label; the pinned version when it is the pinned build. */
 	readonly version?: string
+	/** The oldest driver version to drive. Default {@link CUA_DRIVER_MIN_VERSION}. */
+	readonly minimumVersion?: string
 	/**
 	 * Where a window action that cannot be delivered in the background is
 	 * retried in the foreground: through the idle gate, the screen lease and a
@@ -158,6 +162,8 @@ const CHOICE_ROLES = /^(ComboBox|List|ListBox)$/i
 const OBSERVE_WAITS_MS = [0, 80, 200, 450] as const
 /** expand and collapse: a first read after the click, and a second one this much later that must agree. */
 const EXPAND_WAITS_MS = [150, 450] as const
+/** Pauses (ms) before each read of a toggled control's own state: at once, then after a settle. */
+const TOGGLE_WAITS_MS = [0, 150, 450] as const
 /**
  * How old (ms) the window list read just before an input may be and still
  * stand for the check that the window has not moved. A list takes over a
@@ -186,6 +192,8 @@ interface InputRoute {
 	onScreen: boolean
 	/** The ladder did not run the attempt: why (nothing was sent). */
 	blocked?: string
+	/** The person was working in the window, so nothing was sent; it is not retried on the screen. */
+	deferred?: boolean
 	/** A person used the keyboard or mouse during the burst: what the window shows proves nothing. */
 	interfered?: boolean
 	/** What reading the window showed when the driver could not confirm the input. */
@@ -208,6 +216,8 @@ export function changesDesktop(tool: string): boolean {
 }
 
 const IDENTITY_FRESH_MS = 3_000
+/** The most controls an AMBIGUOUS_TARGET answer lists, each with a ref to use next. */
+const MAX_CANDIDATES = 4
 /** Refs the adapter keeps; the model is shown far fewer. */
 const MAX_REFS = 4_000
 /** The most refs one read creates; a quarter of the budget, so one read cannot evict the rest. */
@@ -277,10 +287,16 @@ function describeEvidence(evidence: UiEvidence): string {
 }
 
 /** How many controls fit a ref; one means it was one of several identical controls and the window has changed since. */
-function fitText(count: number): string {
-	return count > 1
-		? `${count} controls fit`
-		: 'the window changed and which of several identical controls it was cannot be told for'
+function fitText(count: number, reason: 'tie' | 'changed' = 'tie'): string {
+	if (reason === 'changed')
+		return 'the window changed (identical controls came or went) and which of them it was cannot be told for'
+	return count > 1 ? `${count} controls fit` : 'several identical controls fit'
+}
+
+/** The container a candidate sits in, as the model reads it: `in "Side bar"`. */
+function placeText(node: UiNode): string {
+	const near = node.ancestors[0]?.split('\u0000')[1]
+	return near ? ` in "${near.replace(/["\r\n]+/g, ' ').slice(0, 40)}"` : ''
 }
 
 function refFailure(code: UiActFailureCode, detail: string): UiActResult {
@@ -479,6 +495,8 @@ export class CuaDriverAdapter implements Adapter {
 	private releasedStarts: number | undefined
 	/** Capture and scoped input must not race over cua-driver's per-PID resize ratio. */
 	private windowOperation: Promise<void> = Promise.resolve()
+	/** The size of the display the latest desktop capture showed: the only screen the model has seen. */
+	private shownDisplay: { readonly width: number; readonly height: number } | undefined
 	/** Refs the model holds, by the adapter's ref. A handle is usable only in its window's latest read; otherwise the ref is found again. */
 	private uiRefs = new Map<string, UiRefEntry>()
 	/** Per window: the latest read of its tree, which is the only one its driver handles belong to. */
@@ -514,6 +532,7 @@ export class CuaDriverAdapter implements Adapter {
 			startTimeoutMs: options.startTimeoutMs ?? 30_000,
 			spawnProcess: options.spawnProcess,
 			afterStart: async (call) => {
+				assertDriverVersion(this.client.serverVersion, options.minimumVersion)
 				this.driverCursorOff = await disableAgentCursor(call)
 			},
 		})
@@ -582,13 +601,16 @@ export class CuaDriverAdapter implements Adapter {
 					},
 				}
 			}
-			case 'mouse_move':
+			case 'mouse_move': {
+				const off = this.offShownDisplay([action.to])
+				if (off) return okResult(off)
 				await this.callTool('move_cursor', {
 					scope: 'desktop',
 					x: action.to.x,
 					y: action.to.y,
 				})
 				return { type: 'ok' }
+			}
 			case 'mouse_click':
 				return this.pointer('click', {
 					scope: 'desktop',
@@ -931,7 +953,7 @@ export class CuaDriverAdapter implements Adapter {
 	): Promise<WindowInputResult | undefined> {
 		const first: InputRoute = { foreground: false, onScreen: false }
 		const result = await this.attemptWindowInput(captureId, action, first)
-		if (!result || !canBeJudgedByStillness(action)) return result
+		if (!result || first.deferred || !canBeJudgedByStillness(action)) return result
 		const summary: AttemptSummary = {
 			delivery: result.delivery,
 			retrySafety: result.retrySafety,
@@ -987,6 +1009,14 @@ export class CuaDriverAdapter implements Adapter {
 			action.type === 'type_text' || action.type === 'key' || action.type === 'mouse_click'
 		const hwnd = frame && frame.id === captureId ? parseWindowId(frame.window.id) : undefined
 		const target = hwnd !== undefined && frame ? { hwnd, pid: frame.window.pid } : undefined
+		// A background input never lands in the middle of what the person is doing in that window.
+		if (target && !route.foreground && !watchedOnScreen(action)) {
+			const held = await this.holdForPerson(windowIdOf(target.hwnd))
+			if (held) {
+				route.deferred = true
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: held }
+			}
+		}
 		const typed =
 			action.type === 'type_text'
 				? action.text
@@ -1545,7 +1575,7 @@ export class CuaDriverAdapter implements Adapter {
 			const found = locate(rootEntry, tree, { actionable: !rootEntry.region })
 			if (found.kind === 'ambiguous')
 				throw new Error(
-					`AMBIGUOUS_TARGET: ${fitText(found.count)} ${options.root} (${describeEvidence(rootEntry)}). Take a ui_snapshot of the whole window and pick the region from it.`,
+					`AMBIGUOUS_TARGET: ${fitText(found.count, found.reason)} ${options.root} (${describeEvidence(rootEntry)}). Take a ui_snapshot of the whole window and pick the region from it.`,
 				)
 			if (found.kind === 'gone')
 				throw new Error(
@@ -1674,10 +1704,14 @@ export class CuaDriverAdapter implements Adapter {
 			const key = `${node.role}\u0000${node.name.trim()}`
 			named.set(key, (named.get(key) ?? 0) + 1)
 		}
-		const bound = (node: UiNode, entry: UiRefEntry, ref: string): void => {
+		const bound = (node: UiNode, entry: UiRefEntry, ref: string, alias = false): void => {
 			const key = pathKey(node.path)
-			claimed.add(key)
-			byPath.set(key, ref)
+			// A second ref to a control another ref already named is an alias: it
+			// points at the same control, and the snapshot still shows the first.
+			if (!alias) {
+				claimed.add(key)
+				byPath.set(key, ref)
+			}
 			const twin =
 				node.automationId === undefined &&
 				node.name.trim() !== '' &&
@@ -1685,6 +1719,9 @@ export class CuaDriverAdapter implements Adapter {
 			this.uiRefs.set(ref, {
 				...(node.facts ?? factsOfNode(node)),
 				twin,
+				...(scope.partial
+					? {}
+					: { ordinal: node.ordinal, twinCount: node.twinCount, ancestors: node.ancestors }),
 				...(scope.partial
 					? {}
 					: {
@@ -1708,8 +1745,8 @@ export class CuaDriverAdapter implements Adapter {
 			for (const [ref, entry] of [...this.uiRefs]) {
 				if (entry.hwnd !== target.hwnd || entry.pid !== target.pid) continue
 				const found = locate(entry, read.tree, { actionable: !entry.region })
-				if (found.kind !== 'found' || claimed.has(pathKey(found.node.path))) continue
-				bound(found.node, entry, ref)
+				if (found.kind !== 'found') continue
+				bound(found.node, entry, ref, claimed.has(pathKey(found.node.path)))
 			}
 		}
 		let created = 0
@@ -1782,17 +1819,34 @@ export class CuaDriverAdapter implements Adapter {
 			}
 		}
 		const found = locate(entry, read.tree, { actionable: true })
-		this.bindRead(target, read, { shown: new Set(), regions: new Set() })
+		// The candidates of a tie get refs now, so the answer can name them.
+		const shown = new Set<string>()
+		if (found.kind === 'ambiguous')
+			for (const node of found.candidates.slice(0, MAX_CANDIDATES)) shown.add(pathKey(node.path))
+		const byPath = this.bindRead(target, read, { shown, regions: new Set() })
 		const next = this.uiRefs.get(ref)
 		if (found.kind === 'found' && next && next.readSeq === this.windowReads.get(entry.hwnd)?.seq)
 			return { entry: next }
-		if (found.kind === 'ambiguous' || found.kind === 'found')
+		if (found.kind === 'ambiguous') {
+			const named = found.candidates
+				.slice(0, MAX_CANDIDATES)
+				.map((node) => {
+					const own = byPath.get(pathKey(node.path))
+					return own ? `${describeEvidence(node)}${placeText(node)} = ${own}` : undefined
+				})
+				.filter((text): text is string => text !== undefined)
+			const list = named.length > 0 ? ` They are: ${named.join('; ')}.` : ''
+			const next =
+				named.length > 0
+					? 'Use the ref of the one you mean.'
+					: 'Take a ui_snapshot and use the ref of the one you mean.'
 			return {
 				fail: refFailure(
 					'AMBIGUOUS_TARGET',
-					`${found.kind === 'ambiguous' ? fitText(found.count) : 'several controls fit'} ${describeEvidence(entry)}, so nothing was sent. Take a ui_snapshot and use the ref of the one you mean.`,
+					`${fitText(found.count, found.reason)} ${describeEvidence(entry)}, so nothing was sent.${list} ${next}`,
 				),
 			}
+		}
 		return {
 			fail: refFailure(
 				'STALE_REF',
@@ -1811,6 +1865,21 @@ export class CuaDriverAdapter implements Adapter {
 		} catch {
 			return false
 		}
+	}
+
+	/**
+	 * Why a background action must not go now: the person is working in that
+	 * window (or Escape stopped the run while it waited). Undefined when it may
+	 * go, including where the person's input cannot be seen.
+	 */
+	private async holdForPerson(windowId: string): Promise<string | undefined> {
+		const ladder = this.foreground
+		if (!ladder) return undefined
+		const outcome = await ladder.quietFor(
+			{ hwnd: windowId, app: this.windowApps.get(windowId) ?? 'that window' },
+			currentCallSignal(),
+		)
+		return outcome.kind === 'go' ? undefined : outcome.text
 	}
 
 	async uiAct(ref: string, action: UiElementAction, value?: string): Promise<UiActResult> {
@@ -1839,6 +1908,10 @@ export class CuaDriverAdapter implements Adapter {
 		const resolved = await this.resolveRef(ref, held)
 		if ('fail' in resolved) return resolved.fail
 		const facts = resolved.entry
+		// A press or a value never lands in the window the person is working in.
+		const yielded = await this.holdForPerson(windowIdOf(facts.hwnd))
+		if (yielded)
+			return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: yielded }
 		const { pid, token } = facts
 		const uiRef = { ref, facts }
 		// The window's change marker is taken before the control is acted on, so the wait that follows
@@ -1872,16 +1945,15 @@ export class CuaDriverAdapter implements Adapter {
 					// A row that can also be invoked is selected by its selection pattern: the driver's click on it invokes, and a file row would open.
 					if (ITEM_ROLES.test(facts.role) && facts.actions.includes('invoke'))
 						return await this.selectWithoutOpening(facts)
-					const sent = await this.clickRef(facts, uiRef)
+					let signal: DriverSignal | undefined
+					const sent = await this.clickRef(facts, uiRef, (read) => {
+						signal = read
+					})
 					if (!sent.ok) return sent
-					return judgeSelect(facts, await this.readBack(facts))
+					return judgeSelect(facts, await this.readBack(facts), signal)
 				}
-				case 'toggle': {
-					const sent = await this.clickRef(facts, uiRef)
-					if (!sent.ok) return sent
-					const back = await this.readBack(facts)
-					return judgeToggle(facts, back)
-				}
+				case 'toggle':
+					return await this.toggleAndWatch(facts, uiRef)
 				case 'set_value': {
 					const text = value ?? ''
 					let sent: UiActResult
@@ -2191,6 +2263,65 @@ export class CuaDriverAdapter implements Adapter {
 	}
 
 	/**
+	 * toggle: judged by the control's own state where it has one, read after a short settle (a toggle
+	 * often takes a moment to show). A control that reports no state is judged by what the window shows
+	 * afterwards, as for a button, so a navigation toggle whose own state never changes but whose panel
+	 * appears is still confirmed. Only a control that gives nothing to judge by stays unconfirmed.
+	 */
+	private async toggleAndWatch(
+		facts: UiRefEntry,
+		uiRef: { readonly ref: string; readonly facts: UiRefEntry },
+	): Promise<UiActResult> {
+		const target = { hwnd: facts.hwnd, pid: facts.pid }
+		const earlier = await timeStage('ui_snapshot', () => this.observe(target))
+		let justBefore = undefined as VerifiedTreeRead | undefined
+		const before = await timeStage('ui_snapshot', () =>
+			this.observe(target, (read) => {
+				justBefore = read
+			}),
+		)
+		const windows = await this.windowIdsOf(target.pid)
+		const current = this.uiRefs.get(uiRef.ref) ?? facts
+		// The state to compare with is the one just before the click, not the one at snapshot time: a
+		// control the app changed since would otherwise read as "nothing changed" and invite a second press.
+		const foundBefore = justBefore
+			? locate(current, justBefore.read.tree, { actionable: true })
+			: undefined
+		const baseline = (foundBefore?.kind === 'found' ? foundBefore.node.facts : undefined) ?? facts
+		let signal: DriverSignal | undefined
+		const sent = await this.clickRef(current, { ref: uiRef.ref, facts: current }, (read) => {
+			signal = read
+		})
+		if (!sent.ok || sent.delivery === 'not_delivered') return sent
+		let verdict: UiActResult | undefined
+		for (const wait of TOGGLE_WAITS_MS) {
+			await this.settle(wait)
+			verdict = judgeToggle(baseline, await this.readBack(current), signal)
+			if (verdict.delivery === 'delivered_verified') return verdict
+			// A control that reports its state and still shows the old one is waited on once more.
+			if (baseline.toggled === undefined) break
+		}
+		if (baseline.toggled !== undefined && verdict) return verdict
+		if (before) {
+			const seen = await this.verifyByReading(target, {
+				typed: undefined,
+				before,
+				earlier,
+				windows,
+			})
+			if (seen)
+				return {
+					ok: true,
+					delivery: seen.delivery,
+					retrySafety: seen.retrySafety,
+					detail: seen.detail,
+					...(seen.observed !== undefined ? { readBack: { observed: seen.observed } } : {}),
+				}
+		}
+		return verdict ?? sent
+	}
+
+	/**
 	 * expand or collapse, which the driver sends as a click and cannot read back: the control reports no
 	 * expanded state. What counts is what the window shows afterwards, and it has to still be there a
 	 * moment later. A menu that opened and closed again is not an expanded menu.
@@ -2214,6 +2345,13 @@ export class CuaDriverAdapter implements Adapter {
 			retrySafety: 'unsafe',
 			detail,
 		})
+		if (facts.expanded !== undefined) {
+			for (const wait of EXPAND_WAITS_MS) {
+				await this.settle(wait)
+				const own = judgeExpandState(facts, await this.readBack(current), want)
+				if (own?.delivery === 'delivered_verified') return own
+			}
+		}
 		if (!before)
 			return unverified(
 				`the click on ${what} was sent, but the window could not be read to see whether it ${want === 'expand' ? 'opened' : 'closed'}. Look at the window before repeating it.`,
@@ -2283,12 +2421,13 @@ export class CuaDriverAdapter implements Adapter {
 	private async clickRef(
 		facts: UiRefEntry,
 		uiRef: { readonly ref: string; readonly facts: UiRefEntry },
+		onSignal?: (signal: DriverSignal) => void,
 	): Promise<UiActResult> {
 		const { pid, token } = facts
 		try {
-			return actResult(
-				await this.callTool('click', { pid, element_token: token }, undefined, uiRef),
-			)
+			const answer = await this.callTool('click', { pid, element_token: token }, undefined, uiRef)
+			onSignal?.(driverSignalOf(answer))
+			return actResult(answer)
 		} catch (error) {
 			const ladder = this.foreground
 			if (!(error instanceof McpToolError) || !ladder || !foregroundCures(error)) throw error
@@ -2301,14 +2440,14 @@ export class CuaDriverAdapter implements Adapter {
 				.run(this.burstRequest(subject, true), async (burst) => {
 					await burst.checkpoint()
 					try {
-						return actResult(
-							await this.callTool(
-								'click',
-								{ pid, element_token: token, delivery_mode: 'foreground' },
-								undefined,
-								uiRef,
-							),
+						const answer = await this.callTool(
+							'click',
+							{ pid, element_token: token, delivery_mode: 'foreground' },
+							undefined,
+							uiRef,
 						)
+						onSignal?.(driverSignalOf(answer))
+						return actResult(answer)
 					} catch (inner) {
 						if (inner instanceof McpToolError) return failureResult(inner)
 						throw inner
@@ -2598,12 +2737,45 @@ export class CuaDriverAdapter implements Adapter {
 	 * or it may have missed. Neither is "done".
 	 */
 	private async pointer(tool: string, args: Record<string, unknown>): Promise<ComputerUseResult> {
+		const points: { x: number; y: number }[] = []
+		for (const [x, y] of [
+			['x', 'y'],
+			['from_x', 'from_y'],
+			['to_x', 'to_y'],
+		] as const) {
+			const px = args[x]
+			const py = args[y]
+			if (typeof px === 'number' && typeof py === 'number') points.push({ x: px, y: py })
+		}
+		const off = this.offShownDisplay(points)
+		if (off) return okResult(off)
 		try {
 			return okResult(inputDelivery(await this.callTool(tool, args)))
 		} catch (error) {
 			if (isDeliveredPointerAction(error)) return okResult(foregroundLostDelivery())
 			throw error
 		}
+	}
+
+	/**
+	 * A desktop point outside the display the last screenshot showed. The driver captures and
+	 * addresses the primary display only; on a desktop with several monitors a point beyond it
+	 * lands on a monitor the model never saw, so nothing is sent.
+	 */
+	private offShownDisplay(
+		points: readonly { readonly x: number; readonly y: number }[],
+	): WindowInputResult | undefined {
+		const shown = this.shownDisplay
+		if (!shown) return undefined
+		const outside = points.find(
+			(p) => p.x < 0 || p.y < 0 || p.x >= shown.width || p.y >= shown.height,
+		)
+		if (!outside) return undefined
+		return verdict(
+			'not_delivered',
+			'safe',
+			`nothing was sent: (${Math.round(outside.x)}, ${Math.round(outside.y)}) is outside the ${shown.width}x${shown.height} display the screenshot showed. Another monitor is not in the picture; take a window screenshot of the program there, or move it onto the shown display.`,
+		)
 	}
 
 	private async keyboard(tool: string, args: Record<string, unknown>): Promise<ComputerUseResult> {
@@ -2629,6 +2801,7 @@ export class CuaDriverAdapter implements Adapter {
 				`cua-driver: the capture is ${width}x${height} but the display is ${screenWidth}x${screenHeight}; refusing a scaled screenshot.`,
 			)
 		}
+		this.shownDisplay = { width: screenWidth, height: screenHeight }
 		const display: DisplayInfo = {
 			id: typeof facts.display === 'string' ? facts.display : 'primary',
 			x: 0,
@@ -2894,16 +3067,67 @@ export function judgeSetValue(
 	}
 }
 
-/** toggle, judged by whether the control's selected state flipped. */
-export function judgeToggle(before: UiRefFacts, after: UiRefFacts | undefined): UiActResult {
-	if (!after)
+/** A confirmed effect settles a control's state only when its evidence is not a window change alone (a dialog opening is not a toggle). */
+function confirmsState(signal: DriverSignal | undefined): boolean {
+	if (signal?.effect !== 'confirmed') return false
+	return signal.evidence.length === 0 || signal.evidence.includes('value_readback')
+}
+
+/** What the driver's own verdict adds to a read-back judgement: a sentence, and whether it settles the case. */
+function driverNote(signal: DriverSignal | undefined): string {
+	if (!signal) return ''
+	const parts: string[] = []
+	if (signal.effect === 'partial')
+		parts.push('The driver says only part of the input was delivered.')
+	const advice = escalationAdvice(signal)
+	if (advice) parts.push(advice)
+	return parts.length > 0 ? ` ${parts.join(' ')}` : ''
+}
+
+/**
+ * toggle, judged by what the control reports. Its own toggle state decides when the driver gives one
+ * (flipped: verified; unchanged: no effect, safe to send again). Otherwise a flipped selected state or
+ * a changed name is read as the effect, and a control that reports nothing it could be judged by stays
+ * unconfirmed. The driver's own verdict counts where the read-back cannot decide: a `confirmed` effect
+ * stands in for a control that could not be read, `partial` and an escalation are said in words.
+ */
+export function judgeToggle(
+	before: UiRefFacts,
+	after: UiRefFacts | undefined,
+	signal?: DriverSignal,
+): UiActResult {
+	if (!after) {
+		if (confirmsState(signal))
+			return {
+				ok: true,
+				delivery: 'delivered_verified',
+				retrySafety: 'unsafe',
+				detail:
+					'the driver confirmed the toggle took effect; the control itself could not be read back. A second toggle would undo it.',
+			}
 		return {
 			ok: true,
 			delivery: 'delivered_unverified',
 			retrySafety: 'unsafe',
-			detail:
-				'the toggle was sent, but the control could not be read back. A second toggle would undo it; check first.',
+			detail: `the toggle was sent, but the control could not be read back. A second toggle would undo it; check first.${driverNote(signal)}`,
 		}
+	}
+	if (before.toggled !== undefined && after.toggled !== undefined) {
+		if (after.toggled !== before.toggled)
+			return {
+				ok: true,
+				delivery: 'delivered_verified',
+				retrySafety: 'unsafe',
+				readBack: { expected: opposite(before.toggled), observed: after.toggled },
+			}
+		return {
+			ok: true,
+			delivery: 'delivered_unverified',
+			retrySafety: 'safe',
+			readBack: { observed: after.toggled },
+			detail: `pressed, nothing changed (state: ${after.toggled}).${driverNote(signal)}`,
+		}
+	}
 	if (after.selected !== before.selected)
 		return {
 			ok: true,
@@ -2914,13 +3138,51 @@ export function judgeToggle(before: UiRefFacts, after: UiRefFacts | undefined): 
 				observed: String(after.selected),
 			},
 		}
+	if (after.name !== before.name)
+		return {
+			ok: true,
+			delivery: 'delivered_verified',
+			retrySafety: 'unsafe',
+			readBack: { observed: trimText(after.name) },
+			detail: 'the control now has a different name.',
+		}
 	return {
 		ok: true,
 		delivery: 'delivered_unverified',
 		retrySafety: 'unsafe',
 		readBack: { observed: String(after.selected) },
-		detail:
-			'the toggle was sent, but the control still reads the same. It may not report its state, or it may not have changed. A second toggle could undo it; check the window first.',
+		detail: `${
+			signal?.effect === 'confirmed'
+				? 'the driver confirmed the click had an effect, but the control still reads the same. It may not report its state. A second toggle could undo it; check the window first.'
+				: 'the toggle was sent, but the control still reads the same. It may not report its state, or it may not have changed. A second toggle could undo it; check the window first.'
+		}${driverNote(signal)}`,
+	}
+}
+
+function opposite(state: 'on' | 'off' | 'mixed'): string {
+	return state === 'on' ? 'off' : 'on'
+}
+
+/** expand or collapse, judged by the control's own expand state; undefined when it reports none. */
+export function judgeExpandState(
+	before: UiRefFacts,
+	after: UiRefFacts | undefined,
+	want: 'expand' | 'collapse',
+): UiActResult | undefined {
+	if (before.expanded === undefined || after?.expanded === undefined) return undefined
+	if (after.expanded === (want === 'expand'))
+		return {
+			ok: true,
+			delivery: 'delivered_verified',
+			retrySafety: 'unsafe',
+			readBack: { observed: after.expanded ? 'expanded' : 'collapsed' },
+		}
+	return {
+		ok: true,
+		delivery: 'delivered_unverified',
+		retrySafety: 'safe',
+		readBack: { observed: after.expanded ? 'expanded' : 'collapsed' },
+		detail: `pressed, nothing changed (state: ${after.expanded ? 'expanded' : 'collapsed'}).`,
 	}
 }
 
@@ -2934,8 +3196,12 @@ const SELECT_REFUSALS: Readonly<Record<string, string>> = {
 	refused: 'the program refused the selection',
 }
 
-/** select by a click, judged by whether the control now reads as selected (a row that can also be invoked takes the selection pattern instead). */
-export function judgeSelect(_before: UiRefFacts, after: UiRefFacts | undefined): UiActResult {
+/** select by a click, judged by whether the control now reads as selected (a row that can also be invoked takes the selection pattern instead); the driver's own verdict is added the way {@link judgeToggle} adds it. */
+export function judgeSelect(
+	_before: UiRefFacts,
+	after: UiRefFacts | undefined,
+	signal?: DriverSignal,
+): UiActResult {
 	if (after?.selected === true)
 		return {
 			ok: true,
@@ -2943,16 +3209,29 @@ export function judgeSelect(_before: UiRefFacts, after: UiRefFacts | undefined):
 			retrySafety: 'unsafe',
 			readBack: { expected: 'selected', observed: 'selected' },
 		}
+	if (!after && confirmsState(signal))
+		return {
+			ok: true,
+			delivery: 'delivered_verified',
+			retrySafety: 'unsafe',
+			detail:
+				'the driver confirmed the click took effect; the control itself could not be read back.',
+		}
 	return {
 		ok: true,
 		delivery: 'delivered_unverified',
 		retrySafety: 'unsafe',
 		...(after ? { readBack: { expected: 'selected', observed: 'not selected' } } : {}),
-		detail: `the click was sent, but the control does not read as selected${after ? '' : ' (it could not be read back)'}.`,
+		detail: `the click was sent, but the control does not read as selected${after ? '' : ' (it could not be read back)'}.${driverNote(signal)}`,
 	}
 }
 
 /** `0x…` hex, the form `bring_to_front` reports and `WindowInfo.id` carries. */
+/** An input that asked for the screen: the foreground ladder's own idle gate covers it. */
+function watchedOnScreen(action: WindowInputAction): boolean {
+	return 'delivery_mode' in action && action.delivery_mode === 'foreground'
+}
+
 export function windowIdOf(hwnd: number): string {
 	return `0x${hwnd.toString(16)}`
 }

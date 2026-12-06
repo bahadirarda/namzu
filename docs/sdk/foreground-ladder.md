@@ -303,6 +303,16 @@ its whole length (`exec`, a scheduled run, `drain`) answers `{ kind: 'refused', 
 stops at once with a `declined` block carrying that reason, and does not park. Text inside the
 target application never answers the question.
 
+## The setting: never, ask, allow
+
+`ForegroundLadderOptions.policy` (a function read at every burst; `SubprocessComputerUseHost`'s
+`foreground.policy` feeds it) is `computerUse.foreground`. `ask` is everything above. `never` returns a
+`refused_by_setting` block as the first step of a burst, before the helper starts, the lease is taken or
+anything is raised, with the fixed text `FOREGROUND_NEVER_TEXT`; nothing is sent and a retry is safe. `allow`
+waits for the same still moment but does not ask the question. The host also refuses, under `never`, a display
+action that is real input and `focusWindow`, and on Linux (real input only) every window action. See
+[Computer use settings](../cli/computer-use-settings.md#your-keyboard-and-mouse).
+
 ## Escape and the end of the turn
 
 A real Escape press during a burst stops the turn. The stop is enforced in the
@@ -310,6 +320,49 @@ host, below the model: every later `computer_use` call of that turn throws the
 same message until the host is told about a new turn (`beginTurn`). `endTurn`,
 called when a turn finishes or is interrupted, stops the input monitor; the lease
 is released as each burst ends.
+
+## The person's own use during a run
+
+One rule, told to the model and shown to the person: Namzu never acts in the
+window the person is using. It applies to background actions as well as to
+screen bursts.
+
+- **A background action** (a press or value by ref, a click or text posted to a
+  window; not one that asked for `delivery_mode: "foreground"`, which the idle
+  gate above already covers) first asks the ladder `quietFor({ hwnd, app })`.
+  The answer is `go` unless the window in front is that very window and the
+  person's last input there is younger than `focusQuietMs` (1 500 ms). Then it
+  polls every `pollMs` for up to `userActiveWaitMs` (15 s) on the ladder's own
+  clock. If the person stops, it goes. If not, nothing is sent: the call
+  answers `not_delivered`, `safe`, with `Not sent: the user is using <app>, so
+  nothing was done there. It will go on when they stop ... Look at the window
+  again ... and do not repeat the action blind.` A person working in another
+  window costs one monitor read and no wait. Where the monitor cannot start
+  (no helper) the rule is skipped, the action goes, and nothing says otherwise.
+- **A pause** begins when a background action is held back, when a screen burst
+  could not start because the person stayed busy, and when the person's input
+  interrupted a burst. While it lasts, a screen burst is answered at once with a
+  `paused` block (no new 15 s wait), and a background action for the same
+  window is answered at once too; a window the person is not using is not
+  held. It ends when the person has been idle for `idleMs` (2 s), or at a new
+  turn when the host set `resumeOnNewTurn` (Desktop and the terminal, where a
+  turn is the person's message), or on `ladder.resume()`. An exec or scheduled
+  run never resumes on words, only by idle, and its not-sent text leaves the
+  chat clause out.
+- **The line** the person reads comes from one place,
+  `packages/computer-use/src/presence/notice.ts`: `Paused: you are using
+  <app>. Going on when you stop.` The ladder tells `onPause(state | undefined)`;
+  the CLI host logs it and hands the line to `onComputerPause`.
+- **Escape** is unchanged. The helper holds the Escape hotkey only during a
+  burst (`lease.begin` arms it, `lease.end` gives it back), so while the ladder
+  waits for the person in `quietFor` there is no hotkey and a press reaches the
+  person's own program. If the monitor does report an Escape count that moved
+  during the wait (a burst of another call holding the hotkey), the ladder stops
+  the turn like one during a burst, and every later call of the turn, of any
+  kind, gets the same fixed words (`STOPPED_TEXT`) until a new turn. Arming the
+  hotkey for the wait itself needs a native command and conformance vector; it
+  is not built. The wait is bounded (`userActiveWaitMs`) and the Stop button
+  (the call's abort signal) ends it at once.
 
 ## A cancelled turn
 

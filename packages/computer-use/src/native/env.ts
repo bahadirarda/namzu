@@ -23,11 +23,17 @@ export function nativeHelperFromEnv(env: NodeJS.ProcessEnv): string | undefined 
 	return legacy || undefined
 }
 
+/** `NAMZU_NATIVE_HELPER=off` (or `0`, `false`, `no`, `none`) keeps the helper out, managed download included. */
+export function nativeHelperDisabled(env: NodeJS.ProcessEnv): boolean {
+	return /^(off|0|false|no|none)$/i.test(nativeHelperFromEnv(env) ?? '')
+}
+
 /** The helper path: the `helper` option when given (blank means none), else the environment's. */
 export function resolveNativeHelper(
 	option: string | undefined,
 	env: NodeJS.ProcessEnv,
 ): string | undefined {
 	if (option !== undefined) return option.trim() || undefined
+	if (nativeHelperDisabled(env)) return undefined
 	return nativeHelperFromEnv(env)
 }

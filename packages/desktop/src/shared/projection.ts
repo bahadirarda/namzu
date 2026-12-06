@@ -4,7 +4,9 @@ import {
 	type ComputerAppsView,
 	type ComputerBackendView,
 	type ComputerFrameView,
+	type ComputerStepView,
 	keepFrames,
+	keepSteps,
 } from './computer-protocol.js'
 import type { TurnOutcomeSummary } from './outcome-protocol.js'
 import type {
@@ -163,6 +165,8 @@ export interface ThreadState {
 	/** What the model saw after its newest computer actions (small, the newest few), by call. */
 	computerFrames?: ComputerFrameView[]
 	computerBackend?: ComputerBackendView
+	/** What the agent did on the screen in this conversation, newest last. */
+	computerSteps?: ComputerStepView[]
 	/** The applications this conversation has allowed and the ones it has used. */
 	computerApps?: ComputerAppsView
 	/** Calls that were still waiting for an answer when the turn ended: they never ran. */
@@ -898,6 +902,8 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 	if (event.kind === 'computer-backend') return { ...thread, computerBackend: event.backend }
 	if (event.kind === 'computer-frame')
 		return { ...thread, computerFrames: keepFrames(thread.computerFrames ?? [], event.frame) }
+	if (event.kind === 'computer-step')
+		return { ...thread, computerSteps: keepSteps(thread.computerSteps ?? [], event.step) }
 	if (event.kind === 'computer-apps')
 		return { ...thread, computerApps: { granted: event.granted, used: event.used } }
 	if (event.kind === 'permission') {

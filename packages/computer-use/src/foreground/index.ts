@@ -3,6 +3,7 @@ export {
 	ForegroundLadder,
 	STOPPED_TEXT,
 	realClock,
+	sameWindow,
 } from './ladder.js'
 export type {
 	ForegroundLadderOptions,
@@ -28,15 +29,19 @@ export type {
 	ForegroundBlockCode,
 	ForegroundMonitor,
 	ForegroundOutcome,
+	ForegroundPolicy,
 	ForegroundSubject,
 	MonitorBurstEnd,
 	MonitorState,
+	PauseState,
+	QuietOutcome,
+	QuietTarget,
 	MenuCommandRequest,
 	MenuCommandResult,
 	SelectItemRequest,
 	SelectItemResult,
 } from './types.js'
-export { BurstInterrupted, PROTECTED_PROCESSES } from './types.js'
+export { BurstInterrupted, FOREGROUND_NEVER_TEXT, PROTECTED_PROCESSES } from './types.js'
 export {
 	createWindowsForegroundLadder,
 	screenLeasePath,

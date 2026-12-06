@@ -1,3 +1,4 @@
+import { type PauseReason, notSentText, pausedLine } from '../presence/notice.js'
 import { CallAbortedError, abortable } from '../util/call-scope.js'
 import { timeStage } from '../util/stage-timing.js'
 import { type LeaseAttempt, ScreenLease } from './lease.js'
@@ -6,16 +7,21 @@ import {
 	BurstInterrupted,
 	type EditTextRequest,
 	type EditTextResult,
+	FOREGROUND_NEVER_TEXT,
 	type ForegroundApprover,
 	type ForegroundBlock,
 	type ForegroundMonitor,
 	type ForegroundOutcome,
+	type ForegroundPolicy,
 	type ForegroundSubject,
 	type MenuCommandRequest,
 	type MenuCommandResult,
 	type MonitorBurstEnd,
 	type MonitorState,
 	PROTECTED_PROCESSES,
+	type PauseState,
+	type QuietOutcome,
+	type QuietTarget,
 	type SelectItemRequest,
 	type SelectItemResult,
 } from './types.js'
@@ -69,6 +75,13 @@ export interface LadderTiming {
 	readonly leaseBeatMs: number
 	/** Most time one turn may spend parked, over all its calls. */
 	readonly parkTurnMs: number
+	/**
+	 * A background action waits while the person's last input in the target
+	 * window is younger than this. 1 500 ms: shorter than `idleMs` on purpose,
+	 * since a posted click needs no raised window or restored cursor, only that
+	 * it does not land in the middle of a word the person is typing.
+	 */
+	readonly focusQuietMs: number
 }
 
 export const DEFAULT_TIMING: LadderTiming = {
@@ -83,6 +96,7 @@ export const DEFAULT_TIMING: LadderTiming = {
 	leasePollMs: 200,
 	leaseBeatMs: 8_000,
 	parkTurnMs: 600_000,
+	focusQuietMs: 1_500,
 }
 
 export interface ForegroundLadderOptions {
@@ -96,6 +110,21 @@ export interface ForegroundLadderOptions {
 	readonly timing?: Partial<LadderTiming>
 	readonly clock?: LadderClock
 	readonly lease?: ScreenLease
+	/**
+	 * Told when Namzu pauses because the person is working (the state) and when
+	 * it goes on again (undefined): where the notice is shown.
+	 */
+	readonly onPause?: (state: PauseState | undefined) => void
+	/**
+	 * A new turn is a message from the person, so it ends a pause (Desktop and
+	 * the terminal). Off for exec and scheduled runs, which only resume by idle.
+	 */
+	readonly resumeOnNewTurn?: boolean
+	/**
+	 * `computerUse.foreground`, read at every burst so a change in settings applies at once.
+	 * Absent means `ask`.
+	 */
+	readonly policy?: () => ForegroundPolicy
 }
 
 /** What the model reads once Escape has stopped the turn. Fixed on purpose. */
@@ -153,6 +182,14 @@ const BLOCKS = {
 		detail: `The user did not allow ${app} to use the screen for this, so nothing was sent. Do not ask again this turn; tell them what you could not do.`,
 	}),
 	stopped: (): ForegroundBlock => ({ code: 'stopped', detail: STOPPED_TEXT }),
+	paused: (app: string, canResumeByWords: boolean): ForegroundBlock => ({
+		code: 'paused',
+		detail: notSentText(app, canResumeByWords),
+	}),
+	refused_by_setting: (): ForegroundBlock => ({
+		code: 'refused_by_setting',
+		detail: FOREGROUND_NEVER_TEXT,
+	}),
 	lease_busy: (waited: number): ForegroundBlock => ({
 		code: 'lease_busy',
 		detail: `Another Namzu session has been using the screen for the last ${seconds(waited)}, so nothing was sent. Try this action again in a moment.`,
@@ -240,6 +277,8 @@ export class ForegroundLadder {
 	private readonly refused = new Map<string, string>()
 	/** Why the helper could not be started twice in a row; answered until the turn ends. */
 	private startFailure: string | undefined
+	/** Set while the person is working and Namzu waits; every screen burst answers it at once. */
+	private pause: PauseState | undefined
 
 	constructor(private readonly options: ForegroundLadderOptions) {
 		this.timing = { ...DEFAULT_TIMING, ...options.timing }
@@ -252,6 +291,49 @@ export class ForegroundLadder {
 				session: options.session ?? 'session',
 				now: () => this.clock.now(),
 			})
+	}
+
+	/** Why Namzu is waiting for the person, while it is. */
+	get paused(): PauseState | undefined {
+		return this.pause
+	}
+
+	/** The person said to go on (or came back): the pause ends. True when there was one. */
+	resume(): boolean {
+		if (!this.pause) return false
+		this.setPause(undefined)
+		return true
+	}
+
+	private setPause(next: PauseState | undefined): void {
+		if (next === undefined && this.pause === undefined) return
+		this.pause = next
+		try {
+			this.options.onPause?.(next)
+		} catch {
+			// A notice that cannot be shown never changes what the ladder does.
+		}
+	}
+
+	private pauseOn(reason: PauseReason, app: string, hwnd?: string): PauseState {
+		const state: PauseState = {
+			reason,
+			app,
+			...(hwnd !== undefined ? { hwnd } : {}),
+			since: this.clock.now(),
+		}
+		this.setPause(state)
+		return state
+	}
+
+	/** The line to show the person while paused. */
+	pauseLine(): string | undefined {
+		return this.pause ? pausedLine(this.pause.app) : undefined
+	}
+
+	/** `computerUse.foreground` as it reads now. */
+	currentPolicy(): ForegroundPolicy {
+		return this.options.policy?.() ?? 'ask'
 	}
 
 	/** True after a physical Escape, until the next user turn. */
@@ -272,6 +354,7 @@ export class ForegroundLadder {
 			this.refused.clear()
 			this.startFailure = undefined
 			this.parkedMs = 0
+			if (this.options.resumeOnNewTurn) this.resume()
 		}
 		this.turn = turnId
 	}
@@ -385,12 +468,18 @@ export class ForegroundLadder {
 	): Promise<ForegroundOutcome<T>> {
 		const { subject, signal } = request
 		if (this.stop) return { kind: 'blocked', block: BLOCKS.stopped() }
+		// Before the helper, the lease and the gate: a refusal moves, raises and sends nothing.
+		if (this.currentPolicy() === 'never')
+			return { kind: 'blocked', block: BLOCKS.refused_by_setting() }
 		const monitor = await this.ensureMonitor()
 		if (!monitor.ok)
 			return {
 				kind: 'blocked',
 				block: BLOCKS.monitor_unavailable(monitor.reason),
 			}
+		// The person is working: the screen is not taken until they stop, with no new wait.
+		const held = await this.stillPaused(monitor.monitor)
+		if (held) return { kind: 'blocked', block: BLOCKS.paused(held.app, this.canResumeByWords) }
 
 		const leaseStart = this.clock.now()
 		const token = await this.acquireLease(signal)
@@ -409,7 +498,11 @@ export class ForegroundLadder {
 				state = await timeStage('foreground_gate', () =>
 					this.gate(monitor.monitor, subject, signal),
 				)
-				if ('block' in state) return { kind: 'blocked', block: state.block }
+				if ('block' in state) {
+					if (state.block.code === 'user_active' && !signal?.aborted)
+						this.pauseOn('screen_busy', subject.app)
+					return { kind: 'blocked', block: state.block }
+				}
 				startedAt = this.clock.now()
 				beginSent = true
 				begun = await monitor.monitor.begin({
@@ -449,6 +542,7 @@ export class ForegroundLadder {
 			if (begun.refused === true || begun.userInputs !== state.state.userInputs) {
 				if (attempt >= MAX_INTERFERED_STARTS) {
 					await monitor.monitor.end({ restore: true }).catch(() => undefined)
+					this.pauseOn('screen_busy', subject.app)
 					return {
 						kind: 'blocked',
 						block: BLOCKS.user_active(this.clock.now() - startedAt, false),
@@ -520,6 +614,9 @@ export class ForegroundLadder {
 					})
 					.catch(() => undefined)
 				if ((result?.escapesDuring ?? 0) > 0) this.stop = { turnId: this.turn }
+				// The person's own input mid-burst: the next steps wait for them to stop.
+				else if ((result?.inputsDuring ?? 0) > 0)
+					this.pauseOn('input_during_burst', subject.app, subject.hwnd)
 				return result
 			}
 			if (failure && request.signal?.aborted) {
@@ -575,6 +672,89 @@ export class ForegroundLadder {
 				this.lease.release(token)
 				await this.monitor?.release({ leasePath: this.lease.path, token }).catch(() => undefined)
 			}
+		}
+	}
+
+	private get canResumeByWords(): boolean {
+		return this.options.resumeOnNewTurn === true
+	}
+
+	/**
+	 * Whether a pause still holds. It ends once the person has been still for
+	 * `idleMs`; where the monitor cannot say, it ends too (nothing to wait on).
+	 */
+	private async stillPaused(monitor: ForegroundMonitor): Promise<PauseState | undefined> {
+		const held = this.pause
+		if (!held) return undefined
+		try {
+			const state = await abortable('pause_state', monitor.state())
+			if (state.userIdleMs >= this.timing.idleMs) {
+				this.setPause(undefined)
+				return undefined
+			}
+			return held
+		} catch (error) {
+			if (error instanceof CallAbortedError) throw error
+			this.setPause(undefined)
+			return undefined
+		}
+	}
+
+	/**
+	 * Whether a background action (a press by ref, a click or text posted to a
+	 * window) may go now. It may unless the person is working in that very
+	 * window: it then waits, bounded, for them to stop, and otherwise is held
+	 * back and Namzu pauses. It sends nothing, takes no lease and no screen.
+	 * Where the person's input cannot be seen it goes (`unseen`).
+	 */
+	async quietFor(target: QuietTarget, signal?: AbortSignal): Promise<QuietOutcome> {
+		if (this.stop) return { kind: 'stopped', text: STOPPED_TEXT }
+		const monitor = await this.ensureMonitor()
+		if (!monitor.ok) return { kind: 'go', unseen: true }
+		const read = async (): Promise<MonitorState | undefined> => {
+			try {
+				return await abortable('person_state', monitor.monitor.state())
+			} catch (error) {
+				if (error instanceof CallAbortedError) throw error
+				return undefined
+			}
+		}
+		let state = await read()
+		if (!state) return { kind: 'go', unseen: true }
+		const deferred = (): QuietOutcome => ({
+			kind: 'deferred',
+			text: notSentText(target.app, this.canResumeByWords),
+		})
+		const held = this.pause
+		if (held) {
+			// A pause on this window holds the call at once. A pause on the screen as
+			// such (a burst the person interrupted) holds screen bursts, not a window they are not using.
+			const here = held.hwnd !== undefined && sameWindow(held.hwnd, target.hwnd)
+			if (here && state.userIdleMs < this.timing.idleMs) return deferred()
+			if (state.userIdleMs >= this.timing.idleMs) this.setPause(undefined)
+		}
+		const working = (now: MonitorState): boolean =>
+			now.foreground !== null &&
+			sameWindow(now.foreground.hwnd, target.hwnd) &&
+			now.userIdleMs < this.timing.focusQuietMs
+		if (!working(state)) return { kind: 'go' }
+		const baseEscapes = state.escapes
+		const started = this.clock.now()
+		for (;;) {
+			// Escape while Namzu waits for the person is the person's stop.
+			if (state.escapes !== baseEscapes) {
+				this.stop = { turnId: this.turn }
+				return { kind: 'stopped', text: STOPPED_TEXT }
+			}
+			if (!working(state)) return { kind: 'go' }
+			if (this.clock.now() - started >= this.timing.userActiveWaitMs || signal?.aborted) {
+				this.pauseOn('using_window', target.app, target.hwnd)
+				return deferred()
+			}
+			await this.clock.sleep(this.timing.pollMs, signal)
+			const next = await read()
+			if (!next) return { kind: 'go', unseen: true }
+			state = next
 		}
 	}
 
@@ -683,9 +863,13 @@ export class ForegroundLadder {
 				if (phase === 'gate' && !signal?.aborted) {
 					if (this.denied.has(key)) return { block: BLOCKS.declined(who.app) }
 					// A run repeated with a fresh helper does not put the question again.
-					const given = this.unanswered.has(key)
-						? 'unavailable'
-						: ((await this.options.approve?.(who, signal)) ?? 'unavailable')
+					// `allow`: the person said in settings that the screen may be used for a moment, so nobody is asked.
+					const given =
+						this.currentPolicy() === 'allow'
+							? 'allow'
+							: this.unanswered.has(key)
+								? 'unavailable'
+								: ((await this.options.approve?.(who, signal)) ?? 'unavailable')
 					// Nobody can answer in this run: say so at once, with the approver's own words.
 					if (typeof given === 'object') {
 						this.refused.set(key, given.reason)
@@ -727,6 +911,17 @@ export class ForegroundLadder {
 		if (state.foreground?.elevated) return BLOCKS.elevated_target(true)
 		return undefined
 	}
+}
+
+/** Two window handles in hex name the same window, however they are padded or cased. */
+export function sameWindow(a: string, b: string): boolean {
+	const norm = (value: string): string =>
+		value
+			.trim()
+			.toLowerCase()
+			.replace(/^0x/, '')
+			.replace(/^0+(?=.)/, '')
+	return norm(a) === norm(b)
 }
 
 /** A burst for the desktop as such is for whichever program is in front when it starts. */

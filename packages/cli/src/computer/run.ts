@@ -20,6 +20,7 @@ import {
 	EXIT_UNAVAILABLE,
 	EXIT_USAGE,
 } from '../exit-codes.js'
+import { resolveNamzuHome } from '../integrations/state/home.js'
 import {
 	DEFAULT_PAL_COMPUTER_IMAGE,
 	type PalComputerBundle,
@@ -45,6 +46,7 @@ export const COMPUTER_HELP = [
 	'  status [--json] [--bundle <dir>]',
 	'  setup [--json] [--plan <id>] [--yes] [--bundle <dir>] [--resume-command <command>]',
 	'  stop idle [--json]',
+	'  trail [--session <id>] [--last <n>] [--all] [--json]',
 	'',
 	'Pal computers on Windows run on Microsoft’s Linux container support. status says whether this PC',
 	'is ready; setup installs what is missing after you agree; stop idle shuts the idle Linux machine down.',
@@ -52,6 +54,8 @@ export const COMPUTER_HELP = [
 	'setup asks "Continue? [y/N]". Without a terminal it prints the plan and exits 75 unless --yes or --plan is given.',
 	'--resume-command <command> is run once at the next sign-in when setup needs a restart (Namzu Desktop passes its own).',
 	'--json prints one JSON object per line, for Namzu Desktop; setup --json needs --plan <id> as the consent.',
+	'trail lists what the agent did on the screen in a conversation (the newest one unless --session names it):',
+	'what it did, in which app, and whether it worked. What it typed is shown only as a count of characters.',
 ].join('\n')
 
 type SetupApi = typeof SetupModule
@@ -87,7 +91,7 @@ function parse(args: readonly string[]): Parsed | string {
 	const verb = stopIdle ? 'stop idle' : first
 	const rest = first === 'stop' && stopIdle ? afterFirst.slice(1) : afterFirst
 	if (verb !== 'status' && verb !== 'setup' && verb !== 'stop idle')
-		return 'Choose status, setup or stop idle. namzu computer --help lists the options.'
+		return 'Choose status, setup, stop idle or trail. namzu computer --help lists the options.'
 	let json = false
 	let yes = false
 	let plan: string | undefined
@@ -297,6 +301,14 @@ export async function runComputerCommand(
 	args: readonly string[],
 	deps: ComputerDeps,
 ): Promise<number> {
+	if (args[0] === 'trail') {
+		const { runTrailCommand } = await import('./trail.js')
+		return runTrailCommand(args.slice(1), {
+			home: resolveNamzuHome({ env: deps.env }),
+			out: deps.out,
+			err: deps.err,
+		})
+	}
 	const parsed = parse(args)
 	if (typeof parsed === 'string') {
 		deps.err(`${parsed}\n`)

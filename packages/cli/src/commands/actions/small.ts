@@ -76,6 +76,17 @@ export const COMPUTER_ACTIONS: readonly ActionHelp[] = [
 		flags: [JSON_FLAG],
 		example: 'namzu computer stop idle',
 	},
+	{
+		path: ['trail'],
+		summary: 'List what the agent did on the screen in a conversation, step by step.',
+		flags: [
+			JSON_FLAG,
+			{ flag: '--session <id>', description: 'The conversation (default: the newest with steps).' },
+			{ flag: '--last <n>', description: 'Only the last n steps (default 50).' },
+			{ flag: '--all', description: 'Every kept step.' },
+		],
+		example: 'namzu computer trail --last 20',
+	},
 ]
 
 export const CONFIG_ACTIONS: readonly ActionHelp[] = [

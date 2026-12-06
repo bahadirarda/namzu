@@ -317,6 +317,12 @@ export interface TuiContext {
 	 * call: switching it to `look` in an open conversation takes back what the person allowed.
 	 */
 	readonly readBrowserWindows?: () => 'look' | 'ask' | 'act'
+	/** `computerUse.foreground` as the settings files say it now, read at every computer use action. */
+	readonly readForegroundPolicy?: () => 'ask' | 'never' | 'allow'
+	/** `computerUse.screenSignal` as the settings files say it now, read when a run begins or waits. */
+	readonly readComputerScreenSignal?: () => boolean
+	/** `computerUse.trail` as the settings files say it now, read at every computer use step. */
+	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
 	/** See `NamzuCliConfig.codeAnalysis`. */
 	readonly codeAnalysis?: CodeAnalysisConfig
 	readonly semanticSearch?: NamzuCliConfig['semanticSearch']

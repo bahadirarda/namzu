@@ -244,7 +244,7 @@ for (const fallback of ["yes", "no"]) {
 		await send(w, "Inspect computer use");
 		await acceptUntil(w, finished(w));
 		await w.page.getByRole("button", { name: "Session", exact: true }).click();
-		const backend = fallback === "yes" ? "powershell 5.1" : "cua-driver 0.38.0";
+		const backend = fallback === "yes" ? "powershell 5.1" : "cua-driver 0.73.1";
 		await expect(w.page.getByText(backend, { exact: true })).toBeVisible();
 		const notice = w.page.getByTestId("computer-backend-fallback");
 		if (fallback === "yes") await expect(notice).toHaveText("Pinned build unavailable in fixture");

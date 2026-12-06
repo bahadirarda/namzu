@@ -45,6 +45,8 @@ export interface TerminalTitleInput {
 	readonly generated?: string | undefined
 	/** A turn is running. */
 	readonly busy: boolean
+	/** A computer-use run is going on: the title says so (the person may be in another window). */
+	readonly computer?: boolean | undefined
 	/** Which busy frame to show; counted up by the animation, any whole number. */
 	readonly frame?: number | undefined
 }
@@ -78,7 +80,7 @@ export function terminalTitleText(input: TerminalTitleInput): string {
 	const glyph = input.busy
 		? (BUSY_TITLE_FRAMES[(((input.frame ?? 0) % frames) + frames) % frames] ?? BUSY_TITLE_GLYPH)
 		: IDLE_TITLE_GLYPH
-	return `${glyph} ${shown}`
+	return input.computer ? `${glyph} ${shown} · using your computer` : `${glyph} ${shown}`
 }
 
 export function setTerminalTitleSequence(text: string): string {

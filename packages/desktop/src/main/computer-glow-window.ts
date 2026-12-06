@@ -1,0 +1,115 @@
+import { BrowserWindow, type Display, screen } from 'electron'
+import { glowPage } from './computer-glow-page.js'
+import type { GlowSurface } from './computer-glow.js'
+import { markProtectedByDefault } from './recording/protection.js'
+
+/** How long a window outlives `off`, so the fade-out (320 ms) plays. */
+const FADE_OUT_GRACE_MS = 450
+
+/** A window covering one display, click-through and never focused. */
+function makeWindow(
+	display: Display,
+	ringOnly: boolean,
+): { window: BrowserWindow; ready: Promise<void> } {
+	const b = display.bounds
+	const window = new BrowserWindow({
+		show: false,
+		x: b.x,
+		y: b.y,
+		width: b.width,
+		height: b.height,
+		frame: false,
+		transparent: true,
+		resizable: false,
+		movable: false,
+		minimizable: false,
+		maximizable: false,
+		fullscreenable: false,
+		skipTaskbar: true,
+		focusable: false,
+		hasShadow: false,
+		alwaysOnTop: true,
+		title: 'Namzu glow',
+		webPreferences: {
+			contextIsolation: true,
+			nodeIntegration: false,
+			sandbox: true,
+			webSecurity: true,
+		},
+	})
+	window.setAlwaysOnTop(true, 'screen-saver')
+	if (process.platform !== 'linux')
+		window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+	// Clicks go through to what is under it, and it never takes focus.
+	window.setIgnoreMouseEvents(true, { forward: true })
+	// Left out of screenshots and recordings where the system offers it (Windows 10 2004 and later,
+	// macOS). Linux has no such call, which is why the glow is only a thin ring there.
+	window.setContentProtection(true)
+	markProtectedByDefault(window)
+	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+	window.webContents.on('will-navigate', (event) => event.preventDefault())
+	const ready = window.loadURL(
+		`data:text/html;charset=utf-8,${encodeURIComponent(glowPage(ringOnly))}`,
+	)
+	return { window, ready: ready.then(() => undefined) }
+}
+
+/**
+ * One glow window per display, rebuilt when displays come and go. macOS has the window level and
+ * content protection it needs; Linux cannot keep a window out of a screenshot, so there it draws only
+ * the ring.
+ */
+export function createGlowSurface(): GlowSurface {
+	const ringOnly = process.platform === 'linux'
+	let waiting = false
+	let on = false
+	let windows: { window: BrowserWindow; ready: Promise<void> }[] = []
+	const tell = (script: string): void => {
+		for (const w of windows)
+			void w.ready.then(() => {
+				if (!w.window.isDestroyed())
+					void w.window.webContents.executeJavaScript(script).catch(() => undefined)
+			})
+	}
+	const build = (): void => {
+		for (const w of windows) if (!w.window.isDestroyed()) w.window.destroy()
+		windows = screen.getAllDisplays().map((display) => makeWindow(display, ringOnly))
+		for (const w of windows)
+			void w.ready.then(() => {
+				if (!w.window.isDestroyed()) {
+					w.window.showInactive()
+					void w.window.webContents
+						.executeJavaScript(`__glow.on(${waiting})`)
+						.catch(() => undefined)
+				}
+			})
+	}
+	const rebuild = (): void => {
+		if (on) build()
+	}
+	screen.on('display-added', rebuild)
+	screen.on('display-removed', rebuild)
+	screen.on('display-metrics-changed', rebuild)
+	return {
+		on(next) {
+			waiting = next
+			if (!on) {
+				on = true
+				build()
+			} else tell(`__glow.on(${next})`)
+		},
+		off() {
+			on = false
+			screen.removeListener('display-added', rebuild)
+			screen.removeListener('display-removed', rebuild)
+			screen.removeListener('display-metrics-changed', rebuild)
+			tell('__glow.off()')
+			const closing = windows
+			windows = []
+			const timer = setTimeout(() => {
+				for (const w of closing) if (!w.window.isDestroyed()) w.window.destroy()
+			}, FADE_OUT_GRACE_MS)
+			timer.unref?.()
+		},
+	}
+}

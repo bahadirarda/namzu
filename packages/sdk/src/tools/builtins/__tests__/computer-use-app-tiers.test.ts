@@ -233,9 +233,10 @@ describe('computer_use app tiers', () => {
 	it('tells the model the three working habits in its description', () => {
 		const { host } = makeHost('notepad')
 		const { description } = createComputerUseTool(host, { settleMs: 0 })
-		expect(description).toContain(
-			'Look at the screen before you say what state an application is in.',
-		)
+		// A host that reads controls says what state an application is in from them; the look-first
+		// line stays for a host with no controls (see computer-use-background-first.test.ts).
+		expect(description).toContain('Say what state an application is in from its controls')
+		expect(description).not.toContain('Look at the screen before you say what state')
 		expect(description).not.toContain('Never click links')
 		expect(description).toContain(
 			'Prefer a connected tool or a command line to the screen when one does the job.',

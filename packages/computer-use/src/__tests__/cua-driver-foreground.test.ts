@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { CuaDriverAdapter } from '../adapters/cua-driver/adapter.js'
+import { FOREGROUND_NEVER_TEXT } from '../foreground/types.js'
 import {
 	type FakeServerScript,
 	type ToolCall,
@@ -118,7 +119,7 @@ describe('foreground fallback for window input', () => {
 		expect(result?.detail).toMatch(
 			/Background input was not possible here, so this used the screen/,
 		)
-		expect(monitor.calls).toEqual(['state', 'begin', 'state', 'end'])
+		expect(monitor.calls).toEqual(['state', 'state', 'begin', 'state', 'end'])
 		const clicks = calls().filter((call) => call.name === 'click')
 		expect(clicks.map((call) => call.arguments.delivery_mode)).toEqual([undefined, 'foreground'])
 		await adapter.dispose()
@@ -182,6 +183,40 @@ describe('foreground fallback for window input', () => {
 		})
 		expect(result?.detail).toMatch(/higher rights/)
 		expect(calls().filter((call) => call.name === 'click')).toHaveLength(1)
+		// One read of the person's input before the background send; no screen burst.
+		expect(monitor.calls).toEqual(['state'])
+		await adapter.dispose()
+	})
+
+	it('under never, a background refusal is not retried on the screen: one driver call, nothing raised, the setting named', async () => {
+		const { adapter, calls, monitor, fs } = driver(
+			() => refusal('background_unavailable', 'needs real focus'),
+			{ policy: () => 'never' },
+		)
+		const shot = await adapter.captureWindow('0x111')
+		const result = await adapter.executeWindow(shot.captureId, CLICK)
+		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(result?.detail).toContain(FOREGROUND_NEVER_TEXT)
+		expect(calls().filter((call) => call.name === 'click')).toHaveLength(1)
+		// Only the read of the person's input before the background send; no burst, no raise.
+		expect(monitor.calls).toEqual(['state'])
+		expect(fs.files.size).toBe(0)
+		await adapter.dispose()
+	})
+
+	it('under never, a model-requested foreground typing is refused before the driver is called', async () => {
+		const { adapter, calls, monitor } = driver(() => toolResult({ effect: 'unverifiable' }), {
+			policy: () => 'never',
+		})
+		const shot = await adapter.captureWindow('0x111')
+		const result = await adapter.executeWindow(shot.captureId, {
+			type: 'type_text',
+			text: 'hi',
+			delivery_mode: 'foreground',
+		})
+		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(result?.detail).toContain(FOREGROUND_NEVER_TEXT)
+		expect(calls().filter((call) => call.name === 'type_text')).toHaveLength(0)
 		expect(monitor.calls).toEqual([])
 		await adapter.dispose()
 	})
@@ -246,5 +281,56 @@ describe('foreground fallback for window input', () => {
 			delivery_mode: 'foreground',
 		})
 		await adapter.dispose()
+	})
+
+	describe('when the person is working in the window', () => {
+		const typing = () => {
+			const monitor = new FakeMonitor()
+			monitor.state_ = () => ({
+				...baseState,
+				userIdleMs: 100,
+				foreground: { hwnd: '0x111', pid: 42, exe: 'editor.exe', elevated: false },
+			})
+			return monitor
+		}
+
+		it('does not post a click into it, says nothing was sent, and does not repeat it on the screen', async () => {
+			const { adapter, calls, monitor } = driver(() => toolResult({ effect: 'unverifiable' }), {
+				monitor: typing(),
+			})
+			const shot = await adapter.captureWindow('0x111')
+			const result = await adapter.executeWindow(shot.captureId, CLICK)
+			expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+			expect(result?.detail).toMatch(/^Not sent: the user is using editor/)
+			expect(calls().filter((call) => call.name === 'click')).toHaveLength(0)
+			expect(monitor.calls).not.toContain('begin')
+			await adapter.dispose()
+		})
+
+		it('does not press a control in it, and says so', async () => {
+			const { adapter, calls } = driver(() => toolResult({ effect: 'unverifiable' }), {
+				monitor: typing(),
+			})
+			const snapshot = await adapter.uiSnapshot('0x111')
+			const ref = snapshot.root.children?.[0]?.ref ?? snapshot.root.ref
+			if (!ref) throw new Error('no ref')
+			const result = await adapter.uiAct(ref, 'invoke')
+			expect(result).toMatchObject({ ok: false, delivery: 'not_delivered', retrySafety: 'safe' })
+			expect(result.detail).toMatch(/Not sent: the user is using/)
+			expect(calls().filter((call) => call.name === 'click')).toHaveLength(0)
+			await adapter.dispose()
+		})
+
+		it('presses at once when the person is working in another window', async () => {
+			const monitor = new FakeMonitor()
+			monitor.state_ = () => ({ ...baseState, userIdleMs: 100 })
+			const { adapter, calls } = driver(() => toolResult({ effect: 'unverifiable' }), { monitor })
+			const snapshot = await adapter.uiSnapshot('0x111')
+			const ref = snapshot.root.children?.[0]?.ref ?? snapshot.root.ref
+			if (!ref) throw new Error('no ref')
+			await adapter.uiAct(ref, 'invoke')
+			expect(calls().filter((call) => call.name === 'click')).toHaveLength(1)
+			await adapter.dispose()
+		})
 	})
 })

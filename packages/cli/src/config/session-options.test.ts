@@ -14,6 +14,7 @@ import {
 	advertisedPromptModes,
 	capabilityOptionsFromConfig,
 	computerUseEnabled,
+	foregroundPolicyFor,
 	hypermodeRefusal,
 	oneTurnSessionOptions,
 	sessionOptionsFromConfig,
@@ -346,6 +347,41 @@ describe("what each entry point gets from the person's settings", () => {
 		expect(options.computerUseSwitch?.()).toBe(true)
 		expect(options.readBrowserWindows?.()).toBe('look')
 		expect(options.readImageGenerationEnabled?.()).toBe(false)
+	})
+
+	it('reads computerUse.foreground live, and holds `allow` at `ask` for a host with nobody to ask', () => {
+		let live = { computerUse: { enabled: true, foreground: 'ask' } }
+		const terminal = capabilityOptionsFromConfig(live as never, HOSTS.terminal, () => live as never)
+		expect(terminal.readForegroundPolicy?.()).toBe('ask')
+		live = { computerUse: { enabled: true, foreground: 'never' } }
+		expect(terminal.readForegroundPolicy?.()).toBe('never')
+		live = { computerUse: { enabled: true, foreground: 'allow' } }
+		expect(terminal.readForegroundPolicy?.()).toBe('allow')
+		for (const name of ['exec', 'execJson', 'drain', 'scheduled'] as const) {
+			const options = capabilityOptionsFromConfig(live as never, HOSTS[name])
+			expect(options.readForegroundPolicy?.(), name).toBe('ask')
+			const never = capabilityOptionsFromConfig(
+				{ computerUse: { enabled: true, foreground: 'never' } } as never,
+				HOSTS[name],
+			)
+			expect(never.readForegroundPolicy?.(), name).toBe('never')
+		}
+		expect(foregroundPolicyFor(undefined, true)).toBe('ask')
+	})
+
+	it('hands every host that mounts computer use the glow switch, on unless the setting says off', () => {
+		for (const [name, host] of Object.entries(HOSTS)) {
+			if (host.isPal) continue
+			expect(
+				capabilityOptionsFromConfig({} as never, host).readComputerScreenSignal?.(),
+				name,
+			).toBe(true)
+			const off = { computerUse: { screenSignal: false } }
+			expect(
+				capabilityOptionsFromConfig(off as never, host).readComputerScreenSignal?.(),
+				name,
+			).toBe(false)
+		}
 	})
 
 	it('says why the code index default is not one of them', () => {

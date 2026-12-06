@@ -12,10 +12,17 @@ export {
 	ComputerUseStoppedError,
 } from './errors.js'
 export type { SubprocessComputerUseHostForegroundOptions } from './SubprocessComputerUseHost.js'
-export { DEFAULT_TIMING as FOREGROUND_DEFAULT_TIMING } from './foreground/index.js'
+export type { PauseState } from './foreground/index.js'
+export { RESUMED_LINE, pausedLine } from './presence/index.js'
+export type { PauseReason } from './presence/index.js'
+export {
+	DEFAULT_TIMING as FOREGROUND_DEFAULT_TIMING,
+	FOREGROUND_NEVER_TEXT,
+} from './foreground/index.js'
 export type {
 	ForegroundAnswer,
 	ForegroundApprover,
+	ForegroundPolicy,
 	ForegroundSubject,
 	LadderTiming,
 } from './foreground/index.js'
@@ -38,8 +45,15 @@ export {
 } from './adapters/types.js'
 export { SpawnError } from './util/spawn.js'
 export type { SpawnOptions, SpawnResult } from './util/spawn.js'
-export { PRESENCE_ENV } from './presence/index.js'
-export type { Presence, PresenceKind, PresenceMark } from './presence/index.js'
+export { PRESENCE_ENV, SCREEN_SIGNAL_ENV, RunScope } from './presence/index.js'
+export type {
+	Presence,
+	PresenceKind,
+	PresenceMark,
+	RunEndReason,
+	RunState,
+	ScreenSignal,
+} from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
 export type {
 	A11yAction,
@@ -65,6 +79,17 @@ export type {
  * subscriptions. There is no key and no mouse button in what it reports, and a password field says
  * `secure` and never its text.
  */
+export {
+	NATIVE_HELPER_RELEASE,
+	nativeHelperAsset,
+	resolveManagedNativeHelper,
+} from './native/provision.js'
+export type {
+	NativeHelperAssetPin,
+	NativeHelperRelease,
+	ResolvedNativeHelper,
+	ResolveNativeHelperOptions,
+} from './native/provision.js'
 export { NativeWatch } from './native/watch.js'
 export type { NativeWatchOptions, NativeWatchStart, NativeWatching } from './native/watch.js'
 export { NATIVE_WATCH_KINDS } from './native/protocol.js'
@@ -73,3 +98,23 @@ export type {
 	NativeWatchKind,
 	NativeWatchPollReply,
 } from './native/protocol.js'
+
+export {
+	DEFAULT_TRAIL_LIMITS,
+	TRAIL_FILE,
+	TRAIL_OLDER_FILE,
+	TRAIL_PICTURE_DIR,
+	TrailRecorder,
+	createTrailStore,
+	formatTrailRow,
+	readTrail,
+} from './trail/index.js'
+export type {
+	TrailLimits,
+	TrailMode,
+	TrailPicture,
+	TrailRecorderOptions,
+	TrailRow,
+	TrailSink,
+	TrailVerdict,
+} from './trail/index.js'

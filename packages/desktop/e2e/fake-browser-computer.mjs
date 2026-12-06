@@ -48,7 +48,7 @@ export class SubprocessComputerUseHost {
 		if (!fallback) return;
 		this.onBackend?.({
 			backend: fallback === "yes" ? "powershell" : "cua-driver",
-			version: fallback === "yes" ? "5.1" : "0.38.0",
+			version: fallback === "yes" ? "5.1" : "0.73.1",
 			...(fallback === "yes" ? { fallbackReason: "Pinned build unavailable in fixture" } : {}),
 			capabilities: { windowInput: true, uiTree: false, regionCapture: false },
 		});

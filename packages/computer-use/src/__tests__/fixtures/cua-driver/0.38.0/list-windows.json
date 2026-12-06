@@ -1,0 +1,4 @@
+{"windows":[
+ {"window_id":131072,"pid":812,"app_name":"notepad.exe","title":"left.txt - Notepad","bounds":{"x":-1800,"y":120,"width":900,"height":700},"z_index":3,"minimized":false},
+ {"window_id":131074,"pid":900,"app_name":"app.exe","title":"Main","bounds":{"x":100,"y":80,"width":1200,"height":800},"z_index":5,"minimized":false}
+]}

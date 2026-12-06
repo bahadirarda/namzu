@@ -20,6 +20,7 @@ the agent runtime never calls it, so a model cannot cause an install.
 namzu computer status [--json] [--bundle <dir>]
 namzu computer setup  [--json] [--plan <id>] [--yes] [--bundle <dir>] [--resume-command <command>]
 namzu computer stop idle [--json]
+namzu computer trail  [--session <id>] [--last <n>] [--all] [--json]
 ```
 
 The installer carries the image's manifest, not the 323 MB archive. `--bundle <dir>` (or
@@ -127,3 +128,13 @@ installing Linux support. Windows error 1603."), never the internal code. The
 Ctrl-C, Ctrl-D or a closed terminal at `Continue?` count as no: `Nothing was changed.` and exit 0. Off Windows `stop idle` says there is no Linux machine to stop.
 
 The hyphenated `namzu computer stop-idle` is what Namzu Desktop builds installed before this spelling call, so it still works and is left out of the help; Desktop now says `computer stop idle`.
+
+## What the agent did
+
+`namzu computer trail` lists the steps the agent took on your screen in a conversation, one line each: the time,
+what was done, the control and application, and whether it worked (`done, checked`, `sent`, `not sent`,
+`failed`, `looked`). It shows the conversation with the newest steps unless `--session <id>` names one, the last
+50 steps unless `--last <n>` or `--all` says otherwise, and `--json` prints
+`{ version: 1, session, total, rows }`. It reads only. What was typed appears as a count of characters, never as
+text. What is kept is the `computerUse.trail` setting, see
+[Computer use settings](computer-use-settings.md#what-i-did-the-step-trail).

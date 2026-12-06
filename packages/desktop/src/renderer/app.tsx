@@ -10594,6 +10594,7 @@ export function App({
 									}
 									apps={thread.computerApps}
 									computerBackend={thread.computerBackend}
+									computerSteps={thread.computerSteps}
 									onRevokeApp={
 										api.revokeComputerApp && sessionId
 											? (app) =>

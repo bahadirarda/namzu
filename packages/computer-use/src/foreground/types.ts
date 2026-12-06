@@ -1,3 +1,5 @@
+import type { PauseReason } from '../presence/notice.js'
+
 /**
  * The foreground ladder: what lets a computer-use action use the user's screen
  * when it cannot be delivered in the background, without taking it from a
@@ -259,11 +261,26 @@ export type ForegroundBlockCode =
 	| 'lease_busy'
 	| 'declined'
 	| 'stopped'
+	| 'paused'
 	| 'monitor_unavailable'
 	| 'locked_desktop'
 	| 'secure_desktop'
 	| 'uac_prompt'
 	| 'elevated_target'
+	| 'refused_by_setting'
+
+/**
+ * `computerUse.foreground`: what happens when an action can only be delivered
+ * with the person's real keyboard or mouse. `ask` (the default) is the ladder
+ * as it is: wait for a still moment, ask once if they stay busy. `never`
+ * refuses before anything is raised, leased or sent. `allow` takes the still
+ * moment without asking.
+ */
+export type ForegroundPolicy = 'ask' | 'never' | 'allow'
+
+/** What the model reads when `never` refuses an action. Fixed on purpose; no step of it varies. */
+export const FOREGROUND_NEVER_TEXT =
+	'Not sent: the setting "Use my keyboard and mouse" is on Never, and this step needs the real keyboard or mouse. Nothing moved. Use a control by ref (ui_act) or a background action if the window offers one; otherwise tell the person in one sentence that it needs their keyboard, and that they can do the step themselves or change that setting to Ask me.'
 
 export interface ForegroundBlock {
 	readonly code: ForegroundBlockCode
@@ -350,3 +367,30 @@ export const PROTECTED_PROCESSES: ReadonlyMap<string, 'locked_desktop' | 'uac_pr
 	['winlogon.exe', 'locked_desktop'],
 	['consent.exe', 'uac_prompt'],
 ])
+
+/** The window a background action is for, so the ladder can tell whether the person is working in it. */
+export interface QuietTarget {
+	/** Window handle in hex (`0x1a2b`). */
+	readonly hwnd: string
+	/** Display name, as `list_windows` shows it. */
+	readonly app: string
+}
+
+/** Namzu stopped acting for the moment because the person is working. */
+export interface PauseState {
+	readonly reason: PauseReason
+	readonly app: string
+	/** The window the person is using, when the pause came from one; absent for a pause on the screen as such. */
+	readonly hwnd?: string
+	/** Clock time the pause began. */
+	readonly since: number
+}
+
+/**
+ * Whether a background action may go now. `deferred` and `stopped` mean
+ * nothing was sent; `text` is what the model reads.
+ */
+export type QuietOutcome =
+	| { readonly kind: 'go'; readonly unseen?: boolean }
+	| { readonly kind: 'deferred'; readonly text: string }
+	| { readonly kind: 'stopped'; readonly text: string }

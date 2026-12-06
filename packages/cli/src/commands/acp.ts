@@ -180,6 +180,7 @@ import {
 	ACTIVITY_NOTIFICATION,
 	COMPUTER_BACKEND_NOTIFICATION,
 	COMPUTER_FRAME_NOTIFICATION,
+	COMPUTER_STEP_NOTIFICATION,
 } from './desktop-computer-feed.js'
 import {
 	type ContextDetail,
@@ -1641,6 +1642,15 @@ export function createCliAcpRuntime(
 									runtimeOptions.announce?.(COMPUTER_BACKEND_NOTIFICATION, {
 										sessionId,
 										...notice,
+									}),
+							}
+						: {}),
+					...(host === HOSTS.acpDesktop && runtimeOptions.announce
+						? {
+								onComputerStep: (stepSession: string, row: unknown) =>
+									runtimeOptions.announce?.(COMPUTER_STEP_NOTIFICATION, {
+										sessionId: stepSession,
+										...(row as Record<string, unknown>),
 									}),
 							}
 						: {}),
