@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -71,11 +71,13 @@ describe.skipIf(process.platform === 'win32')('a shell command and the document 
 		expect(process.env.PYTHONPATH).toBe('/somewhere/else')
 	})
 
-	it('leaves a runtime that fails its import check off PATH', async () => {
+	it('puts a present runtime on PATH without starting it, and a command that does not use pip makes no layer', async () => {
 		const root = join(scratch, 'broken')
 		mkdirSync(join(root, 'python', 'bin'), { recursive: true })
 		const interpreter = join(root, 'python', 'bin', 'python3')
-		writeFileSync(interpreter, '#!/bin/sh\necho broken >&2\nexit 1\n')
+		const ran = join(scratch, 'ran')
+		// Anything that starts this program leaves a mark; nothing may.
+		writeFileSync(interpreter, `#!/bin/sh\necho started >> "${ran}"\nexit 1\n`)
 		chmodSync(interpreter, 0o755)
 		writeFileSync(
 			join(root, 'runtime.json'),
@@ -87,22 +89,21 @@ describe.skipIf(process.platform === 'win32')('a shell command and the document 
 				interpreter: 'python/bin/python3',
 			}),
 		)
+		const home = join(scratch, 'home')
 		vi.stubEnv('NAMZU_PYTHON_RUNTIME', root)
-		vi.stubEnv('HOME', join(scratch, 'home'))
+		vi.stubEnv('HOME', home)
+		vi.stubEnv('NAMZU_PYTHON_ENV_DIR', '')
 
-		await startPythonRuntimeCheck()
-		const result = await BashTool.execute(
-			{ command: 'echo "$PATH|$PYTHONNOUSERSITE"', timeout: 10_000 },
-			context(),
-		)
+		const result = await BashTool.execute({ command: 'echo "$PATH"', timeout: 10_000 }, context())
 
-		// The shell itself sets PYTHONUTF8 for every command; PYTHONNOUSERSITE is the runtime's own.
-		const [path, noUserSite] = String(result.output)
-			.replace(/^STDOUT:\n/, '')
-			.trim()
-			.split('|')
-		expect(path?.startsWith(join(root, 'python', 'bin'))).toBe(false)
-		expect(noUserSite).toBe('')
+		expect(
+			String(result.output)
+				.replace(/^STDOUT:\n/, '')
+				.trim()
+				.startsWith(`${join(root, 'python', 'bin')}:`),
+		).toBe(true)
+		expect(existsSync(ran)).toBe(false)
+		expect(existsSync(join(home, '.namzu', 'runtimes', 'python-env'))).toBe(false)
 	})
 
 	it('puts the writable layer in front of the base, and a pip command waits for it', async () => {

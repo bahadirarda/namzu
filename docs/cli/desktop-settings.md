@@ -229,16 +229,13 @@ The embedding provider and model come from your user config. A remote
 provider receives project code only if you opt in with **On**. See
 [Semantic code search](semantic-code-search.md).
 
-## Python for documents
+<a id="python-for-documents"></a>
 
-The last row of Settings ▸ Desktop app ▸ Programs Namzu works with is **Python for documents**: the Python
-that comes with the app (under `<resources>/runtime/python`, described in the Desktop document runtime page) for
-spreadsheets, Word files, slides and PDFs. The main process (`src/main/document-runtime.ts`) reads its
-`runtime.json`, then really starts the interpreter once in the background (`-I -B`, five seconds at most, a clean
-environment, importing every document library) and answers `documentRuntimeStatus({ recheck? })` with `ready`
-(Python version, library count and, when some were added with `pip install`, how many were added; they live in `<app data>/python-env`, set for the engine as `NAMZU_PYTHON_ENV_DIR`), `checking`, or `unavailable` with one of four reasons (`missing`, `timeout`,
-`import`, `start`). The row shows **Ready**, **Checking…** or **Not working** with a plain sentence for the reason;
-**Check again** runs the check again. The app's own copy is looked at first, then the newest one `namzu runtime
+## Python
+
+The last row of Settings ▸ Desktop app ▸ Programs Namzu works with is **Python**: "Comes with Namzu. Used for documents, data work and scripts; extra packages you or Namzu add go into Namzu's own folder." It is the Python
+that comes with the app (under `<resources>/runtime/python`, described in the Desktop document runtime page). The row's element id is still `setting-document-runtime`. The main process (`src/main/document-runtime.ts`) reads its
+`runtime.json` and the list of added packages and answers `documentRuntimeStatus({ recheck? })` without starting Python or timing anything: `installed` (Python version, library count and, when some were added with `pip install`, how many were added; they live in `<app data>/python-env`, set for the engine as `NAMZU_PYTHON_ENV_DIR`), or `missing` only when the folder is truly absent. The row reads **Installed · 3.12.14 · 22 libraries (+2 added)**, or **Missing**; it never reads "Not working" on start, because nothing is run to find out. **Check** runs a real one-off check on demand (`-I -B`, a clean environment, importing every library, 120 seconds at most because a first start after an install can be slow while the virus scanner reads the new files) and shows its plain result under the row ("Checked: Python starts and every library loads.", or one sentence for a timeout, a library that does not load or a Python that does not start), while the row stays **Installed**. Python is on the shell's PATH whenever the folder is present, whatever a check said. The app's own copy is looked at first, then the newest one `namzu runtime
 setup` put under `~/.namzu/runtimes/python`; `NAMZU_PYTHON_RUNTIME` in the app's environment is looked at before both.
 For the engine it starts, the app sets `NAMZU_PYTHON_RUNTIME` to its own folder when that folder is valid and the
 variable is not already set. Local speech looks for its Python in the same folder first and keeps the older

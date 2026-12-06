@@ -1,5 +1,5 @@
-// Settings ▸ Desktop app shows a "Python for documents" row: Ready with the version, or Not working
-// with a plain reason, and "Check again" runs the check again. A stand-in runtime folder (a script
+// Settings ▸ Desktop app shows a "Python" row: Installed with the version and library count, read
+// from the files without running Python; "Check" runs a real check and says the plain result. A stand-in runtime folder (a script
 // that answers `ok`, or fails like a missing library) is named by NAMZU_PYTHON_RUNTIME.
 // Pictures go to $NAMZU_PICTURES_DIR (default research/document-runtime/).
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/document-runtime.test.mjs
@@ -39,14 +39,14 @@ async function openDesktopApp(w) {
 	await expect(w.page.getByRole("heading", { level: 1, name: "Desktop app", exact: true })).toBeVisible({ timeout: T });
 }
 
-test("the row says Ready, then Not working when the check fails, and Check again recovers", { timeout: 240000 }, async () => {
+test("the row says Installed at once, and Check reports a failure and then a pass", { timeout: 240000 }, async () => {
 	const control = mkdtempSync(join(tmpdir(), "namzu-e2e-docrt-"));
 	const root = join(control, "runtime");
 	const mode = join(control, "mode");
 	writeFileSync(mode, "ok");
 	standIn(
 		root,
-		`#!/bin/sh\nif [ "$(cat "${mode}")" = "ok" ]; then echo ok; else echo "ImportError: No module named lxml" >&2; exit 1; fi\n`,
+		`#!/bin/sh\ncase "$4" in *openpyxl*) if [ "$(cat "${mode}")" = "ok" ]; then echo ok; else echo "ImportError: No module named lxml" >&2; exit 1; fi;; *) echo 3.12.14;; esac\n`,
 	);
 	const w = await createWorld({ env: { NAMZU_PYTHON_RUNTIME: root } });
 	let failed = true;
@@ -55,21 +55,20 @@ test("the row says Ready, then Not working when the check fails, and Check again
 		await openProject(w);
 		await openDesktopApp(w);
 		const row = w.page.locator("#setting-document-runtime");
-		await expect(row).toContainText("Python for documents", { timeout: T });
-		await expect(row).toContainText("Ready", { timeout: T });
-		await expect(row).toContainText("Python 3.12.14 · 22 libraries");
+		await expect(row).toContainText("Comes with Namzu", { timeout: T });
+		await expect(row).toContainText("Installed · 3.12.14 · 22 libraries", { timeout: T });
 		await row.evaluate((el) => el.scrollIntoView({ block: "end" }));
 		mkdirSync(SHOTS, { recursive: true });
-		await picture(w.page, { path: join(SHOTS, "ready.png") });
+		await picture(w.page, { path: join(SHOTS, "installed.png") });
 		writeFileSync(mode, "broken");
-		await row.getByRole("button", { name: "Check Python for documents again" }).click();
-		await expect(row).toContainText("Not working", { timeout: T });
-		await expect(row).toContainText("One of the document libraries does not load.");
+		await row.getByRole("button", { name: "Check Python" }).click();
+		await expect(row).toContainText("One of the libraries that come with Python does not load.", { timeout: T });
+		await expect(row).not.toContainText("Not working");
 		await row.evaluate((el) => el.scrollIntoView({ block: "end" }));
-		await picture(w.page, { path: join(SHOTS, "not-working.png") });
+		await picture(w.page, { path: join(SHOTS, "check-failed.png") });
 		writeFileSync(mode, "ok");
-		await row.getByRole("button", { name: "Check Python for documents again" }).click();
-		await expect(row).toContainText("Ready", { timeout: T });
+		await row.getByRole("button", { name: "Check Python" }).click();
+		await expect(row).toContainText("Checked: Python starts and every library loads.", { timeout: T });
 		assert.deepEqual(w.faults, [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {

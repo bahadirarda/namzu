@@ -2,14 +2,20 @@ import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { PYTHON_ENV_DIR_VARIABLE, PYTHON_HEALTH_SCRIPT, readAddedPackages } from '@namzu/sdk'
+import {
+	IMPORT_TIMEOUT_MS,
+	PYTHON_ENV_DIR_VARIABLE,
+	PYTHON_HEALTH_SCRIPT,
+	readAddedPackages,
+} from '@namzu/sdk'
 import type {
+	DocumentRuntimeCheck,
 	DocumentRuntimeFailure,
 	DocumentRuntimeStatus,
 } from '../shared/document-runtime-protocol.js'
 
 /**
- * The Python the app carries for documents (spreadsheets, Word files, slides, PDFs). It sits under
+ * The Python the app carries (documents, data work and scripts). It sits under
  * `<resources>/runtime/python` (staged by `scripts/stage-installer.mjs`): a `runtime.json`, then
  * `python/` with the interpreter and the libraries inside it. This module tells the engine where it
  * is, and says in plain words whether it really runs.
@@ -24,10 +30,13 @@ export const RUNTIME_SUBFOLDER = 'python'
  * Both read the same runtime.json shape and run the same line, so they cannot drift on the list.
  */
 export const IMPORT_LINE = PYTHON_HEALTH_SCRIPT
-/** A start that takes longer than this is reported as too slow, never waited for. */
-export const CHECK_TIMEOUT_MS = 5000
+/**
+ * The first import after an install is slow on Windows (every new file is scanned), so the check
+ * the person asks for gets a generous limit; the engine's own constant. Nothing waits on it.
+ */
+export const CHECK_TIMEOUT_MS = IMPORT_TIMEOUT_MS
 
-export type { DocumentRuntimeFailure, DocumentRuntimeStatus }
+export type { DocumentRuntimeCheck, DocumentRuntimeFailure, DocumentRuntimeStatus }
 
 export interface DocumentRuntime {
 	root: string
@@ -161,7 +170,7 @@ export function findDocumentRuntime(
 		const found = readRuntime(join(base, name), 'home', platform, arch)
 		if (!('failure' in found)) return found
 	}
-	return first ?? { failure: 'missing', detail: 'no document runtime is installed' }
+	return first ?? { failure: 'missing', detail: 'Python is not installed' }
 }
 
 export interface RunResult {
@@ -177,15 +186,16 @@ export type RunPython = (
 	interpreter: string,
 	args: string[],
 	env: NodeJS.ProcessEnv,
+	timeoutMs: number,
 ) => Promise<RunResult>
 
-/** A real run, capped at CHECK_TIMEOUT_MS, in a clean environment. */
-export const runPython: RunPython = (interpreter, args, env) =>
+/** A real run, capped at the given limit, in a clean environment. */
+export const runPython: RunPython = (interpreter, args, env, timeoutMs) =>
 	new Promise((resolve) => {
 		execFile(
 			interpreter,
 			args,
-			{ env, timeout: CHECK_TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 20 },
+			{ env, timeout: timeoutMs, windowsHide: true, maxBuffer: 1 << 20 },
 			(error, stdout, stderr) => {
 				if (!error) return resolve({ code: 0, stdout, stderr, timedOut: false })
 				const failure = error as NodeJS.ErrnoException & { killed?: boolean; code?: unknown }
@@ -212,13 +222,18 @@ export function cleanEnv(platform: NodeJS.Platform = process.platform): NodeJS.P
 const lastLine = (text: string): string =>
 	text.trim().split(/\r?\n/).filter(Boolean).at(-1)?.slice(0, 300) ?? ''
 
-/** Starts the interpreter for real and imports every library. */
+/** The check the person asks for: start Python and import every library that comes with it. */
 export async function checkDocumentRuntime(
 	runtime: DocumentRuntime,
 	run: RunPython = runPython,
 	platform: NodeJS.Platform = process.platform,
 ): Promise<{ ok: true } | { ok: false; reason: DocumentRuntimeFailure; detail: string }> {
-	const result = await run(runtime.interpreter, ['-I', '-B', '-c', IMPORT_LINE], cleanEnv(platform))
+	const result = await run(
+		runtime.interpreter,
+		['-I', '-B', '-c', IMPORT_LINE],
+		cleanEnv(platform),
+		CHECK_TIMEOUT_MS,
+	)
 	if (result.startError) return { ok: false, reason: 'start', detail: result.startError }
 	if (result.timedOut)
 		return {
@@ -236,66 +251,73 @@ export interface KeeperOptions extends FindOptions {
 }
 
 /**
- * Remembers the answer for the window and runs the check in the background. `status()` never waits:
- * while a check is running it says so. `recheck()` runs a new one and returns its answer.
+ * Says what is installed, read from `runtime.json` and the added-packages list: files only, no
+ * process is started and nothing is timed, so nothing about Python can read "Not working" on start.
+ * `check()` is the one place Python is run, when the person presses Check, with a generous limit.
  */
 export class DocumentRuntimeKeeper {
-	private result: DocumentRuntimeStatus | undefined
-	private inflight: Promise<DocumentRuntimeStatus> | undefined
+	private checking: Promise<DocumentRuntimeStatus> | undefined
+	private lastCheck: { runtimeVersion: string; result: DocumentRuntimeCheck } | undefined
 
 	constructor(private readonly options: KeeperOptions) {}
 
-	/** Starts a check if none ran yet; harmless to call again. */
-	start(): void {
-		if (!this.result && !this.inflight) void this.run()
+	/** Kept so the app's start-up call stays; there is nothing to start. */
+	start(): void {}
+
+	async status(): Promise<DocumentRuntimeStatus> {
+		if (this.checking) return { state: 'checking' }
+		return this.read()
 	}
 
-	status(): DocumentRuntimeStatus {
-		if (this.inflight) return { state: 'checking' }
-		if (!this.result) {
-			this.start()
-			return { state: 'checking' }
-		}
-		return this.result
-	}
-
-	async recheck(): Promise<DocumentRuntimeStatus> {
-		return this.inflight ?? this.run()
-	}
-
-	private run(): Promise<DocumentRuntimeStatus> {
-		const task = this.compute().then((value) => {
-			this.result = value
-			this.inflight = undefined
-			return value
+	/** Runs a real check now and answers with the installed facts plus the check's plain result. */
+	recheck(): Promise<DocumentRuntimeStatus> {
+		this.checking ??= this.runCheck().finally(() => {
+			this.checking = undefined
 		})
-		this.inflight = task
-		return task
+		return this.checking
 	}
 
-	private async compute(): Promise<DocumentRuntimeStatus> {
+	private async runCheck(): Promise<DocumentRuntimeStatus> {
 		const found = findDocumentRuntime(this.options)
-		if ('failure' in found)
-			return { state: 'unavailable', reason: found.failure, detail: found.detail }
-		const platform = this.options.platform ?? process.platform
-		const checked = await checkDocumentRuntime(found, this.options.run, platform)
-		if (!checked.ok) return { state: 'unavailable', reason: checked.reason, detail: checked.detail }
+		if ('failure' in found) return this.read()
+		const result = await checkDocumentRuntime(
+			found,
+			this.options.run,
+			this.options.platform ?? process.platform,
+		)
+		this.lastCheck = {
+			runtimeVersion: found.runtimeVersion,
+			result: {
+				...(result.ok
+					? { ok: true as const }
+					: { ok: false as const, reason: result.reason, detail: result.detail }),
+				at: (this.options.now?.() ?? new Date()).toISOString(),
+			},
+		}
+		return this.read()
+	}
+
+	private async read(): Promise<DocumentRuntimeStatus> {
+		const found = findDocumentRuntime(this.options)
+		if ('failure' in found) return { state: 'missing', detail: found.detail }
 		const added = await readAddedPackages({
 			env: this.options.envDir
 				? { [PYTHON_ENV_DIR_VARIABLE]: this.options.envDir }
 				: (this.options.env ?? {}),
 			...(this.options.home ? { home: this.options.home } : {}),
-			platform,
+			platform: this.options.platform ?? process.platform,
 		})
 		return {
-			state: 'ready',
+			state: 'installed',
 			runtimeVersion: found.runtimeVersion,
 			pythonVersion: found.pythonVersion,
 			packageCount: found.packageCount,
 			addedCount: added.length,
 			root: found.root,
 			source: found.source,
-			checkedAt: (this.options.now?.() ?? new Date()).toISOString(),
+			...(this.lastCheck?.runtimeVersion === found.runtimeVersion
+				? { check: this.lastCheck.result }
+				: {}),
 		}
 	}
 }

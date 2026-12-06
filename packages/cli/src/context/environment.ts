@@ -46,10 +46,10 @@ import { promisify } from 'node:util'
 import { hostGitEnv } from '@namzu/sdk'
 import {
 	type CommandShell,
-	healthyPythonRuntime,
 	hostCommandShell,
 	isWindowsBash,
 	nodeDirectoryToAppend,
+	presentPythonRuntime,
 	startPythonRuntimeCheck,
 } from '@namzu/sdk'
 
@@ -262,7 +262,7 @@ export interface EnvironmentFacts {
 	 * binary, which shell commands get at the end of their PATH.
 	 */
 	readonly nodeDirectory?: string
-	/** The document runtime (Python and its libraries) is installed and passed its health check. */
+	/** The document runtime (Python and its libraries) is installed and its folder is present. */
 	readonly documentRuntime?: boolean
 	/**
 	 * This surface offers computer use as a switch the person controls. Said whether the switch is
@@ -323,7 +323,7 @@ export interface EnvironmentProbe {
 	readonly osVersion?: () => string
 	readonly executionShell?: () => CommandShell
 	readonly nodeDirectory?: () => string | undefined
-	/** Whether the document runtime has passed its health check. */
+	/** Whether Python is present (a file check, nothing is started). */
 	readonly documentRuntime?: () => boolean
 	readonly temporaryFolder?: (cwd: string) => boolean
 }
@@ -373,19 +373,18 @@ export async function readEnvironmentFacts(
 		osVersion: (probe.osVersion ?? (() => `${osType()} ${release()}`))(),
 		executionShell: (probe.executionShell ?? hostCommandShell)(),
 		...nodeDirectoryFact((probe.nodeDirectory ?? ownNodeDirectory)()),
-		...((probe.documentRuntime ?? documentRuntimeIsHealthy)() ? { documentRuntime: true } : {}),
+		...((probe.documentRuntime ?? documentRuntimeIsPresent)() ? { documentRuntime: true } : {}),
 		...((probe.temporaryFolder ?? hasTemporaryFolderMarker)(cwd) ? { temporaryFolder: true } : {}),
 	}
 }
 
 /**
- * The document runtime counts only once its check has passed. The check starts
- * here, in the background, and never holds a turn: until it finishes the line
- * is simply not said.
+ * The Python that comes with Namzu counts as there whenever its folder is present and valid: a
+ * file check, no process is started. The lookup runs in the background and never holds a turn.
  */
-function documentRuntimeIsHealthy(): boolean {
+function documentRuntimeIsPresent(): boolean {
 	void startPythonRuntimeCheck()
-	return healthyPythonRuntime() !== undefined
+	return presentPythonRuntime() !== undefined
 }
 
 function ownNodeDirectory(): string | undefined {
@@ -459,9 +458,9 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 	return lines
 }
 
-/** Said when the document runtime is healthy and a shell tool is offered; the same every turn. */
+/** Said when Python is present and a shell tool is offered; the same every turn. */
 export const DOCUMENT_RUNTIME_FACT =
-	"Python 3.12 with the document libraries (openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, numpy, lxml, Pillow) is on PATH as python; if another library is needed, pip install it: it goes into Namzu's own environment, not the system."
+	"Python 3.12 is on PATH as python for any scripting task, not only documents; it already has openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, numpy, lxml and Pillow; pip install anything else: it goes into Namzu's own environment, not the system."
 
 /** What the desktop application does with a file a turn writes: one line, the same every turn. */
 export const DESKTOP_PREVIEW_FACT =

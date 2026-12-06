@@ -9,7 +9,7 @@ import { killTree } from '../../process/kill-tree.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
 import { commandMentionsPip, recordAddedPackages } from '../../runtime/python-env.js'
 import {
-	healthyPythonRuntime,
+	presentPythonRuntime,
 	readyPythonLayer,
 	settledPythonLayer,
 	startPythonRuntimeCheck,
@@ -1042,12 +1042,12 @@ const BashToolBase = defineTool({
 			return recordDirectory(context.sessionId, cwdFile, context, context.workingDirectoryChanged)
 		}
 
-		// Found and checked once per process, in the background: only a runtime that passed its
-		// import check goes on PATH, so a broken one never shadows the person's own python. The
-		// command never waits on the disk for it, and a machine without the runtime changes nothing.
-		void startPythonRuntimeCheck()
-		const pythonRuntime = healthyPythonRuntime()
-		// A command that installs a library waits for the writable layer, so the install lands in it
+		// Found once per process by a file check (a valid runtime.json and the interpreter file), no
+		// process is started and nothing is timed: a runtime that is present goes on PATH, as any
+		// bundled runtime does. A machine without the runtime changes nothing.
+		await startPythonRuntimeCheck()
+		const pythonRuntime = presentPythonRuntime()
+		// A command that installs a library makes (on first use) and waits for the writable layer, so the install lands in it
 		// and not in the read-only base; any other command takes the layer only when it is ready.
 		const mentionsPip = pythonRuntime !== undefined && commandMentionsPip(input.command)
 		const pythonLayer = mentionsPip ? await settledPythonLayer() : readyPythonLayer()

@@ -105,7 +105,7 @@ The kernel.
 * [Hook events](hooks.md) - The events the kernel fires for extensions and shell hooks (`turn_start`, `turn_end`, `session_start`, …), what each carries, which can answer with a verdict, the exit codes and JSON a shell hook answers with, and the limits on what a hook may decide.
 * [Skills and allowed-tools](skills.md) - Loading a SKILL.md through the skill tool, the directory a host tells the model a skill's files are in, and allowed-tools as a turn-scoped pre-approval that never narrows the tool set.
 * [The bash tool](bash-tool.md) - Which shell the bash tool runs a command in, on the host and in a sandbox, and how the permission rules follow that choice.
-* [The document runtime](document-runtime.md) - How the engine finds, checks and exposes the Python runtime with the document libraries.
+* [The Python runtime](document-runtime.md) - How the engine finds (a file check, nothing started), checks on request and exposes the Python that comes with Namzu.
 * [The monitor tool](monitor-tool.md) - The opt-in monitor tool: each stdout line of a long-running command, or each frame of a WebSocket, becomes an event the model reads while it works, batched and rationed, with an expiry, events steered onto tool results, and a turn that stays open for a monitor it owns.
 * [Liveness of running work](liveness.md) - Where a background job is, when it last wrote and whether its process is still there; the progressing, waiting, stalled, dead and finished verdict and its thresholds; the line every status read prints; the time on job and monitor notices.
 * [How command lines are read](command-lines.md) - The one bash lexer behind command-line permission rules and skill Bash(<pattern>) grants, and when it calls a line opaque.
