@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { DOMParser } from '@xmldom/xmldom'
 import { describe, expect, it } from 'vitest'
 import { chartRect } from './chart-layout.js'
-import { parseRange } from './chart-reader.js'
+import { MAX_TOTAL_POINTS, parseRange, spendPoints } from './chart-reader.js'
 import { DARK, LIGHT, niceScale, renderChartSvg, textWidth } from './chart-svg.js'
 import { type SheetChart, emptySheet } from './sheet-data.js'
 import { readXlsx } from './xlsx-reader.js'
@@ -140,6 +140,56 @@ describe('chart drawing', () => {
 		)
 		expect(svg).not.toContain('<script>')
 		expect(svg).toContain('&lt;script&gt;')
+	})
+
+	it('draws a scatter chart with very many points and drops control characters', () => {
+		const n = 300_000
+		const big = Array.from({ length: n }, (_, i) => i)
+		const svg = renderChartSvg(
+			{
+				type: 'plot',
+				title: 'A\u0001B',
+				horizontal: false,
+				categories: [],
+				series: [{ name: 's', kind: 'scatter', values: big, xs: big, marker: false, line: true }],
+				gap: 150,
+				gridlines: false,
+				reverseCategories: false,
+			},
+			300,
+			200,
+		)
+		expect(svg).toContain('>AB<')
+		expect(() => parse(svg)).not.toThrow()
+	})
+
+	it('shares one point budget across the charts of a workbook', () => {
+		const make = (count: number) => ({
+			type: 'plot' as const,
+			horizontal: false,
+			categories: Array.from({ length: count }, () => 'c'),
+			series: [
+				{
+					name: 's',
+					kind: 'line' as const,
+					values: Array.from({ length: count }, () => 1),
+					marker: false,
+					line: true,
+				},
+			],
+			gap: 150,
+			gridlines: false,
+			reverseCategories: false,
+		})
+		const budget = { left: 7 }
+		const first = make(5)
+		const second = make(5)
+		spendPoints(first, budget)
+		spendPoints(second, budget)
+		expect(first.series[0]?.values).toHaveLength(5)
+		expect(second.series[0]?.values).toHaveLength(2)
+		expect(second.categories).toHaveLength(2)
+		expect(MAX_TOTAL_POINTS).toBeGreaterThan(0)
 	})
 
 	it('has round scales and sensible widths', () => {

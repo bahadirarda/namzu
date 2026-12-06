@@ -1,4 +1,9 @@
-import { MAX_CHARTS_PER_SHEET, parseRange, readSheetCharts } from './chart-reader.js'
+import {
+	MAX_CHARTS_PER_SHEET,
+	MAX_TOTAL_POINTS,
+	parseRange,
+	readSheetCharts,
+} from './chart-reader.js'
 import { tinted } from './color.js'
 import {
 	type Book,
@@ -268,8 +273,8 @@ function resolveRange(
 	if (!ws) return undefined
 	const data = (ws['!data'] ?? []) as (import('@e965/xlsx').CellObject | undefined)[][]
 	const out: (string | number | null)[] = []
-	for (let r = range.r1; r <= Math.min(range.r2, range.r1 + 5000); r += 1) {
-		for (let c = range.c1; c <= Math.min(range.c2, range.c1 + 200); c += 1) {
+	for (let r = range.r1; r <= Math.min(range.r2, range.r1 + 5000) && out.length < 5000; r += 1) {
+		for (let c = range.c1; c <= Math.min(range.c2, range.c1 + 200) && out.length < 5000; c += 1) {
 			const cell = data[r]?.[c]
 			if (!cell || cell.v === undefined || cell.v === null || cell.v === '') out.push(null)
 			else if (cell.t === 'n' && typeof cell.v === 'number') out.push(cell.v)
@@ -330,6 +335,7 @@ export async function readXlsx(
 	const cuts: SheetCut[] = []
 	const chartsBySheet: Record<string, SheetChart[]> = {}
 	let droppedCharts = 0
+	const chartPoints = { left: MAX_TOTAL_POINTS }
 	const styleIds = new Map<string, string>()
 	let budget = MAX_CELLS
 	const styleFor = (xf: number, format: string | undefined): string | undefined => {
@@ -368,6 +374,7 @@ export async function readXlsx(
 				parse,
 				{ theme, resolve: (ref) => resolveRange(read, name, ref) },
 				MAX_PART_BYTES,
+				chartPoints,
 			)
 			if (charts.length > 0) chartsBySheet[id] = charts
 			droppedCharts += dropped

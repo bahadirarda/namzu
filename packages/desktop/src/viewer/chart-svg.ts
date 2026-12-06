@@ -35,8 +35,32 @@ const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
 export const UNSUPPORTED_TEXT =
 	'This chart type is not drawn here. Open the file in a spreadsheet app to see it.'
 
+// Control characters are not valid in an SVG document: one would turn the whole chart into a parse error.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g
+
+/** Smallest and largest of a long list; spreading it into Math.min would overflow the stack. */
+function extent(
+	values: Iterable<number>,
+	floor: number,
+	ceil: number,
+): { min: number; max: number } {
+	let min = floor
+	let max = ceil
+	for (const v of values) {
+		if (v < min) min = v
+		if (v > max) max = v
+	}
+	return { min, max }
+}
+
 export const esc = (text: string): string =>
-	text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+	text
+		.replace(CONTROL, '')
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
 
 const num = (n: number): string => String(Math.round(n * 100) / 100)
 
@@ -297,7 +321,7 @@ function drawPlot(
 	const size = 11
 	const count = scatter
 		? 0
-		: Math.max(model.categories.length, ...model.series.map((s) => s.values.length), 0)
+		: model.series.reduce((n, s) => Math.max(n, s.values.length), model.categories.length)
 	// Value range
 	const stacked = model.series.some((s) => s.stack)
 	const percent = model.series.some((s) => s.stack === 'percent')
@@ -338,8 +362,9 @@ function drawPlot(
 	let yhi = yRange.max ?? hi
 	if (scatter) {
 		const ys = model.series.flatMap((s) => s.values.filter((v): v is number => v !== null))
-		ylo = model.yMin ?? Math.min(0, ...ys)
-		yhi = model.yMax ?? Math.max(...ys, ylo + 1)
+		const span = extent(ys, 0, Number.NEGATIVE_INFINITY)
+		ylo = model.yMin ?? span.min
+		yhi = model.yMax ?? Math.max(span.max, ylo + 1)
 	}
 	const yScale = niceScale(ylo, yhi)
 	if (yRange.min !== undefined) yScale.min = yRange.min
@@ -347,8 +372,9 @@ function drawPlot(
 	let xScale: ReturnType<typeof niceScale> | undefined
 	if (scatter) {
 		const xs = model.series.flatMap((s) => (s.xs ?? []).filter((v): v is number => v !== null))
-		const xlo = model.xMin ?? Math.min(0, ...xs)
-		const xhi = model.xMax ?? Math.max(...xs, xlo + 1)
+		const across = extent(xs, 0, Number.NEGATIVE_INFINITY)
+		const xlo = model.xMin ?? across.min
+		const xhi = model.xMax ?? Math.max(across.max, xlo + 1)
 		xScale = niceScale(xlo, xhi)
 	}
 	const fmt = (v: number) => (percent ? `${Math.round(v * 100)}%` : formatValue(v))
@@ -363,7 +389,14 @@ function drawPlot(
 		? []
 		: Array.from({ length: count }, (_, i) => model.categories[i] || String(i + 1))
 	const horizLabelW = horizontal
-		? Math.min(110, Math.max(...catLabels.map((l) => textWidth(l, size)), 0) + 8)
+		? Math.min(
+				110,
+				extent(
+					catLabels.map((l) => textWidth(l, size)),
+					0,
+					0,
+				).max + 8,
+			)
 		: 0
 	let { x, y, w, h } = box
 	const bottomTitle = horizontal ? model.yTitle : model.xTitle
@@ -480,7 +513,13 @@ function drawPlot(
 	const centre = (i: number) =>
 		horizontal ? plot.y + plot.h - (order(i) + 0.5) * band : plot.x + (order(i) + 0.5) * band
 	if (!catAxisHidden || horizontal) {
-		const labelW = horizontal ? 0 : Math.max(...catLabels.map((l) => textWidth(l, size)), 0) + 6
+		const labelW = horizontal
+			? 0
+			: extent(
+					catLabels.map((l) => textWidth(l, size)),
+					0,
+					0,
+				).max + 6
 		const every = horizontal
 			? Math.max(1, Math.ceil(16 / band))
 			: Math.max(1, Math.ceil(labelW / band))

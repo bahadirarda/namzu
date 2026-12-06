@@ -43,7 +43,18 @@ function overlayCharts(
 		for (const chart of book.charts?.[sheetId] ?? []) {
 			if (!sheet) continue
 			const rect = chartRect(sheet, chart.anchor)
-			const svg = renderChartSvg(chart.model, rect.width, rect.height, dark ? DARK : LIGHT)
+			let svg: string
+			try {
+				svg = renderChartSvg(chart.model, rect.width, rect.height, dark ? DARK : LIGHT)
+			} catch {
+				// One chart that cannot be drawn must not take the grid with it.
+				svg = renderChartSvg(
+					{ ...chart.model, type: 'unsupported', series: [], categories: [] },
+					rect.width,
+					rect.height,
+					dark ? DARK : LIGHT,
+				)
+			}
 			const doc = parser.parseFromString(svg, 'image/svg+xml')
 			const box = document.createElement('div')
 			box.className = 'chart-box'

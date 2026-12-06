@@ -8,6 +8,22 @@ import { readText, resolvePart } from './zip.js'
 export const MAX_CHARTS_PER_SHEET = 50
 export const MAX_SERIES = 64
 export const MAX_POINTS = 5000
+/** All points of all charts of one workbook: 50 charts of 64 series of 5,000 points would stall the page. */
+export const MAX_TOTAL_POINTS = 200_000
+
+/** Cuts a model's series so the workbook's shared point budget is never exceeded. */
+export function spendPoints(model: ChartModel, budget: { left: number }): void {
+	for (const s of model.series) {
+		const keep = Math.max(0, Math.min(s.values.length, budget.left))
+		if (keep < s.values.length) {
+			s.values = s.values.slice(0, keep)
+			if (s.xs) s.xs = s.xs.slice(0, keep)
+		}
+		budget.left -= keep
+	}
+	const longest = model.series.reduce((n, s) => Math.max(n, s.values.length), 0)
+	if (model.categories.length > longest) model.categories = model.categories.slice(0, longest)
+}
 
 export const PALETTE = ['4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47']
 
@@ -357,6 +373,7 @@ export async function readSheetCharts(
 	parse: XmlParser,
 	ctx: ChartContext,
 	limit: number,
+	budget: { left: number } = { left: MAX_TOTAL_POINTS },
 ): Promise<{ charts: SheetChart[]; dropped: number }> {
 	const out: SheetChart[] = []
 	let dropped = 0
@@ -418,6 +435,7 @@ export async function readSheetCharts(
 		}
 		try {
 			const model = readChartPart(parse(chartText), ctx)
+			spendPoints(model, budget)
 			if (model.type === 'unsupported' && !model.title && frameName) model.title = frameName
 			out.push({ anchor, model })
 		} catch {
