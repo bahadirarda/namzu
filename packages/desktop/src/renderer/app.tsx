@@ -119,7 +119,7 @@ import {
 	forkBlockedReason,
 	lastReplyText,
 } from './conversation-actions.js'
-import { ConversationBar, PaneButtons } from './conversation-bar.js'
+import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
 import { compareConversationRecency } from './conversation-order.js'
 import {
 	blankConversationTabs,
@@ -2447,6 +2447,8 @@ export function App({
 	const terminalStarting = useRef(false)
 	/** A pane button: opens its pane, or closes it when it is open. */
 	const togglePaneKind = (kind: PaneKind) => {
+		// Hidden before the first message, so its shortcut does nothing either.
+		if (!(startedConversation && !pageOpen) && !paneAvailableBeforeStart(kind)) return
 		if (kind === 'session') {
 			setSessionPanelOpen(!paneLayout.sessionWanted)
 			return
@@ -8002,6 +8004,7 @@ export function App({
 										'Terminals are not available here.',
 								}),
 					}}
+					started={startedConversation && !pageOpen}
 					changes={{ files: totals.files, added: totals.added, removed: totals.removed }}
 					tasks={{
 						show: showTasksButton(visibleJobs.length, paneOpen.tasks),
