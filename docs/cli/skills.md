@@ -226,8 +226,13 @@ model calls `save_skill`, and a screen shows:
 
 - the whole `SKILL.md` exactly as it would be written, invisible and control
   characters shown as `<U+XXXX>`, scrollable with ↑/↓ and PgUp/PgDn;
-- where each choice writes: `~/.namzu/skills/<name>/SKILL.md` (user) or
-  `./.namzu/skills/<name>/SKILL.md` (project), and the one the model suggested;
+- where each choice writes, as full paths (never `~/` or `./` shorthands): **All projects**
+  (`<home>/.namzu/skills/<name>/SKILL.md`) and **This project**
+  (`<project>/.namzu/skills/<name>/SKILL.md`), and the one the model suggested. When the
+  conversation has no project of its own (its folder is the home folder, a Desktop chat's
+  temporary or shared folder, or the project skills folder is the user's own), only the user
+  place is offered, as **Used in every conversation**; `save_skill` also refuses a `project`
+  answer there, so one file is never written twice under two names;
 - `replaces <place> skill <path>` (the place in words: `user`, `project`, `built-in`) for every existing skill of that name it would
   overwrite or shadow, and `hidden by …` when a higher tier would keep winning;
 - warnings for invisible characters, instructions to ignore instructions,
@@ -311,7 +316,7 @@ The Desktop app makes the same flow a card instead of a screen:
    one place (cancel, an answer that does not read, the turn stopping, a closed stream)
    saves nothing.
 3. **The card.** *Save skill "name"?* shows the whole file in a box that
-   scrolls (never a cut of it), both places under the headings *User* and *Project* (the suggested one marked), a warning line for each skill the
+   scrolls (never a cut of it), both places under the headings *All projects* and *This project* (only *Used in every conversation* in a chat without a project) (the suggested one marked), a warning line for each skill the
    file would replace and for each tripwire the host raised, and the buttons
    *Save skill*, *Save to project* and *Cancel* (Esc). Cancel holds the focus when the card opens, so saving takes a click.
 4. **After saving.** The result of a finished `save_skill` call (`Saved skill "name" to <path>`; the same line from any other tool draws nothing) is drawn, outside the folded work, as

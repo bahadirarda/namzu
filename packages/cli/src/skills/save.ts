@@ -15,7 +15,7 @@
  * so the model is offered it from the next turn on.
  */
 
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import nodePath, { join } from 'node:path'
 import {
@@ -119,7 +119,7 @@ export interface SkillSaveTarget {
 	readonly scope: SkillSaveScope
 	/** The `SKILL.md` this choice writes. */
 	readonly path: string
-	/** The same path as the operator would type it (`~/…`, `./…`). */
+	/** The full path, the same as `path`. */
 	readonly displayPath: string
 	readonly collisions: readonly SkillCollision[]
 }
@@ -132,6 +132,12 @@ export interface SaveSkillRequest {
 	/** `markdown` with invisible and control characters shown as `<U+XXXX>`. */
 	readonly revealed: string
 	readonly targets: { readonly user: SkillSaveTarget; readonly project: SkillSaveTarget }
+	/**
+	 * False when the conversation has no project of its own: its folder is the home folder, a
+	 * temporary or scratch chat folder, or the project skills folder is the user's. Then only the
+	 * user scope is offered and a project answer is refused.
+	 */
+	readonly projectAvailable: boolean
 	/** Where the model suggested it go; the screen marks it, nothing preselects it. */
 	readonly suggested: SkillSaveScope
 	/** The conversation it came from, when there is one. */
@@ -220,6 +226,24 @@ export function displayPath(
 	return path
 }
 
+const DESKTOP_CHAT_MARKERS = ['.desktop-scratch.json', '.desktop-chat.json']
+
+function sameFolder(a: string, b: string): boolean {
+	const x = realOrSelf(a)
+	const y = realOrSelf(b)
+	return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y
+}
+
+/**
+ * Whether the conversation's folder is a real project a skill could belong to. It is not when
+ * the project skills folder is the user's own, when the folder is the home folder, or a folder the desktop app keeps for chats without a project.
+ */
+export function projectScopeAvailable(cwd: string, home?: string): boolean {
+	if (sameFolder(projectSkillsDir(cwd), userSkillsDir(home))) return false
+	if (sameFolder(cwd, home ?? homedir())) return false
+	return !DESKTOP_CHAT_MARKERS.some((marker) => existsSync(join(cwd, marker)))
+}
+
 function realOrSelf(path: string): string {
 	try {
 		return realpathSync(path)
@@ -266,7 +290,8 @@ export function planSkillTargets(
 		return {
 			scope,
 			path,
-			displayPath: displayPath(path, options.cwd, options.home ?? homedir()),
+			// Always the full path: a short `./` or `~/` form hides that two scopes can be one folder.
+			displayPath: path,
 			collisions,
 		}
 	}
@@ -274,8 +299,8 @@ export function planSkillTargets(
 }
 
 /** One line per collision, as the confirmation and the tool result say it. */
-export function describeCollision(collision: SkillCollision, cwd: string): string {
-	const where = displayPath(collision.path, cwd)
+export function describeCollision(collision: SkillCollision, _cwd?: string): string {
+	const where = collision.path
 	if (collision.overwrite) return `replaces ${collision.where} skill ${where} (overwrites it)`
 	return collision.effect === 'replaces'
 		? `replaces ${collision.where} skill ${where}`
@@ -323,7 +348,7 @@ const inputSchema = mcpJsonSchemaToZod({
 			type: 'string',
 			enum: ['user', 'project'],
 			description:
-				'Where you suggest it go: user (~/.namzu/skills, every project) or project (./.namzu/skills). The operator chooses.',
+				'Where you suggest it go: user (~/.namzu/skills, every project) or project (<project>/.namzu/skills; only offered in a real project folder). The operator chooses.',
 		},
 		replaces: {
 			type: 'string',
@@ -432,12 +457,14 @@ export function buildSaveSkillTool(host: SaveSkillHost): ToolDefinition {
 				...(home !== undefined ? { home } : {}),
 				...(config ? { config } : {}),
 			})
+			const projectAvailable = projectScopeAvailable(cwd, home)
 			const request: SaveSkillRequest = {
 				draft,
+				projectAvailable,
 				markdown,
 				revealed: revealHiddenCharacters(markdown),
 				targets,
-				suggested: input.scope ?? 'user',
+				suggested: projectAvailable ? (input.scope ?? 'user') : 'user',
 				...(sessionId ? { sessionId } : {}),
 				warnings: skillWarnings(markdown),
 			}
@@ -455,6 +482,13 @@ export function buildSaveSkillTool(host: SaveSkillHost): ToolDefinition {
 					),
 					data: { cancelled: true },
 				}
+			}
+			if (answer === 'project' && !projectAvailable) {
+				// The project folder is the user's folder (or no project at all): writing there would
+				// save the same file under a second name.
+				return refuse(
+					'save_skill: this conversation has no project of its own, so the skill can only be saved for every conversation (scope "user"). Nothing was written.',
+				)
 			}
 			const target = targets[answer]
 			try {

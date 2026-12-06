@@ -98,7 +98,9 @@ describe('the save-skill screen', () => {
 		expect(frame).toContain('Then draft.<U+200B>')
 		expect(frame).not.toContain('\u200b')
 		expect(frame).toContain('│     indented line kept')
-		expect(frame).toContain('./.namzu/skills/skill-creator/SKILL.md')
+		expect(frame).toContain('This project')
+		expect(frame).toContain('All projects')
+		expect(frame.replace(/[│\s]/g, '')).toContain('.namzu/skills/skill-creator/SKILL.md')
 		// The user save shadows the built-in skill of the same name.
 		// A long path or its suggested marker wraps inside the box; join its rows.
 		const flat = frame.replace(/[│\s]/g, '')

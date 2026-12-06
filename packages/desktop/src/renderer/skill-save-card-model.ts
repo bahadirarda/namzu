@@ -17,11 +17,17 @@ export const SKILL_SAVE_LABELS: Readonly<Record<SkillSaveChoice, string>> = {
 	cancel: 'Cancel',
 }
 
-/** Where each choice writes, in the words the terminal and the skills list use for it. */
+/**
+ * Where each choice writes, by what it means. With only the user place on offer (a chat with no
+ * project of its own) it says what that reaches; with both, the two are told apart by reach.
+ */
 export const SKILL_SAVE_PLACES: Readonly<Record<'user' | 'project', string>> = {
-	user: 'User',
-	project: 'Project',
+	user: 'All projects',
+	project: 'This project',
 }
+
+/** The one place a chat without a project can save to. */
+export const SKILL_SAVE_ONLY_PLACE = 'Used in every conversation'
 
 export interface SkillSaveTargetView {
 	scope: 'user' | 'project'
@@ -68,7 +74,7 @@ export function skillSaveView(card: SkillSaveCard): SkillSaveView {
 		targets: card.targets.map((target) => ({
 			scope: target.scope,
 			label: SKILL_SAVE_LABELS[target.scope],
-			place: SKILL_SAVE_PLACES[target.scope],
+			place: card.targets.length === 1 ? SKILL_SAVE_ONLY_PLACE : SKILL_SAVE_PLACES[target.scope],
 			path: target.path,
 			notes: target.shadows.map(shadowNote),
 			suggested: card.suggested === target.scope,
