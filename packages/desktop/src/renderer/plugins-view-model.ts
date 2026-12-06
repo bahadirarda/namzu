@@ -399,9 +399,9 @@ export const PAGE_SECTION_TITLES: Record<PageSectionId, string> = {
 	'built-in': 'Built in',
 }
 
-/** The heading of the first section follows the chip; All keeps the umbrella word, as the other app does. */
+/** The heading of the first section follows the chip; All lists every kind, so it says only Yours (a skill is not a plugin). */
 export const YOURS_TITLE: Record<PluginFilter, string> = {
-	all: 'Your plugins',
+	all: 'Yours',
 	plugins: 'Your plugins',
 	connectors: 'Your connectors',
 	skills: 'Your skills',

@@ -497,7 +497,7 @@ describe('the Plugins chip and the headings that follow the chip', () => {
 	})
 	it('names the first section after the chip and gives each chip its own empty text', () => {
 		expect(YOURS_TITLE).toEqual({
-			all: 'Your plugins',
+			all: 'Yours',
 			plugins: 'Your plugins',
 			connectors: 'Your connectors',
 			skills: 'Your skills',

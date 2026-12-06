@@ -202,6 +202,7 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 	await expect(page(w).locator('[data-section="marketplaces"]')).toContainText("Add a marketplace to find plugins.");
 	// A fresh machine has used nothing: the page shows what is built in instead of an empty Most used.
 	await expect(page(w).getByRole("heading", { name: "Built in" })).toBeVisible({ timeout: T });
+	await expect(page(w).getByRole("heading", { name: "Yours", exact: true })).toBeVisible();
 	await noOverflow(w, "plugins page");
 	await shoot(w, "1-page");
 
