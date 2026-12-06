@@ -188,8 +188,7 @@ their runs (`ToolRegistry`, `DefaultPathBuilder` and the old query and result
 shapes); their scripted and live commands do not run in this checkout. Consult
 [the protection study](../../research/resident/learning-protection.md) (historical: it
 describes the resident-based setup that was removed) for its retained results. A new run needs a migrated, tested producer. A live Muse run
-also needs a real Zen key and fresh gateway verification: direct keyless Namzu
-requests to Muse returned HTTP 403 on 2026-09-28. A key has not been tested
+also needs a real Zen key: the keyless route was removed. A key has not been tested
 here. The old batches do not establish the new admission requirement.
 
 The host supplies a synthetic workspace routing convention after observing a

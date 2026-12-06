@@ -27,7 +27,6 @@ import {
 	type ZenOmissions,
 	checkRosterFloor,
 	derive,
-	isDirectAnonymousZenId,
 	isDisplayableName,
 	parsePage,
 	parseServedModels,
@@ -206,7 +205,6 @@ function toZenModel(model: DerivedZenModel): ZenModel {
 		supportsToolUse: model.supportsToolUse,
 		supportsStreaming: true,
 		effortLevels: [...model.effortLevels],
-		...(model.supportsAnonymousAccess ? { supportsAnonymousAccess: true } : {}),
 		...(model.limitsVerified === false ? { limitsVerified: false as const } : {}),
 	}
 }
@@ -265,6 +263,7 @@ const MODEL_KEYS: ReadonlySet<string> = new Set([
 	'supportsToolUse',
 	'supportsStreaming',
 	'effortLevels',
+	// Written by an earlier release into a saved catalogue; read and dropped.
 	'supportsAnonymousAccess',
 	'limitsVerified',
 ])
@@ -357,13 +356,6 @@ function parseModel(value: unknown, service: ZenService, where: string): ZenMode
 	if (raw.limitsVerified !== undefined && raw.limitsVerified !== false) {
 		invalid(`${where}.limitsVerified`, 'is only ever `false`, and absent when limits are stated')
 	}
-	const anonymous = raw.supportsAnonymousAccess
-	if (anonymous !== undefined && (anonymous !== true || service !== 'zen')) {
-		invalid(`${where}.supportsAnonymousAccess`, 'is only ever `true`, and only on zen')
-	}
-	if (anonymous === true && !isDirectAnonymousZenId(id)) {
-		invalid(`${where}.supportsAnonymousAccess`, 'is not a verified direct-anonymous Zen model')
-	}
 	return {
 		id,
 		name,
@@ -386,7 +378,6 @@ function parseModel(value: unknown, service: ZenService, where: string): ZenMode
 			`${where}.effortLevels`,
 			false,
 		),
-		...(anonymous === true ? { supportsAnonymousAccess: true } : {}),
 		...(raw.limitsVerified === false ? { limitsVerified: false as const } : {}),
 	}
 }

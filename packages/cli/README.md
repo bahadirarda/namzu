@@ -107,7 +107,7 @@ You can connect a provider in four ways:
 
 The `zen` and `zen-go` providers appear in `/model` as separate providers.
 
-- Without a key, `zen` lists free models that are meant to work without one. The hosted service may refuse such a request, and then you need a key. This path is experimental.
+- `zen` needs its own API key; the free models without a key were removed.
 - For paid `zen` models, set `OPENCODE_API_KEY` or `OPENCODE_ZEN_API_KEY`. For `zen-go`, set `OPENCODE_GO_API_KEY`. `zen-go` uses `glm-5.3-flash` by default.
 - Keys in the environment are read before any saved key.
 

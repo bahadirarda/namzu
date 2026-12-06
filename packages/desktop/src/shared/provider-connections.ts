@@ -1,15 +1,15 @@
 import type { ProviderConnectionView, ProviderView } from './protocol.js'
 
 /**
- * Every provider that can answer a message now. The keyless Zen free models count, as they do
- * in the terminal app: a new person's first message works with nothing to set up. Only an
- * empty list means there is truly nothing to answer with.
+ * Every provider that can answer a message now. The keyless free models of an older engine
+ * (`anonymous`) are not connections and do not count: with nothing else, the composer asks the
+ * person to connect a model.
  */
 export function usableProviders(view: ProviderView): ProviderView['available'] {
-	return view.available
+	return view.available.filter((row) => row.anonymous !== true && row.via !== 'free')
 }
 
-const STATES = new Set(['connected', 'free', 'not-connected'])
+const STATES = new Set(['connected', 'not-connected'])
 const HOWS = new Set([
 	'environment',
 	'saved-key',
@@ -19,7 +19,6 @@ const HOWS = new Set([
 	'namzu-sign-in',
 	'opencode-key',
 	'local',
-	'free',
 ])
 
 /**

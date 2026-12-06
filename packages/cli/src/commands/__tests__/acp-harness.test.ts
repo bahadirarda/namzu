@@ -422,7 +422,7 @@ it('uses the current turn asker for successive native approval requests', async 
 it('rejects fabricated engine models, Namzu provider aliases and unsupported settings before native dispatch', async () => {
 	const f = await fixture()
 	await f.runtime.selectHarness(f.sessionId, 'codex-cli')
-	await expect(f.runtime.selectProvider(f.sessionId, 'zen', 'space-bunny-free')).rejects.toThrow(
+	await expect(f.runtime.selectProvider(f.sessionId, 'zen', 'glm-5.3-flash')).rejects.toThrow(
 		'own engine model catalogue',
 	)
 	await expect(f.runtime.selectProvider(f.sessionId, 'codex-cli', 'invented')).rejects.toThrow(

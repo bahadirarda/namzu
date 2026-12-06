@@ -71,9 +71,7 @@ as not detected; the key is still in the account.
 about is that it has more than one way in — a machine that found a session *and*
 can take an API key has two, whether or not they were declared on the same
 registry entry. So an Anthropic row with a Claude session on the device offers
-both: keep using that session, or enter a key of one's own. So does a vendor
-with experimental free Zen models beside its credentialed path; listing a free
-model does not verify inference access. A key discovery already
+both: keep using that session, or enter a key of one's own. A key discovery already
 hands over ONE way: the row went
 and found it, and entering another is that way twice, so that row goes straight
 on.
@@ -101,46 +99,20 @@ there can be, one keystroke each, and the arrows reach the rest of what fits.
 With nothing saved, the terminal app and Desktop do not stop at the picker when something usable
 is on the computer. They start on the best thing found, in this order: a sign-in Namzu already
 reuses (Claude Code, Codex), an API key in the environment, a local server (Ollama, LM Studio; each
-probe waits at most 300 ms and all run together), then the keyless Zen free models (experimental; Zen may refuse them, see below). `discoverProviders`
+probe waits at most 300 ms and all run together), and nothing else: with none of these there is no automatic model. `discoverProviders`
 returns the list already in that order, so the first entry is the default for `exec`, the ACP host
 and Desktop too. The terminal app says what it picked in one line ("Using your Claude sign-in, found
 on this computer."), saves nothing, and `/model` changes it; the picker still opens first when nothing
 at all is available, or when the automatic start cannot run.
 
-### Experimental Zen free models
+### The free Zen models were removed
 
-With no Zen API key, the picker and headless `--provider zen --model <id>` can
-select the free models in Namzu's bundled Zen catalogue. The selected model
-must resolve against the active catalogue or its bundled fallback at zero price;
-an unknown model, a paid Zen model, or any Zen Go model needs its own API key.
-This is an experimental path. Zen may refuse a direct request even
-when its catalogue lists the model as free. Space Bunny Free has been verified
-for direct anonymous access; the other free models have not. The
-`supportsAnonymousAccess` flag continues to mean verified direct access, not
-experimental eligibility.
-
-The chooser and `/setup` recommend installing OpenCode for its own client.
-Namzu sends Zen requests directly and does not invoke that binary, so installing
-OpenCode does not change a Namzu session's request or guarantee that Zen
-will accept it. Set `OPENCODE_API_KEY` for credentialed Zen access if a free
-request is refused. `OPENCODE_GO_API_KEY` is separate and does not authorize
-Zen requests.
-
-When Zen declines a free-model request that carried no key (HTTP 403, the free tier is not available
-to this client), the terminal app says "Zen didn’t accept the free model right now. Try again in a
-while, or choose another provider with /model. A Zen API key also works." and keeps the service's own
-words for `--debug`; the structured text of `exec` and scheduled runs says the same. The generic
-`provider.permission` catalogue entry no longer claims a key authenticated: a 403 only says the
-request was refused.
-
-When Zen rate limits a free model (the allowance is per model), the terminal app says "The free
-allowance for this model is used up for now. It should reset in about 15h 00m. Pick another model
-with /model, or choose another provider. A Zen API key also works." The reset time appears only when
-the service named one, and the service's own words stay behind `--debug`. A paused reply leads with
-the same ways on instead of "wait". A paid model, or another provider, keeps the ordinary "is limiting
-requests right now" wording. The `provider.rate_limit` catalogue hint no longer advises lowering
-concurrency; it says to wait for the retry delay or the quota window, or to continue on another model
-or provider.
+Zen needs its own API key (`OPENCODE_API_KEY`, `OPENCODE_ZEN_API_KEY`, or the OpenCode key store). With
+no key, Zen is not offered, `OPENCODE_API_KEY=public` is treated as no key, and
+`--provider zen --model <id>` fails with the missing-credential message. A saved choice that named a
+free Zen model with no Zen key behind it is cleared once, at the next start, and the person reads
+"The free models were removed. Connect a model to continue." `OPENCODE_GO_API_KEY` is separate and
+does not authorize Zen requests.
 
 On a terminal too short for the whole screen, the list is scrolled rather than
 drawn past the bottom of it: the rows that do not fit are reached with the arrow

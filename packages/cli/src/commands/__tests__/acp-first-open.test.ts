@@ -31,32 +31,20 @@ function runtimeWith(detected: DetectedProvider[], preferences: Preferences | nu
 	)
 }
 
-it('offers the free Zen models as the automatic pick when nothing else is found', async () => {
-	const runtime = runtimeWith([found('zen', { kind: 'public' })], null)
+it('offers nothing and picks nothing when nothing is connected', async () => {
+	const runtime = runtimeWith([], null)
 	try {
-		expect(await runtime.providerStatus()).toEqual({
-			available: [
-				{
-					id: 'zen',
-					label: 'Zen',
-					defaultModel: 'space-bunny-free',
-					anonymous: true,
-					via: 'free',
-				},
-			],
-			selected: { id: 'zen', automatic: true },
-		})
+		expect(await runtime.providerStatus()).toEqual({ available: [], selected: null })
 	} finally {
 		await runtime.close()
 	}
 })
 
-it('picks a detected sign-in before a local server and the free models', async () => {
+it('picks a detected sign-in before a local server', async () => {
 	const runtime = runtimeWith(
 		[
 			found('anthropic', { kind: 'claude-file', path: '/synthetic' }, 'synthetic-token'),
 			found('ollama', { kind: 'probe', url: 'http://localhost:11434/api/tags' }),
-			found('zen', { kind: 'public' }),
 		],
 		null,
 	)
@@ -68,7 +56,6 @@ it('picks a detected sign-in before a local server and the free models', async (
 		expect(status.available.map(({ id, via }) => [id, via])).toEqual([
 			['anthropic', 'sign-in'],
 			['ollama', 'local'],
-			['zen', 'free'],
 		])
 		expect(status.selected).toEqual({ id: 'anthropic', automatic: true })
 		expect(JSON.stringify(status)).not.toContain('synthetic-token')
@@ -80,13 +67,16 @@ it('picks a detected sign-in before a local server and the free models', async (
 it('does not call a saved choice automatic', async () => {
 	const saved: Preferences = {
 		version: 3,
-		providers: [{ id: 'zen', model: 'space-bunny-free' }],
+		providers: [{ id: 'zen', model: 'glm-5.3-flash' }],
 		subagents: { active: [] },
 	}
-	const runtime = runtimeWith([found('zen', { kind: 'public' })], saved)
+	const runtime = runtimeWith(
+		[found('zen', { kind: 'env', envName: 'OPENCODE_API_KEY' }, 'synthetic')],
+		saved,
+	)
 	try {
 		const status = (await runtime.providerStatus()) as { selected: Record<string, unknown> }
-		expect(status.selected).toEqual({ id: 'zen', model: 'space-bunny-free' })
+		expect(status.selected).toEqual({ id: 'zen', model: 'glm-5.3-flash' })
 	} finally {
 		await runtime.close()
 	}

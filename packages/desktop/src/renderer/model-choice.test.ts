@@ -23,11 +23,11 @@ import {
 	triggerLabel,
 } from './model-choice.js'
 
-const profile = { provider: 'zen', model: 'space-bunny-free' }
+const profile = { provider: 'zen', model: 'opaque-model-one' }
 const global: ProviderView = {
 	available: [
 		{ id: 'openai', label: 'OpenAI', defaultModel: 'host-default' },
-		{ id: 'zen', label: 'Zen', defaultModel: 'space-bunny-free' },
+		{ id: 'zen', label: 'Zen', defaultModel: 'opaque-model-one' },
 	],
 	selected: { id: 'openai', model: 'global-preference' },
 }

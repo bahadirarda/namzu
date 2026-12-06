@@ -36,13 +36,13 @@ it('uses the shared saved store and compare-and-update revisions for metadata co
 	writeFileSync(purpose, 'Use primary sources.\nSeparate news by model.')
 	const c = command()
 	expect(
-		await c.run('create', 'Research', '--purpose-file', purpose, '--model', 'zen/space-bunny-free'),
+		await c.run('create', 'Research', '--purpose-file', purpose, '--model', 'zen/glm-5.3-flash'),
 	).toBe(0)
 	const pal = listPals()[0]
 	expect(pal).toMatchObject({
 		name: 'Research',
 		purpose: 'Use primary sources.\nSeparate news by model.',
-		model: { provider: 'zen', model: 'space-bunny-free' },
+		model: { provider: 'zen', model: 'glm-5.3-flash' },
 		revision: 1,
 	})
 	if (!pal) throw new Error('Expected saved Pal')

@@ -11,7 +11,7 @@ import { Box, Text, useInput, useWindowSize } from 'ink'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { explainFailure } from './plain-failure.js'
 
-import { canSelectModel, hasApiCredential } from '../integrations/providers/access.js'
+import { canSelectModel } from '../integrations/providers/access.js'
 
 import {
 	ALL_PROVIDER_IDS,
@@ -30,7 +30,6 @@ import {
 } from '../integrations/providers/model-listing-cache.js'
 import { PICKER_LISTING_DEADLINE_MS } from '../integrations/providers/picker-operation.js'
 import {
-	type ModelGroup,
 	type ModelListing,
 	describeProviderModels,
 	modelListingCause,
@@ -49,12 +48,9 @@ import {
 	AUTO_CHOICE_ID,
 	type ModelStep,
 	RETRY_HINT,
-	hasBothGroups,
 	isAutoChoice,
 	listingProblem,
 	modelStep,
-	rowSection,
-	sectionHeading,
 	withAutoChoice,
 } from './model-choices.js'
 import { filterModelChoices } from './model-search.js'
@@ -596,13 +592,7 @@ export function Picker({
 			const build = (listing: ModelListing, note?: string, only = false): ModelStep => {
 				const step = modelStep(current.entry.defaultModel, listing, activeModel, stepOptions)
 				const withAuto = auto && onAuto ? withAutoChoice(step, auto.active) : step
-				const experimentalNotice =
-					current.entry.id === 'zen' && !hasApiCredential(current.entry, current.apiKey)
-						? 'Zen’s free models are experimental, and Zen may refuse them. If it does, add a Zen API key.'
-						: null
-				const notice = [only ? null : withAuto.notice, note, experimentalNotice]
-					.filter(Boolean)
-					.join(' ')
+				const notice = [only ? null : withAuto.notice, note].filter(Boolean).join(' ')
 				return { ...withAuto, notice: notice || null }
 			}
 			// Draws a step. The row the operator was on stays under the cursor when the new list
@@ -1387,12 +1377,6 @@ export function Picker({
 	// provider — every other row is answered by Enter as it always was — so this
 	// is the one screen this change adds, and it is reached one way.
 	if (pathRow) {
-		const experimentalZen = pathRow.paths.some(
-			(path) =>
-				path.kind === 'detected' &&
-				path.detected.entry.id === 'zen' &&
-				!hasApiCredential(path.detected.entry, path.detected.apiKey),
-		)
 		return (
 			<Box flexDirection="column" borderStyle="round" borderColor={theme.border.focus} paddingX={1}>
 				{buildNoticeBox()}
@@ -1401,15 +1385,9 @@ export function Picker({
 				</Text>
 				<Text color={theme.text.muted}>
 					{pathRow.detected.length > 0
-						? `${experimentalZen ? 'Available to try here' : 'Already usable here'} — ${rowSourceText(pathRow)}.`
+						? `Already usable here — ${rowSourceText(pathRow)}.`
 						: 'Nothing on this device is set up for it yet.'}
 				</Text>
-				{experimentalZen ? (
-					<Text color={theme.status.warn}>
-						Zen’s free models are experimental, and Zen may refuse them. If it does, add a Zen API
-						key.
-					</Text>
-				) : null}
 				<Box flexDirection="column" paddingTop={1}>
 					{pathRow.paths.map((path, index) => (
 						<Text
@@ -1640,7 +1618,7 @@ export function Picker({
 			<Box flexDirection="column" borderStyle="round" borderColor={theme.status.warn} paddingX={1}>
 				{buildNoticeBox()}
 				<Text color={theme.status.warn} bold>
-					No providers detected
+					Connect a model to start
 				</Text>
 				<Box paddingTop={1} flexDirection="column">
 					<WrappedLines text={EMPTY_SCREEN_INTRO} width={contentWidth} color={theme.text.primary} />
@@ -1826,17 +1804,7 @@ function ModelStepView({
 	// The same area the provider list measures against — see `pickerContentWidth`
 	// for the three deductions and what counting only two of them cost.
 	const width = pickerContentWidth(columns)
-	// Sections come from the full list, so a search that drops rows leaves the rest under the
-	// heading they had, as in Desktop.
-	const sections = new Map<string, ModelGroup | 'other'>()
-	if (step && hasBothGroups(step.choices))
-		step.choices.forEach((c, i) => {
-			const section = rowSection(step.choices, i)
-			if (section) sections.set(c.id, section)
-		})
-	const headed = sections.size > 0
-	const headings = new Map([...sections].map(([id, section]) => [id, sectionHeading(section)]))
-	const choices = step ? filterModelChoices(step.choices, query ?? '', headings) : []
+	const choices = step ? filterModelChoices(step.choices, query ?? '') : []
 	// Leave a row for the host footer and another for the live-region cap.
 	// Count the border, title, provider action, search and keys before the list.
 	const height = (terminal.rows || 24) - 2
@@ -1844,18 +1812,14 @@ function ModelStepView({
 	const showError = Boolean(errorHint) && height >= 8
 	const available = Math.max(1, height - 6 - Number(showScope) - Number(showError))
 	const anyWraps = choices.some((c, i) => modelRowNote(c, i, columns, currentModel, width).wraps)
-	const showHeadings = headed && available >= 2
-	const showWrappedNotes = anyWraps && available >= 2 + Number(showHeadings)
+	const showWrappedNotes = anyWraps && available >= 2
 	const rowHeight = showWrappedNotes ? 2 : 1
-	// At most three section headings can appear. Keep room for the focused
-	// row before giving any lines to notices.
-	const headingRoom = showHeadings ? Math.min(3, available - rowHeight) : 0
-	const noticeRoom = available - rowHeight - headingRoom
+	const noticeRoom = available - rowHeight
 	const notices = [notice, step?.notice].flatMap((message) =>
 		message ? wrapChoiceText(message, width) : [],
 	)
 	const displayedNotices = noticeRoom > 0 ? capChoiceLines(notices, noticeRoom, width) : []
-	const rowBudget = available - headingRoom - displayedNotices.length
+	const rowBudget = available - displayedNotices.length
 	const window = selectionWindow(choices, cursor, Math.min(7, Math.floor(rowBudget / rowHeight)))
 	const hiddenAbove = window.start
 	const hiddenBelow = choices.length - window.start - window.items.length
@@ -1949,22 +1913,8 @@ function ModelStepView({
 							const prefix = `${index === cursor ? '❯ ' : '  '}${index + 1}. `
 							const { note, wraps } = modelRowNote(c, index, columns, currentModel, width)
 							const labelWidth = width - choiceDisplayWidth(prefix) - choiceDisplayWidth(note) - 1
-							// A heading opens each section, and the first visible row repeats its
-							// section's so a scrolled window still says where it is.
-							const section = sections.get(c.id)
-							const heading =
-								showHeadings &&
-								section !== undefined &&
-								(visibleIndex === 0 || section !== sections.get(choices[index - 1]?.id ?? ''))
-									? sectionHeading(section)
-									: undefined
 							return (
 								<Box key={c.id} flexDirection="column">
-									{heading ? (
-										<Text color={theme.text.muted} bold wrap="truncate-end">
-											{`  ${heading}`}
-										</Text>
-									) : null}
 									<Text color={index === cursor ? theme.accent.system : theme.text.primary}>
 										{prefix}
 										{wraps
@@ -2552,11 +2502,7 @@ function describeSource(d: DetectedProvider): string {
 	if (d.customEndpoint) return 'custom endpoint'
 	switch (d.source.kind) {
 		case 'env':
-			if (d.entry.id === 'zen' && !hasApiCredential(d.entry, d.apiKey))
-				return 'Zen free models · experimental, and Zen may refuse them'
 			return `env · ${d.source.envName}`
-		case 'public':
-			return 'Zen free models · experimental, and Zen may refuse them'
 		case 'opencode-file':
 			return 'OpenCode API key · this device'
 		case 'probe':

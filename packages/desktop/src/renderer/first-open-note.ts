@@ -32,8 +32,6 @@ export function automaticChoiceNote(
 			return `Using your ${product(picked.label)} key, found on this computer.`
 		case 'local':
 			return `Using ${product(picked.label)} running on this computer.`
-		case 'free':
-			return "Using Zen's free models (experimental). You can connect your own provider in Settings."
 		default:
 			return undefined
 	}

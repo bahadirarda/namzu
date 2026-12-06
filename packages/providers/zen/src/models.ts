@@ -20,8 +20,6 @@ export interface ZenModel {
 	readonly outputPrice: number
 	readonly supportsToolUse: boolean
 	readonly supportsStreaming: boolean
-	/** True only for verified direct-anonymous Zen models; zero price does not grant access. */
-	readonly supportsAnonymousAccess?: boolean
 	/** False: the limits are conservative placeholders models.dev has not published. */
 	readonly limitsVerified?: false
 	/** Exact advertised selectable effort levels; empty means no effort selector. */
@@ -74,11 +72,7 @@ export interface ZenModel {
  * does not expose those input kinds.
  *
  * Promotional free models with documented routes and complete metadata are
- * included at their advertised zero price. Direct anonymous admission is a
- * separate, live-verified curation in src/catalogue/derive.ts and still requires
- * an entry in the page's free-model list. OpenCode's own loader uses the public
- * sentinel when credentials are absent:
- * https://github.com/anomalyco/opencode/blob/16747470f976aca3d362ad730bcd3fe82ecc2c9a/packages/opencode/src/provider/provider.ts#L185
+ * included at their advertised zero price. Every request needs an API key.
  * Unknown IDs have no inferred protocol or limits. MiniMax and Qwen demonstrate
  * why routes must be recorded per service/model.
  */
@@ -926,7 +920,6 @@ const ZEN_MODELS = freezeModels([
 	},
 	{
 		id: 'space-bunny-free',
-		supportsAnonymousAccess: true,
 		name: 'Space Bunny Free',
 		protocol: 'chat',
 		contextWindow: 1048576,

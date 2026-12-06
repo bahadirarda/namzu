@@ -508,7 +508,7 @@ export function ModelPicker({
 					{triggerText ? (
 						<span className="model-picker-trigger-model truncate">{triggerText}</span>
 					) : unconnected ? (
-						<span className="model-picker-trigger-model truncate">No provider connected</span>
+						<span className="model-picker-trigger-model truncate">No model connected</span>
 					) : startingText ? (
 						<span className="model-picker-trigger-model model-picker-trigger-starting truncate">
 							{startingText}

@@ -27,10 +27,6 @@ it('says in plain words what Namzu picked, per way it was found', () => {
 			{ id: 'ollama', label: 'Ollama (local)', defaultModel: 'x', via: 'local' },
 			'Using Ollama running on this computer.',
 		],
-		[
-			{ id: 'zen', label: 'Zen', defaultModel: 'x', via: 'free', anonymous: true },
-			"Using Zen's free models (experimental). You can connect your own provider in Settings.",
-		],
 	]
 	for (const [provider, sentence] of cases) {
 		const note = automaticChoiceNote(
@@ -39,12 +35,12 @@ it('says in plain words what Namzu picked, per way it was found', () => {
 			true,
 		)
 		expect(note).toBe(sentence)
-		expect(note).not.toMatch(/OPENAI_API_KEY|space-bunny|11434|localhost|\bzen\b|\bhttp/)
+		expect(note).not.toMatch(/OPENAI_API_KEY|11434|localhost|\bzen\b|\bhttp/)
 	}
 })
 
 it('stays silent once a person chose, saved a choice, or the pick was not automatic', () => {
-	const zen = { id: 'zen', label: 'Zen', defaultModel: 'x', via: 'free' as const }
+	const zen = { id: 'zen', label: 'Zen', defaultModel: 'x', via: 'key' as const }
 	expect(automaticChoiceNote(view([zen], auto('zen')), { provider: 'zen' }, false)).toBeUndefined()
 	expect(
 		automaticChoiceNote(view([zen], { id: 'zen', model: 'x' }), { provider: 'zen' }, true),

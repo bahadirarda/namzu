@@ -1,4 +1,3 @@
-import { getZenModels } from '@namzu/zen/models'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -199,45 +198,39 @@ describe('resolving an active conversation model change', () => {
 		expect(JSON.stringify(result)).not.toContain('fixture-secret')
 	})
 
-	it.each([undefined, 'public'])(
-		'admits every listed experimental Zen free model with credential %s',
-		async (apiKey) => {
-			const freeModels = getZenModels('zen').filter(
-				(model) => model.inputPrice === 0 && model.outputPrice === 0,
-			)
-			expect(freeModels.length).toBeGreaterThan(0)
-			for (const { id: model } of freeModels) {
-				await expect(
-					resolveModelSwitch(
-						{ model },
-						{
-							currentProvider: 'zen',
-							detected: [{ ...detected('zen'), apiKey }],
-							describeModels: listingProvider({ zen: catalogue(model) }),
-						},
-					),
-				).resolves.toEqual({ kind: 'resolved', selection: { id: 'zen', model } })
-			}
-		},
-	)
-
-	it.each(['glm-5.3-flash', 'unknown-free'])(
-		'refuses anonymous Zen model %s before listing',
-		async (model) => {
-			const describeModels = listingProvider({ zen: catalogue(model) })
-			const result = await resolveModelSwitch(
-				{ model, provider: 'zen' },
+	it('admits a zero-priced Zen model with a real key', async () => {
+		const model = 'big-pickle'
+		await expect(
+			resolveModelSwitch(
+				{ model },
 				{
 					currentProvider: 'zen',
-					detected: [{ ...detected('zen'), apiKey: undefined }],
-					describeModels,
+					detected: [{ ...detected('zen'), apiKey: 'real-key' }],
+					describeModels: listingProvider({ zen: catalogue(model) }),
 				},
-			)
-			expect(result).toMatchObject({
-				kind: 'rejected',
-				reason: expect.stringContaining('credential'),
-			})
-			expect(describeModels).not.toHaveBeenCalled()
+			),
+		).resolves.toEqual({ kind: 'resolved', selection: { id: 'zen', model } })
+	})
+
+	it.each([undefined, 'public'])(
+		'refuses every Zen model, zero-priced ones included, with credential %s',
+		async (apiKey) => {
+			for (const model of ['glm-5.3-flash', 'big-pickle', 'space-bunny-free']) {
+				const describeModels = listingProvider({ zen: catalogue(model) })
+				const result = await resolveModelSwitch(
+					{ model, provider: 'zen' },
+					{
+						currentProvider: 'zen',
+						detected: [{ ...detected('zen'), apiKey }],
+						describeModels,
+					},
+				)
+				expect(result).toMatchObject({
+					kind: 'rejected',
+					reason: expect.stringContaining('credential'),
+				})
+				expect(describeModels).not.toHaveBeenCalled()
+			}
 		},
 	)
 
@@ -259,17 +252,17 @@ describe('resolving an active conversation model change', () => {
 		expect(describeModels).not.toHaveBeenCalled()
 	})
 
-	it('does not admit an anonymous free model missing from the actual catalogue', async () => {
+	it('does not admit a model missing from the actual catalogue', async () => {
 		const result = await resolveModelSwitch(
 			{ model: 'space-bunny-free' },
 			{
 				currentProvider: 'zen',
-				detected: [{ ...detected('zen'), apiKey: undefined }],
+				detected: [{ ...detected('zen'), apiKey: 'real-key' }],
 				describeModels: listingProvider({ zen: catalogue('glm-5.3-flash') }),
 			},
 		)
 		expect(result).toMatchObject({ kind: 'rejected' })
-		expect(result).not.toHaveProperty('choices')
+		expect(JSON.stringify(result)).not.toContain('space-bunny-free"')
 	})
 
 	it('rejects an already cancelled request without catalogue access', async () => {

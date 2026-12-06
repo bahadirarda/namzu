@@ -76,7 +76,6 @@ interface RenderedModel {
 	outputPrice: number
 	supportsToolUse: boolean
 	effortLevels: string[]
-	supportsAnonymousAccess: boolean
 	limitsVerified?: false
 }
 
@@ -417,9 +416,9 @@ describe('parsePage', () => {
 		assert.throws(() => zenPage('# Zen\n\nNothing here.\n'), /no route table/)
 	})
 
-	test('refuses a zen page with no free-model list', () => {
+	test('reads a zen page with no free-model list', () => {
 		const page = ZEN_PAGE.replace(/^The free models:$/m, 'Somewhere else entirely:')
-		assert.throws(() => zenPage(page), /no free-model list/)
+		assert.deepEqual(zenPage(page).freeNames, [])
 	})
 
 	test('reads one price per model from the indented Go and Go Plus tabs', () => {
@@ -731,7 +730,6 @@ describe('derive', () => {
 			outputPrice: 6,
 			supportsToolUse: true,
 			effortLevels: ['low', 'high'],
-			supportsAnonymousAccess: false,
 		})
 	})
 
@@ -751,20 +749,17 @@ describe('derive', () => {
 		)
 	})
 
-	test('prices a free-listed model at zero without granting direct anonymous access', () => {
+	test('prices a free-listed model at zero', () => {
 		const { models } = derive('zen', zenPage(), 'opencode', MODELS_DEV.opencode, {}, ZEN_SERVED)
 		const gamma = models.find((m: { id: string }) => m.id === 'gamma-free')
 		assert.equal(gamma?.inputPrice, 0)
 		assert.equal(gamma?.outputPrice, 0)
-		assert.equal(gamma?.supportsAnonymousAccess, false)
 	})
 
-	test('admits only the verified direct-anonymous id while its free-list entry remains', () => {
+	test('prices a free-listed model at zero, whatever its id', () => {
 		const page = [
-			routeRow(ZEN_HOST, 'Gamma Free', 'gamma-free', '/chat/completions', CHAT),
 			routeRow(ZEN_HOST, 'Space Bunny Free', 'space-bunny-free', '/chat/completions', CHAT),
 			'The free models:',
-			'- Gamma Free is available on OpenCode for a limited time.',
 			'- Space Bunny Free is available on OpenCode for a limited time.',
 			'Contact us.',
 		].join('\n')
@@ -773,60 +768,14 @@ describe('derive', () => {
 			modalities: { input: ['text'] },
 			tool_call: true,
 		}
-		const provider = {
-			models: { 'gamma-free': metadata, 'space-bunny-free': metadata },
-		}
-		const served = new Set(['gamma-free', 'space-bunny-free'])
+		const provider = { models: { 'space-bunny-free': metadata } }
+		const served = new Set(['space-bunny-free'])
 		const { models } = derive('zen', zenPage(page), 'opencode', provider, {}, served)
 		assert.deepEqual(
-			models.map(
-				(model: {
-					id: string
-					inputPrice: number
-					supportsAnonymousAccess: boolean
-				}) => [model.id, model.inputPrice, model.supportsAnonymousAccess],
-			),
-			[
-				['gamma-free', 0, false],
-				['space-bunny-free', 0, true],
-			],
+			models.map((model: { id: string; inputPrice: number }) => [model.id, model.inputPrice]),
+			[['space-bunny-free', 0]],
 		)
-		const noLongerFree = page.replace(/^- Space Bunny Free is.*\n/m, '')
-		assert.throws(
-			() => derive('zen', zenPage(noLongerFree), 'opencode', provider, {}, served),
-			/direct anonymous admission must be reviewed/,
-		)
-	})
-
-	/** Go refuses an absent key outright, so the flag would mean nothing there. */
-	test('never marks a Go model anonymous, though it still prices it at zero', () => {
-		const page = [
-			routeRow(GO_HOST, 'Go Free', 'go-free', '/chat/completions', CHAT),
-			'',
-			'The free models:',
-			'',
-			'- Go Free is available on OpenCode for a limited time.',
-			'',
-		].join('\n')
-		const provider = {
-			models: {
-				'go-free': {
-					limit: { context: 1000, output: 100 },
-					modalities: { input: ['text'] },
-					tool_call: true,
-				},
-			},
-		}
-		const { models } = derive(
-			'go',
-			parsePage(page, { page: 'go.mdx', service: 'go' }),
-			'opencode-go',
-			provider,
-			{},
-			GO_SERVED,
-		)
-		assert.equal(models[0]?.supportsAnonymousAccess, false)
-		assert.equal(models[0]?.inputPrice, 0)
+		assert.equal('supportsAnonymousAccess' in (models[0] ?? {}), false)
 	})
 
 	test('an omission removes the model and reports nothing', () => {
@@ -1204,7 +1153,6 @@ describe('the read-back report', () => {
 		outputPrice: 6,
 		supportsToolUse: true,
 		effortLevels: ['low', 'high'],
-		supportsAnonymousAccess: false,
 	}
 
 	test('reads back what the renderer wrote', () => {
@@ -1238,7 +1186,6 @@ describe('renderEntry', () => {
 		outputPrice: 0,
 		supportsToolUse: true,
 		effortLevels: [],
-		supportsAnonymousAccess: false,
 	}
 
 	test('writes a whole price with a decimal point and a zero plainly', () => {
@@ -1249,14 +1196,6 @@ describe('renderEntry', () => {
 
 	test('writes a fractional price as itself', () => {
 		assert.match(renderEntry({ ...base, inputPrice: 0.435 }), /inputPrice: 0\.435,/)
-	})
-
-	test('states anonymous access only for a model that has it', () => {
-		assert.equal(renderEntry(base).includes('supportsAnonymousAccess'), false)
-		assert.match(
-			renderEntry({ ...base, supportsAnonymousAccess: true }),
-			/\n\t\tsupportsAnonymousAccess: true,/,
-		)
 	})
 })
 
@@ -1273,7 +1212,6 @@ describe('renderEntry for a model with unverified limits', () => {
 			outputPrice: 8,
 			supportsToolUse: true,
 			effortLevels: [],
-			supportsAnonymousAccess: false,
 		}
 		assert.equal(renderEntry(base).includes('limitsVerified'), false)
 		const text = renderEntry({ ...base, limitsVerified: false })
@@ -1554,7 +1492,6 @@ describe('the runtime catalogue and the generated snapshot', () => {
 			assert.equal(supportsStreaming, true)
 			assert.deepEqual(readBack[index], {
 				...rest,
-				supportsAnonymousAccess: model.supportsAnonymousAccess === true,
 			})
 		}
 	})
@@ -1620,24 +1557,17 @@ describe('last-good catalogue admission', () => {
 		assert.equal(findZenCatalogueModel(undefined, 'go', 'qwen3.6-plus'), undefined)
 	})
 
-	test('rejects an old cache that grants direct anonymous access to a free model without live verification', () => {
-		const existing = current.zen.find((model) => model.id === 'big-pickle')
-		assert.ok(existing)
+	test('reads an old cache that still carries the retired anonymous flag and drops it', () => {
 		const stale = {
 			...current,
 			zen: current.zen.map((model) =>
 				model.id === 'big-pickle' ? { ...model, supportsAnonymousAccess: true } : model,
 			),
 		}
-		assert.throws(() => parseZenCatalogue(stale), /verified direct-anonymous Zen model/)
-		assert.equal(
-			findZenCatalogueModel(undefined, 'zen', 'big-pickle')?.supportsAnonymousAccess,
-			undefined,
-		)
-		assert.equal(
-			findZenCatalogueModel(undefined, 'zen', 'space-bunny-free')?.supportsAnonymousAccess,
-			true,
-		)
+		const parsed = parseZenCatalogue(stale)
+		const model = parsed.zen.find((m) => m.id === 'big-pickle')
+		assert.ok(model)
+		assert.equal('supportsAnonymousAccess' in model, false)
 	})
 })
 

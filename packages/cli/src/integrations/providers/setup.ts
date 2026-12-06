@@ -1,7 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { packageManagerEnv, resolveNpmInvocation } from '../npm-invocation.js'
-import { hasApiCredential } from './access.js'
 import type { DetectedProvider, DetectionSource } from './discover.js'
 
 export const SETUP_HARNESSES = [
@@ -26,8 +25,6 @@ export function describeAccess(source: DetectionSource): string {
 	switch (source.kind) {
 		case 'env':
 			return 'Key from your computer’s settings'
-		case 'public':
-			return 'Free models · experimental'
 		case 'opencode-file':
 			return 'Key from OpenCode'
 		case 'probe':
@@ -213,16 +210,11 @@ export async function probeHarnesses(
 				version: result.code === 0 ? (versionFromProbe(result.output) ?? '') : '',
 				checked: result.code === 0 || result.missing,
 				raw: result.output,
-				access:
-					harness.provider === 'zen' &&
-					provider !== undefined &&
-					!hasApiCredential(provider.entry, provider.apiKey)
-						? 'Zen free models · experimental, and Zen may refuse them'
-						: source
-							? describeAccess(source)
-							: harness.id === 'claude'
-								? 'Not signed in for Namzu · run namzu auth login claude'
-								: 'Not connected · sign in or add an API key',
+				access: source
+					? describeAccess(source)
+					: harness.id === 'claude'
+						? 'Not signed in for Namzu · run namzu auth login claude'
+						: 'Not connected · sign in or add an API key',
 			}
 		}),
 	)

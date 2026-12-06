@@ -437,6 +437,7 @@ import {
 	type ComposerModelSettings,
 	resolveProviderReasoning,
 } from '../integrations/providers/composer-settings.js'
+import { retireFreeZenSelection } from '../integrations/providers/free-removal.js'
 import { createGeminiAccessTokenResolver } from '../integrations/providers/gemini-credentials.js'
 import {
 	type AgentOAuthCredential,
@@ -2637,7 +2638,19 @@ async function probeAgentSessionSteps(
 	})
 	const read = readPreferences()
 	switch (read.status) {
-		case 'ok':
+		case 'ok': {
+			// A saved free Zen model has nothing behind it any more: cleared once, said once.
+			const freeRemoved = retireFreeZenSelection(read.prefs, detected)
+			if (freeRemoved) {
+				const after = readPreferences()
+				return {
+					preferences: after.status === 'ok' ? after.prefs : null,
+					needsRepickReason: freeRemoved,
+					detected,
+					credentialGap: after.status === 'ok' ? credentialGap(after.prefs, detected) : null,
+					...(keyMigrationNotice ? { keyMigrationNotice } : {}),
+				}
+			}
 			return {
 				preferences: read.prefs,
 				needsRepickReason: null,
@@ -2645,6 +2658,7 @@ async function probeAgentSessionSteps(
 				credentialGap: credentialGap(read.prefs, detected),
 				...(keyMigrationNotice ? { keyMigrationNotice } : {}),
 			}
+		}
 		case 'missing':
 			return {
 				preferences: null,
@@ -2708,12 +2722,7 @@ export function credentialGap(
 	}
 	const det = findDetected(detected, primary.id)
 	if (hasApiCredential(entry, det?.apiKey)) return null
-	const reason =
-		entry.id === 'zen' &&
-		primary.model !== undefined &&
-		!requiresCredentialForModel(entry, entry.defaultModel)
-			? `No credential found for saved Zen model "${primary.model}". To try without a key, pick a Zen free model such as Space Bunny Free; they are experimental and Zen may refuse them. Press “k” to enter a Zen API key and use the saved model.`
-			: missingCredentialMessage(entry)
+	const reason = missingCredentialMessage(entry)
 	return { providerId: primary.id, reason }
 }
 
@@ -3805,7 +3814,7 @@ export async function createAgentSession(
 		// than quietly start on something else.
 		const helperFailure = apiKeyHelperFailure(entry.id)
 		return refuse(
-			`No credential found for ${entry.label}${entry.id === 'zen' ? ' with the selected model. Free models such as space-bunny-free need no key, though Zen may refuse them' : ''}. ${helperFailure ? `${helperFailure} ` : ''}Set one of: ${entry.envVars.join(', ')} — or pass --provider with one that is configured.`,
+			`No credential found for ${entry.label}. ${helperFailure ? `${helperFailure} ` : ''}Set one of: ${entry.envVars.join(', ')} — or pass --provider with one that is configured.`,
 		)
 	}
 	try {
@@ -9617,19 +9626,9 @@ export type ListedModel = Pick<ModelInfo, 'id' | 'name' | 'inputModalities'> &
 	Partial<Pick<ModelInfo, 'inputPrice' | 'outputPrice' | 'speedTiers'>> & {
 		/** `false` when the driver carries the model with placeholder limits (Zen, until models.dev publishes them). */
 		readonly limitsVerified?: false
-		/** Zen only: the catalogue states a non-zero price, so the model needs an API key. */
-		readonly requiresKey?: true
-		/**
-		 * Zen only: `free` is a stated 0/0 price, `key` a stated non-zero price. A model with no
-		 * published price carries neither, so a picker never files an unknown under either heading.
-		 */
-		readonly group?: ModelGroup
 		/** Tokens the context holds, when the driver published a window; absent when it did not. */
 		readonly contextWindow?: number
 	}
-
-/** Which heading a Zen model sits under in a picker. */
-export type ModelGroup = 'free' | 'key'
 
 /**
  * What happened when we asked a provider for its models.
@@ -9706,24 +9705,6 @@ function publishedPrices(m: ModelInfo): Pick<ListedModel, 'inputPrice' | 'output
 	if (Number.isFinite(m.inputPrice)) prices.inputPrice = m.inputPrice
 	if (Number.isFinite(m.outputPrice)) prices.outputPrice = m.outputPrice
 	return prices
-}
-
-/**
- * Zen lists its free models (price 0/0) before the models that need an API key.
- * The order inside each group is the driver's. Other providers keep their order.
- */
-function zenFreeFirst(id: ProviderId, models: ListedModel[]): ListedModel[] {
-	if (id !== 'zen') return models
-	const free = (m: ListedModel) => m.inputPrice === 0 && m.outputPrice === 0
-	// A model with no published price lands after the free ones but is not marked:
-	// only a stated non-zero rate is a claim that a key is needed.
-	const paid = (m: ListedModel) => (m.inputPrice ?? 0) > 0 || (m.outputPrice ?? 0) > 0
-	const keyed = (m: ListedModel): ListedModel =>
-		paid(m) ? { ...m, requiresKey: true, group: 'key' } : m
-	return [
-		...models.filter(free).map((m): ListedModel => ({ ...m, group: 'free' })),
-		...models.filter((m) => !free(m)).map(keyed),
-	]
 }
 
 /** Capability-only composer query; no session, tools, browser or model turn is created. */
@@ -9841,36 +9822,31 @@ export async function describeProviderModels(
 			kind: 'ok',
 			// A Zen id served with no known wire is listed by the driver for hosts
 			// that can name a protocol. This one cannot, so it is not offered.
-			models: zenFreeFirst(
-				id,
-				models
-					.filter((m) => isOfferableModel(id, m.id))
-					.map(
-						(m): ListedModel => ({
-							id: m.id,
-							name: m.name || m.id,
-							...((m as { limitsVerified?: unknown }).limitsVerified === false
-								? { limitsVerified: false as const }
-								: {}),
-							...(m.inputModalities !== undefined
-								? { inputModalities: [...m.inputModalities] }
-								: {}),
-							// Carried, and omitted when the driver did not know — the same
-							// distinction the driver made. `undefined` here says no rate was
-							// published; `0` says the model is free, and the model step is
-							// entitled to print that as a fact. Collapsing the two at this
-							// projection would put the lie back one layer up.
-							...publishedPrices(m),
-							...(m.speedTiers !== undefined ? { speedTiers: m.speedTiers } : {}),
-							// A model carried with placeholder limits publishes no window.
-							...((m as { limitsVerified?: unknown }).limitsVerified !== false &&
-							Number.isFinite(m.contextWindow) &&
-							(m.contextWindow ?? 0) > 0
-								? { contextWindow: m.contextWindow }
-								: {}),
-						}),
-					),
-			),
+			models: models
+				.filter((m) => isOfferableModel(id, m.id))
+				.map(
+					(m): ListedModel => ({
+						id: m.id,
+						name: m.name || m.id,
+						...((m as { limitsVerified?: unknown }).limitsVerified === false
+							? { limitsVerified: false as const }
+							: {}),
+						...(m.inputModalities !== undefined ? { inputModalities: [...m.inputModalities] } : {}),
+						// Carried, and omitted when the driver did not know — the same
+						// distinction the driver made. `undefined` here says no rate was
+						// published; `0` says the model is free, and the model step is
+						// entitled to print that as a fact. Collapsing the two at this
+						// projection would put the lie back one layer up.
+						...publishedPrices(m),
+						...(m.speedTiers !== undefined ? { speedTiers: m.speedTiers } : {}),
+						// A model carried with placeholder limits publishes no window.
+						...((m as { limitsVerified?: unknown }).limitsVerified !== false &&
+						Number.isFinite(m.contextWindow) &&
+						(m.contextWindow ?? 0) > 0
+							? { contextWindow: m.contextWindow }
+							: {}),
+					}),
+				),
 		}
 		// The picker can show the live list while it is being saved.
 		if (listing.models.length > 0) {
@@ -10996,8 +10972,7 @@ export function promptExemptToolNames(
 export const batchNeedsPrompt = batchNeedsReview
 
 /**
- * The failure's own sentence. The keyless free-tier refusal is worded for a person by each
- * screen (`zen-free-refusal.ts`); nothing is appended here, so a host that reads this text for
+ * The failure's own sentence. Nothing is appended here, so a host that reads this text for
  * its Details view sees only what the service said.
  */
 function failedTurnMessage(event: Extract<SessionEvent, { type: 'turn_failed' }>): string {

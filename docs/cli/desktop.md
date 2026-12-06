@@ -878,7 +878,7 @@ results folder writable). It copies the inputs to `C:\namzu-sbx`, opens the sand
 `done.json` and closes it. Inside, `run.ps1` installs v1 silently (`/S`) and
 `driver.cjs` runs under a renamed copy of the installed Electron as plain Node, drives the app over
 CDP and writes one JSON receipt per check plus screenshots: first launch, opening and trusting
-a folder, a free Zen reply with no key, local speech (install with the bundled Python, then
+a folder, local speech (install with the bundled Python, then
 one sentence checked for 24 kHz mono 16-bit PCM, contiguous frames, duration and level), the
 updater (a static feed of a v2 build served from inside the sandbox, found and downloaded by v1, installed
 through the real badge and dialog, the app relaunched as v2 with its draft and projects intact)
@@ -1620,8 +1620,7 @@ What it holds, and where each value lives (one source of truth per value):
   running windows are unchanged.
 - **Models** — which providers Namzu can answer with and how each is connected: a key in the
   environment (the variable's name, never its value), a key saved here, an existing `claude-code` or
-  Codex sign-in, an OpenCode key, a local server, or the keyless free tier (listed as free, and
-  used when nothing else is found). See [Connecting a provider](#connecting-a-provider).
+  Codex sign-in, an OpenCode key, or a local server. See [Connecting a provider](#connecting-a-provider).
 - **Projects** — every project (name, path shortened with `~` and the whole path on hover, trusted state) with **Remove…**; a project whose folder is gone reads "Folder not found" and also offers **Locate folder**, and *Ask again when a
   project's automatic settings change* (default on). See
   [Trust again when automatic settings change](#trust-again-when-automatic-settings-change).
@@ -1735,33 +1734,30 @@ conversation keeps its existing connection. See
 [Named custom endpoints](model-profiles.md#named-custom-endpoints).
 
 
-Models work on first open when something usable is found, and the free Zen models are experimental, so Zen may refuse them. When the project connects, the CLI host looks at
+Models work on first open when something usable is found; with nothing found there is no automatic model. When the project connects, the CLI host looks at
 the computer (`discoverProviders`, the same discovery the terminal app runs) and the window starts on
 the best thing it found, in this order when nothing is saved: a sign-in Namzu already reuses (see
 [Provider credentials](credentials.md)), then an API key in the environment, then a local server
 (Ollama on port 11434, LM Studio on port 1234; each probe has a 300 ms deadline, all probes run at
-the same time, and the window never waits on them to paint or to type), then the keyless Zen free models, exactly as the
+the same time, and the window never waits on them to paint or to type), exactly as the
 terminal app offers them. A saved choice always wins over all of these. `namzu/providers/status`
-carries `via` on each provider (`sign-in`, `key`, `local` or `free`) and `selected.automatic` while
+carries `via` on each provider (`sign-in`, `key` or `local`) and `selected.automatic` while
 the pick is Namzu's own; the composer then shows one quiet line under the box, in plain words and
 only while nothing was chosen: "Using your Codex sign-in, found on this computer.", "Using your
-OpenAI key, found on this computer.", "Using Ollama running on this computer." or "Using Zen's free
-models (experimental). You can connect your own provider in Settings." The keyless free
-models count as usable, so the starter ideas show and Send works at once; the automatic pick is never
+OpenAI key, found on this computer.", or "Using Ollama running on this computer." The automatic pick is never
 saved, so a key or sign-in added later wins on the next open.
 
 A subscription sign-in made through Desktop's engine lives in the Windows home. The Namzu terminal inside WSL
 uses it in place when it has none of its own (see [A sign-in made in Namzu Desktop on
 Windows](credentials.md#a-sign-in-made-in-namzu-desktop-on-windows)); `shareDesktopSignIn` turns that off.
 
-Only a computer with nothing at all to answer with shows the card: the composer then shows **Add an
-API key or sign in to start** with one button, **Connect a provider**, which opens **Settings ▸
-Models**. Send is visibly disabled (`aria-disabled`, so its tooltip "Connect a provider to send" can
+Only a computer with nothing connected shows the card: the composer then shows **Connect a
+model to start** with one button, **Connect a model**, which opens **Settings ▸
+Models**. Send is visibly disabled (`aria-disabled`, so its tooltip "Connect a model to send" can
 still be read) and it, like Enter in the message box, only moves focus to that card and sends
-nothing; the starter chips are hidden and the model trigger reads "No provider connected". In
-Settings ▸ Models the free tier is listed as "Free models, experimental. Zen may refuse them." with
-**Add key** and **Get a free key** (opens opencode.ai/zen). Zen may decline a free request; see
-[What a failed reply says](#what-a-failed-reply-says).
+nothing; the starter chips are hidden and the model trigger reads "No model connected". The free Zen models were removed: a saved or kept
+free Zen selection is dropped once and the window says "The free models were removed. Connect a
+model to continue."
 
 Choose **Sign in** on a provider that offers it in **Settings ▸ Models**. Desktop opens
 your browser and shows what you need to finish. For a device code, copy the code and enter
@@ -1813,7 +1809,7 @@ sign in again." See [Credentials](credentials.md#after-a-restart).
 
 A saved default whose service is missing from the live list (a sign-in that expired) is not
 what a conversation opens on. The engine opens a new conversation on the first service that is
-there (best first: a sign-in, a key, a local server, then the free models), and the provider status
+there (best first: a sign-in, a key, a local server), and the provider status
 names the one it stands in for (`selected.replaced`). A restored conversation whose saved model
 sits on a missing service is not sent that model; it opens on what the engine runs. The composer's
 model label is always the model the conversation really uses. Above the conversation one line says
@@ -1837,7 +1833,6 @@ removed, key-shaped text hidden, at most 500 characters): `src/renderer/friendly
 | Cannot reach the provider | Namzu couldn't reach OpenAI. Check your internet connection. | Retry |
 | 401 | OpenAI didn't accept your key. Check it in Settings, then send again. | Open model settings |
 | 403 naming a model | Your OpenAI account can't use gpt-5. Choose another model. | Open model settings |
-| Zen 403 on a free model (no key was sent) | Zen didn’t accept the free model right now. Try again in a while, or choose another provider. A Zen API key also works. | Retry, open model settings |
 | 404 | OpenAI doesn't offer that model to your account. Choose another model. | Open model settings |
 | 408 / timeout | OpenAI took too long to answer. Try again. | Retry |
 | 413 | This message is too large for OpenAI. Shorten it or remove an attachment, then send again. | none |
@@ -5915,7 +5910,7 @@ native Windows credential locations and explicit profile overrides.
 Opening the model menu asks the selected
 configured provider for its real catalogue through `namzu/providers/models`.
 This uses the CLI's existing bounded listing and access filter;
-anonymous routes do not offer models that require an account credential.
+a provider with no credential offers no models.
 The result contains only actual listed model IDs, labels, optional notes and a
 notice. Registry defaults and saved choices absent from that list are not added
 as available rows. The current choice remains visible in provider status, with
@@ -6025,7 +6020,7 @@ an edited Pal default; a Pal's own conversation always follows the Pal.
 Sending an idle turn applies the shown
 choice before submitting the prompt. Failed selection is visible and prevents
 sending on an unintended route. The CLI checks the chosen access path and
-supported wire before closing the old model session; an anonymous Zen choice
+supported wire before closing the old model session; a Zen choice
 that needs a credential leaves the previous conversation intact. New session
 creation itself does not require a provider credential, so an unavailable saved
 provider can be replaced before the first prompt is prepared.

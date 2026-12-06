@@ -1,6 +1,4 @@
 import type { DoctorCheck, DoctorCheckResult } from '@namzu/sdk'
-
-import { hasApiCredential } from '../../integrations/providers/access.js'
 import { discoverProviders } from '../../integrations/providers/discover.js'
 import { EXPIRED_GOOGLE_SESSION_HINT } from '../../integrations/providers/gemini-credentials.js'
 import { claudeCredentialSearchPaths as sessionSearchPaths } from '../../integrations/providers/harness-credentials.js'
@@ -67,11 +65,7 @@ export const credentialSourcesCheck: DoctorCheck = {
 		const lines = detected.map((d) => {
 			switch (d.source.kind) {
 				case 'env':
-					if (d.entry.id === 'zen' && !hasApiCredential(d.entry, d.apiKey))
-						return `${d.entry.id} (env · ${d.source.envName}=public; free models experimental)`
 					return `${d.entry.id} (env · ${d.source.envName})`
-				case 'public':
-					return `${d.entry.id} (experimental free models · gateway may refuse)`
 				case 'opencode-file':
 					return `${d.entry.id} (OpenCode API key · ${d.source.path})`
 				case 'keychain':
@@ -96,20 +90,11 @@ export const credentialSourcesCheck: DoctorCheck = {
 					return `${d.entry.id} (typed · current session)`
 			}
 		})
-		const onlyAnonymousZen = detected.every(
-			(d) => d.entry.id === 'zen' && !hasApiCredential(d.entry, d.apiKey),
-		)
 		const expiredGoogle = detected.some((d) => d.source.kind === 'gemini-file' && d.source.expired)
 		return {
-			status: expiredGoogle || onlyAnonymousZen ? 'warn' : 'pass',
+			status: expiredGoogle ? 'warn' : 'pass',
 			message: `${detected.length} provider source(s) discovered: ${lines.join(', ')}${missingNote ? `\n${missingNote}` : ''}`,
 			...(expiredGoogle ? { remediation: EXPIRED_GOOGLE_SESSION_HINT } : {}),
-			...(onlyAnonymousZen
-				? {
-						remediation:
-							'Zen free models are experimental; the gateway may refuse direct Namzu requests. OpenCode installation is recommended for its own client. If a turn is refused, configure OPENCODE_API_KEY or choose another provider.',
-					}
-				: {}),
 		}
 	},
 }

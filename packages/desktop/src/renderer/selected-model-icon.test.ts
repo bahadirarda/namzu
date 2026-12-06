@@ -21,7 +21,7 @@ it('uses the selected model identity across direct and gateway routes', () => {
 it('does not invent a manufacturer for opaque gateway or custom model IDs', () => {
 	for (const id of [
 		'',
-		'space-bunny-free',
+		'opaque-model-one',
 		'mimo-v2-flash',
 		'my-claude-server',
 		'custom-gpt-router',

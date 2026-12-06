@@ -179,77 +179,26 @@ it('notes a model whose limits are not published yet', () => {
 	])
 })
 
-it('marks a model the listing flags as needing an API key', () => {
+it('lists a priced model with no heading and no key note', () => {
 	const result = desktopModelCatalogue(
-		{
-			kind: 'ok',
-			models: [
-				{
-					id: 'paid',
-					name: 'Paid',
-					inputPrice: 1,
-					outputPrice: 2,
-					requiresKey: true,
-					group: 'key',
-				},
-			],
-		},
+		{ kind: 'ok', models: [{ id: 'paid', name: 'Paid', inputPrice: 1, outputPrice: 2 }] },
 		'other',
 		undefined,
 		() => true,
 	)
-	// Alone it has no heading to sit under, so the row keeps its note.
-	expect(result.models).toEqual([
-		{ id: 'paid', label: 'Paid', note: '(API key)', group: 'key', inputPrice: 1, outputPrice: 2 },
-	])
+	expect(result.models).toEqual([{ id: 'paid', label: 'Paid', inputPrice: 1, outputPrice: 2 }])
 })
 
-describe('Zen groups on the wire', () => {
-	const rows = (
-		models: Parameters<typeof desktopModelCatalogue>[0] extends infer L
-			? L extends { kind: 'ok'; models: infer M }
-				? M
-				: never
-			: never,
-	) => desktopModelCatalogue({ kind: 'ok', models }, 'other', undefined, () => true).models
-
-	it('carries the group and drops the key note when both headings will show', () => {
-		expect(
-			rows([
-				{ id: 'f', name: 'F', inputPrice: 0, outputPrice: 0, group: 'free' },
-				{ id: 'k', name: 'K', inputPrice: 1, outputPrice: 1, requiresKey: true, group: 'key' },
-				{ id: 'u', name: 'U' },
-			]),
-		).toEqual([
-			{ id: 'f', label: 'F', note: '(free)', group: 'free', inputPrice: 0, outputPrice: 0 },
-			{ id: 'k', label: 'K', group: 'key', inputPrice: 1, outputPrice: 1 },
-			{ id: 'u', label: 'U' },
-		])
-	})
-
-	it('leaves a provider without groups exactly as it was', () => {
-		expect(rows([{ id: 'a', name: 'A', inputPrice: 0, outputPrice: 0 }])).toEqual([
-			{ id: 'a', label: 'A', note: '(free)', inputPrice: 0, outputPrice: 0 },
-		])
-	})
-
-	it('keeps the key note when every free row was filtered out', () => {
-		const result = desktopModelCatalogue(
-			{
-				kind: 'ok',
-				models: [
-					{ id: 'f', name: 'F', inputPrice: 0, outputPrice: 0, group: 'free' },
-					{ id: 'k', name: 'K', inputPrice: 1, outputPrice: 1, requiresKey: true, group: 'key' },
-				],
-			},
-			'other',
-			undefined,
-			(id) => id === 'k',
-		)
-		expect(result.models).toEqual([
-			{ id: 'k', label: 'K', note: '(API key)', group: 'key', inputPrice: 1, outputPrice: 1 },
-		])
-	})
+it('leaves a zero-priced model with its price note', () => {
+	const result = desktopModelCatalogue(
+		{ kind: 'ok', models: [{ id: 'a', name: 'A', inputPrice: 0, outputPrice: 0 }] },
+		'other',
+		undefined,
+		() => true,
+	)
+	expect(result.models).toEqual([
+		{ id: 'a', label: 'A', note: '(free)', inputPrice: 0, outputPrice: 0 },
+	])
 })
 
 it('carries the window and rates a source published, and nothing it did not', () => {

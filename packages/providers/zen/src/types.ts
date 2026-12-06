@@ -2,11 +2,11 @@ import type { ZenCatalogue } from './catalogue/catalogue.js'
 import type { ZenProtocol } from './models.js'
 
 export interface ZenConfig {
-	/** Omit for a listed free Zen model; `public` selects the same experimental path. */
+	/** The Zen API key, from opencode.ai/zen. Required; `public` is not a key. */
 	apiKey?: string
 	/** Stable conversation identity, shared by every turn and auxiliary request. */
 	sessionId?: string
-	/** Defaults to Space Bunny Free anonymously, or glm-5.3-flash with an API key. */
+	/** Defaults to glm-5.3-flash. */
 	model?: string
 	/** Override the service base URL, primarily for a host-owned proxy. */
 	baseURL?: string
@@ -17,8 +17,7 @@ export interface ZenConfig {
 	/**
 	 * A runtime catalogue, from `@namzu/zen/catalogue`, consulted before the
 	 * bundled snapshot for every lookup: routing, model listing, context windows
-	 * and effort levels. Anonymous admission requires a zero price in the
-	 * catalogue; a catalogue cannot add a model the service does not route. A function is called
+	 * and effort levels. A catalogue cannot add a model the service does not route. A function is called
 	 * at each lookup, so a host can swap in a fresher catalogue for providers it
 	 * already built. Returning `undefined` means the bundled snapshot alone.
 	 * Omitted, the provider uses the bundled snapshot and fetches nothing.
@@ -26,9 +25,9 @@ export interface ZenConfig {
 	catalogue?: ZenCatalogue | (() => ZenCatalogue | undefined)
 }
 
-/** Go subscriptions require a real API key; anonymous Zen access does not apply. */
+/** Go subscriptions require a real API key. */
 export interface ZenGoConfig extends ZenConfig {
-	apiKey: string
+	apiKey?: string
 }
 
 export interface ZenProviderConfig extends ZenConfig {

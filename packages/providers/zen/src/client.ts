@@ -33,14 +33,8 @@ import {
 	findZenCatalogueModel,
 	isUnroutedZenModel,
 } from './catalogue/catalogue.js'
-import { isExperimentalFreeZenModel } from './catalogue/experimental-free.js'
-import {
-	experimentalOpenCodeRequestId,
-	experimentalOpenCodeSessionId,
-	experimentalOpenCodeUserAgent,
-} from './experimental-identity.js'
 import type { ZenModel, ZenService } from './models.js'
-import { createCallOptions, goRejectsToolChoice, withZenFreeTierTools } from './options.js'
+import { createCallOptions, goRejectsToolChoice } from './options.js'
 import {
 	createReplayState,
 	isGoDeepSeekV4ResponsesModel,
@@ -62,20 +56,6 @@ export const ZEN_CAPABILITIES: ProviderCapabilities = {
 
 export const ZEN_BASE_URL = 'https://opencode.ai/zen/v1'
 export const ZEN_GO_BASE_URL = 'https://opencode.ai/zen/go/v1'
-/**
- * The host the anonymous free tier is served from.
- *
- * `ZEN_BASE_URL` remains the route for every keyed request, but the free-tier
- * gateway refuses anonymous traffic on it: `POST /zen/v1/chat/completions`
- * answers `403 FreeTierError` ("can only be used from within OpenCode") no
- * matter how faithfully the request is shaped. The same request against
- * `/inference/v1/chat/completions` is admitted, and that is the path OpenCode
- * itself now speaks. Only the chat route is reachable anonymously — `/models`
- * answers on both, and the Anthropic and Responses routes answer `401 Missing
- * API key` on either, which is why the gate never offered them free access to
- * begin with.
- */
-export const ZEN_FREE_TIER_BASE_URL = 'https://opencode.ai/inference/v1'
 
 function withoutMuseSparkEncryptedReasoning(init?: RequestInit): RequestInit {
 	// The pinned OpenAI adapter adds this include automatically whenever a
@@ -317,10 +297,8 @@ export class ZenProvider implements LLMProvider {
 	private readonly requestFetch: (
 		input: Parameters<typeof fetch>[0],
 		init?: RequestInit,
-		overrides?: Readonly<Record<string, string>>,
 	) => ReturnType<typeof fetch>
 	private readonly apiKey: string
-	private readonly anonymous: boolean
 
 	constructor(
 		private readonly config: ZenConfig = {},
@@ -340,10 +318,9 @@ export class ZenProvider implements LLMProvider {
 		if (config.apiKey !== undefined && typeof config.apiKey !== 'string')
 			throw new Error('apiKey must be a string.')
 		const apiKey = config.apiKey?.trim()
-		this.anonymous = !apiKey || apiKey === 'public'
-		if (service === 'go' && this.anonymous) throw new Error('Zen Go requires an API key.')
-		// OpenCode uses this non-secret sentinel for its documented anonymous models.
-		this.apiKey = apiKey || 'public'
+		// `public` was the keyless sentinel of the retired free path; it is no key.
+		if (!apiKey || apiKey === 'public') throw new Error(`${this.name} requires an API key.`)
+		this.apiKey = apiKey
 		this.sessionId = config.sessionId ?? randomUUID()
 		if (
 			!this.sessionId.trim() ||
@@ -369,30 +346,18 @@ export class ZenProvider implements LLMProvider {
 		this.timeout = config.timeout ?? 120_000
 		if (!Number.isSafeInteger(this.timeout) || this.timeout <= 0)
 			throw new Error('timeout must be a positive integer in milliseconds.')
-		this.requestFetch = (input, init, overrides) => {
+		this.requestFetch = (input, init) => {
 			const headers = new Headers(init?.headers)
 			for (const [key, value] of Object.entries(attributionHeaders())) headers.set(key, value)
 			headers.set('x-opencode-session', this.sessionId)
-			if (overrides) for (const [key, value] of Object.entries(overrides)) headers.set(key, value)
 			return fetch(input, { ...init, headers, redirect: 'error' })
 		}
 	}
 
 	async *chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
-		const model =
-			params.model || this.config.model || (this.anonymous ? 'space-bunny-free' : 'glm-5.3-flash')
+		const model = params.model || this.config.model || 'glm-5.3-flash'
 		const catalogue = this.runtimeCatalogue()
 		const info = findZenCatalogueModel(catalogue, this.service, model)
-		// Every zero-price Zen model is admitted anonymously; the free-tier
-		// gateway then decides per request. `supportsAnonymousAccess` still
-		// marks the one model whose keyless path was verified directly.
-		if (this.anonymous && !isExperimentalFreeZenModel(this.service, info))
-			throw new ProviderRequestError({
-				providerId: this.id,
-				kind: 'auth',
-				detail:
-					'Anonymous Zen access requires a listed free model with a known route. Configure an API key for other models.',
-			})
 		const protocol = this.config.protocol ?? info?.protocol
 		if (!protocol)
 			throw new ProviderRequestError({
@@ -414,37 +379,7 @@ export class ZenProvider implements LLMProvider {
 			...(params.signal ? [params.signal] : []),
 		])
 		let reader: ReadableStreamDefaultReader<LanguageModelV3StreamPart> | undefined
-		// The free-tier gateway admits an anonymous request only when it is
-		// shaped as the OpenCode client shapes it: an OpenCode User-Agent, a
-		// descending `ses_` session id, and the four tool names the client
-		// always registers. A caller-owned base URL is not the gateway, so the
-		// identity stays off it.
-		const freeTierGate = this.anonymous && this.baseURL === ZEN_BASE_URL
-		// Shape alone is not enough on `ZEN_BASE_URL`: the gateway turned the
-		// anonymous route away there and answers `403 FreeTierError`. Serve the
-		// gated request from the host that still admits it, and leave every
-		// keyed request on `this.baseURL`.
-		const requestBaseURL = freeTierGate ? ZEN_FREE_TIER_BASE_URL : this.baseURL
-		const gateSession = freeTierGate
-			? experimentalOpenCodeSessionId(this.sessionId)
-			: this.sessionId
-		const gateHeaders = freeTierGate
-			? {
-					'User-Agent': experimentalOpenCodeUserAgent(),
-					'x-opencode-client': 'cli',
-					'x-opencode-project': 'global',
-					'x-opencode-session': gateSession,
-					'x-opencode-session-id': gateSession,
-				}
-			: undefined
-		const modelFetch: typeof fetch = (input, init) =>
-			this.requestFetch(
-				input,
-				init,
-				gateHeaders
-					? { ...gateHeaders, 'x-opencode-request': experimentalOpenCodeRequestId() }
-					: undefined,
-			)
+		const modelFetch: typeof fetch = (input, init) => this.requestFetch(input, init)
 		try {
 			signal.throwIfAborted()
 			let options: ReturnType<typeof createCallOptions>
@@ -458,11 +393,10 @@ export class ZenProvider implements LLMProvider {
 					detail: 'The message history contains content this model protocol cannot encode.',
 				})
 			}
-			options = withZenFreeTierTools(options, freeTierGate, protocol !== 'responses')
 			options.abortSignal = signal
 			const settings = {
 				apiKey: this.apiKey,
-				baseURL: requestBaseURL,
+				baseURL: this.baseURL,
 				fetch: ((input, init) => {
 					// The pinned Google adapter converts JSON Schema into an OpenAPI subset,
 					// dropping constraints. Use the endpoint's JSON Schema field instead.
@@ -822,15 +756,13 @@ export class ZenProvider implements LLMProvider {
 				seen.add(item.id)
 				const model = findZenCatalogueModel(catalogue, this.service, item.id)
 				if (model) {
-					if (!this.anonymous || isExperimentalFreeZenModel(this.service, model))
-						result.push({ ...model })
+					result.push({ ...model })
 					continue
 				}
 				// Served, and named by the runtime catalogue as having no known wire:
 				// listed as exactly that, so an operator can see it exists, and
-				// callable only with an explicit protocol. Never anonymous, and
-				// nothing about it — price, limits, tools — is invented.
-				if (!this.anonymous && isUnroutedZenModel(catalogue, this.service, item.id))
+				// callable only with an explicit protocol. Nothing about it — price, limits, tools — is invented.
+				if (isUnroutedZenModel(catalogue, this.service, item.id))
 					result.push({
 						id: item.id,
 						name: `${item.id} (no known wire format)`,
@@ -902,8 +834,7 @@ export class ZenProvider implements LLMProvider {
 	 * repeat. `listModels()` has no single model to name and omits it.
 	 */
 	private failure(error: unknown, model?: string): ProviderRequestError {
-		const scrub = (text: string) =>
-			this.anonymous ? text : text.split(this.apiKey).join('[REDACTED:api-key]')
+		const scrub = (text: string) => text.split(this.apiKey).join('[REDACTED:api-key]')
 		// Fold the model into `detail` — never into `providerId`, which pricing,
 		// telemetry and route-equality checks key on as an exact 'zen'/'zen-go'
 		// literal — by rebuilding the classified error with the same kind,

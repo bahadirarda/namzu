@@ -3,35 +3,24 @@ import { canSelectModel } from '../integrations/providers/access.js'
 import { PROVIDER_REGISTRY } from '../integrations/providers/registry.js'
 
 import { type ModelListingCause, modelListingCause } from './agent.js'
-import {
-	AUTO_CHOICE_NOTE,
-	hasBothGroups,
-	isAutoChoice,
-	modelStep,
-	rowSection,
-	sectionHeading,
-	withAutoChoice,
-} from './model-choices.js'
+import { AUTO_CHOICE_NOTE, isAutoChoice, modelStep, withAutoChoice } from './model-choices.js'
 
 const DEFAULT = 'claude-sonnet-4-5'
 
-it.each([undefined, 'public'])(
-	'never reintroduces paid current pins into anonymous Zen choices (%s)',
-	(apiKey) => {
-		const entry = PROVIDER_REGISTRY.zen
-		const allowModel = (model: string) => canSelectModel(entry, apiKey, model)
-		for (const listing of [
-			{ kind: 'ok', models: [{ id: 'glm-5.3-flash', name: 'Paid GLM' }] },
-			{ kind: 'timeout' },
-			{ kind: 'failed', reason: 'offline' },
-		] as const) {
-			const step = modelStep(entry.defaultModel, listing, 'glm-5.3-flash', {
-				allowModel,
-			})
-			expect(step.choices.map((choice) => choice.id)).toEqual([entry.defaultModel])
-		}
-	},
-)
+it.each([undefined, 'public'])('offers no Zen model without a real key (%s)', (apiKey) => {
+	const entry = PROVIDER_REGISTRY.zen
+	const allowModel = (model: string) => canSelectModel(entry, apiKey, model)
+	for (const listing of [
+		{ kind: 'ok', models: [{ id: 'glm-5.3-flash', name: 'Paid GLM' }] },
+		{ kind: 'timeout' },
+		{ kind: 'failed', reason: 'offline' },
+	] as const) {
+		const step = modelStep(entry.defaultModel, listing, 'glm-5.3-flash', {
+			allowModel,
+		})
+		expect(step.choices).toEqual([])
+	}
+})
 
 it('retains a paid current Zen pin when an account credential is present', () => {
 	const entry = PROVIDER_REGISTRY.zen
@@ -44,7 +33,7 @@ it('retains a paid current Zen pin when an account credential is present', () =>
 it('does not restore a default that the access filter has withdrawn', () => {
 	const allowModel = (id: string) => id === 'big-pickle'
 	const listed = modelStep(
-		'space-bunny-free',
+		'glm-5.3-flash',
 		{ kind: 'ok', models: [{ id: 'big-pickle', name: 'Big Pickle' }] },
 		undefined,
 		{ allowModel },
@@ -52,7 +41,7 @@ it('does not restore a default that the access filter has withdrawn', () => {
 	expect(listed.choices.map((choice) => choice.id)).toEqual(['big-pickle'])
 	expect(listed.initialIndex).toBe(0)
 
-	const unavailable = modelStep('space-bunny-free', { kind: 'timeout' }, undefined, {
+	const unavailable = modelStep('glm-5.3-flash', { kind: 'timeout' }, undefined, {
 		allowModel,
 	})
 	expect(unavailable.choices).toEqual([])
@@ -446,80 +435,6 @@ it('notes a listed model whose limits are not published yet', () => {
 		],
 	})
 	expect(step.choices.find((c) => c.id === 'new')?.note).toBe('(Limits not published yet)')
-})
-
-it('marks a listed model that needs an API key', () => {
-	const step = modelStep('other', {
-		kind: 'ok',
-		models: [
-			{
-				id: 'paid',
-				name: 'Paid',
-				inputPrice: 1,
-				outputPrice: 2,
-				requiresKey: true,
-				group: 'key',
-			},
-		],
-	})
-	// No free group beside it, so no headings: the note carries the fact instead.
-	expect(step.choices.find((c) => c.id === 'paid')?.note).toBe('(API key)')
-})
-
-describe('Zen group headings', () => {
-	const mixed = modelStep('u', {
-		kind: 'ok',
-		models: [
-			{ id: 'f', name: 'F', inputPrice: 0, outputPrice: 0, group: 'free' },
-			{
-				id: 'k',
-				name: 'K',
-				inputPrice: 1,
-				outputPrice: 2,
-				requiresKey: true,
-				group: 'key',
-				limitsVerified: false,
-			},
-			{ id: 'u', name: 'U' },
-		],
-	})
-
-	it('drops the per-row API key note when both headings are drawn', () => {
-		expect(hasBothGroups(mixed.choices)).toBe(true)
-		expect(mixed.choices.map((c) => c.group)).toEqual(['free', 'key', undefined])
-		expect(mixed.choices.find((c) => c.id === 'k')?.note).toBe('(Limits not published yet)')
-	})
-
-	it('files an unpriced row under its own heading, after the grouped ones', () => {
-		const sections = mixed.choices.map((_, i) => rowSection(mixed.choices, i))
-		expect(sections).toEqual(['free', 'key', 'other'])
-		expect(sections.map((s) => sectionHeading(s ?? 'other'))).toEqual([
-			'Free',
-			'API key',
-			'Other models',
-		])
-	})
-
-	it('puts no heading on a row that precedes every grouped one', () => {
-		expect(rowSection([{}, { group: 'free' }], 0)).toBeUndefined()
-	})
-
-	it('keeps the note, with the limits remark last, when only key models are listed', () => {
-		const step = modelStep('k', {
-			kind: 'ok',
-			models: [{ id: 'k', name: 'K', requiresKey: true, group: 'key', limitsVerified: false }],
-		})
-		expect(step.choices[0]?.note).toBe('(namzu default · API key · Limits not published yet)')
-	})
-
-	it('shows no heading and no key note for a list of free models only', () => {
-		const step = modelStep('f', {
-			kind: 'ok',
-			models: [{ id: 'f', name: 'F', inputPrice: 0, outputPrice: 0, group: 'free' }],
-		})
-		expect(hasBothGroups(step.choices)).toBe(false)
-		expect(step.choices[0]?.note).toBe('(namzu default · free)')
-	})
 })
 
 describe('a failed model list is said in plain words', () => {

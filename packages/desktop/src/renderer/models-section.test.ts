@@ -147,12 +147,11 @@ describe('Settings ▸ Models', () => {
 		expect(REJECTED_KEY_STATUS).toBe('Key not accepted')
 	})
 
-	it('lists the free tier as free, not as a connection', () => {
+	it('lists nothing as free: with nothing connected it says a connection is needed', () => {
 		const html = render({
-			rows: [row({ id: 'zen', label: 'OpenCode Zen', state: 'free', how: 'free' })],
+			rows: [row({ id: 'zen', label: 'OpenCode Zen', state: 'not-connected' })],
 		})
-		expect(html).toContain('Free models, experimental. Zen may refuse them.')
-		expect(html).toContain('Namzu is using the free Zen models for now')
-		expect(html).not.toContain('Namzu needs one connected provider')
+		expect(html).toContain('Namzu needs one connected provider')
+		expect(html).not.toMatch(/free/i)
 	})
 })

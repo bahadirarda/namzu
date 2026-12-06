@@ -74,7 +74,7 @@ const API_KEY_OPENAI: DetectedProvider = {
 describe('the no-credential screen', () => {
 	it('offers the key entry rather than only telling you to restart', async () => {
 		const { lastFrame, unmount } = open()
-		expect(lastFrame()).toContain('No providers detected')
+		expect(lastFrame()).toContain('Connect a model to start')
 		// The cliff this closes: the screen used to end at restarting.
 		expect(lastFrame()).toContain('restart')
 		// "credential" and not "key": the screen accepts a subscription token as
@@ -331,7 +331,7 @@ describe('the credential prompt', () => {
 		stdin.write('\x1B')
 		await flush()
 
-		expect(lastFrame()).toContain('No providers detected')
+		expect(lastFrame()).toContain('Connect a model to start')
 		expect(lastFrame()).not.toContain(KEY)
 		expect(onCredential).not.toHaveBeenCalled()
 		unmount()
@@ -361,12 +361,12 @@ describe('the credential prompt', () => {
 		stdin.write('\x1B')
 		await flush()
 		expect(seenSignal?.aborted).toBe(true)
-		expect(lastFrame()).toContain('No providers detected')
+		expect(lastFrame()).toContain('Connect a model to start')
 
 		finish({ kind: 'verified' })
 		await flush()
 		expect(onCredential, 'a cancelled credential was accepted later').not.toHaveBeenCalled()
-		expect(lastFrame()).toContain('No providers detected')
+		expect(lastFrame()).toContain('Connect a model to start')
 		unmount()
 	})
 

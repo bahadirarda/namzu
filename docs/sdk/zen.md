@@ -15,13 +15,12 @@ other Namzu providers, connecting to OpenCode's Zen and Go services.
 Install it alongside `@namzu/sdk >=36.0.0` and the
 SDK's Zod v4 peer in a Node.js 20+ application.
 
-Zen publishes a free-model catalogue, but a listing does not guarantee keyless
-access from Namzu. `space-bunny-free` is the verified direct default. Every
-Zen model the active catalogue prices at zero (thirteen in the bundled
-snapshot, listed below) is available through an experimental request path that
-reproduces OpenCode's client identity. Zen can still refuse them.
-Models that need an API key are listed after the free ones, under their own headings. The Desktop and terminal pickers draw a "Free" heading before the free models (stated price 0/0) and an "API key" heading before the models with a stated non-zero price; a model with no published price follows under "Other models". A list that holds only one of the two groups draws no headings, so its key models keep the "(API key)" note instead. Each catalogue row carries the group as an optional `group: 'free' | 'key'` (Zen only).
-Zen Go is a separate service and requires its own API key.
+Both services need an API key from [opencode.ai/zen](https://opencode.ai/zen). The
+keyless free path was removed: a missing, blank or `public` `apiKey` throws when the
+provider is constructed, `space-bunny-free` is no longer a default, and nothing in Namzu
+picks a Zen model on its own. A few catalogue models are priced at zero; they are listed
+like any other model and are called with your key. Zen Go is a separate service with its
+own key.
 
 ```bash
 pnpm add @namzu/sdk @namzu/zen zod@^4
@@ -44,10 +43,10 @@ import { generateSessionId, runAgent } from '@namzu/sdk'
 import { ZenProvider } from '@namzu/zen'
 
 const sessionId = generateSessionId()
-const provider = new ZenProvider({ sessionId })
+const provider = new ZenProvider({ apiKey: process.env.OPENCODE_API_KEY, sessionId })
 const first = await runAgent({
   provider,
-  model: 'space-bunny-free',
+  model: 'glm-5.3-flash',
   sessionId,
   prompt: 'Describe an agent kernel in one paragraph.',
 })
@@ -55,24 +54,21 @@ const first = await runAgent({
 const second = await runAgent({
   ...first.identity,
   provider,
-  model: 'space-bunny-free',
+  model: 'glm-5.3-flash',
   prompt: [...first.turn.messages, { role: 'user', content: 'Give one example.' }],
 })
 
 console.log(second.output)
 ```
 
-These calls use the direct keyless path verified for `space-bunny-free` on
-2026-09-28. Gateway admission can change. `runAgent` generates
+`runAgent` generates
 the other missing native identity fields; a host with stored sessions
 supplies their actual identities instead. Reusing an ID does not reload
 history. Pass the durable messages, as above, or restore them through the
 SDK's normal persistence APIs.
 
-`sessionId` is a stable conversation label sent in `x-opencode-session` on the
-ordinary request path. For experimental free models, the driver derives a
-stable OpenCode-shaped session header from it across turns.
-If omitted, the provider generates one once in its constructor. Preserve
+`sessionId` is a stable conversation label sent in `x-opencode-session` on every
+request. If omitted, the provider generates one once in its constructor. Preserve
 it when rebuilding the provider after restart, and create separate provider
 instances for independent conversations. This is especially relevant to
 Go's conversation-based accounting. The CLI uses the actual Namzu session
@@ -87,19 +83,13 @@ is attributed to its invoking conversation.
 | Registry type | `zen` | `zen-go` |
 | Registration | `registerZen()` | `registerZenGo()` |
 | Base URL | `https://opencode.ai/zen/v1` | `https://opencode.ai/zen/go/v1` |
-| Anonymous model calls | `https://opencode.ai/inference/v1` | none — Go always needs a credential |
 | CLI key lookup | `OPENCODE_API_KEY`, then `OPENCODE_ZEN_API_KEY` | `OPENCODE_GO_API_KEY` |
-| SDK default model | `space-bunny-free` without a key; `glm-5.3-flash` with a real key | `glm-5.3-flash` |
-| CLI default model | `space-bunny-free` | `glm-5.3-flash` |
+| Default model | `glm-5.3-flash` | `glm-5.3-flash` |
 
-For `ZenProvider`, an omitted or blank `apiKey`, or the explicit `public`
-sentinel, selects anonymous access. A real API key selects credentialed
-access. `ZenGoProvider` requires a real key. SDK constructors do not read
-environment variables or another application's credential store.
-`new ZenProvider()` is valid but does not establish that the gateway will admit
-inference; the Go constructor instead takes `ZenGoConfig`,
-which requires `apiKey`. Registry configs use `ZenProviderConfig` and
-`ZenGoProviderConfig` respectively.
+For both constructors an omitted, blank or `public` `apiKey` throws
+(`Zen requires an API key.`); a real API key is required. SDK constructors do not read
+environment variables or another application's credential store. Registry configs use
+`ZenProviderConfig` and `ZenGoProviderConfig` respectively.
 
 The CLI checks the direct key environment variables above first, then
 resolves OpenCode's credential store in this order:
@@ -112,11 +102,8 @@ resolves OpenCode's credential store in this order:
    `~/.local/share/opencode/auth.json` and, on WSL, the paired Windows home's
    corresponding file when available.
 
-Set `OPENCODE_API_KEY=public` to select anonymous Zen explicitly, even when
-`OPENCODE_ZEN_API_KEY` or OpenCode's credential store contains a paid key.
-The first applicable Zen key variable wins; a `public` value suppresses
-later aliases and stored keys. For Go, `public` does not enable anonymous
-access or fall back to a stored account.
+`OPENCODE_API_KEY=public` no longer selects anything: `public` is not a key, so the CLI
+treats the variable as unset. The first applicable Zen key variable wins.
 
 Only
 `type: "api"` entries with usable keys are admitted: `opencode` supplies Zen
@@ -127,35 +114,12 @@ not used by the direct provider requests. Installing OpenCode is recommended
 for comparing results in its own client; its presence does not grant Namzu
 access.
 
-With no usable key, Zen is discovered as an anonymous option rather than a
-signed-in subscription. Selecting it does not request a key or start a
-login flow; its picker labels the free-model access experimental.
-This is a catalogue option, not proof that the gateway will admit inference. It
-is ordered after existing credentials and reachable local providers,
-including when selected by an explicit `public` environment value, so it
-does not displace them when no provider preference is saved.
-The CLI supports `--provider zen` and `--provider zen-go`; its
+With no usable key, Zen is not offered. The CLI supports `--provider zen` and `--provider zen-go`; its
 model picker uses live discovery.
 
-The bundled catalogue records these zero-price Zen IDs (snapshot of
-2026-10-13). Any of them may be selected anonymously as an experiment, and so
-may any Zen model a refreshed catalogue prices at zero; the driver still marks
-only `space-bunny-free` with `supportsAnonymousAccess` for verified direct
-access:
-
-- `muse-spark-1.3-contributor-free`
-- `big-pickle`
-- `cat-jam-free`
-- `mimo-v2.5-free`
-- `mimo-v2.6-flash-free`
-- `ling-3.0-flash-fin-free`
-- `ling-3.1-flash-free`
-- `nemotron-3-ultra-free`
-- `nemotron-3.5-lightning-free`
-- `space-bunny-free`
-- `longcat-2.5-preview-free`
-- `step-5-preview-free`
-- `exo-free`
+The bundled catalogue still lists the models the pages price at zero (for example
+`big-pickle` and the `-free` ids). They carry no special status: each is called with your
+key like any other model, and the gateway decides what a key may use.
 
 ### Models whose limits are not published yet
 
@@ -173,53 +137,6 @@ serve is not carried either. An entry that exists but lacks a limit or modality 
 "Limits not published yet". At the time of writing models.dev has caught up for
 every routed model, so the bundled snapshot carries no flagged entry; the
 runtime refresh produces them when a new model appears first on the page.
-
-This is the documented free catalogue, subject to upstream admission and
-limits. Earlier direct Namzu requests received `FreeTierError` for all seven
-models other than Space Bunny. On 2026-09-28, a full Namzu request with its
-normal system messages and tool schemas, the public sentinel and the observed
-OpenCode client headers completed seven of these eight models. Ling 3.0 Flash
-Fin Free instead returned HTTP 400, `Endpoint is unavailable`; the installed
-OpenCode 1.18.32 CLI returned the same error for that model. A smaller
-single-message request with the same headers returned `FreeTierError` for the
-seven other models, while Space Bunny completed it. Thus neither headers nor
-the free listing alone establish service: request shape and gateway behavior
-matter, and admission can change. `supportsAnonymousAccess` continues to mark
-only the verified direct Space Bunny path.
-
-On 2026-10-13 the gate was re-derived from the live gateway, and it had
-changed again: Space Bunny itself now answered `FreeTierError` as well. Live
-ablation pinned what the gateway reads, and every item is required:
-
-- `stream: true`. The driver always streams, so this costs nothing.
-- A `tools` array carrying all four of `bash`, `glob`, `grep` and `read` by
-  those exact names. An empty or absent `tools` is refused, and so is a request
-  missing any one of them.
-- A `User-Agent` of `opencode/1.18.0` or newer. Below it the gateway answers
-  HTTP 426 `UpgradeRequired`, naming the floor.
-- An `x-opencode-session` in the descending shape the client emits: `ses_`,
-  12 lowercase hex digits whose low 12 bits carry `0xfff − counter` with the
-  counter inside 0–63, then 14 base62 characters.
-
-`x-opencode-client`, `x-opencode-project` and `x-opencode-session-id` are not
-read by the gate; the driver sends the first two anyway and sends the third
-equal to the second, as the client does. `tool_choice: "none"` is accepted, so
-a text turn that asked for no tool still travels with the four names and never
-receives one. Muse Spark's Responses endpoint accepts only `auto` for that
-field, so on that wire the names travel with no choice at all and a call to a
-name the host does not hold is answered by the kernel's ordinary unknown-tool
-result.
-
-Through that path, ten of the thirteen bundled models completed text inference
-on 2026-10-13: Space Bunny, Big Pickle, Cat Jam, LongCat 2.5 Preview, Step 5
-Preview, MiMo-V2.6-Flash, Ling 3.1 Flash, Nemotron 3 Ultra, Nemotron 3.5
-Lightning and Muse Spark 1.3 Contributor. Two of those ten (`step-5-preview-free`
-and `ling-3.1-flash-free`) also answered HTTP 429 `Endpoint is unavailable` on
-a later run, so a refusal there is throttling rather than the gate. Exo Free and
-MiMo-V2.5 Free answered HTTP 410 `ModelDeprecated`, and Ling 3.0 Flash Fin Free
-answered HTTP 400 `Model is unavailable`. Those three are still routed and still
-priced zero by the page, so they stay in the catalogue and their gateway answer
-is what a caller sees; the pages, not this driver, decide when a model leaves.
 
 The service serves more than the pages document, and the difference is
 recorded rather than ignored. Its own `/models` answer advertises a further
@@ -244,43 +161,18 @@ re-examined on every turn rather than left standing.
 
 While the absence was temporary the escape hatch was the ordinary one — state
 the wire, `new ZenProvider({ apiKey, model: 'union-alpha', protocol:
-'messages' })`, as for any id whose protocol the host supplies. That needs a
-real credential, because anonymous admission is a claim this catalogue makes
-only about models it carries.
+'messages' })`, as for any id whose protocol the host supplies.
 
-The driver does not infer public admission from an arbitrary model name or
-zero price. `isExperimentalFreeZenModel(service, model)` admits any
-Zen model its active catalogue prices at zero (no fixed list);
-this is separate from the `ZenModel.supportsAnonymousAccess` flag for verified
-direct access. Paid, unknown and Zen Go models require a real key, even when a
-caller supplies a `protocol` override. The public convention follows OpenCode's
-[provider loader](https://github.com/anomalyco/opencode/blob/16747470f976aca3d362ad730bcd3fe82ecc2c9a/packages/opencode/src/provider/provider.ts#L172),
-which filters its uncredentialed catalogue and supplies `apiKey: "public"`.
 Credential entry types are defined in OpenCode's
 [auth module](https://github.com/anomalyco/opencode/blob/16747470f976aca3d362ad730bcd3fe82ecc2c9a/packages/opencode/src/auth/index.ts#L12).
 
-`ZenConfig` accepts optional `apiKey`, `sessionId`, `model`,
+`ZenConfig` accepts `apiKey` (required at run time), `sessionId`, `model`,
 `baseURL`, `timeout`, `protocol` and `catalogue` (see
 [A catalogue refreshed at run time](#a-catalogue-refreshed-at-run-time)). `timeout` is a positive request timeout
 in milliseconds, defaulting to 120,000. `baseURL` permits an HTTP(S)
 host-owned proxy and rejects embedded credentials, query strings and
-fragments. Model calls normally receive the SDK's current attribution headers;
-anonymous free-model calls to the official Zen endpoint send
-OpenCode-shaped `User-Agent`, client, project, session and request headers
-instead, and carry the four tool names the gateway reads. Those anonymous
-calls go to `https://opencode.ai/inference/v1` rather than the configured base
-URL: the gateway answers `403 FreeTierError` to anonymous traffic on `/zen/v1`
-however faithfully the request is shaped, and admits the same request on
-`/inference/v1`. Every keyed call stays on the configured base URL. Only the
-chat route is reachable anonymously; the Anthropic and Responses routes answer
-`401 Missing API key` on either host. The `User-Agent`
-version resolves from `OPENCODE_UA` when set, then from an installed
-`opencode` binary's `--version`, then from a pinned floor of 1.18.35 — the
-gateway requires 1.18.0 or newer, so the pin is never the reason a request is
-refused. This is an experimental compatibility attempt, not an official
-OpenCode integration. It does not invoke an installed OpenCode binary to make
-a model call. Other model calls and catalogue reads retain Namzu attribution
-headers; redirects are refused.
+fragments. Model calls receive the SDK's current attribution headers; catalogue
+reads do too, and redirects are refused.
 
 | `ZenProtocol` | Native request |
 | --- | --- |
@@ -300,10 +192,8 @@ context limits, pricing or effort support.
 `findZenModel(service, id)` performs exact lookup. `listModels(signal?)`
 requests the selected service's `/models` endpoint and intersects its IDs
 with that metadata. A live model without a supported entry is not
-advertised as ready to use. Anonymous discovery additionally restricts the
-result to the Zen models priced at zero; the live `/models` answer
-can make the actual selectable list smaller. Only Space Bunny has verified
-direct anonymous access.
+advertised as ready to use; the live `/models` answer can make the actual selectable
+list smaller.
 
 The service's `/models` answer identifies which models are currently served.
 The catalogue also needs a validated route for each model it carries. Zen reads
@@ -382,18 +272,18 @@ is not a single figure (`$1.2.3`) is read as no price rather than as `NaN`.
 `undefined` for the bundled snapshot alone) that is called at every lookup, so a
 host can swap in a fresher one for providers it has already built. Every lookup
 checks the runtime catalogue first and the bundled snapshot second, for routing,
-anonymous admission, listing, context windows and effort levels.
+listing, context windows and effort levels.
 `findZenCatalogueModel(catalogue, service, id)` is that lookup on its own.
 
 A runtime catalogue also names, in `unrouted`, each served id it neither
 carries nor omits by review. `listModels()` lists such an id as
 `<id> (no known wire format)`, with no price, limits or effort levels, and
-never for anonymous access. Calling it without `protocol` fails with
+Calling it without `protocol` fails with
 `bad_request` ("no source states its wire format"); with `protocol` set it is
 sent on that wire. An id in `unrouted` is not looked up in the bundled
 snapshot either, even when the snapshot carries it: the newer sources say the
 service still serves it and state no wire, and the snapshot's older entry does
-not get to answer for them, for routing or for anonymous admission. The bundled
+not get to answer for them. The bundled
 snapshot alone lists no such ids, as before.
 
 The Namzu CLI refreshes the catalogue this way in the background on every
@@ -431,8 +321,7 @@ same decision list, because the package column is one of the two halves a route
 is made of and no source states the other: `models.dev` carries an entry for
 both ids and no package either. Neither is carried, both are omitted by name in
 `src/models.review.json`, and the second is also named on the page's free-model
-list, which grants nothing here — anonymous admission comes from the flag on a
-model the catalogue carries, and this one is not carried.
+list, which only states a price and does not make a model carried.
 
 The guard is unchanged around that shape, which is what makes reading it
 safe: a row that has LOST that column, or carries a marker the page does not
@@ -589,37 +478,12 @@ last moved; a runtime catalogue carries the moment it was fetched as
 the two pages and `NAMZU_ZEN_MODELS_BASE` another host for the served rosters;
 `fetchZenCatalogue` takes `docsRef`, `modelsDevUrl` and `serviceBase` for the
 same purpose.
-OpenCode's [provider
-integration](https://github.com/anomalyco/opencode/blob/16747470f976aca3d362ad730bcd3fe82ecc2c9a/packages/opencode/src/provider/provider.ts)
-is the source for the public sentinel convention.
-
 Automated tests exercise the actual installed adapters with local HTTP/SSE
 fixtures: native request bodies, tool continuations, signed metadata replay,
 route changes, cancellation, usage and error classification. A full SDK
 kernel fixture executes a registered tool and checks its result in the next
 model request and the turn's completed answer. These tests do not
 establish live account access, inference quality or current billing.
-
-On 2026-09-08, a live public-access check found installed OpenCode 1.18.29 with zero stored
-credentials and successfully requested `muse-spark-1.3-contributor-free`.
-Namzu's real driver also completed a text-only request through that model
-using public access and its own attribution headers.
-
-A live Namzu `run-stream` call (the command is now `namzu exec --json`) then used the same model with low effort,
-no account key, and the production tool set. Its `read` tool opened
-`verification.txt` containing a nonce absent from the prompt. The tool
-completed with `isError: false`; after two model requests, `done` returned
-the exact nonce with `end_turn`. This validates that model's public text
-and file-tool continuation path. It does not establish every public model,
-paid-account access, Go inference, or billing: the turn reported 13,749
-unpriced tokens, which are not a verified charge.
-
-On 2026-09-28, a separate live check with no key used the real `ZenProvider`
-to complete a `space-bunny-free` text turn. In a second run, the model called
-a tool, then returned a value available only from that tool's result. The same
-day, one minimal direct Namzu-shaped request to each of the other seven bundled
-free models returned HTTP 403 `FreeTierError`. This established the direct
-Space Bunny route and motivated the full-request probe described above.
 
 ### Turns that disable tools
 

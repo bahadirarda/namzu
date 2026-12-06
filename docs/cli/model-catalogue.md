@@ -57,7 +57,7 @@ precedence over a stale endpoint cell for the exact affected models.
    is also enough: the refresh ends there without asking the network, so the
    several engines Desktop starts together do not each fetch the five sources.
 2. When the refresh **lands**, its catalogue becomes the one the session uses
-   straight away: for the model picker, anonymous-access checks, routing,
+   straight away: for the model picker, routing,
    context windows and effort levels. That includes providers built before it
    landed, because each lookup reads the current catalogue. It is then written
    as the new last-good copy, to a temporary file first and then renamed into
@@ -71,9 +71,8 @@ precedence over a stale endpoint cell for the exact affected models.
 
 The catalogue is used whole or not at all. A half-written, edited or
 wrong-version copy on disk is refused with one `warn` line and ignored, never
-read in part. A saved catalogue carrying a now-reviewed omitted model, one
-of the superseded Go routes, or a direct-anonymous flag on a model the
-gateway currently refuses is also rejected. An offline launch then uses the
+read in part. A saved catalogue carrying a now-reviewed omitted model or one
+of the superseded Go routes is also rejected. A copy written by an earlier release that still carries the retired anonymous flag is read and the flag dropped. An offline launch then uses the
 corrected bundle. A derivation that
 meets any source it cannot read in full produces no catalogue. A derivation
 whose page names a new wire the driver does not implement yet still produces
@@ -115,11 +114,8 @@ the provider rejected a fresh request; refresh provider discovery or choose
 another configured route.
 
 Provider selection is checked before replacing an existing model session.
-Selecting a paid Zen model without a Zen account credential is refused while
-the previous conversation remains usable. A fresh ACP conversation can select
-an eligible free Zen model before any unavailable saved provider is prepared.
-The anonymous route remains experimental; successful selection does not verify
-that the gateway will accept inference.
+Selecting a Zen model without a Zen account credential is refused while the previous
+conversation remains usable.
 
 ## Turning it off
 

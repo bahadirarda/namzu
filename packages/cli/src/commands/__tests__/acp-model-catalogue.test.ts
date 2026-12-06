@@ -73,31 +73,31 @@ it('projects real configured model rows without credential envelopes or a model 
 	}
 })
 
-it('filters credential-required Zen models and an inaccessible saved pin from anonymous choices', async () => {
+it('lists a keyed Zen with its priced and zero-priced models and flags a saved pin it no longer offers', async () => {
 	const { runtime } = runtimeFor(
-		[{ entry: PROVIDER_REGISTRY.zen, source: { kind: 'public' }, alternatives: [] }],
+		[
+			{
+				entry: PROVIDER_REGISTRY.zen,
+				apiKey: 'synthetic',
+				source: { kind: 'env', envName: 'OPENCODE_API_KEY' },
+				alternatives: [],
+			},
+		],
 		async () => ({
 			kind: 'ok',
 			models: [
-				{ id: 'space-bunny-free', name: 'Space Bunny Free', inputPrice: 0, outputPrice: 0 },
+				{ id: 'zero-priced', name: 'Zero priced', inputPrice: 0, outputPrice: 0 },
 				{ id: 'paid-model', name: 'Paid model', inputPrice: 1, outputPrice: 2 },
 			],
 		}),
-		{ version: 3, providers: [{ id: 'zen', model: 'paid-model' }], subagents: { active: [] } },
+		{ version: 3, providers: [{ id: 'zen', model: 'gone-model' }], subagents: { active: [] } },
 	)
 	try {
-		expect(await runtime.models('zen')).toEqual({
-			models: [
-				{
-					id: 'space-bunny-free',
-					label: 'Space Bunny Free',
-					default: true,
-					inputPrice: 0,
-					outputPrice: 0,
-				},
-			],
-			notice: 'The selected model isn’t offered any more. Choose one from the list.',
-		})
+		const result = (await runtime.models('zen')) as { models: { id: string }[]; notice: string }
+		expect(result.models.map((row) => row.id)).toEqual(['zero-priced', 'paid-model'])
+		expect(result.notice).toBe(
+			'The selected model isn’t offered any more. Choose one from the list.',
+		)
 	} finally {
 		await runtime.close()
 	}

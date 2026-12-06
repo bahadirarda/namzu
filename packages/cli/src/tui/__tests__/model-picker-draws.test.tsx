@@ -84,115 +84,39 @@ function selectedRow(frame: string): string | undefined {
 }
 
 describe('the model step', () => {
-	it('reaches the model screen through the free way and drops an old paid pin there', async () => {
+	it('reaches the model screen for a Zen that has a key', async () => {
 		const entry = PROVIDER_REGISTRY.zen
 		const { lastFrame, stdin, onSubmit, unmount } = open({
-			detected: [{ entry, source: { kind: 'public' }, alternatives: [] }],
+			detected: [
+				{
+					entry,
+					apiKey: 'synthetic',
+					source: { kind: 'opencode-file', path: '/synthetic/auth.json' },
+					alternatives: [],
+				},
+			],
 			currentProvider: 'zen',
 			currentModel: 'glm-5.3-flash',
 			describeModels: async () => ({
 				kind: 'ok',
 				models: [
-					{ id: entry.defaultModel, name: 'Space Bunny Free' },
-					{ id: 'muse-spark-1.3-contributor-free', name: 'Muse Spark Free' },
-					{ id: 'glm-5.3-flash', name: 'Paid GLM' },
+					{ id: entry.defaultModel, name: 'Default GLM' },
+					{ id: 'big-pickle', name: 'Big Pickle' },
 				],
 			}),
 		})
 		try {
-			expect(lastFrame()).toContain('Zen free models · experimental, and Zen may')
-			// Two ways in, because a public Zen catalogue is one and an API key is
-			// another — so the row asks, and the free way it found is the first
-			// answer.
+			expect(lastFrame()).not.toMatch(/free models|experimental/i)
 			stdin.write('\r')
 			await flush()
-			expect(lastFrame()).toContain('Choose a way to use Zen')
-			stdin.write('\r')
-			await flush()
-			expect(lastFrame()).toContain('Space Bunny Free')
-			expect(lastFrame()).toContain('Muse Spark Free')
-			expect(lastFrame()).toContain('Zen’s free models are experimental, and Zen may refuse them')
-			expect(lastFrame()).not.toContain('Paid GLM')
-			expect(lastFrame()).not.toContain('glm-5.3-flash')
+			expect(lastFrame()).toContain('Default GLM')
+			expect(lastFrame()).toContain('Big Pickle')
 			stdin.write('\r')
 			await flush()
 			expect(onSubmit).toHaveBeenCalledWith(
 				{ provider: 'zen', model: entry.defaultModel },
 				expect.any(AbortSignal),
 			)
-		} finally {
-			unmount()
-		}
-	})
-	it('draws Free and API key headings as lines between rows, never as rows', async () => {
-		const { lastFrame, stdin, unmount } = open({
-			describeModels: async () => ({
-				kind: 'ok',
-				models: [
-					{ id: 'free-one', name: 'Free One', inputPrice: 0, outputPrice: 0, group: 'free' },
-					{
-						id: 'key-one',
-						name: 'Key One',
-						inputPrice: 1,
-						outputPrice: 2,
-						requiresKey: true,
-						group: 'key',
-					},
-				],
-			}),
-		})
-		try {
-			stdin.write('\r')
-			await flush()
-			const lines = (lastFrame() ?? '').split('\n')
-			const at = (pattern: RegExp) => lines.findIndex((l) => pattern.test(l))
-			const free = at(/^│\s+Free\s+│$/)
-			const key = at(/^│\s+API key\s+│$/)
-			expect(free).toBeGreaterThan(-1)
-			expect(free).toBeLessThan(at(/2\. Free One/))
-			expect(at(/2\. Free One/)).toBeLessThan(key)
-			expect(key).toBeLessThan(at(/3\. Key One/))
-			// Numbering counts choices only, and the per-row note is gone.
-			expect(lastFrame()).not.toContain('(API key)')
-			stdin.write('\u001b[B')
-			await flush()
-			expect(selectedRow(lastFrame() ?? '')).toContain('2. Free One')
-			stdin.write('\u001b[B')
-			await flush()
-			expect(selectedRow(lastFrame() ?? '')).toContain('3. Key One')
-		} finally {
-			unmount()
-		}
-	})
-	it('keeps the heading of an unpriced row that a search leaves alone, and finds key rows by heading', async () => {
-		const { lastFrame, stdin, unmount } = open({
-			describeModels: async () => ({
-				kind: 'ok',
-				models: [
-					{ id: 'free-one', name: 'Free One', inputPrice: 0, outputPrice: 0, group: 'free' },
-					{
-						id: 'key-one',
-						name: 'Key One',
-						inputPrice: 1,
-						outputPrice: 2,
-						requiresKey: true,
-						group: 'key',
-					},
-					{ id: 'odd-one', name: 'Odd One' },
-				],
-			}),
-		})
-		try {
-			stdin.write('\r')
-			await flush()
-			for (const ch of 'odd') {
-				stdin.write(ch)
-				await flush()
-			}
-			const frame = lastFrame() ?? ''
-			expect(frame).toContain('Other models')
-			expect(frame).toContain('Odd One')
-			expect(frame).not.toContain('Free One')
 		} finally {
 			unmount()
 		}
@@ -424,7 +348,7 @@ describe('a detected provider with no bundled driver', () => {
 
 	it('still lists the row, because the discovery behind it was true', async () => {
 		// Excluding it would leave an operator who has only this provider staring
-		// at "No providers detected", which is false — namzu found it and
+		// at "Connect a model to start", which is false — namzu found it and
 		// declined it. A refusal that presents as an absence is not a refusal.
 		const { lastFrame } = open({ detected: unbuildable() })
 		await flush()

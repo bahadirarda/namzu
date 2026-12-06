@@ -1016,9 +1016,11 @@ export function App({
 	const providerDropNotice = providers.dropped?.length
 		? providers.dropped
 				.map((row) =>
-					row.reason
-						? `${row.reason}. ${row.label} is not available until you sign in again.`
-						: `${row.label} is not available on this computer right now.`,
+					row.freeRemoved
+						? 'The free models were removed. Connect a model to continue.'
+						: row.reason
+							? `${row.reason}. ${row.label} is not available until you sign in again.`
+							: `${row.label} is not available on this computer right now.`,
 				)
 				.join(' ')
 		: undefined

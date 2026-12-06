@@ -89,11 +89,7 @@ import {
 	inspectStoredCodexCredential,
 	inspectStoredSubscriptionCredential,
 } from '../integrations/providers/credential-store.js'
-import {
-	automaticKind,
-	discoverProviders,
-	isAnonymousZen,
-} from '../integrations/providers/discover.js'
+import { automaticKind, discoverProviders } from '../integrations/providers/discover.js'
 import { ownerSignInFileIsBlank } from '../integrations/providers/harness-credentials.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
@@ -3034,7 +3030,7 @@ export function createCliAcpRuntime(
 					}
 				: undefined
 			// Nothing saved and no conversation choice: the first entry is what Namzu found on its
-			// own, best first (a sign-in, a key, a local server, then the free Zen models).
+			// own, best first (a sign-in, a key, a local server).
 			const automatic =
 				!probe.preferences && !(sessionId && selections.has(sessionId)) && !choice?.model
 			const pal = sessionId
@@ -3049,8 +3045,6 @@ export function createCliAcpRuntime(
 					id: found.entry.id,
 					label: found.entry.label,
 					defaultModel: found.entry.defaultModel,
-					// Free models without a key: usable, but not something a person set up.
-					...(isAnonymousZen(found) ? { anonymous: true } : {}),
 					via: automaticKind(found),
 				})),
 				selected: choice
@@ -3114,7 +3108,7 @@ export function createCliAcpRuntime(
 					throw new Error('This model has no supported wire format. Choose a listed model.')
 				if (!canSelectModel(detected.entry, detected.apiKey, selectedModel))
 					throw new Error(
-						'This model requires a credential for the selected provider. Configure it or choose a listed free model.',
+						'This model requires a credential for the selected provider. Connect it or choose another model.',
 					)
 				const preferences = await preferencesFor(sessionId, probe)
 				const live = records.get(sessionId)
