@@ -165,3 +165,14 @@ pub fn run_update(args: UpdateArgs) -> ExitCode {
         RunOutcome::Manual(_) => ExitCode::from(2),
     }
 }
+
+/// Below-normal priority for this process, so unpacking in the background does not slow the app.
+pub fn below_normal() {
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
+    };
+    // SAFETY: the pseudo-handle of the current process is always valid.
+    unsafe {
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
