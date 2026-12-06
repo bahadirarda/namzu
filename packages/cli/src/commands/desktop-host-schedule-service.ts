@@ -5,12 +5,15 @@
  * the second reads the daemon's heartbeat file.
  */
 
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
 import type { SchedulePaths } from '../schedule/paths.js'
 import { serviceState } from '../schedule/service/index.js'
 import { readManifest } from '../schedule/service/manifest.js'
 import type { ServiceManifest } from '../schedule/service/manifest.js'
+import { migrateLegacyWindowsTask } from '../schedule/service/migrate.js'
 import { type CommandRunner, runCommand } from '../schedule/service/runner.js'
+import { CLI_VERSION } from '../version.js'
 import { SCHEDULE_HEARTBEAT_FRESH_MS, scheduleHeartbeatAt } from './desktop-host-schedule.js'
 
 /** How long an install waits for the daemon's first heartbeat before it reports the service as not starting. */
@@ -74,4 +77,44 @@ export async function daemonCameUp(
 		if (now() >= until) return false
 		await sleep(POLL_MS)
 	}
+}
+
+/** Homes already checked by this process: one check per start, whatever opens the schedule first. */
+const attempted = new Set<string>()
+
+/**
+ * At start (Desktop or CLI): a Windows task that still runs the old PowerShell launch is
+ * registered again in the launcher form, then the daemon's heartbeat is checked and the outcome
+ * written to the migration log. Nothing happens off Windows or when there is no such task.
+ */
+export async function migrateLegacyScheduleTask(
+	paths: SchedulePaths,
+	deps: {
+		readonly platform?: NodeJS.Platform
+		readonly run?: CommandRunner
+		readonly env?: NodeJS.ProcessEnv
+		readonly cameUp?: (paths: SchedulePaths, since: number) => Promise<boolean>
+	} = {},
+): Promise<'none' | 'migrated' | 'migrated-not-answering' | 'failed'> {
+	if ((deps.platform ?? process.platform) !== 'win32') return 'none'
+	if (attempted.has(paths.home)) return 'none'
+	attempted.add(paths.home)
+	const startedAt = Date.now()
+	const result = await migrateLegacyWindowsTask({
+		paths,
+		run: deps.run ?? runCommand,
+		env: deps.env ?? process.env,
+		version: CLI_VERSION,
+	})
+	if (result.status !== 'migrated') return result.status
+	const up = await (
+		deps.cameUp ?? ((at, since) => daemonCameUp(at, undefined, undefined, undefined, since))
+	)(paths, startedAt)
+	try {
+		appendFileSync(
+			join(paths.daemon, 'launcher-migration.log'),
+			`${new Date().toISOString()} heartbeat after the move: ${up ? 'answering' : 'not yet'}\n`,
+		)
+	} catch {}
+	return up ? 'migrated' : 'migrated-not-answering'
 }

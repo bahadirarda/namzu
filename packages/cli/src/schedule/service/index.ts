@@ -62,6 +62,8 @@ export interface InstallRequest {
 	readonly name: string
 	readonly program: ServiceProgram
 	readonly atBoot?: boolean
+	/** Overrides the runtime mode read from the environment (a migration runs from any host). */
+	readonly electron?: boolean
 }
 
 /**
@@ -192,7 +194,11 @@ export async function installService(
 			const xml = taskXml({
 				userId,
 				description: `namzu scheduler for NAMZU_HOME=${request.program.namzuHome}`,
-				...windowsTaskAction(root, request.program, ctx.env.ELECTRON_RUN_AS_NODE === '1'),
+				...windowsTaskAction(
+					root,
+					request.program,
+					request.electron ?? ctx.env.ELECTRON_RUN_AS_NODE === '1',
+				),
 			})
 			const file = join(paths.daemon, `${request.name}.task.xml`)
 			mkdirSync(paths.daemon, { recursive: true })

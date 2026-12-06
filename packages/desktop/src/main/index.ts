@@ -191,6 +191,12 @@ import {
 	desktopRuntimeNodeFlags,
 } from './runtime-node-args.js'
 import { readRuntimeVersions } from './runtime-versions.js'
+import {
+	SCHEDULE_LAUNCH_USAGE,
+	parseScheduleLaunch,
+	runScheduleDaemon,
+	scheduleDaemonCommand,
+} from './schedule-launcher.js'
 import { sweepScratchFolders } from './scratch-cleanup.js'
 import { createSessionEndFlush } from './session-end.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
@@ -275,6 +281,28 @@ import {
 	WorkspaceWindows,
 	clampWorkspaceBounds,
 } from './workspace-windows.js'
+
+// The schedule service's task starts this executable with a launcher switch. It runs before the
+// single-instance lock, a window, the tray or the updater: it starts the daemon hidden, waits and
+// exits with its code. The app never starts when it is taken.
+const scheduleLaunch = parseScheduleLaunch(process.argv)
+if (scheduleLaunch.kind !== 'none') {
+	if (scheduleLaunch.kind === 'invalid') app.exit(SCHEDULE_LAUNCH_USAGE)
+	else {
+		const cli =
+			scheduleLaunch.cli ??
+			bundledCliEntry({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath })
+		app.exit(
+			cli
+				? await runScheduleDaemon(
+						scheduleDaemonCommand(process.execPath, cli, scheduleLaunch.home, process.env),
+					)
+				: SCHEDULE_LAUNCH_USAGE,
+		)
+	}
+	// app.exit ends the process; nothing below may run meanwhile.
+	await new Promise<never>(() => {})
+}
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.

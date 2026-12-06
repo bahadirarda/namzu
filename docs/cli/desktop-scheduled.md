@@ -21,7 +21,9 @@ and preserves the record of which times have already run.
 
 The Windows installer includes the scheduler in its bundled command line. Run `namzu schedule` commands
 from Desktop's terminal even on a machine without a separate Namzu or Node installation. Running
-`namzu schedule service install` from that terminal registers the bundled runtime with Windows Task Scheduler.
+`namzu schedule service install` from that terminal registers the bundled runtime with Windows Task Scheduler; the task starts `Namzu.exe --schedule-daemon` (a launcher
+the app handles before anything else), never PowerShell. A task made by an earlier version in the PowerShell form is
+moved to this one when Desktop starts. **Repair** registers the same form.
 
 ## The entry
 
