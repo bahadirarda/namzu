@@ -1349,6 +1349,37 @@ balanced (`text-wrap: balance`), so a long project name never leaves one word al
 order ç, ğ, ı, ö, ş, ü after c, g, h, o, s, u, and "ışık" and "isik" stay two names.
 A project leaves Namzu through [Removing a project](#removing-a-project).
 
+## Folder trust dialog
+
+A folder chosen with **Open folder**, **Use existing folder**, **Find the folder** or the new-project
+screen's folder field asks "Trust this folder?" the moment the chooser returns, unless the engine already
+trusts it (the folder or a folder above it is in `trust.json`) or it is already one of the projects.
+Nothing is opened, started or run in the folder before the person answers, and no project row exists for
+it. The dialog shows the path, one plain sentence ("Namzu and the AI tool you chose can read, write or run
+files in this folder. Continue only if you trust it."), a link to this section, **Cancel** and **Trust this
+folder**.
+
+While the dialog is open, main reads what the folder would start by itself, with the same reading the
+dialog always had: the engine's own `namzu hooks --cwd <folder> --json` (a short process that reads files
+as text and runs no hook, server or plugin) together with the dialog's parser of the folder's settings
+files. The dialog says "Checking this folder…" and **Trust this folder** stays off until the answer comes.
+Then it either says "Nothing in this folder starts programs by itself." or lists what would run, with the
+same words and **Details** as before; a drive, home or system folder shows the broad-folder warning
+instead and is not read for hooks. When the engine cannot list the hooks the list says it may be
+incomplete; when the check itself fails the dialog says so and **Trust this folder** stays possible, so the
+decision is the person's with the warning in front of them. **Cancel** (or Escape) stops the check, ends
+the short process, forgets the folder and leaves no project and nothing written in the folder. The
+IPC calls are `checkFolder(token)` and `cancelFolderCheck(token)`; the token is the one-time proof main
+issued with the pick (`trustCheck`), bound to the window and the folder's real path, spent by
+`trustFolder`.
+
+After **Trust this folder** the project row appears at once and the engine starts behind it, as for a
+project Namzu makes itself; a failed start leaves the row in its error state with **Try again**. The
+screen shows its busy state only after the chooser returns a folder (the `folder-chosen` event), never
+while the chooser is opening. `folder_picked_ready` is logged with `operation` `folder.<kind>.dialog`
+(milliseconds from the answer until the dialog had its folder) and `folder.<kind>.row` (from the trust
+click until the project row was shown).
+
 ## A project whose folder is gone
 
 If a saved project's folder no longer exists at launch (moved, renamed, deleted or on a drive
@@ -6705,6 +6736,7 @@ The app used to read every file of the installed engine (about 5,000 files, 150 
 - **Saved messages first.** The last messages of the conversation in front are kept in `transcript-snapshot.json` (up to 30 messages of up to 6,000 characters, readable by your account only). A restored conversation shows them as "Saved messages" with the composer reading "Connecting…" until the engine has answered; the engine's own history replaces them.
 - **The last provider list.** The providers and models the engine last answered with are kept in `provider-snapshot.json` (ids, labels, default models; never a key or token) and shown at once. Nothing is sent from that list: a send waits for the live answer. A provider the live answer no longer has is named, with the engine's reason when it gives one (for example that the sign-in on this computer has expired), instead of vanishing.
 - **Later work waits.** The engine feed check, the idle watch of the Pal computer, the full hash and the second engine connection (the scheduler host) start after the conversation list arrives, or after 8 seconds if it never does.
+- **Folder choosers.** Every folder chooser (Open folder, Use existing folder, Find the folder, the settings, skill and plugin folder rows) is the Windows shell's own folder dialog, parented to the window, called with nothing awaited before it. It starts in the folder the person chose last, else Documents; the start folder is a plain string and is never checked on disk first. After the choice the folder's real path and the broad-folder list are resolved on the thread pool, not on the main thread, and the extra-folder check looks at every path at once. The log tells the real times: `folder_picker_opened` (`beforeDialogMs` from the request to the dialog call, `dialogMs` until the person answered, `count` 1 chosen or 0 cancelled, `operation` `folder.project`, `folder.new-project`, `folder.locate` or `folder.other`) and `folder_picked_ready` (`readyMs` from the answer until the folder was ready; with `.dialog` or `.row` on the `operation`, until the [trust dialog](#folder-trust-dialog) had its folder or until the project row was shown).
 - **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
 
 

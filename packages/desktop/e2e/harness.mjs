@@ -318,7 +318,7 @@ export async function openProject(world) {
 	// asks "Trust this folder?" before the project opens; the user must confirm it.
 	const consent = page.getByRole("dialog", { name: "Trust this folder?" });
 	await expect(consent).toBeVisible({ timeout: 30000 });
-	await consent.getByRole("button", { name: "Trust and open" }).click();
+	await consent.getByRole("button", { name: "Trust this folder" }).click();
 	// Typing starts only once the box accepts it: the app holds sending while the project's first
 	// conversation is made.
 	await expect(

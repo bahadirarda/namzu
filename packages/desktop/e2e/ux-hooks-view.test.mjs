@@ -122,7 +122,7 @@ async function addExistingFolder(w) {
 async function trustAndOpen(w) {
 	const dialog = w.page.getByRole("dialog", { name: "Trust this folder?" });
 	await expect(dialog).toBeVisible({ timeout: T });
-	await dialog.getByRole("button", { name: "Trust and open" }).click();
+	await dialog.getByRole("button", { name: "Trust this folder" }).click();
 	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({
 		timeout: T,
 	});

@@ -281,6 +281,8 @@ const api: DesktopApi = {
 	pickProjectFolder: (dropped) =>
 		invoke('pickProjectFolder', dropped ? webUtils.getPathForFile(dropped) : undefined),
 	trustFolder: (token) => invoke('trustFolder', token),
+	checkFolder: (token) => invoke('checkFolder', token),
+	cancelFolderCheck: (token) => invoke('cancelFolderCheck', token),
 	reconnectProject: (id) => invoke('reconnectProject', id),
 	restartProject: (id) => invoke('restartProject', id),
 	trustProject: (id, token) => invoke('trustProject', id, token),

@@ -50,6 +50,60 @@ describe('folderAccessCopy', () => {
 	})
 })
 
+describe('folderAccessCopy for a folder that was just picked', () => {
+	const sentence = 'Namzu and the AI tool you chose can read, write or run files in this folder.'
+	it('asks to trust the folder while it is still being checked', () => {
+		const copy = folderAccessCopy(
+			'app',
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			'checking',
+		)
+		expect(copy.title).toBe('Trust this folder?')
+		expect(copy.description).toContain(sentence)
+		expect([copy.confirm, copy.cancel]).toEqual(['Trust this folder', 'Cancel'])
+		expect(copy.note).toBeUndefined()
+	})
+	it('says plainly when the check failed, and when it found nothing', () => {
+		const failed = folderAccessCopy(
+			'app',
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			'failed',
+		)
+		expect(failed.note).toContain('could not check this folder')
+		const none = folderAccessCopy('app', undefined, [], undefined, undefined, undefined, 'done')
+		expect(none.note).toContain('Nothing in this folder starts programs by itself.')
+		const partial = folderAccessCopy('app', undefined, [], undefined, undefined, true, 'done')
+		expect(partial.note).toContain('may be incomplete')
+	})
+	it('lists what the folder would run, behind the same Trust button', () => {
+		const copy = folderAccessCopy(
+			'app',
+			undefined,
+			['1 hook from the project'],
+			undefined,
+			undefined,
+			undefined,
+			'done',
+		)
+		expect(copy.items).toEqual(['1 hook from the project'])
+		expect(copy.description).toContain('start programs on their own')
+		expect(copy.confirm).toBe('Trust this folder')
+	})
+	it('keeps the broad caution', () => {
+		expect(
+			folderAccessCopy('C:\\', 'drive', [], undefined, undefined, undefined, 'done').title,
+		).toContain('whole drive')
+	})
+})
+
 describe('FolderAccessDialog', () => {
 	it('renders as nothing outside a browser (portal) without throwing', () => {
 		const html = renderToStaticMarkup(

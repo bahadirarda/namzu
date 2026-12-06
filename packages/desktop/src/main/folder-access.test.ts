@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { ProjectView } from '../shared/protocol.js'
 import {
@@ -308,5 +308,202 @@ describe('picking a folder that is already a project', () => {
 		)
 		expect(answer.alreadyAdded).toBeUndefined()
 		expect(answer.riskySettings).toBeDefined()
+	})
+})
+
+describe('FolderAccess resolves paths without blocking', () => {
+	it('uses the async resolver for the pick, the listed folders and the known projects', async () => {
+		const asked: string[] = []
+		const sync: string[] = []
+		const access = new FolderAccess({
+			env: windows,
+			canonical: (path) => {
+				sync.push(path)
+				return path
+			},
+			canonicalAsync: async (path) => {
+				asked.push(path)
+				return path
+			},
+			listProjects: () => [
+				{ id: 'k', path: 'C:\\Work\\Known', name: 'Known', trusted: true, status: 'ready' },
+			],
+			openProject: async (path) => ({
+				id: 'p',
+				path,
+				name: path,
+				trusted: true,
+				status: 'ready',
+			}),
+			findProject: () => undefined,
+			trust: async () => {
+				throw new Error('not needed')
+			},
+			findSettings: async () => [],
+		})
+		await access.picked('w', 'C:\\Work\\New')
+		expect(sync).toEqual([])
+		expect(asked).toContain('C:\\Work\\New')
+		expect(asked).toContain('C:\\Work\\Known')
+		expect(asked.length).toBeGreaterThan(3)
+	})
+})
+
+describe('a trusted project whose folder never answers', () => {
+	it('does not hold up the pick', async () => {
+		const never = new Promise<string>(() => undefined)
+		const access = new FolderAccess({
+			env: windows,
+			canonicalAsync: (path) => (path.endsWith('Offline') ? never : Promise.resolve(path)),
+			listProjects: () => [
+				{ id: 'k', path: 'Z:\\Offline', name: 'Offline', trusted: true, status: 'ready' },
+			],
+			openProject: async (path) => ({ id: 'p', path, name: path, trusted: true, status: 'ready' }),
+			findProject: () => undefined,
+			trust: async () => {
+				throw new Error('not needed')
+			},
+			findSettings: async () => [],
+		})
+		vi.useFakeTimers()
+		try {
+			const pick = access.picked('w', 'C:\\Work\\New')
+			await vi.advanceTimersByTimeAsync(2000)
+			expect((await pick).path).toBe('C:\\Work\\New')
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+})
+
+describe('the trust dialog for a folder that is not trusted yet', () => {
+	function rig(
+		options: {
+			settings?: () => Promise<{ found: { label: string; lines: string[] }[]; incomplete?: true }>
+		} = {},
+	) {
+		const opened: string[] = []
+		const trustedPaths = new Set<string>(['/home/arda/work/trusted'])
+		const seen: AbortSignal[] = []
+		let n = 0
+		const access = new FolderAccess({
+			env: linux,
+			canonical: (path) => path,
+			tokens: new FolderAccessTokens(
+				() => 0,
+				() => `tok${++n}`,
+			),
+			alreadyTrusted: (path) => trustedPaths.has(path),
+			openProject: async (path) => {
+				opened.push(path)
+				return { id: 'p1', path, name: path, trusted: true, status: 'ready' }
+			},
+			openTrusted: async (path) => {
+				opened.push(`trusted:${path}`)
+				return { id: 'p2', path, name: path, trusted: true, status: 'connecting' }
+			},
+			findProject: () => undefined,
+			trust: async () => {
+				throw new Error('not asked')
+			},
+			inspectFolder: async (_path, signal) => {
+				if (signal) seen.push(signal)
+				return options.settings ? options.settings() : { found: [] }
+			},
+		})
+		return { access, opened, seen }
+	}
+
+	it('answers at once with a pending folder and a token, and opens and reads nothing', async () => {
+		const { access, opened, seen } = rig()
+		const answer = await access.picked('w', '/home/arda/work/new')
+		expect(answer).toMatchObject({ pending: true, trusted: false, trustCheck: { token: 'tok1' } })
+		expect(answer.broadFolder).toBeUndefined()
+		expect(answer.riskySettings).toBeUndefined()
+		expect(opened).toEqual([])
+		expect(seen).toEqual([])
+	})
+
+	it('skips the dialog for a folder the app already trusts', async () => {
+		const { access, opened } = rig()
+		const answer = await access.picked('w', '/home/arda/work/trusted')
+		expect(answer.trustCheck).toBeUndefined()
+		expect(answer.pending).toBeUndefined()
+		expect(opened).toEqual(['/home/arda/work/trusted'])
+	})
+
+	it('reads what the folder would start by itself while the dialog is open, without spending the token', async () => {
+		const { access, opened } = rig({
+			settings: async () => ({
+				found: [{ label: '1 hook from the project', lines: ['pre tool use: ./check.sh'] }],
+			}),
+		})
+		const { trustCheck } = await access.picked('w', '/home/arda/work/new')
+		const check = await access.check('w', trustCheck?.token)
+		expect(check).toEqual({
+			found: ['1 hook from the project'],
+			details: [{ label: '1 hook from the project', lines: ['pre tool use: ./check.sh'] }],
+		})
+		expect(opened).toEqual([])
+		// The same token still adds the folder afterwards; the row comes back before the engine is up.
+		const added = await access.admit('w', trustCheck?.token)
+		expect(added).toMatchObject({ id: 'p2', status: 'connecting', trusted: true })
+		expect(opened).toEqual(['trusted:/home/arda/work/new'])
+	})
+
+	it('says a drive is broad without reading it, and flags an incomplete list', async () => {
+		const reading = vi.fn(async () => ({ found: [] }))
+		const { access } = rig({ settings: reading })
+		const drive = await access.picked('w', '/')
+		expect(await access.check('w', drive.trustCheck?.token)).toEqual({
+			broadFolder: 'drive',
+			found: [],
+		})
+		expect(reading).not.toHaveBeenCalled()
+		const partial = rig({ settings: async () => ({ found: [], incomplete: true }) })
+		const picked = await partial.access.picked('w', '/home/arda/work/new')
+		expect(await partial.access.check('w', picked.trustCheck?.token)).toEqual({
+			found: [],
+			incomplete: true,
+		})
+	})
+
+	it('answers a failed read as failed, never as nothing found', async () => {
+		const { access } = rig({
+			settings: async () => {
+				throw new Error('boom')
+			},
+		})
+		const { trustCheck } = await access.picked('w', '/home/arda/work/new')
+		expect(await access.check('w', trustCheck?.token)).toEqual({ found: [], failed: true })
+		// Trust stays possible: the person decides without the list.
+		await expect(access.admit('w', trustCheck?.token)).resolves.toMatchObject({ trusted: true })
+	})
+
+	it('cancelling stops the check, forgets the folder and leaves no project', async () => {
+		let release: () => void = () => undefined
+		const { access, opened, seen } = rig({
+			settings: () =>
+				new Promise((resolve) => {
+					release = () => resolve({ found: [] })
+				}),
+		})
+		const { trustCheck } = await access.picked('w', '/home/arda/work/new')
+		const running = access.check('w', trustCheck?.token)
+		await vi.waitFor(() => expect(seen).toHaveLength(1))
+		access.cancel('w', trustCheck?.token)
+		expect(seen[0]?.aborted).toBe(true)
+		release()
+		await running
+		await expect(access.admit('w', trustCheck?.token)).rejects.toThrow(/expired/)
+		await expect(access.check('w', trustCheck?.token)).rejects.toBeInstanceOf(ExpectedHostAnswer)
+		expect(opened).toEqual([])
+	})
+
+	it('refuses a check or an admit from another window', async () => {
+		const { access } = rig()
+		const { trustCheck } = await access.picked('w1', '/home/arda/work/new')
+		await expect(access.check('w2', trustCheck?.token)).rejects.toThrow(/expired/)
+		await expect(access.admit('w2', trustCheck?.token)).rejects.toThrow(/expired/)
 	})
 })

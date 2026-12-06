@@ -19,6 +19,13 @@ export interface FolderAccessCopy {
 	cancel: string
 }
 
+/** Where the check of a picked folder stands, for the trust dialog that opens before the check ends. */
+export type FolderCheckState = 'checking' | 'done' | 'failed'
+
+/** The page that says what trusting a folder means; the dialog's link opens it. */
+export const FOLDER_TRUST_GUIDE_URL =
+	'https://github.com/cogitave/namzu/blob/main/docs/cli/desktop.md#folder-trust-dialog'
+
 const BROAD_SUBJECT: Record<BroadFolderKind, string> = {
 	drive: 'your whole drive',
 	home: 'your whole home folder',
@@ -59,6 +66,8 @@ export function folderAccessCopy(
 	details?: readonly { label: string; lines: string[] }[],
 	/** The engine could not list this folder's hooks, so the list may leave some out. */
 	incomplete?: boolean,
+	/** Set for a folder that has just been picked and not trusted yet: the dialog opens before its check ends. */
+	check?: FolderCheckState,
 ): FolderAccessCopy {
 	const quoted = `“${name}”`
 	if (broad)
@@ -85,7 +94,24 @@ export function folderAccessCopy(
 			items: [...risky],
 			...(details?.length ? { details: [...details] } : {}),
 			note: `Only continue if you trust where this folder came from. Open Details to see exactly what would run.${incomplete ? INCOMPLETE : ''}`,
-			confirm: 'Trust and open',
+			confirm: check ? 'Trust this folder' : 'Trust and open',
+			cancel: 'Cancel',
+		}
+	if (check)
+		return {
+			title: 'Trust this folder?',
+			description:
+				'Namzu and the AI tool you chose can read, write or run files in this folder. Continue only if you trust it.',
+			...(check === 'failed'
+				? {
+						note: 'Namzu could not check this folder for programs that start by themselves. Continue only if you trust where it came from.',
+					}
+				: check === 'done'
+					? {
+							note: `Nothing in this folder starts programs by itself.${incomplete ? INCOMPLETE : ''}`,
+						}
+					: {}),
+			confirm: 'Trust this folder',
 			cancel: 'Cancel',
 		}
 	return {
@@ -110,6 +136,8 @@ export function FolderAccessDialog({
 	changed,
 	details,
 	incomplete,
+	check,
+	onGuide,
 	onConfirm,
 	onCancel,
 	onClose,
@@ -122,12 +150,17 @@ export function FolderAccessDialog({
 	changed?: readonly string[]
 	details?: readonly { label: string; lines: string[] }[]
 	incomplete?: boolean
+	/** A just-picked folder whose check may still be running; Trust waits for it. */
+	check?: FolderCheckState
+	/** Opens the page about trusting a folder; the link shows only when given. */
+	onGuide?: () => void
 	onConfirm: () => Promise<void>
 	onCancel: () => void
 	onClose: () => void
 	returnFocus: () => HTMLElement | null
 }) {
-	const copy = folderAccessCopy(name, broad, risky, changed, details, incomplete)
+	const copy = folderAccessCopy(name, broad, risky, changed, details, incomplete, check)
+	const checking = check === 'checking'
 	const [pending, setPending] = useState(false)
 	const [error, setError] = useState('')
 	const cancel = useRef<HTMLButtonElement>(null)
@@ -165,7 +198,8 @@ export function FolderAccessDialog({
 				<Dialog.Viewport className="dialog-viewport">
 					<Dialog.Popup
 						data-folder-access-dialog={
-							broad ?? (changed?.length ? 'changed' : risky?.length ? 'risky' : 'review')
+							broad ??
+							(changed?.length ? 'changed' : risky?.length ? 'risky' : check ? 'trust' : 'review')
 						}
 						initialFocus={cancel}
 						finalFocus={returnFocus}
@@ -214,7 +248,22 @@ export function FolderAccessDialog({
 								</CollapsiblePanel>
 							</Collapsible>
 						)}
+						{checking && (
+							<output className="mt-3 block text-sm text-muted-foreground" data-folder-checking>
+								Checking this folder…
+							</output>
+						)}
 						{copy.note && <p className="mt-3 text-sm text-muted-foreground">{copy.note}</p>}
+						{onGuide && (
+							<button
+								type="button"
+								className="mt-3 block text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground"
+								onClick={onGuide}
+								data-folder-trust-guide
+							>
+								Read about trusting a folder
+							</button>
+						)}
 						{error && (
 							<p role="alert" className="mt-3 text-sm text-destructive-foreground">
 								{error}
@@ -232,7 +281,7 @@ export function FolderAccessDialog({
 							</Button>
 							<Button
 								variant={broad ? 'destructive' : 'default'}
-								disabled={pending}
+								disabled={pending || checking}
 								onClick={() => void confirm()}
 							>
 								{copy.confirm}

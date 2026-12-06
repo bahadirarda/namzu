@@ -19,6 +19,13 @@ if (process.argv[2] === "hooks" && process.env.NAMZU_E2E_NO_HOOKS_COMMAND) {
 	process.stderr.write("unknown command: hooks\n");
 	process.exit(2);
 }
+// A flow that looks at the trust dialog while its check is still running holds `namzu hooks` until
+// the flow creates the named file; the question is then answered by the real CLI. The wait ends by
+// the flow's own step, never by a clock.
+if (process.argv[2] === "hooks" && process.env.NAMZU_E2E_HOOKS_GATE) {
+	const gate = process.env.NAMZU_E2E_HOOKS_GATE;
+	while (!existsSync(gate)) await new Promise((done) => setTimeout(done, 50));
+}
 createRequire(import.meta.url)("./redirect-fetch.cjs");
 // The world reads what the engine host wrote to stderr after the flow, to fail on an error line (log-check.mjs).
 if (process.env.NAMZU_E2E_STDERR_FILE) {
