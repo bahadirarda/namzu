@@ -196,7 +196,7 @@ test("the app finds a newer engine by itself, checks it, and says it is ready", 
 	let failed = true;
 	try {
 		await launch(world);
-		await openSettings(world, "Updates");
+		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
 		await expect(page.getByText("A newer engine (52.0.0) is ready.")).toBeVisible({ timeout: T });
 		await expect(page.getByText("It takes effect the next time a project opens.")).toBeVisible();
@@ -256,7 +256,7 @@ test("an app that is not packaged and was given no feed address never starts the
 	let failed = true;
 	try {
 		await launch(world);
-		await openSettings(world, "Updates");
+		await openSettings(world, "Desktop app");
 		await expect(world.page.getByText("Keep the engine up to date", { exact: true })).toHaveCount(0);
 		// The first look would be 300 ms after the start; give it room to show itself.
 		await new Promise((resolve) => setTimeout(resolve, 4000));
@@ -277,7 +277,7 @@ test("a description signed with another key changes nothing and says nothing ala
 	let failed = true;
 	try {
 		await launch(world);
-		await openSettings(world, "Updates");
+		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
 		await expect(page.getByText("Keep the engine up to date", { exact: true }).first()).toBeVisible({ timeout: T });
 		// The check is certain to have happened once the feed was asked for the description.
@@ -310,7 +310,7 @@ test("with the setting off nothing is asked, and turning it on asks", { timeout:
 	let failed = true;
 	try {
 		await launch(world);
-		await openSettings(world, "Updates");
+		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
 		const toggle = page.getByRole("switch", { name: "Keep the engine up to date" });
 		await expect(toggle).not.toBeChecked({ timeout: T });
@@ -342,7 +342,7 @@ test("a feed that redirects its answers is followed and ends ready, without a co
 	let failed = true;
 	try {
 		await launch(world);
-		await openSettings(world, "Updates");
+		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
 		await expect(page.getByText("A newer engine (52.0.0) is ready.")).toBeVisible({ timeout: T });
 		assert.ok(feed.requests.some((request) => request.url?.startsWith("/moved/")));

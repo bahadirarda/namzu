@@ -377,7 +377,7 @@ async function openAnotherProject(w, folder) {
 async function reachReady(w, feed) {
 	holdUntilHost(feed, w, release.v.A);
 	await launch(w);
-	await openSettings(w, "Updates");
+	await openSettings(w, "Desktop app");
 	await expect(settingsPage(w).getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: 240000 });
 }
 
@@ -429,7 +429,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		// 1. Starts on A; the check fetches B, verifies, unpacks, self-checks, and says it is ready.
 		holdUntilHost(feed, w, release.v.A);
 		await launch(w);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		const page = settingsPage(w);
 		await expect(page.getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: 240000 });
 		await expect(page.getByText("It takes effect the next time a project opens.")).toBeVisible();
@@ -467,7 +467,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		await expect(settingsPage(w).getByText(release.v.B, { exact: true }).first()).toBeVisible();
 		await expect(settingsPage(w).getByText("Used if the newer engine cannot start.")).toBeVisible();
 		await shotBoth(w, "2-about-updated");
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(settingsPage(w).getByText("The engine is up to date.", { exact: false })).toBeVisible({ timeout: T });
 		await shotBoth(w, "2-updates-current");
 		// A terminal tab of the Namzu command line runs on B too.
@@ -509,7 +509,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		// meanwhile; wait for it, as a person would.
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await expect.poll(() => hostsOn(w, release.v.B).length, { timeout: T }).toBeGreaterThan(0);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect.poll(() => feed.requests.length, { timeout: 120000 }).toBeGreaterThanOrEqual(2);
 		await expect(settingsPage(w).getByText("The engine is up to date.", { exact: false })).toBeVisible({ timeout: T });
 		assert.deepEqual(feed.requests.map((r) => r.name), ["kernel-latest.json", "kernel-latest.json.sig"], "the feed had nothing newer: no archive");
@@ -534,7 +534,7 @@ test("4: C passes the self-check, fails the next project, and the app goes back 
 		// B is current; hold C until B's host is up so the launch host cannot be the one that promotes C.
 		holdUntilHost(feed, w, release.v.B);
 		await launch(w);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(settingsPage(w).getByText(`A newer engine (${release.v.C}) is ready.`)).toBeVisible({ timeout: 240000 });
 		assert.equal(readState(w).pending, release.v.C);
 		assert.ok(!existsSync(w.env.NAMZU_E2E_C_LOG), "C has not been started as a host yet");
@@ -550,7 +550,7 @@ test("4: C passes the self-check, fails the next project, and the app goes back 
 		// The host for conversations outside any project (its folder is not a project) started on C and works there:
 		// C was only given up for what it could not do. A running host is never swapped, so it stays until the app quits.
 		console.log("hosts still on C:", JSON.stringify(hostsOn(w, release.v.C).map((p) => p.cwd.replace(w.root, "<root>"))));
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(settingsPage(w).getByText(new RegExp(`Couldn’t use the newer version ${release.v.C}.*Namzu went back to ${release.v.B}`))).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("alert")).toHaveCount(0);
 		await shotBoth(w, "4-went-back");
@@ -590,7 +590,7 @@ test("5: \"Use this app's own engine\" runs the next project on A, and the setti
 		await openProject(w);
 		await conversation(w);
 		assert.equal(hostsOn(w, release.v.B).filter((p) => p.cwd === w.project).length, 1, "the first project runs on B");
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await shotBoth(w, "5-before-own");
 		await settingsPage(w).getByRole("button", { name: /Use this app.s own engine/ }).click();
 		const folder = secondProject(w);
@@ -605,7 +605,7 @@ test("5: \"Use this app's own engine\" runs the next project on A, and the setti
 		await expect(settingsPage(w).getByText("This app’s own engine.")).toBeVisible({ timeout: T });
 		await shotBoth(w, "5-about-own-again");
 		// The setting off: no request, and A.
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		feed.requests.length = 0;
 		const toggle = settingsPage(w).getByRole("switch", { name: "Keep the engine up to date" });
 		if (await toggle.isChecked()) await toggle.click();
@@ -629,7 +629,7 @@ test("6: an engine with another data epoch is not installed; the screen says it 
 	let failed = true;
 	try {
 		await launch(w);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(settingsPage(w).getByText("A newer engine is out, but it needs a newer version of this app.")).toBeVisible({ timeout: 240000 });
 		await shotBoth(w, "6-needs-newer-app");
 		assert.deepEqual(feed.archives(), [], "nothing is downloaded");
@@ -650,7 +650,7 @@ test("7: a description that withdraws B while B is current: the next open does n
 	let failed = true;
 	try {
 		await launch(w);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect.poll(() => readState(w).bad?.[release.v.B]?.reason, { timeout: 240000 }).toBe("withdrawn");
 		await expect(w.page.getByRole("alert")).toHaveCount(0);
 		await goHome(w);
@@ -658,7 +658,7 @@ test("7: a description that withdraws B while B is current: the next open does n
 		await conversation(w);
 		assert.equal(hostsOn(w, release.v.B).filter((p) => p.cwd === w.project).length, 0, "B is not used");
 		assert.equal(hostsOn(w, release.v.A).filter((p) => p.cwd === w.project).length, 1, "the project runs on A");
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await shotBoth(w, "7-withdrawn");
 		assert.deepEqual(feed.archives(), [], "the newer engine of that description needs a newer app: nothing fetched");
 		await expect.poll(() => versionsOnDisk(w).filter((n) => n.startsWith(release.v.B)), { timeout: T }).toEqual([]);
@@ -704,7 +704,7 @@ for (const [what, tamper] of Object.entries(TAMPERS)) {
 			assert.equal(hostsOn(w, release.v.A).filter((p) => p.cwd === w.project).length, 1, "the project runs on A");
 			assert.ok(readState(w).bad[release.v.B], "B is marked bad");
 			console.log(`${what}: marked bad: ${JSON.stringify(readState(w).bad[release.v.B])}`);
-			await openSettings(w, "Updates");
+			await openSettings(w, "Desktop app");
 			await shot(w, `8-${what.replace(/\W+/gu, "-")}`);
 			failed = false;
 		} finally {
@@ -736,7 +736,7 @@ test("9: the app killed in the middle of the download and of the unpacking start
 		await expect.poll(() => readState(w).pending, { timeout: 240000 }).toBe(release.v.B);
 		assert.deepEqual(readdirSync(join(kernelDir(w), "tmp")), []);
 		assert.deepEqual(versionsOnDisk(w).filter((n) => !/manifest|sig/u.test(n)), [release.v.B]);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(settingsPage(w).getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: T });
 		await shot(w, "9-after-download-kill");
 		console.log("after the download kill: restart installed B; requests:", feed.requests.map((r) => r.name).join(", "));
@@ -793,7 +793,7 @@ test("11: a newer engine becoming ready while a reply runs, and a second project
 		// A reply is running on A and stays running while the update is fetched, checked and made ready.
 		await send(w, "keep going please");
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toBeVisible({ timeout: T });
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(settingsPage(w).getByText(`A newer engine (${release.v.B}) is ready.`)).toBeVisible({ timeout: 240000 });
 		await goHome(w);
 		// A second project opens on the newer engine while the first reply still runs.
@@ -818,7 +818,7 @@ test("10: with no test key and no stand-in engine the feed is never asked", { ti
 	let failed = true;
 	try {
 		await launch(w);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(settingsPage(w).getByText("Keep the engine up to date", { exact: true })).toHaveCount(0);
 		await shotBoth(w, "10-updates-nokey");
 		await openSettings(w, "About");

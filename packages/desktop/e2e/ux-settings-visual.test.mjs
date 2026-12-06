@@ -108,7 +108,7 @@ flow("Settings resets the content scroll on section changes and scrolls to searc
 	});
 	assert.ok(scrollTop > 0, "Appearance was scrolled");
 
-	await openSettings(w, "Updates");
+	await openSettings(w, "Desktop app");
 	assert.equal(await pane.evaluate((el) => el.scrollTop), 0, "Updates starts at the top");
 
 	await w.page.getByRole("searchbox", { name: "Search settings" }).fill("Code font");
@@ -147,7 +147,7 @@ flow("Settings has one heading per page, no control-less shell row, and a search
 flow("every Settings section opens with the same header, so the search box never moves", {}, async (w) => {
 	await openProject(w);
 	let top;
-	for (const section of ["General", "Models", "Projects", "Appearance", "Updates", "Speech", "About"]) {
+	for (const section of ["General", "Models", "Projects", "Appearance", "Your Namzu", "Capabilities", "Desktop app", "About"]) {
 		await openSettings(w, section);
 		const searchbox = w.page.getByRole("searchbox", { name: "Search settings" });
 		const title = w.page.getByRole("heading", { level: 1, name: section, exact: true });
@@ -182,7 +182,7 @@ flow("About says versions and system in plain words, with paths only under Data 
 
 flow("Speech before the download says what it does and offers one Download voice action, with no placeholders", {}, async (w) => {
 	await openProject(w);
-	await openSettings(w, "Speech");
+	await openSettings(w, "Desktop app");
 	// The read-aloud card; the Voice input card below it says the same in a longer line.
 	await expect(w.page.getByText("Available in Turkish for now.", { exact: true })).toBeVisible();
 	const text = await pageText(w);
@@ -311,7 +311,7 @@ updateFlow(
 
 		// The toast's action opens Settings ▸ Updates.
 		await w.page.getByRole("button", { name: "Update…" }).first().click();
-		await expect(w.page.getByRole("heading", { level: 1, name: "Updates", exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("heading", { level: 1, name: "Desktop app", exact: true })).toBeVisible({ timeout: T });
 		const text = await pageText(w);
 		// This build has no updater: nothing contradicts that, and no switch controls what cannot happen.
 		await expect(w.page.getByRole("switch", { name: "Download updates automatically" })).toHaveCount(0);
@@ -337,7 +337,7 @@ updateFlow(
 		await expect(row(w, "codex-cli").getByRole("button", { name: "Updating…" })).toBeDisabled({ timeout: T });
 		await expect(row(w, "codex-cli")).toContainText("Updating…");
 		await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
-		await expect(w.page.getByRole("heading", { level: 1, name: "Updates", exact: true })).toBeVisible();
+		await expect(w.page.getByRole("heading", { level: 1, name: "Desktop app", exact: true })).toBeVisible();
 		await expect(row(w, "codex-cli")).not.toContainText("--registry");
 		await shootBoth(w, "updates-in-progress");
 
@@ -351,12 +351,12 @@ updateFlow(
 		await shot(w, "updates-terminal-output");
 
 		// Back in Settings the row finishes by itself once the update does.
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(row(w, "codex-cli")).toContainText("Updating…");
 		writeFileSync(join(w.control, "release"), "");
 		await expect(w.page.getByText("Codex CLI updated to 0.162.0")).toBeVisible({ timeout: T });
 		await expect(row(w, "codex-cli")).toContainText("Up to date", { timeout: T });
-		await expect(w.page.getByRole("heading", { level: 1, name: "Updates", exact: true })).toBeVisible();
+		await expect(w.page.getByRole("heading", { level: 1, name: "Desktop app", exact: true })).toBeVisible();
 		await shootBoth(w, "updates-finished");
 	},
 );

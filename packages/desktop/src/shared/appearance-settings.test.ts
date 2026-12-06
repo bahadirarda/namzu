@@ -68,7 +68,7 @@ describe('the Appearance settings', () => {
 		describe(row.key, () => {
 			it('has a catalogue row in Appearance and the typed default', () => {
 				const entry = catalogueEntry(row.id)
-				expect(entry.section).toBe('appearance')
+				expect(entry.section).toBe(row.key === 'virtualizeConversations' ? 'desktop' : 'appearance')
 				expect(entry.key).toBe(row.key)
 				expect(entry.default).toBe(row.fallback)
 				expect(DEFAULT_DESKTOP_SETTINGS[row.key]).toBe(row.fallback)
@@ -159,7 +159,6 @@ describe('the order of the Appearance rows', () => {
 			'code-font-size',
 			'conversation-tabs',
 			'auto-dismiss-popups',
-			'virtualize-conversations',
 		])
 	})
 })

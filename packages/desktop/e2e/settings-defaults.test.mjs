@@ -40,7 +40,7 @@ test("sleep and sound start on, and each is switched off in Settings", { timeout
 		await expect(sound).toHaveValue("none");
 		await shot(w, "before-notifications");
 
-		await openSettings(w, "Agent");
+		await openSettings(w, "Desktop app");
 		const working = w.page.getByRole("switch", { name: "Keep computer awake while Namzu works" });
 		const battery = w.page.getByRole("switch", { name: "Keep awake on battery power" });
 		await expect(working).toBeChecked();

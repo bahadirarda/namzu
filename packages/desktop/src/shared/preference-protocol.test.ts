@@ -66,11 +66,11 @@ describe('the engine asking for a preference change', () => {
 			expect(readPreferenceRequest(bad)).toBeUndefined()
 	})
 
-	it('lists only preferences that have a Notifications or Agent row in Settings', () => {
+	it('lists only preferences that have a Notifications or Desktop app row in Settings', () => {
 		for (const key of AGENT_CHANGEABLE_PREFERENCES) {
 			const row = SETTINGS_CATALOGUE.find((entry) => entry.key === key)
 			expect(row, key).toBeDefined()
-			expect(['notifications', 'agent'], key).toContain(row?.section)
+			expect(['notifications', 'desktop'], key).toContain(row?.section)
 		}
 	})
 

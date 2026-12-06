@@ -295,7 +295,7 @@ and are never listed or deleted here; `/memory show` still prints them with
 their paths. A note that begins with the word `delete` is saved with
 `/memory add delete ...`.
 
-Desktop shows the same list: Settings, Agent, Memory, **Your memory**, Manage (see
+Desktop shows the same list: Settings, Your Namzu, Memory, **Namzu’s memory**, Manage (see
 [Rows over files, not keys](desktop-settings.md#rows-over-files-not-keys)). It adds editing a
 memory's title and text, refused with a sentence when the memory changed since it was opened, and a delete that
 asks first.
@@ -436,7 +436,7 @@ marker.
 
 `memory.fromConversations` (default `true`) is the switch for everything above. Set it
 to `false` in your own config, or turn off **Generate memory from conversations**
-under Settings, Agent, Memory, and a turn's claims are neither promoted when the turn
+under Settings, Your Namzu, Memory, and a turn's claims are neither promoted when the turn
 ends nor at compaction, and `compaction.consolidate` writes no turn record. What you
 save yourself (`save_memory` on your request, `/memory add`, `--user add`, the Desktop
 editor), recall and every memory already saved are unchanged. The key is read when a

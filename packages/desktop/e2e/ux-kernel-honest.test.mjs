@@ -116,7 +116,7 @@ flow(
 		await expect(engineFact).toContainText(BUNDLED_ENGINE);
 		await expect(engineFact).toContainText(NEWER(NEWER_ENGINE));
 
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(row(w)).toContainText("A newer version is available", { timeout: T });
 		await expect(row(w)).toContainText(
 			`Bundled with this app: ${BUNDLED_CLI}. The newest known is ${NEWER_CLI}. It arrives with an update of this app.`,
@@ -144,7 +144,7 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await checked(w);
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(row(w)).toContainText("Up to date", { timeout: T });
 		await openSettings(w, "About");
 		await expect(about(w).getByText(BUNDLED_CLI, { exact: true }).first()).toBeVisible();
@@ -182,7 +182,7 @@ flow(
 		await openSettings(w, "About");
 		await expect(about(w).getByText(BUNDLED_ENGINE, { exact: true })).toBeVisible({ timeout: T });
 		await expect(about(w)).not.toContainText("A newer one exists");
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(row(w)).toContainText("Up to date", { timeout: T });
 	},
 );

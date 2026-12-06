@@ -1,7 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { KeyboardIcon } from 'lucide-react'
 import {
-	Activity,
 	Bell,
 	Bot,
 	Gauge,
@@ -9,7 +8,6 @@ import {
 	Monitor,
 	ShieldCheck,
 	SquareTerminal,
-	Volume2,
 	Wrench,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
@@ -47,13 +45,18 @@ import { DICTATION_CHOICES } from '../shared/shortcuts.js'
 import type { UpdateInfo, UpdateState } from '../shared/update-protocol.js'
 import { AppSwitch } from './app-switch.js'
 import { CodePreview } from './code-preview.js'
-import { OWN_ROW_CONFIG_PATHS, configSearchEntries } from './config-settings-model.js'
-import { ConfigSettingsGroup } from './config-settings-section.js'
+import {
+	CONFIG_GROUP_SECTIONS,
+	OWN_ROW_CONFIG_PATHS,
+	configSearchEntries,
+} from './config-settings-model.js'
+import { ConfigSettingsGroup, type PageRows } from './config-settings-section.js'
 import { ConnectedBrowsersRow } from './connected-browsers.js'
 import { copyPlainText } from './copy-button.js'
 import { engineSourceText, engineStatusText, plainVersion } from './engine-delivery-model.js'
 import { EngineUpdateRows, type EngineUpdateTarget } from './engine-updates-section.js'
 import { ExtensionsSection } from './extensions-section.js'
+import { useExtensionsSnapshot } from './extensions-store.js'
 import { FontChoice } from './font-choice.js'
 import { HooksRows } from './hooks-section.js'
 import {
@@ -130,22 +133,19 @@ import { useUserMcpServers } from './use-user-mcp-servers.js'
 import './settings-page.css'
 
 const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
-	general: SettingsIcon,
 	models: KeyRound as IconComponent,
 	usage: Gauge as IconComponent,
-	agent: Bot as IconComponent,
-	tools: Wrench as IconComponent,
+	general: SettingsIcon,
+	appearance: SunIcon,
+	'your-namzu': Bot as IconComponent,
+	capabilities: Wrench as IconComponent,
+	notifications: Bell as IconComponent,
+	privacy: ShieldCheck as IconComponent,
 	extensions: PuzzleIcon,
 	projects: FoldersIcon,
-	appearance: SunIcon,
-	notifications: Bell as IconComponent,
 	terminal: SquareTerminal as IconComponent,
-	desktop: Monitor as IconComponent,
 	keyboard: KeyboardIcon as IconComponent,
-	privacy: ShieldCheck as IconComponent,
-	telemetry: Activity as IconComponent,
-	updates: DownloadIcon,
-	speech: Volume2 as IconComponent,
+	desktop: Monitor as IconComponent,
 	about: InfoIcon,
 }
 
@@ -369,6 +369,8 @@ function SettingsContent(
 	const { section, focusId, search } = props
 	const { query, results, shells, config, hasAppUpdater, os } = search
 	const searching = query.trim().length > 0
+	// An extension's own screen names the extension; the list under Extensions has the page's header.
+	const openExtension = useExtensionsSnapshot().selected !== undefined && section === 'extensions'
 	const page = useRef<HTMLElement>(null)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new target or section is the trigger.
 	useEffect(() => {
@@ -442,9 +444,9 @@ function SettingsContent(
 			tabIndex={-1}
 		>
 			<div className="settings-page-content">
-				{/* The Extensions section draws its own header: it carries Add from file, and an extension's
-				    screen names the extension. */}
-				{(searching || section !== 'extensions') && (
+				{/* An open extension's screen draws its own header: it names the extension. The list under
+				    Extensions has this one. */}
+				{(searching || !openExtension) && (
 					<header className="settings-page-header">
 						<div>
 							<h1>{searching ? 'Search results' : SETTINGS_SECTION_TITLES[section]}</h1>
@@ -487,6 +489,7 @@ function SettingsContent(
 										<span className="settings-result-label">{entry.label}</span>
 										<span className="settings-result-section">
 											{SETTINGS_SECTION_TITLES[entry.section]}
+											{entry.heading ? ` › ${entry.heading}` : ''}
 										</span>
 										<span className="settings-result-description">{entry.description}</span>
 									</button>
@@ -621,17 +624,7 @@ function SettingsDialogLayout({
  * The sections that draw the engine's own rows under the app's. A section the engine files a row
  * under but that is missing here shows nothing: the row exists and no one can reach it.
  */
-export const ENGINE_ROW_SECTIONS: readonly SettingsSection[] = [
-	'general',
-	'models',
-	'agent',
-	'tools',
-	'projects',
-	'appearance',
-	'terminal',
-	'telemetry',
-	'updates',
-]
+export const ENGINE_ROW_SECTIONS: readonly SettingsSection[] = CONFIG_GROUP_SECTIONS
 
 interface SectionProps extends SettingsPageProps {
 	shells: ShellChoice[] | null | undefined
@@ -644,69 +637,184 @@ interface SectionProps extends SettingsPageProps {
 function SectionBody(props: SectionProps) {
 	return (
 		<div className="settings-section" data-section={props.section}>
-			{props.section === 'general' && <GeneralSection {...props} />}
-			{props.section === 'models' && (
-				<>
-					<NewConversationModelSetting
-						settings={props.settings}
-						target={props.modelSettingsTarget}
-					/>
-					<ModelsContainer />
-				</>
-			)}
-			{props.section === 'tools' && (
-				<>
-					<h2 className="settings-section-title">Tool servers and hooks</h2>
-					<McpServersContainer {...props} />
-					<HooksContainer {...props} />
-				</>
-			)}
-			{props.section === 'usage' && <UsageSection control={props.usage} />}
-			{props.section === 'extensions' && (
-				<ExtensionsSection api={typeof window === 'undefined' ? undefined : window.namzu} />
-			)}
-			{props.section === 'projects' && <ProjectsSection {...props} />}
-			{props.section === 'appearance' && <AppearanceSection {...props} />}
-			{props.section === 'notifications' && <NotificationsSection {...props} />}
-			{props.section === 'updates' && <UpdatesSection {...props} />}
-			{props.section === 'desktop' && <DesktopSection {...props} />}
-			{props.section === 'privacy' && <PrivacySection {...props} />}
-			{props.section === 'keyboard' && <CommandShortcutsSection settings={props.settings} />}
-			{props.section === 'terminal' && <TerminalSettings {...props} />}
-			{props.section === 'agent' && <AgentRows {...props} />}
-			{props.section !== 'agent' && ENGINE_ROW_SECTIONS.includes(props.section) && (
+			<SectionRows {...props} />
+		</div>
+	)
+}
+
+/**
+ * One page: the app's own rows and the engine's, under the headings `settings-placement.ts` gives
+ * the page. A page whose rows are mostly the app's own (Appearance, About) draws them in blocks;
+ * the engine's rows join the heading they are placed under.
+ */
+function SectionRows(props: SectionProps) {
+	const { section, config } = props
+	const rows = (blocks: readonly PageRows[], omit?: readonly string[]) => (
+		<ConfigSettingsGroup section={section} config={config} blocks={blocks} omit={omit} />
+	)
+	switch (section) {
+		case 'models':
+			return rows([
+				{ heading: 'Your models', hideHeading: true, before: <ModelsContainer /> },
+				{
+					heading: 'Choosing a model',
+					before: (
+						<NewConversationModelSetting
+							settings={props.settings}
+							target={props.modelSettingsTarget}
+						/>
+					),
+				},
+			])
+		case 'usage':
+			return rows([
+				{
+					heading: 'Your usage limits',
+					hideHeading: true,
+					before: <UsageSection control={props.usage} />,
+				},
+			])
+		case 'general':
+			return rows([
+				{ heading: 'When Namzu starts', hideHeading: true, before: <GeneralSection {...props} /> },
+			])
+		case 'appearance':
+			return rows([
+				{ heading: 'Theme and fonts', hideHeading: true, before: <ThemeAndFontRows {...props} /> },
+				{ heading: 'Conversation', before: <ConversationLookRows {...props} /> },
+				{ heading: 'Code', before: <CodeLookRows {...props} /> },
+				{ heading: 'Accessibility', before: <AccessibilityRows {...props} /> },
+				{ heading: 'Popups', before: <PopupRows {...props} /> },
+			])
+		case 'your-namzu':
+			return <YourNamzuRows {...props} />
+		case 'capabilities':
+			return rows([{ heading: 'Web and browser', after: <BuiltInBrowserRows {...props} /> }])
+		case 'notifications':
+			return rows([{ heading: 'Where Namzu works', before: <NotificationsSection {...props} /> }])
+		case 'privacy':
+			return rows([
+				{ heading: 'Privacy controls', hideHeading: true, before: <PrivacySection {...props} /> },
+			])
+		case 'extensions':
+			return <ExtensionsPage {...props} />
+		case 'projects':
+			return rows(
+				[{ heading: 'Your projects', before: <ProjectsSection {...props} /> }],
+				OWN_ROW_CONFIG_PATHS,
+			)
+		case 'terminal':
+			return rows([
+				{
+					heading: 'Terminal tab',
+					...(props.shells === null ? {} : { before: <TerminalSettings {...props} /> }),
+				},
+			])
+		case 'keyboard':
+			return rows([
+				{
+					heading: 'Command shortcuts',
+					hideHeading: true,
+					before: <CommandShortcutsSection settings={props.settings} />,
+				},
+				{ heading: 'Global shortcuts', before: <GlobalShortcutRows {...props} /> },
+			])
+		case 'desktop':
+			return rows([
+				...(props.os?.loginItem
+					? [{ heading: 'Startup', before: <StartupRows {...props} /> }]
+					: []),
+				{ heading: 'Keep awake', before: <KeepAwakeRows {...props} /> },
+				{ heading: 'Voice', before: <SpeechSection {...props} /> },
+				{ heading: 'System', before: <SystemRows {...props} /> },
+				{ heading: 'Updates', before: <UpdatesRows {...props} /> },
+				{ heading: 'Namzu engine', before: <NamzuEngineRows {...props} /> },
+				{ heading: 'Storage', before: <StorageRow /> },
+			])
+		case 'about':
+			return rows([
+				{ heading: 'About Namzu', hideHeading: true, before: <AboutSection {...props} /> },
+			])
+	}
+}
+
+/** Your Namzu: what Namzu knows about you, how it replies and what it learns. */
+function YourNamzuRows(props: SectionProps) {
+	const { engineTarget, projects } = props
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const projectId = engineTarget?.projectId
+	const [open, setOpen] = useState(false)
+	const instructions = useStandingInstructions(bridge)
+	const memory = useSavedMemories(bridge, projectId, open)
+	const common = {
+		instructions,
+		memory: { ...memory, open, setOpen },
+		hasProject: projectId !== undefined,
+		projectName: projects.find((project) => project.id === projectId)?.name,
+	}
+	return (
+		<ConfigSettingsGroup
+			section="your-namzu"
+			config={props.config}
+			blocks={[
+				...(instructions.supported
+					? [
+							{
+								heading: 'Instructions',
+								hideHeading: true,
+								before: <MemoryRows {...common} only="instructions" />,
+							},
+						]
+					: []),
+				...(memory.supported
+					? [{ heading: 'Memory', before: <MemoryRows {...common} only="memory" /> }]
+					: []),
+			]}
+		/>
+	)
+}
+
+/**
+ * Extensions: what you plug in. The programs added from a file keep their own header and screens;
+ * while one of them is open its screen is the whole page.
+ */
+function ExtensionsPage(props: SectionProps) {
+	const snap = useExtensionsSnapshot()
+	const blocks: PageRows[] = [
+		{ heading: 'Tool servers', before: <McpServersContainer {...props} /> },
+		{
+			heading: 'Plugins',
+			before: (
+				<CatalogueRow id="extensions-manage">
+					<Button
+						variant="outline"
+						size="sm"
+						aria-label={`Manage ${labelOf('extensions-manage').toLowerCase()}`}
+						disabled={!props.onOpenPlugins}
+						onClick={() => props.onOpenPlugins?.()}
+					>
+						Manage
+					</Button>
+				</CatalogueRow>
+			),
+		},
+		{ heading: 'Hooks', before: <HooksContainer {...props} /> },
+	]
+	return (
+		<>
+			{snap.selected === undefined && (
 				<ConfigSettingsGroup
-					section={props.section}
+					section="extensions"
 					config={props.config}
-					omit={props.section === 'tools' ? OWN_ROW_CONFIG_PATHS : undefined}
-					after={
-						props.section === 'tools'
-							? {
-									heading: 'Browser',
-									title: 'Built-in browser',
-									rows: <BuiltInBrowserRows {...props} />,
-								}
-							: undefined
-					}
-					fallbackHeading={
-						props.section === 'terminal'
-							? 'Terminal app'
-							: props.section === 'updates'
-								? 'Command line'
-								: undefined
-					}
-					heading={
-						props.section === 'general' ||
-						props.section === 'models' ||
-						props.section === 'projects'
-							? 'Namzu settings'
-							: undefined
-					}
+					omit={OWN_ROW_CONFIG_PATHS}
+					blocks={blocks}
 				/>
 			)}
-			{props.section === 'speech' && <SpeechSection {...props} />}
-			{props.section === 'about' && <AboutSection {...props} />}
-		</div>
+			<ExtensionsSection
+				api={typeof window === 'undefined' ? undefined : window.namzu}
+				embedded={snap.selected === undefined}
+			/>
+		</>
 	)
 }
 
@@ -777,16 +885,6 @@ function BuiltInBrowserRows({ settings }: SectionProps) {
 					onChange={(value) => void settings.change({ openLinksInBrowser: value })}
 				/>
 			</CatalogueRow>
-			<CatalogueRow id="always-use-bundled-node">
-				<AppSwitch
-					settings={settings}
-					settingKey="alwaysUseBundledNode"
-					label={labelOf('always-use-bundled-node')}
-					checked={saved?.alwaysUseBundledNode ?? false}
-					disabled={!saved}
-					onChange={(value) => void settings.change({ alwaysUseBundledNode: value })}
-				/>
-			</CatalogueRow>
 			<ConnectedBrowsersRow bridge={bridge} />
 		</>
 	)
@@ -815,42 +913,6 @@ function HooksContainer({ engineTarget, projects, config }: SectionProps) {
 			hooks={hooks}
 			config={config}
 			projectName={projects.find((project) => project.id === projectId)?.name}
-		/>
-	)
-}
-
-/** Agent: the engine's rows, with the app's own sleep rows and the memory rows drawn under their headings. */
-function AgentRows(props: SectionProps) {
-	const { engineTarget, projects, config } = props
-	const bridge = typeof window === 'undefined' ? undefined : window.namzu
-	const projectId = engineTarget?.projectId
-	const [open, setOpen] = useState(false)
-	const instructions = useStandingInstructions(bridge)
-	const memory = useSavedMemories(bridge, projectId, open)
-	// The Memory heading is drawn only when there is a row to put under it.
-	const memoryRows = instructions.supported || memory.supported
-	return (
-		<ConfigSettingsGroup
-			section="agent"
-			config={config}
-			lead={[
-				{ heading: 'While Namzu works', rows: <AgentSleepRows {...props} /> },
-				...(memoryRows
-					? [
-							{
-								heading: 'Memory',
-								rows: (
-									<MemoryRows
-										instructions={instructions}
-										memory={{ ...memory, open, setOpen }}
-										hasProject={projectId !== undefined}
-										projectName={projects.find((project) => project.id === projectId)?.name}
-									/>
-								),
-							},
-						]
-					: []),
-			]}
 		/>
 	)
 }
@@ -996,7 +1058,6 @@ export function NotificationsSection({ settings }: { settings: DesktopSettingsCo
 	)
 	return (
 		<>
-			<h2 className="settings-section-title">On this computer</h2>
 			<CatalogueRow id="attention-signals">
 				<AppSwitch
 					settings={settings}
@@ -1115,11 +1176,9 @@ export function SecondsInput({
 export function TerminalSettings({
 	settings,
 	shells,
-	onSection,
 }: {
 	settings: DesktopSettingsControls
 	shells: ShellChoice[] | null | undefined
-	onSection?: SettingsPageProps['onSection']
 }) {
 	const group = useId()
 	if (shells === null) return null
@@ -1127,7 +1186,6 @@ export function TerminalSettings({
 	const choices = shells ?? []
 	return (
 		<>
-			<h2 className="settings-section-title">Terminal tabs</h2>
 			{choices.length > 1 && (
 				<CatalogueRow id="terminal-shell" stacked>
 					<fieldset className="settings-choices" disabled={!settings.settings}>
@@ -1170,17 +1228,6 @@ export function TerminalSettings({
 					onChange={(value) => void settings.change({ restoreTerminals: value })}
 				/>
 			</CatalogueRow>
-			{onSection && (
-				<CatalogueRow id="terminal-code-link">
-					<button
-						type="button"
-						className="settings-row-button"
-						onClick={() => onSection('appearance', 'code-theme-light')}
-					>
-						Open Appearance
-					</button>
-				</CatalogueRow>
-			)}
 		</>
 	)
 }
@@ -1256,26 +1303,11 @@ function RowLine({ children }: { children: ReactNode }) {
 	)
 }
 
-/** How the app itself runs on this computer, as against what happens inside a conversation. */
-export function DesktopSection({
-	settings,
-	os,
-	onOpenPlugins,
-}: Pick<SectionProps, 'settings' | 'os' | 'onOpenPlugins'>) {
+/** Startup: whether the app opens when you sign in to the computer. */
+export function StartupRows({ settings, os }: Pick<SectionProps, 'settings' | 'os'>) {
 	const saved = settings.settings
-	const off = !saved
 	return (
 		<>
-			<CatalogueRow id="hardware-acceleration">
-				<AppSwitch
-					settings={settings}
-					settingKey="hardwareAcceleration"
-					label={labelOf('hardware-acceleration')}
-					checked={saved?.hardwareAcceleration ?? true}
-					disabled={off}
-					onChange={(value) => void settings.change({ hardwareAcceleration: value })}
-				/>
-			</CatalogueRow>
 			{os?.loginItem && (
 				<CatalogueRow
 					id="run-on-startup"
@@ -1286,11 +1318,21 @@ export function DesktopSection({
 						settingKey="runOnStartup"
 						label={labelOf('run-on-startup')}
 						checked={os.loginItem.enabled}
-						disabled={off}
+						disabled={!saved}
 						onChange={(value) => void settings.change({ runOnStartup: value })}
 					/>
 				</CatalogueRow>
 			)}
+		</>
+	)
+}
+
+/** The keys that work from any program: Quick Entry, dictation and voice. */
+export function GlobalShortcutRows({ settings, os }: Pick<SectionProps, 'settings' | 'os'>) {
+	const saved = settings.settings
+	const off = !saved
+	return (
+		<>
 			<CatalogueRow
 				id="quick-entry-shortcut"
 				below={
@@ -1343,6 +1385,26 @@ export function DesktopSection({
 					onChange={(value) => void settings.change({ voiceShortcut: value })}
 				/>
 			</CatalogueRow>
+		</>
+	)
+}
+
+/** How this app sits on the computer: the graphics card, the tray and how long conversations draw. */
+export function SystemRows({ settings, os }: Pick<SectionProps, 'settings' | 'os'>) {
+	const saved = settings.settings
+	const off = !saved
+	return (
+		<>
+			<CatalogueRow id="hardware-acceleration">
+				<AppSwitch
+					settings={settings}
+					settingKey="hardwareAcceleration"
+					label={labelOf('hardware-acceleration')}
+					checked={saved?.hardwareAcceleration ?? true}
+					disabled={off}
+					onChange={(value) => void settings.change({ hardwareAcceleration: value })}
+				/>
+			</CatalogueRow>
 			{os && (
 				<CatalogueRow
 					id="system-tray"
@@ -1361,43 +1423,72 @@ export function DesktopSection({
 					/>
 				</CatalogueRow>
 			)}
+			<CatalogueRow id="virtualize-conversations">
+				<AppSwitch
+					settings={settings}
+					settingKey="virtualizeConversations"
+					label={labelOf('virtualize-conversations')}
+					checked={saved?.virtualizeConversations ?? true}
+					disabled={off}
+					onChange={(value) => void settings.change({ virtualizeConversations: value })}
+				/>
+			</CatalogueRow>
+		</>
+	)
+}
+
+/** Whether downloads wait for a connection that is not metered; drawn only where the system says. */
+export function MeteredRow({ settings, os }: Pick<SectionProps, 'settings' | 'os'>) {
+	if (!os?.metered) return null
+	return (
+		<CatalogueRow id="pause-on-metered" below={<RowLine>{meteredLine(os.metered.state)}</RowLine>}>
+			<AppSwitch
+				settings={settings}
+				settingKey="pauseOnMetered"
+				label={labelOf('pause-on-metered')}
+				checked={settings.settings?.pauseOnMetered ?? true}
+				disabled={!settings.settings}
+				onChange={(value) => void settings.change({ pauseOnMetered: value })}
+			/>
+		</CatalogueRow>
+	)
+}
+
+/** Keep awake: while the app is open, and while a conversation works (on battery too). */
+export function KeepAwakeRows({ settings }: Pick<SectionProps, 'settings'>) {
+	const saved = settings.settings
+	return (
+		<>
 			<CatalogueRow id="keep-awake">
 				<AppSwitch
 					settings={settings}
 					settingKey="keepAwakeAppOpen"
 					label={labelOf('keep-awake')}
 					checked={saved?.keepAwakeAppOpen ?? false}
-					disabled={off}
+					disabled={!saved}
 					onChange={(value) => void settings.change({ keepAwakeAppOpen: value })}
 				/>
 			</CatalogueRow>
-			{os?.metered && (
-				<CatalogueRow
-					id="pause-on-metered"
-					below={<RowLine>{meteredLine(os.metered.state)}</RowLine>}
-				>
-					<AppSwitch
-						settings={settings}
-						settingKey="pauseOnMetered"
-						label={labelOf('pause-on-metered')}
-						checked={saved?.pauseOnMetered ?? true}
-						disabled={off}
-						onChange={(value) => void settings.change({ pauseOnMetered: value })}
-					/>
-				</CatalogueRow>
-			)}
-			<StorageRow />
-			<TrustedFoldersRow />
-			<CatalogueRow id="extensions-manage">
-				<Button
-					variant="outline"
-					size="sm"
-					aria-label={`Manage ${labelOf('extensions-manage').toLowerCase()}`}
-					disabled={!onOpenPlugins}
-					onClick={() => onOpenPlugins?.()}
-				>
-					Manage
-				</Button>
+			<AgentSleepRows settings={settings} />
+		</>
+	)
+}
+
+/** The engine this app runs: where it came from, whether it stays current, and the Node it starts with. */
+function NamzuEngineRows({ settings, now }: Pick<SectionProps, 'settings' | 'now'>) {
+	const saved = settings.settings
+	return (
+		<>
+			<EngineDeliveryRows settings={settings} now={now} />
+			<CatalogueRow id="always-use-bundled-node">
+				<AppSwitch
+					settings={settings}
+					settingKey="alwaysUseBundledNode"
+					label={labelOf('always-use-bundled-node')}
+					checked={saved?.alwaysUseBundledNode ?? false}
+					disabled={!saved}
+					onChange={(value) => void settings.change({ alwaysUseBundledNode: value })}
+				/>
 			</CatalogueRow>
 		</>
 	)
@@ -1459,8 +1550,8 @@ function TrustedFoldersContainer({ bridge }: { bridge: DesktopApi | undefined })
 }
 
 /**
- * Staying awake while a conversation works lives with the agent, not with the app: it follows the
- * work, and the app's own "keep computer awake" (Desktop app) follows the window being open.
+ * Staying awake while a conversation works: it follows the work, and "keep computer awake" above it
+ * follows the window being open. Both sit under Keep awake in Desktop app.
  */
 export function AgentSleepRows({ settings }: Pick<SectionProps, 'settings'>) {
 	const saved = settings.settings
@@ -1508,7 +1599,6 @@ function ProjectsSection({
 					}
 				/>
 			)}
-			<h2 className="settings-section-title">Your projects</h2>
 			<CatalogueRow id="retrust">
 				<div ref={switchRow}>
 					<AppSwitch
@@ -1566,6 +1656,7 @@ function ProjectsSection({
 					</ul>
 				)}
 			</div>
+			<TrustedFoldersRow />
 		</>
 	)
 }
@@ -1598,10 +1689,9 @@ const TEXT_SIZE_CHOICES = catalogueChoices<TranscriptTextSize>('transcript-text-
 const WIDTH_CHOICES = catalogueChoices<TranscriptWidth>('transcript-width')
 const MOTION_CHOICES = catalogueChoices<MotionChoice>('motion')
 
-function AppearanceSection({ appearance, onAppearanceChange, settings }: SettingsPageProps) {
+export function ThemeAndFontRows({ appearance, onAppearanceChange, settings }: SettingsPageProps) {
 	const [interfaceFont, setInterfaceFont] = useInterfaceFont()
 	const saved = settings.settings
-	const ready = saved !== undefined
 	return (
 		<>
 			<CatalogueRow id="theme">
@@ -1642,6 +1732,15 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 					onChange={(value) => void settings.change({ responseFont: value })}
 				/>
 			</CatalogueRow>
+		</>
+	)
+}
+
+export function ConversationLookRows({ settings }: SettingsPageProps) {
+	const saved = settings.settings
+	const ready = saved !== undefined
+	return (
+		<>
 			<CatalogueRow id="transcript-text-size">
 				<SegmentedControl
 					label={labelOf('transcript-text-size')}
@@ -1660,15 +1759,6 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 					onChange={(value) => void settings.change({ transcriptWidth: value })}
 				/>
 			</CatalogueRow>
-			<CatalogueRow id="motion">
-				<SegmentedControl
-					label={labelOf('motion')}
-					value={saved?.motion ?? 'system'}
-					options={MOTION_CHOICES}
-					disabled={!ready}
-					onChange={(value) => void settings.change({ motion: value })}
-				/>
-			</CatalogueRow>
 			<CatalogueRow id="conversation-tabs">
 				<AppSwitch
 					settings={settings}
@@ -1679,7 +1769,33 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 					onChange={(value) => void settings.change({ showConversationTabs: value })}
 				/>
 			</CatalogueRow>
-			<h2 className="settings-section-title">Code</h2>
+		</>
+	)
+}
+
+export function AccessibilityRows({ settings }: SettingsPageProps) {
+	const saved = settings.settings
+	const ready = saved !== undefined
+	return (
+		<>
+			<CatalogueRow id="motion">
+				<SegmentedControl
+					label={labelOf('motion')}
+					value={saved?.motion ?? 'system'}
+					options={MOTION_CHOICES}
+					disabled={!ready}
+					onChange={(value) => void settings.change({ motion: value })}
+				/>
+			</CatalogueRow>
+		</>
+	)
+}
+
+export function CodeLookRows({ settings }: SettingsPageProps) {
+	const saved = settings.settings
+	const ready = saved !== undefined
+	return (
+		<>
 			<CatalogueRow
 				id="code-theme-light"
 				below={<CodePreview mode="light" value={saved?.lightCodeTheme ?? 'default'} />}
@@ -1735,7 +1851,15 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 					))}
 				</SelectControl>
 			</CatalogueRow>
-			<h2 className="settings-section-title">Accessibility</h2>
+		</>
+	)
+}
+
+export function PopupRows({ settings }: SettingsPageProps) {
+	const saved = settings.settings
+	const ready = saved !== undefined
+	return (
+		<>
 			<CatalogueRow id="auto-dismiss-popups">
 				<AppSwitch
 					settings={settings}
@@ -1746,26 +1870,17 @@ function AppearanceSection({ appearance, onAppearanceChange, settings }: Setting
 					onChange={(value) => void settings.change({ autoDismissPopups: value })}
 				/>
 			</CatalogueRow>
-			<CatalogueRow id="virtualize-conversations">
-				<AppSwitch
-					settings={settings}
-					settingKey="virtualizeConversations"
-					label={labelOf('virtualize-conversations')}
-					checked={saved?.virtualizeConversations ?? true}
-					disabled={!ready}
-					onChange={(value) => void settings.change({ virtualizeConversations: value })}
-				/>
-			</CatalogueRow>
 		</>
 	)
 }
 
-function UpdatesSection({
+function UpdatesRows({
 	update,
 	settings,
 	now: renderedAt,
 	engineTarget,
 	hasAppUpdater,
+	os,
 }: SectionProps) {
 	const engines = useEngineUpdates()
 	// The page's own clock, so "Last checked" moves while the section stays open.
@@ -1792,7 +1907,6 @@ function UpdatesSection({
 	}
 	return (
 		<>
-			<h2 className="settings-section-title">Namzu Desktop</h2>
 			<Row
 				id="version"
 				label={labelOf('version')}
@@ -1836,8 +1950,8 @@ function UpdatesSection({
 					/>
 				</CatalogueRow>
 			)}
+			<MeteredRow settings={settings} os={os} />
 			<EngineUpdateRows target={engineTarget} />
-			<EngineDeliveryRows settings={settings} now={now} />
 		</>
 	)
 }

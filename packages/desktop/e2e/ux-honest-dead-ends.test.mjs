@@ -289,7 +289,7 @@ flow(
 		await openProject(w);
 		const open = async () => {
 			await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-			await w.page.getByRole("button", { name: "Tools", exact: true }).click();
+			await w.page.getByRole("button", { name: "Extensions", exact: true }).click();
 		};
 		await open();
 		const list = w.page.getByRole("list", { name: "Tool server list" });

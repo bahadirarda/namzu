@@ -116,8 +116,8 @@ flow("About names the engine plainly and lists data folders with a way to copy t
 
 flow("Speech says one thing about the voice and its size in plain megabytes", {}, async (w) => {
 	await openProject(w);
-	await openSettings(w, "Speech");
-	await expect(w.page.locator(".settings-page-header p")).toHaveText(/replies read aloud/);
+	await openSettings(w, "Desktop app");
+	await expect(w.page.locator(".settings-page-header p")).toHaveText(/stays awake, speaks and updates/);
 	await expect(content(w)).not.toContainText("MiB");
 	await shootAll(w, "settings-speech");
 });
