@@ -61,7 +61,7 @@ connector** and, in Settings, **Add a program from a file**; entries the engine 
 
 ## The page
 
-The title is set in the document face at 28 px; the column is 960 px at most. Sections, each
+The title is set in the document face at 28 px with a **⋯** menu (*Refresh*, *Add marketplace*) at the far end of the same line; the column is 960 px at most, left-aligned with 14 px at the sides. The toolbar is one row: the search takes the free width, then the chips as one rounded segmented control (the selected one filled), the filter button and **Add ▾** (no plus sign). A row is a 32 px tile, the name, and under it the badge, a dot and the source line; a section after the first has a muted heading. Sections, each
 limited to six items with **Show all →** (it opens that section alone, with **← Back to plugins**):
 
 - **Your plugins**: plugins and programs first, then skills, then connectors, each by name. With none, *Add your first plugins.* with **Add marketplace** and **Upload plugin** (or **Choose a space** when no trusted project is open).

@@ -9,12 +9,12 @@ import {
 	Tile,
 } from './customize-parts.js'
 import {
+	ArrowRightIcon,
 	ChevronDownIcon,
 	ChevronRightIcon,
 	FileIcon,
 	FilterIcon,
 	PlugIcon,
-	PlusIcon,
 	PuzzleIcon,
 	SearchIcon,
 	XIcon,
@@ -45,6 +45,16 @@ const BADGE_CHOICES: readonly PluginBadge[] = [
 	'failed',
 	'needs-setup',
 ]
+
+/** The page title with its ⋯ menu at the far end of the same line. */
+export function PluginsPageHead({ title, menu }: { title: string; menu: readonly MenuEntry[] }) {
+	return (
+		<div className="plugins-page-head">
+			<h1 className="customize-title">{title}</h1>
+			{menu.length > 0 && <MoreMenu label="More" items={menu} className="plugins-page-more" />}
+		</div>
+	)
+}
 
 export function PluginsToolbar({
 	query,
@@ -126,7 +136,6 @@ export function PluginsToolbar({
 			{add && add.items.length > 0 && (
 				<Menu.Root>
 					<Menu.Trigger render={<button type="button" className="customize-add" />}>
-						<PlusIcon aria-hidden="true" />
 						Add
 						<ChevronDownIcon aria-hidden="true" />
 					</Menu.Trigger>
@@ -160,6 +169,15 @@ export function PluginItem({
 }) {
 	const [open, setOpen] = useState(false)
 	const line = includedLine(row)
+	const rowBadge = row.status ? (
+		<Chip>{row.status}</Chip>
+	) : (
+		row.badge && (
+			<Chip tone={row.badge === 'disabled' ? 'off' : undefined} title={row.note}>
+				{BADGE_WORDS[row.badge]}
+			</Chip>
+		)
+	)
 	return (
 		<li className="plugins-item" data-off={!row.enabled || undefined} data-kind={row.kind}>
 			<div className="plugins-item-head">
@@ -175,17 +193,11 @@ export function PluginItem({
 							<span className="customize-name" title={row.name}>
 								{row.name}
 							</span>
-							{row.status ? (
-								<Chip>{row.status}</Chip>
-							) : (
-								row.badge && (
-									<Chip tone={row.badge === 'disabled' ? 'off' : undefined} title={row.note}>
-										{BADGE_WORDS[row.badge]}
-									</Chip>
-								)
-							)}
 						</span>
-						<span className="customize-row-sub">{rowSubtitle(row)}</span>
+						<span className="customize-row-sub">
+							{rowBadge && <span className="plugins-item-badge">{rowBadge}</span>}
+							<span className="plugins-item-source">{rowSubtitle(row)}</span>
+						</span>
 					</span>
 				</button>
 				{onUpdate && row.badge === 'update-available' && (
@@ -325,7 +337,7 @@ export function PluginsSection({
 				{onShowAll && count > 0 && (
 					<button type="button" className="plugins-show-all" onClick={onShowAll}>
 						Show all
-						<span aria-hidden="true"> →</span>
+						<ArrowRightIcon aria-hidden="true" />
 					</button>
 				)}
 			</div>
