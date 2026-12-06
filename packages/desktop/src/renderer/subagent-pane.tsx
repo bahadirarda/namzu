@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useState } from 'react'
 import { restoreHistoryWork } from '../shared/history-work.js'
 import { emptyThread } from '../shared/projection.js'
 import type { AgentTranscriptPage } from '../shared/protocol.js'
 import { CompactComposer } from './compact-composer.js'
 import { ChevronDownIcon, ChevronLeftIcon, Maximize2Icon, XIcon } from './icons.js'
 import { Message, MessageContent } from './message.js'
-import { composerState, footerText, stoppedLabel } from './subagent-pane-model.js'
+import {
+	composerState,
+	footerText,
+	linesHolding,
+	steady,
+	stoppedLabel,
+} from './subagent-pane-model.js'
 import { Transcript } from './transcript.js'
 import { Button } from './ui/button.js'
 
@@ -45,7 +51,7 @@ export function SubagentPane({
 	const [pages, setPages] = useState<Map<number, AgentTranscriptPage>>(() => new Map())
 	const [error, setError] = useState(false)
 	const [cursor, setCursor] = useState(0)
-	const [queued, setQueued] = useState<string[]>([])
+	const [queued, setQueued] = useState<{ text: string; seen: number }[]>([])
 	const [clock, setClock] = useState(() => now())
 	const [refreshKey, setRefreshKey] = useState(0)
 	const first = pages.get(0)
@@ -58,13 +64,22 @@ export function SubagentPane({
 		let timer: ReturnType<typeof setTimeout> | undefined
 		const refresh = async () => {
 			try {
-				const page = await read(cursor)
+				// The first page carries the totals and whether the agent works, so it is read every time,
+				// next to the page the person has scrolled to.
+				const wanted = cursor === 0 ? [0] : [0, cursor]
+				const read_ = await Promise.all(wanted.map((at) => read(at)))
 				if (closed) return
 				setError(false)
-				setPages((old) => new Map(old).set(cursor, page))
+				setPages((old) => {
+					const next = new Map(old)
+					wanted.forEach((at, index) => {
+						const page = read_[index]
+						if (page) next.set(at, steady(old.get(at), page))
+					})
+					return next
+				})
 				// A finished agent is looked at less often: the conversation's own agent may start it again.
-				if (page.nextCursor === undefined)
-					timer = setTimeout(() => void refresh(), page.running ? 1000 : 3000)
+				timer = setTimeout(() => void refresh(), read_[0]?.running ? 1000 : 3000)
 			} catch {
 				if (!closed) setError(true)
 			}
@@ -82,14 +97,15 @@ export function SubagentPane({
 		return () => clearInterval(timer)
 	}, [running, now])
 
-	// A message is confirmed once the agent's own transcript shows it.
+	// A message is confirmed once the agent's own transcript has one more line that holds it than it
+	// had when the message was sent (the task and earlier lines may hold the same words).
 	useEffect(() => {
 		if (queued.length === 0) return
 		const written = [...pages.values()].flatMap((page) =>
 			page.messages.filter((message) => message.role === 'user').map((message) => message.text),
 		)
 		setQueued((old) => {
-			const rest = old.filter((text) => !written.some((line) => line.includes(text)))
+			const rest = old.filter((entry) => linesHolding(written, entry.text) <= entry.seen)
 			return rest.length === old.length ? old : rest
 		})
 	}, [pages, queued.length])
@@ -97,11 +113,17 @@ export function SubagentPane({
 	const submit = useCallback(
 		async (text: string) => {
 			if (!send) return
+			const seen = linesHolding(
+				[...pages.values()].flatMap((page) =>
+					page.messages.filter((message) => message.role === 'user').map((message) => message.text),
+				),
+				text,
+			)
 			await send(text)
-			setQueued((old) => [...old, text])
+			setQueued((old) => [...old, { text, seen }])
 			setRefreshKey((key) => key + 1)
 		},
-		[send],
+		[send, pages],
 	)
 
 	return (
@@ -109,7 +131,7 @@ export function SubagentPane({
 			title={title}
 			pages={pages}
 			error={error}
-			queued={queued}
+			queued={queued.map((entry) => entry.text)}
 			clock={clock}
 			cursor={cursor}
 			setCursor={setCursor}
@@ -125,6 +147,34 @@ export function SubagentPane({
 		/>
 	)
 }
+
+/** The page's reading: two pages with the same held messages and work are drawn once. */
+function samePageReading(
+	a: { page: AgentTranscriptPage; offset: number },
+	b: { page: AgentTranscriptPage; offset: number },
+) {
+	return (
+		a.offset === b.offset &&
+		a.page.messages === b.page.messages &&
+		a.page.work === b.page.work &&
+		a.page.task === b.page.task
+	)
+}
+
+const PageTranscript = memo(function PageTranscript({
+	page,
+	offset,
+}: {
+	page: AgentTranscriptPage
+	offset: number
+}) {
+	return (
+		<Transcript
+			thread={restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)}
+			dateSeparators={false}
+		/>
+	)
+}, samePageReading)
 
 /**
  * The task is the bubble at the top, so the transcript's own copy of it is emptied (an empty message
@@ -273,19 +323,15 @@ export function SubagentPaneView({
 					</p>
 				)}
 				{[...pages].map(([offset, page]) => (
-					<Transcript
-						key={offset}
-						thread={restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)}
-						dateSeparators={false}
-					/>
+					<PageTranscript key={offset} page={page} offset={offset} />
 				))}
 				{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
 					<button type="button" onClick={() => setCursor(last.nextCursor ?? cursor)}>
 						More messages
 					</button>
 				)}
-				{queued.map((text) => (
-					<Message key={text} from="user" className="subagent-pane-queued">
+				{queued.map((text, index) => (
+					<Message key={`${index}:${text}`} from="user" className="subagent-pane-queued">
 						<MessageContent text={text} />
 						<span className="subagent-pane-queued-mark">Queued</span>
 					</Message>

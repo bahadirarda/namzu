@@ -62,3 +62,19 @@ export function stoppedLabel(
 ): string | undefined {
 	return page.stoppedBy === 'user' || page.status === 'cancelled' ? 'Stopped' : undefined
 }
+
+export const linesHolding = (lines: readonly string[], text: string) =>
+	lines.filter((line) => line.includes(text)).length
+
+/** A page that reads the same as the one held keeps the held one's messages and work, so the transcript is not drawn again. */
+export function steady(
+	old: AgentTranscriptPage | undefined,
+	page: AgentTranscriptPage,
+): AgentTranscriptPage {
+	if (
+		!old ||
+		JSON.stringify([old.messages, old.work]) !== JSON.stringify([page.messages, page.work])
+	)
+		return page
+	return { ...page, messages: old.messages, work: old.work }
+}

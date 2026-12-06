@@ -1,11 +1,13 @@
 import { expect, it } from 'vitest'
-import type { LiveAgentActivity } from '../shared/protocol.js'
+import type { AgentTranscriptPage, LiveAgentActivity } from '../shared/protocol.js'
 import {
 	chipText,
 	composerState,
 	footerText,
 	formatDuration,
 	formatTokens,
+	linesHolding,
+	steady,
 	stoppedLabel,
 	workingAgents,
 } from './subagent-pane-model.js'
@@ -64,4 +66,30 @@ it('opens the message box only while the agent works and the engine takes messag
 it('says Stopped for an agent the person stopped', () => {
 	expect(stoppedLabel({ stoppedBy: 'user', status: 'cancelled' })).toBe('Stopped')
 	expect(stoppedLabel({ status: 'completed' })).toBeUndefined()
+})
+
+it('counts the lines that hold a sent message, so the same words in the task do not confirm it', () => {
+	expect(linesHolding(['Summarise the folder', 'ok'], 'the')).toBe(1)
+	expect(linesHolding(['Summarise the folder', 'also the tests'], 'the')).toBe(2)
+})
+
+it('keeps the held messages when a read brings only new totals', () => {
+	const old: AgentTranscriptPage = {
+		messages: [{ role: 'assistant', text: 'a', messageId: 'm1' }],
+		running: true,
+		stats: { toolCalls: 1, tokens: 1, durationMs: 1 },
+	}
+	const same = {
+		...old,
+		messages: [{ ...old.messages[0] }],
+		stats: { toolCalls: 2, tokens: 5, durationMs: 9 },
+	}
+	const kept = steady(old, same as AgentTranscriptPage)
+	expect(kept.messages).toBe(old.messages)
+	expect(kept.stats?.toolCalls).toBe(2)
+	const more = {
+		...same,
+		messages: [...same.messages, { role: 'assistant' as const, text: 'b', messageId: 'm2' }],
+	}
+	expect(steady(old, more).messages).toBe(more.messages)
 })
