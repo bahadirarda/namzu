@@ -299,6 +299,41 @@ try {
 	if ($entry.Count -ne 1) { throw ('expected one per-user uninstall entry named Namzu, found {0}' -f $entry.Count) }
 	Log ('installed to {0}' -f $installDir)
 
+	# The document runtime the installer packs runs on a machine that has nothing else: the installed
+	# interpreter, started with an empty environment (no PATH, no Python of the machine's own), imports
+	# every document library, and a pip install into it is refused with the plain message.
+	$runtimeRoot = Join-Path $installDir 'resources\runtime\python'
+	$runtimePython = Join-Path $runtimeRoot 'python\python.exe'
+	foreach ($need in @($runtimePython, (Join-Path $runtimeRoot 'python\python3.exe'), (Join-Path $runtimeRoot 'runtime.json'), (Join-Path $runtimeRoot 'LICENSES\THIRD-PARTY.txt'))) {
+		if (-not (Test-Path -LiteralPath $need)) { throw ('the install is missing the document runtime file {0}' -f $need) }
+	}
+	function Invoke-RuntimePython([string[]]$Arguments) {
+		$psi = New-Object Diagnostics.ProcessStartInfo
+		$psi.FileName = $runtimePython
+		$psi.Arguments = ($Arguments | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+		$psi.UseShellExecute = $false
+		$psi.RedirectStandardOutput = $true
+		$psi.RedirectStandardError = $true
+		$psi.CreateNoWindow = $true
+		$psi.WorkingDirectory = $env:SystemRoot
+		$psi.EnvironmentVariables.Clear()
+		$psi.EnvironmentVariables['SystemRoot'] = $env:SystemRoot
+		$proc = [Diagnostics.Process]::Start($psi)
+		$outTask = $proc.StandardOutput.ReadToEndAsync()
+		$errTask = $proc.StandardError.ReadToEndAsync()
+		if (-not $proc.WaitForExit(120000)) { try { $proc.Kill() } catch {}; throw 'the packed document runtime did not finish within 120 seconds' }
+		[pscustomobject]@{ Exit = $proc.ExitCode; Out = $outTask.Result.Trim(); Err = $errTask.Result.Trim() }
+	}
+	New-Item -ItemType Directory -Force -Path $Work | Out-Null
+	$importCheck = Join-Path $Work 'runtime-import-check.py'
+	Set-Content -LiteralPath $importCheck -Encoding ASCII -Value "import openpyxl, docx, pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, lxml, PIL, xlsxwriter, numpy, pdf2image, pdfminer; print('ok')"
+	$imports = Invoke-RuntimePython @('-I', '-B', $importCheck)
+	if ($imports.Exit -ne 0 -or $imports.Out -ne 'ok') { throw ('the packed document runtime failed its import check (exit {0}): {1} {2}' -f $imports.Exit, $imports.Out, $imports.Err) }
+	$block = Invoke-RuntimePython @('-m', 'pip', 'install', 'six')
+	if ($block.Exit -ne 1 -or $block.Err -notlike '*The Namzu document libraries are fixed*') { throw ('pip install into the packed document runtime was not refused (exit {0}): {1}' -f $block.Exit, $block.Err) }
+	$receipt.documentRuntime = 'imports ok with an empty environment; pip install refused'
+	Log 'document runtime: every library imports with an empty environment, pip install is refused'
+
 	# The native helper the installer packs answers its handshake. It is asked two things that touch
 	# nothing: hello (its protocol and version) and quit. It is never asked to read or drive the desktop.
 	try {

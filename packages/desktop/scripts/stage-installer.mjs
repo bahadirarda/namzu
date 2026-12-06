@@ -1,13 +1,14 @@
 // Assemble the flat project that electron-builder packages into the Windows installer.
 //
-//   node scripts/stage-installer.mjs <out-dir> [--python-archive <file.tar.gz>]
+//   node scripts/stage-installer.mjs <out-dir> [--runtime-dir <built runtime folder>]
 //                                    [--pal-computer-image <file> [--pal-computer-manifest <file>]]
 //                                    [--target win32-x64]
 //
 // <out-dir> receives: build/ (the app icon), package.json (generated from this package, same version), dist/ (the built
 // desktop), node_modules/ (the main process's runtime dependencies), electron-builder.yml,
 // extra/cli (the CLI and its dependencies as a flat, real-file node_modules: no links, no absolute
-// paths), extra/python (a standalone CPython with venv and pip, for local speech) and
+// paths), extra/runtime/python (the document runtime: CPython 3.12 with the document libraries, which
+// local speech's venv also builds on; scripts/runtime/build-python-runtime.mjs makes it) and
 // extra/toolchain (node, npm and npx shims, a pinned npm and, on Windows, a portable Git; see stage-toolchain.mjs) and
 // extra/pal-computer (the Pal computer image's manifest only, from
 // packages/sandbox/local-computer/build-image.mjs; the archive is checked against it here but is not
@@ -35,21 +36,13 @@ import { stageToolchain } from './stage-toolchain.mjs'
 import { kernelJsonText, readKernelFacts } from './kernel/facts.mjs'
 import { isDeadWeight, prune, pruneDeadWeight, stageCliFolder } from './kernel/stage-cli.mjs'
 import { parseTarget, pruneForeignPrebuilds } from './lean-cli.mjs'
+import { stageRuntime } from './stage-runtime.mjs'
 
-export { isDeadWeight, pruneDeadWeight }
+export { isDeadWeight, pruneDeadWeight, stageRuntime }
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = resolve(pkgRoot, '../..')
 
-// python-build-standalone, "install_only_stripped": CPython 3.14 with venv, pip and ssl. The
-// python.org embeddable zip lacks venv and pip, which local speech needs. Pinned by hash.
-export const PYTHON = {
-	release: '20261003',
-	version: '3.14.8',
-	file: 'cpython-3.14.8+20261003-x86_64-pc-windows-msvc-install_only_stripped.tar.gz',
-	url: 'https://github.com/astral-sh/python-build-standalone/releases/download/20261003/cpython-3.14.8%2B20261003-x86_64-pc-windows-msvc-install_only_stripped.tar.gz',
-	sha256: '10e5705e44938ee78de35c62b30fdfe2945b53438343d04c0f53548cdd8e91b6',
-}
 // What the main process imports as a value at run time. tsc emits bare imports and nothing bundles
 // main, so a package missing here is missing from the installed app. @namzu/sdk is imported as a value
 // (the safe git settings for the app's own git calls), and @namzu/computer-use loads it too.
@@ -214,30 +207,18 @@ const run = (program, args, options = {}) =>
 	execFileSync(program, args, { stdio: 'inherit', ...options })
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
 
-async function pythonArchive(explicit, scratch) {
-	const file = explicit ?? join(scratch, PYTHON.file)
-	if (!existsSync(file)) {
-		const response = await fetch(PYTHON.url)
-		if (!response.ok) throw new Error(`Python download failed: ${response.status}`)
-		writeFileSync(file, Buffer.from(await response.arrayBuffer()))
-	}
-	if (sha256(file) !== PYTHON.sha256)
-		throw new Error(`${file} does not match the pinned sha256 ${PYTHON.sha256}.`)
-	return file
-}
-
 /** Arguments of this script. Pure, so the flags are tested without staging anything. */
 export function parseArguments(args) {
 	const options = {
 		out: undefined,
-		pythonArchive: undefined,
+		runtimeDir: undefined,
 		palComputerImage: undefined,
 		palComputerManifest: undefined,
 		updater: process.env.NAMZU_UPDATER_EXE ? resolve(process.env.NAMZU_UPDATER_EXE) : undefined,
 		target: parseTarget('win32-x64'),
 	}
 	const flags = {
-		'--python-archive': 'pythonArchive',
+		'--runtime-dir': 'runtimeDir',
 		'--pal-computer-image': 'palComputerImage',
 		'--pal-computer-manifest': 'palComputerManifest',
 		'--updater': 'updater',
@@ -262,7 +243,7 @@ export function parseArguments(args) {
 	}
 	if (positional.length !== 1)
 		throw new Error(
-			'Usage: stage-installer.mjs <out-dir> [--python-archive <file>] [--pal-computer-image <file> [--pal-computer-manifest <file>]] [--updater <namzu-updater.exe>] [--target win32-x64]',
+			'Usage: stage-installer.mjs <out-dir> [--runtime-dir <folder>] [--pal-computer-image <file> [--pal-computer-manifest <file>]] [--updater <namzu-updater.exe>] [--target win32-x64]',
 		)
 	if (options.palComputerManifest && !options.palComputerImage)
 		throw new Error('--pal-computer-manifest needs --pal-computer-image.')
@@ -352,7 +333,7 @@ export function stagePalComputer(out, imageFile, manifestFile) {
 async function main() {
 	const {
 		out,
-		pythonArchive: explicitArchive,
+		runtimeDir,
 		palComputerImage,
 		palComputerManifest,
 		updater,
@@ -447,21 +428,9 @@ async function main() {
 	// 3b. The swap helper, when this build carries one.
 	const hasUpdater = stageUpdater(out, updater)
 
-	// 4. Python.
-	const scratch = join(out, '.download')
-	mkdirSync(scratch)
-	const archive = await pythonArchive(explicitArchive, scratch)
-	const extract = join(scratch, 'x')
-	mkdirSync(extract)
-	run('tar', ['-xzf', archive, '-C', extract])
-	cpSync(join(extract, 'python'), join(out, 'extra/python'), { recursive: true })
-	writeFileSync(
-		join(out, 'extra/python/PYTHON-BUILD-STANDALONE.txt'),
-		`CPython ${PYTHON.version} from python-build-standalone ${PYTHON.release}\n${PYTHON.url}\nsha256 ${PYTHON.sha256}\nCPython is under the PSF License (LICENSE.txt in this folder); python-build-standalone is MPL-2.0.\n`,
-	)
-	// Measured before the scratch folder goes: a downloaded archive lives inside it.
-	const archiveMb = (statSync(archive).size / 1e6).toFixed(1)
-	rmSync(scratch, { recursive: true, force: true })
+	// 4. The document runtime (docs/cli/desktop-document-runtime.md): CPython 3.12 and the document
+	// libraries, built for the target from pinned downloads, or a folder a build step already made.
+	const runtime = await stageRuntime(out, target, runtimeDir)
 
 	// 5. The toolchain: node, npm and npx for tool servers, and a portable Git on Windows.
 	const toolchain = await stageToolchain(out, target)
@@ -469,7 +438,7 @@ async function main() {
 	const imageMb = palComputer
 		? `; pal computer image ${(palComputer.compressedBytes / 1e6).toFixed(1)} MB (downloaded on first use, not in the installer)`
 		: ''
-	console.log(`Staged ${out} (version ${desktop.version}); python archive ${archiveMb} MB; swap helper ${hasUpdater ? 'packed' : 'not packed'}; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${imageMb}`)
+	console.log(`Staged ${out} (version ${desktop.version}); document runtime ${(runtime.rawBytes / 1e6).toFixed(0)} MB; swap helper ${hasUpdater ? 'packed' : 'not packed'}; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${imageMb}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

@@ -239,12 +239,12 @@ The installed app is self-contained under `resources/`:
   drawn on its own whole-pixel grid, never downscaled). `electron-builder.yml` uses it for the
   executable, shortcuts, installer, uninstaller and installer header; the development app sets
   it as the window icon.
-- `python/` is a standalone CPython 3.14 from python-build-standalone with `venv`, `pip` and
-  `ssl` (the python.org embeddable zip has none of them). Local speech prefers it, then the
-  Python Install Manager's `%LOCALAPPDATA%\Python`, then `python.exe` on `PATH`. The release,
-  URL and SHA-256 are pinned in `scripts/stage-installer.mjs`, and `PYTHON-BUILD-STANDALONE.txt`
-  and `LICENSE.txt` ship beside the interpreter. The pinned wheel and model hashes of local
-  speech are unchanged.
+- `runtime/python/` is the document runtime: a standalone CPython 3.12 from python-build-standalone with `venv`, `pip`
+  and `ssl`, and the document libraries (see [Building the document runtime](desktop-document-runtime.md)). Local
+  speech uses it first (the older `python/` folder of an installer that is updated in place is the fallback), then the
+  Python Install Manager's `%LOCALAPPDATA%\Python`, then `python.exe` on `PATH`. The release, URL and SHA-256 are pinned
+  in `scripts/runtime/pins.json`, and `LICENSES/` ships beside the interpreter. The pinned wheel and model hashes of
+  local speech are unchanged.
   A clean Windows image has no Visual C++ runtime, so torch fails to load `c10.dll`; the
   speech installer therefore also installs the pinned `msvc-runtime` wheel into the venv and
   copies its DLLs into torch's own `lib` folder (the wheel alone is not enough, because the
@@ -264,7 +264,7 @@ The installed app is self-contained under `resources/`:
   SHA-256, release name, `imageRef` of `namzu-local-computer:<revision>` so a test-tagged build is never carried) and
   stages the manifest only; without the flag a `README.txt` stands there and a Pal's computer cannot be set up.
   The installer is the size of the app without the image. Measured on 2026-12-02 for version 0.8.15 on Linux,
-  staged without an image: 315 MB (`extra/cli` 152 MB, `extra/python` 65 MB), and packed with
+  staged without an image: 315 MB (`extra/cli` 152 MB, `extra/python` 65 MB; the 2026-12-06 runtime replaces it at about 160 MB unpacked before precompiling, about 205 MB after), and packed with
   `electron-builder --win --dir` (`signAndEditExecutable=false`) it unpacked to 623 MB, of which `resources/` holds
   the app archive 47 MB, the CLI 122 MB, Python 65 MB and `pal-computer/` under 1 MB. The compressed installer was not
   built on that machine (the NSIS step runs on Windows), so its download size is not measured here; an installer
