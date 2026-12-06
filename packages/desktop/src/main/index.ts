@@ -1026,11 +1026,11 @@ const projectUsage = new ProjectUsageStore(join(app.getPath('userData'), 'projec
 	onError: (error, operation) =>
 		diagnostics.record('ipc_failed', { operation: `projectUsage.${operation}`, error }),
 })
-const projectAccess = new ProjectAccess(join(app.getPath('userData'), 'project-access.json'), {
+const projectAccess: ProjectAccess = new ProjectAccess(join(app.getPath('userData'), 'project-access.json'), {
 	// One list of extra folders: the Edit project dialog's store, shown here too.
 	folders: {
-		list: (id) => {
-			const root = operator.projectRoot(id)
+		list: (id): string[] => {
+			const root: string | undefined = operator.projectRoot(id)
 			return root ? projectFolderStore.extra(root) : []
 		},
 		set: (id, folders) => {
