@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop engine updates](cli/desktop-engine-updates.md): the Namzu engine row in Settings shows one number (the command line version) and the default in words, no longer calls an older stored engine "newer" or reports it as a failed check, drops give-up notes older than a week, folds **Use this app's own engine** under **Advanced**, and Check for updates on the page reads the engine feed now. `.changeset/desktop-engine-row-clarity.md`.
 - **Update** [Desktop](cli/desktop.md): a message sent into a running reply now sits above the answer that follows it. The transcript places the bubble when a new assistant message starts after the send, instead of waiting for a delivery receipt that could arrive after the reply and its tool calls; a first text chunk without an id no longer merges into the previous answer.
 - **Update** [Desktop](cli/desktop.md): the sidebar foot and the collapsed rail's foot hold only the Settings gear; a waiting update is a dot on the gear (which then opens Settings ▸ Updates) instead of a separate download button. Plugins stays under Scheduled. `.changeset/desktop-foot-gear-only.md`.
 - **Update** [Desktop](cli/desktop.md): the chat engine picker's "How to install" now shows the same **Install** button as Settings (background install, "Installing…", result or **Try again**) instead of printing commands; the command is only behind **Install another way**. `.changeset/desktop-install-programs-in-app.md`.

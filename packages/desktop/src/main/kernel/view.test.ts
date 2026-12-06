@@ -93,6 +93,34 @@ describe('the engine status', () => {
 		expect(engineStatus(state)).toEqual({ kind: 'unknown' })
 	})
 
+	it('says nothing for a stored engine the installed app simply outgrew (the owner’s stale 66.7.0 case)', () => {
+		const state = withState((s) => {
+			s.updatedAt = NOW - 5000
+			s.bad['50.9.0'] = { reason: 'not newer than the bundled engine', at: NOW - 1000 }
+		})
+		expect(engineStatus(state)).toEqual({ kind: 'unknown' })
+	})
+
+	it('says nothing for a failure of a version that is not newer than the one running', () => {
+		const state = withState((s) => {
+			s.updatedAt = NOW - 5000
+			s.bad['50.9.0'] = { reason: 'files.json changed', at: NOW - 1000 }
+			s.bad['51.1.0'] = { reason: 'files.json changed', at: NOW - 900 }
+		})
+		expect(engineStatus(state)).toEqual({ kind: 'unknown' })
+	})
+
+	it('stops saying it went back once the failure is more than a week old', () => {
+		const day = 24 * 60 * 60 * 1000
+		const state = (age: number) =>
+			withState((s) => {
+				s.updatedAt = NOW - 20 * day
+				s.bad['52.0.0'] = { reason: 'files.json changed', at: NOW - age }
+			})
+		expect(engineStatus(state(6 * day))).toMatchObject({ kind: 'went-back', version: '52.0.0' })
+		expect(engineStatus(state(8 * day))).toEqual({ kind: 'unknown' })
+	})
+
 	it('says a newer engine needs a newer app from the last check', () => {
 		const state = withState((s) => {
 			s.lastCheck = { at: NOW, kind: 'needs-newer-app' }
@@ -106,6 +134,10 @@ describe('the engine status', () => {
 		expect(problemOf('it ended early twice')).toBe('ended-early')
 		expect(problemOf('files.json changed')).toBe('failed-checks')
 		expect(problemOf('withdrawn')).toBeUndefined()
+		expect(problemOf('not newer than the bundled engine')).toBeUndefined()
+		expect(problemOf('below the lowest allowed version')).toBeUndefined()
+		expect(problemOf('needs another version of this app')).toBeUndefined()
+		expect(problemOf('its data format differs')).toBeUndefined()
 		expect(problemOf('the person chose this app’s own engine')).toBeUndefined()
 	})
 

@@ -1667,8 +1667,8 @@ What it holds, and where each value lives (one source of truth per value):
   with no answer at all reads "Could not check" (or
   "*name* didn't answer when asked for its version"). And
   *Download updates automatically* (default on; not drawn where the app cannot update itself). Where
-  the build carries a signing key, the row **Namzu engine** (the engine version when known, its source, one
-  sentence about the check, **Use this app's own engine**) and the switch *Keep the engine up to date*
+  the build carries a signing key, the row **Namzu engine** (the default in words, the command line version, one
+  sentence about the check, and **Advanced** with **Use this app's own engine**) and the switch *Keep the engine up to date*
   (default on; off means no request) follow, see [Desktop engine updates](desktop-engine-updates.md).
 - **Speech** — its subtitle says what the voice does, so the section itself says only the language
   ("Available in Turkish for now.") and the size before the download; after it the voice status,
