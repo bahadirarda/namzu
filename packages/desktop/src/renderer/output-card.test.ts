@@ -8,6 +8,7 @@ import {
 	type OutputCardsContextValue,
 	OutputGroup,
 	textNamesFile,
+	visibleCards,
 } from './output-card.js'
 
 const ctx: OutputCardsContextValue = {
@@ -204,5 +205,15 @@ describe('a file the reply names', () => {
 		expect(textNamesFile('Open `notes.docx` now.', file)).toBe(true)
 		expect(textNamesFile('See [other](other.docx).', file)).toBe(false)
 		expect(textNamesFile('', file)).toBe(false)
+	})
+})
+
+describe('which cards stay under a reply', () => {
+	it('keeps a handed-over file even when the reply names it, and hides a plain made one that is linked', () => {
+		const text = 'Open `plan.md` now.'
+		const shared = card({ shared: true })
+		const made = card({ key: 'm' })
+		expect(visibleCards([shared, made], text)).toEqual([shared])
+		expect(visibleCards([shared, made], 'Done.')).toEqual([shared, made])
 	})
 })

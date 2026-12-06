@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md): a chat without a project opens its own scratch folder in the Files pane, paths in replies and steps are links again, and a handed-over file keeps its card when the reply names it. `.changeset/scratch-chat-files.md`.
 - **Update** [Desktop](cli/desktop.md#a-second-launch-while-namzu-is-already-running): a launch refused the single-instance lock is logged, waits for the running instance to answer and otherwise offers to end the old Namzu; a 404 on the update feed is "Couldn't reach the update feed", not "Up to date"; [releasing](cli/releasing.md) notes the old repository location must never be recreated. `.changeset/launch-feed.md`.
 - **Update** [Desktop](cli/desktop.md): Copy is the first icon in every message action row (a reply's, your own message's, a failed reply's); the other actions keep their order and the time stays where each row puts it. `.changeset/copy-first.md`.
 - **Update** [Desktop](cli/desktop.md): the Rewind menu under a message opens in the popover layer, above the composer, instead of behind it. `.changeset/rewind-menu-layer.md`.

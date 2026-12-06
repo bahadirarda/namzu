@@ -1510,11 +1510,12 @@ export function App({
 	)
 	const palConversation = Boolean(project?.palId || conversation?.palId)
 	const detailsOpen = jobsOpen && !palConversation
-	// Files belong to a trusted, ready project the person opened; never a chat or a Pal's workspace.
+	// Files belong to a trusted, ready project the person opened, or a chat's own scratch folder;
+	// never the shared chat folder or a Pal's workspace.
 	const filesEnabled = Boolean(
 		project?.trusted &&
 			project.status === 'ready' &&
-			!project.isChat &&
+			(!project.isChat || project.scratch) &&
 			!project.palId &&
 			!palConversation &&
 			api.readProjectFile &&
@@ -1796,7 +1797,7 @@ export function App({
 	// The working tree is read through the host, for a trusted, ready project the person opened.
 	const workingTree = useMemo(
 		() =>
-			filesEnabled && filesProjectId && api.projectChanges && api.projectDiff
+			filesEnabled && !project?.isChat && filesProjectId && api.projectChanges && api.projectDiff
 				? {
 						projectId: filesProjectId,
 						changes: () => api.projectChanges?.(filesProjectId) ?? Promise.resolve(null),
@@ -1810,7 +1811,7 @@ export function App({
 							: undefined,
 					}
 				: undefined,
-		[filesEnabled, filesProjectId, api],
+		[filesEnabled, filesProjectId, api, project?.isChat],
 	)
 	useLayoutEffect(() => {
 		const pending = pendingPresentationScroll.current

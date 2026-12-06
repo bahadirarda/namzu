@@ -2139,6 +2139,13 @@ carries one short block saying it is in a temporary folder made for this chat, t
 should work in a project folder the person names instead, and that it can offer to copy
 what is worth keeping into a folder the person chooses.
 
+That folder is the chat's own work folder for the **Files** pane: its files list and open
+as previews, a path the reply or a step names is a link that opens it, and the same
+confinement as a project applies (only inside that folder; the marker file is hidden and
+`.git` is refused). The shared `chats` folder of older chats is not one chat's folder and
+still shows no files, and a chat has no Changes view. A file the agent hands over with
+`present_file` always keeps its card under the reply, also when the reply names the file.
+
 The app tidies these folders once at start and then daily. A folder is removed only when
 its marker is valid, nothing but the marker is inside, nothing in it changed for 7 days,
 and no conversation or open chat uses it; removal is the marker file and then an empty

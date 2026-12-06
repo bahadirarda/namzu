@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -59,4 +59,29 @@ it('gives each chat its own temporary folder once the earlier one has been writt
 	expect(second.path).not.toBe(first.path)
 	expect(second.scratch).toBe(true)
 	expect(owner.scratchPathsInUse()).toEqual(new Set([first.path, second.path]))
+})
+
+it('reads the files of a chat\u2019s own scratch folder, and hides the app\u2019s marker', async () => {
+	const userData = await mkdtemp(join(tmpdir(), 'namzu-chat-operator-'))
+	directories.push(userData)
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+		},
+		() => {},
+		userData,
+	)
+	owners.push(owner)
+	const chat = await owner.openChat()
+	expect(chat.scratch).toBe(true)
+	await writeFile(join(chat.path, 'report.md'), '# Report\n')
+	const names = (await owner.listProjectDirectory(chat.id, '')).map((entry) => entry.path)
+	expect(names).toContain('report.md')
+	expect(names).not.toContain('.desktop-scratch.json')
+	expect(await owner.readProjectFile(chat.id, 'report.md')).toMatchObject({ kind: 'text' })
+	await expect(owner.readProjectFile(chat.id, '../outside.txt')).rejects.toThrow()
+	expect(await owner.resolveProjectLinks(chat.id, ['report.md'])).toEqual([
+		{ ref: 'report.md', path: 'report.md' },
+	])
 })

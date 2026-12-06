@@ -45,7 +45,8 @@ const hiddenFolder = () =>
 const CONTROL = /[\u0000-\u001f\u007f]/
 export const isHiddenName = (name: string) => {
 	const lower = name.toLowerCase()
-	return lower === '.git' || lower === 'node_modules'
+	// The scratch folder's own marker belongs to the app, never to the person's files.
+	return lower === '.git' || lower === 'node_modules' || lower === '.desktop-scratch.json'
 }
 const caseFold = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value)
 
