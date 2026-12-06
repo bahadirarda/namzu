@@ -2257,7 +2257,7 @@ export function App({
 	const composerModel =
 		choice.provider && choice.model ? { provider: choice.provider, model: choice.model } : undefined
 	const [replacedDismissed, setReplacedDismissed] = useState<string[]>(() =>
-		readDismissed(typeof localStorage === 'undefined' ? undefined : localStorage),
+		readDismissed(viewState),
 	)
 	const [replacedHere, setReplacedHere] = useState<{ key: string; sessionId: string }>()
 	const replacedNotice =
@@ -2279,7 +2279,7 @@ export function App({
 		const pruned = pruneDismissed(replacedDismissed, replacedNotice?.key)
 		if (pruned.length === replacedDismissed.length) return
 		setReplacedDismissed(pruned)
-		writeDismissed(typeof localStorage === 'undefined' ? undefined : localStorage, pruned)
+		writeDismissed(viewState, pruned)
 	}, [providerReady, pal, permissionEngine, replacedNotice?.key, replacedDismissed])
 	const replacedKey = replacedNotice?.key
 	useEffect(() => {
@@ -9139,7 +9139,7 @@ export function App({
 						onDismiss={() => {
 							const next = [...replacedDismissed, replacedNotice.key]
 							setReplacedDismissed(next)
-							writeDismissed(typeof localStorage === 'undefined' ? undefined : localStorage, next)
+							writeDismissed(viewState, next)
 						}}
 					/>
 				)}
