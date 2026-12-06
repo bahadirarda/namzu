@@ -86,7 +86,7 @@ export interface DesktopDiagnosticContext {
 	elapsedMs?: number
 	/** engine_resolve: milliseconds the choice took, the files in the engine, how they were checked, which engine, and for the background pass whether it ended well. */
 	durationMs?: number
-	/** folder_picker_opened: milliseconds from the request to the call that opens the chooser, and from that call until the person answered. folder_picked_ready: milliseconds from the answer until the folder was ready. */
+	/** folder_picker_opened: milliseconds from the request to the call that opens the chooser, and from that call until the person answered. folder_picked_ready: milliseconds from the answer until the folder was ready; with `.dialog` on the operation, until the trust dialog had its folder to show, and with `.row`, from the trust click until the project row was on screen. */
 	beforeDialogMs?: number
 	dialogMs?: number
 	readyMs?: number
@@ -150,6 +150,12 @@ const OPERATIONS = new Set([
 	'folder.new-project',
 	'folder.locate',
 	'folder.other',
+	'folder.project.dialog',
+	'folder.project.row',
+	'folder.new-project.dialog',
+	'folder.new-project.row',
+	'folder.locate.dialog',
+	'folder.locate.row',
 	'openExternal',
 	'copyText',
 	'copyRich',
@@ -256,6 +262,8 @@ const OPERATIONS = new Set([
 	'createProject',
 	'pickProjectFolder',
 	'trustFolder',
+	'checkFolder',
+	'cancelFolderCheck',
 	'reconnectProject',
 	'restartProject',
 	'restartIdleProjects',

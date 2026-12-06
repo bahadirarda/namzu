@@ -164,6 +164,7 @@ import { useEditors } from './file-panel/open-in.js'
 import { ProjectFilesContext } from './file-panel/project-files.js'
 import { createLinkCache, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
+import { FolderTrustDialog } from './folder-trust-dialog.js'
 import {
 	combineStopped,
 	describeBlockedRetry,
@@ -666,7 +667,11 @@ export function App({
 		risky?: NonNullable<ProjectView['riskySettings']>
 		/** A picked folder that is not in the app yet; only a confirmed trust adds it. */
 		pending?: { name: string; path: string }
+		/** A just-picked folder the trust dialog is checking; `token` is main's proof for it. */
+		check?: { token: string }
 	}>()
+	// The navigation whose folder chooser is open; its busy state starts when a folder comes back.
+	const folderChoosing = useRef<number | undefined>(undefined)
 	const [removingConversation, setRemovingConversation] = useState<ConversationView>()
 	const [deletingArchived, setDeletingArchived] = useState<ConversationView>()
 	const [archivedPreview, setArchivedPreview] = useState<{
@@ -2967,6 +2972,10 @@ export function App({
 				pullPendingRef.current()
 				return
 			}
+			if (event.kind === 'folder-chosen') {
+				if (folderChoosing.current === navigation.current) setLoading(true)
+				return
+			}
 			if (event.kind === 'background-work-status') {
 				if (
 					removedConversations.current.has(event.sessionId) ||
@@ -4006,7 +4015,14 @@ export function App({
 	// dialog and is not in the app yet; any other lands on its home.
 	const adoptPicked = useCallback(
 		async (item: ProjectView | null, generation: number) => {
-			if (item?.pending && (item.riskySettings || item.broadFolder)) {
+			if (item?.pending && item.trustCheck) {
+				// Not in the app yet, and not looked at yet: the dialog opens now and checks the folder itself.
+				setFolderAccess({
+					projectId: item.id,
+					check: item.trustCheck,
+					pending: { name: item.name, path: item.path },
+				})
+			} else if (item?.pending && (item.riskySettings || item.broadFolder)) {
 				// Not in the app yet: only a confirmed answer adds it, and cancelling adds nothing.
 				setFolderAccess({
 					projectId: item.id,
@@ -4026,12 +4042,15 @@ export function App({
 	const openProject = useCallback(async () => {
 		abandonTabRestore()
 		const generation = ++navigation.current
-		setLoading(true)
+		// The screen shows it is busy once a folder comes back from the chooser (`folder-chosen`),
+		// not while the chooser is still opening.
+		folderChoosing.current = generation
 		try {
 			await adoptPicked(await api.openProject(), generation)
 		} catch (failure) {
 			if (generation === navigation.current) throw failure
 		} finally {
+			if (folderChoosing.current === generation) folderChoosing.current = undefined
 			if (generation === navigation.current) setLoading(false)
 		}
 	}, [abandonTabRestore, adoptPicked, api])
@@ -4040,12 +4059,13 @@ export function App({
 			if (!api.locateProject) return
 			abandonTabRestore()
 			const generation = ++navigation.current
-			setLoading(true)
+			folderChoosing.current = generation
 			try {
 				await adoptPicked(await api.locateProject(value.id), generation)
 			} catch (failure) {
 				if (generation === navigation.current) throw failure
 			} finally {
+				if (folderChoosing.current === generation) folderChoosing.current = undefined
 				if (generation === navigation.current) setLoading(false)
 			}
 		},
@@ -8636,6 +8656,52 @@ export function App({
 									? { id: folderAccess.projectId, ...folderAccess.pending }
 									: projects.find((item) => item.id === folderAccess.projectId)
 								if (!target) return null
+								// Trusting a pending folder adds it: the row appears at once, the engine starts behind it.
+								const trustPending = async (proof: string | undefined) => {
+									if (!proof || !api.trustFolder)
+										throw new Error('Restart the desktop app, then choose the folder again.')
+									// Sending is held from the answer until the first conversation is in front, not
+									// only while it is made: the trusted folder is usable in between.
+									const generation = ++navigation.current
+									setLoading(true)
+									try {
+										const added = await api.trustFolder(proof)
+										setFolderAccess(undefined)
+										await landOnProject(added, generation)
+									} finally {
+										if (generation === navigation.current) setLoading(false)
+									}
+								}
+								if (folderAccess.check && folderAccess.pending) {
+									const token = folderAccess.check.token
+									const checkFolder = api.checkFolder
+									return (
+										<FolderTrustDialog
+											key={`folder-trust:${token}`}
+											name={folderAccess.pending.name}
+											path={folderAccess.pending.path}
+											token={token}
+											check={(proof) =>
+												checkFolder
+													? checkFolder(proof)
+													: Promise.reject(new Error('Restart the desktop app.'))
+											}
+											openGuide={
+												api.openExternal
+													? (url) => void api.openExternal?.(url).catch(() => undefined)
+													: undefined
+											}
+											onTrust={() => trustPending(token)}
+											onCancel={(chooseAgain) => {
+												setFolderAccess(undefined)
+												void api.cancelFolderCheck?.(token)?.catch(() => undefined)
+												// A drive or system folder offers "Choose another folder".
+												if (chooseAgain) void act(openProject)
+											}}
+											returnFocus={() => document.querySelector<HTMLElement>('.welcome .primary')}
+										/>
+									)
+								}
 								return (
 									<FolderAccessDialog
 										key={`folder-access:${target.id}:${folderAccess.broad ? 'broad' : folderAccess.risky ? 'risky' : 'review'}`}
@@ -8662,20 +8728,7 @@ export function App({
 											// already added it. A broad folder needs main's token; main answers an
 											// unproven broad folder with a token, and this dialog asks again.
 											if (folderAccess.pending) {
-												const proof = folderAccess.broad?.token ?? folderAccess.risky?.token
-												if (!proof || !api.trustFolder)
-													throw new Error('Restart the desktop app, then choose the folder again.')
-												// Sending is held from the answer until the first conversation is in front, not
-												// only while it is made: the trusted folder is usable in between.
-												const generation = ++navigation.current
-												setLoading(true)
-												try {
-													const added = await api.trustFolder(proof)
-													setFolderAccess(undefined)
-													await landOnProject(added, generation)
-												} finally {
-													if (generation === navigation.current) setLoading(false)
-												}
+												await trustPending(folderAccess.broad?.token ?? folderAccess.risky?.token)
 												return
 											}
 											const token = folderAccess.broad?.token ?? folderAccess.risky?.token

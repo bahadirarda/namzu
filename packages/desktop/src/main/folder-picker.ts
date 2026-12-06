@@ -10,6 +10,7 @@ import type { DesktopDiagnosticContext, DesktopDiagnosticEvent } from './diagnos
  * checks, the engine) runs after, and `ready` times it.
  */
 
+export type FolderReadyStage = 'dialog' | 'row'
 export type FolderPickerKind = 'project' | 'new-project' | 'locate' | 'other'
 
 interface DialogResult {
@@ -34,8 +35,12 @@ export interface FolderPicker<Window> {
 		window: Window,
 		input: { title: string; kind: FolderPickerKind; requestedAt?: number },
 	): Promise<string | undefined>
-	/** Starts the clock for what follows a choice; call the result when the folder is ready. */
-	ready(kind: FolderPickerKind): () => void
+	/**
+	 * Starts the clock for what follows a choice; call the result when the folder is ready. A
+	 * `stage` names which moment is timed: the trust dialog shown (`dialog`) or the project row
+	 * shown after trust (`row`); without one it is the whole answer.
+	 */
+	ready(kind: FolderPickerKind, stage?: FolderReadyStage): () => void
 	/** A folder chosen some other way (a drop) also becomes the next start folder. */
 	remember(path: string): void
 }
@@ -73,11 +78,11 @@ export function createFolderPicker<Window>(deps: FolderPickerDeps<Window>): Fold
 			last = dirname(chosen) || chosen
 			return chosen
 		},
-		ready(kind) {
+		ready(kind, stage) {
 			const began = now()
 			return () =>
 				deps.record('folder_picked_ready', {
-					operation: `folder.${kind}`,
+					operation: `folder.${kind}${stage ? `.${stage}` : ''}`,
 					readyMs: Math.max(0, Math.round(now() - began)),
 				})
 		},

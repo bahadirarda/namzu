@@ -368,7 +368,7 @@ async function openAnotherProject(w, folder) {
 	const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
 	const heading = w.page.getByText("What should we work on in project-two?");
 	await expect(async () => {
-		if (await consent.isVisible()) await consent.getByRole("button", { name: "Trust and open" }).click();
+		if (await consent.isVisible()) await consent.getByRole("button", { name: "Trust this folder" }).click();
 		await expect(heading).toBeVisible({ timeout: 2000 });
 	}).toPass({ timeout: T });
 }

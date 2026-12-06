@@ -81,7 +81,7 @@ flow("a project whose folder is gone is listed in the chooser, marked and not se
 	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
 	const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
 	await consent
-		.getByRole("button", { name: "Trust and open" })
+		.getByRole("button", { name: "Trust this folder" })
 		.click({ timeout: 5000 })
 		.catch(() => undefined);
 	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });

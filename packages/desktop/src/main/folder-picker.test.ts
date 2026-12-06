@@ -65,4 +65,14 @@ describe('folder picker', () => {
 			{ event: 'folder_picked_ready', context: { operation: 'folder.project', readyMs: 0 } },
 		])
 	})
+
+	it('times the trust dialog and the project row under their own names', () => {
+		const { picker, events } = rig({ canceled: true, filePaths: [] })
+		picker.ready('locate', 'dialog')()
+		picker.ready('new-project', 'row')()
+		expect(events.map((item) => item.context.operation)).toEqual([
+			'folder.locate.dialog',
+			'folder.new-project.row',
+		])
+	})
 })

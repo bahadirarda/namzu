@@ -116,7 +116,7 @@ import { externalSourceUrl } from './external-url.js'
 import { FolderAccessTokens, canonicalFolder, canonicalFolderAsync } from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
-import { createFolderPicker } from './folder-picker.js'
+import { type FolderPickerKind, createFolderPicker } from './folder-picker.js'
 import { humanComputer } from './host-computer.js'
 import {
 	installerRolledBack,
@@ -1159,8 +1159,23 @@ const folderPicker = createFolderPicker<BrowserWindow>({
 	record: (event, context) => diagnostics.record(event, context),
 	documents: documentsFolder,
 })
+/** Times what follows a pick: until the trust dialog has its folder when one opens, else until the folder is ready. */
+function pickClock(kind: FolderPickerKind): (project: ProjectView) => void {
+	const whole = folderPicker.ready(kind)
+	const dialog = folderPicker.ready(kind, 'dialog')
+	return (project) => (project.trustCheck ? dialog() : whole())
+}
 /** What a new-project form asked for, kept while its folder waits for the trust dialog. */
 const pendingNewProjects = new Map<string, { name: string; brief: string }>()
+/** Which kind of pick each folder waiting for the trust dialog came from, so the row's time is logged under it. */
+const pendingFolderKinds = new Map<string, FolderPickerKind>()
+function rememberPendingKind(project: ProjectView, kind: FolderPickerKind): void {
+	const token = project.trustCheck?.token
+	if (!token) return
+	pendingFolderKinds.set(token, kind)
+	if (pendingFolderKinds.size > 16)
+		pendingFolderKinds.delete(pendingFolderKinds.keys().next().value as string)
+}
 
 function documentsFolder(): string {
 	try {
@@ -2884,17 +2899,31 @@ function register(): void {
 		trust: (id) => operator.trust(id),
 		// What would start by itself comes from the engine's own reading of the folder; the
 		// dialog's parser answers only when the engine cannot.
-		inspectFolder: (path) => inspectFolderWithHooks(path, folderHooks),
+		inspectFolder: (path, signal) => inspectFolderWithHooks(path, folderHooks, signal),
+		// A folder the engine does not trust yet waits for the trust dialog before anything opens it.
+		alreadyTrusted: (path) => engineTrustList.trusts(path),
+		// After the person trusts it the row comes back at once and the engine starts behind it.
+		openTrusted: async (path) => {
+			const opened = await operator.openCreatedProject(path)
+			void opened.ready.then(
+				() => saveProjects(),
+				// The row stays, in its error state with Try again.
+				() => undefined,
+			)
+			return opened.row
+		},
 	})
 	handleWindow('openProject', async ({ id: windowId, window }) => {
 		if (!window) return null
 		const chosen = await folderPicker.choose(window, { title: 'Open a project', kind: 'project' })
 		if (!chosen) return null
-		const ready = folderPicker.ready('project')
-		// The native picker is the only consent a normal folder needs; main records it here.
+		window.webContents.send('namzu:event', { kind: 'folder-chosen' })
+		const ready = pickClock('project')
+		// A folder the engine already trusts opens as it is; any other waits for the trust dialog.
 		const project = await folderAccess.picked(windowId, chosen)
+		rememberPendingKind(project, 'project')
 		saveProjects()
-		ready()
+		ready(project)
 		return project
 	})
 	handleWindow('locateProject', async ({ id: windowId, window }, id: string) => {
@@ -2906,13 +2935,15 @@ function register(): void {
 			kind: 'locate',
 		})
 		if (!chosen) return null
-		const ready = folderPicker.ready('locate')
+		window.webContents.send('namzu:event', { kind: 'folder-chosen' })
+		const ready = pickClock('locate')
 		// The conversations stay with the project: the new folder takes over its id when it connects.
 		operator.expectRelocation(await canonicalFolderAsync(chosen), id)
 		const project = await folderAccess.picked(windowId, chosen)
+		rememberPendingKind(project, 'locate')
 		if (project.id !== id && !project.pending) await operator.removeProject(id)
 		saveProjects()
-		ready()
+		ready(project)
 		return project
 	})
 	handleWindow('pickProjectFolder', async ({ id: windowId, window }, dropped?: unknown) => {
@@ -2931,12 +2962,14 @@ function register(): void {
 		try {
 			if (chosen[0]) {
 				// A folder the person chose is used as it is: the pick is the consent, as for any project.
-				const ready = folderPicker.ready('new-project')
+				const ready = pickClock('new-project')
 				const project = await folderAccess.picked(windowId, chosen[0])
-				ready()
+				rememberPendingKind(project, 'new-project')
+				ready(project)
 				if (project.pending) {
 					// The name and instructions wait for the person's answer; `trustFolder` applies them.
-					const token = project.broadFolder?.token ?? project.riskySettings?.token
+					const token =
+						project.broadFolder?.token ?? project.riskySettings?.token ?? project.trustCheck?.token
 					if (token) {
 						pendingNewProjects.set(token, { name: form.name, brief: form.brief })
 						if (pendingNewProjects.size > 16)
@@ -3002,10 +3035,21 @@ function register(): void {
 			return project.name === form.name ? project : operator.renameProject(project.id, form.name)
 		}
 	})
+	handleWindow('checkFolder', ({ id: windowId }, token: string) =>
+		folderAccess.check(windowId, token),
+	)
+	handleWindow('cancelFolderCheck', ({ id: windowId }, token: string) => {
+		folderAccess.cancel(windowId, token)
+		pendingNewProjects.delete(token)
+		pendingFolderKinds.delete(token)
+	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
 		const asked = pendingNewProjects.get(token)
+		const row = folderPicker.ready(pendingFolderKinds.get(token) ?? 'project', 'row')
+		pendingFolderKinds.delete(token)
 		const project = await folderAccess.admit(windowId, token)
 		saveProjects()
+		row()
 		if (!asked) return project
 		pendingNewProjects.delete(token)
 		if (asked.brief) {
