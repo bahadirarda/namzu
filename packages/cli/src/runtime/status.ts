@@ -54,15 +54,15 @@ export async function readRuntimeStatus(
 export function renderRuntimeStatus(status: RuntimeStatus): string {
 	if (!status.found) {
 		return [
-			'Document runtime: not installed',
+			'Python: not installed',
 			'Desktop installs include it. In the terminal, `namzu runtime setup` explains how to get it.',
 		].join('\n')
 	}
 	const lines = [
-		`Document runtime: ${status.healthy ? 'ready' : 'not working'}`,
+		`Python: ${status.healthy ? 'ready' : 'not working'}`,
 		`  Found: ${status.root} (${SOURCE_WORDS[status.source ?? 'home']})`,
 		`  Version: ${status.runtimeVersion} (Python ${status.pythonVersion})`,
-		`  Healthy: ${status.healthy ? 'yes, every document library loads' : 'no'}`,
+		`  Healthy: ${status.healthy ? 'yes, every library that comes with it loads' : 'no'}`,
 	]
 	if (status.problem) lines.push(`  Problem: ${status.problem}`)
 	if (status.layer) {

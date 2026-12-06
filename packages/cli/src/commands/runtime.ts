@@ -11,7 +11,7 @@ import type { CommandDef } from './types.js'
 export const RUNTIME_HELP = [
 	'Usage: namzu runtime <status|setup> [--json]',
 	'',
-	"The Python Namzu's shell tool uses for documents (spreadsheets, Word files, slides, PDFs).",
+	"The Python Namzu's shell tool uses for documents, data work and scripts.",
 	"Libraries you or the agent add with `pip install` go into a layer in Namzu's own folder,",
 	'never into the system.',
 	'',
@@ -44,7 +44,7 @@ export async function runRuntimeCommand(
 		const where =
 			status.source === 'desktop'
 				? `Namzu Desktop is installed here and its copy is used: ${status.root}`
-				: `The document runtime is already set up: ${status.root}`
+				: `Python is already set up: ${status.root}`
 		write(json ? `${JSON.stringify({ ...status, setup: 'present' })}\n` : `${where}\n`)
 		return 0
 	}
@@ -58,7 +58,7 @@ export async function runRuntimeCommand(
 
 export const runtimeCommand: CommandDef = {
 	name: 'runtime',
-	description: 'The Python Namzu uses for documents: status, setup',
+	description: 'The Python that comes with Namzu: status, setup',
 	passThrough: true,
 	help: RUNTIME_HELP,
 	handler: async ({ rawArgs }) => runRuntimeCommand(rawArgs),

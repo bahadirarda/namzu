@@ -283,7 +283,7 @@ export const browserCommand = lazyCommand(
 export const runtimeCommand = lazyCommand(
 	{
 		name: 'runtime',
-		description: 'The Python Namzu uses for documents: status, setup',
+		description: 'The Python that comes with Namzu: status, setup',
 		passThrough: true,
 	},
 	async () => (await import('./runtime.js')).runtimeCommand,

@@ -1,14 +1,34 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { checkPythonRuntime, clearPythonHealthCache } from './python-health.js'
+import {
+	IMPORT_TIMEOUT_MS,
+	type PythonRun,
+	type PythonRunner,
+	checkPythonRuntime,
+	clearPythonHealthCache,
+} from './python-health.js'
 import {
 	clearPythonRuntimeCache,
 	compareRuntimeVersions,
 	findPythonRuntime,
 } from './python-runtime.js'
-import { healthyPythonRuntime, resetPythonRuntimeState } from './python-state.js'
+import {
+	foundPythonRuntime,
+	healthyPythonRuntime,
+	presentPythonRuntime,
+	resetPythonRuntimeState,
+	startPythonRuntimeCheck,
+} from './python-state.js'
 
 let scratch: string
 beforeEach(() => {
@@ -125,77 +145,128 @@ describe('checkPythonRuntime', () => {
 		if (!found) throw new Error('fake runtime not found')
 		return found
 	}
+	const ok = (stdout: string): PythonRun => ({ code: 0, stdout, stderr: '', timedOut: false })
 
-	it('passes when the check prints ok, and caches in memory and on disk', async () => {
-		const root = fakeRuntime(join(scratch, 'ok'), '1.0.0', `echo ran >> "${scratch}/runs"; echo ok`)
-		const runtime = await load(root)
-		const home = join(scratch, 'home')
-		expect((await checkPythonRuntime(runtime, { home })).ok).toBe(true)
-		await checkPythonRuntime(runtime, { home })
-		clearPythonHealthCache()
-		await checkPythonRuntime(runtime, { home })
-		const runs = (await import('node:fs')).readFileSync(join(scratch, 'runs'), 'utf8')
-		expect(runs.trim().split('\n')).toHaveLength(1)
-		expect((await import('node:fs')).existsSync(join(root, '.health.json'))).toBe(true)
+	it('passes when the import line prints ok, and runs every time it is asked', async () => {
+		const runtime = await load(fakeRuntime(join(scratch, 'ok'), '1.0.0'))
+		let runs = 0
+		const runner: PythonRunner = async () => {
+			runs++
+			return ok('ok')
+		}
+		expect((await checkPythonRuntime(runtime, { runner })).ok).toBe(true)
+		expect((await checkPythonRuntime(runtime, { runner })).ok).toBe(true)
+		expect(runs).toBe(2)
 	})
 
-	it('re-runs after 24 hours', async () => {
-		const root = fakeRuntime(join(scratch, 'ok'), '1.0.0', `echo ran >> "${scratch}/runs"; echo ok`)
-		const runtime = await load(root)
-		const home = join(scratch, 'home')
-		let now = Date.parse('2026-12-06T00:00:00Z')
-		await checkPythonRuntime(runtime, { home, now: () => now })
-		clearPythonHealthCache()
-		now += 25 * 60 * 60 * 1000
-		await checkPythonRuntime(runtime, { home, now: () => now })
-		const runs = (await import('node:fs')).readFileSync(join(scratch, 'runs'), 'utf8')
-		expect(runs.trim().split('\n')).toHaveLength(2)
+	it('gives the interpreter a generous limit by default and the caller can set one', async () => {
+		const runtime = await load(fakeRuntime(join(scratch, 'ok'), '1.0.0'))
+		const seen: number[] = []
+		const runner: PythonRunner = async (_i, _a, { timeoutMs }) => {
+			seen.push(timeoutMs)
+			return ok('ok')
+		}
+		await checkPythonRuntime(runtime, { runner })
+		await checkPythonRuntime(runtime, { runner, timeoutMs: 7 })
+		expect(seen).toEqual([IMPORT_TIMEOUT_MS, 7])
+		expect(IMPORT_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000)
 	})
 
-	it('reports an import failure and does not cache it on disk', async () => {
-		const root = fakeRuntime(
-			join(scratch, 'bad'),
-			'1.0.0',
-			'echo "ModuleNotFoundError: openpyxl" >&2; exit 1',
-		)
-		const result = await checkPythonRuntime(await load(root), { home: join(scratch, 'home') })
-		expect(result).toMatchObject({ ok: false, reason: 'import' })
-		expect((await import('node:fs')).existsSync(join(root, '.health.json'))).toBe(false)
+	it('reports a timeout, an import failure and a start failure in plain reasons', async () => {
+		const runtime = await load(fakeRuntime(join(scratch, 'bad'), '1.0.0'))
+		const answer =
+			(run: PythonRun): PythonRunner =>
+			async () =>
+				run
+		expect(
+			await checkPythonRuntime(runtime, {
+				runner: answer({ code: null, stdout: '', stderr: '', timedOut: true }),
+			}),
+		).toMatchObject({ ok: false, reason: 'timeout' })
+		expect(
+			await checkPythonRuntime(runtime, {
+				runner: answer({
+					code: 1,
+					stdout: '',
+					stderr: 'ModuleNotFoundError: pandas',
+					timedOut: false,
+				}),
+			}),
+		).toMatchObject({ ok: false, reason: 'import' })
+		expect(
+			await checkPythonRuntime(runtime, {
+				runner: answer({
+					code: null,
+					stdout: '',
+					stderr: '',
+					timedOut: false,
+					startError: 'EACCES',
+				}),
+			}),
+		).toMatchObject({ ok: false, reason: 'start' })
 	})
 
 	it('reports a missing interpreter', async () => {
-		const root = fakeRuntime(join(scratch, 'gone'), '1.0.0')
-		const runtime = await load(root)
+		const runtime = await load(fakeRuntime(join(scratch, 'gone'), '1.0.0'))
 		rmSync(runtime.interpreter)
-		expect(
-			await checkPythonRuntime(runtime, { home: join(scratch, 'home'), fresh: true }),
-		).toMatchObject({
-			ok: false,
-			reason: 'missing',
-		})
+		expect(await checkPythonRuntime(runtime)).toMatchObject({ ok: false, reason: 'missing' })
 	})
 
-	it('does not call the runtime healthy before the check has run', () => {
-		expect(healthyPythonRuntime()).toBeUndefined()
+	it('does not report a runtime before it has been looked for', () => {
+		expect(presentPythonRuntime()).toBeUndefined()
 	})
 })
 
 describe('the runtime state', () => {
-	it('is found and healthy only after the background check has run', async () => {
-		const root = fakeRuntime(join(scratch, 'state'), '1.0.0')
+	it('is present as soon as its folder has been found, without any process running', async () => {
+		const marker = join(scratch, 'ran')
+		const root = fakeRuntime(join(scratch, 'state'), '1.0.0', `echo ran >> "${marker}"`)
 		const saved = process.env.NAMZU_PYTHON_RUNTIME
 		const savedHome = process.env.HOME
 		process.env.NAMZU_PYTHON_RUNTIME = root
 		process.env.HOME = join(scratch, 'home')
 		try {
-			const { startPythonRuntimeCheck, foundPythonRuntime } = await import('./python-state.js')
 			clearPythonRuntimeCache()
 			expect(foundPythonRuntime()).toBeUndefined()
 			await startPythonRuntimeCheck()
 			expect(foundPythonRuntime()?.root).toBe(root)
+			expect(presentPythonRuntime()?.runtimeVersion).toBe('1.0.0')
 			expect(healthyPythonRuntime()?.runtimeVersion).toBe('1.0.0')
+			expect(existsSync(marker)).toBe(false)
 		} finally {
-			if (saved === undefined) process.env.NAMZU_PYTHON_RUNTIME = undefined
+			if (saved === undefined) Reflect.deleteProperty(process.env, 'NAMZU_PYTHON_RUNTIME')
+			else process.env.NAMZU_PYTHON_RUNTIME = saved
+			process.env.HOME = savedHome
+			clearPythonRuntimeCache()
+		}
+	})
+
+	it('is present even when the interpreter would fail: nothing gates on running it', async () => {
+		const root = fakeRuntime(join(scratch, 'broken'), '1.0.0', 'exit 1')
+		const saved = process.env.NAMZU_PYTHON_RUNTIME
+		process.env.NAMZU_PYTHON_RUNTIME = root
+		try {
+			clearPythonRuntimeCache()
+			await startPythonRuntimeCheck()
+			expect(presentPythonRuntime()).toBeDefined()
+		} finally {
+			if (saved === undefined) Reflect.deleteProperty(process.env, 'NAMZU_PYTHON_RUNTIME')
+			else process.env.NAMZU_PYTHON_RUNTIME = saved
+			clearPythonRuntimeCache()
+		}
+	})
+
+	it('is absent when the folder is not there', async () => {
+		const saved = process.env.NAMZU_PYTHON_RUNTIME
+		const savedHome = process.env.HOME
+		process.env.NAMZU_PYTHON_RUNTIME = join(scratch, 'nothing')
+		process.env.HOME = join(scratch, 'home')
+		try {
+			clearPythonRuntimeCache()
+			await startPythonRuntimeCheck()
+			expect(presentPythonRuntime()).toBeUndefined()
+		} finally {
+			if (saved === undefined) Reflect.deleteProperty(process.env, 'NAMZU_PYTHON_RUNTIME')
 			else process.env.NAMZU_PYTHON_RUNTIME = saved
 			process.env.HOME = savedHome
 			clearPythonRuntimeCache()

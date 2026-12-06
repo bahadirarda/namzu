@@ -46,7 +46,7 @@ export function useDocumentRuntime(api: DesktopApi | undefined):
 	return supported ? { status, recheck } : undefined
 }
 
-/** One row of "Programs Namzu works with": the Python the app carries for documents. */
+/** One row of "Programs Namzu works with": the Python the app carries. */
 export function DocumentRuntimeRow({
 	status,
 	recheck,
@@ -60,12 +60,16 @@ export function DocumentRuntimeRow({
 			<div className="engine-update-copy">
 				<div className="engine-update-heading">
 					<h4>{view.title}</h4>
-					{view.versions && <span className="engine-update-versions">{view.versions}</span>}
 				</div>
+				<p className="engine-update-note">{view.description}</p>
 				<p className="engine-update-status" data-tone={view.tone === 'error' ? 'error' : 'ok'}>
 					{view.status}
 				</p>
-				{view.note && <p className="engine-update-note">{view.note}</p>}
+				{view.note && (
+					<p className="engine-update-note" data-tone={view.noteTone}>
+						{view.note}
+					</p>
+				)}
 			</div>
 			<div className="engine-update-control">
 				<Button
@@ -73,13 +77,13 @@ export function DocumentRuntimeRow({
 					variant="outline"
 					disabled={view.busy}
 					aria-busy={view.busy}
-					aria-label="Check Python for documents again"
+					aria-label="Check Python"
 					onClick={recheck}
 				>
 					{view.busy && (
 						<LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
 					)}
-					{view.busy ? 'Checking…' : 'Check again'}
+					{view.busy ? (view.busyLabel ?? 'Checking…') : view.buttonLabel}
 				</Button>
 			</div>
 		</li>

@@ -378,10 +378,13 @@ export {
 } from './runtime/python-runtime.js'
 export {
 	PYTHON_HEALTH_SCRIPT,
+	IMPORT_TIMEOUT_MS,
 	checkPythonRuntime,
 	clearPythonHealthCache,
 	type CheckPythonRuntimeOptions,
 	type PythonHealth,
+	type PythonRun,
+	type PythonRunner,
 } from './runtime/python-health.js'
 export {
 	PYTHON_ENV_DIR_VARIABLE,
@@ -402,6 +405,7 @@ export {
 	readyPythonLayer,
 	settledPythonLayer,
 	healthyPythonRuntime,
+	presentPythonRuntime,
 	resetPythonRuntimeState,
 	startPythonRuntimeCheck,
 } from './runtime/python-state.js'

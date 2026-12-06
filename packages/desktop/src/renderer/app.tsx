@@ -20,7 +20,7 @@ import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
-import { outputToProjectPath } from '../shared/output-path.js'
+import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
 	BROWSER_PANE_FOCUS_EVENT,
@@ -168,7 +168,7 @@ import {
 import { type FileMark, FileTree } from './file-panel/file-tree.js'
 import { useEditors } from './file-panel/open-in.js'
 import { ProjectFilesContext } from './file-panel/project-files.js'
-import { createLinkCache, parentOf } from './file-panel/project-refs.js'
+import { createLinkCache, outputLinkPath, parentOf } from './file-panel/project-refs.js'
 import { FolderAccessDialog } from './folder-access-dialog.js'
 import { FolderTrustDialog } from './folder-trust-dialog.js'
 import {
@@ -301,6 +301,7 @@ import {
 	type GridKind,
 	type PaneKind,
 	type Layout as PaneLayout,
+	SESSION_WIDE,
 	closePane,
 	columnCapacity,
 	hasPane,
@@ -309,6 +310,7 @@ import {
 	placePane,
 	setMaximised,
 	setSessionWanted,
+	toggleSessionWide,
 } from './pane-grid.js'
 import { type PasteRange, addPaste, confirmedRanges, trackEdit } from './paste-ranges.js'
 import { pendingMessages } from './pending-messages.js'
@@ -854,7 +856,6 @@ export function App({
 			current = false
 		}
 	}, [api, sessionId])
-	const [agentPaneWide, setAgentPaneWide] = useState(false)
 	const [agentMessaging, setAgentMessaging] = useState('')
 	useEffect(() => {
 		if (!sessionId || !api.agentMessageSupport) return
@@ -1800,6 +1801,23 @@ export function App({
 		},
 		[openPane],
 	)
+	// A link in a reply opens like the file chip: an absolute path is a file the conversation made.
+	const openLinkedFile = useCallback(
+		(path: string, line?: number, system?: boolean) => {
+			const absolute = isAbsoluteOutputPath(tidyOutputPath(path, 'posix'))
+			if (system) {
+				const whole = absolute ? path : `${project?.path ?? ''}/${path}`
+				if (sessionId)
+					api.openSessionOutput?.(sessionId, whole, 'system').catch((failure: unknown) => {
+						announce(plainErrorText(failure, 'open the file'))
+					})
+				return
+			}
+			if (absolute) openOutputBeside(path)
+			else openProjectFile(path, line)
+		},
+		[api, sessionId, project?.path, announce, openOutputBeside, openProjectFile],
+	)
 	const editors = useEditors(api, filesEnabled)
 	const linkCache = useMemo(
 		() =>
@@ -1814,8 +1832,26 @@ export function App({
 		() =>
 			filesEnabled && filesProjectId && api.resolveProjectLinks
 				? {
-						resolve: (refs: readonly string[]) => linkCache.resolve(filesProjectId, refs),
-						open: openProjectFile,
+						resolve: async (refs: readonly string[]) => {
+							const found = new Map(await linkCache.resolve(filesProjectId, refs))
+							// A file this conversation made outside the project folder is a link too.
+							const outside = refs
+								.filter((ref) => !found.has(ref))
+								.map((ref) => ({ ref, path: outputLinkPath(ref) }))
+								.filter((item): item is { ref: string; path: string } => !!item.path)
+							if (outside.length === 0 || !sessionId || !api.describeSessionOutputs) return found
+							const rows = await api
+								.describeSessionOutputs(
+									sessionId,
+									outside.map((item) => item.path),
+								)
+								.catch(() => [])
+							const present = new Set(rows.filter((row) => !row.missing).map((row) => row.path))
+							for (const item of outside)
+								if (present.has(item.path)) found.set(item.ref, { ref: item.ref, path: item.path })
+							return found
+						},
+						open: openLinkedFile,
 						openInBrowser: canOpenFileInBrowser ? openFileInBrowser : undefined,
 					}
 				: null,
@@ -1824,7 +1860,8 @@ export function App({
 			filesProjectId,
 			api,
 			linkCache,
-			openProjectFile,
+			sessionId,
+			openLinkedFile,
 			canOpenFileInBrowser,
 			openFileInBrowser,
 		],
@@ -10530,8 +10567,8 @@ export function App({
 									send={sendToAgent}
 									close={() => setAgentPane(undefined)}
 									back={() => setAgentPane(undefined)}
-									expanded={agentPaneWide}
-									onToggleExpanded={() => setAgentPaneWide((wide) => !wide)}
+									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
+									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									choices={agentChoices}
 									activeChild={openedAgent.child}
 									onChoose={(child) => {

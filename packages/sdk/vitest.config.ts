@@ -7,7 +7,11 @@ export default defineConfig({
 	test: {
 		...sdkTestIsolation,
 		// Unit suite only: the proc suite signals real pids on purpose.
-		setupFiles: [...sdkTestIsolation.setupFiles, './src/__fixtures__/no-broadcast-signal.ts'],
+		setupFiles: [
+			...sdkTestIsolation.setupFiles,
+			'./src/__fixtures__/no-broadcast-signal.ts',
+			'./src/__fixtures__/python-runtime-checked.ts',
+		],
 		// The suite builds its "outside the roots" fixtures in the temp directory,
 		// which the guard otherwise exempts; tests of the exemption unset this.
 		env: { NAMZU_GUARD_TEMP_DIR: '1' },

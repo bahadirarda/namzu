@@ -46,6 +46,36 @@ export function linkRef(href: string | undefined): string | undefined {
 	return value
 }
 
+/**
+ * The Markdown renderer drops every link target whose scheme it does not know, which would
+ * erase a `file://` link and a Windows drive path before the app could look at them. Those two
+ * are kept; what they name is still checked by the host before anything becomes a link.
+ */
+export function keepsLocalLinkTarget(url: string): boolean {
+	return /^file:\/\//i.test(url) || /^[a-z]:[\\/]/i.test(url)
+}
+
+/**
+ * The absolute path a link names (a path as written, or a `file://` URL), or undefined when it
+ * names something inside the project by a relative path. The host decides whether it may be read.
+ */
+export function outputLinkPath(ref: string): string | undefined {
+	let value = ref.trim()
+	if (/^file:\/\//i.test(value)) {
+		try {
+			const url = new URL(value)
+			if (url.host && url.host !== 'localhost') return undefined
+			value = decodeURIComponent(url.pathname)
+			if (/^\/[A-Za-z]:\//.test(value)) value = value.slice(1)
+		} catch {
+			return undefined
+		}
+	}
+	return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]/.test(value)
+		? value
+		: undefined
+}
+
 /** An inline code span that reads as a file: a separator, or a name with an extension. */
 export function codeRef(text: string | undefined): string | undefined {
 	if (!text || text.length > MAX_REF || /\s/.test(text) || hasControl(text)) return undefined
@@ -64,8 +94,11 @@ export function pathCandidates(markdown: string): string[] {
 	const add = (ref: string | undefined) => {
 		if (ref && found.size < MAX_REFS) found.add(ref)
 	}
-	for (const match of text.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g))
-		add(linkRef(match[1]))
+	// A target may be written <between angle brackets> so that it can hold spaces.
+	for (const match of text.matchAll(
+		/\]\(\s*(?:<([^>\n]+)>|([^)\s>]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g,
+	))
+		add(linkRef(match[1] ?? match[2]))
 	for (const match of text.matchAll(/(?<!`)`([^`\n]+)`(?!`)/g)) add(codeRef(match[1]))
 	return [...found]
 }

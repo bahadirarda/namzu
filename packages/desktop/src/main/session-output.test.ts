@@ -13,7 +13,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { ProjectFiles } from './project-files.js'
-import { describeOutputs, readOutput, resolveOutput, saveOutputCopy } from './session-output.js'
+import {
+	describeOutputs,
+	keepExtension,
+	readOutput,
+	resolveOutput,
+	saveDialogFilters,
+	saveOutputCopy,
+} from './session-output.js'
 
 /** The host reads a file for the preview pane only when the conversation owns it. */
 
@@ -142,5 +149,34 @@ describe('what a card shows and where a copy goes', () => {
 		await expect(
 			saveOutputCopy(access, join(elsewhere, 'secret.txt'), { choose: async () => target, copy }),
 		).rejects.toThrow(/not one this conversation wrote/)
+	})
+})
+
+describe('the Save a copy type list', () => {
+	it('offers the file own type first and All files last', () => {
+		expect(saveDialogFilters('01_Satis_Formullu.xlsx')).toEqual([
+			{ name: 'Excel workbook', extensions: ['xlsx'] },
+			{ name: 'All files', extensions: ['*'] },
+		])
+		expect(saveDialogFilters('Rapor.DOCX')[0]).toEqual({
+			name: 'Word document',
+			extensions: ['docx'],
+		})
+		expect(saveDialogFilters('deck.pptx')[0]?.name).toBe('PowerPoint presentation')
+		expect(saveDialogFilters('a.pdf')[0]?.name).toBe('PDF document')
+		expect(saveDialogFilters('data.parquet')[0]).toEqual({
+			name: 'PARQUET file',
+			extensions: ['parquet'],
+		})
+	})
+	it('lists only All files for a name with no extension', () => {
+		expect(saveDialogFilters('Makefile')).toEqual([{ name: 'All files', extensions: ['*'] }])
+		expect(saveDialogFilters('.env')).toEqual([{ name: 'All files', extensions: ['*'] }])
+	})
+	it('puts the extension back when the person removed it', () => {
+		expect(keepExtension('/home/a/Rapor', 'Rapor.xlsx')).toBe('/home/a/Rapor.xlsx')
+		expect(keepExtension('/home/a/Rapor.xlsx', 'Rapor.xlsx')).toBe('/home/a/Rapor.xlsx')
+		expect(keepExtension('/home/a/Rapor.bak', 'Rapor.xlsx')).toBe('/home/a/Rapor.bak')
+		expect(keepExtension('/home/a/Rapor', 'Makefile')).toBe('/home/a/Rapor')
 	})
 })

@@ -119,6 +119,8 @@ describe('a foreground command on the host', () => {
 		vi.stubEnv('NAMZU_BASH_MAX_BUFFER_BYTES', '8')
 		vi.resetModules()
 		const { BashTool: boundedBash } = await import('../bash.js')
+		// A fresh module graph has not run the runtime file check yet; the shell tool would wait for it.
+		await (await import('../../../runtime/python-state.js')).startPythonRuntimeCheck()
 		const child = command()
 		const pending = boundedBash.execute({ command: 'build', timeout: 1000 }, context(undefined))
 		child.stdout.write('0123456789')
@@ -137,6 +139,8 @@ describe('a foreground command on the host', () => {
 		vi.stubEnv('NAMZU_BASH_MAX_BUFFER_BYTES', '8')
 		vi.resetModules()
 		const { BashTool: boundedBash } = await import('../bash.js')
+		// A fresh module graph has not run the runtime file check yet; the shell tool would wait for it.
+		await (await import('../../../runtime/python-state.js')).startPythonRuntimeCheck()
 		const child = command()
 		const pending = boundedBash.execute({ command: 'build', timeout: 1000 }, context(undefined))
 		child.stdout.write('123456😀')
@@ -152,6 +156,8 @@ describe('a foreground command on the host', () => {
 		vi.stubEnv('NAMZU_BASH_MAX_BUFFER_BYTES', '8')
 		vi.resetModules()
 		const { BashTool: boundedBash } = await import('../bash.js')
+		// A fresh module graph has not run the runtime file check yet; the shell tool would wait for it.
+		await (await import('../../../runtime/python-state.js')).startPythonRuntimeCheck()
 		vi.useFakeTimers()
 		const child = command()
 		const pending = boundedBash.execute({ command: 'build', timeout: 1000 }, context(undefined))
