@@ -758,6 +758,17 @@ describe('identical controls without an id', () => {
 			await w.adapter.dispose()
 		})
 
+		it('acts on a once-unique control when a same-named one appears in another container', async () => {
+			const w = window(page(pane('Side bar', search())))
+			const snapshot = await w.adapter.uiSnapshot('0x64')
+			const only = searchIn(snapshot, 'Side bar')
+			w.state.root = page(pane('Title bar', search()), pane('Side bar', search()))
+			w.state.clock = 10_000
+			await expect(w.adapter.uiAct(only, 'invoke')).resolves.toMatchObject({ ok: true })
+			expect(w.clicks).toHaveLength(1)
+			expect(w.clicks[0]?.token).toBe(`s${w.clicks[0]?.read}:1`)
+			await w.adapter.dispose()
+		})
 		it('acts on a unique control through a ref another snapshot also handed out', async () => {
 			const w = window(page(button('Save'), button('Cancel')))
 			await w.adapter.uiSnapshot('0x64')

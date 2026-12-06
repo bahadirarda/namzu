@@ -394,6 +394,12 @@ export function locate(
 			}
 			return ambiguous(pool, twinsChanged)
 		}
+		// A control that was the only one of its name, and a same-named one has since
+		// appeared: the containers it sat in still name it.
+		if (usableOnes.length > 1 && evidence.ancestors !== undefined) {
+			const inPlace = usableOnes.filter(sameAncestors)
+			if (inPlace.length === 1 && inPlace[0]) return { kind: 'found', node: inPlace[0] }
+		}
 		if (usableOnes.length === 1 && usableOnes[0]) {
 			// The one left of several identical controls may be another one.
 			if (evidence.twin === true && !sameTree && evidence.name.trim() !== '')
