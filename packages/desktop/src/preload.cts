@@ -274,7 +274,10 @@ const api: DesktopApi = {
 	locateProject: (id) => invoke('locateProject', id),
 	restoreProject: (token) => invoke('restoreProject', token),
 	openChat: () => invoke('openChat'),
-	createProject: () => invoke('createProject'),
+	createProject: (input) => invoke('createProject', input),
+	// A dropped folder's path is read here, where Electron allows it; main checks it is a folder.
+	pickProjectFolder: (dropped) =>
+		invoke('pickProjectFolder', dropped ? webUtils.getPathForFile(dropped) : undefined),
 	trustFolder: (token) => invoke('trustFolder', token),
 	reconnectProject: (id) => invoke('reconnectProject', id),
 	restartProject: (id) => invoke('restartProject', id),
@@ -307,6 +310,9 @@ const api: DesktopApi = {
 	scheduleHistory: (id, limit) => invoke('scheduleHistory', id, limit),
 	scheduleService: () => invoke('scheduleService'),
 	scheduleAction: (action, id) => invoke('scheduleAction', action, id),
+	scheduleServiceSet: (enabled) => invoke('scheduleServiceSet', enabled),
+	scheduleConfirmReview: (id) => invoke('scheduleConfirmReview', id),
+	scheduleConfirm: (id, token) => invoke('scheduleConfirm', id, token),
 	extensionsCall: (method, params) => invoke('extensionsCall', method, params),
 	extensionsAddFromFile: (locale) => invoke('extensionsAddFromFile', locale),
 	extensionPageShow: (extensionId, pageId, bounds) =>

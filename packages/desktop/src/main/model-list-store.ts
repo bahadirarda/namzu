@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 import { temporaryPathFor } from '@namzu/sdk'
 import type { ModelCatalogueView } from '../shared/protocol.js'
 
@@ -35,7 +36,7 @@ const realFs: ModelListFs = {
 	readFileSync: (path) => readFileSync(path),
 	statSync: (path) => statSync(path),
 	writeFileSync: (path, data) => writeFileSync(path, data, { mode: 0o600 }),
-	renameSync,
+	renameSync: (from, to) => renameResilientSync(from, to, { cleanup: true }),
 	unlinkSync,
 }
 

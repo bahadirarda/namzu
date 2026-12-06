@@ -11,4 +11,4 @@ export const NEW_PLUGIN_EVENT = 'namzu:new-plugin'
 export const PLUGINS_CHANGED_EVENT = 'namzu:plugins-changed'
 
 export const NEW_PLUGIN_PROMPT =
-	'Help me create a new Namzu plugin. Ask me what it should do, put it in a new folder, check it with namzu plugin validate, and tell me how to try it with --plugin-dir.'
+	'Help me create a new Namzu plugin. Ask me what it should do, put it in a new folder, check that it is valid, and then show me how to try it.'

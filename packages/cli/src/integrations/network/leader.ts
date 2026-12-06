@@ -1,5 +1,6 @@
-import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 
 /**
  * One terminal per machine runs the Namzu network service: it owns the listener and the advertisement.
@@ -96,7 +97,7 @@ export function createLeadership(options: LeadershipOptions): Leadership {
 				`${JSON.stringify({ pid: options.pid, startedAt: lock?.startedAt ?? options.now(), beatAt: options.now() })}\n`,
 				{ mode: 0o600 },
 			)
-			renameSync(temp, path)
+			renameResilientSync(temp, path, { cleanup: true })
 		} catch {
 			try {
 				unlinkSync(temp)

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { type FileHandle, open, rename, unlink, writeFile } from 'node:fs/promises'
+import { type FileHandle, open, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { RENAME_BUDGET_MS, renameResilient } from './resilient-rename.js'
 
 /**
  * Write-then-rename, with a sidecar name no other writer can pick.
@@ -115,34 +116,12 @@ export async function syncDirectory(directory: string): Promise<void> {
 	}
 }
 
-/** Transient on Windows while another handle still holds the target. */
-const CONTENDED = new Set(['EPERM', 'EACCES', 'EBUSY'])
-const RENAME_ATTEMPTS = 5
-
 /**
- * Rename, retrying briefly while the target is contended.
- *
- * Replacing an existing file by rename is unconditional on POSIX and not
- * on Windows, where a concurrent writer holding the target makes the call
- * fail with `EPERM` — momentarily, for as long as the other rename takes.
- * Two processes writing the same record is precisely the case this whole
- * helper exists for, so treating that as a hard failure would hand back an
- * error for a situation that resolves itself in microseconds.
- *
- * Bounded and short on purpose. A genuine permission problem is not
- * transient, and retrying it forever would turn a clear failure into a
- * hang; five attempts distinguishes contention from denial without
- * pretending to fix the latter.
+ * Rename, retrying while the target is contended. See {@link renameResilient}:
+ * a lock held by an antivirus scan or a sync client lasts far longer than a
+ * few milliseconds, so the budget is seconds, and a failure is a plain error
+ * only after it is spent.
  */
-async function renameWithRetry(from: string, to: string): Promise<void> {
-	for (let attempt = 1; ; attempt++) {
-		try {
-			await rename(from, to)
-			return
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code ?? ''
-			if (!CONTENDED.has(code) || attempt >= RENAME_ATTEMPTS) throw err
-			await new Promise((resolve) => setTimeout(resolve, attempt))
-		}
-	}
+function renameWithRetry(from: string, to: string): Promise<void> {
+	return renameResilient(from, to, { budgetMs: RENAME_BUDGET_MS.save })
 }

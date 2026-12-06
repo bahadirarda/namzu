@@ -204,6 +204,18 @@ const engine: TerminalOpenRequest = {
 }
 
 describe('opening a terminal', () => {
+	it("names a project-less conversation's shell after the shell alone", async () => {
+		const t = setup({
+			projectHost: () => ({
+				project: { id: 'p1', name: 'Chat', path: '/home/me', isChat: true },
+				connection: new FakeConnection(),
+			}),
+		})
+		const { terminal } = await t.hub.open(shell)
+		expect(t.client.created[0]).toMatchObject({ cwd: '/home/me', title: 'zsh' })
+		expect(terminal.title).toBe('zsh')
+	})
+
 	it('starts the login shell in the project folder and lists the tab', async () => {
 		const t = setup()
 		const { terminal } = await t.hub.open(shell)

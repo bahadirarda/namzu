@@ -12,8 +12,9 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { link, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { link, mkdir, open, readFile, readdir, rm, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { renameResilient } from '@namzu/sdk'
 import { temporaryNameFor } from '../temp-name.js'
 
 export const MANIFEST_VERSION = 1
@@ -130,7 +131,7 @@ export async function writeDurable(path: string, data: Uint8Array | string): Pro
 		} finally {
 			await handle.close()
 		}
-		await rename(temp, path)
+		await renameResilient(temp, path, { cleanup: true })
 	} catch (err) {
 		await unlink(temp).catch(() => undefined)
 		throw err

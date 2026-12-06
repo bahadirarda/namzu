@@ -5,7 +5,7 @@ import type { ProjectView } from '../shared/protocol.js'
 import {
 	ADD_PROJECT_LABEL,
 	AddProjectMenu,
-	START_FROM_SCRATCH_LABEL,
+	NEW_PROJECT_LABEL,
 	USE_EXISTING_FOLDER_LABEL,
 } from './add-project-menu.js'
 import { ComposerControl, ComposerControlChevron } from './composer-control.js'
@@ -132,10 +132,9 @@ export function ComposerProjectPicker({
 					/>
 				</div>
 				{onLeaveProject && (
-					<Button
-						variant="ghost"
-						size="sm"
-						className="composer-project-none"
+					<button
+						type="button"
+						className="composer-project-row composer-project-none"
 						aria-pressed={choices.find((project) => project.id === projectId)?.isChat === true}
 						onClick={() => {
 							setOpen(false)
@@ -143,11 +142,16 @@ export function ComposerProjectPicker({
 							onLeaveProject()
 						}}
 					>
-						<XIcon aria-hidden="true" /> Don’t work in a project
+						<XIcon aria-hidden="true" />
+						<span className="composer-project-name">
+							<span>Don’t work in a project</span>
+						</span>
 						{choices.find((project) => project.id === projectId)?.isChat ? (
-							<CheckIcon aria-hidden="true" />
+							<span className="composer-project-selection" aria-hidden="true">
+								<CheckIcon />
+							</span>
 						) : null}
-					</Button>
+					</button>
 				)}
 				<RadioGroup
 					value={projectId}
@@ -229,7 +233,7 @@ export function ComposerProjectPicker({
 								onCreateProject()
 							}}
 						>
-							<FolderPlusIcon aria-hidden="true" /> {START_FROM_SCRATCH_LABEL}
+							<FolderPlusIcon aria-hidden="true" /> {NEW_PROJECT_LABEL}
 						</Button>
 					)}
 					<Button

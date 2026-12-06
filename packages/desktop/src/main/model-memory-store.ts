@@ -1,6 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { temporaryPathFor } from '@namzu/sdk'
+import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
 	type ModelMemory,
 	type RememberedModel,
@@ -90,7 +90,7 @@ export class ModelMemoryStore {
 		try {
 			mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
 			writeFileSync(temporary, JSON.stringify({ version: 1, ...this.memory }), { mode: 0o600 })
-			renameSync(temporary, this.file)
+			renameResilientSync(temporary, this.file, { cleanup: true })
 			return true
 		} catch (error) {
 			try {

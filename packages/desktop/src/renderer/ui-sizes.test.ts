@@ -203,7 +203,16 @@ describe('alerts and banners', () => {
 		const banner = sources.find((s) => s.file === 'chat-error-banner.tsx')?.text ?? ''
 		expect(banner).not.toMatch(/font-(medium|semibold|bold)/)
 		expect(banner).not.toMatch(/backdrop-blur/)
-		expect(banner).toMatch(/text-base/)
+		// The card's own title carries the body size.
+		expect(
+			css.some(
+				(d) =>
+					d.file === 'harness-picker.css' &&
+					d.selector === '.notice-card-title' &&
+					d.prop === 'font-size' &&
+					d.value.startsWith('var(--text-body'),
+			),
+		).toBe(true)
 		expect(banner).not.toMatch(/text-(lg|xl|[2-9]xl)/)
 	})
 })

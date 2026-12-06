@@ -9,9 +9,9 @@
  * what an account may do.
  */
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { withAccountLockSync } from '@namzu/sdk'
+import { renameResilientSync, withAccountLockSync } from '@namzu/sdk'
 
 import { temporaryNameFor } from '../../temp-name.js'
 import { namzuHomePath } from '../state/home.js'
@@ -112,7 +112,7 @@ export function createAccountActivityStore(
 					writeFileSync(temporary, `${JSON.stringify(draft)}\n`, {
 						mode: 0o600,
 					})
-					renameSync(temporary, path)
+					renameResilientSync(temporary, path, { cleanup: true })
 					try {
 						chmodSync(path, 0o600)
 					} catch {

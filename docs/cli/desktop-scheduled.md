@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Scheduled tasks in Desktop
-description: The Scheduled page of Namzu Desktop - the sidebar button and its mark, the task list and its cards, the empty state and templates, a task's detail page, the four actions and what they refuse, and what is left to the terminal for now.
+description: The Scheduled page of Namzu Desktop - the sidebar button and its mark, the task list and its cards, the empty state and templates, a task's detail page, the four actions and what they refuse, and how a task is made and edited.
 resource: packages/desktop/src/renderer/schedule-page.tsx
 tags: [cli, desktop, schedule]
 status: stable
@@ -50,9 +50,8 @@ them to run while Namzu is closed.
   and the next-run and last-run lines. On its right: **Run now**, the switch, edit and delete. A click on the card
   opens its page; the controls do not.
 - Completed and expired tasks are left out; the foot says "N completed tasks hidden · Show completed".
-- **New task** opens a menu: **Create with Namzu** opens a new conversation with the request in the box, unsent;
-  **Set up manually** is for now the terminal text (below).
-- With no task the page shows a stopwatch, "No scheduled tasks yet.", **Set up manually**, a dotted rule and six
+- **New task** opens a new conversation with the request in the box, unsent (the same as **Create with Namzu**).
+- With no task the page shows a stopwatch, "No scheduled tasks yet.", **Create with Namzu**, a dotted rule and six
   templates (Daily briefing, Inbox triage, Meeting prep, Weekly review, Content ideas, Monitor a topic: Namzu's own
   text and schedule each, nothing tied to an account). The **Templates** tab shows the same list.
 
@@ -63,11 +62,12 @@ controls. **Runs** shows the last run (status, times, tokens, calls refused, its
 **History** lists runs, skips, missed times and changes to the task, newest first, with **Show more**.
 **Instructions** is the prompt (or says it runs a script). **Details**: When, Folder, Permissions (preset, rule
 count, what a call no rule covers does, browser sites), Gate, Script, Budget, If it keeps failing, Tell me when,
-Model, Made. A held task or one never confirmed has a banner with `namzu schedule confirm <name>` to copy. In a
+Model, Made. A held task or one never confirmed has a banner with **Review and confirm**: it opens what the task will run, word for word,
+and **Confirm** records the confirmation ([Confirming a task from Desktop](desktop.md#confirming-a-task-from-desktop)). In a
 narrow window Details move above the sections.
 
-**Open session** opens the run's conversation when the task's folder is a project in this window; otherwise it
-shows `cd <folder> && namzu resume <id>` to copy, because a conversation is kept with its folder.
+**Open session** opens the run's conversation when the task's folder is a project in this window; otherwise a notice says
+the conversation is kept with the task's folder, which is not a project in this window.
 
 ## The actions
 
@@ -75,11 +75,11 @@ Each goes through the command line's own lifecycle functions ([Scheduled jobs, f
 so the rules are the terminal's:
 
 - The **switch** pauses an active task and resumes a paused one. It is off and says why for a task that is held,
-  waiting for its first confirmation or finished: confirm it in the terminal, where the digest is shown.
+  waiting for its first confirmation or finished: confirm it first with **Review and confirm**.
 - **Run now** asks a running scheduler to start the task. It is hidden for a held or unconfirmed task and off while
-  a run goes or waits. Desktop normally handles the request. If neither scheduler is answering, a notice gives the terminal command.
+  a run goes or waits. Desktop normally handles the request. If neither scheduler is answering, a notice says so and points at "Also run tasks when Namzu is closed".
 - **Delete** asks first ("Delete “name”?"; its run history stays in Sessions). A task with a run going or waiting,
-  or a result still being delivered, is left to `namzu schedule remove`, which spells out what `--force` discards.
+  or a result still being delivered, is refused until that has finished.
 - A refusal is a notice with one plain line, never a silent failure.
 
 ## Asking Namzu to schedule something
@@ -110,13 +110,11 @@ scheduled run, another ACP client and a Pal's conversation do not (`HOSTS.*.moun
 `config/session-options.ts`). The session loops, timers and wake-up of the terminal are not mounted in Desktop. Like
 the terminal, the tool is listed by name and loaded on request (`search_tools`).
 
-## For now, the terminal
+## Making and editing a task
 
-Making a task by hand and editing one inside the app comes in a later version, with a form that shows the whole task
-and asks you to confirm it again. Until then **Set up manually**, a template and **Edit** (and **Edit instructions**)
-open a dialog that says so and shows the command to copy: `namzu schedule add <name> --prompt … --when … --permissions
-read-only` (a template fills in its own prompt and cron), or `namzu schedule edit <name> --prompt …`. **Create with
-Namzu** starts a conversation, and the model's proposal comes back as the card above.
+There is no form yet. **New task**, **Create with Namzu**, a template and **Edit** (and **Edit instructions**) each open a new
+conversation with the request in the box, unsent: a template carries its own prompt and schedule, **Edit** names the task
+and asks what should change. The model's proposal comes back as the card above, and the change is confirmed there.
 
 ## Where it is
 

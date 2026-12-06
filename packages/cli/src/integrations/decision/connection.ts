@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
+import { renameResilientSync } from '@namzu/sdk'
 import {
 	DECISION_POINT_IDS,
 	type DecisionConfig,
@@ -123,7 +124,7 @@ function writeAtomic(path: string, body: string): void {
 	const temp = `${path}.${randomUUID()}.tmp`
 	try {
 		writeFileSync(temp, body, { mode: 0o600 })
-		renameSync(temp, path)
+		renameResilientSync(temp, path, { cleanup: true })
 	} catch (error) {
 		rmSync(temp, { force: true })
 		throw error

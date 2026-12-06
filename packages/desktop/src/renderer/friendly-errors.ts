@@ -466,6 +466,12 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			text: 'Namzu is restarting its engine. Your conversation is safe.',
 			actions: [],
 		}
+	if (/renaming the project/i.test(message))
+		return {
+			kind: 'lost-connection',
+			text: 'Namzu is renaming the project. Your conversation is safe.',
+			actions: [],
+		}
 	if (
 		/connection (?:to namzu )?closed|not connected|did not answer|stopped responding|reopen (?:this|the) project/i.test(
 			message,
@@ -475,6 +481,17 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			{
 				kind: 'lost-connection',
 				text: 'Namzu lost its connection and is reconnecting. Your conversation is safe.',
+				actions: ['try-again'],
+			},
+			message,
+		)
+	// Windows refuses a file another program holds for a moment (a scanner, an indexer, a second
+	// Namzu window). That is a reason a person can act on, not "something went wrong".
+	if (/\b(?:EPERM|EBUSY|EACCES)\b|operation not permitted|resource busy or locked/i.test(message))
+		return withDetails(
+			{
+				kind: 'other',
+				text: 'Another program is using this conversation’s files, so this reply stopped. Your message is saved. Try again in a moment, or close the other window that has this conversation open.',
 				actions: ['try-again'],
 			},
 			message,

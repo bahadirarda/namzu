@@ -46,9 +46,11 @@ const FLOWS = {
 		await addFolder(w);
 		await typesInto(w, "folder-added");
 	},
-	"a project started from scratch": async (w) => {
+	"a project made from the new-project screen": async (w) => {
 		await addButton(w).last().click();
-		await w.page.getByRole("menuitem", { name: "Start from scratch" }).click();
+		await w.page.getByRole("menuitem", { name: "New project" }).click();
+		await w.page.getByLabel("Project name").fill("Typing project");
+		await w.page.getByRole("button", { name: "Create project" }).click();
 		await typesInto(w, "from-scratch");
 	},
 	"a project's name clicked after a new conversation in it": async (w) => {

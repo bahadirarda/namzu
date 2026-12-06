@@ -216,3 +216,48 @@ it('reads a signed-out refusal of the job list as an empty schedule, and keeps o
 	refuse('The Namzu connection was closed.')
 	await expect(owner.scheduleJobs()).rejects.toThrow('connection was closed')
 })
+
+const TOKEN = 'b'.repeat(64)
+
+it('reads what a task will run and confirms it with the token, sending nothing else', async () => {
+	const { owner, scheduleRequests } = await setup({
+		FIXTURE_SCHEDULE: JSON.stringify({
+			...FIXTURE,
+			'confirm/review': {
+				v: 1,
+				ok: true,
+				message: '',
+				name: 'brief',
+				review: 'Prompt\n  Summarise',
+				token: TOKEN,
+				extra: 'DROPPED',
+			},
+			confirm: { v: 1, ok: true, message: 'Confirmed brief.', state: 'active' },
+		}),
+	})
+	expect(await owner.scheduleConfirmReview(ID)).toEqual({
+		v: 1,
+		ok: true,
+		message: '',
+		name: 'brief',
+		review: 'Prompt\n  Summarise',
+		token: TOKEN,
+	})
+	expect((await owner.scheduleConfirm(ID, TOKEN))?.ok).toBe(true)
+	expect(await scheduleRequests()).toEqual([
+		{ method: 'namzu/schedule/confirm/review', params: { id: ID } },
+		{ method: 'namzu/schedule/confirm', params: { id: ID, token: TOKEN } },
+	])
+})
+
+it('refuses a confirmation that is not a job id and a token, and asks nothing of an engine without the method', async () => {
+	const { owner, scheduleRequests } = await setup({ FIXTURE_SCHEDULE: JSON.stringify(FIXTURE) })
+	await expect(owner.scheduleConfirmReview('../x')).rejects.toThrow('Invalid job id.')
+	await expect(owner.scheduleConfirm('../x', TOKEN)).rejects.toThrow('Invalid job id.')
+	for (const token of ['', 'abc', TOKEN.toUpperCase(), 5, null, undefined])
+		await expect(owner.scheduleConfirm(ID, token)).rejects.toThrow('Invalid confirmation.')
+	expect(await scheduleRequests()).toEqual([])
+	const none = await setup()
+	expect(await none.owner.scheduleConfirmReview(ID)).toBeNull()
+	expect(await none.owner.scheduleConfirm(ID, TOKEN)).toBeNull()
+})

@@ -1,5 +1,37 @@
 # @namzu/desktop
 
+## 0.8.36
+
+### Patch Changes
+
+- c3634ff: Copy is now the first icon in every message action row (reply, your own message, failed reply and side chat); the other icons keep their order.
+- 78938cd: Namzu Desktop no longer shows a terminal command to use the app. A held or unconfirmed scheduled task has Review and confirm, which shows what the task will run and confirms it; a signed-out outside engine has a Sign in button that opens its own sign-in in a terminal tab; New task, templates and Edit start a conversation with Namzu; an update Namzu cannot run says to update the program the way it was installed. The desktop host gains `namzu/schedule/confirm/review` and `namzu/schedule/confirm` (group `scheduleConfirm`), additive; the schedule job file may now record `desktop` as the surface that confirmed it. Messages the schedule actions return to Desktop no longer carry terminal commands. Nothing existing is removed.
+- acc5e1f: The Scheduled tasks page in Namzu Desktop no longer shows a terminal command; a switch "Also run tasks when Namzu is closed" installs or removes the optional schedule service. The desktop host gains the method `namzu/schedule/service/set` (`{ enabled: boolean }`), an additive surface; nothing existing changes.
+- 4f9cb6e: A failed reply's Try again and Details are icon buttons like the other message actions, aligned with the reply. On an older failed reply the Try again icon is dimmed and its tooltip says only the latest failed reply can be tried again.
+- 72fb291: Error and notice cards in Namzu Desktop lay out properly: actions sit at the top right beside the title, the command to run is a block of its own with Copy inside it, and narrow windows stack the actions under the title.
+- 64bf31c: The skill save screen now shows full paths and labels the two places by meaning (All projects, This project). In a conversation with no project of its own, such as one run from the home folder or a Desktop chat folder, it offers only the user place, and `save_skill` refuses a project answer there instead of writing the same file twice.
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+- f8dd6de: On Windows, a reply no longer fails with "EPERM: operation not permitted, rename" when an antivirus scan, the search indexer or a sync client briefly holds a Namzu file. The SDK adds `renameResilient` and `renameResilientSync` (and `RENAME_BUDGET_MS`), which retry a held rename with a growing pause (up to 10 s async, under a second synchronously), then throw the original error and remove the temporary file; its own atomic writes use them. A session lease renewal that fails is kept and retried instead of ending the turn; only another process taking the session stops it. The CLI and Desktop saves (settings, credentials, conversations, checkpoints and others) use the same helper. Nothing to change for callers.
+- Updated dependencies [7bae2ad]
+- Updated dependencies [f8dd6de]
+  - @namzu/sdk@78.2.0
+
+## 0.8.35
+
+### Patch Changes
+
+- e1fc6b7: In a very narrow window or pane the row under the message box no longer runs past the box's edge: the effort level shortens first, then "Hypermode" becomes a small icon (the word stays in its tooltip and the control's accessible name), and last the model's name is cut with an ellipsis. At normal widths the row reads as before, with the word Hypermode.
+- 3810b62: In every menu that marks a chosen row, the check now sits at the right edge, centred on the whole row (including two-line rows like the speed menu), and "Don't work in a project" is a normal row with its check on the right.
+- 791be8a: The sidebar's plus opens a new-project screen instead of making a project called "New project" at once. Give the project a name, say what you want to work on (saved as its instructions in `AGENTS.md`), and optionally add a folder. With no folder, Namzu makes `Documents/Namzu/<name>` (numbered when the name is taken); a folder you add is used as it is. Cancel and Escape go back to the view you were on.
+- 4ce52c7: Renaming a project that Namzu made now renames its folder too, and its conversations, history and settings follow it. If something is using the folder, or work is running in the project, only the shown name changes and Namzu says why. A folder you chose yourself is never renamed. The new-project screen's picture shows one card instead of a card inside a card.
+- 6c4aa83: The menu under a message's Rewind button no longer opens behind the composer: it sits in the popover layer like every other menu and keeps clear of the window edge.
+- 23b6cd7: The Settings search is now in the middle of the title bar, wider, and shrinks with the window (an icon in a very narrow one); Ctrl+F or Cmd+F focuses it.
+- 96da225: The temporary side chat now looks like the main conversation: your messages are right-aligned bubbles, replies are rendered Markdown with code blocks, lists and links and a Copy button, the box at the bottom is the compact message box with the return-arrow send button, and the header has a close icon and a line saying nothing is saved.
+- 440a6f4: The Terminal pane in Namzu Desktop now starts a shell as soon as it opens, in the project folder or the home folder when the conversation has no project, instead of showing "No terminal is open"; closing the last terminal closes the pane. The terminal host also lets a terminal start in the home folder itself. Nothing to change on your side.
+- ac6feaa: The top bar of a conversation that has no message yet shows only Terminal and Browser; Session, Changes, Files, Background tasks and the "..." menu appear with the first message, and their shortcuts do nothing until then.
+- Updated dependencies [5180e99]
+  - @namzu/sdk@78.1.0
+
 ## 0.8.34
 
 ### Patch Changes

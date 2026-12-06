@@ -44,6 +44,23 @@ export function engineTerminalRequest(choices: ComposerTerminalChoices): Termina
 	}
 }
 
+/** The terminal that runs an outside engine's own sign-in, so the person only follows its prompts. */
+export function signInTerminalRequest(
+	engine: Exclude<TerminalEngine, 'namzu'>,
+	projectId: string,
+	groupId: string,
+): TerminalOpenRequest {
+	return {
+		kind: 'engine',
+		engine,
+		projectId,
+		groupId,
+		...INITIAL_TERMINAL_SIZE,
+		permissionMode: 'prompt',
+		signIn: true,
+	}
+}
+
 export function shellTerminalRequest(
 	projectId: string,
 	groupId: string,

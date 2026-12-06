@@ -5,10 +5,34 @@ import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 
 export const NEW_PROJECT_NAME = 'New project'
 const SUFFIX_LIMIT = 1000
+const FOLDER_NAME_LIMIT = 60
+/** Names Windows will not let a folder carry, with or without an extension. */
+const RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i
+
+/**
+ * The folder name for a project name: what the person typed, made safe to create on any
+ * platform. Characters a file system refuses become `-`, runs of spaces collapse, trailing dots
+ * and spaces go, Windows device names get a suffix, and the result is at most 60 characters.
+ * Letters of any alphabet are kept. A name with nothing left falls back to "New project".
+ */
+export function sanitiseFolderName(name: string): string {
+	let safe = name
+		.replace(/\s+/g, ' ')
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes
+		.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '-')
+		.trim()
+	safe = Array.from(safe).slice(0, FOLDER_NAME_LIMIT).join('')
+	safe = safe.replace(/[. ]+$/, '')
+	if (!safe || /^[.\-\s]+$/.test(safe)) return NEW_PROJECT_NAME
+	if (RESERVED_NAME.test(safe)) safe = `${safe} project`
+	return safe
+}
 
 export interface NewProjectDeps {
 	/** The person's Documents folder. */
 	documents: string
+	/** What the person called the project; the folder is named after it. Absent: "New project". */
+	name?: string
 	mkdir?: (path: string, options: { recursive: boolean }) => Promise<unknown>
 	/** Runs `git init` in the folder; a rejection (git missing, any failure) is ignored. */
 	git?: (cwd: string) => Promise<void>
@@ -62,16 +86,18 @@ function gitInit(cwd: string): Promise<void> {
 }
 
 /**
- * Creates `Documents/Namzu/New project`, or `New project 2`, `New project 3`… when taken, and
+ * Creates `Documents/Namzu/<name>`, or `<name> 2`, `<name> 3`… when taken ("New project" when no
+ * name is given), and
  * initializes git there when git is available. The leaf is created without `recursive` so two
  * windows racing for the same name cannot share a folder: the loser gets EEXIST and moves on.
  */
 export async function createNewProject(deps: NewProjectDeps): Promise<string> {
 	const make = deps.mkdir ?? ((path, options) => mkdir(path, options))
 	const parent = join(deps.documents, 'Namzu')
+	const base = deps.name === undefined ? NEW_PROJECT_NAME : sanitiseFolderName(deps.name)
 	await make(parent, { recursive: true })
 	for (let n = 1; n <= SUFFIX_LIMIT; n++) {
-		const path = join(parent, n === 1 ? NEW_PROJECT_NAME : `${NEW_PROJECT_NAME} ${n}`)
+		const path = join(parent, n === 1 ? base : `${base} ${n}`)
 		if (claimed.has(path)) continue
 		// Claimed before the first await: a create running at the same moment must not see
 		// this folder as an empty leftover and take it too.
@@ -98,6 +124,6 @@ export async function createNewProject(deps: NewProjectDeps): Promise<string> {
 		return path
 	}
 	throw new ExpectedHostAnswer(
-		`Every name from "${NEW_PROJECT_NAME}" to "${NEW_PROJECT_NAME} ${SUFFIX_LIMIT}" is taken in ${parent}.`,
+		`Every name from "${base}" to "${base} ${SUFFIX_LIMIT}" is taken in ${parent}.`,
 	)
 }

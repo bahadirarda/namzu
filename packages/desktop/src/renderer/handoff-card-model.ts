@@ -5,8 +5,6 @@ export interface HandoffCard {
 	title: string
 	/** The thing to do, then what to press. */
 	body: string
-	/** Said apart from the body when the browser has no window to do it in. */
-	fallback?: { lead: string; command: string }
 }
 
 /** What the person does at the page, by the reason the browser gave. */
@@ -28,8 +26,8 @@ export function siteName(origin: string | undefined): string | undefined {
 
 /**
  * What a paused turn needs, in words. A sign-in is "Sign in to <site> in the browser window, then
- * continue." When the browser has no window the way in is a command in a terminal; when it is not
- * known whether it has one (a conversation opened again), the card says what to do if no window shows.
+ * continue." When the browser has no window the card says so and what to do instead; it never shows a
+ * terminal command.
  */
 export function describeHandoff(handoff: DesktopTurnHandoff): HandoffCard {
 	const site = siteName(handoff.origin)
@@ -46,33 +44,13 @@ export function describeHandoff(handoff: DesktopTurnHandoff): HandoffCard {
 		// The page is a tab of the Browser pane: nothing to open, and never a terminal command.
 		return { title, body: `${task} in the Browser pane, then choose Continue.` }
 	}
-	const command = handoff.loginCommand
 	if (handoff.window === 'none') {
 		return {
 			title,
-			body: `${task}. Namzu’s browser has no window of its own here, so open one yourself, then choose Continue.`,
-			...(command
-				? {
-						fallback: {
-							lead: 'In a terminal, run this, do it in the window it opens, then close the window:',
-							command,
-						},
-					}
-				: {}),
+			body: `${task}. Namzu’s browser has no window of its own here, so it cannot show you the page. Choose Stop, then ask Namzu to open the page in the Browser pane, where you can do this yourself.`,
 		}
 	}
-	return {
-		title,
-		body: `${task} in the browser window Namzu opened, then choose Continue.`,
-		...(handoff.window === undefined && command
-			? {
-					fallback: {
-						lead: 'No window on screen? In a terminal, run this and do it in the window it opens:',
-						command,
-					},
-				}
-			: {}),
-	}
+	return { title, body: `${task} in the browser window Namzu opened, then choose Continue.` }
 }
 
 /** The agent tab a handoff points at: the one it names, else the first agent tab. */

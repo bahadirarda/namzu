@@ -1,0 +1,129 @@
+// Renaming a project that Namzu made renames its folder too: the conversation records follow the
+// folder, the conversation still opens with its history and takes a new message. When something
+// holds the folder (here a test copy's folder rename fails the way an open file does on Windows)
+// only the shown name changes and the person is told why.
+// Pictures (opt in): PROJECT_RENAME_SHOTS=<folder>.
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-project-folder-rename.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+
+const T = 60000;
+const SHOTS = pictureDir(process.env.PROJECT_RENAME_SHOTS, resolve(repoRoot, "research/project-folder-rename"));
+const RULES = [
+	{ match: /first message/, steps: [{ text: "Reply first." }] },
+	{ match: /second message/, steps: [{ text: "Reply second." }] },
+];
+
+function flow(name, options, body) {
+	test(name, { timeout: 240000 }, async () => {
+		const world = await createWorld({ rules: RULES, ...options });
+		let failed = true;
+		try {
+			await launch(world);
+			await body(world);
+			assert.deepEqual(world.faults, [], "the renderer raised no uncaught errors");
+			failed = false;
+		} finally {
+			await dispose(world, { failed });
+		}
+	});
+}
+
+async function settled(w) {
+	await w.page.evaluate(async () => {
+		const ending = document
+			.getAnimations()
+			.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+		await Promise.all(ending.map((a) => a.finished.catch(() => undefined)));
+		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+	});
+}
+const shot = async (w, name) => {
+	await settled(w);
+	await picture(w.page, { path: join(SHOTS, `${name}.png`) });
+};
+
+async function createProject(w, name) {
+	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
+	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+	await w.page.getByLabel("Project name").fill(name);
+	await w.page.getByRole("button", { name: "Create project" }).click();
+	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
+}
+
+// The engine is back and the transient line about the rename is gone from the conversation.
+async function settledAfterRename(w) {
+	await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
+	await expect(w.page.getByText(/Namzu is renaming the project/)).toHaveCount(0, { timeout: T });
+}
+
+async function renameTo(w, name) {
+	const group = w.page.locator("[data-project-group]").first();
+	await group.hover();
+	await group.getByRole("button", { name: /^Actions for / }).click();
+	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
+	const dialog = w.page.getByRole("dialog", { name: "Rename project" });
+	await expect(dialog).toContainText("The folder is renamed too.");
+	await dialog.getByLabel("Project name").fill(name);
+	await dialog.getByRole("button", { name: "Save" }).click();
+	return group;
+}
+
+flow("renaming a Namzu project renames its folder and keeps its conversation", {}, async (w) => {
+	await createProject(w, "Trip plan");
+	const oldFolder = join(w.osHome, "Namzu", "Trip plan");
+	assert.equal(existsSync(oldFolder), true);
+	await send(w, "first message");
+	await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
+	const records = () => readdirSync(join(w.home, "projects"));
+	const before = records();
+	assert.equal(before.length, 1, "one project's records");
+	const group = await renameTo(w, "Copenhagen Trip");
+	await expect(group).toContainText("Copenhagen Trip", { timeout: T });
+	const newFolder = join(w.osHome, "Namzu", "Copenhagen Trip");
+	await expect.poll(() => existsSync(newFolder), { timeout: T }).toBe(true);
+	assert.equal(existsSync(oldFolder), false, "the old folder name is gone");
+	const after = records();
+	assert.equal(after.length, 1, "the records moved, none were left behind");
+	assert.notEqual(after[0], before[0], "the records are filed under the new folder");
+	// The conversation is still there, with its history, and takes a new message.
+	await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
+	await settledAfterRename(w);
+	await shot(w, "rename-moved");
+	await send(w, "second message");
+	await expect(w.page.getByText("Reply second.", { exact: true }).first()).toBeVisible({ timeout: T });
+	// A restart-free reopen: the conversation row is listed under the renamed project.
+	await expect(w.page.locator("[data-project-group]").first()).toContainText("Copenhagen Trip");
+});
+
+flow(
+	"when something holds the folder only the shown name changes, and the person is told",
+	{ env: { NAMZU_E2E_FOLDER_HELD: "1" } },
+	async (w) => {
+		await createProject(w, "Trip plan");
+		const folder = join(w.osHome, "Namzu", "Trip plan");
+		await send(w, "first message");
+		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
+		const group = await renameTo(w, "Copenhagen Trip");
+		await expect(group).toContainText("Copenhagen Trip", { timeout: T });
+		await expect(w.page.getByText(/keeps its name because something is using it/)).toBeVisible({ timeout: T });
+		assert.equal(existsSync(folder), true, "the folder kept its name");
+		assert.equal(existsSync(join(w.osHome, "Namzu", "Copenhagen Trip")), false);
+		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
+		await settledAfterRename(w);
+		await shot(w, "rename-held");
+		await send(w, "second message");
+		await expect(w.page.getByText("Reply second.", { exact: true }).first()).toBeVisible({ timeout: T });
+	},
+);
+
+flow("the new-project screen shows one card", {}, async (w) => {
+	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
+	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+	await expect(w.page.locator(".new-project-card img")).toBeVisible({ timeout: T });
+	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
+	await shot(w, "new-project-screen-2");
+});

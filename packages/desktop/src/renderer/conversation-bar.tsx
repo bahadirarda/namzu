@@ -273,6 +273,8 @@ export interface PaneButtonsProps {
 	 * how many run. Absent where there is no such pane.
 	 */
 	tasks?: { show: boolean; running: number }
+	/** False until the conversation has its first message: only Terminal and Browser are drawn. */
+	started?: boolean
 	mac: boolean
 	disabled?: boolean
 	/** The conversation's own "…" menu, last in the row. */
@@ -336,6 +338,16 @@ const PANE_ORDER: readonly PaneKind[] = [
 	'tasks',
 ]
 
+/**
+ * Before a conversation has its first message there is nothing for Session, Changes, Files or
+ * Background tasks to show, so the bar carries only Terminal and Browser.
+ */
+const UNSTARTED_PANES: readonly PaneKind[] = ['terminal', 'browser']
+
+export function paneAvailableBeforeStart(kind: PaneKind): boolean {
+	return UNSTARTED_PANES.includes(kind)
+}
+
 /** Session, Terminal, Changes, Browser, Files, Background tasks and View options. */
 export function PaneButtons({
 	open,
@@ -343,6 +355,7 @@ export function PaneButtons({
 	unavailable,
 	changes,
 	tasks,
+	started = true,
 	mac,
 	disabled,
 	viewOptions,
@@ -361,7 +374,9 @@ export function PaneButtons({
 		return () => observer.disconnect()
 	}, [])
 
-	const controls = PANE_ORDER.filter((kind) => kind !== 'tasks' || tasks?.show).map((kind) => {
+	const controls = PANE_ORDER.filter((kind) =>
+		started ? kind !== 'tasks' || tasks?.show : paneAvailableBeforeStart(kind),
+	).map((kind) => {
 		const reason = unavailable?.[kind]
 		const name =
 			kind === 'changes'
@@ -380,7 +395,7 @@ export function PaneButtons({
 	})
 	return (
 		<div ref={toolbar} className="pane-buttons" role="toolbar" aria-label="Panes">
-			{!compact &&
+			{(!compact || !started) &&
 				controls.map(({ kind, reason, running, name, Icon }) => (
 					<Fragment key={kind}>
 						<PaneButtonTip
@@ -411,28 +426,30 @@ export function PaneButtons({
 						{kind === 'session' && <span className="pane-buttons-divider" aria-hidden="true" />}
 					</Fragment>
 				))}
-			<ViewOptionsMenu
-				{...viewOptions}
-				mac={mac}
-				paneItems={
-					compact &&
-					controls.map(({ kind, reason, name, Icon }) => (
-						<Menu.CheckboxItem
-							key={kind}
-							className="conversation-actions-item"
-							checked={open[kind]}
-							disabled={disabled || Boolean(reason)}
-							title={reason}
-							closeOnClick
-							onCheckedChange={() => onToggle(kind)}
-						>
-							<Icon aria-hidden="true" />
-							<span className="conversation-actions-label">{name}</span>
-							<span aria-hidden="true">{open[kind] && <CheckIcon />}</span>
-						</Menu.CheckboxItem>
-					))
-				}
-			/>
+			{started && (
+				<ViewOptionsMenu
+					{...viewOptions}
+					mac={mac}
+					paneItems={
+						compact &&
+						controls.map(({ kind, reason, name, Icon }) => (
+							<Menu.CheckboxItem
+								key={kind}
+								className="conversation-actions-item"
+								checked={open[kind]}
+								disabled={disabled || Boolean(reason)}
+								title={reason}
+								closeOnClick
+								onCheckedChange={() => onToggle(kind)}
+							>
+								<Icon aria-hidden="true" />
+								<span className="conversation-actions-label">{name}</span>
+								<span aria-hidden="true">{open[kind] && <CheckIcon />}</span>
+							</Menu.CheckboxItem>
+						))
+					}
+				/>
+			)}
 		</div>
 	)
 }

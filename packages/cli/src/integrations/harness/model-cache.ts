@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { renameResilient } from '@namzu/sdk'
 import { temporaryNameFor } from '../../temp-name.js'
 import { codexRecord } from './codex-protocol.js'
 import type { HarnessCatalogueModel } from './codex-protocol.js'
@@ -106,7 +107,7 @@ export function createEngineModelCache(file: string): EngineModelCache {
 						mode: 0o600,
 					},
 				)
-				await rename(temporary, file)
+				await renameResilient(temporary, file, { cleanup: true })
 			} catch {
 				await rm(temporary, { force: true }).catch(() => undefined)
 			}

@@ -68,6 +68,23 @@ $NAMZU_TMPDIR (else $TMPDIR)/namzu-<user>/<slug>/<session-id>/scratchpad/
   racing processes exactly one mints the id and the other adopts it. If the
   existing `project.json` names a different directory, the project moves to
   `<slug>-<first 8 hex of sha256(cwd)>`.
+- **A project's folder moves.** `rehomeProject({ home, from, to })` re-homes a
+  project's records when its working directory is renamed or moved: it finds the
+  directory whose `project.json` names `from`, refuses while a session under it
+  holds an unexpired `lease.json` or while `worktrees/` has entries (their links
+  hold the old path), picks the slug for `to` (a free name or an empty
+  directory; records already filed for `to` are never merged, the call throws
+  `ProjectRehomeError` with reason `occupied`), renames `projects/<old slug>` to
+  `projects/<new slug>`, rewrites `project.json` (new `cwd` and `slug`, same
+  project id) through a temporary file and a rename, and then brings the
+  session index up to date. A failing step undoes the ones before it; the
+  index step is best effort (`indexRefreshed: false`), because the index is
+  derived from the logs. Session logs are not rewritten: they are hash-chained,
+  and `session_started.cwd` keeps recording where the conversation began.
+  Nothing is deleted except an empty directory that stood in the way. `from`
+  and `to` are canonical paths and `from` need not exist any more; to undo a
+  completed move, call it again with the two swapped. It returns
+  `{ status: 'none' }` when there are no records for `from`.
 - **Temporary root.** `tempRoot` (built on `privateTempRoot`, with `resolveTempBase`,
   `createTempDir`, `createTempDirSync` and `tempFilePath` for the rest of Namzu's scratch
   files) is `<base>/namzu-<user>`, where the base is `NAMZU_TMPDIR` or `os.tmpdir()`. It uses
@@ -881,3 +898,11 @@ its turn, one after it) and `origin-external-refs`. `build.ts` beside them gener
 `session-log-fixtures.test.ts` requires the committed files to equal its
 output, every complete line to round-trip through `SessionRecordSchema`, and
 the chain to hold everywhere except where a case breaks it on purpose.
+
+## A log another process holds for a moment
+
+Opening the log for an append can fail with `EBUSY`, `EPERM`, `EACCES`, `EMFILE` or `ENFILE`
+while a scanner, an indexer or another program holds the file (mostly on Windows). The open
+fails before a byte is written, so the disk log waits 25, 75, 200, 500 and 700 ms and tries
+again before the record fails. Any other error, and a hold that outlasts those waits, is thrown
+as before.

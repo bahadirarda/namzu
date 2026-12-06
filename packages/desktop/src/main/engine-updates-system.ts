@@ -6,12 +6,11 @@ import {
 	readFileSync,
 	readSync,
 	realpathSync,
-	renameSync,
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs'
 import { dirname } from 'node:path'
-import { temporaryPathFor } from '@namzu/sdk'
+import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
 	type RegistryAnswer,
 	parseVersion,
@@ -229,7 +228,7 @@ export function engineUpdateCacheFile(file: string, onError?: (error: unknown) =
 			try {
 				mkdirSync(dirname(file), { recursive: true })
 				writeFileSync(temporary, JSON.stringify({ version: 1, ...cache }), { mode: 0o600 })
-				renameSync(temporary, file)
+				renameResilientSync(temporary, file, { cleanup: true })
 			} catch (error) {
 				try {
 					unlinkSync(temporary)

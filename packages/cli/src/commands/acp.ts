@@ -31,6 +31,7 @@ import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
+import { runWithAutoResume } from './acp-auto-resume.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
 
@@ -2087,7 +2088,7 @@ export function createCliAcpRuntime(
 			}
 		},
 	}
-	const gateway: AcpAgentGateway = {
+	const singleRun: AcpAgentGateway = {
 		load: prompts.load,
 		prompt: (request) => prompts.run(request),
 		retry: async ({ sessionId, turnId, checkpointId, options, cwd, signal, onEvent, ask }) => {
@@ -2234,6 +2235,51 @@ export function createCliAcpRuntime(
 				if (record.liveMode === turn) record.liveMode = undefined
 			}
 		},
+	}
+
+	// A pause on a network, server or rate-limit failure is waited out and resumed here, in view of
+	// the person (a "retrying in N s" line), a few times before it is shown as a stop with Try again.
+	const resumePausedRun = singleRun.retry as NonNullable<AcpAgentGateway['retry']>
+	const resumableTurn = async (
+		sessionId: string,
+		cwd: string,
+		signal: AbortSignal,
+	): Promise<{ turnId: string; checkpointId: string } | undefined> => {
+		try {
+			const record = await ensureSession(sessionId, cwd, signal)
+			if (!record.conversations) return undefined
+			const target = await deps.resolveSession(sessionId)
+			const status = await (deps.readRetryStatus ?? readProviderRetryStatus)(
+				record.conversations,
+				target.sessionId,
+			)
+			return status.retry
+				? { turnId: status.retry.turnId, checkpointId: status.retry.checkpointId }
+				: undefined
+		} catch {
+			return undefined
+		}
+	}
+	const gateway: AcpAgentGateway = {
+		...singleRun,
+		prompt: (request) =>
+			runWithAutoResume({
+				run: (onEvent) => prompts.run({ ...request, onEvent }),
+				resume: (target, onEvent) =>
+					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
+				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
+				onEvent: request.onEvent,
+				signal: request.signal,
+			}),
+		retry: (request) =>
+			runWithAutoResume({
+				run: (onEvent) => resumePausedRun.call(singleRun, { ...request, onEvent }),
+				resume: (target, onEvent) =>
+					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
+				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
+				onEvent: request.onEvent,
+				signal: request.signal,
+			}),
 	}
 
 	/**

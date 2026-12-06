@@ -18,6 +18,7 @@ import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
+import type { NewProjectInput } from '../shared/new-project-form.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
 	BROWSER_PANE_FOCUS_EVENT,
@@ -63,7 +64,7 @@ import {
 import {
 	ADD_PROJECT_LABEL,
 	AddProjectMenu,
-	START_FROM_SCRATCH_LABEL,
+	NEW_PROJECT_LABEL,
 	USE_EXISTING_FOLDER_LABEL,
 } from './add-project-menu.js'
 import {
@@ -119,7 +120,7 @@ import {
 	forkBlockedReason,
 	lastReplyText,
 } from './conversation-actions.js'
-import { ConversationBar, PaneButtons } from './conversation-bar.js'
+import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
 import { compareConversationRecency } from './conversation-order.js'
 import {
 	blankConversationTabs,
@@ -139,7 +140,7 @@ import type { CustomizeTab } from './customize-model.js'
 import { CustomizePage } from './customize-page.js'
 import { DelegationPane, useBackgroundAgents } from './delegation-pane.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
-import { signInHelpFor } from './engine-setup.js'
+import { type ExternalEngine, signInHelpFor } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
 import { createFailingPoll } from './failing-poll.js'
@@ -229,6 +230,7 @@ import {
 } from './model-replaced-memory.js'
 import { ModelReplacedNotice } from './model-replaced-notice.js'
 import { NavigationRail, ScheduledSidebarRow, SidebarFoot } from './navigation-rail.js'
+import { NewProjectScreen } from './new-project-screen.js'
 import {
 	type NewTabActionId,
 	type NewTabPlacement,
@@ -360,7 +362,11 @@ import { type TabChord, movedTabIndex, selectedTabIndex, tabChord } from './tab-
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
 import { TerminalMark, TerminalPane } from './terminal-pane.js'
 import { openTerminalFind, terminalApi, terminalSessions } from './terminal-registry.js'
-import { engineTerminalRequest, shellTerminalRequest } from './terminal-request.js'
+import {
+	engineTerminalRequest,
+	shellTerminalRequest,
+	signInTerminalRequest,
+} from './terminal-request.js'
 import type { ThreadRowActions } from './thread-card.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
@@ -638,6 +644,8 @@ export function App({
 	const openingRun = useRef(0)
 	const [palOpening, setPalOpening] = useState<PalOpening>()
 	const [palsPage, setPalsPage] = useState(false)
+	// The new-project screen is a page over the main area; the view under it is left as it was.
+	const [newProjectOpen, setNewProjectOpen] = useState(false)
 	const [creatingPal, setCreatingPal] = useState(false)
 	const [editingPal, setEditingPal] = useState<PalView>()
 	const [deletingPal, setDeletingPal] = useState<PalView>()
@@ -2402,6 +2410,11 @@ export function App({
 		const opened = await window.namzu.openTerminal(shellTerminalRequest(project.id, group.id))
 		await placeNewTab(opened.terminal.id, place, before)
 	}
+	/** The outside engine's own sign-in, already running in a terminal tab: the person only follows its prompts. */
+	const openSignInTerminal = async (engine: ExternalEngine) => {
+		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
+		await window.namzu.openTerminal(signInTerminalRequest(engine, project.id, group.id))
+	}
 	const openConversationAt = async (place: NewTabPlacement) => {
 		if (context.current.frozen) return
 		let destination = normalConversationProject(projects, projectId, previousNormalProject.current)
@@ -2447,6 +2460,8 @@ export function App({
 	const terminalStarting = useRef(false)
 	/** A pane button: opens its pane, or closes it when it is open. */
 	const togglePaneKind = (kind: PaneKind) => {
+		// Hidden before the first message, so its shortcut does nothing either.
+		if (!(startedConversation && !pageOpen) && !paneAvailableBeforeStart(kind)) return
 		if (kind === 'session') {
 			setSessionPanelOpen(!paneLayout.sessionWanted)
 			return
@@ -2470,22 +2485,34 @@ export function App({
 		}
 		openPane(kind)
 		if (overlayed) setOverlayPane(kind)
-		// The pane only hides: a live terminal of this project is shown again, and a fresh one starts
-		// only when there is none (an ended one stays for its Restart).
+		// The pane only hides: a live terminal of this project is shown again. When there is none,
+		// the effect below starts one (an ended one stays for its Restart).
 		if (kind === 'terminal' && terminalReady) {
 			const choice = chooseTerminalForPane(stripTerminals, project?.id, terminalShown)
 			if ('reuse' in choice) setTerminalShown(choice.reuse)
-			else if (!terminalStarting.current) {
-				// A press before the first shell is listed must not start a second one.
-				terminalStarting.current = true
-				void act(() => openTerminalInPane()).finally(() => {
-					terminalStarting.current = false
-				})
-			}
 		}
 	}
 	const togglePaneRef = useRef(togglePaneKind)
 	togglePaneRef.current = togglePaneKind
+	// The pane never sits empty: shown with no terminal of this project, it starts a shell at once, in
+	// whatever way it was opened (a button, a shortcut, a restored layout, a project that became ready
+	// after the press). One try per project; a failed start shows the pane's own "New terminal" button.
+	const terminalPaneShown = detailsOpen && hasPane(paneLayout, 'terminal')
+	const paneHasTerminal = stripTerminals.some((tab) => tab.projectId === project?.id)
+	const autoStartedFor = useRef<string | undefined>(undefined)
+	useEffect(() => {
+		if (!terminalPaneShown || paneHasTerminal) {
+			if (paneHasTerminal || !terminalPaneShown) autoStartedFor.current = undefined
+			return
+		}
+		if (!terminalReady || !project || autoStartedFor.current === project.id) return
+		if (terminalStarting.current) return
+		autoStartedFor.current = project.id
+		terminalStarting.current = true
+		void act(() => openTerminalInPane()).finally(() => {
+			terminalStarting.current = false
+		})
+	})
 	const headerActionsVisibleRef = useRef(false)
 	const openEngineTerminal = async (prompt = '') => {
 		if (context.current.frozen || !project || !terminalReady || !window.namzu.openTerminal) return
@@ -3882,42 +3909,62 @@ export function App({
 		},
 		[abandonTabRestore, adoptPicked, api],
 	)
-	const createProject = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		setLoading(true)
-		try {
+	const openNewProject = useCallback(() => setNewProjectOpen(true), [])
+	const closeNewProject = useCallback(() => setNewProjectOpen(false), [])
+	// Any other move (a project, a conversation, a page) leaves the screen behind.
+	useEffect(() => {
+		void [projectId, sessionId, railSection, palsPage]
+		setNewProjectOpen(false)
+	}, [projectId, sessionId, railSection, palsPage])
+	const submitNewProject = useCallback(
+		async (input: NewProjectInput) => {
 			if (!api.createProject)
 				throw newProjectFailure(new Error('Restart the desktop app, then try again.'))
-			let item: ProjectView
+			abandonTabRestore()
+			const generation = ++navigation.current
+			setLoading(true)
 			try {
-				item = await api.createProject()
-			} catch (failure) {
-				throw newProjectFailure(failure)
+				let item: ProjectView
+				try {
+					item = await api.createProject(input)
+				} catch (failure) {
+					throw newProjectFailure(failure)
+				}
+				// A folder that still needs the person's say opens the trust dialog, over the form.
+				if (item.pending) {
+					await adoptPicked(item, generation)
+					return
+				}
+				setNewProjectOpen(false)
+				await landOnProject(item, generation)
+				if (item.alreadyAdded) {
+					notify(`“${item.name}” is already in your projects, so it was opened.`)
+					return
+				}
+				// Nothing else says where a project made from scratch lives.
+				if (!input.folders?.length) {
+					const created = createdProjectNotice(item)
+					notify(created.text, {
+						tone: 'success',
+						tooltip: created.tooltip,
+						timeoutMs: 12_000,
+						action: api.openProjectPath
+							? {
+									label: 'Show in folder',
+									onClick: () =>
+										void act(async () => {
+											await api.openProjectPath?.(item.id, '', 'file-manager')
+										}),
+								}
+							: undefined,
+					})
+				}
+			} finally {
+				if (generation === navigation.current) setLoading(false)
 			}
-			await landOnProject(item, generation)
-			// Nothing else says where a project made from scratch lives.
-			const created = createdProjectNotice(item)
-			notify(created.text, {
-				tone: 'success',
-				tooltip: created.tooltip,
-				timeoutMs: 12_000,
-				action: api.openProjectPath
-					? {
-							label: 'Show in folder',
-							onClick: () =>
-								void act(async () => {
-									await api.openProjectPath?.(item.id, '', 'file-manager')
-								}),
-						}
-					: undefined,
-			})
-		} catch (failure) {
-			if (generation === navigation.current) throw failure
-		} finally {
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [abandonTabRestore, landOnProject, api, act])
+		},
+		[abandonTabRestore, adoptPicked, landOnProject, api, act],
+	)
 	const leaveProject = async () => {
 		if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
 		abandonTabRestore()
@@ -6465,6 +6512,7 @@ export function App({
 				const { messageId } = message
 				return (
 					<Fragment key={`${userOrdinal}:${messageId}`}>
+						<CopyButton text={message.text} label="Copy message" />
 						<ForkMessageAction
 							reason={promptForkReason ?? (!messageId ? 'Open the conversation again.' : undefined)}
 							description="Starts a new conversation from before this message, with its text ready to send. This one stays as it is."
@@ -6492,7 +6540,6 @@ export function App({
 								requestAnimationFrame(() => input.current?.focus())
 							}}
 						/>
-						<CopyButton text={message.text} label="Copy message" />
 					</Fragment>
 				)
 			}
@@ -7469,12 +7516,12 @@ export function App({
 		},
 		{
 			id: 'create-project',
-			label: `Add project: ${START_FROM_SCRATCH_LABEL.toLowerCase()}`,
+			label: `Add project: ${NEW_PROJECT_LABEL.toLowerCase()}`,
 			group: 'Actions',
 			icon: <FolderIcon aria-hidden="true" />,
 			keywords: ['new project', 'folder', 'create'],
 			disabled: loading,
-			onAction: () => void act(createProject),
+			onAction: openNewProject,
 		},
 		{
 			id: 'open-project',
@@ -7757,10 +7804,14 @@ export function App({
 	// the folder it was opened in, and is not shown beside another conversation.
 	const paneTerminals = stripTerminals.filter((tab) => tab.projectId === project?.id)
 	const shownTerminal = paneTerminals.find((tab) => tab.id === terminalShown) ?? paneTerminals[0]
-	const closeTerminalTab = (id: string) =>
+	// Closing the last terminal closes the pane; it is never left empty.
+	const closeTerminalTab = (id: string) => {
+		if (paneTerminals.length <= 1 && paneTerminals[0]?.id === id)
+			updatePaneLayout((value) => closePane(value, 'terminal'))
 		void onAction({ kind: 'close', groupId: group.id, tabId: id }).catch((failure) =>
 			showError(failure, 'close the terminal'),
 		)
+	}
 	const stopJob = (job: JobView) => {
 		const owner = sessionId
 		const generation = navigation.current
@@ -8002,6 +8053,7 @@ export function App({
 										'Terminals are not available here.',
 								}),
 					}}
+					started={startedConversation && !pageOpen}
 					changes={{ files: totals.files, added: totals.added, removed: totals.removed }}
 					tasks={{
 						show: showTasksButton(visibleJobs.length, paneOpen.tasks),
@@ -8488,7 +8540,11 @@ export function App({
 							<RenameConversationDialog
 								key={`rename-project:${renamingProject.id}`}
 								heading="Rename project"
-								description="This changes the name Namzu shows. The folder keeps its name. Leave the name empty to show the folder name."
+								description={
+									renamingProject.folderIsNamzus
+										? 'The folder is renamed too. Leave the name empty to show the folder name.'
+										: 'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.'
+								}
 								fieldLabel="Project name"
 								maxLength={80}
 								initialTitle={renamingProject.name}
@@ -8506,6 +8562,8 @@ export function App({
 									setProjects((items) =>
 										items.map((row) => (row.id === renamed.id ? renamed : row)),
 									)
+									if (renamed.folderNote)
+										notify(`${renamed.folderNote} Only the name in Namzu changed.`)
 								}}
 							/>
 						)}
@@ -8654,7 +8712,7 @@ export function App({
 							onToggleSidebar={toggleSidebar}
 							sidebarExpanded={mobile ? sideOpen : !sideCollapsed}
 							onOpenProject={() => void act(openProject)}
-							onCreateProject={() => void act(createProject)}
+							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							newConversationDisabled={loading}
 							onError={setError}
@@ -8780,7 +8838,7 @@ export function App({
 							opening={loading}
 							onClose={() => setSideOpen(false)}
 							onOpenProject={() => void act(openProject)}
-							onCreateProject={() => void act(createProject)}
+							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							onSearch={openCommands}
 							onProject={(id) => void act(() => selectProject(id))}
@@ -8823,13 +8881,15 @@ export function App({
 				data-computer-chat={computerPage ? chatMotion.renderedLayout : undefined}
 				data-chat-minimized={computerPage && floatingChatMinimized}
 				data-page={
-					railSection === 'customize' || railSection === 'scheduled'
-						? railSection
-						: palsPage
-							? 'pals'
-							: computerPage
-								? 'computer'
-								: 'chat'
+					newProjectOpen
+						? 'new-project'
+						: railSection === 'customize' || railSection === 'scheduled'
+							? railSection
+							: palsPage
+								? 'pals'
+								: computerPage
+									? 'computer'
+									: 'chat'
 				}
 			>
 				<WorkspacePageHeader
@@ -9009,9 +9069,9 @@ export function App({
 							...(projectId ? { projectId } : {}),
 							...(terminalReady
 								? {
-										onOpenTerminal: () => {
+										onSignIn: (engine: ExternalEngine) => {
 											closeSettings()
-											void act(() => openShellTerminal())
+											void act(() => openSignInTerminal(engine))
 										},
 									}
 								: {}),
@@ -9093,8 +9153,8 @@ export function App({
 						api={api}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
 						onFocusHandled={() => setScheduledFocus(undefined)}
-						onCreateWithNamzu={() => {
-							pendingSeed.current = NEW_SCHEDULE_PROMPT
+						onCreateWithNamzu={(request) => {
+							pendingSeed.current = request ?? NEW_SCHEDULE_PROMPT
 							void act(newConversation)
 						}}
 						onOpenSession={async (runSessionId, folder) => {
@@ -9112,6 +9172,13 @@ export function App({
 							await openConversation(view)
 							return true
 						}}
+					/>
+				)}
+				{newProjectOpen && (
+					<NewProjectScreen
+						onCreate={submitNewProject}
+						onCancel={closeNewProject}
+						pickFolder={api.pickProjectFolder}
 					/>
 				)}
 				{palsPage && (
@@ -9166,8 +9233,8 @@ export function App({
 											''
 								}
 								signIn={signInHelpFor(savedSettings.error || rawError || project?.error || '')}
-								onOpenTerminal={
-									terminalReady ? () => void act(() => openShellTerminal()) : undefined
+								onSignIn={
+									terminalReady ? (engine) => void act(() => openSignInTerminal(engine)) : undefined
 								}
 								onRetry={
 									project?.lost && project.reconnecting
@@ -9279,7 +9346,7 @@ export function App({
 						</EmptyHeader>
 						<AddProjectMenu
 							disabled={loading}
-							onCreate={() => void act(createProject)}
+							onCreate={openNewProject}
 							onOpen={() => void act(openProject)}
 							trigger={
 								<Button type="button" className="primary" size="default">
@@ -9716,7 +9783,7 @@ export function App({
 								projects={projects.filter((item) => !item.palId)}
 								onSelectProject={(item) => selectProject(item.id)}
 								onOpenProject={() => void act(openProject)}
-								onCreateProject={() => void act(createProject)}
+								onCreateProject={openNewProject}
 								empty={!pal && !historyPending && thread.messages.length === 0}
 								draft={draft}
 								onOpenReference={openReference}

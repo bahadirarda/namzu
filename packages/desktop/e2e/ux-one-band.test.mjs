@@ -271,7 +271,7 @@ test("the menu button opens one menu with File, Edit, View and Window, and runs 
 			await expect(w.page.getByRole("menu", { name, exact: true })).toBeVisible({ timeout: T });
 			const labels = await submenuLabels(w, name);
 			if (id) assert.deepEqual(labels, await nativeLabels(w, id), `${name} lists the application menu's commands in its order`);
-			else assert.deepEqual(labels, ["New conversation", "Start from scratch", "Use an existing folder"], "File lists today's three commands");
+			else assert.deepEqual(labels, ["New conversation", "New project", "Use an existing folder"], "File lists today's three commands");
 			const rowBox = await area(w, `[data-menu-group="${name.toLowerCase()}"]`);
 			const sub = await area(w, `[role=menu][aria-label="${name}"]`);
 			assert.equal(sub.y, rowBox.y, `${name}: the submenu is top aligned with its row`);

@@ -404,7 +404,7 @@ const connectMode = ['slow', 'error', 'untrusted'].find(
 const pickMode = ['drive', 'home', 'system', 'plain', 'risky'].find(
 	(mode) => new URLSearchParams(location.search).get('pick') === mode,
 ) as 'drive' | 'home' | 'system' | 'plain' | 'risky' | undefined
-// ?create=fail makes Start from scratch fail the way a read-only Documents folder would.
+// ?create=fail makes creating a project fail the way a read-only Documents folder would.
 const createFails = new URLSearchParams(location.search).get('create') === 'fail'
 const slowStart = Math.min(10_000, Number(new URLSearchParams(location.search).get('slow')) || 0)
 let sampleConnectStarted = false
@@ -1136,13 +1136,17 @@ const api: DesktopApi = {
 		projects.push(picked)
 		return clone(picked)
 	},
-	createProject: async () => {
+	pickProjectFolder: async () => ({
+		path: 'C:\\Users\\sample\\Documents\\trip-notes',
+		name: 'trip-notes',
+	}),
+	createProject: async (input) => {
 		if (createFails)
 			throw new Error("EACCES: permission denied, mkdir 'C:\\Users\\sample\\Documents\\Namzu'")
 		const created: ProjectView = {
 			id: `sample-created-${projects.length}`,
-			path: 'C:\\Users\\sample\\Documents\\Namzu\\New project',
-			name: 'New project',
+			path: input.folders?.[0] ?? `C:\\Users\\sample\\Documents\\Namzu\\${input.name}`,
+			name: input.name,
 			trusted: true,
 			status: 'ready',
 		}

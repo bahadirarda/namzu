@@ -9,7 +9,6 @@ import {
 	openSync,
 	readFileSync,
 	readdirSync,
-	renameSync,
 	rmSync,
 	statSync,
 	utimesSync,
@@ -17,6 +16,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { isMainThread } from 'node:worker_threads'
+import { renameResilientSync } from '@namzu/sdk'
 
 /**
  * Desktop's copy of the engine's rules for a state file in the Namzu home, for the one such file
@@ -224,7 +224,7 @@ export function writeEngineStateFile(file: string, text: string | Uint8Array): v
 		fsyncSync(fd)
 		closeSync(fd)
 		fd = undefined
-		renameSync(temporary, file)
+		renameResilientSync(temporary, file, { cleanup: true })
 	} catch (error) {
 		if (fd !== undefined) closeSync(fd)
 		rmSync(temporary, { force: true })

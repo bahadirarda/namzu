@@ -15,6 +15,7 @@ import {
 	writeSync,
 } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 import { ExtensionError } from './errors.js'
 import type { PackageFile } from './package.js'
 
@@ -109,7 +110,7 @@ export function atomicWrite(file: string, data: string | Uint8Array, mode = 0o60
 	} finally {
 		closeSync(fd)
 	}
-	renameSync(tmp, file)
+	renameResilientSync(tmp, file, { cleanup: true })
 }
 
 /**
@@ -275,7 +276,7 @@ export class ExtensionStore {
 	commitUnpack(tmp: string, id: string, version: string): void {
 		const dest = this.versionDir(id, version)
 		if (existsSync(dest)) removeTree(dest)
-		renameSync(tmp, dest)
+		renameResilientSync(tmp, dest, { cleanup: true })
 	}
 	/** A leftover `.tmp-*` from an interrupted add is deleted at the next host start. */
 	sweepTemp(id: string): void {

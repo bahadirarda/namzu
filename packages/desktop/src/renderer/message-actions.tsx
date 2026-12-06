@@ -24,6 +24,8 @@ export function MessageActionButton({
 	description,
 	reason,
 	pressed,
+	expanded,
+	controls,
 	onClick,
 	children,
 	className,
@@ -33,6 +35,9 @@ export function MessageActionButton({
 	/** Why the button cannot be used now; it stays visible and says so in its tooltip. */
 	reason?: string
 	pressed?: boolean
+	/** For a button that opens a region: whether it is open, and the region's id. */
+	expanded?: boolean
+	controls?: string
 	onClick: () => void
 	children: ReactNode
 	className?: string
@@ -47,6 +52,8 @@ export function MessageActionButton({
 						className={className}
 						aria-label={label}
 						aria-pressed={pressed}
+						aria-expanded={expanded}
+						aria-controls={controls}
 						aria-disabled={reason ? true : undefined}
 						onClick={() => {
 							if (!reason) onClick()
@@ -139,7 +146,12 @@ export function RewindMessageAction({
 				</TooltipPopup>
 			</Tooltip>
 			<Menu.Portal>
-				<Menu.Positioner sideOffset={MENU_OFFSET} align="end">
+				<Menu.Positioner
+					className="conversation-actions-positioner"
+					sideOffset={MENU_OFFSET}
+					align="end"
+					collisionPadding={8}
+				>
 					<Menu.Popup className="conversation-actions-popup" aria-label="Rewind to this prompt">
 						<Menu.Item className="conversation-actions-item" onClick={() => onRestore('code')}>
 							Restore code
@@ -180,7 +192,6 @@ export function MessageActions({
 	children,
 	onRetry,
 	retryLabel = 'Retry',
-	showRetryLabel,
 	retryTooltip,
 	retryDisabled,
 	retryText,
@@ -198,7 +209,6 @@ export function MessageActions({
 	onRetry?: () => void
 	/** The accessible name of the retry button. */
 	retryLabel?: string
-	showRetryLabel?: boolean
 	retryTooltip?: string
 	retryDisabled?: boolean
 	retryText?: string
@@ -212,35 +222,42 @@ export function MessageActions({
 	className?: string
 	/** The text is a reply's Markdown source (the default); false copies it exactly as given. */
 	markdown?: boolean
-	/** A stopped reply's row leads with Retry, ahead of Copy; a settled reply's row ends with it. */
+	/** A stopped reply's row puts Retry right after Copy; a settled reply's row ends with it. */
 	retryFirst?: boolean
 }) {
+	// A failed reply's Try again is an icon like the rest of the row; when it cannot run, it stays
+	// visible and its tooltip says why, so no loose sentence sits beside the row.
+	const retryReason = retryText
+		? (retryUnavailable ??
+			(retryDisabled ? 'Wait for this conversation’s active work to finish.' : undefined) ??
+			(onRetry ? undefined : 'Try again isn’t available for this reply.'))
+		: undefined
 	const retryNode = retryText ? (
-		<Button
-			size="xs"
-			variant="ghost-muted"
-			className="message-actions-text"
-			disabled={retryDisabled || !!retryUnavailable || !onRetry}
-			onClick={onRetry}
+		<MessageActionButton
+			label={retryText}
+			description="Sends your saved message again."
+			reason={retryReason}
+			onClick={() => onRetry?.()}
+			className="message-retry-button size-6"
 		>
-			{retryText}
-		</Button>
+			<RefreshIcon aria-hidden="true" />
+		</MessageActionButton>
 	) : (
 		onRetry && (
 			<Tooltip>
 				<TooltipTrigger
 					render={
 						<Button
-							size={showRetryLabel ? 'xs' : 'icon-xs'}
+							size="icon-xs"
 							variant="ghost-muted"
-							className={showRetryLabel ? 'message-actions-text' : 'message-retry-button size-6'}
+							className="message-retry-button size-6"
 							aria-label={retryLabel}
 							disabled={retryDisabled}
 							onClick={onRetry}
 						/>
 					}
 				>
-					{showRetryLabel ? retryLabel : <RefreshIcon aria-hidden="true" />}
+					<RefreshIcon aria-hidden="true" />
 				</TooltipTrigger>
 				<TooltipPopup>
 					{retryTooltip ?? <ActionTip title="Retry" description="Asks the same thing again." />}
@@ -251,12 +268,11 @@ export function MessageActions({
 	return (
 		<div className={className ? `message-actions ${className}` : 'message-actions'}>
 			{lead}
-			{retryFirst && retryNode}
 			<CopyButton text={text} label={copyLabel} markdown={markdown} />
+			{retryFirst && retryNode}
 			{children}
 			{!retryFirst && retryNode}
 			{after}
-			{retryUnavailable && <span className="message-actions-text">{retryUnavailable}</span>}
 		</div>
 	)
 }

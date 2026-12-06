@@ -233,6 +233,7 @@ const OPERATIONS = new Set([
 	'restoreProject',
 	'openChat',
 	'createProject',
+	'pickProjectFolder',
 	'trustFolder',
 	'reconnectProject',
 	'restartProject',

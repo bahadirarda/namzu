@@ -83,6 +83,7 @@ import type {
 	StandingInstructionsView,
 } from './memory-protocol.js'
 import type { ModelMemory, RememberedModel } from './model-memory.js'
+import type { NewProjectInput, ProjectFolderChoice } from './new-project-form.js'
 import type { OutcomeNotice } from './outcome-protocol.js'
 import type {
 	PalCommunicationView,
@@ -102,6 +103,7 @@ import type {
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
+	ScheduleConfirmReviewAnswer,
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
@@ -348,6 +350,10 @@ export interface ProjectView {
 	missing?: true
 	/** The folder held nothing the person made when the project connected: a project to start from scratch. */
 	emptyFolder?: true
+	/** Namzu made this folder, so renaming the project renames it too; a folder the person chose keeps its name. */
+	folderIsNamzus?: true
+	/** Said once, on the answer to a rename: why the folder kept its name. */
+	folderNote?: string
 	/**
 	 * Present only on the answer to a pick or a trust request for a broad folder: it was
 	 * not trusted, and `token` is the one-time proof to send back to `trustProject`.
@@ -816,7 +822,7 @@ export interface DesktopTurnHandoff {
 	cause?: string
 	origin?: string
 	profile?: string
-	/** What opens a window to do it when the browser has none. */
+	/** What opens a window when the browser has none. Read from the host, never shown: Desktop does not put terminal commands in front of a person. */
 	loginCommand?: string
 	/** `pane`: the page is a tab in the Browser pane, so there is no separate window or login command. */
 	window?: 'visible' | 'none' | 'pane'
@@ -1632,8 +1638,12 @@ export interface DesktopApi {
 	 * the trust list. Refused while work is running. Files and conversation journals stay.
 	 */
 	removeProject?(projectId: string): Promise<ProjectRemovalResult>
-	/** Gives a project the name Namzu shows for it; the folder keeps its name. An empty name clears the choice. */
-	renameProject?(projectId: string, name: string): Promise<ProjectView>
+	/**
+	 * Gives a project the name Namzu shows for it. A folder Namzu made is renamed with it
+	 * (`folderRenamed`); a folder the person chose keeps its name, and `folderNote` says why when
+	 * a Namzu folder could not move. An empty name clears the choice.
+	 */
+	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
 	 * project's conversations with it. Resolves null when the picker is cancelled.
@@ -1642,8 +1652,17 @@ export interface DesktopApi {
 	/** Adds a just-removed folder back (`token` came from the removal); a risky or broad one still asks. */
 	restoreProject?(token: string): Promise<ProjectView>
 	openChat?(): Promise<ProjectView>
-	/** Creates a new project folder in Documents, trusted and open. */
-	createProject?(): Promise<ProjectView>
+	/**
+	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
+	 * `Documents/Namzu` named after the project; with one from `pickProjectFolder`, that folder is
+	 * used as it is. A folder that needs the person's say first comes back pending, as from a pick.
+	 */
+	createProject?(input: NewProjectInput): Promise<ProjectView>
+	/**
+	 * Opens the folder picker for the new-project form, or takes one dropped on it (`dropped` is
+	 * the path the preload read). The answer is the only kind of folder `createProject` accepts.
+	 */
+	pickProjectFolder?(dropped?: File): Promise<ProjectFolderChoice | null>
 	/** Adds a pending picked folder after the in-app trust dialog; `token` came from the pick. */
 	trustFolder?(token: string): Promise<ProjectView>
 	reconnectProject(projectId: string): Promise<ProjectView>
@@ -1715,6 +1734,12 @@ export interface DesktopApi {
 	scheduleService?(): Promise<ScheduleServiceAnswer | null>
 	/** Pause, resume, run now or delete one job; the engine answers whether it was done. Null where the engine cannot. */
 	scheduleAction?(action: ScheduleActionName, id: string): Promise<ScheduleActionAnswer | null>
+	/** Turns the optional schedule service on or off; null where the engine predates the switch. */
+	scheduleServiceSet?(enabled: boolean): Promise<ScheduleActionAnswer | null>
+	/** What a held or unconfirmed task will run, word for word, with a token to confirm it; null where the engine cannot. */
+	scheduleConfirmReview?(id: string): Promise<ScheduleConfirmReviewAnswer | null>
+	/** Confirms the task the review described; the engine refuses when it changed since. */
+	scheduleConfirm?(id: string, token: string): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.

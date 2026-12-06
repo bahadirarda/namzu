@@ -21,9 +21,17 @@ The transcript can also be opened after restarting Desktop. **Stop** cancels
 the selected child and leaves the parent's reply running. These controls
 require an engine that advertises the three delegated-work methods.
 
+## Notice cards
+
+A notice or error card has the icon and the title on its first line, with its actions (Sign in, Retry, Dismiss) at the top right on the same line, the primary one last. Details and, where a command truly has to be run (installing a program), the command sit below at full width; a command is its own block with its Copy button inside it at the right edge. Long text wraps; below 480 px wide the actions drop under the title. The chat error card, the engine setup help and the scheduled-task banners use this one shape. Desktop never asks a person to type a terminal command to use the app: a signed-out engine has a **Sign in** button, a held task has **Review and confirm**, an update that Namzu cannot run says to update the program the way it was installed. Only install steps for a program that is not on the computer still show a command to copy.
+
 ## The plan card
 
 When the model writes a plan in a turn, Desktop shows it as one bordered card at the top of that turn, above the turn's step groups. Each step is a row: a filled check for a done step, a spinner for the step being worked on, a dashed circle for a step still waiting. Done and waiting steps read muted; the working step reads in normal text and, when the model gave one, in its present-tense wording ("Creating the file" rather than "Create the file"). The card has no title, count or state words and updates live as the plan changes. A turn has one card; a later plan update in the same turn changes that card. When the turn ends the card stays with its final states, and a step left unfinished shows as not done, never as spinning. A turn with no plan has no card, and the work block no longer repeats the plan. Plans longer than six steps show six rows and a "+N more" link to the full task list. The rows are drawn by `PlanBox` in `packages/desktop/src/renderer/plan-row-view.tsx`.
+
+## The schedule service switch
+
+The Scheduled tasks page never shows a terminal command. Under the title one line says that tasks run while Namzu is open, including in the tray, with a switch **Also run tasks when Namzu is closed** at its right end. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
 
 ## Local Turkish speech
 
@@ -416,7 +424,7 @@ anyway*. Updates are then checked by sha512 only, not by signature.
 
 Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line).
 
-Under your own message the row is aligned to the right edge of the bubble: the time, **Fork from here**, **Rewind to here**, **Edit message** and **Copy message**. **Fork from here** opens a new conversation from before the message with its text ready to send, and leaves this one as it is. **Rewind to here** opens a small menu: **Restore code**, **Restore conversation** (a new conversation from before the message) or **Both**. **Edit message** puts the message back in the message box to change and send again; it is unavailable while Namzu is working and while the message box already holds a draft, and it never replaces that draft.
+Under your own message the row is aligned to the right edge of the bubble: the time, **Copy message**, **Fork from here**, **Rewind to here** and **Edit message**. **Fork from here** opens a new conversation from before the message with its text ready to send, and leaves this one as it is. **Rewind to here** opens a small menu: **Restore code**, **Restore conversation** (a new conversation from before the message) or **Both**. **Edit message** puts the message back in the message box to change and send again; it is unavailable while Namzu is working and while the message box already holds a draft, and it never replaces that draft.
 
 Under a reply the row is aligned to the left edge of the reply text, after any file cards: **Copy reply**, **Branch from here** (a new conversation that ends at this reply; a later message you sent is left out and not put in the new conversation's message box), **Read aloud** when voice is on, **Retry** on the newest settled reply, and the time. A stopped reply's own row keeps Retry first.
 
@@ -704,7 +712,7 @@ shortens the first delay; the end-to-end flows use both with a stand-in registry
 | `native` | `claude-code` in `~/.local/bin` | `claude update` |
 | `standalone` | Codex under `~/.codex/packages` | `codex update` |
 | `bundled` | the app's own command line, when no `namzu` is on `PATH` | none: it updates with the app, or by itself where the build carries a signing key ([engine updates](desktop-engine-updates.md)); then the row names the engine that runs now and says it keeps itself up to date (a newer one in the registry is said in the row and in About, see below) |
-| `unknown` | anything else (Homebrew, winget, scoop, a download) | none: the command is shown with **Copy** |
+| `unknown` | anything else (Homebrew, winget, scoop, a download) | none: the row says "Update it the way you installed it" and offers no button |
 
 **The update.** A click (never anything else) is refused while that program has a reply running,
 queued or waiting for an answer in a conversation, or has a live engine terminal tab ("Close the
@@ -712,7 +720,7 @@ Codex CLI tab first."); nothing is stopped for the person. Otherwise Namzu ends 
 servers for that engine (`namzu/harnesses/release` to each project's host, because a running
 `codex.exe` cannot be replaced on Windows), then opens a shell tab titled **Updating Codex CLI** in
 the pane and a trusted project in front (the host starts terminals in a project folder, so none open without one; the
-row then shows the command with **Copy**), running exactly that command. The person stays in Settings: the row
+row then says to open a trusted folder first), running exactly that command. The person stays in Settings: the row
 shows **Updating…** with a **Show terminal output** link that brings that tab to the front, and the row settles
 to Up to date or Update failed by itself. The tab stays after the command ends so its output can be read. When it ends
 Namzu reads the version again, drops every stored model list of that engine, emits
@@ -728,7 +736,7 @@ they restart, and the row says so.
 
 **Where it shows.** Settings ▸ Updates lists the three programs under the app's own row (name,
 `installed → latest`, how it was installed as a muted note, "The update runs in a terminal tab you can watch."
-(the command itself only where the person must run it and uses **Copy**), and
+(the command itself is never shown), and
 **Update**, **Updating…**, **Up to date** or **Check failed**). The download button (in the sidebar foot, or in the rail while the sidebar is collapsed) appears
 when any program is behind, labelled "Updates available. Open Settings to update" followed by the names of the programs
 that are behind, and opening Settings ▸ Updates; the app's own *ready* state keeps priority over it.
@@ -738,7 +746,7 @@ available" (versions found together share one toast, "Updates available for <nam
 none hides behind another) with **Update…**, which opens Settings ▸ Updates; which window announces is decided in
 main, so two windows do not both toast. The renderer API is `engineUpdates()`, `checkEngineUpdates()`,
 `updateEngine({ engine, groupId, projectId? })` (the command always comes from main, never from the
-window), `claimEngineUpdateAnnouncements()`, `onEngineUpdates` and `onEngineUpdateNotice`.
+window, and is never shown), `claimEngineUpdateAnnouncements()`, `onEngineUpdates` and `onEngineUpdateNotice`.
 Screenshots are in [`research/engines-20261009/`](../../research/engines-20261009/).
 
 ### Clean-machine test
@@ -1131,26 +1139,78 @@ A folder that was trusted but whose automatic settings have changed since asks
 again on its next connect; see
 [Trust again when automatic settings change](#trust-again-when-automatic-settings-change).
 
-**Add new project** is a two-item menu in the sidebar (empty state and workspace
-menu), the File menu, the welcome screen, the composer's
-project chooser and the command palette. **Start from scratch** has main create
-`Documents/Namzu/New project` (`New project 2`, `New project 3`… when the name is
-taken; the folder is made without `recursive`, so two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a create that never registered its project is taken over so the numbering does not skip it, and a folder with anything else in it is passed over),
-run `git init` there when git is on the PATH (a missing or failing git never
-fails the creation), trust it (a folder main created is its own consent) and open
-it, and a one-line notice says where ("Created “New project” in ~/Documents/Namzu.", the
-home folder as `~`, a long middle cut with an ellipsis and the full path as the tooltip) with
-**Show in folder**. When the project cannot be opened (the engine is away, say), the folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed create leaves nothing behind and the project list unchanged. A failure reads "Couldn't create a new project: *message*". The
-folder is named after its leaf. A project's **…** menu has **Rename project…**: it changes the name Namzu
-shows (kept in `project-names.json` in the profile folder, by folder path; an empty name brings the
-folder's own name back) and never the folder, so rename the folder itself in the file manager and use
-**Locate folder** on the "Folder not found" row (see
-[A project whose folder is gone](#a-project-whose-folder-is-gone)). **Use an
-existing folder** is the folder picker above, and Ctrl/⌘+O still opens it.
+**New project** (the **+** on the sidebar's Projects heading, the File menu, the
+composer's project chooser, the welcome screen's **Add new project** menu and the
+command palette) opens the new-project screen in the main area; there is no
+Projects page. The view that was open stays under it: **Cancel** and Escape give it back
+unchanged, and any other move (a project, a conversation, a page) leaves the screen.
+**Use an existing folder** is the folder-open button beside the **+**, the folder picker
+above, and Ctrl/⌘+O still opens it.
+
+The screen has two columns, the form on the left and a dark rounded card with a picture on
+the right (the card is hidden below 760 px so the form fills the width; the picture is
+decorative and its source is `src/renderer/assets/new-project-card.webp`, an image made for
+Namzu with no third-party marks). The form, top to bottom:
+
+- **Project name** (required, at most 80 characters, no control characters; placeholder
+  "Copenhagen Trip"; focused on open). **Create project** stays off until the name is valid, and
+  Enter in the field creates. A problem is said in plain words under the field, not only in a toast.
+- **What do you want to work on?** (optional, at most 2000 characters). It is saved as the
+  project's instructions in `AGENTS.md` in the project's folder: a new file when there is none,
+  and added after what an existing file holds, under a blank line, never replacing it; a link in
+  the file's place is refused. If the instructions cannot be saved the project is still made and
+  the message says so.
+- **Source folders**: **Add** opens the folder picker, and a folder dragged from the file manager onto the
+  box is taken too. The box holds one folder today (a new one takes the place of the old); the
+  engine has no second folder to record. A folder reaches main only through `pickProjectFolder`
+  (the dialog, or a dropped path main checks is a folder), and `createProject` accepts only a folder
+  the same window chose that way.
+- an information line saying what a project is for, then **Create project** and **Cancel**.
+
+With no folder, main creates `Documents/Namzu/<name>`: the name made safe for any file
+system (characters a file system refuses and control characters become `-`, runs of spaces
+collapse, trailing dots and spaces go, a Windows device name such as `CON` or `NUL` gets
+" project" after it, at most 60 characters, letters of any alphabet kept, "New project"
+when nothing is left), `<name> 2`, `<name> 3`… when taken (the folder is made without `recursive`, so
+two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a
+create that never registered its project is taken over so the numbering does not skip it, and a
+folder with anything else in it is passed over). It runs `git init` there when git is on the PATH (a missing
+or failing git never fails the creation), trusts it (a folder main created is its own consent) and opens it,
+and a one-line notice says where ("Created “Copenhagen Trip” in ~/Documents/Namzu.", the home folder as
+`~`, a long middle cut with an ellipsis and the full path as the tooltip) with **Show in folder**. The
+name the person typed is what the sidebar shows, even where the folder name was made safe (it is kept like a
+rename). With a folder added, that folder is used as it is: it is never renamed, moved or given a `.git`,
+and it goes through the same consent as **Use an existing folder**, so a folder that needs the person's
+say (a broad one, or one with settings that can run programs) opens the trust dialog over the form and
+the name and instructions are applied once the person answers it. When the project cannot be opened (the engine is away, say), the
+folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed
+create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
+create the new project: *message*".
+
+A project's **…** menu has **Rename project…**. The name Namzu shows is kept in `project-names.json` in the
+profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
+(under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
+"New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."
+and the folder is renamed to the sanitised new name, numbered when taken, in one transaction: the project's
+engine is stopped (the line "Namzu is renaming the project. Your conversation is safe." shows meanwhile),
+the folder is renamed, the conversation records under the Namzu home are re-homed to it
+(`rehomeProject`, see [Session log](../sdk/session-log.md)), the project list, names, origin record, saved
+conversations and trust record take the new path, and the project reopens at the new path, trusted (the
+folder's creation was the consent), with the same id, its conversations and its history. If any step fails,
+the steps already taken are undone, the project reopens where it was and the dialog says "Could not rename
+the folder; the name was kept as it was." The folder keeps its name and only the shown name changes, with a
+plain note, when work is running in the project ("The folder keeps its name until work in this project
+finishes.") or something holds the folder (the rename fails with EBUSY, EPERM, EACCES or ENOTEMPTY, an open file or
+terminal on Windows; or the project has git worktrees or a running conversation record): "The folder keeps its name
+because something is using it. Only the name in Namzu changes." A folder the person chose is never renamed:
+the dialog says "This folder is yours, so it keeps its name. Only the name in Namzu changes.", and the
+way to rename it is the file manager plus **Locate folder** on the "Folder not found" row (see
+[A project whose folder is gone](#a-project-whose-folder-is-gone)).
+While it runs, Desktop keeps a note (`project-rename-pending.json` in its data folder); if the app stops between the folder's move and its records' move, the next start finishes the move (or puts the records back if the folder never moved). The folder keeps its name while a scheduled task names it. Trust follows the folder only when it was trusted and its automatic settings had not changed.
 
 A conversation without a project shows ideas that need no files ("Explain something",
 "Draft a message", "Plan a task"), and once a conversation exists without a project the sidebar's Projects
-section shows an **Add new project** row (the same two choices as the **+**) instead of a bare heading; the
+section shows an **Add new project** row (a menu with **New project** and **Use an existing folder**) instead of a bare heading; the
 chat workspace does not count as a project. A project whose folder held nothing the person made when it
 connected (empty, or only `.git` and files a file manager adds; `ProjectView.emptyFolder`) shows ideas that
 fit an empty folder, "Plan a project", "Create a first file" and "Describe what you want to build", instead
@@ -1312,9 +1372,9 @@ With the strip hidden, every way of moving still works:
 **Settings** is a dialog over the app, not a page: the gear (in the foot of the sidebar, or in the rail while it is collapsed), the
 command palette's **Settings**, the File menu's **Settings…** (`Ctrl+,` or `⌘,`) and the slash commands `/config`, `/mcp`, `/hooks`, `/theme`, `/login` and `/release notes` all open it. Nothing behind it changes: the conversation, its draft, the panes and the scroll stay as they were, the app is dimmed (a 52 percent black layer, also over the title row) and inert while the dialog is open, and closing puts the focus back on the control that opened it.
 
-The panel is 1024 by 761 pixels in a 1280 by 833 window (128 pixels at the sides, 36 above and below), never larger, with a 12 pixel corner, a hairline edge and no shadow; in a smaller window it keeps at least 16 pixels of the app around it, and below 520 pixels wide the left column shows only icons. The sizes are the `--settings-dialog-*` tokens in `theme.css`. A title band ("Settings", and a close button at the top right) sits over two columns: the left column (it never scrolls) holds the search field and the sections in four groups separated by hairlines (Models; General, Appearance, Speech; Agent, Tools, Projects, Terminal; Desktop app, Telemetry, Updates, About, `SETTINGS_NAV_GROUPS` in `settings-model.ts`); the right column shows one section under one heading and scrolls on its own.
+The panel is 1024 by 761 pixels in a 1280 by 833 window (128 pixels at the sides, 36 above and below), never larger, with a 12 pixel corner, a hairline edge and no shadow; in a smaller window it keeps at least 16 pixels of the app around it, and below 520 pixels wide the left column shows only icons. The sizes are the `--settings-dialog-*` tokens in `theme.css`. A title band ("Settings", and a close button at the top right) carries the search field in its middle, centred on the panel (up to 400 pixels wide, shrinking to 180 as the panel narrows; under 380 pixels it is a search icon that opens the field across the bar, and **Esc** closes it again; **Ctrl+F**, or **Cmd+F** on macOS, goes to it) and sits over two columns: the left column (it never scrolls) holds the sections in four groups separated by hairlines (Models; General, Appearance, Speech; Agent, Tools, Projects, Terminal; Desktop app, Telemetry, Updates, About, `SETTINGS_NAV_GROUPS` in `settings-model.ts`); the right column shows one section under one heading and scrolls on its own.
 
-It closes by the X button, **Esc** and a click on the dimmed area. **Esc** in a search that has text clears it first. A confirmation asked from inside Settings (a risky value, **Remove project**) stacks above the dialog and **Esc** closes only it. Settings opens on the section visited last, also after a restart (`lastSettingsSection` in `desktop-settings.json`); a command or link that names a section wins. Asking for Settings while it is open (the menu entry, a slash command's link, the update notice) moves it to the section asked for and clears a search typed earlier, so the section and row are the ones shown; one asked before the settings file has loaded settles on the stored section once it has. A section is addressed as `settings/<section>` (`general`, `models`, `projects`, `appearance`,
+It closes by the X button, **Esc** and a click on the dimmed area. **Esc** in a search that has text clears it first (an open narrow search closes before that). A confirmation asked from inside Settings (a risky value, **Remove project**) stacks above the dialog and **Esc** closes only it. Settings opens on the section visited last, also after a restart (`lastSettingsSection` in `desktop-settings.json`); a command or link that names a section wins. Asking for Settings while it is open (the menu entry, a slash command's link, the update notice) moves it to the section asked for and clears a search typed earlier, so the section and row are the ones shown; one asked before the settings file has loaded settles on the stored section once it has. A section is addressed as `settings/<section>` (`general`, `models`, `projects`, `appearance`,
 `updates`, `speech`, `about`); the search field at the top of the left column matches setting labels,
 descriptions and keywords (`src/renderer/settings-model.ts`, case and accents folded so a Turkish
 capital İ or a dotless ı finds the plain letters), lists only the sections with a match, and a result opens its section
@@ -1385,7 +1445,7 @@ What it holds, and where each value lives (one source of truth per value):
   a package, so the newer one reaches a person only inside a new installer; the rail badge, the toast and
   **Update** do not count it). A program that is
   installed but reported, when Namzu last started it, that no account is signed in shows "Signed out —
-  sign in to *name* in a terminal" with **Open terminal** (the window remembers the engine's own
+  sign in to *name*" with **Sign in** (a terminal tab already running the engine's own sign-in; the window remembers the engine's own
   "needs an account" error until the same engine connects without it; Namzu never runs an engine's
   login command to find out, because an unknown command could start a chat and spend tokens). A
   check that could not finish names its cause: one note above the list worded by what went wrong,
@@ -1577,7 +1637,7 @@ removed, key-shaped text hidden, at most 500 characters): `src/renderer/friendly
 | No key | There is no API key for Anthropic. Add one in Settings, then send again. | Open model settings |
 
 The sentence sits directly under the reply's work and is followed by the same quiet row a settled reply ends with
-(`MessageActions`, `turn-recovery.tsx`): the time first (when the reply stopped; the turn above draws no second clock), then **Retry** and **Copy** as icon buttons (Retry reads "Retry
+(`MessageActions`, `turn-recovery.tsx`): the time first (when the reply stopped; the turn above draws no second clock), then **Copy** and **Retry** as icon buttons (Retry reads "Retry
 with *model*" when the model selected now is not the one that stopped), then any other way on as small muted text (**Open
 model settings**, **Continue without this reply**), then **Details** as a text toggle with no leading symbol (`aria-expanded`). Details start closed for every failure
 the row has not shown before: the toggle is keyed on the conversation and the failure it describes (`recoveryKey`), so
@@ -2642,9 +2702,9 @@ on Windows, a PowerShell one, and its npm package as the other way), each with *
 since turns into a choice without restarting the app ("Still not found." otherwise). Settings ▸
 Updates shows the same commands and a **Check again** for a program that is missing, and says "Not
 installed" once. An engine that is installed but signed out fails with its own error (Codex: "Codex
-needs you to sign in with its own account."); the banner then adds "Sign in to Codex in a terminal
-first" with the command to run (`codex login`; the second engine asks on its first run),
-**Copy**, **Open terminal** (a shell tab in the project) and **Retry setup**, and the model trigger
+needs you to sign in with its own account."); the banner then adds "Choose Sign in to sign in to Codex" with **Sign in** (a terminal tab in the project already
+running the engine's own sign-in, `codex login` for Codex, the program itself for the second engine, which asks on its first run;
+the person only follows its prompts and sees no command) and **Retry setup**, and the model trigger
 reads "Sign in to Codex" (or "Not available" when the cause is not a missing account) instead of staying a grey bar. "Not available" always carries its reason in the tooltip and the accessible name ("OpenAI isn’t connected. Connect it in Settings.", "This engine offers no models right now.", or that the list did not arrive). When the engine is not Namzu, the
 model trigger shows its small icon before the model name.
 
@@ -2726,7 +2786,7 @@ forking from a prompt. **New side chat**, also
 available as `/btw [question]` in an open Namzu conversation, opens a temporary
 panel beside the conversation, even while a reply is running. The small model
 uses a bounded excerpt of recent messages and can answer follow-up questions.
-Close the panel or press Esc to discard it. Side messages stay out of the
+The panel reads like the main conversation: your messages are right-aligned bubbles, replies are rendered Markdown with a Copy button, and the box at the bottom is the compact message box (Enter sends, Shift+Enter breaks a line). Close the panel or press Esc to discard it. Side messages stay out of the
 sidebar and saved history. Copy offers the last reply, the conversation as
 Markdown (refused with a message above 4 MiB), the conversation ID and the project
 path, and confirms with a short "copied" toast. Archive keeps the confirmation
@@ -4460,7 +4520,7 @@ them in the running app at 1280 by 820.
   band, in the place the brand was.
 - **The Menu button** opens one menu with **File**, **Edit**, **View** and **Window** as rows with a chevron;
   a row opens its commands to the side, its top on the row's top and 4 px from the menu. File holds
-  New conversation, Start from scratch and Use an existing folder. Edit, View and Window are the items of
+  New conversation, New project and Use an existing folder. Edit, View and Window are the items of
   the application menu in the main process, read when the menu opens (`windowMenuModel`) and run by id
   (`runWindowMenuItem`), so a row and its accelerator run the same command and the View checkbox shows
   the state Settings keeps; the shortcut is shown at the right of each. Alt on its own opens the menu;
@@ -4863,7 +4923,7 @@ and workspace menus, selects, the composer's popovers) reads them.
   description 13/18 muted). A description keeps its full wording and wraps
   inside the menu's width (at most 320, and never wider than the window less 16): a permission row
   is 46 high when its description fits one line and gains 18 for each further line. The project
-  chooser's three actions (Start from scratch, Use an existing folder, Don't work in a project) are rows of
+  chooser's three actions (New project, Use an existing folder, Don't work in a project) are rows of
   28 with nothing between them, under a separator. A row has corners of 8, and its text starts 10 in; with a 16 px icon the label starts 38 in (10, the
   icon, 12). A group's caption is 12/16 at weight 500 in a 25 px block, muted. A separator is 1 px with 4
   above and 4 below, inset 10.
@@ -4965,6 +5025,7 @@ The input box, the row under it and the home screen sit on the same rhythm as th
 - **The empty box is one row, 44 px high** (`--frame-input-height`, read by every rule that sizes the box), with corners of 12 px (`--frame-input-radius`, through `--radius-composer`): padding 8 and a gap of 8 around the plus button (28), the text (which starts 44 from the box's left edge) and a 28 px slot 8 from the right edge. The box grows upward by one line (`--box-line`, 22 px) for each line of text: two lines make it 66 high, three 88 (44 + 2 x 22), and the text is a column of its own between the plus and the slot, with 3 px of air above and below. The plus stays pinned at the box's bottom-left corner and the right slot at its bottom-right corner, 8 px from each edge, so a long draft never moves them off the last line. An attachment or a notice sits in the same column above the text. The box grows with the text up to its present maximum, beyond which the text scrolls. While a question waits for the person the box stays one row.
 - **The slot at the right holds one thing**: the voice control when the box is empty and voice input is set up, Send when there is something to send (text or an attachment), Stop while a reply runs (Send joins it once there is text to queue), and nothing otherwise. Send stays the one lime control on the screen: 28 by 28 with 8 px corners (`--box-send`, `--box-send-radius`). Stop is 28 by 28 with no fill and a 12 px square of 2 px corners in the text colour, which takes an 8 percent fill under the pointer: stopping is a normal action, so it is not red or round. When the Desktop opens a terminal for another engine instead of sending, its button stays where it was.
 - **The row under the box** is 24 high and starts 8 below the box; its bottom is 8 above the bottom edge of the window. At rest the first control's content starts 10 inside the column's left edge and the last control's content ends 10 inside its right edge; its controls and menus are otherwise unchanged. No chevron is drawn in the row.
+- **A narrow row gives up its words in steps**, measured on the row itself (a container query, so a split pane counts like a narrow window): at 640 px and under the effort level shortens (High to Hi); at 560 px and under " · Hypermode" becomes a small rocket icon with the word in its tooltip and in the control's accessible name; the project chip and the model's name already end in an ellipsis, and below 360 px the row wraps. At normal widths the word Hypermode stays in the row. Nothing in the row crosses the box's edge.
 - **The column** (`--frame-column-width` 768 px) is as wide as `min(768px, 100% - 64px)` and centred in the main area, so the box keeps at least 32 px on each side; in a pane narrower than 560 px the side space is 16 (a container query on the conversation pane, `style.css`). The input box, its row and anything docked above the box (a notice, the approval card, a voice line) share it. The transcript's text sits in a column of its own, 16 px inside this one at full width ([The turn's numbers](#the-turns-numbers)).
 - **The dock** is the box, its row and anything above them. It rests at the bottom of the conversation pane: 8 between a notice or the approval card and the box, 8 between the box and the row, 8 under the row. The home screen uses exactly the same place, so sending the first message does not move the box by a pixel (its rectangle is compared before and after in the test). The transcript and the toasts read the dock's real height (`--composer-height`), so a toast sits above the box on the home screen too.
 - **The home screen** puts the heading (the display size, the project's name in the display face) and, 24 under it, the starters as one block, centred both ways in the free area above the box *as it is while the box is one line*. When the box grows (an attachment, a wrapped or longer draft) the block stays where it is, in every painted frame, until the box would touch it; then the starters go first, then the heading steps down from 28 to 20, then it is dropped; nothing is ever drawn over the dock. The free area gives up exactly the dock's growth at its bottom and the block is moved down by it (`--composer-dock`, written in the dock's own resize delivery; `composer.css`), and the thresholds are container queries on what is left. The home without a project (heading, two muted lines and the lime Add new project button) is centred in the main area the same way. Starters still fill the box and send nothing; once something is typed they step out of sight but keep their room.
@@ -5178,7 +5239,7 @@ listed twice: a conversation never written in (a new draft) is not a conversatio
 conversation and terminal, the four split entries, **Find in terminal** (while a terminal is in front),
 rename, pin and archive the conversation in front, **Archived conversations** (switches the sidebar's
 Recents to the archive, and back), **Settings**, **Add
-project: start from scratch** and **Add project: use an existing folder**; Tabs: close, next, previous,
+project: new project** and **Add project: use an existing folder**; Tabs: close, next, previous,
 move left and right. A chord shows as one keycap, written as the menus write it (Ctrl+Shift+backtick). Closing
 the palette puts focus back where it was, or in the composer.
 
@@ -5314,7 +5375,7 @@ session is listening, the button is back, beside Send inside the box.
 Under the box, outside it, as wide as it and about 6 px below, is **one row of the conversation's settings**
 (`data-composer-row`): small quiet buttons, 13 px words, 28 px tall, no fill and no border at rest and the soft hover
 fill. At the left: on the home screen "*project* · This computer" (it opens one menu: the project list, with search,
-start from scratch, an existing folder, no project, and under it the computer the work runs on; there is one computer
+new project, an existing folder, no project, and under it the computer the work runs on; there is one computer
 to choose, so it is shown as the one checked choice), then the **permission mode** ("Ask first" and the others, the same
 menu), then the background-tasks button and the pull request chip when they have something to say. At the right: the
 **model** (with the effort as before, the same popup) and the **context read-out**, a pie with the share and the cost
@@ -6028,6 +6089,22 @@ in the transcript once, and any draft you are editing stays in the message box.
 If the conversation is busy or unavailable, the action says what to do next.
 A reply paused with a checkpoint uses its existing resume controls.
 
+**Try again**, **Details** and the other actions of a stopped reply are icons in the same quiet
+row as a settled reply's, on one line with its time. A button that cannot be used right now (an
+older failed reply, a busy conversation) stays visible, and its tooltip says why; no loose
+sentence sits beside the row. A failure caused by a file another program holds for a moment
+(`EPERM`, `EBUSY`, `EACCES`) is named as that, in plain words, with Try again.
+
+### A busy provider is waited out
+
+When the provider cannot answer after the engine's own retries (a network drop, a server fault, a
+rate limit that asks for at most five minutes), the engine host does not stop the reply. It shows
+the Working row's countdown (`Couldn’t get an answer from OpenAI… retrying in 15s · retry 2 of 4`),
+waits 5 s, 15 s, 45 s and 2 min (longer when the provider asks for longer), and resumes the same
+turn from its checkpoint. The reply is never shown as stopped while this goes on, and **Stop**
+ends the wait at once. Only after the fourth resume, or for a failure a wait cannot fix (a
+rejected key, a bad request, a tool waiting for a person), does the stopped-reply row appear.
+
 ### Tool servers in Settings
 
 **Settings ▸ Tools** opens with **Tool servers**, read from `namzu/mcp/servers` for the project in front (the
@@ -6099,9 +6176,9 @@ The Scheduled screen can pause, resume, run now and delete a job. Four more host
 | Method | Takes | What it does |
 |---|---|---|
 | `namzu/schedule/pause` | `{ id }` | `pauseJob`: an active job (or one still waiting for its first confirmation) becomes paused by the operator, and the history says so |
-| `namzu/schedule/resume` | `{ id }` | `pauseJob` with resume: only a paused job whose confirmation still holds becomes active again; one that changed since it was confirmed is refused with the line "confirm it with `namzu schedule confirm <name>`" |
-| `namzu/schedule/run` | `{ id }` | `queueRunNow`: asks a running scheduler to start the job. The job must be active and confirmed and have no run going or waiting; with no scheduler answering the answer says "run it from a terminal: `namzu schedule run <name>`" and nothing is started here |
-| `namzu/schedule/delete` | `{ id }` | `performRemove`, the part of `schedule remove` after its checks and question. A job with a run going, a run waiting for an answer or a result still being delivered is left to the terminal, where `--force` says what it throws away |
+| `namzu/schedule/resume` | `{ id }` | `pauseJob` with resume: only a paused job whose confirmation still holds becomes active again; one that changed since it was confirmed is refused with the line "confirm it on the Scheduled tasks page first" |
+| `namzu/schedule/run` | `{ id }` | `queueRunNow`: asks a running scheduler to start the job. The job must be active and confirmed and have no run going or waiting; with no scheduler answering the answer says to turn on "Also run tasks when Namzu is closed" and nothing is started here |
+| `namzu/schedule/delete` | `{ id }` | `performRemove`, the part of `schedule remove` after its checks and question. A job with a run going, a run waiting for an answer or a result still being delivered is refused with "Delete it once that has finished." |
 
 They are `commands/desktop-host-schedule-actions.ts` over three functions in `schedule/commands/lifecycle.ts`
 (`pauseJob`, `queueRunNow`, `performRemove`) that the terminal commands call too, so the claim on a job, the
@@ -6110,9 +6187,26 @@ confirmation digest and the permission floor mean what they mean in the terminal
 id that names no job file is "No such job.", and a Pal's host refuses all four ("Pals do not change the host
 schedule."). The answer is one fixed shape, `{ v: 1, ok, message, state? }`: a refusal for a reason the person can
 act on is `ok: false` with one plain line, and only a request that was never valid throws. Nothing here starts a
-scheduler, confirms a job or edits one. The app side is `main/operator.ts` `scheduleAction(action, id)`, which
+scheduler or edits a job. No answer carries a terminal command (`withoutCommands` rewrites the lifecycle code's terminal wording). The app side is `main/operator.ts` `scheduleAction(action, id)`, which
 checks the name against the four and the id against the UUID rule before anything is sent; the answer's shape
 is read back by `readScheduleAction` and pinned by digest in the desktop contract.
+
+### Confirming a task from Desktop
+
+A held task (a file that runs code changed) or one nobody has confirmed shows a banner with **Review and confirm**.
+Two host methods, the optional group `scheduleConfirm`, do it; the bridge has `scheduleConfirmReview(id)` and
+`scheduleConfirm(id, token)`, and `main/index.ts` lists `scheduleConfirm` among the calls that only the window's own
+click may send:
+
+| Method | Takes | What it does |
+|---|---|---|
+| `namzu/schedule/confirm/review` | `{ id }` | answers `{ v: 1, ok, message, name?, review?, token? }`: `review` is what the terminal confirmation prints (the preview, a script exactly as it runs, the prompt, what changed since the last confirmation, a pending-result waiver), refused with the terminal's own refusals (rules that do not compile, a script or gate that is refused); `token` is a SHA-256 over the job id, revision, security digest and that text |
+| `namzu/schedule/confirm` | `{ id, token }` | recomputes the review and refuses with "changed since you looked at it" unless the token matches; otherwise confirms with surface `desktop` (`confirmJob`, then the failure streak restarts and the history records "confirmed by desktop"), the same update the terminal and the TUI make |
+
+The dialog shows the review as it is, in a scrollable block, and **Confirm** is the only thing that sends the token, so
+what is confirmed is exactly what was read. A Pal host refuses both methods. The one terminal command the preview names
+(how to send a run a message) is dropped from the text, its sentence stays. `commands/desktop-host-schedule-actions.ts`
+over `confirmationReview` and `confirmJobFromDesktop` in `schedule/commands/add.ts`.
 
 ### Hooks in Settings and the trust dialog
 
@@ -6246,6 +6340,8 @@ draft before the renderer opens it. The history route accepts
 `projectGit` returns `null` for an untrusted folder, a Pal workspace, an older host or any host error. The window-owner checks match the other session-scoped handlers: the calling window must own the conversation.
 
 ### Host terminals
+
+**The Terminal pane always holds a shell.** Opening the pane, however it was opened (the button, the shortcut, a restored layout), starts a plain shell at once when this project has none: the person's chosen terminal shell (**Settings > Terminal**, else PowerShell on Windows and `$SHELL` on macOS and Linux), never the Namzu terminal app, which stays an explicit choice (the **CLI** side of the composer switch). It starts in the project's folder, or in the home folder in a conversation with no project (the terminal host allows the home folder itself, nothing below it, besides the project). The tab is named after the shell (`bash`, `PowerShell`), with the folder's name after it inside a project; **+** adds another. Closing the last terminal closes the pane; the pane is never left showing "No terminal is open" (only a start that failed shows its **New terminal** button). Code: `renderer/app.tsx` (the start effect and `closeTerminalTab`), `main/terminal-hub.ts`, `packages/cli/src/terminal/manager.ts`.
 
 `namzu acp --desktop` owns pseudo-terminals for the Desktop: the CLI host process, not the Electron main process, so a terminal is started, killed and cleaned up where the session lifecycle already lives, and the SDK stays free of native code. The Desktop is a view of them. The ten methods and two notifications below are advertised at initialization (`RuntimeClient.supportsTerminals()` is true only when the host answers all ten); a host that predates them answers `-32601`. Terminals are scoped to the connection's project folder: a terminal starts in the project folder or below it, and every one is ended when the connection closes.
 
@@ -6488,3 +6584,7 @@ Each file stands on its own. When you pick, drop or paste several files, the one
 | All drafts and queued messages held in memory | 96 MB |
 
 A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.
+
+### A failed reply's row
+
+Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Copy, Try again and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.

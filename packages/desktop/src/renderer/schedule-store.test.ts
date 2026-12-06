@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+	confirmScheduleJob,
 	refreshSchedule,
 	resetScheduleStore,
+	reviewScheduleConfirm,
 	runScheduleAction,
 	scheduleMark,
 } from './schedule-store.js'
@@ -86,5 +88,54 @@ describe('the schedule store', () => {
 			ID,
 		)
 		expect(failing.ok).toBe(false)
+	})
+})
+
+describe('confirming a task', () => {
+	const TOKEN = 'a'.repeat(64)
+	it('reads what will run and sends the token back with the confirmation, then reads the list again', async () => {
+		const scheduleJobs = vi.fn(async () => jobs('active') as never)
+		const scheduleConfirmReview = vi.fn(async () => ({
+			v: 1 as const,
+			ok: true,
+			message: '',
+			name: 'brief',
+			review: 'Prompt\n  Summarise',
+			token: TOKEN,
+		}))
+		const scheduleConfirm = vi.fn(async () => ({
+			v: 1 as const,
+			ok: true,
+			message: 'Confirmed brief.',
+		}))
+		const bridge = { scheduleJobs, scheduleConfirmReview, scheduleConfirm } as never
+		const shown = await reviewScheduleConfirm(bridge, ID)
+		expect(shown).toEqual({ ok: true, name: 'brief', review: 'Prompt\n  Summarise', token: TOKEN })
+		expect(await confirmScheduleJob(bridge, ID, TOKEN)).toEqual({
+			ok: true,
+			message: 'Confirmed brief.',
+		})
+		expect(scheduleConfirm).toHaveBeenCalledWith(ID, TOKEN)
+		expect(scheduleJobs).toHaveBeenCalledTimes(1)
+	})
+
+	it('hands a refusal back as a line, and says so when the engine cannot confirm from here', async () => {
+		const refused = {
+			scheduleConfirmReview: async () => ({ v: 1 as const, ok: false, message: 'Not now.' }),
+			scheduleConfirm: async () => ({
+				v: 1 as const,
+				ok: false,
+				message: 'brief changed since you looked at it. Review it again before confirming.',
+			}),
+		} as never
+		expect(await reviewScheduleConfirm(refused, ID)).toEqual({ ok: false, message: 'Not now.' })
+		expect(await confirmScheduleJob(refused, ID, TOKEN)).toMatchObject({ ok: false })
+		const old = {
+			scheduleConfirmReview: async () => null,
+			scheduleConfirm: async () => null,
+		} as never
+		expect((await reviewScheduleConfirm(old, ID)).ok).toBe(false)
+		expect((await confirmScheduleJob(old, ID, TOKEN)).ok).toBe(false)
+		expect((await confirmScheduleJob({} as never, ID, TOKEN)).ok).toBe(false)
 	})
 })

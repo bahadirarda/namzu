@@ -68,7 +68,12 @@ export interface ProjectDigest {
 	readonly sections: readonly string[]
 }
 
-export type ConfirmationSurface = 'cli-tty' | 'tui' | 'tool-confirmed' | 'cli-noninteractive'
+export type ConfirmationSurface =
+	| 'cli-tty'
+	| 'tui'
+	| 'desktop'
+	| 'tool-confirmed'
+	| 'cli-noninteractive'
 
 /** What a run does. Absent (a `v:1` file): `'agent'`. */
 export type ScheduleRunKind = 'agent' | 'script' | 'script+agent'

@@ -1,5 +1,5 @@
 // Hygiene track W2 against the real Electron app, the real CLI host and the scripted model:
-// one toast at a time (archive three, one Undo), the Start from scratch notice, the folder trust
+// one toast at a time (archive three, one Undo), the new-project notice, the folder trust
 // dialog, picking a folder that is already a project, the missing-folder row, the tab strip's
 // hidden count and relative times. Pictures: research/hygiene-20261010/toasts-projects-pals/.
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test --test-concurrency=1 e2e/ux-toasts-projects-pals.test.mjs
@@ -125,9 +125,11 @@ flow("archiving three conversations leaves one toast and one Undo that restores 
 		).toBeVisible({ timeout: T });
 });
 
-flow("Start from scratch says where in one short line, with the full path in a tooltip, off the starters", {}, async (w) => {
-	await addMenu(w, "Start from scratch");
-	const notice = w.page.locator(".toast-title", { hasText: /^Created “New project” in / });
+flow("A new project says where in one short line, with the full path in a tooltip, off the starters", {}, async (w) => {
+	await addMenu(w, "New project");
+	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
+	await w.page.getByRole("button", { name: "Create project" }).click();
+	const notice = w.page.locator(".toast-title", { hasText: /^Created “Copenhagen Trip” in / });
 	await expect(notice).toBeVisible({ timeout: T });
 	const lines = await notice.evaluate(
 		(el) => Math.round(el.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(el).lineHeight)),

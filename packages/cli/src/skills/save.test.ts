@@ -26,6 +26,7 @@ import {
 	describeCollision,
 	displayPath,
 	planSkillTargets,
+	projectScopeAvailable,
 	skillWarnings,
 	validateSkillDraft,
 } from './save.js'
@@ -277,6 +278,32 @@ describe('the save_skill tool', () => {
 		expect(tool.name).toBe(SAVE_SKILL_TOOL_NAME)
 		expect(tool.pathArgument).toBeUndefined()
 		expect(vi.isMockFunction(tool.execute)).toBe(false)
+	})
+})
+
+describe('a conversation with no project of its own', () => {
+	it('has no project scope when its folder is the home folder or holds the user skills folder', () => {
+		expect(projectScopeAvailable(cwd, home)).toBe(true)
+		expect(projectScopeAvailable(home, home)).toBe(false)
+	})
+
+	it('has no project scope in a desktop chat folder', () => {
+		writeFileSync(join(cwd, '.desktop-scratch.json'), '{}')
+		expect(projectScopeAvailable(cwd, home)).toBe(false)
+	})
+
+	it('offers one target, uses the full path, and refuses a project answer', async () => {
+		const h = host('project')
+		writeFileSync(join(cwd, '.desktop-chat.json'), '{}')
+		const result = await run(h.value, { ...draft, scope: 'project' })
+		const request = h.requests[0] as SaveSkillRequest
+		expect(request.projectAvailable).toBe(false)
+		expect(request.suggested).toBe('user')
+		expect(request.targets.user.displayPath).toBe(request.targets.user.path)
+		expect(result.success).toBe(false)
+		expect(result.error).toMatch(/no project of its own/)
+		expect(existsSync(projectDir())).toBe(false)
+		expect(h.saved).toEqual([])
 	})
 })
 

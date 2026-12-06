@@ -20,7 +20,6 @@ import {
 	scheduleLine,
 	serviceLine,
 	statusChip,
-	templateCommand,
 	tidyPath,
 } from './schedule-model.js'
 
@@ -154,7 +153,7 @@ describe('lines', () => {
 		expect(metaLines(job({ state: 'held' }), NOW)).toEqual([
 			{
 				icon: 'alert',
-				text: 'A file that runs code changed. Confirm again in the terminal.',
+				text: 'A file that runs code changed. Confirm it again.',
 				tone: 'bad',
 			},
 		])
@@ -178,15 +177,17 @@ describe('lines', () => {
 		expect(serviceLine({ v: 1, status: 'running', installed: true })).toMatchObject({
 			tone: 'good',
 			text: expect.stringContaining('with Namzu open or closed'),
+			on: true,
 		})
 		expect(serviceLine({ v: 1, status: 'installed', installed: true })).toMatchObject({
 			tone: 'warn',
 			text: expect.stringContaining('including in the tray'),
+			on: true,
 		})
 		expect(serviceLine({ v: 1, status: 'not-installed', installed: false })).toEqual({
 			tone: 'plain',
-			text: 'Tasks run while Namzu is open, including in the tray. To also run tasks when Namzu is closed, you can set up the optional schedule service.',
-			command: 'namzu schedule service install',
+			text: 'Tasks run while Namzu is open, including in the tray. Turn the switch on to also run them when Namzu is closed.',
+			on: false,
 		})
 	})
 })
@@ -206,9 +207,10 @@ describe('controls', () => {
 			const c = controlsFor(job({ state }))
 			expect(c.toggle.disabled).toBe(true)
 			expect(c.toggle.action).toBeUndefined()
-			expect(c.toggle.why).toContain('terminal')
+			expect(c.toggle.why).toContain('Confirm this task first')
 			expect(c.runNow).toMatchObject({ shown: true, disabled: true })
-			expect(c.runNow.why).toContain('terminal')
+			expect(c.runNow.why).toContain('Confirm this task first')
+			expect(`${c.toggle.why}${c.runNow.why}`).not.toContain('namzu ')
 		}
 	})
 
@@ -269,7 +271,7 @@ describe('the list', () => {
 })
 
 describe('templates', () => {
-	it('are six, with plain text of our own and a terminal command that quotes its words', () => {
+	it('are six, with plain text of our own and a schedule each, and none shows a command', () => {
 		expect(SCHEDULE_TEMPLATES.map((t) => t.title)).toEqual([
 			'Daily briefing',
 			'Inbox triage',
@@ -279,9 +281,8 @@ describe('templates', () => {
 			'Monitor a topic',
 		])
 		for (const t of SCHEDULE_TEMPLATES) {
-			expect(templateCommand(t)).toContain(`namzu schedule add ${t.id}`)
-			expect(templateCommand(t)).toContain(`--when "${t.cron}"`)
-			expect(templateCommand(t)).toContain('--permissions read-only')
+			expect(t.cron).toMatch(/^\S+( \S+){4}$/)
+			expect(`${t.title}${t.description}${t.when}`).not.toContain('namzu ')
 		}
 	})
 })

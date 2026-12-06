@@ -28,7 +28,6 @@ test("quitting with only a background task asks first and keeping working preser
 	try {
 		const { app, page } = await launch(world);
 		await openProject(world);
-		await page.getByTestId("session-panel-toggle").click();
 		await page.evaluate(() => {
 			window.backgroundTaskRunning = new Promise((resolve) => {
 				const unsubscribe = window.namzu.onEvent((event) => {
@@ -41,6 +40,8 @@ test("quitting with only a background task asks first and keeping working preser
 		await send(world, "start the job");
 		await expect(page.getByText("The job runs.", { exact: true })).toBeVisible();
 		await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0);
+		// The Session button shows once the conversation has its first message.
+		await page.getByTestId("session-panel-toggle").click();
 		const sessionId = await page.evaluate(() => window.backgroundTaskRunning);
 		const running = page.getByTestId("session-jobs").locator('[data-state="running"]', { hasText: command });
 		await expect(running).toBeVisible();
