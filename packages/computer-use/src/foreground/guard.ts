@@ -29,12 +29,19 @@ const heldText = (ms: number): string => `${(Math.max(ms, 100) / 1000).toFixed(1
 export function interferenceNote(outcome: {
 	readonly interfered: boolean
 	readonly stopped: boolean
+	readonly escapeUnavailable?: boolean
 }): string | undefined {
 	if (outcome.stopped) return STOPPED_TEXT
-	if (outcome.interfered)
-		return 'The user used the keyboard or mouse while the screen was in use, so the input may have landed somewhere else or only in part. Look at the window before repeating it.'
-	return undefined
+	const note = outcome.interfered
+		? 'The user used the keyboard or mouse while the screen was in use, so the input may have landed somewhere else or only in part. Look at the window before repeating it.'
+		: undefined
+	if (!outcome.escapeUnavailable) return note
+	return [note, ESCAPE_UNAVAILABLE_TEXT].filter(Boolean).join(' ')
 }
+
+/** Said when the helper could not register Escape, so the user's Escape did not stop this burst. */
+export const ESCAPE_UNAVAILABLE_TEXT =
+	'Escape could not be registered as a stop on this machine (another program holds it), so pressing Escape did not stop this; the user can still stop it by using the keyboard or mouse.'
 
 /**
  * Set when a burst that sent input was not registered by the system at all:

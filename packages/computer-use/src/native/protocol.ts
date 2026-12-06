@@ -194,7 +194,7 @@ export interface NativeCaptureRequest {
 	readonly timeoutMs?: number
 }
 
-export type NativeMonitorHook = 'foreground' | 'input'
+export type NativeMonitorHook = 'foreground' | 'input' | 'escape'
 
 /** What to watch; default both. */
 export interface NativeMonitorStartRequest {
@@ -383,6 +383,12 @@ export interface NativeLeaseBeginReply extends NativeForegroundState {
 	readonly refused: boolean
 	readonly raised?: boolean
 	readonly raiseHow?: NativeRaiseHow
+	/**
+	 * The Escape hotkey is held for this burst (it is held between begin and
+	 * end only). False when another program owns it. Absent from a helper that
+	 * predates it, or when its monitor is not running.
+	 */
+	readonly escapeAvailable?: boolean
 }
 
 export interface NativeLeaseEndReply {
@@ -394,6 +400,10 @@ export interface NativeLeaseEndReply {
 	readonly released: boolean
 	/** A person's input events between begin and end; absent when the monitor was not running throughout. */
 	readonly inputsDuring?: number
+	/** `inputsDuring > 0`, as the helper says it; absent with `inputsDuring`. */
+	readonly personInputDuringBurst?: boolean
+	/** Presses of the Escape hotkey between begin and end; absent when the monitor was not running throughout. */
+	readonly escapesDuring?: number
 }
 
 export interface NativeMonitorStartReply {
@@ -401,6 +411,13 @@ export interface NativeMonitorStartReply {
 	readonly input: boolean
 	/** Foreground changes are hooked. */
 	readonly foreground: boolean
+	/**
+	 * The Escape hotkey could be registered (it is only held during a burst,
+	 * see `lease.begin`). False when another program owns it; the monitor runs
+	 * either way. Absent from a
+	 * helper that predates it: unknown, not a failure.
+	 */
+	readonly escapeAvailable?: boolean
 }
 
 /**
@@ -409,7 +426,7 @@ export interface NativeMonitorStartReply {
  */
 export interface NativeMonitorEvent {
 	readonly seq: number
-	readonly kind: 'input' | 'foreground'
+	readonly kind: 'input' | 'foreground' | 'escape'
 	/** ms since the monitor started. */
 	readonly tMs: number
 	readonly device?: 'keyboard' | 'mouse'
@@ -426,6 +443,8 @@ export interface NativeMonitorPollReply {
 	readonly inputs: number
 	readonly injectedInputs: number
 	readonly foregroundChanges: number
+	/** Presses of the Escape hotkey since the monitor started. 0 from a helper that predates it. */
+	readonly escapes: number
 	/** ms since a person's last input, when there was one. */
 	readonly lastInputAgoMs?: number
 	/** `since` was older than the oldest event kept. */
@@ -883,6 +902,8 @@ function leaseBegin(o: Obj): NativeLeaseBeginReply {
 	const raised = optBool(o, 'raised', 'lease.begin')
 	if (raised !== undefined) out.raised = raised
 	if (o.raiseHow !== undefined) out.raiseHow = oneOf(o.raiseHow, RAISE_HOW, 'lease.begin.raiseHow')
+	const hotkey = optBool(o, 'escapeAvailable', 'lease.begin')
+	if (hotkey !== undefined) out.escapeAvailable = hotkey
 	return out
 }
 
@@ -898,6 +919,10 @@ function leaseEnd(o: Obj): NativeLeaseEndReply {
 	if (note !== undefined) out.restoreNote = note
 	const during = optInt(o, 'inputsDuring', 'lease.end')
 	if (during !== undefined) out.inputsDuring = during
+	const person = optBool(o, 'personInputDuringBurst', 'lease.end')
+	if (person !== undefined) out.personInputDuringBurst = person
+	const escapes = optInt(o, 'escapesDuring', 'lease.end')
+	if (escapes !== undefined) out.escapesDuring = escapes
 	return out
 }
 
@@ -905,7 +930,11 @@ function monitorEvent(v: unknown, path: string): NativeMonitorEvent {
 	const o = obj(v, path)
 	const out: { -readonly [K in keyof NativeMonitorEvent]: NativeMonitorEvent[K] } = {
 		seq: int(o, 'seq', path),
-		kind: oneOf<'input' | 'foreground'>(o.kind, ['input', 'foreground'], `${path}.kind`),
+		kind: oneOf<'input' | 'foreground' | 'escape'>(
+			o.kind,
+			['input', 'foreground', 'escape'],
+			`${path}.kind`,
+		),
 		tMs: int(o, 'tMs', path),
 	}
 	if (o.device !== undefined)
@@ -926,6 +955,7 @@ function monitorPoll(o: Obj): NativeMonitorPollReply {
 		inputs: int(o, 'inputs', 'monitor.poll'),
 		injectedInputs: int(o, 'injectedInputs', 'monitor.poll'),
 		foregroundChanges: int(o, 'foregroundChanges', 'monitor.poll'),
+		escapes: optInt(o, 'escapes', 'monitor.poll') ?? 0,
 		dropped: bool(o, 'dropped', 'monitor.poll'),
 	}
 	const ago = optInt(o, 'lastInputAgoMs', 'monitor.poll')
@@ -1002,11 +1032,17 @@ function body(op: NativeOp, o: Obj): NativeReplyBodies[NativeOp] {
 			return leaseBegin(o)
 		case 'lease.end':
 			return leaseEnd(o)
-		case 'monitor.start':
-			return {
+		case 'monitor.start': {
+			const started: {
+				-readonly [K in keyof NativeMonitorStartReply]: NativeMonitorStartReply[K]
+			} = {
 				input: bool(o, 'input', 'monitor.start'),
 				foreground: bool(o, 'foreground', 'monitor.start'),
 			}
+			const hotkey = optBool(o, 'escapeAvailable', 'monitor.start')
+			if (hotkey !== undefined) started.escapeAvailable = hotkey
+			return started
+		}
 		case 'monitor.poll':
 			return monitorPoll(o)
 		case 'watch.start': {

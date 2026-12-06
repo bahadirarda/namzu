@@ -190,6 +190,11 @@ export interface ForegroundMonitor {
 	 * cursor back: the burst fails with a clear error and is never restarted.
 	 */
 	readonly running?: boolean
+	/**
+	 * False when this monitor could not register Escape as a stop (another
+	 * program owns the key): the burst's result says so. Absent or true: it can.
+	 */
+	readonly escapeAvailable?: boolean
 	state(query?: { readonly pid?: number }): Promise<MonitorState>
 	/**
 	 * A burst is about to start. The monitor remembers the window in front, the
@@ -280,6 +285,8 @@ export type ForegroundOutcome<T> =
 			readonly interfered: boolean
 			/** Escape was pressed during the burst: the turn is stopped. */
 			readonly stopped: boolean
+			/** The monitor could not register Escape, so a press of it did not stop this burst. */
+			readonly escapeUnavailable?: boolean
 			readonly restoredForeground: boolean
 			readonly restoredCursor: boolean
 			readonly restoreNote?: string

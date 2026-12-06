@@ -45,7 +45,9 @@ use namzu_native_core::foreground::{
     Restore, RestoreFacts, Win, lease_file_has_token,
 };
 use namzu_native_core::input::{self, InputReply, InputRequest, InputVia};
-use namzu_native_core::monitor::{MonitorPollRequest, MonitorStartReply, MonitorStartRequest};
+use namzu_native_core::monitor::{
+    MonitorPollRequest, MonitorStartReply, MonitorStartRequest, presses_escape,
+};
 use namzu_native_core::presence::{PresenceActReply, PresenceActRequest};
 use namzu_native_core::protocol::{
     Action, DisplaysReply, ErrorCode, ExpandState, IdentityReply, IdentityRequest, Rect, ReplyBody,
@@ -678,7 +680,16 @@ impl Inner {
         if !in_lease {
             self.mark_own(Some(OwnTicks { start, end: None }));
         }
+        // The helper's own Escape is not a person's: the hotkey is given back
+        // for it, so it reaches the program and does not stop the burst.
+        let own_escape = in_lease && presses_escape(&steps) && self.monitoring();
+        if own_escape {
+            monitor::disarm_escape();
+        }
         let sent = sendinput::send(&steps);
+        if own_escape {
+            monitor::arm_escape();
+        }
         if !in_lease {
             // The guard of `own` must be gone before `mark_own` locks it again.
             self.mark_own(Some(OwnTicks {
@@ -792,6 +803,11 @@ impl Inner {
         }))
     }
 
+    /// Whether a monitor runs. The lock is gone when this returns.
+    fn monitoring(&self) -> bool {
+        locked(&self.monitor).is_some()
+    }
+
     fn lease_begin(&self, r: &LeaseBeginRequest) -> Result<ReplyBody, WireError> {
         let file = r
             .file()
@@ -837,6 +853,7 @@ impl Inner {
                 refused: true,
                 raised: None,
                 raise_how: None,
+                escape_available: None,
             }));
         }
         self.mark_own(Some(OwnTicks {
@@ -855,6 +872,7 @@ impl Inner {
                 raise_result = Some((in_front, how));
             }
         }
+        let monitoring = self.monitoring();
         // Taken after the raise: the unlock tap is this program's own input.
         let tick = u64::from(foreground::last_input_tick());
         *locked(&self.lease) = Some(Lease {
@@ -866,14 +884,19 @@ impl Inner {
             cursor,
             tick,
             file,
-            person_inputs: locked(&self.monitor).is_some().then(monitor::person_inputs),
+            person_inputs: monitoring.then(monitor::person_inputs),
+            escapes: monitoring.then(monitor::escapes),
         });
+        // Held for this burst only; `end_lease` gives it back. Asked only when a
+        // monitor runs, and with no lock of this helper held while it waits.
+        let escape_available = monitoring.then(monitor::arm_escape);
         let own = *locked(&self.own);
         Ok(ReplyBody::LeaseBegin(LeaseBeginReply {
             state: foreground::state(own, target.as_ref().map(|(_, w)| w.pid)),
             refused: false,
             raised: raise_result.map(|(r, _)| r),
             raise_how: raise_result.map(|(_, h)| h),
+            escape_available,
         }))
     }
 
@@ -883,6 +906,7 @@ impl Inner {
             return Ok(ReplyBody::MonitorStart(MonitorStartReply {
                 input: running.input,
                 foreground: running.foreground,
+                escape_available: running.escape,
             }));
         }
         let started = monitor::Monitor::start(r)
@@ -890,6 +914,7 @@ impl Inner {
         let reply = MonitorStartReply {
             input: started.input,
             foreground: started.foreground,
+            escape_available: started.escape,
         };
         *slot = Some(started);
         Ok(ReplyBody::MonitorStart(reply))
@@ -1044,11 +1069,19 @@ impl Inner {
                 restored_cursor = foreground::set_cursor(lease.cursor);
             }
         }
-        let inputs_during = lease.person_inputs.and_then(|before| {
-            locked(&self.monitor)
-                .is_some()
-                .then(|| monitor::person_inputs().saturating_sub(before))
-        });
+        // Given back first, so the count read below is final.
+        let monitoring = self.monitoring();
+        if monitoring {
+            monitor::disarm_escape();
+        }
+        let inputs_during = lease
+            .person_inputs
+            .filter(|_| monitoring)
+            .map(|before| monitor::person_inputs().saturating_sub(before));
+        let escapes_during = lease
+            .escapes
+            .filter(|_| monitoring)
+            .map(|before| monitor::escapes().saturating_sub(before));
         let mut released = false;
         if release {
             if let Some((path, token)) = &lease.file {
@@ -1067,6 +1100,8 @@ impl Inner {
             front_elevated,
             released,
             inputs_during,
+            person_input_during_burst: inputs_during.map(|n| n > 0),
+            escapes_during,
         })
     }
 }

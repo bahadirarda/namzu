@@ -490,6 +490,18 @@ export function toolchainFiles(platform) {
 	]
 }
 
+/**
+ * The Windows installer must carry the native helper (crates/namzu-native) at
+ * resources/native/namzu-native.exe: the app hands the engine its path in NAMZU_NATIVE_HELPER, and
+ * without it computer use falls back to PowerShell scripts. Other platforms carry none.
+ */
+export function checkNativeHelper(resources, platform) {
+	if (platform !== 'win32') return []
+	return existsSync(join(resources, 'native', 'namzu-native.exe'))
+		? []
+		: ['native/namzu-native.exe is not packed; Windows computer use would fall back to PowerShell scripts.']
+}
+
 /** The plain sentences for what a packed toolchain lacks; empty when it is complete. */
 export function checkToolchain(resources, platform) {
 	const root = join(resources, 'toolchain')
@@ -557,6 +569,8 @@ export function checkPackedResources(resources, options = {}) {
 		for (const gap of findRuntimeDllGaps(root)) failures.push(`${gap}; a PC without the Visual C++ runtime could not load it.`)
 	if (options.requireUpdater) failures.push(...checkUpdater(resources, options.runUpdater))
 	if (options.requireToolchain) failures.push(...checkToolchain(resources, options.platform ?? process.platform))
+	// Packed beside the toolchain on every Windows installer build (verifyComplete asks for both).
+	if (options.requireToolchain) failures.push(...checkNativeHelper(resources, options.platform ?? process.platform))
 	return { failures, report }
 }
 

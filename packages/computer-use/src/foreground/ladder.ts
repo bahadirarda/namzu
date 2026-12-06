@@ -480,6 +480,8 @@ export class ForegroundLadder {
 							throw error
 						})
 						if (now.userInputs !== begun.userInputs) throw new BurstInterrupted()
+						// Escape stops the burst where it stands; the turn is stopped when it ends.
+						if (now.escapes !== begun.escapes) throw new BurstInterrupted()
 						// The hooks see nothing typed into a window above this program's rights,
 						// so a person there cannot be told from silence: stop rather than guess.
 						// Only a window positively read above this program's rights counts; one
@@ -554,6 +556,7 @@ export class ForegroundLadder {
 				// the result is not proof either way.
 				interfered: ended === undefined || ended.inputsDuring > 0,
 				stopped,
+				...(monitor.monitor.escapeAvailable === false ? { escapeUnavailable: true } : {}),
 				restoredForeground: ended?.restoredForeground ?? false,
 				restoredCursor: ended?.restoredCursor ?? false,
 				...(ended?.restoreNote ? { restoreNote: ended.restoreNote } : {}),

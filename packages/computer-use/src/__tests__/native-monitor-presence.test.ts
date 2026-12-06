@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { NativeWin32Adapter } from '../adapters/win32-native.js'
+import { interferenceNote } from '../foreground/guard.js'
 import { ForegroundLadder } from '../foreground/ladder.js'
 import { createWindowsForegroundLadder } from '../foreground/windows.js'
 import { NativeForegroundMonitor } from '../native/foreground-monitor.js'
@@ -89,6 +90,157 @@ function monitor(fake: FakeHelper, toHelperPath?: (p: string) => string): Native
 		...(toHelperPath ? { toHelperPath } : {}),
 	})
 }
+
+describe('NativeForegroundMonitor and Escape', () => {
+	it("reads the helper's Escape count as the monitor's", async () => {
+		const fake = new FakeHelper()
+		fake.answers['monitor.poll'] = vector('monitor.poll, an Escape press')
+		const m = monitor(fake)
+		await m.start()
+		expect((await m.state()).escapes).toBe(1)
+	})
+
+	it('reads no Escape from a helper that has none to report', async () => {
+		const fake = new FakeHelper()
+		const { escapes: _gone, ...bare } = vector('monitor.poll, nothing yet') as Record<
+			string,
+			unknown
+		>
+		fake.answers['monitor.poll'] = bare
+		const m = monitor(fake)
+		await m.start()
+		expect((await m.state()).escapes).toBe(0)
+	})
+
+	it('ends a burst with the Escape presses the helper counted', async () => {
+		const fake = new FakeHelper()
+		fake.answers['lease.end'] = vector('lease.end, a burst stopped by Escape')
+		const m = monitor(fake)
+		await m.start()
+		expect(await m.end({ restore: true })).toMatchObject({ escapesDuring: 1, inputsDuring: 0 })
+	})
+
+	it("takes a person's input from the helper's own flag when it sends no count", async () => {
+		const fake = new FakeHelper()
+		const { inputsDuring: _gone, ...bare } = vector(
+			"lease.end, with the count of a person's input",
+		) as Record<string, unknown>
+		fake.answers['lease.end'] = bare
+		const m = monitor(fake)
+		await m.start()
+		expect((await m.end({ restore: false })).inputsDuring).toBe(1)
+	})
+
+	it('says whether Escape could be registered', async () => {
+		const fake = new FakeHelper()
+		const m = monitor(fake)
+		expect(m.escapeAvailable).toBeUndefined()
+		await m.start()
+		expect(m.escapeAvailable).toBe(true)
+		const other = new FakeHelper()
+		other.answers['monitor.start'] = vector(
+			'monitor.start, the Escape hotkey is owned by another program',
+		)
+		const refused = monitor(other)
+		await refused.start()
+		// The monitor runs without it.
+		expect(refused.running).toBe(true)
+		expect(refused.escapeAvailable).toBe(false)
+	})
+
+	it('takes what Escape a burst got from the burst, since it is held per burst', async () => {
+		const fake = new FakeHelper()
+		const m = monitor(fake)
+		await m.start()
+		expect(m.escapeAvailable).toBe(true)
+		fake.answers['lease.begin'] = vector(
+			'lease.begin, held, the Escape hotkey is owned by another program',
+		)
+		await m.begin({ leasePath: 'C:\\x.lease', token: 't' })
+		expect(m.escapeAvailable).toBe(false)
+	})
+
+	it('says nothing of Escape when an older helper does not report it', async () => {
+		const fake = new FakeHelper()
+		fake.answers['monitor.start'] = { ok: true, input: true, foreground: true }
+		const m = monitor(fake)
+		await m.start()
+		expect(m.escapeAvailable).toBeUndefined()
+	})
+
+	function ladderOn(fake: FakeHelper): ForegroundLadder {
+		const dir = mkdtempSync(join(tmpdir(), 'namzu-esc-'))
+		return new ForegroundLadder({
+			createMonitor: () => monitor(fake),
+			leasePath: join(dir, 'screen.lease'),
+		})
+	}
+
+	it('stops the turn on an Escape the helper counted, as the PowerShell monitor did', async () => {
+		const fake = new FakeHelper()
+		fake.answers['lease.end'] = vector('lease.end, a burst stopped by Escape')
+		const ladder = ladderOn(fake)
+		ladder.beginTurn('t1')
+		const outcome = await ladder.run({ subject: { app: 'the desktop' } }, async () => 1)
+		expect(outcome).toMatchObject({ kind: 'ran', stopped: true, interfered: false })
+		expect(ladder.stopped).toBe(true)
+		const later = await ladder.run({ subject: { app: 'the desktop' } }, async () => 1)
+		expect(later).toMatchObject({ kind: 'blocked', block: { code: 'stopped' } })
+		ladder.beginTurn('t2')
+		expect(ladder.stopped).toBe(false)
+	})
+
+	it('ends a burst at the next checkpoint once Escape was pressed, and stops the turn', async () => {
+		const fake = new FakeHelper()
+		fake.answers['lease.end'] = vector('lease.end, a burst stopped by Escape')
+		const ladder = ladderOn(fake)
+		ladder.beginTurn('t1')
+		let sentAfter = false
+		await expect(
+			ladder.run({ subject: { app: 'the desktop' } }, async (ctx) => {
+				// Only Escape moved: the person's input count is what it was.
+				fake.answers['monitor.poll'] = {
+					...vector('monitor.poll, an Escape press'),
+					inputs: 42,
+				}
+				await ctx.checkpoint()
+				sentAfter = true
+			}),
+		).rejects.toThrow(/keyboard or mouse/)
+		expect(sentAfter).toBe(false)
+		expect(ladder.stopped).toBe(true)
+	})
+
+	it("treats a person's input during a burst as interference, so the result is not proof", async () => {
+		const fake = new FakeHelper()
+		const ladder = ladderOn(fake)
+		const outcome = await ladder.run({ subject: { app: 'the desktop' } }, async () => 1)
+		expect(outcome).toMatchObject({ kind: 'ran', interfered: true, stopped: false })
+	})
+
+	it('says that Escape could not be registered, only when it could not', async () => {
+		const refusing = new FakeHelper()
+		refusing.answers['monitor.start'] = vector(
+			'monitor.start, the Escape hotkey is owned by another program',
+		)
+		// The burst's own answer is the one that counts: the hotkey is held per burst.
+		refusing.answers['lease.begin'] = vector(
+			'lease.begin, held, the Escape hotkey is owned by another program',
+		)
+		const outcome = await ladderOn(refusing).run({ subject: { app: 'the desktop' } }, async () => 1)
+		if (outcome.kind !== 'ran') throw new Error('did not run')
+		expect(outcome.escapeUnavailable).toBe(true)
+		expect(interferenceNote(outcome)).toContain('Escape could not be registered')
+
+		const fine = await ladderOn(new FakeHelper()).run(
+			{ subject: { app: 'the desktop' } },
+			async () => 1,
+		)
+		if (fine.kind !== 'ran') throw new Error('did not run')
+		expect(fine.escapeUnavailable).toBeUndefined()
+		expect(interferenceNote({ ...fine, interfered: false })).toBeUndefined()
+	})
+})
 
 describe('NativeForegroundMonitor', () => {
 	it('starts the watch and is running once it does', async () => {
@@ -193,7 +345,7 @@ describe('NativeForegroundMonitor', () => {
 		expect(fake.killed).toBe(true)
 	})
 
-	it('ends a burst with what the helper counted of a person, and no Escape count', async () => {
+	it('ends a burst with what the helper counted of a person, and no Escape', async () => {
 		const fake = new FakeHelper()
 		const m = monitor(fake)
 		await m.start()
@@ -209,9 +361,11 @@ describe('NativeForegroundMonitor', () => {
 
 	it('counts no person at all when the helper did not watch the whole burst', async () => {
 		const fake = new FakeHelper()
-		const { inputsDuring: _gone, ...bare } = vector(
-			"lease.end, with the count of a person's input",
-		) as Record<string, unknown>
+		const {
+			inputsDuring: _gone,
+			personInputDuringBurst: _also,
+			...bare
+		} = vector("lease.end, with the count of a person's input") as Record<string, unknown>
 		fake.answers['lease.end'] = bare
 		const m = monitor(fake)
 		await m.start()

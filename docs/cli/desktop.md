@@ -597,6 +597,9 @@ unsigned NSIS installer, without the Pal computer image manifest (the installer 
    project folder in `projects.json`, so the engine starts with no click and no key. Before that it asks
    the installed engine for the Pal list directly (`acp --desktop`, `namzu/pals/list`, another throwaway
    home) and fails with the engine's own message if the answer is an error instead of an empty list;
+   Before that, it runs the packed `resources\native\namzu-native.exe` and sends it `hello` and `quit`
+   only (never a read or an action on the desktop): the reply must be `ok` for protocol `namzu-native/1`
+   and the helper must end with code 0;
 3. polls the app's own log, `%APPDATA%\Namzu\logs\desktop.ndjson`, up to 240 seconds, until it holds
    `window_shown`, `cli_started` and `engine_ready`. Each poll fails the run at once if the process has
    exited, if the log holds `startup_failed`, `unhandled_error`, `ipc_failed`, `cli_closed`,
@@ -655,6 +658,21 @@ runs it.
 ### Computer use on this PC
 
 Desktop starts the engine as `namzu acp --desktop`. The assistant’s system prompt names Namzu Desktop as its host. In the transcript, delegated work is labeled with the task description when available. In this mode, the engine answers consent questions (plugin install, marketplace add, MCP approval, settings writes) from what its stdio says, so it refuses to start in a process a running session started (the session-child marker), such as a model's own shell, and a session's shell command that runs it is refused before it starts by the command-line floor (a guard, not a sandbox: a detached process with a cleared environment is not seen, and on Windows and macOS clearing the marker alone is enough; see [Permission layers](permission-layers.md)). That path mounts the host `computer_use` tool, so an agent in a Desktop conversation can look at and drive this PC the way the terminal can (`packages/cli/src/commands/acp.ts`, `CliAcpRuntimeOptions.computerUse`). A plain `namzu acp` client gets it too when the person turned computer use on, with nobody to ask: anything that needs a person is refused at once (see [Computer use settings](computer-use-settings.md#every-entry-point-reads-it)). Nothing about the approvals changes: the first look at the screen in a conversation is asked about, every action still follows the conversation's permission mode, and the host's `Escape` stops it. A conversation with a Pal keeps the Pal's own computer behind the same tool name and does not also get the PC's. When this device cannot offer computer use (the helper did not start, or the provider cannot return images), the tool is listed with the reason and the agent says so when it is asked. When an application needs the real keyboard and mouse for a moment while you are using them, Desktop shows a card, "Let <app> use your keyboard and mouse for a moment?", with two answers, "Allow this app" and "Not now". It travels as the permission request `namzu acp` already sends (a call named `screen_moment`, marked `alwaysAsk`; `packages/cli/src/commands/acp-screen-question.ts`), so "Allow for this conversation" never answers it and the card offers no such choice: Desktop never answers it for you. A yes is remembered by the foreground ladder for that application until the conversation ends (`packages/computer-use/src/foreground/ladder.ts`), so the same application is not asked again, and another application is. Enter and Esc both say "not now" (you are probably typing), and only Ctrl+Enter or the button allows it. As in the terminal, the question has no timeout of its own: it stays until you answer or the reply stops; when nobody can answer (the connection fails) Namzu waits for a still moment instead, and a stopped reply counts as no. The retry of a paused reply does not carry this channel. This is separate from the Pal computer below.
+
+#### The native helper in the installed app
+
+The Windows installer carries `resources\native\namzu-native.exe` (`crates/namzu-native`, built with
+`cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-native` in the `package` job of
+`desktop-release.yml` and `desktop-install-smoke.yml`, and copied into the staged project's `extra/native`;
+`electron-builder.yml` packs that folder as `native`). When the file is there, Desktop gives the engine
+`NAMZU_NATIVE_HELPER` pointing at it (`withPackedNativeHelper`, `src/main/native-helper.ts`, applied to the
+engine's environment next to the bundled toolchain), so Windows computer use reads and drives the desktop
+through the helper instead of PowerShell scripts. A path the person already set in `NAMZU_NATIVE_HELPER` (or
+the deprecated `NAMZU_WIN_HELPER`) is kept. In development, from a build that does not carry the file, and on
+macOS and Linux the environment is unchanged. The recording watcher looks for the same file
+(`src/main/recording/sources.ts`). `scripts/check-packed.mjs` (`checkNativeHelper`, run by the after-pack
+hook on a Windows build) fails the packaging when it is not packed, and the install smoke asks the installed
+helper for its `hello`. The helper is built for x64, like the installer.
 
 #### One question per application, the working pill, and what the model saw
 
