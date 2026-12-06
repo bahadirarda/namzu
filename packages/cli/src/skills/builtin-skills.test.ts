@@ -108,9 +108,9 @@ describe('the built-in skills', () => {
 		// The rules `skill-creator` gives: one file, a short body, a summary, numbered steps, a "Never" list.
 		const body = skill.body ?? ''
 		// `run` and `run-skill-generator` fold the examples a bundled folder would have held.
-		// `document` carries the command table and description shapes of its three Office helpers.
+		// `document` carries the spreadsheet rules and the file-name rule beside its Markdown steps.
 		const allowance =
-			dir === 'schedule-task' ? 200 : dir.startsWith('run') ? 50 : dir === 'document' ? 30 : 0
+			dir === 'schedule-task' ? 200 : dir.startsWith('run') ? 50 : dir === 'document' ? 50 : 0
 		expect(body.split('\n').length).toBeLessThanOrEqual(150 + allowance)
 		if (dir === 'run' || dir === 'review-changes') {
 			expect(body).toMatch(/^# .+\n\n\S/m)
@@ -121,38 +121,24 @@ describe('the built-in skills', () => {
 		}
 	})
 
-	it('pdf probes first, never installs, and the document skill routes to it', async () => {
+	it('pdf and document teach the standard Python libraries directly, and the document skill routes to pdf', async () => {
 		const pdf = await loadSkill(join(SKILLS, 'pdf'), 'full')
 		expect(pdf.skill.metadata.invocation).toBe('both')
 		expect(pdf.skill.metadata.metadata?.['namzu-requires-tools']).toBeUndefined()
 		expect(pdf.skill.metadata.description.match(/"[^"]+"/g)?.length).toBeGreaterThanOrEqual(2)
 		const body = pdf.skill.body ?? ''
-		expect(body).toMatch(/^## Look before you act$/m)
 		expect(body).toMatch(/^## Check the result$/m)
 		expect(body).toMatch(/^## Never$/m)
-		expect(body).toMatch(/Never install anything/)
-		expect(body).not.toMatch(/^\s*(pip|apt|brew|npm) install/m)
-		// Runs showed results left only in scratch and Markdown piped into a typesetter.
-		expect(body).toMatch(/never only in the scratch/)
-		expect(body).toMatch(/never pipe Markdown/)
-		// The probe names every tool a route depends on, and the Windows and python fallbacks.
-		for (const tool of [
-			'groff',
-			'rsvg-convert',
-			'google-chrome',
-			'chromium',
-			'msedge',
-			'Get-Command',
-			'command -v python',
-		])
-			expect(body).toContain(tool)
+		for (const lib of ['pypdf', 'pdfplumber', 'pypdfium2', 'reportlab']) expect(body).toContain(lib)
+		// One plain line when the runtime is missing, naming where it comes from.
+		expect(body).toContain('namzu runtime setup')
 		// A table row read from text is matched against the page picture before it is stated.
-		expect(body).toMatch(/never without `-layout`/)
-		expect(body).toMatch(/`read` that page as a picture and match the\s+row there/)
-		expect(body).toMatch(/never\s+present them as checked/)
+		expect(body).toMatch(/render that page and `read` the picture/)
+		expect(body).toMatch(/never present them as checked/)
 		// A taken name is never overwritten, and split pages go to a folder of their own.
 		expect(body).toMatch(/never replace a file the person did not name/)
 		expect(body).toMatch(/new empty folder/)
+		expect(body).toMatch(/never only in the scratch/)
 
 		const doc = await loadSkill(join(SKILLS, 'document'), 'full')
 		expect(doc.skill.metadata.description).toContain(
@@ -163,13 +149,40 @@ describe('the built-in skills', () => {
 		expect(doc.skill.metadata.description).toMatch(/Word, sheet or slide file/)
 		const docBody = doc.skill.body ?? ''
 		expect(docBody).toMatch(/^## Which file$/m)
-		// Office files are made for real by helpers that need nothing installed, then checked.
 		expect(docBody).toMatch(/^## Office files$/m)
-		for (const helper of ['word.mjs', 'sheet.mjs', 'slides.mjs']) expect(docBody).toContain(helper)
-		expect(docBody).toMatch(/never\s+tell the person to download, convert or install/)
-		expect(docBody).toMatch(/without an `ok:`/)
-		expect(docBody).not.toMatch(/cannot be made yet/)
-		expect(docBody).toMatch(/give a Markdown or CSV file a `\.docx`/)
+		for (const lib of ['openpyxl', 'xlsxwriter', 'python-docx', 'python-pptx'])
+			expect(docBody).toContain(lib)
+		expect(docBody).toContain('namzu runtime setup')
+		expect(docBody).toMatch(/give a Markdown or CSV file a\s+`\.docx`/)
+		// Spreadsheet guidance: formulas, visible results, no errors, match the file given.
+		expect(docBody).toMatch(/Formulas, not results/)
+		expect(docBody).toMatch(/data_only=True/)
+		expect(docBody).toMatch(/money leaving the account is an\s+expense and is negative/)
+		// The file-name rule: the person's language, ASCII-folded, underscores, never overwrite.
+		expect(docBody).toContain('Satis_Raporu')
+		expect(docBody).toMatch(/`01_`, `02_`/)
+		expect(docBody).toMatch(/add `_2`/)
+		expect(docBody).not.toMatch(/English name/)
+	})
+
+	it('no built-in skill probes for tools, installs packages, names the retired Office helpers or uses a generic output name as an example', async () => {
+		for (const dir of builtinSkillDirs()) {
+			const text = readFileSync(join(SKILLS, dir, 'SKILL.md'), 'utf8')
+			if (dir !== 'deep-research') {
+				expect(text, `${dir}: a tool probe`).not.toMatch(/command -v|Get-Command|`which /)
+			}
+			expect(text, `${dir}: a package install`).not.toMatch(
+				/\b(pip3?|python3? -m pip|npm|pnpm|apt(-get)?|brew)\s+install\b/,
+			)
+			expect(text, `${dir}: a retired helper`).not.toMatch(/(word|sheet|slides)\.mjs|dist\/office/)
+		}
+		const generic =
+			/\b(output|document|doc|file|untitled|new|test|sheet1|excel-practice)\.(md|docx|xlsx|pptx|pdf|csv)\b/i
+		for (const dir of ['document', 'pdf']) {
+			const text = readFileSync(join(SKILLS, dir, 'SKILL.md'), 'utf8')
+			// The only mention allowed is the rule naming them as forbidden, which uses no extension.
+			expect(text, `${dir}: a generic output name`).not.toMatch(generic)
+		}
 	})
 
 	it('run and review-changes trigger on what the model is about to do, with quoted examples', async () => {
@@ -432,6 +445,9 @@ describe('the built-in skills', () => {
 		])
 		const problems: string[] = []
 		for (const span of backticked(markdown)) {
+			// `namzu runtime setup` is added by the runtime command lane that merges beside these skills
+			// (document runtime contract, section 5); drop this line once `namzu runtime` is in the help.
+			if (span === 'namzu runtime setup' && !topLevelCommandExists('runtime')) continue
 			if (span === 'namzu' || span.startsWith('namzu ')) {
 				const words = span.split(/\s+/).slice(1)
 				const command = words[0]

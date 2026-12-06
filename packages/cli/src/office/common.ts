@@ -145,6 +145,10 @@ export function outputPath(path: string | undefined, ext: string): string {
 	return path
 }
 
+/** Printed to stderr whenever a helper starts: the helpers stay for one release, then go. */
+export const DEPRECATION_NOTICE =
+	'Deprecated: this Namzu document helper is retired and will be removed in the next major release. Use python with python-docx, openpyxl or python-pptx; the document skill shows how.'
+
 export function say(line: string): void {
 	process.stdout.write(`${line}\n`)
 }
@@ -156,6 +160,7 @@ export async function run(main: () => Promise<void>): Promise<void> {
 		if (e.code === 'EPIPE') process.exit(0)
 		throw e
 	})
+	process.stderr.write(`${DEPRECATION_NOTICE}\n`)
 	try {
 		await main()
 	} catch (e) {

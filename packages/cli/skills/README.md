@@ -29,10 +29,10 @@ name in `~/.agents/skills`, `~/.namzu/skills` or the project shadows it.
   failing case and checked before it is reported.
 - `document` — writing a document as one well-structured Markdown file in the
   project, with a short list of assumptions and open questions in the reply.
-  It routes a PDF to `pdf`, and makes real Word, Excel and PowerPoint files with the helpers in `dist/office` (no install needed).
-- `pdf` — read, extract from, merge, split or make a PDF with the tools the
-  machine has: probe first, never install, read every result back, and say
-  plainly what is missing.
+  It routes a PDF to `pdf`, and makes real Word, Excel and PowerPoint files with the document runtime's Python libraries.
+- `pdf` — read, extract from, merge, split or make a PDF with the document
+  runtime's Python libraries: look for no other tools, install nothing, read
+  every result back, and say plainly when the runtime is missing.
 
 Each is a single `SKILL.md`. A built-in that bundles files (`scripts/`,
 `references/`) must not depend on them under the sandbox: the installed
