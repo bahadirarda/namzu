@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md): the question card reads like a settled list: a muted header over a bold question with the pager and a close at the right, tight rows (number box, bold label, muted line, thin dividers), and a last row with a pencil, a "Something else" field (Enter sends it) and Skip; a multiple choice keeps the same rhythm with check boxes. `.changeset/desktop-ask-card-tight.md`.
 - **Update** [The Desktop update helper](cli/desktop-updater.md): the release workflow's helper build reads only the first line of `namzu-updater.exe --selftest`, as the install smoke does; it compared the whole output and failed once the helper began printing `accepts <min>-<max>` on a second line.
 - **Update** [Desktop](cli/desktop.md): the picture viewer fits the window (contain, clear of the header band and the pager) and its close button sits left of the window's own buttons; a dialog or the viewer scrim now dims those buttons too (`setWindowScrim`, strength counted from the scrims in the page, restored when the last closes or the theme changes); the settings dialog keeps clear of the header band. `.changeset/lightbox-fit-controls.md`.
 

@@ -60,6 +60,7 @@ const tokenValue = (name: string) => rootTokens.find((d) => d.prop === name)?.va
 
 const EXPECTED: Record<string, string> = {
 	'--ask-pad': '16px',
+	'--ask-pad-question': '14px',
 	'--ask-band': '48px',
 	'--ask-path-gap': '10px',
 	'--ask-path-height': '43px',
@@ -69,6 +70,7 @@ const EXPECTED: Record<string, string> = {
 	'--ask-preview-radius': '8px',
 	'--ask-preview-air': '6px',
 	'--ask-row': '20px',
+	'--ask-row-air': '6px',
 	'--ask-line-end': '28px',
 	'--ask-code-start': '50px',
 	'--ask-bar': '6px',
