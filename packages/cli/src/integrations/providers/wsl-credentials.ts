@@ -63,6 +63,11 @@ export interface WslDeps {
 
 const NONE: WslLookup = { homes: [], stopped: [] }
 
+/** The Windows helpers by absolute path: a bare name is searched in the working folder first. */
+function system32(name: string): string {
+	return `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\${name}`
+}
+
 function run(command: string, args: readonly string[]): Promise<Buffer | null> {
 	return new Promise((resolve) => {
 		const controller = new AbortController()
@@ -131,12 +136,12 @@ export function parseLxssRegistry(text: string): WslDistro[] {
 }
 
 async function registryDistros(): Promise<readonly WslDistro[]> {
-	const out = await run('reg.exe', ['query', LXSS_KEY, '/s'])
+	const out = await run(system32('reg.exe'), ['query', LXSS_KEY, '/s'])
 	return out ? parseLxssRegistry(decode(out)) : []
 }
 
 async function runningDistros(): Promise<readonly string[] | null> {
-	const out = await run('wsl.exe', ['--list', '--running', '--quiet'])
+	const out = await run(system32('wsl.exe'), ['--list', '--running', '--quiet'])
 	if (!out) return null
 	return decode(out)
 		.split(/\r?\n/u)
@@ -146,7 +151,13 @@ async function runningDistros(): Promise<readonly string[] | null> {
 
 /** A distribution name that is safe to put in a path: no separators, no dots at the start. */
 export function safeDistroName(name: string): boolean {
-	return /^[\p{L}\p{N}_][\p{L}\p{N}_. -]{0,63}$/u.test(name)
+	// Windows drops trailing dots and spaces from a name, so such a name would name another folder.
+	return /^[\p{L}\p{N}_][\p{L}\p{N}_. -]{0,62}[\p{L}\p{N}_]$|^[\p{L}\p{N}_]$/u.test(name)
+}
+
+/** Distributions that hold no person's files. */
+function isServiceDistro(name: string): boolean {
+	return /^docker-desktop(-data)?$/iu.test(name)
 }
 
 function defaultRootOf(distro: string): string {
@@ -169,7 +180,11 @@ export function passwdHome(passwd: string, uid: number): string | null {
 		const fields = line.split(':')
 		if (fields.length < 7 || Number(fields[2]) !== uid) continue
 		const home = fields[5] ?? ''
-		if (!home.startsWith('/') || home.split('/').includes('..')) return null
+		// Backslashes and colons would be read as Windows separators and drive letters once the
+		// home is joined onto the distribution's root, and could leave it.
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are the point.
+		if (!home.startsWith('/') || /[\\:\u0000-\u001f]/u.test(home)) return null
+		if (home.split('/').includes('..')) return null
 		return home
 	}
 	return null
@@ -178,11 +193,15 @@ export function passwdHome(passwd: string, uid: number): string | null {
 export async function findWslHomes(deps: WslDeps = {}): Promise<WslLookup> {
 	if ((deps.platform ?? process.platform) !== 'win32') return NONE
 	try {
-		const distros = (await (deps.listDistros ?? registryDistros)()).filter((distro) =>
-			safeDistroName(distro.name),
+		// Asked side by side so a slow helper costs one time limit, not two.
+		const [installed, running] = await Promise.all([
+			(deps.listDistros ?? registryDistros)(),
+			(deps.listRunning ?? runningDistros)(),
+		])
+		const distros = installed.filter(
+			(distro) => safeDistroName(distro.name) && !isServiceDistro(distro.name),
 		)
 		if (distros.length === 0) return NONE
-		const running = await (deps.listRunning ?? runningDistros)()
 		// Unknown is not "running": a distribution is only read when it was named as running.
 		if (running === null) return NONE
 		const live = new Set(running.map((name) => name.toLowerCase()))

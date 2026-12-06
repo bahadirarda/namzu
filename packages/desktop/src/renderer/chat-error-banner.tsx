@@ -91,7 +91,11 @@ export function ChatErrorBanner({
 	}, [])
 	useEffect(() => {
 		if (phase !== 'signed') return
-		const timer = setTimeout(() => void signedInDone.current?.(), SIGNED_IN_SHOWN_MS)
+		// Once only; if the reply fails again the card offers its actions again.
+		const timer = setTimeout(
+			() => void Promise.resolve(signedInDone.current?.()).finally(() => setPhase('idle')),
+			SIGNED_IN_SHOWN_MS,
+		)
 		return () => clearTimeout(timer)
 	}, [phase])
 	const note = accountSignIn

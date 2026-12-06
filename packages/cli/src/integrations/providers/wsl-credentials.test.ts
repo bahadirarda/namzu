@@ -105,6 +105,14 @@ describe('reading the registry and passwd', () => {
 		expect(safeDistroName('..')).toBe(false)
 		expect(safeDistroName('a\\b')).toBe(false)
 		expect(safeDistroName('a/b')).toBe(false)
+		expect(safeDistroName('Ubuntu.')).toBe(false)
+		expect(safeDistroName('Ubuntu ')).toBe(false)
+		expect(safeDistroName('U')).toBe(true)
+	})
+	it('refuses a home that uses Windows separators or drive letters to leave the root', () => {
+		for (const home of ['/home/..\\..\\x', '/home/a\u0000b', '/home/a\nb']) {
+			expect(passwdHome(`u:x:1000:1000::${home}:/bin/sh\n`, 1000)).toBeNull()
+		}
 	})
 })
 
@@ -116,6 +124,19 @@ describe('which distributions are looked in', () => {
 		const found = await findWslHomes(deps(root, ['Ubuntu']))
 		expect(found.homes).toEqual([{ distro: 'Ubuntu', home: join(root, 'Ubuntu', 'home', 'ana') }])
 		expect(found.stopped).toEqual(['Debian'])
+	})
+	it('leaves the service distributions out of the hint', async () => {
+		const root = scratch()
+		distro(root, 'Ubuntu', {})
+		const found = await findWslHomes(
+			deps(root, [], {
+				listDistros: async () => [
+					{ name: 'Ubuntu', defaultUid: 1000 },
+					{ name: 'docker-desktop', defaultUid: 0 },
+				],
+			}),
+		)
+		expect(found.stopped).toEqual(['Ubuntu'])
 	})
 	it('never reads a distribution when the running list could not be asked', async () => {
 		const root = scratch()

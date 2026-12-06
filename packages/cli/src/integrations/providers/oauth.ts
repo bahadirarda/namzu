@@ -35,6 +35,8 @@
  * launch.
  */
 
+import { accessSync, constants as fsConstants } from 'node:fs'
+import { dirname } from 'node:path'
 import { buildProbeContext, probe } from '@namzu/sdk'
 
 import { SUBSCRIPTION_CREDENTIAL_REF } from './credential-provider.js'
@@ -46,6 +48,7 @@ import {
 import { readClaudeCredentialFile, replaceClaudeCredentialFile } from './harness-credentials.js'
 import { OAUTH_CLIENT_ID, OAUTH_SCOPES, OAUTH_TOKEN_URL } from './identity.js'
 import { type AgentOAuthCredential, readAgentKeychainCredential } from './keychain.js'
+import { wslDistroOfPath } from './wsl-credentials.js'
 
 /** Refresh a few seconds early so an about-to-expire token isn't used. */
 const EXPIRY_SKEW_MS = 60_000
@@ -189,6 +192,10 @@ export async function ensureFreshAnthropicCredential(
 	let current = read() ?? held
 	for (let attempt = 0; ; attempt++) {
 		if (!anthropicCredentialIsDue(current) || !current.refreshToken) return current
+		// A refresh may rotate the grant. For a file inside a WSL distribution, spend it only
+		// while that file can still be written (the distribution is up); otherwise the new grant
+		// could not be published and the old one would be dead for both sides.
+		if (origin === 'claude-file' && sourcePath && !wslFileWritable(sourcePath)) return current
 
 		let refreshed: AgentOAuthCredential | null
 		try {
@@ -211,6 +218,16 @@ export async function ensureFreshAnthropicCredential(
 		}
 		signal?.throwIfAborted()
 		return refreshed ? publishRefreshed(current, refreshed, origin, sourcePath) : current
+	}
+}
+
+function wslFileWritable(path: string): boolean {
+	if (!wslDistroOfPath(path)) return true
+	try {
+		accessSync(dirname(path), fsConstants.W_OK)
+		return true
+	} catch {
+		return false
 	}
 }
 
