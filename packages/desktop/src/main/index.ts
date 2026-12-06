@@ -4065,6 +4065,8 @@ const layoutRuntime =
 				},
 			})
 		: undefined
+// A normal quit before the trial ended is not a failed start (a crash never reaches this event).
+if (layoutRuntime) app.on('will-quit', () => layoutRuntime.onQuit())
 let layoutNotice: string | undefined
 for (const note of layoutRuntime?.takeNotes() ?? []) {
 	diagnostics.record('update_result', {

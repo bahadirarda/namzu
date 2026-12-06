@@ -4,6 +4,7 @@ import {
 	type ToolDeps,
 	helperInApp,
 	markGood,
+	quitClean,
 	runHelper,
 	startLauncher,
 } from './update-layout-tools.js'
@@ -130,6 +131,21 @@ export class LayoutRuntime {
 		}
 		if (event === 'engine_ready') this.ready = true
 		this.maybeMarkGood(false)
+	}
+
+	/**
+	 * The app is quitting normally (exit code 0: the person closed the window or chose Quit). Before
+	 * the trial ended that is not a failed start, so the launcher is told and the next start runs
+	 * this version again. A crash never gets here, and neither does an app whose window was never
+	 * shown: both stay failed starts.
+	 */
+	onQuit(): void {
+		if (this.marked || !this.shown) return
+		const { root, version } = this.deps.layout
+		const file = this.current()
+		if (file?.current !== version || file.state !== 'trial') return
+		const told = quitClean(root, version, this.deps.tools)
+		this.deps.record?.(`trial of ${version} ended by a normal quit: ${told ? 'told' : 'not told'}`)
 	}
 
 	private maybeMarkGood(fallback: boolean): void {

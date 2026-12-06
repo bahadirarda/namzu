@@ -83,6 +83,7 @@ describe('ending the trial', () => {
 	function make(state: string) {
 		const calls: string[][] = []
 		const timers: (() => void)[] = []
+		const quits: string[][] = []
 		const runtime = new LayoutRuntime({
 			layout: { root, version: '0.8.48' },
 			feedBase: () => undefined,
@@ -104,9 +105,12 @@ describe('ending the trial', () => {
 					done(null, '{"ok":true}')
 					return undefined
 				},
+				execFileSync: (file, args) => {
+					quits.push([file, ...args])
+				},
 			},
 		} satisfies LayoutRuntimeDeps)
-		return { runtime, calls, timers }
+		return { runtime, calls, timers, quits }
 	}
 	it('marks the version good once the window is shown and the engine is ready, then updates the entry', async () => {
 		const { runtime, calls } = make('trial')
@@ -138,5 +142,28 @@ describe('ending the trial', () => {
 		timers[0]?.()
 		await new Promise((done) => setImmediate(done))
 		expect(calls[0]?.[1]).toBe('--launcher-mark-good=0.8.48')
+	})
+
+	it('tells the launcher about a normal quit after the window was shown and before the trial ended', () => {
+		const { runtime, quits } = make('trial')
+		runtime.onTimeline('window_shown')
+		runtime.onQuit()
+		expect(quits).toEqual([[`${root}\\Namzu.exe`, '--launcher-quit-clean=0.8.48']])
+	})
+	it('does not report a quit when no window was ever shown (that stays a failed start)', () => {
+		const { runtime, quits } = make('trial')
+		runtime.onQuit()
+		expect(quits).toEqual([])
+	})
+	it('does not report a quit once the trial ended well, or for a version not on trial', () => {
+		const good = make('trial')
+		good.runtime.onTimeline('window_shown')
+		good.runtime.onTimeline('engine_ready')
+		good.runtime.onQuit()
+		expect(good.quits).toEqual([])
+		const ok = make('ok')
+		ok.runtime.onTimeline('window_shown')
+		ok.runtime.onQuit()
+		expect(ok.quits).toEqual([])
 	})
 })

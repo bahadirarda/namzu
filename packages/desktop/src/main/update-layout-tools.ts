@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process'
 import { win32 } from 'node:path'
 import { launcherPath } from './update-layout.js'
 
@@ -25,6 +25,8 @@ export interface ToolDeps {
 		done: (error: Error | null, stdout: string) => void,
 	) => ChildProcess | undefined
 	spawn?: (file: string, args: string[], cwd: string) => ChildProcess
+	/** The synchronous call a quit has to use: nothing async finishes once the process is leaving. */
+	execFileSync?: (file: string, args: string[], options: { timeout: number; cwd: string }) => void
 }
 
 /** The last line of the helper's output that is a JSON object with a boolean `ok`. */
@@ -144,6 +146,25 @@ export function markGood(root: string, version: string, deps: ToolDeps = {}): Pr
 			resolve(false)
 		}
 	})
+}
+
+/**
+ * Tells the launcher that the app of the trial of `version` ended normally before it was marked
+ * good (a quit, not a crash): the next start runs the same version again instead of rolling it back.
+ * Synchronous, because it runs while the app is quitting. Never throws; answers whether it was told.
+ */
+export function quitClean(root: string, version: string, deps: ToolDeps = {}): boolean {
+	const run =
+		deps.execFileSync ??
+		((file: string, args: string[], options: { timeout: number; cwd: string }) => {
+			execFileSync(file, args, { ...options, windowsHide: true, stdio: 'ignore' })
+		})
+	try {
+		run(launcherPath(root), [`--launcher-quit-clean=${version}`], { timeout: 5_000, cwd: root })
+		return true
+	} catch {
+		return false
+	}
 }
 
 /** Where the helper of the running version sits: inside the app folder, beside the app archive. */

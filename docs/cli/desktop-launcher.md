@@ -74,7 +74,14 @@ folders hold the program, and which are `ready` (a `.ready` marker equal to the 
    once and `previous` is started in the same run (`spawn-failed`).
 
 The app ends a trial by running `Namzu.exe --launcher-mark-good=<version>` once its window is shown and its
-engine is ready. A version that quits before that, within 60 s, is rolled back at the next start.
+engine is ready. A version that ends before that, within 60 s, is rolled back at the next start, unless it ended
+normally: when the person closes the window or quits (exit code 0) after the window was shown, the app runs
+`Namzu.exe --launcher-quit-clean=<version>`, which sets `quitClean` in `current.json`. The next start then runs the
+same version again as a new trial (`trial-quit`) with nothing held against it and no switch. A crash, a non-zero
+exit and an app that never showed a window send no such report and still count as a failed start.
+
+After the bridge from the flat layout the first start of the new version is a trial too (`state: trial`, with
+`previous` the converted copy): if it does not come up, the next start goes back to the copy the person had.
 
 Versions compare as numbers, part by part (`0.8.10` is newer than `0.8.9`).
 
@@ -110,6 +117,8 @@ be started (a message box on Windows, and a line in `logs\launcher.ndjson`), 64 
 |---|---|
 | `--launcher-wait-pid=<pid>` | wait up to 10 s for that process (the old app, on "Restart to update") before deciding |
 | `--launcher-mark-good=<version>` | end the trial of that version; starts nothing |
+| `--launcher-quit-clean=<version>` | the app of that trial ended normally before it was marked good; starts nothing |
+| `--schedule-daemon …` (the app's own switch, among the arguments) | run the **current** version's app attached with these arguments, wait, and exit with its code; no switch of version, no trial, no cleanup. This is what the schedule service's Windows task starts |
 | `--launcher-selftest` | print `namzu-launcher/1` (to a redirected output; a GUI program has no console) |
 
 Any other `--launcher-` flag is refused; every argument that does not start with it is the app's.
