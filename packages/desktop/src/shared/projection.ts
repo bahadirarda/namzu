@@ -384,6 +384,17 @@ function appendMessage(thread: ThreadState, turn: number, message: ChatMessage):
 		timeline: [...thread.timeline, { kind: 'message', index: thread.messages.length, turn }],
 	}
 }
+/** Drops the unsent copies of this text; what the engine never received is not history. */
+function withoutUnsent(thread: ThreadState, text: string): ThreadState {
+	const removed = thread.messages.flatMap((message, index) =>
+		message.unsent && message.role === 'user' && message.text === text ? [index] : [],
+	)
+	return removeMessages(thread, removed)
+}
+/** The messages the engine holds: everything except what was never sent. */
+export function sentMessages(messages: readonly ChatMessage[]): ChatMessage[] {
+	return messages.filter((message) => !message.unsent)
+}
 function replaceMessage(thread: ThreadState, index: number, message: ChatMessage): ThreadState {
 	const messages = [...thread.messages]
 	messages[index] = {
@@ -659,13 +670,24 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		else tasks[index] = event.task
 		return { ...thread, tasks }
 	}
+	if (event.kind === 'prompt-unsent') {
+		const index = thread.messages.findIndex(
+			(message) => message.role === 'user' && message.messageId === event.messageId,
+		)
+		if (index < 0 || thread.messages[index]?.unsent) return thread
+		const messages = [...thread.messages]
+		messages[index] = { ...(messages[index] as ChatMessage), unsent: true }
+		return { ...thread, messages }
+	}
 	if (event.kind === 'prompt') {
 		const turn = thread.turn + 1
 		const at = timestamp(event.at)
+		// A message sent again replaces its unsent copy: the copy was never part of the conversation.
+		const resent = event.repeatFailed ? thread : withoutUnsent(thread, event.prompt)
 		return {
 			...(event.repeatFailed
 				? thread
-				: appendMessage(thread, turn, {
+				: appendMessage(resent, turn, {
 						role: 'user',
 						text: event.prompt,
 						...(event.messageId ? { messageId: event.messageId } : {}),

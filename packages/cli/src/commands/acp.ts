@@ -213,6 +213,21 @@ function engineFailure(code: string, message: string): Error {
 	return Object.assign(new Error(message), { data: { code } })
 }
 
+/**
+ * A prompt that failed before its turn started wrote nothing: no message, no turn record. The
+ * failure keeps its own words and code and adds `data.notSent`, so a front end can tell "the
+ * session never saw this message" from "the reply stopped" and must not offer to retry a turn
+ * that does not exist. The log's writer lease is claimed before the first record, so recording
+ * the message earlier is not an option: an unfenced write would be the one a second writer can
+ * overtake.
+ */
+function markNotSent(error: unknown): unknown {
+	if (!(error instanceof Error)) return error
+	const data = (error as { data?: unknown }).data
+	const known = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+	return Object.assign(error, { data: { ...known, notSent: true } })
+}
+
 function readPackageVersion(): string {
 	try {
 		const here = dirname(fileURLToPath(import.meta.url))
@@ -1744,7 +1759,16 @@ export function createCliAcpRuntime(
 				reading.close()
 			}
 		},
-		run: async (
+		run: async (request: Parameters<AcpAgentGateway['prompt']>[0], repeatFailed = false) => {
+			const began = { turn: false }
+			try {
+				return await prompts.runTurn(request, repeatFailed, began)
+			} catch (error) {
+				if (began.turn || repeatFailed || request.signal.aborted) throw error
+				throw markNotSent(error)
+			}
+		},
+		runTurn: async (
 			{
 				sessionId,
 				prompt,
@@ -1757,7 +1781,8 @@ export function createCliAcpRuntime(
 				ask,
 				history,
 			}: Parameters<AcpAgentGateway['prompt']>[0],
-			repeatFailed = false,
+			repeatFailed: boolean,
+			began: { turn: boolean },
 		) => {
 			let record: AcpRuntimeRecord
 			try {
@@ -1834,7 +1859,10 @@ export function createCliAcpRuntime(
 			// A conversation with no name is asked for one beside each turn until it has one.
 			if (!repeatFailed && prompt.trim().length > 0) titleFeed?.expect(sessionId, prompt)
 			const routedEvent = (event: SessionEvent): void => {
-				if (event.type === 'turn_started') record.lastTurnId = event.turnId
+				if (event.type === 'turn_started') {
+					record.lastTurnId = event.turnId
+					began.turn = true
+				}
 				if (
 					event.type === 'turn_completed' ||
 					event.type === 'turn_failed' ||

@@ -69,6 +69,20 @@ export function engineErrorCode(error: unknown): string | undefined {
 	return typeof code === 'string' ? code : undefined
 }
 
+/** Whether the engine said this failed prompt never reached its conversation. */
+export function wasNotSent(error: unknown): boolean {
+	return !!error && typeof error === 'object' && (error as { notSent?: unknown }).notSent === true
+}
+
+/** What a person reads when the prompt failed before it started: the engine's own plain sentence, else this one. */
+export function notSentText(error: unknown): string {
+	const raw = error instanceof Error ? error.message : String(error)
+	return (
+		engineCodeSentence(engineErrorCode(error) ?? engineCodeFromText(raw)) ??
+		(isPlainMessage(raw) ? raw : (ENGINE_CODE_SENTENCES['message-not-sent'] as string))
+	)
+}
+
 /** The sentence for an engine code; undefined for a code this Desktop does not know. */
 export function engineCodeSentence(code: string | undefined): string | undefined {
 	return code ? ENGINE_CODE_SENTENCES[code] : undefined

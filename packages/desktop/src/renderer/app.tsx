@@ -170,6 +170,7 @@ import {
 	describeFailure,
 	lostConnectionText,
 	providerName,
+	withoutSavedClaim,
 } from './friendly-errors.js'
 import { type GapRetry, createGapRetry } from './gap-retry.js'
 import { pickAgentTab } from './handoff-card-model.js'
@@ -181,6 +182,7 @@ import {
 	FolderIcon,
 	PanelLeftIcon,
 	PlusIcon,
+	RefreshIcon,
 	SearchIcon,
 	SettingsIcon,
 	SplitDownIcon,
@@ -204,6 +206,7 @@ import { requestAddConnector } from './mcp-servers-model.js'
 import {
 	EditMessageAction,
 	ForkMessageAction,
+	MessageActionButton,
 	MessageActions,
 	RewindMessageAction,
 } from './message-actions.js'
@@ -6410,10 +6413,15 @@ export function App({
 		(thread.stopReason === 'error'
 			? (thread.turns[thread.turn]?.error ?? unfinishedReply)
 			: undefined)
+	// The last message never reached the engine: there is no saved turn to repeat, so the card says
+	// so and offers nothing but the message's own Send again.
+	const lastUnsent =
+		thread.stopReason === 'error' &&
+		[...thread.messages].reverse().find((item) => item.role === 'user')?.unsent === true
 	const replyFailures = combineStopped(
 		replyError ? describeFailure(replyError, failedProviderLabel) : undefined,
 		thread.retryNotice ? describeBlockedRetry(thread.retryNotice) : undefined,
-	)
+	).map((failure) => (lastUnsent ? withoutSavedClaim(failure) : failure))
 	// Retry runs on the model selected now. When that is not the one that stopped, say which.
 	const selectedModelId =
 		choice.model ||
@@ -6432,6 +6440,7 @@ export function App({
 	const retrySavedMessage =
 		thread.stopReason === 'error' &&
 		replyFailures.some((failure) => failure.actions.includes('try-again')) &&
+		!lastUnsent &&
 		!thread.retry &&
 		!thread.retryNotice
 	const retryUnavailable =
@@ -6460,6 +6469,32 @@ export function App({
 		: draft.trim()
 			? 'Send or clear the message box first.'
 			: undefined
+	const renderUnsentAction = (message: ChatMessage) => (
+		<MessageActionButton
+			label="Send again"
+			description="Sends this message again."
+			reason={
+				message.attachments?.length
+					? 'Attach the files again from the message box, then send.'
+					: thread.running || loading || restoringTabs || frozen || project?.status !== 'ready'
+						? 'Wait for this conversation’s active work to finish.'
+						: undefined
+			}
+			onClick={() =>
+				void act(async () => {
+					await retryReply(message.text)
+					// The text came back into the box when the message failed; it is sent now, so the box is clear.
+					if (sessionId && draftsRef.current[sessionId] === message.text) {
+						draftsRef.current[sessionId] = ''
+						setDrafts((all) => ({ ...all, [sessionId]: '' }))
+						await api.saveDraft(sessionId, '')
+					}
+				})
+			}
+		>
+			<RefreshIcon aria-hidden="true" />
+		</MessageActionButton>
+	)
 	const renderPromptAction = canForkHere
 		? (message: ChatMessage, userOrdinal: number) => {
 				const { messageId } = message
@@ -6505,8 +6540,10 @@ export function App({
 				if (at < 0) return null
 				const userOrdinal = thread.messages
 					.slice(0, at)
-					.filter((item) => item.role === 'user').length
-				const next = thread.messages.slice(at + 1).find((item) => item.role === 'user')
+					.filter((item) => item.role === 'user' && !item.unsent).length
+				const next = thread.messages
+					.slice(at + 1)
+					.find((item) => item.role === 'user' && !item.unsent)
 				const before = next?.messageId ? { userOrdinal, messageId: next.messageId } : undefined
 				return (
 					<ForkMessageAction
@@ -9535,6 +9572,7 @@ export function App({
 																	}
 																	stopShownBelow={stopShownBelow}
 																	renderPromptAction={renderPromptAction}
+																	renderUnsentAction={renderUnsentAction}
 																	renderMessageAction={(message, key) => (
 																		<MessageActions
 																			text={message.text}

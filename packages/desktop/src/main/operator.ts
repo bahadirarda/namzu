@@ -154,7 +154,7 @@ import type {
 } from '../shared/pal-communication-protocol.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
-import { engineFailureText } from '../shared/plain-error.js'
+import { engineFailureText, notSentText, wasNotSent } from '../shared/plain-error.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import type {
@@ -1048,7 +1048,9 @@ export class Operator {
 					!!item.needsHistory ||
 					(item.hasPrompted &&
 						(!item.view.palId ||
-							item.projection.messages.some((message) => message.role === 'user'))),
+							item.projection.messages.some(
+								(message) => message.role === 'user' && !message.unsent,
+							))),
 				draft: item.draft,
 				...(item.draftSettings ? { draftSettings: structuredClone(item.draftSettings) } : {}),
 				...(item.providerSelection ? { providerSelection: { ...item.providerSelection } } : {}),
@@ -3942,7 +3944,9 @@ export class Operator {
 			session &&
 				!session.hasPrompted &&
 				!session.needsHistory &&
-				!session.projection.messages.some((message) => message.role === 'user') &&
+				!session.projection.messages.some(
+					(message) => message.role === 'user' && !message.unsent,
+				) &&
 				!session.projection.timeline.some((entry) => entry.kind !== 'message'),
 		)
 		// Only a row that was never live this run (unsent, catalogue-only, or restored from the
@@ -4485,7 +4489,9 @@ export class Operator {
 			!before.messageId
 		)
 			throw new ExpectedHostAnswer('Invalid conversation fork request.')
-		const prompts = session.projection.messages.filter((message) => message.role === 'user')
+		const prompts = session.projection.messages.filter(
+			(message) => message.role === 'user' && !message.unsent,
+		)
 		const selected = prompts[before.userOrdinal]
 		const changed = () =>
 			new ExpectedHostAnswer('The selected prompt has changed. Open the conversation again.')
@@ -8465,7 +8471,7 @@ export class Operator {
 		const hadPrompted =
 			session.hasPrompted &&
 			(!session.view.palId ||
-				session.projection.messages.some((message) => message.role === 'user'))
+				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
 		if (session.view.title === 'New conversation') {
 			session.view.title = (prompt.trim() || files.map((file) => file.view.name).join(', ')).slice(
@@ -8474,18 +8480,20 @@ export class Operator {
 			)
 			session.promptTitle = session.view.title
 		}
+		const messageId = `live:${randomUUID()}`
 		this.emit({
 			kind: 'prompt',
 			sessionId: session.view.id,
 			prompt,
 			...(repeatFailed ? { repeatFailed } : {}),
-			messageId: `live:${randomUUID()}`,
+			messageId,
 			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
 		})
 		this.state(session)
 		let completed = false
 		let failed = false
 		let restoredDraft: string | undefined
+		let notSent = false
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
 			await this.reattach(session)
@@ -8568,8 +8576,23 @@ export class Operator {
 					sessionId: session.view.id,
 					update: { kind: 'turn_ended', stopReason: 'error' },
 				})
-			this.state(session, engineFailureText(error))
+			// The engine says the prompt failed before its turn started: no message or turn was
+			// recorded. The bubble stays, marked unsent, and the text goes back to an empty box.
+			if (!repeatFailed && wasNotSent(error)) {
+				notSent = true
+				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
+				this.state(session, notSentText(error))
+			} else this.state(session, engineFailureText(error))
 		} finally {
+			if (
+				notSent &&
+				!this.closing &&
+				!session.draft &&
+				(session.draftRevision ?? 0) === item.draftRevision
+			) {
+				session.draft = prompt
+				restoredDraft = prompt
+			}
 			if (
 				!repeatFailed &&
 				!hadPrompted &&
@@ -8943,7 +8966,7 @@ export class Operator {
 	private lastUserMessage(session: Conversation): ChatMessage {
 		const last = [...session.projection.messages]
 			.reverse()
-			.find((message) => message.role === 'user')
+			.find((message) => message.role === 'user' && !message.unsent)
 		if (!last) throw new ExpectedHostAnswer('This conversation has no message to put back.')
 		return last
 	}

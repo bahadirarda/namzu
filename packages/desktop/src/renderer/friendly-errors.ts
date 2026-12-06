@@ -276,7 +276,8 @@ const ENGINE_CODE_ACTIONS: Record<
 	'folder-not-trusted': { kind: 'other', actions: [] },
 	'conversation-in-other-folder': { kind: 'other', actions: [] },
 	'conversation-opening': { kind: 'busy', actions: [] },
-	'message-not-sent': { kind: 'other', actions: ['try-again'] },
+	// Nothing was recorded, so there is no turn to repeat; the message's own Send again resends it.
+	'message-not-sent': { kind: 'other', actions: [] },
 	'too-many-messages': { kind: 'busy', actions: [] },
 	'permission-mode-needed': { kind: 'cannot-repeat', actions: ['continue'] },
 }
@@ -538,6 +539,22 @@ export function describeBlockedRetry(notice: string): FriendlyFailure {
 		kind: 'cannot-repeat',
 		text: 'Namzu can’t repeat this reply. Continue without this reply to put your message back in the message box and keep working here.',
 		actions: ['continue'],
+	}
+}
+
+/**
+ * A failure said for a message nothing saved, or with no retry to offer: the claim that the message
+ * is saved and the instruction to try again go, because nothing stands behind either. Details stay.
+ */
+export function withoutSavedClaim(failure: FriendlyFailure): FriendlyFailure {
+	const text = failure.text
+		.replace(/\s*Your message is saved\.?/i, '')
+		.replace(/\s*Try again(?: in a moment)?\.?\s*$/i, '')
+		.trim()
+	return {
+		...failure,
+		text: text || 'Your message wasn’t sent. Send it again.',
+		actions: failure.actions.filter((action) => action !== 'try-again'),
 	}
 }
 

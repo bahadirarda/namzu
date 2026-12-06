@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md#a-message-that-was-not-sent): a prompt that fails before its turn starts is reported as not sent (`data.notSent`), drawn as an unsent bubble with a Not sent mark and Send again, its text restored to an empty message box, left out of the history the model saw, and the failure card no longer says the message is saved or offers Try again when no saved failed turn exists. `.changeset/unsent-message.md`.
 - **Update** [Desktop](cli/desktop.md#a-busy-provider-is-waited-out): a paused provider failure is waited out and resumed by the engine host (4 times, 5 s to 2 min, in view), a failed reply's actions are icons whose tooltip gives the reason, and a file held by another program is named as such; [session log](sdk/session-log.md#a-log-another-process-holds-for-a-moment) waits out a short hold on append. `.changeset/turns-recover.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 

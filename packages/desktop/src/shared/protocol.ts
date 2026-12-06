@@ -516,6 +516,11 @@ export interface ChatMessage {
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
 	attachments?: AttachmentView[]
+	/**
+	 * A message the engine never received (the prompt failed before its turn started). It is shown,
+	 * muted, with Send again; the model has not seen it and no saved record of it exists.
+	 */
+	unsent?: true
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 }
@@ -962,6 +967,8 @@ export type DesktopEvent = (
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
+	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
+	| { kind: 'prompt-unsent'; sessionId: string; messageId: string }
 	/** Display-only retirement; admitted, queued and retry file bytes are unchanged. */
 	| {
 			kind: 'attachment-previews-evicted'
