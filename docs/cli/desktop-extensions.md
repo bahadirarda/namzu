@@ -11,11 +11,30 @@ generated: { by: process:agent, at: 2026-11-18T00:00:00Z }
 # Extensions in Desktop
 
 **Settings, Plugins** (the section that was called Extensions; its rows are in the list with plugins, skills and connectors) is where [extensions](extensions.md) live in Desktop. The
-Plugins page lists them too (the **Add** menu there has *Add a program from a file* in Settings). There is no
+Plugins page lists them too (the **Add** menu there has *Add an extension from a file* in Settings). There is no
 rail or sidebar button called Extensions: it only opened the list that is now inside Plugins, so it
 is gone; the rail still draws the entry an extension asks for for a page of its own (an initial and its accent dot).
 There is no full-window Extensions page, and nothing about an extension is drawn in
 the window's title band or on Namzu's tray icon.
+
+## One place to manage
+
+Plugins, skills, connectors and extensions are one list. The chips are **All | Connectors |
+Skills | Extensions**; a plugin that carries an extension shows under Extensions as well. Under
+All every row carries a small kind tag (*Plugin*, *Skill*, *Connector*, *Extension*); under
+another chip only an extension does. An extension row opens its own screen, and the back arrow
+returns to the list on the chip you left. The row's menu has *Details* and, for one that is
+off, *Review and turn on*, which opens the notice: turning on always goes through it. An
+extension's state is a real word on its row (needs your approval, failed, off) with the reason
+in the tooltip. Searching *extension*, *eklenti*, *add-on*, *manifest* or *nzx* finds it, and
+the old Extensions link opens Plugins on the Extensions chip.
+
+A plugin that carries an extension lists it under **Included** and nowhere else (as it does a
+skill); the name opens the extension's own screen. An extension that a file also added keeps its
+own row. The plugin shows **Needs setup** while its extension waits for its notice. The
+plugin's switch never changes the extension's. Removing a plugin that carried one offers the
+choice of deleting what the extension collected (`deleteExtensionData` on
+`namzu/plugins/uninstall`); a locked extension stays until unlocked on its own screen.
 
 ## The list
 

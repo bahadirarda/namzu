@@ -332,3 +332,16 @@
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);
 }
+
+/* An included extension is a button: it opens that extension's own screen. */
+.plugins-included-open {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+	text-align: left;
+}

@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Plugins in Desktop
-description: The Plugins page and Settings, Plugins in the Desktop app (one list of plugins, skills, connectors and programs added from a file, the All, Connectors and Skills chips, Your plugins, From your marketplaces, Built in, a skill's and a plugin's detail, the ways in, and the host methods behind them).
+description: The Plugins page and Settings, Plugins in the Desktop app (one list of plugins, skills, connectors and programs added from a file, the All, Connectors, Skills and Extensions chips, Your plugins, From your marketplaces, Built in, a skill's and a plugin's detail, the ways in, and the host methods behind them).
 resource: packages/desktop/src/renderer/customize-page.tsx
 tags: [desktop, skills, plugins, connectors, jsonrpc]
 status: stable
@@ -53,7 +53,7 @@ is *Turn on or off*, *Edit*, *Copy* and *Remove*; a connector's is *Approve* (wh
 *Details*; a built-in skill has none.
 
 The toolbar has a search field (it matches the name, the description, where it is from, the
-author, the names of what a plugin includes, why a connector failed, and the words used before the page was one list: *MCP*, *tool servers*, *extension*, *program*, *customize*), the chips **All | Connectors | Skills** (a plugin
+author, the names of what a plugin includes, why a connector failed, and the words used before the page was one list: *MCP*, *tool servers*, *extension*, *program*, *customize*), the chips **All | Connectors | Skills | Extensions** (a kind tag on each row under All; see [Extensions in Desktop](desktop-extensions.md#one-place-to-manage)) (a plugin
 that ships skills and servers is under both), a **Filter** menu for one badge, and **Add**. **Add**
 holds **Add marketplace**, **Upload plugin**, **Create plugin with Namzu**, **Upload skill**,
 **Create a skill**, **Create skill with Namzu**, **Record your screen** (where offered), **Add custom

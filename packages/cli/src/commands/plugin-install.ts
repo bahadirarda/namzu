@@ -12,6 +12,10 @@ import {
 	EXIT_USAGE,
 } from '../exit-codes.js'
 import {
+	type ExtensionSink,
+	releaseBundledExtensions,
+} from '../integrations/plugins/bundled-extensions.js'
+import {
 	type RecordLayer,
 	readRecordLayer,
 	recordLayerPath,
@@ -133,7 +137,7 @@ export const PLUGIN_INSTALL_HELP = [
 	'          whose digest you pass. With no terminal and neither flag it prints the preview and exits 75.',
 	'update    Reads the plugin again from where it came from (a download for a remote one) and shows',
 	'          what changed in what runs. marketplace update only refreshes the list of plugins.',
-	'uninstall Removes the install. The plugin’s data is kept unless --delete-data.',
+	'uninstall Removes the install. The plugin’s data, and what an extension it carried collected, is kept unless --delete-data.',
 	'prune     Removes copies no record names, and leftovers of installs that did not finish.',
 ].join('\n')
 
@@ -155,6 +159,8 @@ export interface PluginInstallDeps extends PluginRecordsDeps {
 	readonly allowedMarketplaces?: readonly PolicyEntry[]
 	/** How downloads are made. Tests replace parts of it; a command never sets it. */
 	readonly fetch?: FetchOptions
+	/** The extension host, asked for only when a plugin carries an extension or is removed. */
+	readonly extensions?: () => ExtensionSink
 }
 
 interface Flags {
@@ -646,6 +652,7 @@ async function runInstall(deps: PluginInstallDeps, flags: Flags): Promise<number
 			home: deps.namzuHome,
 			cwd: ctx.cwd,
 			...fetchFor(deps),
+			...(deps.extensions ? { extensions: deps.extensions } : {}),
 		})
 	} catch (error) {
 		const failed = describeError(error)
@@ -728,12 +735,21 @@ async function runInstall(deps: PluginInstallDeps, flags: Flags): Promise<number
 				cwd: ctx.cwd,
 				consent: { by: 'cli', nonInteractive: !deps.interactive },
 				...(deps.faults ? { faults: deps.faults } : {}),
+				...(deps.extensions ? { extensions: deps.extensions } : {}),
 			})
 		} catch (error) {
 			const failed = describeError(error)
 			return failure(deps, flags.json, command, failed.code, failed.message, { id: plan.id })
 		}
 		const { loading, notes } = await offerLoading(deps, flags)
+		for (const item of outcome.extensions ?? [])
+			notes.push(
+				item.status === 'failed' || item.status === 'refused'
+					? `The extension ${item.id} was not added: ${item.reason ?? 'refused'}. Install the plugin again to retry.`
+					: item.status === 'exists'
+						? `The extension ${item.id} was already added.`
+						: `The extension ${item.id} is added and off. Read its notice and turn it on with: namzu extension enable ${item.id}`,
+			)
 		const message =
 			outcome.outcome === 'already-installed'
 				? `${plan.id} ${plan.version} is already installed (scope: ${scope}); nothing changed.`
@@ -812,6 +828,7 @@ async function runUpdate(deps: PluginInstallDeps, flags: Flags): Promise<number>
 			home: deps.namzuHome,
 			cwd: ctx.cwd,
 			...fetchFor(deps),
+			...(deps.extensions ? { extensions: deps.extensions } : {}),
 		})
 	} catch (error) {
 		const failed = describeError(error)
@@ -909,6 +926,7 @@ async function runUpdate(deps: PluginInstallDeps, flags: Flags): Promise<number>
 				now: deps.now(),
 				consent: { by: 'cli', nonInteractive: !deps.interactive },
 				...(deps.faults ? { faults: deps.faults } : {}),
+				...(deps.extensions ? { extensions: deps.extensions } : {}),
 			})
 		} catch (error) {
 			const failed = describeError(error)
@@ -1034,7 +1052,23 @@ async function runUninstall(deps: PluginInstallDeps, flags: Flags): Promise<numb
 			`${id} is not installed at scope ${chosen.scope}.`,
 			{ id },
 		)
+	const released = await releaseBundledExtensions(
+		result.bundledExtensions ?? [],
+		id,
+		deps.extensions?.(),
+		{ deleteData: flags.deleteData },
+	)
 	const parts = [`Removed ${id} (scope: ${chosen.scope}).`]
+	for (const item of released)
+		parts.push(
+			item.status === 'removed'
+				? `The extension ${item.id} was removed${flags.deleteData ? ' with what it collected' : '; what it collected is kept'}.`
+				: item.status === 'needs-admin'
+					? `The extension ${item.id} is locked and stays; unlock it on its own screen to remove it.`
+					: item.status === 'failed'
+						? `The extension ${item.id} was not removed: ${item.reason ?? 'it failed'}.`
+						: `The extension ${item.id} stays: something else still added it.`,
+		)
 	if (result.dataKept) parts.push(`Its data is kept in ${dataPath}; delete it with --delete-data.`)
 	if (result.dataDeleted) parts.push('Its data was deleted.')
 	if (result.remaining > 0)
@@ -1765,7 +1799,12 @@ async function runMarketplaceRemove(deps: PluginInstallDeps, flags: Flags): Prom
 				},
 				{ home: deps.namzuHome, now: deps.now(), deleteData: false },
 			)
-			if (result.removedRecord) removed.push(`${id} (${record.scope})`)
+			if (result.removedRecord) {
+				removed.push(`${id} (${record.scope})`)
+				await releaseBundledExtensions(result.bundledExtensions ?? [], id, deps.extensions?.(), {
+					deleteData: false,
+				})
+			}
 		}
 		removeKnownMarketplace(deps.namzuHome, name)
 		if (ownCopy && lstatExists(target.installLocation))

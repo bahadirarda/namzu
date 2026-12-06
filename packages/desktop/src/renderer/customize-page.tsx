@@ -62,6 +62,7 @@ import {
 	offerSource,
 } from './plugins-list.js'
 import {
+	KIND_LABEL,
 	PAGE_SECTION_TITLES,
 	type PageSectionId,
 	type PluginBadge,
@@ -314,6 +315,10 @@ export function CustomizePage({
 	const shown = filterRows(allRows, { filter, query, badge })
 	const searching = query.trim() !== '' || badge !== undefined
 
+	const openExtensionById = (id: string) => {
+		selectExtension(id)
+		onOpenExtension?.()
+	}
 	const openRow = (row: PluginRow) => {
 		const name = row.key.slice(row.key.indexOf(':') + 1)
 		if (row.kind === 'plugin') {
@@ -359,6 +364,13 @@ export function CustomizePage({
 				details,
 			]
 		}
+		if (row.kind === 'extension') {
+			// Turning an extension on goes through its notice, so the menu opens the screen that shows it.
+			return [
+				details,
+				...(row.enabled ? [] : [{ label: 'Review and turn on', onSelect: () => openRow(row) }]),
+			]
+		}
 		return [details]
 	}
 
@@ -396,7 +408,7 @@ export function CustomizePage({
 		...(settingsMode && api.extensionsAddFromFile
 			? [
 					{
-						label: 'Add a program from a file',
+						label: 'Add an extension from a file',
 						icon: PuzzleIcon,
 						onSelect: () => window.dispatchEvent(new Event(ADD_EXTENSION_EVENT)),
 					},
@@ -529,11 +541,14 @@ export function CustomizePage({
 			{typeof dialog === 'object' && 'removePlugin' in dialog && (
 				<RemovePluginDialog
 					name={dialog.removePlugin.name}
+					carries={(dialog.removePlugin.extensions ?? []).map((item) => item.name)}
 					returnFocus={returnFocus}
 					onClose={() => setDialog(undefined)}
-					onRemove={(deleteData) => {
+					onRemove={(deleteData, deleteExtensionData) => {
 						const target = dialog.removePlugin
-						return pluginActions.remove(target, deleteData).then(() => setPluginKey(undefined))
+						return pluginActions
+							.remove(target, deleteData, deleteExtensionData)
+							.then(() => setPluginKey(undefined))
 					}}
 				/>
 			)}
@@ -616,6 +631,8 @@ export function CustomizePage({
 			key={row.key}
 			row={row}
 			onOpen={openRow}
+			showKind={filter === 'all'}
+			onOpenIncluded={openExtensionById}
 			menu={menuOf(row)}
 			onUpdate={row.kind === 'plugin' && rowActions ? updateRow : undefined}
 		/>
@@ -625,7 +642,7 @@ export function CustomizePage({
 			key={row.key}
 			name={row.name}
 			description={row.description}
-			source={`${row.origin === 'Built in' ? 'Built in · ' : ''}${row.kind === 'skill' ? 'Skill' : row.kind === 'plugin' ? 'Plugin' : row.kind === 'connector' ? 'Connector' : 'Extension'}${row.origin !== 'Built in' ? ` · ${row.origin}` : ''}`}
+			source={`${row.origin === 'Built in' ? 'Built in · ' : ''}${KIND_LABEL[row.kind]}${row.origin !== 'Built in' ? ` · ${row.origin}` : ''}`}
 			icon={iconOfRow(row)}
 			onClick={() => openRow(row)}
 		/>
@@ -677,7 +694,11 @@ export function CustomizePage({
 				)
 			}
 		>
-			{searching ? 'No plugins match your filters.' : 'Add your first plugins.'}
+			{searching
+				? 'No plugins match your filters.'
+				: filter === 'extensions'
+					? 'No extensions yet. An extension is a signed program you add from a file or a plugin.'
+					: 'Add your first plugins.'}
 		</EmptyState>
 	)
 

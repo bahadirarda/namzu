@@ -107,6 +107,8 @@ export interface ExtensionRow {
 	why?: string
 	grants: string[]
 	management?: ExtensionManagement
+	/** Where it came from: a file, or the plugin that carries it. Absent from an older engine, which reads as a file. */
+	origins?: ({ kind: 'file' } | { kind: 'plugin'; plugin: string })[]
 }
 
 export interface ExtensionDisclosure {
@@ -241,6 +243,16 @@ export function readExtensionRow(value: unknown): ExtensionRow | undefined {
 			version: str(up.version, 40) as string,
 			reasons: strs(up.reasons, 300, 50),
 		}
+	if (Array.isArray(r.origins)) {
+		const origins: NonNullable<ExtensionRow['origins']> = []
+		for (const item of r.origins.slice(0, 16)) {
+			const o = rec(item)
+			if (o?.kind === 'file') origins.push({ kind: 'file' })
+			else if (o?.kind === 'plugin' && str(o.plugin, 200))
+				origins.push({ kind: 'plugin', plugin: str(o.plugin, 200) as string })
+		}
+		if (origins.length > 0) row.origins = origins
+	}
 	const host = str(r.licenceHost, 253)
 	if (host) row.licenceHost = host
 	const grace = num(r.licenceGraceDaysLeft)

@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest'
 import type { ComposerPlugin } from './composer-plugins.js'
 import type { ConnectorRowModel, SkillRowModel } from './customize-model.js'
 import {
+	KIND_LABEL,
+	PLUGIN_FILTERS,
 	type PluginRow,
 	SECTION_LIMIT,
 	badgeOf,
+	extensionBadge,
 	filterRows,
 	includedLine,
 	limited,
@@ -334,5 +337,134 @@ describe('offerCards and limited', () => {
 		const all = Array.from({ length: SECTION_LIMIT + 3 }, (_, i) => i)
 		expect(limited(all, false)).toHaveLength(SECTION_LIMIT)
 		expect(limited(all, true)).toHaveLength(all.length)
+	})
+})
+
+const ext = (over: Record<string, unknown> = {}) =>
+	({
+		id: 'rec',
+		name: 'Recorder',
+		publisher: 'Acme',
+		enabled: true,
+		chip: 'Recording',
+		state: 'running',
+		...over,
+	}) as never
+
+// Owner decision (2026-12-06): one place to manage everything a person adds. The Extensions chip
+// lists extensions and the plugins that carry one; an extension still opens its own screen.
+describe('one place to manage: the Extensions chip', () => {
+	it('lists the chips in the order All, Connectors, Skills, Extensions', () => {
+		expect(PLUGIN_FILTERS.map((item) => item.label)).toEqual([
+			'All',
+			'Connectors',
+			'Skills',
+			'Extensions',
+		])
+	})
+	it('keeps an extension and a plugin that carries one under Extensions, and nothing else', () => {
+		const rows = toRows({
+			plugins: [
+				plugin({
+					name: 'suite',
+					extensions: [{ id: 'rec', name: 'Recorder', version: '1', state: 'added' }],
+				}),
+				plugin({ name: 'plain' }),
+			],
+			live: true,
+			skills: [skill()],
+			extensions: [
+				ext({ origins: [{ kind: 'plugin', plugin: 'suite' }] }),
+				ext({ id: 'solo', name: 'Solo', origins: [{ kind: 'file' }] }),
+			],
+		})
+		const names = filterRows(rows, { filter: 'extensions', query: '' }).map((r) => r.name)
+		// Recorder is carried by suite and listed once, in its Included line.
+		expect(names.sort()).toEqual(['Solo', 'suite'])
+	})
+	it('keeps its own row for a carried extension that a file also added', () => {
+		const rows = toRows({
+			plugins: [
+				plugin({
+					name: 'suite',
+					extensions: [{ id: 'rec', name: 'Recorder', version: '1', state: 'added' }],
+				}),
+			],
+			live: true,
+			extensions: [ext({ origins: [{ kind: 'file' }, { kind: 'plugin', plugin: 'suite' }] })],
+		})
+		expect(rows.map((r) => r.name).sort()).toEqual(['Recorder', 'suite'])
+	})
+	it('lists an included extension by the id its own screen opens with, and says it in the subtitle', () => {
+		const [suite] = toRows({
+			plugins: [
+				plugin({
+					name: 'suite',
+					author: 'Acme',
+					skills: [{ name: 'a', description: '' }],
+					extensions: [{ id: 'rec', name: 'Recorder', version: '1', state: 'running' }],
+				}),
+			],
+			live: true,
+		})
+		expect(suite?.ships).toEqual(['skills', 'extensions'])
+		expect(suite?.included).toContainEqual({
+			kind: 'extension',
+			name: 'Recorder',
+			extensionId: 'rec',
+		})
+		expect(shipsSubtitle(suite as PluginRow)).toBe('Skills & extension · By Acme')
+	})
+	it('marks a plugin whose extension waits for its notice as needing setup', () => {
+		const [suite] = toRows({
+			plugins: [
+				plugin({
+					extensions: [{ id: 'rec', name: 'Recorder', version: '1', state: 'needs-notice' }],
+				}),
+			],
+			live: true,
+		})
+		expect(suite?.badge).toBe('needs-setup')
+	})
+	it('names the kind of every row', () => {
+		expect(KIND_LABEL).toEqual({
+			plugin: 'Plugin',
+			skill: 'Skill',
+			connector: 'Connector',
+			extension: 'Extension',
+		})
+	})
+	it('says what an extension needs in its badge', () => {
+		const word = (state: string, enabled = true) =>
+			extensionBadge({ state, enabled } as never).badge
+		expect(word('needs-notice', false)).toBe('needs-approval')
+		expect(word('needs-license', false)).toBe('needs-approval')
+		expect(word('license-expired')).toBe('needs-approval')
+		expect(word('update-waiting')).toBe('needs-approval')
+		expect(word('failed')).toBe('failed')
+		expect(word('stopped', false)).toBe('disabled')
+		expect(word('running')).toBeUndefined()
+		// Added and off with its notice unread is what a new extension is.
+		expect(
+			extensionBadge({ state: 'added', enabled: false, needs: ['notice'] } as never).badge,
+		).toBe('needs-approval')
+	})
+	it('finds an extension by the words people use for it, in Turkish too', () => {
+		const rows = [row({ key: 'e', kind: 'extension', name: 'recorder' }), row({ name: 'other' })]
+		for (const query of ['eklenti', 'EKLENTİ', 'eklentiler', 'add-on', 'addon', 'manifest', 'nzx'])
+			expect(filterRows(rows, { filter: 'all', query }).map((r) => r.name)).toEqual(['recorder'])
+	})
+	it('asks marketplace offers for the word extension under the chip', () => {
+		const available = {
+			m: {
+				plugins: [
+					{ id: 'a', name: 'Browser extension kit', installedAt: [], installable: true },
+					{ id: 'b', name: 'Notes', installedAt: [], installable: true },
+				],
+			},
+		} as never
+		expect(offerCards(available, '', 'extensions').map((c) => c.plugin.name)).toEqual([
+			'Browser extension kit',
+		])
 	})
 })

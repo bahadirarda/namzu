@@ -17,6 +17,8 @@ export interface ComposerPlugin {
 	/** What the manifest says the plugin brings; absent from an engine that predates it. */
 	readonly skills?: readonly { name: string; description: string }[]
 	readonly servers?: readonly { name: string }[]
+	/** The extensions it carries; absent from an engine that predates them. */
+	readonly extensions?: readonly { id: string; name: string; version: string; state: string }[]
 	readonly author?: string
 	readonly updatedAt?: string
 	/** `name@marketplace`, set only for a plugin Namzu installed. */

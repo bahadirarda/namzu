@@ -22,6 +22,7 @@ import {
 import { CheckIcon } from './icons.js'
 import {
 	BADGE_WORDS,
+	KIND_LABEL,
 	type OfferCard,
 	PLUGIN_FILTERS,
 	type PluginBadge,
@@ -159,6 +160,8 @@ export function PluginItem({
 	menu,
 	onUpdate,
 	expandable = true,
+	showKind = false,
+	onOpenIncluded,
 }: {
 	row: PluginRow
 	onOpen: (row: PluginRow) => void
@@ -166,6 +169,10 @@ export function PluginItem({
 	/** Given when an update is waiting and can be taken from the row. */
 	onUpdate?: (row: PluginRow) => void
 	expandable?: boolean
+	/** Draw the kind of the row as a small tag: on every row under All, and on an extension under any chip. */
+	showKind?: boolean
+	/** Opens what an included item is, where it has a screen of its own (an extension). */
+	onOpenIncluded?: (extensionId: string) => void
 }) {
 	const [open, setOpen] = useState(false)
 	const line = includedLine(row)
@@ -195,6 +202,11 @@ export function PluginItem({
 							</span>
 						</span>
 						<span className="customize-row-sub">
+							{(showKind || row.kind === 'extension') && (
+								<span className="plugins-item-badge">
+									<Chip tone="kind">{KIND_LABEL[row.kind]}</Chip>
+								</span>
+							)}
 							{rowBadge && <span className="plugins-item-badge">{rowBadge}</span>}
 							<span className="plugins-item-source">{rowSubtitle(row)}</span>
 						</span>
@@ -230,11 +242,20 @@ export function PluginItem({
 					{open && (
 						<ul className="plugins-included-list" aria-label={`Included in ${row.name}`}>
 							{row.included.map((item) => (
-								<li key={`${item.kind}:${item.name}`}>
-									<span>{item.name}</span>
-									<span className="customize-muted">
-										{item.kind === 'skill' ? 'Skill' : 'Connector'}
-									</span>
+								<li key={`${item.kind}:${item.extensionId ?? item.name}`}>
+									{item.extensionId && onOpenIncluded ? (
+										<button
+											type="button"
+											className="plugins-included-open"
+											aria-label={`Open the extension ${item.name}`}
+											onClick={() => onOpenIncluded(item.extensionId as string)}
+										>
+											{item.name}
+										</button>
+									) : (
+										<span>{item.name}</span>
+									)}
+									<span className="customize-muted">{KIND_LABEL[item.kind]}</span>
 								</li>
 							))}
 						</ul>

@@ -39,6 +39,11 @@ import {
 } from '@namzu/sdk'
 
 import { ArchiveError, type ArchiveLimits, eachArchiveFile } from '../archive/zip.js'
+import {
+	type BundledExtensionPlan,
+	type ExtensionSink,
+	planBundledExtensions,
+} from './bundled-extensions.js'
 import { FetchError, type FetchOptions } from './fetch/git.js'
 import { type FetchedPlugin, fetchPlugin } from './fetch/index.js'
 import type { RemoteEntrySource } from './fetch/source.js'
@@ -246,6 +251,8 @@ export interface InstallPlan {
 	readonly installedFrom: Readonly<Record<string, unknown>>
 	/** Sentences a person should read before agreeing (a clash is a refusal, not here). */
 	readonly warnings: readonly string[]
+	/** The extensions the plugin carries (`extensions/*.nzx`), checked and not yet added. */
+	readonly extensions: readonly BundledExtensionPlan[]
 }
 
 export interface PlanOptions {
@@ -253,6 +260,8 @@ export interface PlanOptions {
 	readonly cwd: string
 	/** How downloads are made; tests replace parts of it. */
 	readonly fetch?: FetchOptions
+	/** The extension host, asked for only when the plugin carries an extension; it is only read. */
+	readonly extensions?: () => ExtensionSink
 }
 
 const DATA_SENTINEL = '/namzu-sentinel/plugin-data'
@@ -535,6 +544,9 @@ async function build(
 		? { ...read.surface, unpinnedDownload: true }
 		: read.surface
 	const digest = surfaceDigest(surface, hashed.files, hashed.executable)
+	const carried = planBundledExtensions(root, options.extensions)
+	if (carried.refusal !== undefined) throw new PlanRefusal(REFUSED, carried.refusal)
+	warnings.push(...carried.warnings)
 	return {
 		id,
 		name,
@@ -557,6 +569,7 @@ async function build(
 		},
 		installedFrom,
 		warnings,
+		extensions: carried.extensions,
 	}
 }
 

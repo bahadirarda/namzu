@@ -139,6 +139,8 @@ export function readSkillFileText(value: unknown): SkillFileTextView | null {
 export interface PluginManifestView {
 	skills?: { name: string; description: string }[]
 	servers?: { name: string }[]
+	/** The extensions the plugin carries, by the id their own screen opens with; an older engine sends none. */
+	extensions?: { id: string; name: string; version: string; state: string }[]
 	author?: string
 	updatedAt?: string
 	/** `name@marketplace`: only a plugin Namzu installed has one. A hand-placed folder has none. */
@@ -178,6 +180,20 @@ export function readPluginManifestView(value: unknown): PluginManifestView {
 			const name = short(record(item)?.name, 200)
 			if (name) servers.push({ name })
 		}
+	const extensions: { id: string; name: string; version: string; state: string }[] = []
+	if (Array.isArray(row.extensions))
+		for (const item of row.extensions.slice(0, 8)) {
+			const found = record(item)
+			const extId = short(found?.id, 120)
+			const extName = short(found?.name, 200)
+			if (!found || !extId || !extName) continue
+			extensions.push({
+				id: extId,
+				name: extName,
+				version: short(found.version, 40) ?? '',
+				state: short(found.state, 40) ?? '',
+			})
+		}
 	const author = short(row.author, 200)
 	const updatedAt = isoTime(row.updatedAt)
 	const id = short(row.id, 200)
@@ -208,6 +224,7 @@ export function readPluginManifestView(value: unknown): PluginManifestView {
 		...(row.updateKnown === true ? { updateKnown: true as const } : {}),
 		...(skills.length > 0 ? { skills } : {}),
 		...(servers.length > 0 ? { servers } : {}),
+		...(extensions.length > 0 ? { extensions } : {}),
 		...(author ? { author } : {}),
 		...(updatedAt ? { updatedAt } : {}),
 	}

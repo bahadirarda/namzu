@@ -50,6 +50,15 @@ import './extensions-section.css'
 
 export const EXTENSIONS_TITLE = 'Extensions'
 
+/** When a plugin carries this extension, Remove says so: it is allowed, and the plugin is left without it. */
+export function partOfPlugin(row: Pick<ExtensionRow, 'origins'>): string {
+	const plugins = (row.origins ?? []).flatMap((origin) =>
+		origin.kind === 'plugin' ? [origin.plugin] : [],
+	)
+	if (plugins.length === 0) return ''
+	return ` Part of the plugin ${plugins.join(', ')}. Removing it here leaves the plugin without it.`
+}
+
 /** A dot and one word: the extension's state, drawn only here and never in the window's own chrome. */
 function StateWord({ row }: { row: ExtensionRow }) {
 	const word = stateWord(row)
@@ -224,7 +233,7 @@ function ExtensionScreen({
 							variant="ghost-muted"
 							size="icon"
 							className="extension-back"
-							aria-label="Back to Extensions"
+							aria-label="Back to Plugins"
 							onClick={() => selectExtension(undefined)}
 						>
 							<ArrowLeftIcon aria-hidden="true" />
@@ -410,7 +419,7 @@ function ExtensionScreen({
 			<Row
 				id={`extension-${row.id}-remove`}
 				label={`Remove ${row.name}`}
-				description={`Takes it off this computer. You are asked before anything is deleted.${lockNote}`}
+				description={`Takes it off this computer. You are asked before anything is deleted.${partOfPlugin(row)}${lockNote}`}
 			>
 				<Button
 					variant="destructive-outline"

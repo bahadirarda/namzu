@@ -578,3 +578,20 @@ describe('reading plugin answers', () => {
 		expect(readOpProgress({ opId: 'op-12345678', phase: 'later' })).toBeNull()
 	})
 })
+
+describe('readPluginManifestView extensions', () => {
+	it('reads the extensions a plugin carries and drops what is not one', () => {
+		expect(
+			readPluginManifestView({
+				extensions: [
+					{ id: 'com.example.rec', name: 'Recorder', version: '1.0.0', state: 'needs-notice' },
+					{ name: 'no id' },
+					'bad',
+				],
+			}).extensions,
+		).toEqual([
+			{ id: 'com.example.rec', name: 'Recorder', version: '1.0.0', state: 'needs-notice' },
+		])
+		expect(readPluginManifestView({}).extensions).toBeUndefined()
+	})
+})
