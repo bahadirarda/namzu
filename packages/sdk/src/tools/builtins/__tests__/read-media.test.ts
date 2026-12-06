@@ -5,6 +5,7 @@ import { encode } from 'fast-png'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolResultBlock } from '../../../types/message/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
+import { makePdf } from '../__fixtures__/make-pdf.js'
 import { ReadFileTool } from '../read-file.js'
 import { checkPageRange, parsePageRange } from '../read-media.js'
 
@@ -170,9 +171,9 @@ describe('read of a PDF', () => {
 		expect(result.output).toContain('within 1-5')
 	})
 
-	it('says what to install when the renderer is missing', async () => {
+	it('says what to install when the renderer is missing and the PDF has no text', async () => {
 		vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'namzu-empty-path-')))
-		const dir = dirWith({ 'doc.pdf': pdf })
+		const dir = dirWith({ 'doc.pdf': makePdf([{}]) })
 		const result = await ReadFileTool.execute({ path: 'doc.pdf', pages: '1' }, makeContext(dir))
 		expect(result.success).toBe(false)
 		expect(result.output).toContain('poppler-utils')

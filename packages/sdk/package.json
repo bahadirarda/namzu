@@ -106,6 +106,7 @@
 		"diff": "9.0.0",
 		"fast-png": "^8.0.0",
 		"minimatch": "^11.0.8",
+		"pdfjs-dist": "6.5.438",
 		"pica": "^10.0.3",
 		"quickjs-emscripten-core": "0.32.0",
 		"turndown": "^7.2.4",
