@@ -423,7 +423,7 @@ describe('computer_use UI tree', () => {
 		expect(captures).toEqual(['0x111'])
 		expect(actions).toEqual([])
 
-		await run(tool, { type: 'screenshot' })
+		await run(tool, { type: 'screenshot', display_reason: 'the test wants the display' })
 		await run(tool, { type: 'ui_snapshot', window_id: target })
 		const displayAct = await run(tool, {
 			type: 'ui_act',

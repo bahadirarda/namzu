@@ -161,6 +161,17 @@ export interface WindowInfo {
 	readonly bounds: Rect
 	readonly focused: boolean
 	readonly minimized: boolean
+	/**
+	 * Whether the window has controls to act on by ref: `usable`, `few` (a handful, such as a canvas
+	 * with a toolbar) or `none` (pixels only). Left out when the host has not read the window.
+	 */
+	readonly controls?: 'usable' | 'few' | 'none'
+	/**
+	 * How input reaches the window: `background` (without taking the person's pointer or focus),
+	 * `needs-foreground` (the window takes input only when it is in front) or `read-only` (looked at,
+	 * never acted on). Left out when the host does not know.
+	 */
+	readonly delivery?: 'background' | 'needs-foreground' | 'read-only'
 }
 
 /** A PNG of one window. Its pixels are window-local, not display-relative. */
