@@ -1,8 +1,10 @@
 import type { ConversationView } from '../shared/protocol.js'
 
 /**
- * The draft this window last opened for a project, when it is still untouched: it exists, belongs
- * to the project, has no message, no turn running and no typed text.
+ * The draft this window last opened for a project, while it has not been sent: it exists, belongs
+ * to the project, has no message and no turn running. Text typed into it, or files attached,
+ * do not make it another conversation: New is where that text waits, so going back to New after
+ * a visit to a past conversation returns to the same draft instead of an empty one.
  * Switching to a project then returns to that draft instead of creating another conversation
  * (a native session and a synchronous save) that nobody ever prompts.
  */
@@ -11,19 +13,16 @@ export function reusableProjectDraft({
 	projectId,
 	conversations,
 	thread,
-	draftText,
 }: {
 	candidate: string | undefined
 	projectId: string
 	conversations: readonly Pick<ConversationView, 'id' | 'projectId' | 'palId'>[]
 	thread: { messages: readonly unknown[]; running: boolean } | undefined
-	draftText: string | undefined
 }): string | undefined {
 	if (!candidate) return undefined
 	const view = conversations.find((item) => item.id === candidate)
 	if (!view || view.projectId !== projectId || view.palId) return undefined
 	if (thread && (thread.messages.length > 0 || thread.running)) return undefined
-	if (draftText) return undefined
 	return candidate
 }
 
