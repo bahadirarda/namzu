@@ -97,6 +97,26 @@ async function settleAfterActions(
 }
 const MAX_LISTED_WINDOWS = 50
 /** Steps after which a batch may end with the window's controls instead of a picture. */
+/** Actions that move or press with the person's own pointer when they run on the display. */
+const POINTER_ACTIONS: ReadonlySet<string> = new Set([
+	'mouse_move',
+	'mouse_click',
+	'mouse_drag',
+	'scroll',
+])
+
+/** What a run of the tool cost the person's screen, for a summary line a host shows. */
+export interface ComputerUseUsage {
+	/** Pictures of the whole screen. */
+	displayScreenshots: number
+	/** Pictures of one window. */
+	windowScreenshots: number
+	/** Pointer actions sent through the display, that is, with the person's own pointer. */
+	pointerActions: number
+	/** Times a window was brought to the front. */
+	windowsBroughtForward: number
+}
+
 const TREE_ENDING_STEPS: ReadonlySet<string> = new Set(['ui_act', 'ui_do', 'type_text', 'key'])
 /** Steps that aim at a pixel of a screenshot. */
 const PIXEL_STEPS: ReadonlySet<string> = new Set(['mouse_click', 'mouse_drag', 'scroll'])
@@ -542,6 +562,8 @@ const actionSchema = z.discriminatedUnion('type', [
 	z.object({
 		type: z.literal('screenshot'),
 		window_id: windowIdSchema.optional(),
+		/** Why the whole display is needed; without it a window already being worked in is shown instead. */
+		display_reason: z.string().trim().min(1).max(200).optional(),
 	}),
 	z.object({ type: z.literal('zoom'), region: regionSchema, ...withFrame }),
 	cursorPositionSchema.extend(withFrame),
@@ -907,8 +929,12 @@ function buildDescription(
 		)
 	lines.push(
 		'Coordinates: every x/y you send is a pixel of the most recent screenshot this tool returned — origin at its top-left, x to the right, y down — never a screen pixel. Each screenshot states its id and size (for example "s3: 1456x819"); stay inside it. Display screenshots map onto the display. To aim at an earlier display screenshot, pass its id as screenshot_id.',
-		'Click coordinates need a screenshot to refer to; any action that changes something already returns one, so take one yourself only when none has been shown yet.',
-		'Look at the screen before you say what state an application is in. Prefer a connected tool or a command line to the screen when one does the job.',
+		available.includes('ui_snapshot')
+			? 'A picture only when the controls cannot answer: a window with no usable controls (a canvas, a game, a remote desktop, a picture), something you must judge by sight (layout, colour, an image), or a controls step that failed twice in a way the controls do not explain. Say what state an application is in from its controls; a window with none you read from its picture. Click coordinates need a screenshot to refer to; any action that changes something already returns one.'
+			: 'Click coordinates need a screenshot to refer to; any action that changes something already returns one, so take one yourself only when none has been shown yet.',
+		available.includes('ui_snapshot')
+			? 'Prefer a connected tool or a command line to the screen when one does the job.'
+			: 'Look at the screen before you say what state an application is in. Prefer a connected tool or a command line to the screen when one does the job.',
 	)
 	if (settings.screenshotAfterActions)
 		lines.push(
@@ -936,7 +962,7 @@ function buildDescription(
 		)
 	if (windowCaptureAvailable(host, caps))
 		lines.push(
-			`When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, puts their window back afterwards, and reports it as not delivered (safe to try again later) when the screen stays busy. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? 'Plain screenshot still shows the display. ' : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
+			`When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, puts their window back afterwards, and reports it as not delivered (safe to try again later) when the screen stays busy. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? (available.includes('ui_snapshot') ? 'After you have read a window, a plain screenshot returns that window, not the whole screen the person is using; display_reason (why the whole screen is needed) asks for the display. ' : 'Plain screenshot still shows the display. ') : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
 		)
 	if (available.includes('ui_snapshot'))
 		lines.push(
@@ -1123,6 +1149,17 @@ function hostModelSchema(
 			fields.window_id = {
 				type: 'string',
 				description: 'A window id from list_windows or supplied by the host.',
+			}
+		if (
+			!forItems &&
+			present.includes('screenshot') &&
+			present.includes('ui_snapshot') &&
+			windowCaptureAvailable(host, caps)
+		)
+			fields.display_reason = {
+				type: 'string',
+				description:
+					'For screenshot: why the whole display is needed (a dialog outside the window, the desktop itself). Without it, after a window was read, the screenshot is of that window.',
 			}
 		if (!forItems && present.includes('ui_snapshot')) {
 			fields.root = {
@@ -1649,6 +1686,13 @@ export interface ComputerUseTool extends ToolDefinition<ActionInput> {
 	 */
 	describeUiRef(ref: string): string | undefined
 	/**
+	 * What this tool has cost the person's screen so far: whole-screen pictures,
+	 * window pictures, pointer actions through the display and windows brought
+	 * forward. A host reads it at the end of a turn to say that the person's
+	 * pointer stayed theirs; the counts only grow.
+	 */
+	usage(): Readonly<ComputerUseUsage>
+	/**
 	 * The application a call works on, as far as it can be told before the
 	 * call runs: the window a window screenshot is bound to, or the window
 	 * under a click on the display. Undefined when it cannot be told.
@@ -1888,6 +1932,13 @@ export function createComputerUseTool(
 	let uiSnapshots = 0
 	let uiRefCount = 0
 	let uiSnapshotWindowId: string | undefined
+	/** What this tool has cost the person's screen so far; see {@link ComputerUseTool.usage}. */
+	const usageCounts: ComputerUseUsage = {
+		displayScreenshots: 0,
+		windowScreenshots: 0,
+		pointerActions: 0,
+		windowsBroughtForward: 0,
+	}
 	let uiSnapshotFrame: ScreenshotFrame | undefined
 	// Whether the latest ui_snapshot of a window had controls to act on, and which windows were
 	// already pointed at them after a first coordinate click.
@@ -2003,6 +2054,7 @@ export function createComputerUseTool(
 				windowId,
 				callSignal,
 			)
+			usageCounts.windowScreenshots++
 			const image = await measure('capture_encode', () => fitPng(shot.data, settings.limits()))
 			if (image.sourceWidth !== shot.width || image.sourceHeight !== shot.height)
 				throw new StepFailure(
@@ -2017,6 +2069,7 @@ export function createComputerUseTool(
 				'this host requires window_id for screenshots; no display screenshot was taken',
 			)
 		const result = await host.execute({ type: 'screenshot' }, callSignal)
+		usageCounts.displayScreenshots++
 		if (result.type !== 'screenshot')
 			throw new Error(`computer_use: the host answered a screenshot with "${result.type}"`)
 		const shot = result.result
@@ -2144,6 +2197,7 @@ export function createComputerUseTool(
 				return observedTree ? { ...outcome, observedTree } : outcome
 			}
 			const result = await host.execute(action, callSignal)
+			if (POINTER_ACTIONS.has(action.type)) usageCounts.pointerActions++
 			if (result.type === 'cursor_position') {
 				const selected = frame ?? frames.latest()
 				if (!selected) return `at display pixel ${pointLabel(result.point)}`
@@ -2337,6 +2391,7 @@ export function createComputerUseTool(
 							item.window_id,
 							callSignal,
 						)
+						usageCounts.windowsBroughtForward++
 					} catch (error) {
 						throw new StepFailure(errorText(error))
 					}
@@ -2911,6 +2966,19 @@ export function createComputerUseTool(
 			)
 	}
 
+	/**
+	 * What the model needs to choose between the controls and a picture: whether the window has controls
+	 * to act on, and how input reaches it. A host that knows says so; otherwise a read of the window does.
+	 */
+	const windowSignal = (window: WindowInfo): string[] => {
+		const read = treeUsable.get(windowKey(window.id))
+		const controls = window.controls ?? (read === undefined ? undefined : read ? 'usable' : 'none')
+		return [
+			...(controls ? [`controls: ${controls}`] : []),
+			...(window.delivery ? [`input: ${window.delivery}`] : []),
+		]
+	}
+
 	const listWindows = async (): Promise<string> => {
 		let windows: readonly WindowInfo[]
 		try {
@@ -2942,6 +3010,7 @@ export function createComputerUseTool(
 				`${window.app} (pid ${window.pid})`,
 				...(window.focused ? ['focused'] : []),
 				...(where ? [where] : []),
+				...windowSignal(window),
 			].join(' · ')
 		})
 		const more =
@@ -3053,6 +3122,21 @@ export function createComputerUseTool(
 	 * (ui_snapshot shows what changed). A host that cannot read the tree, or a
 	 * read that fails, leaves the screenshot as it was.
 	 */
+	/** The window a plain screenshot should show: the one last read, while it can be captured. */
+	const backgroundTarget = (): string | undefined =>
+		uiSnapshotWindowId !== undefined &&
+		available.has('ui_snapshot') &&
+		windowCaptureAvailable(host, caps)
+			? uiSnapshotWindowId
+			: undefined
+
+	/** A line of text ahead of a result's own, for what the tool decided on the model's behalf. */
+	const withNote = (result: ToolResult, note: string): ToolResult => {
+		const [head, ...rest] = Array.isArray(result.content) ? result.content : []
+		if (!head || head.type !== 'text') return result
+		return { ...result, content: [{ type: 'text', text: `${note}\n${head.text}` }, ...rest] }
+	}
+
 	const firstLookWithTree = async (
 		shot: Capture,
 		windowId: string | undefined,
@@ -3951,9 +4035,27 @@ export function createComputerUseTool(
 		try {
 			switch (input.type) {
 				case 'screenshot':
-					return await timeStep(input.type, async () =>
-						firstLookWithTree(await capture(input.window_id), input.window_id),
-					)
+					return await timeStep(input.type, async () => {
+						// The person's whole screen is not the target: once a window has been read, a plain
+						// look is that window, unless the model says why it needs the display.
+						const target =
+							input.window_id === undefined && input.display_reason === undefined
+								? backgroundTarget()
+								: undefined
+						if (target !== undefined) {
+							try {
+								const result = firstLookWithTree(await capture(target), target)
+								return withNote(
+									await result,
+									`This is window ${visibleWindowId(target)}, the one you are working in, not the whole screen. Pass display_reason to see the display.`,
+								)
+							} catch (error) {
+								if (callSignal?.aborted) throw error
+								// The window is gone or cannot be captured: the display is what is left.
+							}
+						}
+						return firstLookWithTree(await capture(input.window_id), input.window_id)
+					})
 				case 'zoom':
 					return await timeStep(input.type, () => zoom(input))
 				case 'ui_snapshot':
@@ -4099,6 +4201,7 @@ export function createComputerUseTool(
 		)
 	return Object.assign(tool, {
 		describeUiRef,
+		usage: (): Readonly<ComputerUseUsage> => ({ ...usageCounts }),
 		appOf,
 		appsOf,
 		consequence,

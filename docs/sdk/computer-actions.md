@@ -247,6 +247,29 @@ no usable controls. The first `mouse_click` in a captured window gets a
 reminder appended to its result (once per window, never a refusal): that the
 window has controls with refs, or that it has not been read yet.
 
+### Controls first, a picture last
+
+The description gives the model one order: `list_windows`, `ui_snapshot`,
+`ui_act`; a picture only when the controls cannot answer (a window with no usable
+controls, something to judge by sight, a controls step that failed twice in a way
+the controls do not explain). The "look at the screen before you say what state
+an application is in" line is kept only for a host with no controls tree.
+
+- A plain `screenshot` (no `window_id`) after a window has been read returns that
+  window, not the person's whole screen, and the result says so. `display_reason`
+  (a short why: a dialog outside the window, the desktop itself) asks for the
+  display. If the window cannot be captured any more, the display is what comes.
+- Each `list_windows` line carries `controls: usable|few|none` and
+  `input: background|needs-foreground|read-only` when the host sets
+  `WindowInfo.controls` and `WindowInfo.delivery`; without them, `controls` shows
+  `usable` or `none` for a window the model has already read.
+- `tool.usage()` returns what the tool cost the person's screen so far:
+  `displayScreenshots`, `windowScreenshots`, `pointerActions` (pointer actions
+  through the display) and `windowsBroughtForward`. A task on a window with a tree
+  is expected to report zero display screenshots, zero pointer actions and zero
+  windows brought forward; `computer-use-background-first.test.ts` holds that on a
+  fake host.
+
 `ui_snapshot { window_id }` reads one window's accessibility tree and shows
 it as indented text, one control per line:
 
