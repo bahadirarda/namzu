@@ -5,7 +5,6 @@ import {
 	fsyncSync,
 	openSync,
 	readFileSync,
-	renameSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
@@ -14,6 +13,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { temporaryNameFor } from '../../temp-name.js'
 
+import { renameResilientSync } from '@namzu/sdk'
 import type { AgentOAuthCredential } from './keychain.js'
 import { peekWindowsHome, windowsPathToWsl } from './windows-home.js'
 
@@ -288,7 +288,7 @@ export function replaceClaudeCredentialFile(
 		if (!beforeCommit || !sameClaudeCredential(beforeCommit, expected)) {
 			return { replaced: false, current: beforeCommit }
 		}
-		renameSync(tempPath, path)
+		renameResilientSync(tempPath, path, { cleanup: true })
 		return { replaced: true, current: replacement }
 	} finally {
 		if (descriptor !== undefined) {

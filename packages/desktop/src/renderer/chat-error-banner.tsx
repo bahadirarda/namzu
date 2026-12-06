@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import type { SignInHelp } from './engine-setup.js'
-import { CopyableCommand } from './harness-picker.js'
 import { InfoIcon, XIcon } from './icons.js'
 import { ensurePlain } from './plain-error.js'
 import { Button } from './ui/button.js'
@@ -12,7 +11,7 @@ export function ChatErrorBanner({
 	onRetry,
 	retryLabel = 'Reconnect',
 	signIn,
-	onOpenTerminal,
+	onSignIn,
 }: {
 	message: string
 	/** The cleaned original of `message`; read only behind a Details toggle. */
@@ -20,10 +19,10 @@ export function ChatErrorBanner({
 	onDismiss?: () => void
 	onRetry?: () => void
 	retryLabel?: string
-	/** The engine is installed but signed out: what to run, and where. */
+	/** The engine is installed but signed out. */
 	signIn?: SignInHelp
-	/** Opens a terminal tab to run the sign-in command in; absent where no terminal can open. */
-	onOpenTerminal?: () => void
+	/** Opens the engine's own sign-in in a terminal tab, already running; absent where no terminal can open. */
+	onSignIn?: (engine: SignInHelp['engine']) => void
 }) {
 	// Whatever reaches the banner is a sentence for a person: a raw error passed by mistake is
 	// cleaned here, and its original moves behind Details.
@@ -31,15 +30,42 @@ export function ChatErrorBanner({
 	const shown = plain.text
 	const more = details ?? plain.details
 	const [open, setOpen] = useState(false)
+	const hasActions = Boolean((signIn && onSignIn) || onRetry || onDismiss)
 	return (
 		<div className="flex w-full justify-center" role="alert">
-			<div className="error-banner flex w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2">
-				<div className="flex min-w-0 flex-1 items-start gap-2 text-base text-foreground">
-					<InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-error-foreground" />
-					<div className="min-w-0">
-						<div className="whitespace-pre-wrap break-words">{shown}</div>
+			<div className="notice-card error-banner">
+				<div className="notice-card-head">
+					<InfoIcon aria-hidden="true" className="notice-card-icon text-error-foreground" />
+					<div className="notice-card-title">{shown}</div>
+					{hasActions && (
+						<div className="notice-card-actions">
+							{signIn && onSignIn && (
+								<Button variant="outline" size="sm" onClick={() => onSignIn(signIn.engine)}>
+									Sign in
+								</Button>
+							)}
+							{onRetry && (
+								<Button variant="outline" size="sm" onClick={onRetry}>
+									{retryLabel}
+								</Button>
+							)}
+							{onDismiss && (
+								<Button
+									variant="ghost"
+									size="icon-xs"
+									aria-label="Dismiss error"
+									onClick={onDismiss}
+								>
+									<XIcon />
+								</Button>
+							)}
+						</div>
+					)}
+				</div>
+				{(more || signIn) && (
+					<div className="notice-card-body">
 						{more && (
-							<div className="mt-1">
+							<div>
 								<button
 									type="button"
 									className="text-xs text-muted-foreground underline-offset-2 hover:underline"
@@ -52,30 +78,13 @@ export function ChatErrorBanner({
 							</div>
 						)}
 						{signIn && (
-							<div className="mt-1 grid gap-1.5 text-muted-foreground">
-								<p>
-									Sign in to {signIn.name} in a terminal first. {signIn.hint} Then choose Retry
-									setup.
-								</p>
-								<CopyableCommand command={signIn.command} label="Run this" />
-							</div>
+							<p>
+								{onSignIn
+									? `Choose Sign in to sign in to ${signIn.name}; its sign-in opens in a tab here and asks what it needs. Then try again.`
+									: `${signIn.name} is signed out. Sign in to it, then choose Retry.`}
+							</p>
 						)}
 					</div>
-				</div>
-				{signIn && onOpenTerminal && (
-					<Button variant="outline" size="sm" onClick={onOpenTerminal}>
-						Open terminal
-					</Button>
-				)}
-				{onRetry && (
-					<Button variant="outline" size="sm" onClick={onRetry}>
-						{retryLabel}
-					</Button>
-				)}
-				{onDismiss && (
-					<Button variant="ghost" size="icon-xs" aria-label="Dismiss error" onClick={onDismiss}>
-						<XIcon />
-					</Button>
 				)}
 			</div>
 		</div>

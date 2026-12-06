@@ -21,9 +21,17 @@ The transcript can also be opened after restarting Desktop. **Stop** cancels
 the selected child and leaves the parent's reply running. These controls
 require an engine that advertises the three delegated-work methods.
 
+## Notice cards
+
+A notice or error card has the icon and the title on its first line, with its actions (Sign in, Retry, Dismiss) at the top right on the same line, the primary one last. Details and, where a command truly has to be run (installing a program), the command sit below at full width; a command is its own block with its Copy button inside it at the right edge. Long text wraps; below 480 px wide the actions drop under the title. The chat error card, the engine setup help and the scheduled-task banners use this one shape. Desktop never asks a person to type a terminal command to use the app: a signed-out engine has a **Sign in** button, a held task has **Review and confirm**, an update that Namzu cannot run says to update the program the way it was installed. Only install steps for a program that is not on the computer still show a command to copy.
+
 ## The plan card
 
 When the model writes a plan in a turn, Desktop shows it as one bordered card at the top of that turn, above the turn's step groups. Each step is a row: a filled check for a done step, a spinner for the step being worked on, a dashed circle for a step still waiting. Done and waiting steps read muted; the working step reads in normal text and, when the model gave one, in its present-tense wording ("Creating the file" rather than "Create the file"). The card has no title, count or state words and updates live as the plan changes. A turn has one card; a later plan update in the same turn changes that card. When the turn ends the card stays with its final states, and a step left unfinished shows as not done, never as spinning. A turn with no plan has no card, and the work block no longer repeats the plan. Plans longer than six steps show six rows and a "+N more" link to the full task list. The rows are drawn by `PlanBox` in `packages/desktop/src/renderer/plan-row-view.tsx`.
+
+## The schedule service switch
+
+The Scheduled tasks page never shows a terminal command. Under the title one line says that tasks run while Namzu is open, including in the tray, with a switch **Also run tasks when Namzu is closed** at its right end. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
 
 ## Local Turkish speech
 
@@ -416,7 +424,7 @@ anyway*. Updates are then checked by sha512 only, not by signature.
 
 Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line).
 
-Under your own message the row is aligned to the right edge of the bubble: the time, **Fork from here**, **Rewind to here**, **Edit message** and **Copy message**. **Fork from here** opens a new conversation from before the message with its text ready to send, and leaves this one as it is. **Rewind to here** opens a small menu: **Restore code**, **Restore conversation** (a new conversation from before the message) or **Both**. **Edit message** puts the message back in the message box to change and send again; it is unavailable while Namzu is working and while the message box already holds a draft, and it never replaces that draft.
+Under your own message the row is aligned to the right edge of the bubble: the time, **Copy message**, **Fork from here**, **Rewind to here** and **Edit message**. **Fork from here** opens a new conversation from before the message with its text ready to send, and leaves this one as it is. **Rewind to here** opens a small menu: **Restore code**, **Restore conversation** (a new conversation from before the message) or **Both**. **Edit message** puts the message back in the message box to change and send again; it is unavailable while Namzu is working and while the message box already holds a draft, and it never replaces that draft.
 
 Under a reply the row is aligned to the left edge of the reply text, after any file cards: **Copy reply**, **Branch from here** (a new conversation that ends at this reply; a later message you sent is left out and not put in the new conversation's message box), **Read aloud** when voice is on, **Retry** on the newest settled reply, and the time. A stopped reply's own row keeps Retry first.
 
@@ -686,7 +694,7 @@ shortens the first delay; the end-to-end flows use both with a stand-in registry
 | `native` | `claude-code` in `~/.local/bin` | `claude update` |
 | `standalone` | Codex under `~/.codex/packages` | `codex update` |
 | `bundled` | the app's own command line, when no `namzu` is on `PATH` | none: it updates with the app, or by itself where the build carries a signing key ([engine updates](desktop-engine-updates.md)); then the row names the engine that runs now and says it keeps itself up to date (a newer one in the registry is said in the row and in About, see below) |
-| `unknown` | anything else (Homebrew, winget, scoop, a download) | none: the command is shown with **Copy** |
+| `unknown` | anything else (Homebrew, winget, scoop, a download) | none: the row says "Update it the way you installed it" and offers no button |
 
 **The update.** A click (never anything else) is refused while that program has a reply running,
 queued or waiting for an answer in a conversation, or has a live engine terminal tab ("Close the
@@ -694,7 +702,7 @@ Codex CLI tab first."); nothing is stopped for the person. Otherwise Namzu ends 
 servers for that engine (`namzu/harnesses/release` to each project's host, because a running
 `codex.exe` cannot be replaced on Windows), then opens a shell tab titled **Updating Codex CLI** in
 the pane and a trusted project in front (the host starts terminals in a project folder, so none open without one; the
-row then shows the command with **Copy**), running exactly that command. The person stays in Settings: the row
+row then says to open a trusted folder first), running exactly that command. The person stays in Settings: the row
 shows **Updating…** with a **Show terminal output** link that brings that tab to the front, and the row settles
 to Up to date or Update failed by itself. The tab stays after the command ends so its output can be read. When it ends
 Namzu reads the version again, drops every stored model list of that engine, emits
@@ -710,7 +718,7 @@ they restart, and the row says so.
 
 **Where it shows.** Settings ▸ Updates lists the three programs under the app's own row (name,
 `installed → latest`, how it was installed as a muted note, "The update runs in a terminal tab you can watch."
-(the command itself only where the person must run it and uses **Copy**), and
+(the command itself is never shown), and
 **Update**, **Updating…**, **Up to date** or **Check failed**). The download button (in the sidebar foot, or in the rail while the sidebar is collapsed) appears
 when any program is behind, labelled "Updates available. Open Settings to update" followed by the names of the programs
 that are behind, and opening Settings ▸ Updates; the app's own *ready* state keeps priority over it.
@@ -720,7 +728,7 @@ available" (versions found together share one toast, "Updates available for <nam
 none hides behind another) with **Update…**, which opens Settings ▸ Updates; which window announces is decided in
 main, so two windows do not both toast. The renderer API is `engineUpdates()`, `checkEngineUpdates()`,
 `updateEngine({ engine, groupId, projectId? })` (the command always comes from main, never from the
-window), `claimEngineUpdateAnnouncements()`, `onEngineUpdates` and `onEngineUpdateNotice`.
+window, and is never shown), `claimEngineUpdateAnnouncements()`, `onEngineUpdates` and `onEngineUpdateNotice`.
 Screenshots are in [`research/engines-20261009/`](../../research/engines-20261009/).
 
 ### Clean-machine test
@@ -1419,7 +1427,7 @@ What it holds, and where each value lives (one source of truth per value):
   a package, so the newer one reaches a person only inside a new installer; the rail badge, the toast and
   **Update** do not count it). A program that is
   installed but reported, when Namzu last started it, that no account is signed in shows "Signed out —
-  sign in to *name* in a terminal" with **Open terminal** (the window remembers the engine's own
+  sign in to *name*" with **Sign in** (a terminal tab already running the engine's own sign-in; the window remembers the engine's own
   "needs an account" error until the same engine connects without it; Namzu never runs an engine's
   login command to find out, because an unknown command could start a chat and spend tokens). A
   check that could not finish names its cause: one note above the list worded by what went wrong,
@@ -1611,7 +1619,7 @@ removed, key-shaped text hidden, at most 500 characters): `src/renderer/friendly
 | No key | There is no API key for Anthropic. Add one in Settings, then send again. | Open model settings |
 
 The sentence sits directly under the reply's work and is followed by the same quiet row a settled reply ends with
-(`MessageActions`, `turn-recovery.tsx`): the time first (when the reply stopped; the turn above draws no second clock), then **Retry** and **Copy** as icon buttons (Retry reads "Retry
+(`MessageActions`, `turn-recovery.tsx`): the time first (when the reply stopped; the turn above draws no second clock), then **Copy** and **Retry** as icon buttons (Retry reads "Retry
 with *model*" when the model selected now is not the one that stopped), then any other way on as small muted text (**Open
 model settings**, **Continue without this reply**), then **Details** as a text toggle with no leading symbol (`aria-expanded`). Details start closed for every failure
 the row has not shown before: the toggle is keyed on the conversation and the failure it describes (`recoveryKey`), so
@@ -2676,9 +2684,9 @@ on Windows, a PowerShell one, and its npm package as the other way), each with *
 since turns into a choice without restarting the app ("Still not found." otherwise). Settings ▸
 Updates shows the same commands and a **Check again** for a program that is missing, and says "Not
 installed" once. An engine that is installed but signed out fails with its own error (Codex: "Codex
-needs you to sign in with its own account."); the banner then adds "Sign in to Codex in a terminal
-first" with the command to run (`codex login`; the second engine asks on its first run),
-**Copy**, **Open terminal** (a shell tab in the project) and **Retry setup**, and the model trigger
+needs you to sign in with its own account."); the banner then adds "Choose Sign in to sign in to Codex" with **Sign in** (a terminal tab in the project already
+running the engine's own sign-in, `codex login` for Codex, the program itself for the second engine, which asks on its first run;
+the person only follows its prompts and sees no command) and **Retry setup**, and the model trigger
 reads "Sign in to Codex" (or "Not available" when the cause is not a missing account) instead of staying a grey bar. "Not available" always carries its reason in the tooltip and the accessible name ("OpenAI isn’t connected. Connect it in Settings.", "This engine offers no models right now.", or that the list did not arrive). When the engine is not Namzu, the
 model trigger shows its small icon before the model name.
 
@@ -6063,6 +6071,22 @@ in the transcript once, and any draft you are editing stays in the message box.
 If the conversation is busy or unavailable, the action says what to do next.
 A reply paused with a checkpoint uses its existing resume controls.
 
+**Try again**, **Details** and the other actions of a stopped reply are icons in the same quiet
+row as a settled reply's, on one line with its time. A button that cannot be used right now (an
+older failed reply, a busy conversation) stays visible, and its tooltip says why; no loose
+sentence sits beside the row. A failure caused by a file another program holds for a moment
+(`EPERM`, `EBUSY`, `EACCES`) is named as that, in plain words, with Try again.
+
+### A busy provider is waited out
+
+When the provider cannot answer after the engine's own retries (a network drop, a server fault, a
+rate limit that asks for at most five minutes), the engine host does not stop the reply. It shows
+the Working row's countdown (`Couldn’t get an answer from OpenAI… retrying in 15s · retry 2 of 4`),
+waits 5 s, 15 s, 45 s and 2 min (longer when the provider asks for longer), and resumes the same
+turn from its checkpoint. The reply is never shown as stopped while this goes on, and **Stop**
+ends the wait at once. Only after the fourth resume, or for a failure a wait cannot fix (a
+rejected key, a bad request, a tool waiting for a person), does the stopped-reply row appear.
+
 ### Tool servers in Settings
 
 **Settings ▸ Tools** opens with **Tool servers**, read from `namzu/mcp/servers` for the project in front (the
@@ -6134,9 +6158,9 @@ The Scheduled screen can pause, resume, run now and delete a job. Four more host
 | Method | Takes | What it does |
 |---|---|---|
 | `namzu/schedule/pause` | `{ id }` | `pauseJob`: an active job (or one still waiting for its first confirmation) becomes paused by the operator, and the history says so |
-| `namzu/schedule/resume` | `{ id }` | `pauseJob` with resume: only a paused job whose confirmation still holds becomes active again; one that changed since it was confirmed is refused with the line "confirm it with `namzu schedule confirm <name>`" |
-| `namzu/schedule/run` | `{ id }` | `queueRunNow`: asks a running scheduler to start the job. The job must be active and confirmed and have no run going or waiting; with no scheduler answering the answer says "run it from a terminal: `namzu schedule run <name>`" and nothing is started here |
-| `namzu/schedule/delete` | `{ id }` | `performRemove`, the part of `schedule remove` after its checks and question. A job with a run going, a run waiting for an answer or a result still being delivered is left to the terminal, where `--force` says what it throws away |
+| `namzu/schedule/resume` | `{ id }` | `pauseJob` with resume: only a paused job whose confirmation still holds becomes active again; one that changed since it was confirmed is refused with the line "confirm it on the Scheduled tasks page first" |
+| `namzu/schedule/run` | `{ id }` | `queueRunNow`: asks a running scheduler to start the job. The job must be active and confirmed and have no run going or waiting; with no scheduler answering the answer says to turn on "Also run tasks when Namzu is closed" and nothing is started here |
+| `namzu/schedule/delete` | `{ id }` | `performRemove`, the part of `schedule remove` after its checks and question. A job with a run going, a run waiting for an answer or a result still being delivered is refused with "Delete it once that has finished." |
 
 They are `commands/desktop-host-schedule-actions.ts` over three functions in `schedule/commands/lifecycle.ts`
 (`pauseJob`, `queueRunNow`, `performRemove`) that the terminal commands call too, so the claim on a job, the
@@ -6145,9 +6169,26 @@ confirmation digest and the permission floor mean what they mean in the terminal
 id that names no job file is "No such job.", and a Pal's host refuses all four ("Pals do not change the host
 schedule."). The answer is one fixed shape, `{ v: 1, ok, message, state? }`: a refusal for a reason the person can
 act on is `ok: false` with one plain line, and only a request that was never valid throws. Nothing here starts a
-scheduler, confirms a job or edits one. The app side is `main/operator.ts` `scheduleAction(action, id)`, which
+scheduler or edits a job. No answer carries a terminal command (`withoutCommands` rewrites the lifecycle code's terminal wording). The app side is `main/operator.ts` `scheduleAction(action, id)`, which
 checks the name against the four and the id against the UUID rule before anything is sent; the answer's shape
 is read back by `readScheduleAction` and pinned by digest in the desktop contract.
+
+### Confirming a task from Desktop
+
+A held task (a file that runs code changed) or one nobody has confirmed shows a banner with **Review and confirm**.
+Two host methods, the optional group `scheduleConfirm`, do it; the bridge has `scheduleConfirmReview(id)` and
+`scheduleConfirm(id, token)`, and `main/index.ts` lists `scheduleConfirm` among the calls that only the window's own
+click may send:
+
+| Method | Takes | What it does |
+|---|---|---|
+| `namzu/schedule/confirm/review` | `{ id }` | answers `{ v: 1, ok, message, name?, review?, token? }`: `review` is what the terminal confirmation prints (the preview, a script exactly as it runs, the prompt, what changed since the last confirmation, a pending-result waiver), refused with the terminal's own refusals (rules that do not compile, a script or gate that is refused); `token` is a SHA-256 over the job id, revision, security digest and that text |
+| `namzu/schedule/confirm` | `{ id, token }` | recomputes the review and refuses with "changed since you looked at it" unless the token matches; otherwise confirms with surface `desktop` (`confirmJob`, then the failure streak restarts and the history records "confirmed by desktop"), the same update the terminal and the TUI make |
+
+The dialog shows the review as it is, in a scrollable block, and **Confirm** is the only thing that sends the token, so
+what is confirmed is exactly what was read. A Pal host refuses both methods. The one terminal command the preview names
+(how to send a run a message) is dropped from the text, its sentence stays. `commands/desktop-host-schedule-actions.ts`
+over `confirmationReview` and `confirmJobFromDesktop` in `schedule/commands/add.ts`.
 
 ### Hooks in Settings and the trust dialog
 
@@ -6525,3 +6566,7 @@ Each file stands on its own. When you pick, drop or paste several files, the one
 | All drafts and queued messages held in memory | 96 MB |
 
 A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.
+
+### A failed reply's row
+
+Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Copy, Try again and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.

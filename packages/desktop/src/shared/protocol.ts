@@ -103,6 +103,7 @@ import type {
 import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
+	ScheduleConfirmReviewAnswer,
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
@@ -821,7 +822,7 @@ export interface DesktopTurnHandoff {
 	cause?: string
 	origin?: string
 	profile?: string
-	/** What opens a window to do it when the browser has none. */
+	/** What opens a window when the browser has none. Read from the host, never shown: Desktop does not put terminal commands in front of a person. */
 	loginCommand?: string
 	/** `pane`: the page is a tab in the Browser pane, so there is no separate window or login command. */
 	window?: 'visible' | 'none' | 'pane'
@@ -1733,6 +1734,12 @@ export interface DesktopApi {
 	scheduleService?(): Promise<ScheduleServiceAnswer | null>
 	/** Pause, resume, run now or delete one job; the engine answers whether it was done. Null where the engine cannot. */
 	scheduleAction?(action: ScheduleActionName, id: string): Promise<ScheduleActionAnswer | null>
+	/** Turns the optional schedule service on or off; null where the engine predates the switch. */
+	scheduleServiceSet?(enabled: boolean): Promise<ScheduleActionAnswer | null>
+	/** What a held or unconfirmed task will run, word for word, with a token to confirm it; null where the engine cannot. */
+	scheduleConfirmReview?(id: string): Promise<ScheduleConfirmReviewAnswer | null>
+	/** Confirms the task the review described; the engine refuses when it changed since. */
+	scheduleConfirm?(id: string, token: string): Promise<ScheduleActionAnswer | null>
 	/**
 	 * One call of the engine's `namzu/extensions/*` group, for the Extensions page. Only the methods in
 	 * `EXTENSION_BRIDGE_METHODS` go through; a refusal the person can read comes back as `{ error }`.

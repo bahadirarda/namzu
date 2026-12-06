@@ -106,7 +106,8 @@ export function EngineInstallHelp({
 	return (
 		<div className="engine-install-help" ref={root}>
 			<p>
-				{setup.name} is not installed on this computer. Install it in a terminal, then check again.
+				{setup.name} is not installed on this computer. Install it with one of these, then check
+				again.
 			</p>
 			{setup.install.map((item) => (
 				<CopyableCommand key={item.command} command={item.command} label={item.label} />

@@ -4,12 +4,12 @@ import {
 	mkdirSync,
 	openSync,
 	readFileSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 import { temporaryNameFor } from '../../temp-name.js'
 
 /**
@@ -67,7 +67,7 @@ export function writeGeneratorState(dir: string, state: GeneratorState): void {
 	const target = join(dir, 'generator.json')
 	const temporary = temporaryNameFor(target)
 	writeFileSync(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 })
-	renameSync(temporary, target)
+	renameResilientSync(temporary, target, { cleanup: true })
 }
 
 /** Tokens still available today under `cap`, given what the state recorded. */

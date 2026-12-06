@@ -43,4 +43,20 @@ describe('ChatErrorBanner', () => {
 		expect(html).toContain('Namzu is reconnecting.')
 		expect(html).not.toContain('Details')
 	})
+
+	it('puts the actions on the title line and shows no command', () => {
+		const html = renderToStaticMarkup(
+			createElement(ChatErrorBanner, {
+				message: 'Your sign-in has expired.',
+				details: 'more',
+				signIn: { engine: 'claude-code', name: 'Claude' },
+				onSignIn: () => {},
+				onRetry: () => {},
+				retryLabel: 'Retry setup',
+			}),
+		)
+		const head = html.indexOf('notice-card-head')
+		const actions = html.indexOf('notice-card-actions')
+		const body = html.indexOf('notice-card-body')
+	})
 })

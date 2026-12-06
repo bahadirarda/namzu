@@ -1,8 +1,7 @@
 import { LoaderCircle } from 'lucide-react'
 import { useId, useState } from 'react'
 import type { EngineUpdateId } from '../shared/engine-update-protocol.js'
-import { copyPlainText } from './copy-button.js'
-import { engineSetup, setupPlatform } from './engine-setup.js'
+import { type ExternalEngine, engineSetup, setupPlatform } from './engine-setup.js'
 import { useSignedOutEngines } from './engine-sign-in.js'
 import { type EngineRowContext, engineCheckNote, engineRowView } from './engine-updates-model.js'
 import { CopyableCommand } from './harness-picker.js'
@@ -20,13 +19,12 @@ export interface EngineUpdateTarget {
 	 * takes the person out of Settings by itself; its progress shows on the row.
 	 */
 	onShowOutput?: (tabId: string) => void
-	/** Opens a plain terminal tab, where the person signs in to a signed-out engine. */
-	onOpenTerminal?: () => void
+	/** Opens the engine's own sign-in in a terminal tab, already running, for a signed-out engine. */
+	onSignIn?: (engine: ExternalEngine) => void
 }
 
 interface Refusal {
 	reason: string
-	command?: string
 }
 
 /**
@@ -38,7 +36,6 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 	const signedOut = useSignedOutEngines()
 	const heading = useId()
 	const [refused, setRefused] = useState<Partial<Record<EngineUpdateId, Refusal>>>({})
-	const [copied, setCopied] = useState<EngineUpdateId>()
 	const platform = setupPlatform(typeof navigator === 'undefined' ? '' : navigator.userAgent)
 	if (!engines || engines.state.items.length === 0) return null
 	const now = Date.now()
@@ -58,16 +55,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 			groupId: target.groupId,
 			projectId: target.projectId,
 		})
-		if (!result.ok)
-			setRefused((all) => ({
-				...all,
-				[id]: { reason: result.reason, ...(result.command ? { command: result.command } : {}) },
-			}))
-	}
-	const copy = (id: EngineUpdateId, command: string) => {
-		void copyPlainText(command)
-			.then(() => setCopied(id))
-			.catch(() => setCopied(undefined))
+		if (!result.ok) setRefused((all) => ({ ...all, [id]: { reason: result.reason } }))
 	}
 	return (
 		<section className="engine-updates" aria-labelledby={heading}>
@@ -86,7 +74,6 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 				{engines.state.items.map((item) => {
 					const view = engineRowView(item, rowContext(item.id))
 					const refusal = refused[item.id]
-					const command = refusal?.command ?? view.command
 					return (
 						<li key={item.id} id={`setting-engine-${item.id}`} data-tone={view.tone}>
 							<div className="engine-update-copy">
@@ -98,16 +85,10 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 									{view.status}
 								</p>
 								{view.note && <p className="engine-update-note">{view.note}</p>}
-								{command && (view.action === 'copy' || refusal?.command) ? (
+								{(view.action === 'update' || view.action === 'retry') && (
 									<p className="engine-update-command">
-										Run: <code>{command}</code>
+										The update runs in a terminal tab you can watch.
 									</p>
-								) : (
-									(view.action === 'update' || view.action === 'retry') && (
-										<p className="engine-update-command">
-											The update runs in a terminal tab you can watch.
-										</p>
-									)
 								)}
 								{view.busy && item.tabId && target?.onShowOutput && (
 									<p className="engine-update-command">
@@ -150,14 +131,14 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 										{engines.state.checking ? 'Checking…' : 'Check again'}
 									</Button>
 								)}
-								{view.signedOut && target?.onOpenTerminal && (
+								{view.signedOut && item.id !== 'namzu-cli' && target?.onSignIn && (
 									<Button
 										size="sm"
 										variant="outline"
-										aria-label={`Open a terminal to sign in to ${item.name}`}
-										onClick={() => target.onOpenTerminal?.()}
+										aria-label={`Sign in to ${item.name}`}
+										onClick={() => item.id !== 'namzu-cli' && target.onSignIn?.(item.id)}
 									>
-										Open terminal
+										Sign in
 									</Button>
 								)}
 								{view.busy && (
@@ -178,16 +159,6 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 									>
 										<DownloadIcon aria-hidden="true" />
 										{view.action === 'retry' ? 'Try again' : 'Update'}
-									</Button>
-								)}
-								{command && (view.action === 'copy' || refusal?.command) && (
-									<Button
-										size="sm"
-										variant="outline"
-										aria-label={`Copy the ${item.name} update command`}
-										onClick={() => copy(item.id, command)}
-									>
-										{copied === item.id ? 'Copied' : 'Copy'}
 									</Button>
 								)}
 							</div>

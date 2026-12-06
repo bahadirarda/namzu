@@ -5,11 +5,11 @@ import {
 	mkdirSync,
 	readFileSync,
 	readdirSync,
-	renameSync,
 	rmSync,
 	writeFileSync,
 } from 'node:fs'
 import { basename, join } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 
 /** What the app writes just before it hands over to the installer, and reads on its next start. */
 export interface UpdateAttempt {
@@ -42,7 +42,7 @@ export function writeUpdateAttempt(dir: string, attempt: UpdateAttempt): boolean
 		const file = join(dir, updateAttemptFile)
 		const temp = `${file}.tmp`
 		writeFileSync(temp, `${JSON.stringify(attempt)}\n`, 'utf8')
-		renameSync(temp, file)
+		renameResilientSync(temp, file, { cleanup: true })
 		return true
 	} catch {
 		return false

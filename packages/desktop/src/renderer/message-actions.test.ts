@@ -61,23 +61,23 @@ it('puts a reply row as Copy, the quiet buttons, Retry and then the time', () =>
 	expect(html).toContain('Just now')
 })
 
-it("puts the person's own row as the time, Fork, Rewind, Edit and Copy", () => {
+it("puts the person's own row as the time, Copy, Fork, Rewind and Edit", () => {
 	const html = renderToStaticMarkup(
 		createElement(
 			MessageFooter,
 			{ time: { at: Date.now(), source: 'host' }, direction: 'sent' },
+			createElement(MessageActions, { text: 'x', copyLabel: 'Copy message' }),
 			createElement(ForkMessageAction, { onFork: () => {} }),
 			createElement(RewindMessageAction, { onRestore: () => {}, disabled: false }),
 			createElement(EditMessageAction, { onEdit: () => {} }),
-			createElement(MessageActions, { text: 'x', copyLabel: 'Copy message' }),
 		),
 	)
 	const order = [
 		'<time',
+		'aria-label="Copy message"',
 		'aria-label="Fork from here"',
 		'aria-label="Rewind to here"',
 		'aria-label="Edit message"',
-		'aria-label="Copy message"',
 	].map((needle) => html.indexOf(needle))
 	expect(order.every((index) => index >= 0)).toBe(true)
 	expect([...order].sort((a, b) => a - b)).toEqual(order)

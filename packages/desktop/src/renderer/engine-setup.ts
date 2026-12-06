@@ -15,7 +15,6 @@ export interface EngineSetup {
 	/** The program a terminal runs. */
 	program: string
 	install: InstallCommand[]
-	signIn: { command: string; hint: string }
 }
 
 export function setupPlatform(userAgent: string): SetupPlatform {
@@ -34,10 +33,6 @@ export function engineSetup(engine: ExternalEngine, platform: SetupPlatform): En
 			name: 'Codex',
 			program: 'codex',
 			install: [{ label: 'With npm', command: 'npm install -g @openai/codex' }],
-			signIn: {
-				command: 'codex login',
-				hint: 'Finish signing in with the external engine in your terminal.',
-			},
 		}
 	return {
 		name: 'Claude Code',
@@ -48,18 +43,12 @@ export function engineSetup(engine: ExternalEngine, platform: SetupPlatform): En
 				: { label: 'In a terminal', command: 'curl -fsSL https://claude.ai/install.sh | bash' },
 			{ label: 'Or with npm', command: 'npm install -g @anthropic-ai/claude-code' },
 		],
-		signIn: {
-			command: 'claude',
-			hint: 'The external engine asks you to sign in the first time you run it in your terminal.',
-		},
 	}
 }
 
 export interface SignInHelp {
 	engine: ExternalEngine
 	name: string
-	command: string
-	hint: string
 }
 
 /**
@@ -77,5 +66,5 @@ export function signInHelpFor(message: string): SignInHelp | undefined {
 			: undefined
 	if (!engine) return undefined
 	const setup = engineSetup(engine, 'linux')
-	return { engine, name: setup.name, command: setup.signIn.command, hint: setup.signIn.hint }
+	return { engine, name: setup.name }
 }

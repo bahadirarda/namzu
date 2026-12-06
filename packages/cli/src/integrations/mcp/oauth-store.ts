@@ -14,7 +14,6 @@ import {
 	openSync,
 	readFileSync,
 	readdirSync,
-	renameSync,
 	rmSync,
 	writeSync,
 } from 'node:fs'
@@ -31,6 +30,7 @@ import type {
 	StoredOAuthTokens,
 } from '@modelcontextprotocol/client'
 
+import { renameResilientSync } from '@namzu/sdk'
 import { restrictToOwner } from '../providers/credential-store.js'
 import { namzuHomePath } from '../state/home.js'
 
@@ -287,7 +287,7 @@ function writeRecord(file: string, record: OAuthRecord): void {
 		closeSync(descriptor)
 		descriptor = undefined
 		restrictToOwner(temp)
-		renameSync(temp, file)
+		renameResilientSync(temp, file, { cleanup: true })
 	} catch (error) {
 		if (descriptor !== undefined) closeSync(descriptor)
 		rmSync(temp, { force: true })

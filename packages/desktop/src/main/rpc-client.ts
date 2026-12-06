@@ -231,6 +231,16 @@ export class RuntimeClient extends EventEmitter {
 	supportsScheduleActions(): boolean {
 		return this.scheduleActions
 	}
+	private scheduleConfirmation = false
+	/** A host that predates in-app confirmation does not list `namzu/schedule/confirm`. */
+	supportsScheduleConfirm(): boolean {
+		return this.scheduleConfirmation
+	}
+	private scheduleServiceSwitch = false
+	/** A host that predates the service switch does not list `namzu/schedule/service/set`. */
+	supportsScheduleServiceSwitch(): boolean {
+		return this.scheduleServiceSwitch
+	}
 	private standingInstructions = false
 	supportsStandingInstructions(): boolean {
 		return this.standingInstructions
@@ -560,6 +570,8 @@ export class RuntimeClient extends EventEmitter {
 		this.hooksView = offers('hooksView')
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')
+		this.scheduleServiceSwitch = offers('scheduleService')
+		this.scheduleConfirmation = offers('scheduleConfirm')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')
 		this.contextPanel = offers('contextPanel')

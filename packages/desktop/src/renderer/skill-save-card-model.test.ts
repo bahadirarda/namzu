@@ -40,10 +40,21 @@ describe('the skill-save card model', () => {
 		const view = skillSaveView(card())
 		expect(view.title).toBe('Save skill "release-notes"?')
 		expect(view.targets.map((t) => [t.place, t.label, t.suggested])).toEqual([
-			['User', 'Save skill', true],
-			['Project', 'Save to project', false],
+			['All projects', 'Save skill', true],
+			['This project', 'Save to project', false],
 		])
 		expect(view.shadows).toBe(false)
+	})
+
+	it('offers only the user place, by what it reaches, when the chat has no project', () => {
+		const one = card({
+			targets: [{ scope: 'user', path: 'C:\\Users\\me\\.namzu\\skills\\x\\SKILL.md', shadows: [] }],
+		})
+		const view = skillSaveView(one)
+		expect(view.targets.map((t) => [t.place, t.scope])).toEqual([
+			['Used in every conversation', 'user'],
+		])
+		expect(readSkillSaveCard(one)?.targets).toHaveLength(1)
 	})
 
 	it('shows the whole file however long it is, so nothing is saved unseen', () => {

@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { rehomeProject } from '@namzu/sdk'
+import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
 	net,
 	BrowserWindow,
@@ -433,10 +433,11 @@ const workspace = new WorkspaceWindows(
 			windows: layout.windows,
 		})
 		if (content === savedWorkspaceContent) return
-		writeFileSync(`${workspaceFile}.tmp`, JSON.stringify(layout), {
+		const temporary = temporaryPathFor(workspaceFile)
+		writeFileSync(temporary, JSON.stringify(layout), {
 			mode: 0o600,
 		})
-		renameSync(`${workspaceFile}.tmp`, workspaceFile)
+		renameResilientSync(temporary, workspaceFile, { cleanup: true })
 		savedWorkspaceContent = content
 	},
 )
@@ -1058,8 +1059,9 @@ function documentsFolder(): string {
 }
 function saveProjects(): void {
 	const file = join(app.getPath('userData'), 'projects.json')
+	const temporary = temporaryPathFor(file)
 	writeFileSync(
-		`${file}.tmp`,
+		temporary,
 		JSON.stringify([
 			...new Set(
 				operator
@@ -1073,7 +1075,7 @@ function saveProjects(): void {
 		]),
 		{ mode: 0o600 },
 	)
-	renameSync(`${file}.tmp`, file)
+	renameResilientSync(temporary, file, { cleanup: true })
 }
 const sidebarSnapshot = new SidebarSnapshotStore(
 	join(app.getPath('userData'), 'sidebar-snapshot.json'),
@@ -1700,6 +1702,8 @@ function register(): void {
 		'completeProviderSignIn',
 		'setSettings',
 		'scheduleAction',
+		'scheduleServiceSet',
+		'scheduleConfirm',
 		'removeProject',
 		'renameProject',
 		'locateProject',
@@ -2511,6 +2515,9 @@ function register(): void {
 	handle('scheduleHistory', (id: unknown, limit?: unknown) => operator.scheduleHistory(id, limit))
 	handle('scheduleService', () => operator.scheduleService())
 	handle('scheduleAction', (action: unknown, id: unknown) => operator.scheduleAction(action, id))
+	handle('scheduleServiceSet', (enabled: unknown) => operator.scheduleServiceSet(enabled))
+	handle('scheduleConfirmReview', (id: unknown) => operator.scheduleConfirmReview(id))
+	handle('scheduleConfirm', (id: unknown, token: unknown) => operator.scheduleConfirm(id, token))
 	// The Extensions page: only the methods the page uses go through, and adding a package is only ever
 	// the file the person picked in the native dialog, never a path the page names.
 	handle('extensionsCall', (method: string, params?: Record<string, unknown>) => {
@@ -3520,10 +3527,7 @@ function updateTerminalProject(preferred: string | undefined): string {
 		.listProjects()
 		.filter((item) => item.status === 'ready' && item.trusted && !item.palId && !item.isChat)
 	const chosen = usable.find((item) => item.id === preferred) ?? usable[0]
-	if (!chosen)
-		throw new ExpectedHostAnswer(
-			'Open a trusted folder in Namzu first, or run the command yourself.',
-		)
+	if (!chosen) throw new ExpectedHostAnswer('Open a trusted folder in Namzu first, then try again.')
 	return chosen.id
 }
 function sendToWindow(windowId: string | undefined, channel: string, payload: unknown): void {
@@ -3982,8 +3986,9 @@ void app
 					const list: unknown = JSON.parse(readFileSync(file, 'utf8'))
 					if (Array.isArray(list) && list.includes(from)) {
 						const next = [...new Set(list.map((item) => (item === from ? to : item)))]
-						writeFileSync(`${file}.tmp`, JSON.stringify(next), { mode: 0o600 })
-						renameSync(`${file}.tmp`, file)
+						const temporary = temporaryPathFor(file)
+						writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 })
+						renameResilientSync(temporary, file, { cleanup: true })
 					}
 				} catch (error) {
 					diagnostics.record('project_restore_failed', { error })
