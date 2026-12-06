@@ -58,15 +58,22 @@ pub fn volume(normalized: &str) -> String {
         let mut parts = unc.split('/');
         let server = parts.next().unwrap_or("");
         let share = parts.next().unwrap_or("");
-        return format!("//{server}/{share}").to_ascii_lowercase();
+        return format!("//{server}/{share}").to_lowercase();
     }
     "/".to_string()
 }
 
+/// The form two names are compared in: separators and case folded. The folding is
+/// Unicode, not ASCII, because a user folder can carry letters like `Ş` or `İ` and
+/// the same folder reaches the helper spelled by the app and by the process list.
+pub fn fold(path: &str) -> String {
+    normalize(path).to_lowercase()
+}
+
 /// True when `candidate` is `dir` or lives under it (case does not matter).
 pub fn is_within(dir: &str, candidate: &str) -> bool {
-    let d = normalize(dir).to_ascii_lowercase();
-    let c = normalize(candidate).to_ascii_lowercase();
+    let d = fold(dir);
+    let c = fold(candidate);
     c == d || c.starts_with(&format!("{d}/"))
 }
 
@@ -93,7 +100,7 @@ pub fn check(install: &str, staged: &str, version: &str) -> Result<(), PathError
     if !valid_version(version) {
         return Err(PathError::BadVersion(version.to_string()));
     }
-    if i.eq_ignore_ascii_case(&s) {
+    if fold(&i) == fold(&s) {
         return Err(PathError::Same);
     }
     if is_within(&i, &s) || is_within(&s, &i) {
@@ -149,5 +156,22 @@ pub fn parent(path: &str) -> String {
         Some(0) => "/".to_string(),
         Some(i) => n[..i].to_string(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_with_turkish_letters_matches_however_its_case_is_spelled() {
+        let dir = "C:\\Users\\ŞAHİN ÇELİK\\AppData\\Local\\Programs\\Namzu";
+        let image = "c:\\users\\şahi̇n çeli̇k\\appdata\\local\\programs\\namzu\\Namzu.exe";
+        assert!(is_within(dir, image));
+        assert!(is_within(dir, &format!("{dir}\\resources\\x.exe")));
+        assert!(!is_within(
+            dir,
+            "C:\\Users\\ŞAHİN ÇELİK\\AppData\\Local\\Programs\\Namzu2\\a.exe"
+        ));
     }
 }

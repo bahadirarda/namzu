@@ -19,7 +19,8 @@ fn image_path(pid: u32) -> Option<String> {
         if handle.is_null() {
             return None;
         }
-        let mut buf = [0u16; 1024];
+        // 32767 is the longest path Windows gives out; a short buffer would hide the process.
+        let mut buf = vec![0u16; 32_768];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
         CloseHandle(handle);

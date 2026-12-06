@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
 	recoverCutShortSwap,
+	removeHelperCopies,
 	scheduleLeftoverSweep,
 	swapNotePath,
 	swapWasCutShort,
@@ -65,6 +66,7 @@ describe('the leftover sweep', () => {
 			{ installDir, resourcesPath, version: '2.0.0' },
 			{
 				exists: () => true,
+				listTemp: () => [],
 				run,
 				setTimer: (f, ms) => {
 					fire = f
@@ -91,6 +93,7 @@ describe('the leftover sweep', () => {
 			{ installDir, resourcesPath, version: '2.0.0' },
 			{
 				exists: () => false,
+				listTemp: () => [],
 				run,
 				setTimer: (f) => {
 					fire = f
@@ -99,5 +102,26 @@ describe('the leftover sweep', () => {
 		)
 		fire()
 		expect(run).not.toHaveBeenCalled()
+	})
+})
+
+describe('the helper copies in the temp folder', () => {
+	it('removes only the folders the hand-over made, and goes on past one that is in use', () => {
+		const removed: string[] = []
+		const count = removeHelperCopies({
+			listTemp: () => [
+				'namzu-updater-a1B2c3',
+				'namzu-updater-busy',
+				'namzu-updater',
+				'other',
+				'x-namzu-updater-1',
+			],
+			removeTemp: (name) => {
+				if (name.endsWith('busy')) throw new Error('EBUSY')
+				removed.push(name)
+			},
+		})
+		expect(removed).toEqual(['namzu-updater-a1B2c3'])
+		expect(count).toBe(1)
 	})
 })

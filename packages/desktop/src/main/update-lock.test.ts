@@ -3,9 +3,9 @@ import {
 	type LockState,
 	type UpdateNotice,
 	type WaitDeps,
+	handOffAfterMs,
 	pollMs,
 	probeLock,
-	slowAfterMs,
 	updateLockPath,
 	waitWhileUpdating,
 } from './update-lock.js'
@@ -49,24 +49,21 @@ function setup(states: LockState[]) {
 	let index = 0
 	const events: string[] = []
 	const notice: UpdateNotice = {
-		slow: () => events.push('notice:slow'),
 		close: () => events.push('notice:close'),
 	}
-	let onQuit: () => void = () => undefined
 	const deps: WaitDeps = {
 		probe: () => states[Math.min(index++, states.length - 1)] ?? 'free',
 		sleep: async (ms) => {
 			now += ms
 		},
 		now: () => now,
-		showNotice: (quit) => {
+		showNotice: () => {
 			events.push('notice:open')
-			onQuit = quit
 			return notice
 		},
 		record: (event) => events.push(event),
 	}
-	return { deps, events, quit: () => onQuit(), clock: () => now }
+	return { deps, events, clock: () => now }
 }
 
 describe('waitWhileUpdating', () => {
@@ -88,22 +85,15 @@ describe('waitWhileUpdating', () => {
 		expect(clock()).toBe(pollMs * 2)
 	})
 
-	it('after a minute says the update is slow, once, and still waits', async () => {
-		const polls = Math.ceil(slowAfterMs / pollMs) + 20
-		const { deps, events } = setup([...Array<LockState>(polls).fill('held'), 'free'])
-		await expect(waitWhileUpdating(deps)).resolves.toBe('waited')
-		expect(events.filter((e) => e === 'notice:slow')).toHaveLength(1)
-		expect(events.at(-1)).toBe('update_wait_ended')
-	})
-
-	it('ends with quit when the person gives up, and closes the notice', async () => {
-		const setupped = setup(['held'])
-		const run = waitWhileUpdating({
-			...setupped.deps,
-			sleep: async () => setupped.quit(),
-		})
-		await expect(run).resolves.toBe('quit')
-		expect(setupped.events).toContain('notice:close')
-		expect(setupped.events).toContain('update_wait_quit')
+	it('hands the start over to the helper when the update is still running after the notice time', async () => {
+		const { deps, events, clock } = setup(['held'])
+		await expect(waitWhileUpdating(deps)).resolves.toBe('handed-off')
+		expect(clock()).toBe(handOffAfterMs)
+		expect(events).toEqual([
+			'notice:open',
+			'update_wait_started',
+			'update_wait_handed_off',
+			'notice:close',
+		])
 	})
 })

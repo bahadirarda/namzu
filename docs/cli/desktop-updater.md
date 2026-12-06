@@ -36,7 +36,7 @@ The helper is two crates in the Rust workspace:
 3. It opens a small window ("Updating Namzu...", a bar, no buttons, no close box) and asks Windows not to
    shut down while it works.
 4. It waits for the app's process id and for every process whose program lives under the install folder,
-   polling every 250 ms. After 15 s it ends what is left; after 5 s more, or 30 s in all, a process that
+   polling every 250 ms. After 15 s it ends what is left from the folder (never the app itself, which may still be saving: it is waited for up to the 30 s bound); after 5 s more, or 30 s in all, a process that
    will not end stops the update: nothing was renamed, the old app is started again.
 5. It checks the staged folder (`Namzu.exe` and `resources\app.asar`, not empty), writes the note
    `<install>.swap-state.json` (`phase: swapping`), renames the install folder to
@@ -55,13 +55,18 @@ holds is left for the next start.
 ## The reopen guard
 
 Right after the single-instance lock, the app probes `updating.lock` (`src/main/update-lock.ts`). While the
-helper holds it, a start shows "Namzu is updating and will open in a moment" and polls every 250 ms;
-after 60 s the window says the update is taking longer than expected and offers **Quit**. A start never
-runs against the folder being swapped. If the helper dies, the system deletes the lock file. The `ready`
-line closes the gap between the app's exit and the helper taking the lock.
+helper holds it, a start shows "Namzu is updating and will open in a moment" and polls every 250 ms.
+If the lock is released within 3 s the start carries on; if not, the start ends, because the helper
+starts the app itself when it is done. A start never runs against the folder being swapped, and a waiting
+copy never lingers: one that did would be a process in the install folder (the helper would wait out its
+grace period and end it) and would hold the single-instance lock against the app the helper starts. If
+the helper dies, the system deletes the lock file. The `ready` line closes the gap between the app's exit
+and the helper taking the lock.
 
-A second app that waits is itself a process running from the install folder, so the helper ends it after
-its grace period like any other; the new app the helper starts is the one that stays.
+The app the helper starts carries `NAMZU_UPDATE_RELAUNCH=1`, read once at start and removed, so it does
+not wait for the lock the helper still holds while it checks that app. If a copy a person opened in that
+moment took the single instance and the helper's app stepped aside, a running `Namzu.exe` in the install
+folder counts as the new app being up and the update stands.
 
 ## Rollback and recovery
 

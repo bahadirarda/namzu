@@ -55,30 +55,45 @@ fn step_log(host: &mut dyn Host, start: u64, what: &str) {
 }
 
 /// Waits for the app, then for anything still running from the install folder.
+///
+/// The app itself is never ended: it may be in the middle of saving what it holds, and a pid
+/// can be recycled by an unrelated program once the app is gone. Only what the process list
+/// shows running from the install folder is ended, after the grace period. An app that is
+/// still shutting down at the total bound leaves the folder alone.
 fn wait_for_exit<H: Host>(host: &mut H, args: &UpdateArgs, start: u64) -> Result<(), Failure> {
     let begun = host.now_ms();
     let mut terminated_at: Option<u64> = None;
     loop {
         let elapsed = host.now_ms().saturating_sub(begun);
-        let mut live = host.processes_in(&args.install);
-        if host.alive(args.pid) && !live.iter().any(|p| p.pid == args.pid) {
+        let in_dir = host.processes_in(&args.install);
+        let app_alive = host.alive(args.pid);
+        let mut live = in_dir.clone();
+        if app_alive && !live.iter().any(|p| p.pid == args.pid) {
             live.push(Proc {
                 pid: args.pid,
                 name: "Namzu".to_string(),
             });
         }
-        match wait::decide(elapsed, live.len(), terminated_at) {
+        let mut action = wait::decide(elapsed, live.len(), terminated_at);
+        // The app is slow to quit, not stuck: keep waiting until the total bound.
+        if app_alive && elapsed < wait::TOTAL_MS && action == WaitAction::GiveUp {
+            action = WaitAction::Poll;
+        }
+        match action {
             WaitAction::Done => {
                 step_log(host, start, "wait");
                 return Ok(());
             }
             WaitAction::Poll => host.sleep_ms(POLL_MS),
             WaitAction::Terminate => {
-                for p in &live {
+                let targets: Vec<&Proc> = in_dir.iter().filter(|p| p.pid != args.pid).collect();
+                for p in &targets {
                     host.log(&format!("terminate pid={} name={}", p.pid, p.name));
                     host.terminate(p.pid);
                 }
-                terminated_at = Some(elapsed);
+                if !targets.is_empty() {
+                    terminated_at = Some(elapsed);
+                }
                 host.sleep_ms(POLL_MS);
             }
             WaitAction::GiveUp => {
@@ -176,6 +191,18 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
         host.sleep_ms(POLL_MS);
         waited += POLL_MS;
         if !host.launched_alive(pid) {
+            // The app this helper started may have stepped aside for a copy that a person
+            // opened a moment earlier (one running app per user). That copy is the new
+            // version, so the update stands.
+            let other = host
+                .processes_in(&args.install)
+                .into_iter()
+                .any(|p| p.name.eq_ignore_ascii_case("Namzu.exe"));
+            if other {
+                host.log("the new app stepped aside for a copy that is already running");
+                step_log(host, start, "launch");
+                return RunOutcome::Updated;
+            }
             host.log("the new app exited within the grace period");
             return finish_rollback(fs, host, args, &plan, start);
         }

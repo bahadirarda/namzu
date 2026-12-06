@@ -542,7 +542,8 @@ try {
 			Check ($code -eq 0) ('the helper exited with ' + $code)
 			Check-Updated 'after the helper update'
 			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'no app came up after the update'
-			# Both the app the helper started and the second start compete for the single instance.
+			# The second start ended on its own after its notice (the helper starts the app); only the
+			# app the helper started is left.
 			$until = [DateTime]::UtcNow.AddSeconds(60)
 			while ([DateTime]::UtcNow -lt $until -and @(Get-MainApps).Count -gt 1) { Start-Sleep -Milliseconds 500 }
 			Check (@(Get-MainApps).Count -eq 1) ('there are ' + @(Get-MainApps).Count + ' Namzu main processes after the update, expected exactly one')

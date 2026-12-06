@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { win32 } from 'node:path'
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, win32 } from 'node:path'
 import { helperPath } from './update-handover.js'
 
 /** The new app removes the replaced copy this long after it starts, off the critical path. */
@@ -17,6 +18,9 @@ export interface MaintenanceDeps {
 	run?: (file: string, args: string[]) => Promise<void>
 	setTimer?: (run: () => void, ms: number) => void
 	record?: (event: string, details?: Record<string, unknown>) => void
+	/** The temp folder's entries, and a folder's removal, for the helper copies (see below). */
+	listTemp?: () => string[]
+	removeTemp?: (name: string) => void
 }
 
 const realRun = (file: string, args: string[]): Promise<void> =>
@@ -75,6 +79,7 @@ export function scheduleLeftoverSweep(
 ): void {
 	const helper = helperPath(input.resourcesPath)
 	;(deps.setTimer ?? realTimer)(() => {
+		removeHelperCopies(deps)
 		if (!(deps.exists ?? existsSync)(helper)) return
 		void (deps.run ?? realRun)(helper, [
 			'--gc',
@@ -83,4 +88,30 @@ export function scheduleLeftoverSweep(
 			input.version,
 		])
 	}, sweepDelayMs)
+}
+
+/**
+ * The copies of the helper that earlier updates ran from `%TEMP%\namzu-updater-*`. A copy whose
+ * program is still running cannot be removed and is left for the next start.
+ */
+export function removeHelperCopies(deps: MaintenanceDeps = {}): number {
+	let removed = 0
+	let names: string[] = []
+	try {
+		names = (deps.listTemp ?? (() => readdirSync(tmpdir())))()
+	} catch {
+		return 0
+	}
+	for (const name of names) {
+		if (!/^namzu-updater-[A-Za-z0-9]+$/.test(name)) continue
+		try {
+			;(deps.removeTemp ?? ((n) => rmSync(join(tmpdir(), n), { recursive: true, force: true })))(
+				name,
+			)
+			removed += 1
+		} catch {
+			// In use or not ours to remove: left for the next start.
+		}
+	}
+	return removed
 }

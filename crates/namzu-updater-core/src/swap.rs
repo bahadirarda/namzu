@@ -100,6 +100,11 @@ pub fn execute(
     started_at: u64,
     on_step: &mut dyn FnMut(Step),
 ) -> SwapOutcome {
+    // A copy put aside by an earlier attempt at this same version would make the put-aside
+    // of a failed copy collide with it, and the rollback would then fail.
+    if fs.exists(&plan.failed) {
+        let _ = fs.remove_tree(&plan.failed);
+    }
     write_state(fs, plan, Phase::Swapping, started_at);
 
     on_step(Step::MoveAside);

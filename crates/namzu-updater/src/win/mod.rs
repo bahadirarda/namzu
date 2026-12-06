@@ -88,6 +88,9 @@ impl Host for WinHost {
             .args(args)
             .current_dir(dir)
             .env_remove("ELECTRON_RUN_AS_NODE")
+            // The app that the helper starts does not wait for the helper's lock: the helper
+            // holds it until the new app has proved itself, and waiting would show a notice.
+            .env("NAMZU_UPDATE_RELAUNCH", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

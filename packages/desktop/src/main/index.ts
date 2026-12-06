@@ -3730,14 +3730,22 @@ void app
 		if (process.platform === 'win32' && app.isPackaged && process.env.LOCALAPPDATA) {
 			const lock = updateLockPath(process.env.LOCALAPPDATA)
 			const began = Date.now()
-			const waited = await waitWhileUpdating({
-				probe: () => probeLock(lock),
-				sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-				now: Date.now,
-				showNotice: (onQuit) => showUpdateNotice(app.getLocale(), onQuit),
-				record: (event) => diagnostics.record('update_wait', { detail: event }),
-			})
-			if (waited === 'quit') {
+			// The app the helper starts itself must not wait for the helper (it holds the lock until
+			// that app has proved itself); the marker is read once and not passed on to children.
+			const startedByHelper = process.env.NAMZU_UPDATE_RELAUNCH === '1'
+			// biome-ignore lint/performance/noDelete: an environment entry must be removed, not set to the text "undefined"
+			delete process.env.NAMZU_UPDATE_RELAUNCH
+			const waited = startedByHelper
+				? 'free'
+				: await waitWhileUpdating({
+						probe: () => probeLock(lock),
+						sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+						now: Date.now,
+						showNotice: () => showUpdateNotice(app.getLocale()),
+						record: (event) => diagnostics.record('update_wait', { detail: event }),
+					})
+			if (waited === 'handed-off') {
+				// The helper starts the new app when it is done; this start has nothing to add.
 				app.exit(0)
 				return
 			}

@@ -37,11 +37,11 @@ pub fn not_newer(a: &str, b: &str) -> bool {
 /// failed copies, a half-unpacked stage, and staged copies of versions that are
 /// not newer than the running one. Never the install folder itself or a note.
 pub fn leftovers(entries: &[String], install_name: &str, current_version: &str) -> Vec<String> {
-    let lower = install_name.to_ascii_lowercase();
+    let lower = install_name.to_lowercase();
     entries
         .iter()
         .filter(|name| {
-            let n = name.to_ascii_lowercase();
+            let n = name.to_lowercase();
             if n == lower || n.ends_with(".json") {
                 return false;
             }

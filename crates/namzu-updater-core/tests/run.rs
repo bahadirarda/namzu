@@ -21,6 +21,8 @@ struct Script {
     /// How long the launched app lives; `None` forever.
     new_app_lives_ms: Option<u64>,
     launched_at: u64,
+    /// A copy of the new app a person opened by hand; running from the moment the helper launches.
+    second_copy: Option<Proc>,
     terminated: Vec<u32>,
     phases: Vec<Phase>,
     log: Vec<String>,
@@ -49,11 +51,16 @@ impl Host for Script {
     fn processes_in(&mut self, _dir: &str) -> Vec<Proc> {
         let now = self.now;
         let ends = self.ends_at.clone();
-        self.helpers
+        let mut found: Vec<Proc> = self
+            .helpers
             .iter()
             .filter(|p| ends.get(&p.pid).is_some_and(|t| now < *t))
             .cloned()
-            .collect()
+            .collect();
+        if self.launched_at > 0 {
+            found.extend(self.second_copy.clone());
+        }
+        found
     }
     fn terminate(&mut self, pid: u32) {
         self.terminated.push(pid);
@@ -247,4 +254,38 @@ fn a_new_app_that_cannot_start_is_rolled_back() {
     let out = run(&mut fs, &mut h, &args());
     // The launch fails for the new copy and again for the old one.
     assert_eq!(out, RunOutcome::RolledBack(Failure::NewAppDied));
+}
+
+#[test]
+fn the_app_itself_is_never_ended_however_slow_it_is_to_quit() {
+    let (mut fs, mut h) = (tree(), host());
+    // Still saving at the end of the grace period; gone at 25 s.
+    h.ends_at.insert(100, 25_000);
+    h.helpers.push(Proc {
+        pid: 100,
+        name: "Namzu.exe".into(),
+    });
+    h.helpers.push(Proc {
+        pid: 200,
+        name: "node.exe".into(),
+    });
+    h.ends_at.insert(200, u64::MAX);
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated);
+    assert_eq!(h.terminated, [200], "only the straggler was ended");
+}
+
+#[test]
+fn a_new_app_that_steps_aside_for_a_copy_already_running_keeps_the_update() {
+    let (mut fs, mut h) = (tree(), host());
+    h.new_app_lives_ms = Some(500);
+    h.second_copy = Some(Proc {
+        pid: 300,
+        name: "Namzu.exe".into(),
+    });
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated);
+    assert_eq!(h.launches.len(), 1, "no rollback, no old app started");
+    assert!(!fs.exists("/p/Namzu.failed-2.0.0"));
+    assert!(result_of(&fs).is_none());
 }

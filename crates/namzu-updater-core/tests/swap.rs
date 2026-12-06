@@ -226,3 +226,20 @@ fn the_sweep_removes_what_it_can_and_waits_for_a_recovery() {
     assert!(report.removed.is_empty(), "the old folder is the only copy");
     assert!(fs.exists("/p/Namzu.old-2.0.0"));
 }
+
+#[test]
+fn a_failed_copy_left_by_an_earlier_attempt_does_not_block_the_rollback() {
+    let mut fs = MemFs::new()
+        .app(INSTALL)
+        .dir(STAGED)
+        .file("/p/Namzu.update-2.0.0/Namzu.exe", 0)
+        .file("/p/Namzu.update-2.0.0/resources/app.asar", 9)
+        .app("/p/Namzu.failed-2.0.0");
+    let mut clock = FakeClock::default();
+    let out = execute(&mut fs, &mut clock, &plan(), 0, &mut |_| {});
+    assert!(matches!(
+        out,
+        SwapOutcome::RolledBack(Failure::VerifyFailed(_))
+    ));
+    assert_eq!(fs.file_size("/p/Namzu/Namzu.exe"), Some(150_000_000));
+}
