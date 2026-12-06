@@ -11,7 +11,7 @@ import {
 	useMemo,
 	useState,
 } from 'react'
-import Markdown, { type Components } from 'react-markdown'
+import Markdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkFrontmatter from 'remark-frontmatter'
 import remarkGfm from 'remark-gfm'
 import type { ChatMessage } from '../shared/protocol.js'
@@ -24,7 +24,7 @@ import {
 	ResolvedRefsContext,
 	useResolvedRefs,
 } from './file-panel/project-files.js'
-import { codeRef, linkRef } from './file-panel/project-refs.js'
+import { codeRef, keepsLocalLinkTarget, linkRef } from './file-panel/project-refs.js'
 import { cn } from './lib/utils.js'
 import { LinkPreviewCard } from './link-preview-card.js'
 import { LinkRouteContext } from './link-route.js'
@@ -424,6 +424,11 @@ function documentComponents(document: DocumentOptions): Components {
 	}
 }
 
+/** The default clean-up of link targets, except that a file URL and a drive path are kept. */
+function localLinkTransform(url: string): string {
+	return keepsLocalLinkTarget(url) ? url : defaultUrlTransform(url)
+}
+
 type RemarkPlugins = NonNullable<ComponentProps<typeof Markdown>['remarkPlugins']>
 
 const MarkdownBlock = memo(function MarkdownBlock({
@@ -445,7 +450,12 @@ const MarkdownBlock = memo(function MarkdownBlock({
 	)
 	return (
 		<SettledBlockContext.Provider value={settled}>
-			<Markdown remarkPlugins={plugins} skipHtml components={components}>
+			<Markdown
+				remarkPlugins={plugins}
+				skipHtml
+				components={components}
+				urlTransform={localLinkTransform}
+			>
 				{text}
 			</Markdown>
 		</SettledBlockContext.Provider>
