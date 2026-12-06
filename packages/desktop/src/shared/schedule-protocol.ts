@@ -549,6 +549,8 @@ export interface ScheduleConfirmReviewAnswer {
 	token?: string
 }
 
+const CONFIRM_REVIEW_LIMIT = 200_000
+
 export function readScheduleConfirmReview(value: unknown): ScheduleConfirmReviewAnswer | undefined {
 	const r = record(value)
 	if (!r || r.v !== 1 || typeof r.ok !== 'boolean') return undefined
@@ -557,7 +559,15 @@ export function readScheduleConfirmReview(value: unknown): ScheduleConfirmReview
 		const message = text(r.message, 500)
 		return message ? { v: 1, ok: false, message, ...(name ? { name } : {}) } : undefined
 	}
-	const review = typeof r.review === 'string' ? r.review.slice(0, 60_000) : ''
+	// Never cut: the token covers the whole text, so a longer one is refused, not shown in part.
+	if (typeof r.review === 'string' && r.review.length > CONFIRM_REVIEW_LIMIT)
+		return {
+			v: 1,
+			ok: false,
+			message: 'This task is too long to review here, so it cannot be confirmed from Desktop.',
+			...(name ? { name } : {}),
+		}
+	const review = typeof r.review === 'string' ? r.review : ''
 	const token = typeof r.token === 'string' && /^[0-9a-f]{64}$/.test(r.token) ? r.token : ''
 	if (!review.trim() || !token) return undefined
 	return { v: 1, ok: true, message: '', ...(name ? { name } : {}), review, token }
