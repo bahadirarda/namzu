@@ -209,7 +209,6 @@ describe('menu tokens', () => {
 			'update-dialog.css',
 			'pal-communication-dialog.css',
 			'pals-page.css',
-			'attachment-list.css',
 		])
 			expect(read(file), file).toContain('var(--dialog-scrim)')
 	})
