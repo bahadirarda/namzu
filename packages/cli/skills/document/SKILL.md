@@ -25,8 +25,9 @@ standard libraries, then say in one reply what you made.
 
 `python` in the `bash` tool is Python 3.12 with openpyxl, xlsxwriter, pandas,
 numpy, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, lxml
-and Pillow already installed. The set is fixed: use these libraries, and do not
-look for other tools or try to add packages. Write the script to a file in the
+and Pillow already installed. Use these first. If another library is needed,
+`pip install` it: it goes into Namzu's own Python environment, not the system,
+and stays for the next time. Do not look for other tools. Write the script to a file in the
 session's scratch folder (the path is `$NAMZU_SCRATCH`; the `write` tool needs it
 spelled out, so print it once with `echo "$NAMZU_SCRATCH"`) and run it with
 `python /scratch/make.py`. Keep scripts out of the project; the Office file

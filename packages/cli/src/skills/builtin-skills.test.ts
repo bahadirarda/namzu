@@ -171,9 +171,12 @@ describe('the built-in skills', () => {
 			if (dir !== 'deep-research') {
 				expect(text, `${dir}: a tool probe`).not.toMatch(/command -v|Get-Command|`which /)
 			}
-			expect(text, `${dir}: a package install`).not.toMatch(
-				/\b(pip3?|python3? -m pip|npm|pnpm|apt(-get)?|brew)\s+install\b/,
-			)
+			// The document skills may say `pip install`: it goes into Namzu's own Python environment.
+			const installs =
+				dir === 'document' || dir === 'pdf'
+					? /\b(npm|pnpm|apt(-get)?|brew)\s+install\b/
+					: /\b(pip3?|python3? -m pip|npm|pnpm|apt(-get)?|brew)\s+install\b/
+			expect(text, `${dir}: a package install`).not.toMatch(installs)
 			expect(text, `${dir}: a retired helper`).not.toMatch(/(word|sheet|slides)\.mjs|dist\/office/)
 		}
 		const generic =

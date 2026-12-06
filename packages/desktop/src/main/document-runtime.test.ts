@@ -127,6 +127,8 @@ describe('the keeper', () => {
 	it('says checking while a check runs, then the answer, and runs again on request', async () => {
 		const resources = tmpRoot('namzu-docrt-')
 		makeRuntime(join(resources, 'runtime', 'python'))
+		const envDir = tmpRoot('namzu-docrt-')
+		writeFileSync(join(envDir, 'added-requirements.txt'), 'six==1.16.0\nrequests==2.32.3\n')
 		let calls = 0
 		let release: (() => void) | undefined
 		const run: RunPython = async () => {
@@ -138,6 +140,7 @@ describe('the keeper', () => {
 		}
 		const keeper = new DocumentRuntimeKeeper({
 			resourcesPath: resources,
+			envDir,
 			platform: 'linux',
 			arch: 'x64',
 			run,
@@ -152,6 +155,7 @@ describe('the keeper', () => {
 			state: 'ready',
 			pythonVersion: '3.12.14',
 			packageCount: 2,
+			addedCount: 2,
 			source: 'bundled',
 			checkedAt: '2026-12-06T10:00:00.000Z',
 		})
@@ -184,9 +188,20 @@ describe('the engine environment', () => {
 			A: '1',
 			NAMZU_PYTHON_RUNTIME: join(resources, 'runtime', 'python'),
 		})
+		// The app's data folder holds what `pip install` adds, so an app update keeps it.
+		expect(withDocumentRuntime({ A: '1' }, resources, 'linux', 'x64', '/data/python-env')).toEqual({
+			A: '1',
+			NAMZU_PYTHON_RUNTIME: join(resources, 'runtime', 'python'),
+			NAMZU_PYTHON_ENV_DIR: '/data/python-env',
+		})
+		expect(
+			withDocumentRuntime({ NAMZU_PYTHON_ENV_DIR: '/mine' }, resources, 'linux', 'x64', '/data/x')
+				.NAMZU_PYTHON_ENV_DIR,
+		).toBe('/mine')
 		const own = { NAMZU_PYTHON_RUNTIME: '/mine' }
 		expect(withDocumentRuntime(own, resources, 'linux', 'x64')).toBe(own)
 		expect(withDocumentRuntime({}, resources, 'win32', 'x64')).toEqual({})
 		expect(withDocumentRuntime({}, undefined, 'linux', 'x64')).toEqual({})
+		expect(withDocumentRuntime({}, undefined, 'linux', 'x64', '/data/python-env')).toEqual({})
 	})
 })

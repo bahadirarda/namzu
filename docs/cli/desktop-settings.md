@@ -236,7 +236,7 @@ that comes with the app (under `<resources>/runtime/python`, described in the De
 spreadsheets, Word files, slides and PDFs. The main process (`src/main/document-runtime.ts`) reads its
 `runtime.json`, then really starts the interpreter once in the background (`-I -B`, five seconds at most, a clean
 environment, importing every document library) and answers `documentRuntimeStatus({ recheck? })` with `ready`
-(Python version and library count), `checking`, or `unavailable` with one of four reasons (`missing`, `timeout`,
+(Python version, library count and, when some were added with `pip install`, how many were added; they live in `<app data>/python-env`, set for the engine as `NAMZU_PYTHON_ENV_DIR`), `checking`, or `unavailable` with one of four reasons (`missing`, `timeout`,
 `import`, `start`). The row shows **Ready**, **Checking…** or **Not working** with a plain sentence for the reason;
 **Check again** runs the check again. The app's own copy is looked at first, then the newest one `namzu runtime
 setup` put under `~/.namzu/runtimes/python`; `NAMZU_PYTHON_RUNTIME` in the app's environment is looked at before both.

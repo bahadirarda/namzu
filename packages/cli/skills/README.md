@@ -31,7 +31,7 @@ name in `~/.agents/skills`, `~/.namzu/skills` or the project shadows it.
   project, with a short list of assumptions and open questions in the reply.
   It routes a PDF to `pdf`, and makes real Word, Excel and PowerPoint files with the document runtime's Python libraries.
 - `pdf` — read, extract from, merge, split or make a PDF with the document
-  runtime's Python libraries: look for no other tools, install nothing, read
+  runtime's Python libraries: look for no other tools, `pip install` only a missing library (it goes into Namzu's own Python environment), read
   every result back, and say plainly when the runtime is missing.
 
 Each is a single `SKILL.md`. A built-in that bundles files (`scripts/`,

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { PYTHON_HEALTH_SCRIPT } from '@namzu/sdk'
+import { PYTHON_ENV_DIR_VARIABLE, PYTHON_HEALTH_SCRIPT, readAddedPackages } from '@namzu/sdk'
 import type {
 	DocumentRuntimeFailure,
 	DocumentRuntimeStatus,
@@ -121,6 +121,8 @@ export interface FindOptions {
 	home?: string
 	platform?: NodeJS.Platform
 	arch?: string
+	/** The folder in the app's data that holds the libraries added with `pip install`. */
+	envDir?: string
 }
 
 /** The app's own runtime first, then the newest one `namzu runtime setup` put in the home folder. */
@@ -278,11 +280,19 @@ export class DocumentRuntimeKeeper {
 		const platform = this.options.platform ?? process.platform
 		const checked = await checkDocumentRuntime(found, this.options.run, platform)
 		if (!checked.ok) return { state: 'unavailable', reason: checked.reason, detail: checked.detail }
+		const added = await readAddedPackages({
+			env: this.options.envDir
+				? { [PYTHON_ENV_DIR_VARIABLE]: this.options.envDir }
+				: (this.options.env ?? {}),
+			...(this.options.home ? { home: this.options.home } : {}),
+			platform,
+		})
 		return {
 			state: 'ready',
 			runtimeVersion: found.runtimeVersion,
 			pythonVersion: found.pythonVersion,
 			packageCount: found.packageCount,
+			addedCount: added.length,
 			root: found.root,
 			source: found.source,
 			checkedAt: (this.options.now?.() ?? new Date()).toISOString(),
@@ -293,16 +303,26 @@ export class DocumentRuntimeKeeper {
 /**
  * The engine's environment with `NAMZU_PYTHON_RUNTIME` pointing at the app's own runtime folder. A
  * value already set (not blank) wins; with no packed runtime the environment is returned unchanged.
+ * `envDir` (a folder in the app's data) is where libraries added with `pip install` live, so an
+ * update of the app, which replaces the runtime folder, leaves them where they were.
  */
 export function withDocumentRuntime(
 	env: NodeJS.ProcessEnv,
 	resourcesPath: string | undefined,
 	platform: NodeJS.Platform = process.platform,
 	arch: string = process.arch,
+	envDir?: string,
 ): NodeJS.ProcessEnv {
 	if (env.NAMZU_PYTHON_RUNTIME?.trim() || !resourcesPath) return env
 	const root = bundledRuntimeRoot(resourcesPath)
 	if (!existsSync(join(root, 'runtime.json'))) return env
 	const found = readRuntime(root, 'bundled', platform, arch)
-	return 'failure' in found ? env : { ...env, NAMZU_PYTHON_RUNTIME: root }
+	if ('failure' in found) return env
+	return {
+		...env,
+		NAMZU_PYTHON_RUNTIME: root,
+		...(envDir && !env[PYTHON_ENV_DIR_VARIABLE]?.trim()
+			? { [PYTHON_ENV_DIR_VARIABLE]: envDir }
+			: {}),
+	}
 }

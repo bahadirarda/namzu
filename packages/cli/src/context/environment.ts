@@ -461,7 +461,7 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 
 /** Said when the document runtime is healthy and a shell tool is offered; the same every turn. */
 export const DOCUMENT_RUNTIME_FACT =
-	'Python 3.12 with the document libraries (openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, numpy, lxml, Pillow) is installed and on PATH as python; the libraries are fixed, so do not pip install.'
+	"Python 3.12 with the document libraries (openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, numpy, lxml, Pillow) is on PATH as python; if another library is needed, pip install it: it goes into Namzu's own environment, not the system."
 
 /** What the desktop application does with a file a turn writes: one line, the same every turn. */
 export const DESKTOP_PREVIEW_FACT =

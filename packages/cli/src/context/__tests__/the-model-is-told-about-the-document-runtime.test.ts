@@ -17,7 +17,10 @@ describe('the document runtime line', () => {
 	it('is one line, said only when the runtime is healthy and a shell tool is offered', () => {
 		const text = composeEnvironmentPrompt({ ...base, documentRuntime: true }, { stable: true })
 		expect(text.split('\n').filter((line) => line === DOCUMENT_RUNTIME_FACT)).toHaveLength(1)
-		expect(DOCUMENT_RUNTIME_FACT).toContain('do not pip install')
+		expect(DOCUMENT_RUNTIME_FACT).toContain('is on PATH as python')
+		expect(DOCUMENT_RUNTIME_FACT).toContain('pip install it')
+		expect(DOCUMENT_RUNTIME_FACT).toContain("Namzu's own environment, not the system")
+		expect(DOCUMENT_RUNTIME_FACT).not.toContain('do not pip install')
 	})
 
 	it('is left out when the runtime is not healthy', () => {

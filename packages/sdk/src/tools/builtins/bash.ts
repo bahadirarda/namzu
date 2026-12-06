@@ -7,7 +7,13 @@ import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { killTree } from '../../process/kill-tree.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
-import { healthyPythonRuntime, startPythonRuntimeCheck } from '../../runtime/python-state.js'
+import { commandMentionsPip, recordAddedPackages } from '../../runtime/python-env.js'
+import {
+	healthyPythonRuntime,
+	readyPythonLayer,
+	settledPythonLayer,
+	startPythonRuntimeCheck,
+} from '../../runtime/python-state.js'
 import { cancelCauseOf } from '../../types/session/cancel-cause.js'
 import type { ToolProgressDetails } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
@@ -988,6 +994,10 @@ const BashToolBase = defineTool({
 		// command never waits on the disk for it, and a machine without the runtime changes nothing.
 		void startPythonRuntimeCheck()
 		const pythonRuntime = healthyPythonRuntime()
+		// A command that installs a library waits for the writable layer, so the install lands in it
+		// and not in the read-only base; any other command takes the layer only when it is ready.
+		const mentionsPip = pythonRuntime !== undefined && commandMentionsPip(input.command)
+		const pythonLayer = mentionsPip ? await settledPythonLayer() : readyPythonLayer()
 
 		try {
 			const { stdout, stderr, stdoutBytes, stderrBytes, backgroundedJobId, backgroundedBy } =
@@ -1003,6 +1013,8 @@ const BashToolBase = defineTool({
 								withPythonRuntime(
 									withNodeOnPath({ ...inherited.env, ...context.env }),
 									pythonRuntime,
+									process.platform,
+									pythonLayer,
 								),
 								context.pluginBinDirs?.() ?? [],
 							),
@@ -1167,6 +1179,10 @@ const BashToolBase = defineTool({
 			if (cwdFile !== undefined && !settled) await rm(cwdFile, { force: true })
 			if (offerTimer !== undefined) clearTimeout(offerTimer)
 			withdrawOffer?.()
+			// What a pip command added is written down, so a newer runtime gets it back.
+			if (pythonRuntime !== undefined && pythonLayer !== undefined && mentionsPip) {
+				void recordAddedPackages(pythonRuntime).catch(() => undefined)
+			}
 		}
 	},
 })

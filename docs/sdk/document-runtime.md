@@ -32,8 +32,19 @@ A folder counts only when `runtime.json` parses with `schema: 1`, its `platform`
 
 `withPythonRuntime(env, runtime)` (`utils/python-on-path.ts`) is applied next to `withNodeOnPath` in the bash tool, for host commands only, and only once the runtime has passed its health check (a broken runtime never shadows the person's own `python`). It puts the runtime's folder at the FRONT of `PATH`, sets `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1` and `NAMZU_PYTHON_RUNTIME=<root>`, and removes `PYTHONHOME`, `PYTHONPATH` and every `PIP_*` variable so a person's own Python setup cannot affect it. The engine's own environment is never changed. A machine without a runtime gets no change at all, and a command started before the background lookup finishes simply runs without it.
 
+## The writable layer
+
+The runtime's own folder is read-only to the person and is replaced on every update, so a library added with `pip install` goes into a layer of its own (`runtime/python-env.ts`): a virtual environment made from the base with `python -m venv --system-site-packages --without-pip`, so every preinstalled library stays visible and the base is never written to. `pip` and `pip3` are small launchers in the layer that run the base's pip module.
+
+- **Where.** `~/.namzu/runtimes/python-env/<runtimeVersion>/`. Desktop points `NAMZU_PYTHON_ENV_DIR` at a folder in its data folder (`<userData>/python-env`), so an app update leaves the layer where it was. The layer is made once the health check passes, in the background; a command that mentions `pip` waits for it, any other command uses it only when it is ready and otherwise runs on the base.
+- **A new base version.** The layer is keyed by `runtimeVersion` and remembers the base interpreter it was made from (`.namzu-layer.json`); another version, or a moved base, makes a new layer. What was added is kept beside the layers in `added-requirements.txt` (`pip freeze --local` after any shell command that runs pip), and a new layer reinstalls it in the background. While that reinstall has not finished (for instance offline) the list is only added to, never shortened.
+- **The base block stays.** The base's `sitecustomize.py` still stops `pip install` by the base's own interpreter; it acts only when `sys.prefix == sys.base_prefix`, so pip inside the layer works. If the layer cannot be made, a command runs on the base and an install says the libraries are fixed.
+- **In a command.** `withPythonRuntime(env, runtime, platform, layer)` puts the layer's folder first on PATH, then the base's, sets `VIRTUAL_ENV` to the layer (a person's own `VIRTUAL_ENV` is removed) and `PIP_DISABLE_PIP_VERSION_CHECK=1`; `PYTHONNOUSERSITE=1` keeps the system and user site out. The engine's own environment is untouched. A `pip install` is still a package install to the permission floor, so it is asked about as before.
+
+`inspectPythonLayer` and `readAddedPackages` (also exported) say what is on disk without making a layer; `namzu runtime status` and Desktop's row read them.
+
 ## What the model is told
 
-When a shell tool is offered, the runtime is healthy and commands run on the host, the environment facts carry one line (`DOCUMENT_RUNTIME_FACT` in `packages/cli/src/context/environment.ts`): Python 3.12 with the document libraries is on PATH as `python`, the libraries are fixed, do not `pip install`. Until the check passes, or when the runtime is missing, the line is left out.
+When a shell tool is offered, the runtime is healthy and commands run on the host, the environment facts carry one line (`DOCUMENT_RUNTIME_FACT` in `packages/cli/src/context/environment.ts`): Python 3.12 with the document libraries is on PATH as `python`; if another library is needed, `pip install` it, and it goes into Namzu's own environment, not the system. Until the check passes, or when the runtime is missing, the line is left out.
 
 See also [The bash tool](bash-tool.md#node-on-the-shells-path).

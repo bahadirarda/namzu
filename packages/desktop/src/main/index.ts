@@ -793,6 +793,9 @@ const command: RuntimeCommand = {
 		withDocumentRuntime(
 			withPackedNativeHelper(toolchain.env(env), process.resourcesPath),
 			process.resourcesPath,
+			process.platform,
+			process.arch,
+			join(app.getPath('userData'), 'python-env'),
 		),
 	// Where the engine can read the app's own preferences, for the settings tools. Read only: a
 	// change is asked of the app by notification.
@@ -3874,6 +3877,7 @@ const engineFirstCheck = Number(process.env.NAMZU_ENGINE_FIRST_CHECK_MS)
 const documentRuntime = new DocumentRuntimeKeeper({
 	resourcesPath: process.resourcesPath,
 	env: process.env,
+	envDir: join(app.getPath('userData'), 'python-env'),
 })
 const engineUpdates = new EngineUpdates({
 	platform: process.platform,

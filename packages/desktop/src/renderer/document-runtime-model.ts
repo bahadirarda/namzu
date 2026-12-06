@@ -5,7 +5,7 @@ import type {
 
 export interface DocumentRuntimeRowView {
 	title: string
-	/** `Python 3.12.14 · 22 libraries`, only when it is known. */
+	/** `Python 3.12.14 · 22 libraries · 2 added`, only when it is known. */
 	versions?: string
 	status: string
 	tone: 'ok' | 'neutral' | 'error'
@@ -31,7 +31,9 @@ export function documentRuntimeRowView(
 	if (status.state === 'ready')
 		return {
 			title,
-			versions: `Python ${status.pythonVersion} · ${status.packageCount} libraries`,
+			versions: `Python ${status.pythonVersion} · ${status.packageCount} libraries${
+				status.addedCount > 0 ? ` · ${status.addedCount} added` : ''
+			}`,
 			status: 'Ready',
 			tone: 'ok',
 			busy: false,

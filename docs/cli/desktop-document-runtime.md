@@ -85,7 +85,18 @@ with the kernel feed key. Nothing is uploaded by this script.
 `site-packages/sitecustomize.py` stops `pip install` and `pip uninstall` run by the runtime's own interpreter with
 "The Namzu document libraries are fixed. Use the installed libraries, or tell the person what is missing." (exit 1).
 It acts only when `sys.prefix == sys.base_prefix`, so the speech venv (another prefix, which does not see the base
-site-packages either) is not affected; `pip list` and `pip download` still work.
+site-packages either) is not affected, and neither is the writable layer the shell tool puts first on PATH (a virtual
+environment with its own prefix, where `pip install` works and lands outside the runtime folder; see
+[The document runtime](../sdk/document-runtime.md#the-writable-layer)). `pip list` and `pip download` still work.
+
+## `namzu runtime`
+
+`namzu runtime status` says where the runtime was found (environment variable, `~/.namzu/runtimes/python`, or a
+Desktop install), its version, whether it runs (the same import check as the engine), where added libraries go and
+which were added; `--json` prints the same facts. `namzu runtime setup` says the document runtime is already set up
+(naming the Desktop copy when that is the one in use), or, until a download is published, prints: "The document
+runtime is not published yet. Desktop installs include it; the terminal download arrives with the next release."
+and exits 0. Source: `packages/cli/src/commands/runtime.ts`, `packages/cli/src/runtime/`.
 
 ## Packing and checks
 

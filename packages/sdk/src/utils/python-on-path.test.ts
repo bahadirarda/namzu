@@ -42,4 +42,30 @@ describe('withPythonRuntime', () => {
 		const before = { PATH: '/bin', PYTHONPATH: '/y' }
 		expect(withPythonRuntime({ ...before }, undefined, 'linux')).toEqual(before)
 	})
+
+	it('puts the writable layer first, then the base, and names the layer as the environment', () => {
+		const layer = { root: '/env/1.0.0', binDir: '/env/1.0.0/bin' }
+		const env = withPythonRuntime(
+			{ PATH: '/usr/bin', VIRTUAL_ENV: '/people/own' },
+			runtime,
+			'linux',
+			layer,
+		)
+		expect(env.PATH).toBe('/env/1.0.0/bin:/rt/python/bin:/usr/bin')
+		expect(env.VIRTUAL_ENV).toBe('/env/1.0.0')
+		expect(env.NAMZU_PYTHON_RUNTIME).toBe('/rt')
+		expect(env.PIP_DISABLE_PIP_VERSION_CHECK).toBe('1')
+		expect(env.PYTHONNOUSERSITE).toBe('1')
+	})
+
+	it('falls back to the base alone, and drops a virtual environment of the person, with no layer', () => {
+		const env = withPythonRuntime(
+			{ PATH: '/usr/bin', VIRTUAL_ENV: '/people/own' },
+			runtime,
+			'linux',
+		)
+		expect(env.PATH).toBe('/rt/python/bin:/usr/bin')
+		expect(env.VIRTUAL_ENV).toBeUndefined()
+		expect(env.PIP_DISABLE_PIP_VERSION_CHECK).toBe('1')
+	})
 })

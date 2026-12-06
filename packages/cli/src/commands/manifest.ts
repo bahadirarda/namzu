@@ -280,6 +280,15 @@ export const browserCommand = lazyCommand(
 	async () => (await import('./browser.js')).browserCommand,
 )
 
+export const runtimeCommand = lazyCommand(
+	{
+		name: 'runtime',
+		description: 'The Python Namzu uses for documents: status, setup',
+		passThrough: true,
+	},
+	async () => (await import('./runtime.js')).runtimeCommand,
+)
+
 export const githubCommand = lazyCommand(
 	{
 		name: 'github',

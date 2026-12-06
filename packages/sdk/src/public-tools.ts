@@ -374,7 +374,23 @@ export {
 	type PythonHealth,
 } from './runtime/python-health.js'
 export {
+	PYTHON_ENV_DIR_VARIABLE,
+	clearPythonLayerCache,
+	commandMentionsPip,
+	ensurePythonLayer,
+	inspectPythonLayer,
+	pythonEnvPaths,
+	pythonEnvParent,
+	pythonLayerRestored,
+	readAddedPackages,
+	recordAddedPackages,
+	type PythonEnvLayer,
+	type PythonEnvOptions,
+} from './runtime/python-env.js'
+export {
 	foundPythonRuntime,
+	readyPythonLayer,
+	settledPythonLayer,
 	healthyPythonRuntime,
 	resetPythonRuntimeState,
 	startPythonRuntimeCheck,
@@ -382,5 +398,6 @@ export {
 export {
 	PYTHON_RUNTIME_ENV,
 	withPythonRuntime,
+	type PythonLayerLocation,
 	type PythonRuntimeLocation,
 } from './utils/python-on-path.js'

@@ -8,7 +8,9 @@ invocation: both
 
 One PDF task per request, done with `python` in the `bash` tool. It is Python
 3.12 with pypdf, pdfplumber, pypdfium2, reportlab, Pillow and pandas already
-installed; the set is fixed, so use these and do not look for other tools. A
+installed; use these first. If another library is needed, `pip install` it: it
+goes into Namzu's own Python environment, not the system. Do not look for other
+tools. A
 file is only said to exist, or to be right, after you have read it back.
 
 If `import pypdf` fails, the document runtime is missing: say so in one plain

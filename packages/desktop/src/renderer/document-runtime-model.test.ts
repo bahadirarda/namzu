@@ -11,6 +11,7 @@ const ready = {
 	runtimeVersion: '1.0.0',
 	pythonVersion: '3.12.14',
 	packageCount: 22,
+	addedCount: 0,
 	root: '/r',
 	source: 'bundled' as const,
 	checkedAt: 'x',
@@ -23,6 +24,11 @@ describe('the Python for documents row', () => {
 			versions: 'Python 3.12.14 · 22 libraries',
 			busy: false,
 		})
+	})
+	it('adds the count of libraries added with pip install', () => {
+		expect(documentRuntimeRowView({ ...ready, addedCount: 3 }).versions).toBe(
+			'Python 3.12.14 · 22 libraries · 3 added',
+		)
 	})
 	it('says checking, with the button busy', () => {
 		expect(documentRuntimeRowView({ state: 'checking' })).toMatchObject({

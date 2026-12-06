@@ -8,6 +8,8 @@ export type DocumentRuntimeStatus =
 			runtimeVersion: string
 			pythonVersion: string
 			packageCount: number
+			/** Libraries added with `pip install` into Namzu's own environment. */
+			addedCount: number
 			root: string
 			source: 'bundled' | 'home'
 			checkedAt: string
