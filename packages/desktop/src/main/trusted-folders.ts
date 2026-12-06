@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { renameResilientSync } from '@namzu/sdk'
 import {
 	type FolderFingerprint,
 	fingerprintChanges,
@@ -56,7 +57,7 @@ export class TrustedFolderStore {
 			writeFileSync(temporary, JSON.stringify({ version: FILE_VERSION, folders: next }), {
 				mode: 0o600,
 			})
-			renameSync(temporary, this.file)
+			renameResilientSync(temporary, this.file, { cleanup: true })
 		} catch (error) {
 			this.options.onError?.(error, 'write')
 		}

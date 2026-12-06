@@ -24,7 +24,6 @@ import {
 	mkdir,
 	readFile,
 	realpath,
-	rename,
 	rm,
 	stat,
 	unlink,
@@ -68,6 +67,7 @@ import {
 	planUndo,
 } from './undo-plan.js'
 
+import { renameResilient } from '@namzu/sdk'
 import {
 	CHECKPOINT_MAX_BYTES,
 	type WorkspaceSnapshot,
@@ -1433,7 +1433,7 @@ async function writeAtomic(path: string, data: Buffer, mode: number | null): Pro
 		await writeFile(temp, data, mode === null ? undefined : { mode })
 		// The creation mode is narrowed by the umask; the original is not.
 		if (mode !== null) await chmod(temp, mode)
-		await rename(temp, path)
+		await renameResilient(temp, path, { cleanup: true })
 	} catch (err) {
 		await unlink(temp).catch(() => undefined)
 		throw err

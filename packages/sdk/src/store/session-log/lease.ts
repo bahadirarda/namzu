@@ -1,6 +1,7 @@
 import { link, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SessionLeaseDocument } from '../../types/session/records.js'
+import { RENAME_BUDGET_MS } from '../../utils/resilient-rename.js'
 import { durableReplaceFile } from './spill.js'
 
 /**
@@ -232,7 +233,12 @@ export class DiskSessionLeaseStore implements SessionLeaseStore {
 			fence: lease.fence,
 			expiresAt: new Date(lease.expiresAt).toISOString(),
 		}
-		await durableReplaceFile(join(this.sessionDir, 'lease.json'), `${JSON.stringify(view)}\n`)
+		// A courtesy copy for people and tools to read; no decision is made from
+		// it (the fence files are the truth), so a write the machine refuses
+		// right now is skipped and the next renewal writes it again.
+		await durableReplaceFile(join(this.sessionDir, 'lease.json'), `${JSON.stringify(view)}\n`, {
+			budgetMs: RENAME_BUDGET_MS.hot,
+		}).catch(() => undefined)
 	}
 
 	async claim(
@@ -252,6 +258,7 @@ export class DiskSessionLeaseStore implements SessionLeaseStore {
 				await durableReplaceFile(
 					join(this.sessionDir, `lease.${decision.fence}.json`),
 					JSON.stringify(body),
+					{ budgetMs: RENAME_BUDGET_MS.hot },
 				)
 				if ((await this.fence()) !== decision.fence) return null
 				const renewed = { holder: options.holder, fence: decision.fence, expiresAt: body.expiresAt }

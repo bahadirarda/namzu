@@ -54,7 +54,6 @@ import {
 	openSync,
 	readFileSync,
 	readdirSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -63,7 +62,7 @@ import {
 import { platform, tmpdir } from 'node:os'
 import { basename, dirname, join, toNamespacedPath } from 'node:path'
 
-import { createAccountRegistry } from '@namzu/sdk'
+import { createAccountRegistry, renameResilientSync } from '@namzu/sdk'
 
 import { createAccountActivityStore } from '../accounts/activity.js'
 import { namzuHomePath } from '../state/home.js'
@@ -743,7 +742,7 @@ function writeCredentialBodyUnlocked(
 		// Re-check after the write, before the name becomes discoverable.
 		if (!pairedWindowsStore) restrictToOwner(tmp)
 		placing = true
-		renameSync(tmp, path)
+		renameResilientSync(tmp, path, { cleanup: true })
 		return path
 	} catch (err) {
 		if (fd !== undefined) {

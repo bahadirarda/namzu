@@ -8,10 +8,11 @@
  * one a teammate committed.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { temporaryNameFor } from '../../temp-name.js'
 
+import { renameResilientSync } from '@namzu/sdk'
 import { PROJECT_MCP_FILE } from './shared-file.js'
 
 function readTable(path: string): {
@@ -39,7 +40,7 @@ function readTable(path: string): {
 function write(path: string, whole: Record<string, unknown>, table: Record<string, unknown>): void {
 	const temporary = temporaryNameFor(path)
 	writeFileSync(temporary, `${JSON.stringify({ ...whole, mcpServers: table }, null, 2)}\n`)
-	renameSync(temporary, path)
+	renameResilientSync(temporary, path, { cleanup: true })
 }
 
 /** The names `.mcp.json` in `cwd` declares. */

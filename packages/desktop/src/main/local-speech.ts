@@ -1,8 +1,9 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { renameResilient } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import {
 	DEFAULT_LOCAL_SPEECH_SETTINGS,
@@ -165,7 +166,9 @@ export class LocalSpeechService {
 			await mkdir(this.options.directory, { recursive: true, mode: 0o700 })
 			const temporary = join(this.options.directory, `settings-${randomUUID()}.tmp`)
 			await writeFile(temporary, JSON.stringify(settings), { flag: 'wx', mode: 0o600 })
-			await rename(temporary, join(this.options.directory, 'settings.json'))
+			await renameResilient(temporary, join(this.options.directory, 'settings.json'), {
+				cleanup: true,
+			})
 			this.current.settings = settings
 			if (this.current.error === this.preferencesWarning) this.current.error = undefined
 			this.preferencesWarning = undefined

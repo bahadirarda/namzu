@@ -7,12 +7,12 @@ import {
 	readFile,
 	readdir,
 	realpath,
-	rename,
 	rmdir,
 	unlink,
 	writeFile,
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { renameResilient } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { LocalSpeechInstallProgress } from '../shared/local-speech-protocol.js'
 import {
@@ -501,7 +501,7 @@ export async function installLocalSpeech(
 		}
 		const temporary = join(directory, `installation-${randomUUID()}.tmp`)
 		await writeFile(temporary, JSON.stringify(installation), { flag: 'wx', mode: 0o600 })
-		await rename(temporary, join(directory, 'installation.json'))
+		await renameResilient(temporary, join(directory, 'installation.json'), { cleanup: true })
 		return installation
 	} catch (error) {
 		if (error instanceof LocalSpeechInstallShutdownError) throw error
