@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.51
+
+### Patch Changes
+
+- 571af4e: Settings, Plugins no longer repeats the Plugins page. It now shows only the plugin settings, with a Manage plugins button that opens the Plugins page; the list, chips, filter and Add are on that page only. A link or search for Extensions opens the Plugins page on the Extensions chip.
+- 99b445f: The update helper that ships with Desktop learns to prepare a new version in its own folder in the background: unpack, verify every file against a manifest, run the new app's self-check and clean up older versions, without renaming anything that is in use. Nothing changes for a person yet; the app does not call these commands until the new updater lands, and the existing swap update works as before.
+- 93b09e6: Groundwork for updates that run the new version on the next start without installing again: a small launcher program and its rules (one folder per version, a pointer file, a 60-second trial with automatic rollback, cleanup of old versions). The app does not use it yet, so nothing changes when you update or run Desktop.
+- cbe3b91: Updates no longer run an installer. Namzu downloads and unpacks the next version in the background while it runs; Restart to update, or the next start, opens the new version in a second or two, and the previous version stays as the way back if the new one does not start. The first update from this release is still done by the old way (one last install that converts your folder); after it, no installer window appears for updates. Your conversations and settings are not touched.
+
+  A scheduled task on Windows no longer stops working after an update: it starts the launcher, which runs the current version. Closing Namzu normally within seconds of an update is no longer counted as a failed start.
+
 ## 0.8.50
 
 ### Patch Changes
