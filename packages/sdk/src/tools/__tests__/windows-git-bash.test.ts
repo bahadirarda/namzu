@@ -245,6 +245,8 @@ describe('the spawn', () => {
 			env: {
 				GIT_EDITOR: 'true',
 				NAMZU_STARTED_BY_SESSION: '1',
+				PYTHONIOENCODING: 'utf-8:surrogateescape',
+				PYTHONUTF8: '1',
 				NAMZU_SHELL_TAG: expect.stringMatching(/^[0-9a-f-]{36}$/),
 			},
 			detached: false,

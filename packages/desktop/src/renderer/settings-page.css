@@ -1628,3 +1628,13 @@ input.settings-config-number {
 .command-shortcut-aliases {
 	display: block;
 }
+
+/* An update is waiting: a dot at the end of the section's name in the left column. */
+.settings-nav-dot {
+	margin-inline-start: auto;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--primary, #d97757);
+	flex: none;
+}

@@ -5,6 +5,7 @@ import { deflateRawSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ToolResultBlock } from '../../../types/message/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
+import { makePdf } from '../__fixtures__/make-pdf.js'
 import { ReadFileTool } from '../read-file.js'
 import { readOfficeText } from '../read-office.js'
 
@@ -373,9 +374,9 @@ describe('read of a PDF with a text layer', () => {
 		expect(blocks(result).filter((b) => b.type === 'image')).toHaveLength(1)
 	})
 
-	it('still names the install commands when poppler is missing altogether', async () => {
+	it('still names the install commands for a scanned PDF when poppler is missing altogether', async () => {
 		vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'namzu-empty-path-')))
-		const dir = dirWith({ 'doc.pdf': PDF })
+		const dir = dirWith({ 'doc.pdf': makePdf([{}]) })
 		const result = await ReadFileTool.execute({ path: 'doc.pdf', pages: '1' }, makeContext(dir))
 		expect(result.success).toBe(false)
 		expect(result.output).toContain('brew install poppler')

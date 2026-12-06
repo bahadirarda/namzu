@@ -66,6 +66,7 @@ import type {
 import type { ProjectDocument } from './document-preview-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
+	EngineInstallRequest,
 	EngineUpdateAnnouncement,
 	EngineUpdateNotice,
 	EngineUpdateRequest,
@@ -390,8 +391,27 @@ export interface ProjectView {
 	 * `broadFolder` or `riskySettings`, whose token is what `trustFolder` takes.
 	 */
 	pending?: true
+	/**
+	 * A picked folder that has not been trusted yet: the trust dialog opens at once and asks
+	 * `checkFolder(token)` what the folder holds. Only `trustFolder(token)` adds it; `cancelFolderCheck`
+	 * drops it. Nothing in the folder has been run, and no project exists for it.
+	 */
+	trustCheck?: { token: string }
 	/** The picked folder was already one of the projects: it is opened as it is, with no new trust prompt. */
 	alreadyAdded?: true
+}
+/** What the trust dialog learned about a picked folder; the check reads files and runs nothing in the folder. */
+export interface FolderCheckView {
+	/** A drive, home or system folder: the dialog asks for more than a plain trust. */
+	broadFolder?: BroadFolderKind
+	/** What would start by itself in the folder, one line each; empty when nothing does. */
+	found: string[]
+	/** The commands, servers or names behind some of `found`. */
+	details?: { label: string; lines: string[] }[]
+	/** The engine could not list the folder's hooks, so `found` may leave some out. */
+	incomplete?: true
+	/** The check could not run at all; the person decides without its list. */
+	failed?: true
 }
 /** The unread conversations and which change of the set this is; a higher `sequence` is newer. */
 export interface ConversationUnreadView {
@@ -1044,6 +1064,8 @@ export type DesktopEvent = (
 	| { kind: 'show-conversation'; sessionId: string }
 	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
+	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
+	| { kind: 'folder-chosen' }
 	| { kind: 'project-removed'; projectId: string; sessionIds: string[] }
 	/** A stored model list was refreshed and its rows differ; the next read returns the new rows. */
 	| { kind: 'model-catalogue-updated'; engine: string; provider: string }
@@ -1685,6 +1707,10 @@ export interface DesktopApi {
 	pickProjectFolder?(dropped?: File): Promise<ProjectFolderChoice | null>
 	/** Adds a pending picked folder after the in-app trust dialog; `token` came from the pick. */
 	trustFolder?(token: string): Promise<ProjectView>
+	/** What a pending folder holds that would start by itself (`token` is the pick's `trustCheck`); runs while the dialog is open. */
+	checkFolder?(token: string): Promise<FolderCheckView>
+	/** The person closed the trust dialog: stops the check and forgets the folder. */
+	cancelFolderCheck?(token: string): Promise<void>
 	reconnectProject(projectId: string): Promise<ProjectView>
 	restartProject(projectId: string): Promise<ProjectView>
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
@@ -1962,6 +1988,8 @@ export interface DesktopApi {
 	checkEngineUpdates?(): Promise<void>
 	/** Runs the update in a visible terminal tab in the given pane; only ever for a click. */
 	updateEngine?(request: EngineUpdateRequest): Promise<EngineUpdateResult>
+	/** Installs a program that is not on this computer, in the background, with no terminal. */
+	installEngine?(request: EngineInstallRequest): Promise<EngineUpdateResult>
 	/** Versions found since the person was last told, each returned once across all windows. */
 	claimEngineUpdateAnnouncements?(): Promise<EngineUpdateAnnouncement[]>
 	onEngineUpdates?(listener: (state: EngineUpdatesState) => void): () => void

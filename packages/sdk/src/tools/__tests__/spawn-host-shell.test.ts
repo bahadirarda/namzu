@@ -97,6 +97,8 @@ describe('spawnHostShell', () => {
 					A: '1',
 					ComSpec: 'C:\\Windows\\System32\\cmd.exe',
 					NAMZU_STARTED_BY_SESSION: '1',
+					PYTHONIOENCODING: 'utf-8:surrogateescape',
+					PYTHONUTF8: '1',
 					NAMZU_HOST_COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
 					NAMZU_HOST_COMMAND: 'echo hi > bg-demo.txt',
 				},
@@ -156,6 +158,8 @@ describe('spawnHostShell', () => {
 			env: {
 				KEEP: '1',
 				NAMZU_STARTED_BY_SESSION: '1',
+				PYTHONIOENCODING: 'utf-8:surrogateescape',
+				PYTHONUTF8: '1',
 				NAMZU_SHELL_TAG: expect.stringMatching(/^[0-9a-f-]{36}$/),
 			},
 			detached: true,
@@ -175,7 +179,12 @@ describe('spawnHostShell', () => {
 		})
 		expect(spawnImpl).toHaveBeenCalledWith('/usr/bin/bash', ['-c', 'ls'], {
 			cwd: '/w',
-			env: { KEEP: '1', NAMZU_STARTED_BY_SESSION: '1' },
+			env: {
+				KEEP: '1',
+				NAMZU_STARTED_BY_SESSION: '1',
+				PYTHONIOENCODING: 'utf-8:surrogateescape',
+				PYTHONUTF8: '1',
+			},
 			detached: true,
 			windowsHide: true,
 			stdio: ['ignore', 'pipe', 'pipe'],

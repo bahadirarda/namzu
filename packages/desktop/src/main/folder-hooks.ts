@@ -20,7 +20,11 @@ import type { ComputerCliCommand, ComputerCliLease } from './pal-computer-cli.js
  */
 
 /** Asks the engine about one folder; nothing when the engine cannot answer. */
-export type FolderHooksReader = (folder: string) => Promise<HooksReport | undefined>
+/** `signal` ends the question early: the process that answers it is stopped. */
+export type FolderHooksReader = (
+	folder: string,
+	signal?: AbortSignal,
+) => Promise<HooksReport | undefined>
 
 type Spawn = (program: string, args: string[], options: SpawnOptions) => ChildProcess
 
@@ -34,8 +38,16 @@ export function createFolderHooksReader(
 ): FolderHooksReader {
 	const spawnProcess = options.spawnProcess ?? spawn
 	const timeoutMs = options.timeoutMs ?? FOLDER_HOOKS_TIMEOUT_MS
-	const run = (held: ComputerCliCommand, folder: string): Promise<HooksReport | undefined> =>
+	const run = (
+		held: ComputerCliCommand,
+		folder: string,
+		signal?: AbortSignal,
+	): Promise<HooksReport | undefined> =>
 		new Promise((done) => {
+			if (signal?.aborted) {
+				done(undefined)
+				return
+			}
 			let child: ChildProcess
 			try {
 				child = spawnProcess(held.program, [...held.prefix, 'hooks', `--cwd=${folder}`, '--json'], {
@@ -54,6 +66,7 @@ export function createFolderHooksReader(
 				if (settled) return
 				settled = true
 				if (timer) clearTimeout(timer)
+				signal?.removeEventListener('abort', onAbort)
 				if (stop) {
 					try {
 						child.kill()
@@ -63,6 +76,8 @@ export function createFolderHooksReader(
 				}
 				done(value)
 			}
+			const onAbort = () => finish(undefined, true)
+			signal?.addEventListener('abort', onAbort, { once: true })
 			child.stdout?.setEncoding?.('utf8')
 			child.stdout?.on('data', (chunk: string | Buffer) => {
 				text += String(chunk)
@@ -76,11 +91,11 @@ export function createFolderHooksReader(
 			)
 		})
 	if (typeof command === 'function') {
-		return async (folder) => {
+		return async (folder, signal) => {
 			let held: ComputerCliLease | undefined
 			try {
 				held = await command()
-				return await run(held, folder)
+				return await run(held, folder, signal)
 			} catch {
 				return undefined
 			} finally {
@@ -88,7 +103,7 @@ export function createFolderHooksReader(
 			}
 		}
 	}
-	return (folder) => run(command, folder)
+	return (folder, signal) => run(command, folder, signal)
 }
 
 /** The answer is one JSON value; anything printed around it is ignored. */
@@ -209,10 +224,11 @@ export interface FolderFindings {
 export async function inspectFolderWithHooks(
 	folder: string,
 	read: FolderHooksReader,
+	signal?: AbortSignal,
 ): Promise<FolderFindings> {
 	const [own, report] = await Promise.all([
 		inspectAutoRunSettings(folder),
-		read(folder).catch(() => undefined),
+		read(folder, signal).catch(() => undefined),
 	])
 	if (!report) return { found: own, incomplete: true }
 	return {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createTempDir } from '../../utils/temp.js'
 import { readBoundedFile } from './bounded-file-read.js'
 import { screenshotTargetSize } from './computer-use-image.js'
+import { pdfText } from './pdf-text.js'
 import { describeRaster } from './view-image.js'
 
 /**
@@ -139,8 +140,10 @@ const PDF_TEXT_MAX_CHARS = 100_000
 const PDF_TEXT_TIMEOUT_MS = 10_000
 
 /**
- * The text layer of pages `first` to `last`, one string per page, or null when
- * `pdftotext` is not installed or fails (the page pictures are still returned).
+ * The text layer of pages `first` to `last`, one string per page. It is read in
+ * JavaScript, so nothing needs to be installed; `pdftotext` answers only when
+ * that road fails on the file. Null when neither can read it (the page pictures
+ * are still returned).
  */
 async function pdfTextLayer(
 	bytes: Buffer,
@@ -148,6 +151,8 @@ async function pdfTextLayer(
 	last: number | undefined,
 	signal: AbortSignal,
 ): Promise<string[] | null> {
+	const js = await pdfText(bytes, first, last ?? Number.POSITIVE_INFINITY, signal)
+	if (js.ok) return [...js.read.pages]
 	const args = ['-q', '-layout', '-f', String(first)]
 	if (last !== undefined && Number.isFinite(last)) args.push('-l', String(last))
 	args.push('-', '-')
@@ -160,14 +165,22 @@ async function pdfTextLayer(
 }
 
 /** The text layer as the block the model reads before the page pictures. */
-function describeTextLayer(pages: readonly string[], firstShown: number): string {
+function describeTextLayer(
+	pages: readonly string[],
+	firstShown: number,
+	withImages = true,
+): string {
 	const filled = pages
 		.map((text, index) => ({ page: firstShown + index, text: text.replace(/\s+$/g, '') }))
 		.filter((entry) => entry.text.trim() !== '')
 	if (filled.length === 0)
 		return 'No text layer: this PDF is scanned or image-only, so the page images are the content.'
 	let remaining = PDF_TEXT_MAX_CHARS
-	const out: string[] = ['Text layer of these pages (the page images follow):']
+	const out: string[] = [
+		withImages
+			? 'Text layer of these pages (the page images follow):'
+			: 'Text layer of these pages:',
+	]
 	for (const entry of filled) {
 		if (remaining <= 0) {
 			out.push(`[Text cut at ${PDF_TEXT_MAX_CHARS} characters; read fewer pages for the rest.]`)
@@ -179,12 +192,14 @@ function describeTextLayer(pages: readonly string[], firstShown: number): string
 	}
 	if (filled.length < pages.length)
 		out.push(
-			`[${pages.length - filled.length} of ${pages.length} pages have no text layer; see their images.]`,
+			withImages
+				? `[${pages.length - filled.length} of ${pages.length} pages have no text layer; see their images.]`
+				: `[${pages.length - filled.length} of ${pages.length} pages have no text layer.]`,
 		)
 	return out.join('\n')
 }
 
-/** The page count, or null when it cannot be read (no pdfinfo, damaged file). */
+/** The page count by `pdfinfo`, or null when it cannot be read (no pdfinfo, damaged file). */
 async function pdfPageCount(bytes: Buffer, signal: AbortSignal): Promise<number | null> {
 	const result = await run('pdfinfo', ['-'], bytes, signal, PDF_INFO_TIMEOUT_MS)
 	if (result.code !== 0) return null
@@ -192,11 +207,54 @@ async function pdfPageCount(bytes: Buffer, signal: AbortSignal): Promise<number 
 	return match ? Number(match[1]) : null
 }
 
+const PDF_PASSWORD = 'PDF is password-protected. Please provide an unprotected version.'
+const PDF_DAMAGED = 'PDF file is corrupted or invalid.'
+
+function outsideDocument(total: number): string {
+	return `The pages requested are outside the document (the PDF has ${total} ${total === 1 ? 'page' : 'pages'}). Use a range within 1-${total}, at most ${PDF_MAX_PAGES_PER_READ} pages per request (for example pages: "1-${Math.min(total, PDF_MAX_PAGES_PER_READ)}").`
+}
+
+/**
+ * No renderer on this computer: the text layer alone, with one sentence on what
+ * is missing. A PDF with no text layer cannot be read this way and says so.
+ */
+async function textOnly(
+	bytes: Buffer,
+	first: number,
+	last: number | undefined,
+	total: number | null,
+	label: string,
+	signal: AbortSignal,
+): Promise<MediaRead> {
+	const layer = await pdfTextLayer(bytes, first, last, signal)
+	if (!layer || layer.every((page) => page.trim() === '')) {
+		return {
+			ok: false,
+			message: `No text layer: this PDF is scanned or image-only. ${PDF_TOOLS_MISSING}`,
+		}
+	}
+	const lastShown = first + layer.length - 1
+	const more =
+		total !== null && lastShown < total
+			? ` This PDF has ${total} pages; these are pages ${first}-${lastShown}. Use the pages parameter to read other pages (e.g., pages: "${lastShown + 1}-${Math.min(lastShown + layer.length, total)}").`
+			: ''
+	return {
+		ok: true,
+		parts: [
+			{
+				type: 'text',
+				text: `PDF text extracted: ${layer.length} ${layer.length === 1 ? 'page' : 'pages'} from ${label} (${formatSize(bytes.length)}). Page pictures are not available on this computer (pdftoppm is not installed), so this is the text layer only; charts and scans are not in it.${more}`,
+			},
+			{ type: 'text', text: describeTextLayer(layer, first, false) },
+		],
+		facts: { pages: layer.length, ...(total !== null ? { totalPages: total } : {}) },
+	}
+}
+
 function pdfFailure(stderr: string): string {
-	if (/password/i.test(stderr))
-		return 'PDF is password-protected. Please provide an unprotected version.'
+	if (/password/i.test(stderr)) return PDF_PASSWORD
 	if (/damaged|corrupt|invalid|Couldn't (?:find trailer dictionary|read xref table)/i.test(stderr))
-		return 'PDF file is corrupted or invalid.'
+		return PDF_DAMAGED
 	const first = stderr.split(/\r?\n/).find((line) => line.trim() !== '')
 	return `Could not render PDF${first ? `: ${first.trim()}` : '.'}`
 }
@@ -207,12 +265,15 @@ async function renderPages(
 	last: number | undefined,
 	directory: string,
 	signal: AbortSignal,
-): Promise<{ ok: true; names: string[] } | { ok: false; message: string; pageCount?: number }> {
+): Promise<
+	| { ok: true; names: string[] }
+	| { ok: false; message: string; pageCount?: number; missing?: boolean }
+> {
 	const args = ['-jpeg', '-r', RENDER_DPI, '-scale-to', '4096', '-f', String(first)]
 	if (last !== undefined && Number.isFinite(last)) args.push('-l', String(last))
 	args.push('-', join(directory, 'page'))
 	const result = await run('pdftoppm', args, bytes, signal, PDF_TOOL_TIMEOUT_MS)
-	if (result.missing) return { ok: false, message: PDF_TOOLS_MISSING }
+	if (result.missing) return { ok: false, message: PDF_TOOLS_MISSING, missing: true }
 	if (result.timedOut)
 		return { ok: false, message: 'Rendering the PDF took too long and was stopped.' }
 	if (result.code !== 0) {
@@ -224,11 +285,7 @@ async function renderPages(
 					ok: false,
 					message: 'PDF reports 0 pages (empty page tree). The PDF may be invalid.',
 				}
-			return {
-				ok: false,
-				pageCount: total,
-				message: `The pages requested are outside the document (the PDF has ${total} ${total === 1 ? 'page' : 'pages'}). Use a range within 1-${total}, at most ${PDF_MAX_PAGES_PER_READ} pages per request (for example pages: "1-${Math.min(total, PDF_MAX_PAGES_PER_READ)}").`,
-			}
+			return { ok: false, pageCount: total, message: outsideDocument(total) }
 		}
 		return { ok: false, message: pdfFailure(result.stderr) }
 	}
@@ -287,15 +344,22 @@ export async function readPdfPages(
 		return { ok: false, message: 'PDF exceeds the 100 MiB input limit.' }
 	let first = 1
 	let last: number | undefined
-	let total: number | null = null
 	if (pagesArgument !== undefined) {
 		const checked = checkPageRange(pagesArgument)
 		if (!checked.ok) return { ok: false, message: checked.message }
 		first = checked.first
 		last = checked.last
-		total = await pdfPageCount(bytes, signal)
-	} else {
-		total = await pdfPageCount(bytes, signal)
+	}
+	// The count comes from the file itself; `pdfinfo` answers only when that fails.
+	const counted = await pdfText(bytes, 1, 0, signal)
+	if (!counted.ok && counted.reason === 'password') return { ok: false, message: PDF_PASSWORD }
+	const damaged = !counted.ok && counted.reason === 'invalid'
+	const total: number | null = counted.ok
+		? counted.read.totalPages
+		: await pdfPageCount(bytes, signal)
+	if (total === 0)
+		return { ok: false, message: 'PDF reports 0 pages (empty page tree). The PDF may be invalid.' }
+	if (pagesArgument === undefined) {
 		if (total !== null && total > PDF_WHOLE_READ_MAX_PAGES) {
 			return {
 				ok: false,
@@ -303,10 +367,16 @@ export async function readPdfPages(
 			}
 		}
 		last = total === null ? PDF_WHOLE_READ_MAX_PAGES : total
+	} else if (counted.ok && total !== null && first > total) {
+		return { ok: false, message: outsideDocument(total) }
 	}
 	const directory = await createTempDir('pdf-')
 	try {
 		const rendered = await renderPages(bytes, first, last, directory, signal)
+		if (!rendered.ok && rendered.missing) {
+			if (damaged) return { ok: false, message: PDF_DAMAGED }
+			return textOnly(bytes, first, last, total, label, signal)
+		}
 		if (!rendered.ok) return { ok: false, message: rendered.message }
 		const parts: MediaPart[] = []
 		let encodedBytes = 0

@@ -281,6 +281,8 @@ const api: DesktopApi = {
 	pickProjectFolder: (dropped) =>
 		invoke('pickProjectFolder', dropped ? webUtils.getPathForFile(dropped) : undefined),
 	trustFolder: (token) => invoke('trustFolder', token),
+	checkFolder: (token) => invoke('checkFolder', token),
+	cancelFolderCheck: (token) => invoke('cancelFolderCheck', token),
 	reconnectProject: (id) => invoke('reconnectProject', id),
 	restartProject: (id) => invoke('restartProject', id),
 	trustProject: (id, token) => invoke('trustProject', id, token),
@@ -453,6 +455,7 @@ const api: DesktopApi = {
 	engineUpdates: () => invoke('engineUpdates'),
 	checkEngineUpdates: () => invoke('checkEngineUpdates'),
 	updateEngine: (request) => invoke('updateEngine', request),
+	installEngine: (request) => invoke('installEngine', request),
 	claimEngineUpdateAnnouncements: () => invoke('claimEngineUpdateAnnouncements'),
 	onEngineUpdates: (listener) => {
 		const handler = (_event: unknown, state: EngineUpdatesState) => listener(state)

@@ -1,5 +1,15 @@
 # Changelog
 
+## 78.5.0
+
+### Minor Changes
+
+- 86aee5e: `read` on a PDF no longer needs poppler for text. The page count and the text of the pages are now read in JavaScript with `pdfjs-dist` (a new dependency; it needs Node 22.13 or later and is loaded only when a PDF is read, so older Node still loads the kernel and falls back to `pdfinfo` and `pdftotext` when they exist). A computer with no PDF tool now gets the text of the requested pages, with table rows kept on one line, and one sentence saying page pictures are not available; a scanned PDF with no text layer still asks for `pdftoppm`. Nothing to change for callers; pictures of pages are returned exactly as before when `pdftoppm` is present.
+
+### Patch Changes
+
+- 59b65bd: On Windows, command output that is not UTF-8 is now read in the system's ANSI code page when that reads cleaner than the console's OEM page, so text from programs such as the Store Python stub keeps letters like the Turkish dotless i. Commands also run with `PYTHONIOENCODING=utf-8:surrogateescape` and `PYTHONUTF8=1` when you have not set them; set either yourself to keep your value. PowerShell output is switched to UTF-8 only in full language mode.
+
 ## 78.4.1
 
 ### Patch Changes

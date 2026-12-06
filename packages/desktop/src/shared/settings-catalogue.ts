@@ -1336,6 +1336,10 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		appliesWhen: 'now',
 		keywords: [
 			'Namzu Desktop version',
+			'update',
+			'updates',
+			'güncelle',
+			'güncelleme',
 			'version',
 			'upgrade',
 			'download',
@@ -1429,7 +1433,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		description: 'Versions of the app and its command line.',
 		control: panel,
 		appliesWhen: 'now',
-		keywords: ['version', 'cli', 'sdk', 'build'],
+		keywords: ['version', 'update', 'check for updates', 'güncelle', 'cli', 'sdk', 'build'],
 	},
 	{
 		id: 'folders',

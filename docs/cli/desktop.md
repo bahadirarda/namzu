@@ -332,6 +332,8 @@ so `scripts/installer-after-pack.cjs` copies the CLI's after packing. The result
 
 ### App updates
 
+Settings ▸ **Desktop app** opens with an **Updates** heading: the version, the state in words (up to date, "Downloading the update (n%)", "Namzu x is ready. Restart to update.", "Couldn't reach the update feed.") and a **Check for updates** button, with **Download update** or **Restart to update** when the state calls for it. **About** shows the same state and buttons under its versions. A waiting update (available or ready) puts a small dot on the Settings button and on **Desktop app** in the Settings list. The old `updates` section opens that heading, and searching "update", "güncelle" or "version" finds it. **Download updates automatically** stays on by default.
+
 `electron-updater` leaves the installer it downloaded in `%LOCALAPPDATA%\namzu-updater\pending` after the
 update is installed, about 500 MB for each. When a check finds nothing newer (`onUpToDate`),
 `clearInstalledPending` (`src/main/updater-cache.ts`) removes the pending installer, and its
@@ -343,7 +345,7 @@ file formats are unchanged. A removal is recorded as `update_cache_cleared` with
 The installed app updates itself with `electron-updater` (`src/main/updater.ts`), driven
 by a state machine of `disabled | idle | checking | available | downloading | ready | installing | error`.
 It downloads on its own unless **Download updates automatically** is off in Settings (then a
-found update is `available`: the update button (in the sidebar foot, or in the rail while the sidebar is collapsed) offers **Download**, and nothing is
+found update is `available`: the dot on the Settings gear (in the sidebar foot, or in the rail while the sidebar is collapsed; the gear then opens Settings ▸ Updates) leads to **Download**, and nothing is
 fetched until it is pressed; turning the setting back on takes an offered update at once),
 never installs on quit (`autoInstallOnAppQuit` is off) and never
 downgrades. The first check is 30 seconds after launch and then every four hours; a failed
@@ -511,9 +513,10 @@ silent install on quit, next start is the new version), `swap-locked`, `swap-mis
 full). Each writes how many seconds the stage run, the staged swap and the full install took to
 `smoke.log`; no time is promised anywhere in the app until those are measured on a real run.
 
-When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
-the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
-"Update ready — restart to install"; one polite announcement when it first appears).
+When an update is ready a small accent dot appears on the Settings gear in the foot of the open sidebar (and on
+the gear in the rail while the sidebar is collapsed; the gear's name and tooltip carry "Update ready — restart to
+install", and one polite announcement is made when it first appears). The gear is the only button in the foot; a
+click on it while a dot shows opens Settings ▸ Updates, where the update is installed.
 Clicking it brings the banner back; a found update that was not downloaded opens a dialog with **Download** and **Later**; while installing the dialog reads
 "Installing update / Namzu will restart when installation finishes." with a bar that is
 indeterminate ("Preparing…", then "Installing…") because the installer reports no progress,
@@ -855,7 +858,7 @@ they restart, and the row says so.
 **Where it shows.** Settings ▸ Updates lists the three programs under the app's own row (name,
 `installed → latest`, how it was installed as a muted note, "The update runs in a terminal tab you can watch."
 (the command itself is never shown), and
-**Update**, **Updating…**, **Up to date** or **Check failed**). The download button (in the sidebar foot, or in the rail while the sidebar is collapsed) appears
+**Update**, **Updating…**, **Up to date** or **Check failed**). The dot on the Settings gear (in the sidebar foot, or in the rail while the sidebar is collapsed) appears
 when any program is behind, labelled "Updates available. Open Settings to update" followed by the names of the programs
 that are behind, and opening Settings ▸ Updates; the app's own *ready* state keeps priority over it.
 The engine view of the model popup adds "Update available (0.162.0)" under an engine that is behind
@@ -1348,6 +1351,37 @@ focused, as soon as the composer is enabled; chats and Pal workspaces keep
 balanced (`text-wrap: balance`), so a long project name never leaves one word alone on a line. File lists in the project (the Files panel) sort names in the app's language: Turkish names
 order ç, ğ, ı, ö, ş, ü after c, g, h, o, s, u, and "ışık" and "isik" stay two names.
 A project leaves Namzu through [Removing a project](#removing-a-project).
+
+## Folder trust dialog
+
+A folder chosen with **Open folder**, **Use existing folder**, **Find the folder** or the new-project
+screen's folder field asks "Trust this folder?" the moment the chooser returns, unless the engine already
+trusts it (the folder or a folder above it is in `trust.json`) or it is already one of the projects.
+Nothing is opened, started or run in the folder before the person answers, and no project row exists for
+it. The dialog shows the path, one plain sentence ("Namzu and the AI tool you chose can read, write or run
+files in this folder. Continue only if you trust it."), a link to this section, **Cancel** and **Trust this
+folder**.
+
+While the dialog is open, main reads what the folder would start by itself, with the same reading the
+dialog always had: the engine's own `namzu hooks --cwd <folder> --json` (a short process that reads files
+as text and runs no hook, server or plugin) together with the dialog's parser of the folder's settings
+files. The dialog says "Checking this folder…" and **Trust this folder** stays off until the answer comes.
+Then it either says "Nothing in this folder starts programs by itself." or lists what would run, with the
+same words and **Details** as before; a drive, home or system folder shows the broad-folder warning
+instead and is not read for hooks. When the engine cannot list the hooks the list says it may be
+incomplete; when the check itself fails the dialog says so and **Trust this folder** stays possible, so the
+decision is the person's with the warning in front of them. **Cancel** (or Escape) stops the check, ends
+the short process, forgets the folder and leaves no project and nothing written in the folder. The
+IPC calls are `checkFolder(token)` and `cancelFolderCheck(token)`; the token is the one-time proof main
+issued with the pick (`trustCheck`), bound to the window and the folder's real path, spent by
+`trustFolder`.
+
+After **Trust this folder** the project row appears at once and the engine starts behind it, as for a
+project Namzu makes itself; a failed start leaves the row in its error state with **Try again**. The
+screen shows its busy state only after the chooser returns a folder (the `folder-chosen` event), never
+while the chooser is opening. `folder_picked_ready` is logged with `operation` `folder.<kind>.dialog`
+(milliseconds from the answer until the dialog had its folder) and `folder.<kind>.row` (from the trust
+click until the project row was shown).
 
 ## A project whose folder is gone
 
@@ -2719,8 +2753,9 @@ The window is two flat regions divided by one 1px line: the sidebar and the conv
 rounded corner or a shadow, and the frame uses at most two fills (the sidebar side, which includes the
 rail and the menu row, and the conversation). The icon rail is the collapsed sidebar: while the sidebar
 is open the rail is not drawn and its controls are the foot of the sidebar, a row at the bottom with
-Settings (same name, same tooltip with its shortcut) and, when there is something to install, the update
-button with its badge and its announcement. Home is not repeated there, because it leads to the same
+only the Settings gear (same tooltip with its shortcut) and, when there is something to install, a small dot on it
+with the announcement. Plugins is a row under Scheduled in the sidebar's top rows (an icon in the collapsed rail's
+upper stack), not a foot button. Home is not repeated there, because it leads to the same
 screen as the New conversation row; on the Settings and Customize pages, whose own sidebars have no such
 row, the foot also carries Home, so the way back is never lost. While the sidebar is collapsed
 (by the header's panel control, Ctrl/Cmd+B, a narrow window, or the Changes pane at 1280 px and
@@ -2846,12 +2881,16 @@ there. The engine chip, also in the model list's heading, opens a third view of 
 popup ("Choose an engine", Back returns to Effort or Models). Its rows show the engine mark,
 a check on the current one and, on a started conversation, "Opens in a new tab" for every other
 engine. An engine that is not on the computer is not a dead end: its row reads "Not installed" with
-**How to install**, and opening it shows what to run for the system in use (Codex CLI:
-`npm install -g @openai/codex`; the second external engine: its own installer, a shell command or,
-on Windows, a PowerShell one, and its npm package as the other way), each with **Copy**, and **Check again**, which reads the engines again so a program installed
-since turns into a choice without restarting the app ("Still not found." otherwise). Settings ▸
-Updates shows the same commands and a **Check again** for a program that is missing, and says "Not
-installed" once. An engine that is installed but signed out fails with its own error (Codex: "Codex
+**How to install**, and opening it shows an **Install** button (the same background install as Settings, with "Installing…" and a plain result or **Try again**; no command is printed) and **Check again**, which reads the engines again so a program installed
+since turns into a choice without restarting the app ("Still not found." otherwise). The command is only behind **Install another way**. Settings ▸
+Updates shows an **Install** button and a **Check again** for a program that is missing, and says
+"Not installed" once. **Install** runs in the background with no terminal and no command on screen:
+npm installs the program with the Node that goes with it first on the path (the machine's, or the
+app's own), the row reads "Installing…", then the version ("Codex CLI installed — version 0.200.0")
+or a plain reason (the account cannot write to npm's folder, the download did not go through, Node
+and npm are missing) with **Try again**. The command is only behind **Install another way**, a
+dialog whose command is behind **Show the command**. Namzu's own command line is never offered
+here. An engine that is installed but signed out fails with its own error (Codex: "Codex
 needs you to sign in with its own account."); the banner then adds "Choose Sign in to sign in to Codex" with **Sign in** (a terminal tab in the project already
 running the engine's own sign-in, `codex login` for Codex, the program itself for the second engine, which asks on its first run;
 the person only follows its prompts and sees no command) and **Retry setup**, and the model trigger
@@ -6705,14 +6744,15 @@ The app used to read every file of the installed engine (about 5,000 files, 150 
 - **Saved messages first.** The last messages of the conversation in front are kept in `transcript-snapshot.json` (up to 30 messages of up to 6,000 characters, readable by your account only). A restored conversation shows them as "Saved messages" with the composer reading "Connecting…" until the engine has answered; the engine's own history replaces them.
 - **The last provider list.** The providers and models the engine last answered with are kept in `provider-snapshot.json` (ids, labels, default models; never a key or token) and shown at once. Nothing is sent from that list: a send waits for the live answer. A provider the live answer no longer has is named, with the engine's reason when it gives one (for example that the sign-in on this computer has expired), instead of vanishing.
 - **Later work waits.** The engine feed check, the idle watch of the Pal computer, the full hash and the second engine connection (the scheduler host) start after the conversation list arrives, or after 8 seconds if it never does.
+- **Folder choosers.** Every folder chooser (Open folder, Use existing folder, Find the folder, the settings, skill and plugin folder rows) is the Windows shell's own folder dialog, parented to the window, called with nothing awaited before it. It starts in the folder the person chose last, else Documents; the start folder is a plain string and is never checked on disk first. After the choice the folder's real path and the broad-folder list are resolved on the thread pool, not on the main thread, and the extra-folder check looks at every path at once. The log tells the real times: `folder_picker_opened` (`beforeDialogMs` from the request to the dialog call, `dialogMs` until the person answered, `count` 1 chosen or 0 cancelled, `operation` `folder.project`, `folder.new-project`, `folder.locate` or `folder.other`) and `folder_picked_ready` (`readyMs` from the answer until the folder was ready; with `.dialog` or `.row` on the `operation`, until the [trust dialog](#folder-trust-dialog) had its folder or until the project row was shown).
 - **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
 
 
 ## Dropping files anywhere in the window
 
-Files dragged over any part of the window (the transcript, the side panel, the sidebar) are taken wherever they are let go (`renderer/window-drop.ts`, `renderer/window-drop-overlay.tsx`). While a drag that carries files is over the window, the content behind it is blurred and dimmed, a thin rounded frame in the accent colour runs round the window, and a pill that reads "Drop files here" follows the pointer. A drag of text or a link shows nothing. The overlay goes away when the drag leaves the window, ends or Escape is pressed, and the window never opens the dropped file in its own place.
+Files dragged over any part of the window (the transcript, the side panel, the sidebar) are taken wherever they are let go (`renderer/window-drop.ts`, `renderer/window-drop-overlay.tsx`). While a drag that carries files is over the window, the conversation area (the transcript and the message box, `.chat-stage`) is blurred and dimmed with a thin rounded frame in the accent colour, and its middle says what a drop does: "Drop to attach", or "Drop 3 files to attach" when the engine says how many files the drag carries. The sidebar, the tab strip and the side panes stay sharp. Without a conversation there is nothing to blur; the same words sit in the middle of the window. The pointer's place is not state, so moving over the window redraws nothing. A part of the window that takes drops itself (the new-project folder box, the plugin drop zones) calls `preventDefault`, and the window leaves that drop to it. A drag of text or a link shows nothing. The overlay goes away when the drag leaves the window, ends or Escape is pressed, and the window never opens the dropped file in its own place.
 
-The files go to the open conversation's message box through the same path as the file picker, so each file is added or gets its own note. When files cannot be attached (no conversation open, Namzu not connected, a message still being sent, an engine that takes no attachments) the pill says why while the drag is over the window, and a drop says the same sentence once and attaches nothing. A drop that arrives while an earlier one is still being prepared (a large picture being scaled) waits its turn and is added after it; it is no longer ignored.
+The files go to the open conversation's message box (or the New conversation screen's draft) through the same path as the file picker, so each file is added or gets its own note, and a file that is left out never holds back the others. Only a real reason refuses a drop: no conversation open, or an engine that takes no attachments; the middle of the overlay says it while the drag is over the window and a drop says the same sentence once and attaches nothing. A conversation that is still opening, connecting or sending a message is not a reason: the files wait in the message box and are added the moment it is ready, and if it is not ready within ten seconds one line says the files were not added. A drop that arrives while an earlier one is still being prepared (a large picture being scaled) waits its turn and is added after it. Nothing reads a dropped file whole on the page's thread more than one at a time; a picture is re-encoded on an offscreen canvas, the control-character scan of an attached file is a plain loop, and the drafts file is written shortly after an add (one write for a burst) instead of before the answer. The diagnostic log records `ui_stalled` (with `durationMs`, and `operation` naming the call or `eventLoop`) when the main process was held for 250 ms or more.
 
 In the message box, attached pictures show as a row of 118 px rounded square thumbnails above the input. The row scrolls sideways with a thin scrollbar and fades at the edge that has more; other files stay compact chips in the same row. A thumbnail's remove button shows on hover and on keyboard focus.
 

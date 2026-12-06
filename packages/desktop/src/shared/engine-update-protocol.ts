@@ -47,6 +47,8 @@ export interface EngineUpdateItem {
 	error?: string
 	/** The terminal tab showing a running update. */
 	tabId?: string
+	/** The running operation is a first install of a missing program, not an update. */
+	installing?: boolean
 	/** True for the bundled Namzu command line, which has no program of its own to update. */
 	bundled?: boolean
 	/** Updated since this app started: open conversations keep the old version until they restart. */
@@ -105,6 +107,27 @@ export interface EngineUpdateRequest {
 	groupId: string
 	/** The project whose folder the terminal starts in; main picks one when absent or unusable. */
 	projectId?: string
+}
+
+/** What a window sends to install a missing program. The command is chosen by main, never by the window. */
+export interface EngineInstallRequest {
+	engine: Exclude<EngineUpdateId, 'namzu-cli'>
+}
+
+export const ENGINE_INSTALL_IDS: readonly EngineInstallRequest['engine'][] = [
+	'codex-cli',
+	'claude-code',
+]
+
+export function readEngineInstallRequest(value: unknown): EngineInstallRequest {
+	if (!value || typeof value !== 'object' || Array.isArray(value))
+		throw new Error('Invalid install request.')
+	const input = value as Record<string, unknown>
+	for (const key of Object.keys(input))
+		if (key !== 'engine') throw new Error(`Unexpected install field: ${key}.`)
+	if (!ENGINE_INSTALL_IDS.includes(input.engine as EngineInstallRequest['engine']))
+		throw new Error('Unknown program to install.')
+	return { engine: input.engine as EngineInstallRequest['engine'] }
 }
 
 export type EngineUpdateResult =

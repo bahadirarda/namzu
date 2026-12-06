@@ -348,6 +348,26 @@ describe('asking the engine as a short process', () => {
 		expect(fake.child.kill).toHaveBeenCalled()
 	})
 
+	it('stops the process when the question is abandoned, and never starts one already abandoned', async () => {
+		const fake = fakeSpawn()
+		const stop = new AbortController()
+		const pending = createFolderHooksReader(command, { spawnProcess: fake.spawnProcess })(
+			'/w',
+			stop.signal,
+		)
+		stop.abort()
+		expect(await pending).toBeUndefined()
+		expect(fake.child.kill).toHaveBeenCalled()
+		const late = fakeSpawn()
+		expect(
+			await createFolderHooksReader(command, { spawnProcess: late.spawnProcess })(
+				'/w',
+				stop.signal,
+			),
+		).toBeUndefined()
+		expect(late.calls).toEqual([])
+	})
+
 	it('gives back the engine it borrowed, whatever happened', async () => {
 		const release = vi.fn()
 		const fake = fakeSpawn()

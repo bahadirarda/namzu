@@ -4,6 +4,7 @@ import { ChevronDown, ChevronLeft } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { HarnessView } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
+import { EngineInstallDetails } from './engine-install-details.js'
 import { type ExternalEngine, engineSetup, setupPlatform } from './engine-setup.js'
 import { engineUpdateNote } from './engine-updates-model.js'
 import { CheckIcon, ProviderIcons } from './icons.js'
@@ -85,7 +86,11 @@ export function CopyableCommand({ command, label }: { command: string; label: st
 	)
 }
 
-/** What to do about an engine that is not on this computer: the commands, and a way to look again. */
+/**
+ * What to do about an engine that is not on this computer: an Install button that sets it up in the
+ * background, with its progress and result, and a way to look again. The command is only behind
+ * "Install another way".
+ */
 export function EngineInstallHelp({
 	engine,
 	platform,
@@ -97,27 +102,51 @@ export function EngineInstallHelp({
 	onRecheck?: () => Promise<void>
 }) {
 	const setup = engineSetup(engine, platform)
+	const engines = useEngineUpdates()
+	const installing = engines?.state.items.some((item) => item.id === engine && item.installing)
 	const [state, setState] = useState<'idle' | 'checking' | 'missing'>('idle')
+	const [started, setStarted] = useState(false)
+	const [refusal, setRefusal] = useState<string>()
 	const root = useRef<HTMLDivElement>(null)
 	// The steps open at the foot of a scrolling list: bring them, Check again included, into view.
 	useEffect(() => {
 		root.current?.scrollIntoView?.({ block: 'nearest' })
 	}, [])
+	const busy = started || Boolean(installing)
 	return (
 		<div className="engine-install-help" ref={root}>
 			<p>
-				{setup.name} is not installed on this computer. Install it with one of these, then check
-				again.
+				{setup.name} is not installed on this computer.
+				{engines ? ' Choose Install and Namzu sets it up for you.' : ''}
 			</p>
-			{setup.install.map((item) => (
-				<CopyableCommand key={item.command} command={item.command} label={item.label} />
-			))}
-			{onRecheck && (
-				<div className="engine-install-actions">
+			<div className="engine-install-actions">
+				{engines && (
+					<Button
+						size="xs"
+						disabled={busy}
+						aria-busy={busy || undefined}
+						aria-label={`Install ${setup.name}`}
+						onClick={() => {
+							setRefusal(undefined)
+							setStarted(true)
+							void engines
+								.install(engine)
+								.then((result) => {
+									if (!result.ok) setRefusal(result.reason)
+									else void onRecheck?.()
+								})
+								.catch(() => undefined)
+								.finally(() => setStarted(false))
+						}}
+					>
+						{busy ? 'Installing…' : refusal ? 'Try again' : 'Install'}
+					</Button>
+				)}
+				{onRecheck && (
 					<Button
 						size="xs"
 						variant="outline"
-						disabled={state === 'checking'}
+						disabled={state === 'checking' || busy}
 						title="Looks for the program on this computer"
 						onClick={() => {
 							setState('checking')
@@ -128,11 +157,17 @@ export function EngineInstallHelp({
 					>
 						{state === 'checking' ? 'Checking…' : 'Check again'}
 					</Button>
-					<output className="engine-install-result">
-						{state === 'missing' ? 'Still not found. Finish the install, then check again.' : ''}
-					</output>
-				</div>
-			)}
+				)}
+				<output className="engine-install-result">
+					{refusal ??
+						(busy
+							? 'Installing in the background. This can take a minute.'
+							: state === 'missing'
+								? 'Still not found. Choose Install, then check again.'
+								: '')}
+				</output>
+			</div>
+			<EngineInstallDetails engine={engine} platform={platform} />
 		</div>
 	)
 }

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { TrustedFoldersView } from '../shared/storage-protocol.js'
 import {
@@ -36,6 +36,23 @@ export class EngineTrustList {
 			folders: read.folders,
 			...(read.unreadable ? { unreadable: true } : {}),
 		}
+	}
+	/**
+	 * Whether the list already covers this canonical folder: an entry for the folder itself or for a
+	 * folder above it. A list that cannot be read covers nothing, so the person is asked.
+	 */
+	trusts(path: string, platform: NodeJS.Platform = process.platform): boolean {
+		const read = this.read()
+		if (read.unreadable) return false
+		const lib = platform === 'win32' ? win32 : posix
+		const fold = (value: string) => (platform === 'win32' ? value.toLowerCase() : value)
+		const target = fold(lib.normalize(path))
+		return read.folders.some((entry) => {
+			const base = fold(lib.normalize(entry))
+			if (!lib.isAbsolute(base)) return false
+			const relative = lib.relative(base, target)
+			return relative === '' || (!relative.startsWith('..') && !lib.isAbsolute(relative))
+		})
 	}
 	/**
 	 * Takes the entry named exactly `path` off the list. An entry that is not there is refused, so a

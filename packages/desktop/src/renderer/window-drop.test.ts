@@ -110,3 +110,54 @@ it('says plainly when files cannot be attached and never hands them over', () =>
 	expect(windowDrop.snapshot().refusal).toBeUndefined()
 	unregister()
 })
+
+it('says how many files will be attached and where, and does not redraw when the pointer moves', () => {
+	const win = fakeWindow()
+	off = installWindowDrop(win)
+	const area = { getBoundingClientRect: () => ({ left: 260, top: 0, width: 700, height: 600 }) }
+	const unregister = windowDrop.register({
+		onFiles: vi.fn(),
+		area: () => area as unknown as Element,
+	})
+	const three = {
+		...drag(['Files']),
+		dataTransfer: {
+			types: ['Files'],
+			files: [],
+			dropEffect: 'none',
+			items: [{ kind: 'file' }, { kind: 'file' }, { kind: 'file' }],
+		},
+	}
+	win.fire('dragenter', three)
+	expect(windowDrop.snapshot()).toMatchObject({
+		message: 'Drop 3 files to attach',
+		refusing: false,
+		area: { left: 260, top: 0, width: 700, height: 600 },
+	})
+	const before = windowDrop.snapshot()
+	win.fire('dragover', { ...three, clientX: 300, clientY: 90 })
+	expect(windowDrop.snapshot()).toBe(before)
+	unregister()
+})
+
+it('shows the reason in the middle instead of the invitation, and leaves a pane that took the drop alone', () => {
+	const win = fakeWindow()
+	off = installWindowDrop(win)
+	const unregister = windowDrop.register({
+		blocked: 'Namzu is not connected yet.',
+		onFiles: vi.fn(),
+	})
+	win.fire('dragenter', drag(['Files']))
+	expect(windowDrop.snapshot()).toMatchObject({
+		message: 'Namzu is not connected yet.',
+		refusing: true,
+	})
+	win.fire('dragover', { ...drag(['Files']), defaultPrevented: true })
+	expect(windowDrop.snapshot().active).toBe(false)
+	unregister()
+	const onFiles = vi.fn()
+	const again = windowDrop.register({ onFiles })
+	win.fire('drop', { ...drag(['Files'], [new File(['x'], 'a.txt')]), defaultPrevented: true })
+	expect(onFiles).not.toHaveBeenCalled()
+	again()
+})

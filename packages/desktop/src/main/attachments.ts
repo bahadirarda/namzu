@@ -36,6 +36,15 @@ export interface AdmittedAttachment {
 	retained?: number
 }
 const quoted = (name: string) => `“${shortFileName(name)}”`
+/** A byte below 32 that no text uses. A plain loop: a callback per byte over 8 MiB held the main process for seconds. */
+export function hasBinaryByte(bytes: Uint8Array): boolean {
+	for (let at = 0; at < bytes.length; at += 1) {
+		const byte = bytes[at] as number
+		if (byte < 32 && byte !== 9 && byte !== 10 && byte !== 12 && byte !== 13 && byte !== 27)
+			return true
+	}
+	return false
+}
 export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 	if (!file || typeof file.name !== 'string' || !(file.bytes instanceof Uint8Array))
 		throw new ExpectedHostAnswer('Choose an image or a text file.')
@@ -80,7 +89,7 @@ export function admitAttachment(file: AttachmentInput): AdmittedAttachment {
 	})
 	// A file with bytes no text uses (a PDF, an Office file, a program) is read by the model from disk.
 	if (
-		bytes.some((byte) => byte < 32 && ![9, 10, 12, 13, 27].includes(byte)) ||
+		hasBinaryByte(bytes) ||
 		bytes.subarray(0, 5).toString('ascii') === '%PDF-' ||
 		bytes.byteLength > MAX_TEXT_BYTES
 	)

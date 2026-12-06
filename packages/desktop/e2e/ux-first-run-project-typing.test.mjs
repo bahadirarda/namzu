@@ -36,7 +36,7 @@ async function addFolder(w) {
 	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
 	await w.page
 		.getByRole("dialog", { name: "Trust this folder?" })
-		.getByRole("button", { name: "Trust and open" })
+		.getByRole("button", { name: "Trust this folder" })
 		.click();
 }
 const projectRow = (w) => w.page.locator("[data-project-group]").first().getByText("project", { exact: true });

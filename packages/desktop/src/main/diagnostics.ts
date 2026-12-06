@@ -54,6 +54,8 @@ const EVENTS = {
 	update_result: 'Desktop read the line its swap helper left',
 	install_leftover_removed: 'Desktop removed the old install folder an update left behind',
 	window_shown: 'Desktop window shown',
+	folder_picker_opened: 'Desktop folder chooser answered',
+	folder_picked_ready: 'Desktop folder choice ready on screen',
 	engine_ready: 'Desktop first project connected',
 	conversations_listed: 'Desktop first conversation list read',
 	quit_requested: 'Desktop quit requested',
@@ -61,6 +63,7 @@ const EVENTS = {
 	second_launch_unanswered: 'Desktop launch found the running Namzu not answering',
 	old_instance_ended: "Desktop ended a stuck Namzu process at the person's request",
 	host_unavailable: 'Desktop stopped starting the CLI after repeated early exits',
+	ui_stalled: 'Desktop main process was blocked and the window could not answer',
 	rate_limited: 'Desktop diagnostics were rate limited',
 } as const
 export type DesktopDiagnosticEvent = keyof typeof EVENTS
@@ -84,6 +87,10 @@ export interface DesktopDiagnosticContext {
 	elapsedMs?: number
 	/** engine_resolve: milliseconds the choice took, the files in the engine, how they were checked, which engine, and for the background pass whether it ended well. */
 	durationMs?: number
+	/** folder_picker_opened: milliseconds from the request to the call that opens the chooser, and from that call until the person answered. folder_picked_ready: milliseconds from the answer until the folder was ready; with `.dialog` on the operation, until the trust dialog had its folder to show, and with `.row`, from the trust click until the project row was on screen. */
+	beforeDialogMs?: number
+	dialogMs?: number
+	readyMs?: number
 	files?: number
 	checkMode?: 'full' | 'remembered' | 'quick' | 'background' | 'none'
 	engineSource?: 'bundled' | 'managed' | 'override'
@@ -140,6 +147,17 @@ const OS_CODES = new Set([
 	'ERR_MODULE_NOT_FOUND',
 ])
 const OPERATIONS = new Set([
+	'folder.project',
+	'folder.new-project',
+	'folder.locate',
+	'folder.other',
+	'folder.project.dialog',
+	'folder.project.row',
+	'folder.new-project.dialog',
+	'folder.new-project.row',
+	'folder.locate.dialog',
+	'folder.locate.row',
+	'eventLoop',
 	'openExternal',
 	'copyText',
 	'copyRich',
@@ -211,6 +229,7 @@ const OPERATIONS = new Set([
 	'engineUpdates',
 	'checkEngineUpdates',
 	'updateEngine',
+	'installEngine',
 	'claimEngineUpdateAnnouncements',
 	'releaseEngine',
 	'engineUpdateTerminal',
@@ -246,6 +265,8 @@ const OPERATIONS = new Set([
 	'createProject',
 	'pickProjectFolder',
 	'trustFolder',
+	'checkFolder',
+	'cancelFolderCheck',
 	'reconnectProject',
 	'restartProject',
 	'restartIdleProjects',
@@ -626,6 +647,9 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				'survivors',
 				'killed',
 				'durationMs',
+				'beforeDialogMs',
+				'dialogMs',
+				'readyMs',
 				'files',
 			] as const) {
 				const value = context[key]
@@ -697,6 +721,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					? context.severity
 					: event === 'started' ||
 							event === 'window_shown' ||
+							event === 'folder_picker_opened' ||
+							event === 'folder_picked_ready' ||
 							event === 'update_cache_cleared' ||
 							event === 'install_leftover_removed' ||
 							event === 'update_installer_log' ||
@@ -714,7 +740,10 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'cli_closed' ||
 							event === 'engine_timing'
 						? 'info'
-						: event === 'cli_stderr' || event === 'cli_notice' || event === 'rate_limited'
+						: event === 'cli_stderr' ||
+								event === 'cli_notice' ||
+								event === 'rate_limited' ||
+								event === 'ui_stalled'
 							? 'warn'
 							: 'error'
 			const severityNumber = { debug: 5, info: 9, warn: 13, error: 17 }[severity]
@@ -735,6 +764,35 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 	}
 }
 
+/** A blocked main process longer than this is worth a line in the log. */
+export const UI_STALL_MS = 250
+
+/**
+ * Says so in the log when the main process cannot run its timers for a while. A timer that fires
+ * late measures exactly the time nothing else could run, whatever caused it.
+ */
+export function watchEventLoop(
+	sink: DesktopDiagnosticSink,
+	options: { intervalMs?: number; now?: () => number } = {},
+): () => void {
+	const interval = options.intervalMs ?? 100
+	const now = options.now ?? (() => Date.now())
+	let last = now()
+	const timer = setInterval(() => {
+		const current = now()
+		const late = current - last - interval
+		last = current
+		if (late >= UI_STALL_MS)
+			sink.record('ui_stalled', {
+				operation: 'eventLoop',
+				durationMs: Math.round(late),
+				severity: 'warn',
+			})
+	}, interval)
+	timer.unref?.()
+	return () => clearInterval(timer)
+}
+
 /** Catch at the native boundary: a renderer may handle the rejection itself. */
 export async function observeDesktopIpc<T>(
 	sink: DesktopDiagnosticSink,
@@ -742,8 +800,22 @@ export async function observeDesktopIpc<T>(
 	action: () => T | Promise<T>,
 	request: number,
 ): Promise<T> {
+	const began = performance.now()
 	try {
-		return await action()
+		const result = action()
+		// A call that answers without waiting held the main process for all of its time.
+		if (!(result instanceof Promise)) {
+			const took = performance.now() - began
+			if (took >= UI_STALL_MS)
+				sink.record('ui_stalled', {
+					operation,
+					request,
+					durationMs: Math.round(took),
+					severity: 'warn',
+				})
+			return result
+		}
+		return await result
 	} catch (error) {
 		if (error instanceof ExpectedRuntimeCloseError) throw error
 		try {

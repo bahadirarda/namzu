@@ -34,6 +34,25 @@ describe('the engine trust list', () => {
 		expect(new EngineTrustList(home).view().folders).toEqual(['/a', '/b/c'])
 	})
 
+	it('says a folder is trusted when it or a folder above it is listed, and nothing otherwise', () => {
+		write({ version: 1, trusted: ['/work', '/other/app'] })
+		const list = new EngineTrustList(home)
+		expect(list.trusts('/work')).toBe(true)
+		expect(list.trusts('/work/app/deep')).toBe(true)
+		expect(list.trusts('/workshop')).toBe(false)
+		expect(list.trusts('/other')).toBe(false)
+		expect(list.trusts('/elsewhere')).toBe(false)
+	})
+
+	it('folds case on Windows, and trusts nothing from a list it cannot read', () => {
+		write({ version: 1, trusted: ['C:\\Work'] })
+		const list = new EngineTrustList(home)
+		expect(list.trusts('c:\\work\\App', 'win32')).toBe(true)
+		expect(list.trusts('D:\\work', 'win32')).toBe(false)
+		write('not json')
+		expect(new EngineTrustList(home).trusts('/work')).toBe(false)
+	})
+
 	it('removes exactly the named entry, in the shape the command line reads, and leaves a parent alone', () => {
 		write({ version: 1, trusted: ['/work', '/work/app', '/other'] })
 		const list = new EngineTrustList(home)

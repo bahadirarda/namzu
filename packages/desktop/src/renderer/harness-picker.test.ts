@@ -11,6 +11,7 @@ import {
 	engineRowNote,
 } from './harness-picker.js'
 import { ModelMore } from './model-picker-more.js'
+import { EngineUpdatesContext } from './use-engine-updates.js'
 
 const view: HarnessView = {
 	selected: 'namzu',
@@ -103,16 +104,32 @@ describe('EngineInstallHelp', () => {
 		renderToStaticMarkup(
 			createElement(EngineInstallHelp, { engine, platform, onRecheck: async () => {} }),
 		)
-	it('gives the exact command per system, a Copy button for each, and Check again', () => {
-		const windows = render('claude-code', 'windows')
-		expect(windows).toContain('irm https://claude.ai/install.ps1 | iex')
-		expect(windows).not.toContain('install.sh')
-		expect(windows).toContain('npm install -g @anthropic-ai/claude-code')
-		expect(windows.match(/Copy the command/g)).toHaveLength(2)
-		expect(windows).toContain('Check again')
-		const mac = render('claude-code', 'mac')
-		expect(mac).toContain('curl -fsSL https://claude.ai/install.sh | bash')
-		expect(render('codex-cli', 'linux')).toContain('npm install -g @openai/codex')
+	it('offers Install and Check again, and prints no command by default', () => {
+		for (const platform of ['windows', 'mac', 'linux'] as const) {
+			const html = render('claude-code', platform)
+			expect(html).not.toContain('install.ps1')
+			expect(html).not.toContain('install.sh')
+			expect(html).not.toContain('npm install')
+			expect(html).not.toContain('Copy the command')
+			expect(html).toContain('Check again')
+			expect(html).toContain('Install Claude Code another way')
+		}
+	})
+	it('shows an Install button with the controls and none without them', () => {
+		const controls = {
+			state: { items: [{ id: 'codex-cli', installing: true }], checking: false },
+			install: async () => ({ ok: true }),
+		}
+		const html = renderToStaticMarkup(
+			createElement(
+				EngineUpdatesContext.Provider,
+				{ value: controls as never },
+				createElement(EngineInstallHelp, { engine: 'codex-cli', platform: 'linux' }),
+			),
+		)
+		expect(html).toContain('Installing…')
+		expect(html).toContain('aria-label="Install Codex"')
+		expect(render('codex-cli', 'linux')).not.toContain('aria-label="Install Codex"')
 	})
 })
 

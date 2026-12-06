@@ -106,6 +106,8 @@ export interface EngineLaunchSpec {
 	command: string
 	args: string[]
 	title: string
+	/** The environment of this one run, when it differs from the app's (set by the install). */
+	env?: NodeJS.ProcessEnv
 }
 
 /** The program and arguments of an update, shaped for the platform. Undefined when it cannot run safely. */
@@ -145,6 +147,21 @@ export function updateLaunch(input: {
 		}
 	}
 	return { command: target.path, args, title }
+}
+
+/**
+ * The program and arguments that install a missing program through npm, shaped for the platform.
+ * npm is the one method both programs list that needs no shell and no download piped into one.
+ */
+export function installLaunch(input: {
+	id: Exclude<EngineUpdateId, 'namzu-cli'>
+	npm?: { path: string; shim: boolean }
+	platform: NodeJS.Platform
+	commandPrompt?: string
+	registry?: string
+}): EngineLaunchSpec | undefined {
+	const launch = updateLaunch({ ...input, method: 'npm-global' })
+	return launch ? { ...launch, title: `Installing ${ENGINE_UPDATE_NAMES[input.id]}` } : undefined
 }
 
 /* ------------------------------------------------------------------ the cache on disk */
@@ -199,6 +216,31 @@ export function failureText(
 		: `${name} update failed. Try again, or update it the way you installed it.`
 }
 
+/** Why an install stopped, in words for the person, from the end of the installer's output. */
+export function installFailureText(
+	id: EngineUpdateId,
+	platform: NodeJS.Platform,
+	tail: string | undefined,
+): string {
+	const name = ENGINE_UPDATE_NAMES[id]
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping terminal escape sequences is the point.
+	const plain = (tail ?? '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/gu, '')
+	if (
+		platform === 'win32' &&
+		/EBUSY|EPERM|resource busy|being used by another process/iu.test(plain)
+	)
+		return `${name} could not be installed because a file is in use. Close other windows that use it, then try again.`
+	if (/EACCES|permission denied|administrator/iu.test(plain))
+		return `${name} could not be installed: your account cannot write to the folder it installs into. Give your account permission to write to that folder, then try again.`
+	if (
+		/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|network|getaddrinfo/iu.test(
+			plain,
+		)
+	)
+		return `${name} could not be installed: the download did not go through. Check your internet connection, then try again.`
+	return `${name} could not be installed. Try again in a moment.`
+}
+
 /* ------------------------------------------------------------------ the controller */
 
 export interface EngineUpdatesDeps {
@@ -243,6 +285,11 @@ export interface EngineUpdatesDeps {
 	 * Namzu can do that; the row shows the progress and the result.
 	 */
 	runQuietly?(launch: EngineLaunchSpec): Promise<{ exitCode?: number; tail?: string }>
+	/**
+	 * The environment an install runs in: the folder of the npm that will run it first on PATH, so
+	 * the Node that goes with that npm is the one that runs it. Absent: the app's own environment.
+	 */
+	installEnv?(npm: { path: string; shim: boolean }): NodeJS.ProcessEnv | undefined
 	/** Starts the command in a visible terminal tab and says which one. */
 	open(context: EngineUpdateContext, launch: EngineLaunchSpec): Promise<{ tabId: string }>
 	/** The engine changed on disk: its stored model lists are no longer true. */
@@ -262,6 +309,8 @@ export interface EngineUpdateContext {
 }
 
 interface Operation {
+	/** The operation is a first install of a missing program. */
+	install?: boolean
 	/** Absent when the update runs without a terminal. */
 	tabId?: string
 	windowId?: string
@@ -516,6 +565,7 @@ export class EngineUpdates {
 			...(selfUpdates ? { selfUpdates: true } : {}),
 			...(failure && !operation ? { error: failure } : {}),
 			...(operation ? { tabId: operation.tabId } : {}),
+			...(operation?.install ? { installing: true } : {}),
 			...(this.justUpdated.has(id) && status === 'current' ? { updated: true } : {}),
 		}
 	}
@@ -567,6 +617,57 @@ export class EngineUpdates {
 		} finally {
 			this.starting.delete(id)
 		}
+	}
+
+	/**
+	 * Installs a missing program in the background through npm, with no terminal and no project.
+	 * Only ever called for a click; the command is fixed here.
+	 */
+	async install(id: EngineUpdateId, context: { windowId?: string }): Promise<EngineUpdateResult> {
+		if (id !== 'codex-cli' && id !== 'claude-code')
+			return { ok: false, reason: 'Unknown program to install.' }
+		const name = ENGINE_UPDATE_NAMES[id]
+		const quiet = this.deps.runQuietly
+		if (!quiet) return { ok: false, reason: 'Installing here is not available.' }
+		if (this.operations.has(id)) return { ok: false, reason: `${name} is already being installed.` }
+		if (this.starting.size > 0 || this.operations.size > 0)
+			return { ok: false, reason: 'Another program is being installed. Wait for it to finish.' }
+		// A copy may have appeared since the last look (installed by hand): never install over it.
+		await this.inspect(id)
+		if (!this.inspections.get(id)?.missing) {
+			this.publish()
+			return { ok: false, reason: `${name} is already installed.` }
+		}
+		const npm = this.deps.find('npm')
+		const launch = installLaunch({
+			id,
+			npm,
+			platform: this.deps.platform,
+			commandPrompt: this.deps.commandPrompt,
+			...(this.deps.registry ? { registry: this.deps.registry } : {}),
+		})
+		if (!npm || !launch)
+			return {
+				ok: false,
+				reason: `${name} needs Node.js and npm to install from here, and neither was found on this computer.`,
+			}
+		const env = this.deps.installEnv?.(npm)
+		this.failures.delete(id)
+		this.justUpdated.delete(id)
+		this.operations.set(id, {
+			install: true,
+			...(context.windowId ? { windowId: context.windowId } : {}),
+		})
+		this.publish()
+		void quiet(env ? { ...launch, env } : launch).then(
+			(ended) => this.settle(id, ended),
+			(error) =>
+				this.settle(id, {
+					exitCode: 1,
+					tail: error instanceof Error ? error.message : String(error),
+				}),
+		)
+		return { ok: true }
 	}
 
 	private async launchUpdate(
@@ -672,6 +773,25 @@ export class EngineUpdates {
 		const item = this.item(id, true)
 		const installed = item.installed
 		const succeeded = info.exitCode === 0
+		if (operation.install) {
+			if (succeeded && installed) {
+				this.failures.delete(id)
+				this.justUpdated.add(id)
+				this.deps.updated(id)
+				this.deps.notice(operation.windowId, {
+					text: `${name} installed \u2014 version ${installed}`,
+					tone: 'success',
+				})
+			} else {
+				const text = succeeded
+					? `${name} was installed, but this app cannot find it yet. Choose Check again, or restart Namzu.`
+					: installFailureText(id, this.deps.platform, info.tail)
+				this.failures.set(id, text)
+				this.deps.notice(operation.windowId, { text, tone: 'error' })
+			}
+			this.publish()
+			return
+		}
 		if (succeeded) {
 			const latest = item.latest
 			const moved = installed !== undefined && installed !== operation.from

@@ -20,21 +20,20 @@ function resolved(path: string): string | undefined {
 export async function existingFolders(paths: unknown): Promise<string[]> {
 	if (!Array.isArray(paths) || paths.length > MOST_PATHS)
 		throw new Error('Choose the folders to check.')
-	const found: string[] = []
-	for (const path of paths) {
+	// Every folder is checked at once: a slow or offline one no longer holds up the rest.
+	const checks = paths.map(async (path): Promise<string | undefined> => {
 		if (typeof path !== 'string' || path.length === 0 || path.length > 4096)
 			throw new Error('Choose the folders to check.')
 		const where = resolved(path)
-		if (where === undefined) {
-			// A relative folder cannot be told from here; it is not called missing.
-			found.push(path)
-			continue
-		}
+		// A relative folder cannot be told from here; it is not called missing.
+		if (where === undefined) return path
 		try {
-			if ((await stat(where)).isDirectory()) found.push(path)
+			return (await stat(where)).isDirectory() ? path : undefined
 		} catch {
 			// Missing, or not readable: not there for Namzu either.
+			return undefined
 		}
-	}
-	return found
+	})
+	const answers = await Promise.all(checks)
+	return answers.filter((path): path is string => path !== undefined)
 }

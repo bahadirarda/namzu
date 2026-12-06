@@ -428,7 +428,36 @@ export function hostDefaultScriptShellName(): ScriptShellName {
 export const POWERSHELL_MAX_SCRIPT_CHARS = 8000
 
 /** Output is read as UTF-8, so the console is told to write it. */
-const POWERSHELL_PROLOGUE = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n'
+const POWERSHELL_PROLOGUE =
+	"if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {} }\n"
+
+/**
+ * Whether a program path is the Windows Store's Python alias: a stub in
+ * `WindowsApps` that opens the Store instead of running Python. A lookup that
+ * finds only this has found no Python.
+ */
+export function isStoreStub(path: string): boolean {
+	return /[\\/]WindowsApps[\\/]python[\w.]*\.exe$/i.test(path)
+}
+
+/**
+ * The environment a command runs under, with Python told to write UTF-8 and
+ * to read files as UTF-8. Each variable is set only when the caller has not,
+ * so a user's own choice stands.
+ */
+export function withUtf8Python(
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+	const has = (name: string): boolean =>
+		Object.keys(env).some((key) =>
+			platform === 'win32' ? key.toLowerCase() === name.toLowerCase() : key === name,
+		)
+	const out = { ...env }
+	if (!has('PYTHONIOENCODING')) out.PYTHONIOENCODING = 'utf-8:surrogateescape'
+	if (!has('PYTHONUTF8')) out.PYTHONUTF8 = '1'
+	return out
+}
 
 /**
  * PowerShell's argv for one script: the script as a single base64 argument
@@ -629,7 +658,7 @@ export function spawnHostShell(
 		windowsBash || (shell.windows !== true && platform === 'linux') ? randomUUID() : undefined
 	// Every command the kernel runs on a session's behalf says so in its environment, and a program
 	// that must not be run by a model (`namzu send`) reads it. See `process/session-child.ts`.
-	const marked = withSessionChildMarker(spawned.env, platform)
+	const marked = withUtf8Python(withSessionChildMarker(spawned.env, platform), platform)
 	const resolved =
 		tag === undefined
 			? { ...spawned, env: marked }

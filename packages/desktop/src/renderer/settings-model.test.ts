@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ProjectView } from '../shared/protocol.js'
 import { SETTINGS_CATALOGUE } from '../shared/settings-catalogue.js'
+import { pageHeadings } from '../shared/settings-placement.js'
 import {
 	FINISHED_NOTICE_AFTER_MS,
 	SETTINGS_SECTIONS,
@@ -276,7 +277,15 @@ describe('updates', () => {
 		expect(updateStatusView({ status: 'error', message: 'x' })).toMatchObject({
 			action: 'check',
 			canCheck: true,
+			text: 'Couldn’t reach the update feed.',
 		})
+	})
+
+	it('finds the update rows by "update", "güncelle" and "version", and opens Updates first on its page', () => {
+		for (const word of ['update', 'güncelle', 'version'])
+			expect(searchSettings(word).map((e) => e.id)).toContain('version')
+		expect(pageHeadings('desktop')[0]).toBe('Updates')
+		expect(resolveSettingsSection('updates')).toEqual({ section: 'desktop', focusId: 'version' })
 	})
 })
 
