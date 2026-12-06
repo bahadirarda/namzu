@@ -1,5 +1,14 @@
 # @namzu/desktop
 
+## 0.8.38
+
+### Patch Changes
+
+- c8933e9: The window drop overlay, attachment list, image viewer, new-project screen and an unsent message row now take their corner radii, shadow and layer from the shared scales, so they look the same with only rounding differences of a pixel or two.
+- 576a056: The desktop host answers a new `namzu/agents/send` method, which writes a message to a running subagent of an open conversation, and the `namzu/agents/list` and `namzu/agents/read` answers carry more fields (title, model, tokens, tool calls, start and end times, the agent's task, and whether it was stopped or saved). Nothing is removed or changed for an existing caller; an application that does not use the new method and fields needs no change. Desktop shows a subagent as a row, a working chip and a right panel with a message box.
+- Updated dependencies [36fda5d]
+  - @namzu/sdk@78.3.1
+
 ## 0.8.37
 
 ### Patch Changes
