@@ -1,5 +1,21 @@
 # @namzu/desktop
 
+## 0.8.35
+
+### Patch Changes
+
+- e1fc6b7: In a very narrow window or pane the row under the message box no longer runs past the box's edge: the effort level shortens first, then "Hypermode" becomes a small icon (the word stays in its tooltip and the control's accessible name), and last the model's name is cut with an ellipsis. At normal widths the row reads as before, with the word Hypermode.
+- 3810b62: In every menu that marks a chosen row, the check now sits at the right edge, centred on the whole row (including two-line rows like the speed menu), and "Don't work in a project" is a normal row with its check on the right.
+- 791be8a: The sidebar's plus opens a new-project screen instead of making a project called "New project" at once. Give the project a name, say what you want to work on (saved as its instructions in `AGENTS.md`), and optionally add a folder. With no folder, Namzu makes `Documents/Namzu/<name>` (numbered when the name is taken); a folder you add is used as it is. Cancel and Escape go back to the view you were on.
+- 4ce52c7: Renaming a project that Namzu made now renames its folder too, and its conversations, history and settings follow it. If something is using the folder, or work is running in the project, only the shown name changes and Namzu says why. A folder you chose yourself is never renamed. The new-project screen's picture shows one card instead of a card inside a card.
+- 6c4aa83: The menu under a message's Rewind button no longer opens behind the composer: it sits in the popover layer like every other menu and keeps clear of the window edge.
+- 23b6cd7: The Settings search is now in the middle of the title bar, wider, and shrinks with the window (an icon in a very narrow one); Ctrl+F or Cmd+F focuses it.
+- 96da225: The temporary side chat now looks like the main conversation: your messages are right-aligned bubbles, replies are rendered Markdown with code blocks, lists and links and a Copy button, the box at the bottom is the compact message box with the return-arrow send button, and the header has a close icon and a line saying nothing is saved.
+- 440a6f4: The Terminal pane in Namzu Desktop now starts a shell as soon as it opens, in the project folder or the home folder when the conversation has no project, instead of showing "No terminal is open"; closing the last terminal closes the pane. The terminal host also lets a terminal start in the home folder itself. Nothing to change on your side.
+- ac6feaa: The top bar of a conversation that has no message yet shows only Terminal and Browser; Session, Changes, Files, Background tasks and the "..." menu appear with the first message, and their shortcuts do nothing until then.
+- Updated dependencies [5180e99]
+  - @namzu/sdk@78.1.0
+
 ## 0.8.34
 
 ### Patch Changes
