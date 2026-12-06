@@ -196,6 +196,11 @@ export function addBundledExtensions(
 		try {
 			if (sink === undefined)
 				throw new ExtensionError('bad-package', 'no-host', 'Extensions cannot be added here.')
+			// An older package never replaces what is added (the host refuses it), so it is not offered again.
+			if (item.installed?.compared === 'older') {
+				out.push({ id: item.id, status: 'exists' })
+				continue
+			}
 			const bytes = readFileSync(join(root, item.file))
 			if (sha256(bytes) !== item.sha256)
 				throw new ExtensionError(

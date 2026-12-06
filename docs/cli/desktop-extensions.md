@@ -29,8 +29,9 @@ extension's state is a real word on its row (needs your approval, failed, off) w
 in the tooltip. Searching *extension*, *eklenti*, *add-on*, *manifest* or *nzx* finds it, and
 the old Extensions link opens Plugins on the Extensions chip.
 
-A plugin that carries an extension lists it under **Included**; the name opens the extension's
-own screen. The plugin shows **Needs setup** while its extension waits for its notice. The
+A plugin that carries an extension lists it under **Included** and nowhere else (as it does a
+skill); the name opens the extension's own screen. An extension that a file also added keeps its
+own row. The plugin shows **Needs setup** while its extension waits for its notice. The
 plugin's switch never changes the extension's. Removing a plugin that carried one offers the
 choice of deleting what the extension collected (`deleteExtensionData` on
 `namzu/plugins/uninstall`); a locked extension stays until unlocked on its own screen.

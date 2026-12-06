@@ -286,7 +286,20 @@ export function toRows(source: RowSources): PluginRow[] {
 			included: [],
 		})
 	}
+	// An extension a plugin carries is listed in that plugin's Included line, not on its own, as a skill is;
+	// one that a file also added keeps its own row.
+	const carriedIds = new Set(
+		rows.flatMap((row) =>
+			row.kind === 'plugin'
+				? row.included.flatMap((item) => (item.extensionId ? [item.extensionId] : []))
+				: [],
+		),
+	)
 	for (const extension of source.extensions ?? []) {
+		const fromFile = (extension.origins ?? [{ kind: 'file' as const }]).some(
+			(o) => o.kind === 'file',
+		)
+		if (carriedIds.has(extension.id) && !fromFile) continue
 		const state = extensionBadge(extension)
 		rows.push({
 			key: `extension:${extension.id}`,

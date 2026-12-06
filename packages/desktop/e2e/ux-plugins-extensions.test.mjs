@@ -161,7 +161,8 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 	await expect(rowOf(w, "plain-pack")).toContainText("Plugin", { timeout: T });
 	await expect(rowOf(w, "suite-pack")).toContainText("Extension · ");
 	await expect(rowOf(w, "Filed Recorder")).toContainText("Extension");
-	await expect(rowOf(w, "Carried Recorder")).toContainText("Extension");
+	// An extension a plugin carries is listed once, in that plugin's Included line.
+	await expect(page(w).getByRole("button", { name: "Open Carried Recorder", exact: true })).toHaveCount(0);
 	// A new extension waits for its notice, in a real word.
 	await expect(rowOf(w, "Filed Recorder")).toContainText("Needs your approval");
 	await shoot(w, "1-all");
@@ -185,7 +186,8 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 	await expect(settings(w).getByRole("button", { name: "Extensions", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: T }).catch(() => undefined);
 
 	// An extension that a plugin carries says so where it is removed.
-	await settings(w).getByRole("button", { name: "Open Carried Recorder", exact: true }).click();
+	await settings(w).getByRole("button", { name: /what suite-pack includes/ }).click();
+	await settings(w).getByRole("button", { name: "Open the extension Carried Recorder", exact: true }).click();
 	await expect(settings(w).getByText("Part of the plugin suite-pack@local-uploads").or(settings(w).getByText(/Part of the plugin suite-pack/))).toBeVisible({ timeout: T });
 	await settings(w).getByRole("button", { name: "Back to Plugins" }).click();
 	await shoot(w, "4-settings-plugins", ".settings-dialog");

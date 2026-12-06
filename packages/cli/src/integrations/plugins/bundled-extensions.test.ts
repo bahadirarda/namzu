@@ -269,6 +269,10 @@ describe('one extension from several places', () => {
 		)
 		expect(older.extensions[0]?.installed?.compared).toBe('older')
 		expect(older.warnings.join(' ')).toContain('does not replace it')
+		// Installing it must not report a failure: the added version stays and the plugin installs.
+		const done = commitInstall(older, where(host))
+		expect(done.extensions).toEqual([{ id: ID, status: 'exists' }])
+		expect(host.list()[0]?.version).toBe('2.0.0')
 		const changed = await planInstall(
 			{
 				kind: 'path',

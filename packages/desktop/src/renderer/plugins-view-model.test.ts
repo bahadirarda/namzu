@@ -373,10 +373,27 @@ describe('one place to manage: the Extensions chip', () => {
 			],
 			live: true,
 			skills: [skill()],
-			extensions: [ext()],
+			extensions: [
+				ext({ origins: [{ kind: 'plugin', plugin: 'suite' }] }),
+				ext({ id: 'solo', name: 'Solo', origins: [{ kind: 'file' }] }),
+			],
 		})
 		const names = filterRows(rows, { filter: 'extensions', query: '' }).map((r) => r.name)
-		expect(names.sort()).toEqual(['Recorder', 'suite'])
+		// Recorder is carried by suite and listed once, in its Included line.
+		expect(names.sort()).toEqual(['Solo', 'suite'])
+	})
+	it('keeps its own row for a carried extension that a file also added', () => {
+		const rows = toRows({
+			plugins: [
+				plugin({
+					name: 'suite',
+					extensions: [{ id: 'rec', name: 'Recorder', version: '1', state: 'added' }],
+				}),
+			],
+			live: true,
+			extensions: [ext({ origins: [{ kind: 'file' }, { kind: 'plugin', plugin: 'suite' }] })],
+		})
+		expect(rows.map((r) => r.name).sort()).toEqual(['Recorder', 'suite'])
 	})
 	it('lists an included extension by the id its own screen opens with, and says it in the subtitle', () => {
 		const [suite] = toRows({

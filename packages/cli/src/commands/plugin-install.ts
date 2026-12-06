@@ -927,7 +927,6 @@ async function runUpdate(deps: PluginInstallDeps, flags: Flags): Promise<number>
 				consent: { by: 'cli', nonInteractive: !deps.interactive },
 				...(deps.faults ? { faults: deps.faults } : {}),
 				...(deps.extensions ? { extensions: deps.extensions } : {}),
-				...(deps.extensions ? { extensions: deps.extensions } : {}),
 			})
 		} catch (error) {
 			const failed = describeError(error)
