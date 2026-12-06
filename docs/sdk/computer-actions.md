@@ -713,7 +713,13 @@ state (`expanded`) in the same way when it is reported. Whether the native
 helper's UI Automation pattern calls could carry `toggle`, `expand` and
 `select` on Windows is not decided: the driver's tokens and the helper's
 `r<revision>.<index>` refs name controls in different spaces, so the adapter
-keeps one route (the driver) and relies on the read-backs above. A `select` on a list or tree row that is also
+keeps one route (the driver) and relies on the read-backs above. The driver's own verdict is read as well: where the
+control cannot be read back, an `effect` of `confirmed` makes a toggle or select
+verified when its evidence is a read-back (a window change alone does not count); where it reads the same, the answer stays unconfirmed, and says that
+the driver saw an effect, that only part of the input was delivered (`partial`),
+or what the driver recommends next (an `escalation` to the foreground or to the
+pixels). Both spellings of the escalation are read: `{ target, reason }` on a
+finished action and `{ recommended, reason }` on a refusal. A `select` on a list or tree row that is also
 invokable (a file row) is made through the row's selection pattern, never by a
 click, because the driver's click on such a row invokes it and opens the item:
 the row is found again in the window by role, name, automation id and place, selected,
@@ -737,6 +743,29 @@ nor failed, so the model looks before it clicks again. Window-scoped type and
 key calls whose answer carries a `delivery_failed` escalation are reported the
 same way, and a `background_unavailable`, occluded or blocked-by-higher-rights
 refusal is `not_delivered` with what to do next.
+
+### The pinned build and the oldest one driven
+
+The pin is cua-driver 0.73.1 (MIT at that tag, as at 0.38.0). The result shapes
+Namzu reads (`effect`, `escalation`, `evidence`, the display capture's
+`display`, `screen_width`, `screen_height` and `scale_factor`, the window list) are the same in
+0.38.0 and 0.73.1; 0.73 adds fields the adapter ignores (`committed`,
+`fast_path`, `capture_id`, a decimal-string window id above 2^53, which
+`parseWindowId` already reads). Recorded shapes for both versions are under
+`packages/computer-use/src/__tests__/fixtures/cua-driver/`. They are written from each
+tag's source and tests, not captured from a live run.
+
+The adapter refuses to start a driver older than 0.71.0, the first build that
+measures Windows pointer injection from the virtual-desktop origin: an older one
+sends a click to the wrong monitor when a monitor sits left of or above the
+primary one. The refusal is one sentence naming both versions; a driver that
+reports no readable version is let through. The refusal can only meet a driver
+named by a configured path, since the downloaded one is the pin.
+
+The driver captures and addresses the primary display only. After a display
+screenshot, a pointer action (click, drag, scroll, move) whose point lies outside
+that display is not sent: it is `not_delivered`, safe to repeat, and says that
+another monitor is not in the picture.
 
 ### Verifying a new cua-driver build
 

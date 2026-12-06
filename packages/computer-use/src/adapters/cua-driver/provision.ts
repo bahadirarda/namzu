@@ -10,31 +10,39 @@ import { extractZipEntry } from './zip.js'
  *
  * cua-driver (github.com/trycua/cua, MIT) publishes every build as a GitHub
  * prerelease with a `checksums.txt`; the archive hashes below are the ones it
- * lists for `cua-driver-rs-v0.38.0`, and the executable hashes were taken
+ * lists for `cua-driver-rs-v0.73.1`, and the executable hashes were taken
  * from those archives. Moving to another build means changing all four and
  * re-running the Windows verification in `docs/sdk/computer-actions.md`.
  */
 export const CUA_DRIVER_RELEASE = {
-	version: '0.38.0',
-	tag: 'cua-driver-rs-v0.38.0',
+	version: '0.73.1',
+	tag: 'cua-driver-rs-v0.73.1',
 	baseUrl: 'https://github.com/trycua/cua/releases/download',
 	windows: {
 		x64: {
-			archive: 'cua-driver-rs-0.38.0-windows-x86_64-binary.zip',
-			archiveSize: 35_890_999,
-			archiveSha256: '5edaa74d0afa1b55a9668dbc4f32736507bd2bd4d75b18ca1dc8881bb12402b5',
-			exeSize: 38_673_232,
-			exeSha256: 'ffa58d88779ee219304b0c307f4cfa970fe822f830c6ecf9254eda5c29e22bf2',
+			archive: 'cua-driver-rs-0.73.1-windows-x86_64-binary.zip',
+			archiveSize: 33_173_717,
+			archiveSha256: '7a8ce0f05b86f4af8d5e13daa266acd7da3f7a926c88541187fe8937e1428ad9',
+			exeSize: 33_963_848,
+			exeSha256: '944c37c04f9d82628e5bf95f1a555e8ed0ae97c6448bee218f21427080d75aba',
 		},
 		arm64: {
-			archive: 'cua-driver-rs-0.38.0-windows-arm64-binary.zip',
-			archiveSize: 33_682_556,
-			archiveSha256: 'd25c8ebfffb34e4c095ea170baf47b87c35dc0d1116f42e46b39df2bcbff8700',
-			exeSize: 32_621_904,
-			exeSha256: '2d6a0822be887a8a51678f57682d7362d484d4049b769ef964f0c2dffda29de1',
+			archive: 'cua-driver-rs-0.73.1-windows-arm64-binary.zip',
+			archiveSize: 30_916_383,
+			archiveSha256: '4e808b230086d2bf74c6efb5abadf24b4d770ae8f477a774547ecd09f3c5af33',
+			exeSize: 29_089_104,
+			exeSha256: 'fba3581973aba9a0b74799168c4e9a1648b05dd1390178d2453b8d06f7707761',
 		},
 	},
 } as const
+
+/**
+ * The oldest cua-driver this package will drive. 0.71.0 is the first build that
+ * measures Windows pointer injection from the virtual-desktop origin; an older
+ * one sends a click to the wrong monitor when a monitor sits left of or above
+ * the primary one.
+ */
+export const CUA_DRIVER_MIN_VERSION = '0.71.0'
 
 export type CuaDriverArch = keyof typeof CUA_DRIVER_RELEASE.windows
 

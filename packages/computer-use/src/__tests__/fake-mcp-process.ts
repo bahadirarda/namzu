@@ -131,7 +131,7 @@ export class FakeMcpProcess extends EventEmitter {
 				result: {
 					protocolVersion: '2025-06-18',
 					capabilities: { tools: {} },
-					serverInfo: { name: 'fake-cua-driver', version: '0.0.0' },
+					serverInfo: { name: 'fake-cua-driver', version: '0.73.1' },
 				},
 			}
 		} else if (message.method === 'tools/call') {

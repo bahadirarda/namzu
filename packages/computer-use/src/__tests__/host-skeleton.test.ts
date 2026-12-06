@@ -55,7 +55,7 @@ function spawnFailure(options: { timedOut?: boolean; exitCode?: number } = {}): 
 describe('SubprocessComputerUseHost', () => {
 	it.each([
 		{ backend: 'powershell 5.1', fallbackReason: 'Pinned build unavailable' },
-		{ backend: 'cua-driver 0.38.0' },
+		{ backend: 'cua-driver 0.73.1' },
 	])('announces the effective backend once ($backend)', async ({ backend, ...fallback }) => {
 		const onBackend = vi.fn()
 		const host = new SubprocessComputerUseHost({
