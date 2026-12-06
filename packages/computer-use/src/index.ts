@@ -51,6 +51,8 @@ export type {
 	PresenceKind,
 	PresenceMark,
 	RunEndReason,
+	RunListener,
+	RunScopeOptions,
 	RunState,
 	ScreenSignal,
 } from './presence/index.js'
