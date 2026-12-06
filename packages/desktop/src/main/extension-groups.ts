@@ -99,6 +99,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	scheduleActions: Object.values(SCHEDULE_ACTION_METHODS),
 	/** The switch that installs or removes the optional schedule service, through the engine's own service code. */
 	scheduleService: ['namzu/schedule/service/set'],
+	/** The Set up manually form: one task, built by the engine's own rules and left waiting for confirmation. */
+	scheduleCreate: ['namzu/schedule/create'],
 	/** Review what a held or unconfirmed task will run, then confirm it; only the person's click in Desktop sends the second. */
 	scheduleConfirm: ['namzu/schedule/confirm/review', 'namzu/schedule/confirm'],
 	standingInstructions: ['namzu/instructions/get', 'namzu/instructions/set'],

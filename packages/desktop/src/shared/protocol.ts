@@ -104,6 +104,8 @@ import type {
 	ScheduleActionAnswer,
 	ScheduleActionName,
 	ScheduleConfirmReviewAnswer,
+	ScheduleCreateAnswer,
+	ScheduleCreateRequest,
 	ScheduleHistoryAnswer,
 	ScheduleJobAnswer,
 	ScheduleJobsView,
@@ -1753,7 +1755,9 @@ export interface DesktopApi {
 	/** Pause, resume, run now or delete one job; the engine answers whether it was done. Null where the engine cannot. */
 	scheduleAction?(action: ScheduleActionName, id: string): Promise<ScheduleActionAnswer | null>
 	/** Turns the optional schedule service on or off; null where the engine predates the switch. */
-	scheduleServiceSet?(enabled: boolean): Promise<ScheduleActionAnswer | null>
+	scheduleServiceSet?(enabled: boolean, repair?: boolean): Promise<ScheduleActionAnswer | null>
+	/** The "Set up manually" form: creates one task waiting for confirmation; null where the engine predates it. */
+	scheduleCreate?(request: ScheduleCreateRequest): Promise<ScheduleCreateAnswer | null>
 	/** What a held or unconfirmed task will run, word for word, with a token to confirm it; null where the engine cannot. */
 	scheduleConfirmReview?(id: string): Promise<ScheduleConfirmReviewAnswer | null>
 	/** Confirms the task the review described; the engine refuses when it changed since. */

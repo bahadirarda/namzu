@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import type {
 	ScheduleActionName,
+	ScheduleCreateRequest,
 	ScheduleJobsView,
 	ScheduleServiceAnswer,
 } from '../shared/schedule-protocol.js'
@@ -22,6 +23,7 @@ type Bridge = Pick<
 	| 'scheduleService'
 	| 'scheduleAction'
 	| 'scheduleServiceSet'
+	| 'scheduleCreate'
 	| 'scheduleConfirmReview'
 	| 'scheduleConfirm'
 >
@@ -125,10 +127,14 @@ export async function runScheduleAction(
 	}
 }
 
-/** Turns the optional schedule service on or off through the engine, then reads again. A refusal is a result. */
+/**
+ * Turns the optional schedule service on or off through the engine, then reads again. `repair` makes it
+ * again from nothing and checks that it came up. A refusal is a result.
+ */
 export async function setScheduleService(
 	bridge: Partial<Bridge> | undefined,
 	enabled: boolean,
+	repair = false,
 ): Promise<ActionResult> {
 	const unsupported = {
 		ok: false,
@@ -136,12 +142,37 @@ export async function setScheduleService(
 	}
 	if (!bridge?.scheduleServiceSet) return unsupported
 	try {
-		const answer = await bridge.scheduleServiceSet(enabled)
+		const answer = await bridge.scheduleServiceSet(enabled, repair || undefined)
 		if (!answer) return unsupported
 		await refreshSchedule(bridge)
 		return { ok: answer.ok, message: answer.message }
 	} catch (failure) {
 		return { ok: false, message: plainErrorText(failure, 'change the schedule service') }
+	}
+}
+
+export type CreateResult =
+	| { ok: true; id: string; name: string; message: string }
+	| { ok: false; message: string }
+
+/** Makes one task from the Set up manually form; it waits for the person's confirmation. A refusal is a result. */
+export async function createScheduleJob(
+	bridge: Partial<Bridge> | undefined,
+	request: ScheduleCreateRequest,
+): Promise<CreateResult> {
+	const unsupported = {
+		ok: false as const,
+		message: 'This version of Namzu cannot set up a task from here.',
+	}
+	if (!bridge?.scheduleCreate) return unsupported
+	try {
+		const answer = await bridge.scheduleCreate(request)
+		if (!answer) return unsupported
+		await refreshSchedule(bridge)
+		if (!answer.ok || !answer.id) return { ok: false, message: answer.message }
+		return { ok: true, id: answer.id, name: answer.name ?? request.name, message: answer.message }
+	} catch (failure) {
+		return { ok: false, message: plainErrorText(failure, 'set up the task') }
 	}
 }
 

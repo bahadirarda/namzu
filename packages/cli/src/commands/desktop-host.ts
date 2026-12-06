@@ -76,6 +76,7 @@ import {
 } from '../integrations/sessions/stored-context.js'
 import { conversationMarkdown } from '../integrations/sessions/transcript-export.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import { namzuHomePath } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
 import {
@@ -107,6 +108,7 @@ import { palPublicAssistantText } from '../pals/public-transcript.js'
 import { createPal, deletePal, getPal, listPals, palAtWorkspace, updatePal } from '../pals/store.js'
 import { canonicalProjectPath } from '../permissions/canonical-project.js'
 import { isPermissionMode } from '../permissions/mode.js'
+import { schedulePaths } from '../schedule/paths.js'
 import {
 	type CatalogPlugin,
 	buildSkillCatalog,
@@ -134,6 +136,7 @@ import { createMemoryHost } from './desktop-host-memory.js'
 import { createDesktopPluginActions } from './desktop-host-plugins.js'
 import { projectPr } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
+import { migrateLegacyScheduleTask } from './desktop-host-schedule-service.js'
 import { createDesktopScheduleMethods } from './desktop-host-schedule.js'
 import { createProviderSignInMethods } from './desktop-host-signin.js'
 import { createDesktopSkillActions } from './desktop-host-skills.js'
@@ -1029,7 +1032,11 @@ export function createDesktopHostExtensions(
 		(name, spec) => runtime.retryMcpServer?.(cwd, name, spec),
 	)
 	const scheduleView = createDesktopScheduleMethods({ pal: () => Boolean(pal()) })
-	const scheduleActions = createDesktopScheduleActions({ pal: () => Boolean(pal()) })
+	if (!pal()) void migrateLegacyScheduleTask(schedulePaths(namzuHomePath())).catch(() => {})
+	const scheduleActions = createDesktopScheduleActions({
+		pal: () => Boolean(pal()),
+		config: () => loadConfig({ cwd }),
+	})
 	const pluginActions = createDesktopPluginActions({
 		cwd,
 		pal: () => Boolean(pal()),

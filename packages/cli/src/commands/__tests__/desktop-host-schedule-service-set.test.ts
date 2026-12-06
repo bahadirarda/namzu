@@ -11,13 +11,20 @@ vi.mock('../../schedule/commands/service.js', () => ({
 }))
 
 let pal = false
+let came = true
+let why: string | undefined
 const set = (params: unknown) =>
-	createDesktopScheduleActions({ pal: () => pal, home: '/scratch/namzu-home' }).methods[
-		'namzu/schedule/service/set'
-	](params as Record<string, unknown>)
+	createDesktopScheduleActions({
+		pal: () => pal,
+		home: '/scratch/namzu-home',
+		daemonCameUp: async () => came,
+		reason: async () => why,
+	}).methods['namzu/schedule/service/set'](params as Record<string, unknown>)
 
 beforeEach(() => {
 	pal = false
+	came = true
+	why = undefined
 	service.install.mockReset().mockResolvedValue(0)
 	service.uninstall.mockReset().mockResolvedValue(0)
 })
@@ -35,6 +42,44 @@ describe('namzu/schedule/service/set', () => {
 			'--home',
 			expect.stringContaining('namzu-home'),
 		])
+	})
+
+	it('takes the task out again and says why when the daemon never answers', async () => {
+		came = false
+		why = 'Windows refused to start it (access denied)'
+		const answer = await set({ enabled: true })
+		expect(answer).toEqual({
+			v: 1,
+			ok: false,
+			message:
+				'Background runs could not be started: Windows refused to start it (access denied). Tasks still run while Namzu is open.',
+		})
+		expect(service.install).toHaveBeenCalledTimes(1)
+		expect(service.uninstall).toHaveBeenCalledTimes(1)
+		expect(service.uninstall.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['--keep-data']))
+	})
+
+	it('still answers without a reason when the system gives none', async () => {
+		came = false
+		const answer = await set({ enabled: true })
+		expect(answer.message).toBe(
+			'Background runs could not be started. Tasks still run while Namzu is open.',
+		)
+	})
+
+	it('repairs from nothing: removes, installs again and checks the daemon', async () => {
+		const answer = await set({ enabled: true, repair: true })
+		expect(answer).toEqual({ v: 1, ok: true, message: 'Background runs are working again.' })
+		expect(service.uninstall).toHaveBeenCalledTimes(1)
+		expect(service.install).toHaveBeenCalledTimes(1)
+		expect(service.uninstall.mock.invocationCallOrder[0]).toBeLessThan(
+			service.install.mock.invocationCallOrder[0] as number,
+		)
+	})
+
+	it('does not wait for a daemon when the service is turned off', async () => {
+		came = false
+		expect((await set({ enabled: false })).ok).toBe(true)
 	})
 
 	it('removes the service and keeps jobs and history', async () => {
@@ -68,6 +113,12 @@ describe('namzu/schedule/service/set', () => {
 		await expect(set(undefined)).rejects.toThrow('Invalid schedule service request.')
 		await expect(set({ enabled: 'yes' })).rejects.toThrow('Invalid schedule service request.')
 		await expect(set({ enabled: true, home: '/x' })).rejects.toThrow(
+			'Invalid schedule service request.',
+		)
+		await expect(set({ enabled: false, repair: true })).rejects.toThrow(
+			'Invalid schedule service request.',
+		)
+		await expect(set({ enabled: true, repair: 'yes' })).rejects.toThrow(
 			'Invalid schedule service request.',
 		)
 		pal = true

@@ -12,6 +12,7 @@ import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import { MenuPopup } from './customize-parts.js'
 import {
 	CalendarIcon,
+	ChevronDownIcon,
 	CircleCheckIcon,
 	ClockIcon,
 	FilterIcon,
@@ -24,6 +25,7 @@ import {
 	SearchIcon,
 	SortIcon,
 	SunriseIcon,
+	TimerIcon,
 	TrashIcon,
 	TriangleAlertIcon,
 	XIcon,
@@ -32,14 +34,18 @@ import { notify } from './notify.js'
 import { plainErrorText } from './plain-error.js'
 import {
 	type Chip,
+	FREQUENCIES,
+	type Frequency,
 	SCHEDULE_FILTERS,
 	SCHEDULE_SORTS,
 	SCHEDULE_TEMPLATES,
-	SERVICE_SWITCH_LABEL,
 	type ScheduleFilter,
 	type ScheduleSort,
 	type ScheduleTemplate,
+	WEEKDAYS,
 	controlsFor,
+	createProblem,
+	cronFor,
 	detailRows,
 	extraChips,
 	historyRow,
@@ -50,11 +56,13 @@ import {
 	scheduleParts,
 	sentence,
 	serviceLine,
+	slugName,
 	statusChip,
 } from './schedule-model.js'
 import {
 	type ConfirmReview,
 	confirmScheduleJob,
+	createScheduleJob,
 	reviewScheduleConfirm,
 	runScheduleAction,
 	setScheduleService,
@@ -70,8 +78,10 @@ type Bridge = Pick<
 	| 'scheduleService'
 	| 'scheduleAction'
 	| 'scheduleServiceSet'
+	| 'scheduleCreate'
 	| 'scheduleConfirmReview'
 	| 'scheduleConfirm'
+	| 'pickFolder'
 >
 
 const TEMPLATE_ICONS = {
@@ -83,14 +93,26 @@ const TEMPLATE_ICONS = {
 	radar: RadarIcon,
 } as const
 
+/** A folder the form can offer: a project of this window. */
+export interface ScheduleFolder {
+	path: string
+	name: string
+}
+
 export function SchedulePage({
 	api,
+	folders = [],
+	defaultFolder,
 	onCreateWithNamzu,
 	onOpenSession,
 	focusName,
 	onFocusHandled,
 }: {
 	api: Bridge
+	/** The projects of this window; the manual form offers them as the task's folder. */
+	folders?: readonly ScheduleFolder[]
+	/** The folder the form starts on (the open project), when there is one. */
+	defaultFolder?: string
 	/** A task to open as soon as the list has it (the "created" card's link). */
 	focusName?: string
 	onFocusHandled?: () => void
@@ -108,6 +130,9 @@ export function SchedulePage({
 	const [sort, setSort] = useState<ScheduleSort>('next-run')
 	const [showCompleted, setShowCompleted] = useState(false)
 	const [confirming, setConfirming] = useState<ScheduleJobSummaryAnswer>()
+	const [creating, setCreating] = useState(false)
+	// A task just made by the form: its confirmation opens as soon as the list has it.
+	const [justCreated, setJustCreated] = useState<string>()
 	const [removing, setRemoving] = useState<ScheduleJobSummaryAnswer>()
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
 	const returnTo = useRef<HTMLElement | null>(null)
@@ -122,6 +147,13 @@ export function SchedulePage({
 		setOpenId(target.id)
 		onFocusHandled?.()
 	}, [focusName, jobs, schedule.loaded, onFocusHandled])
+	useEffect(() => {
+		if (!justCreated) return
+		const made = jobs.find((job) => job.id === justCreated)
+		if (!made) return
+		setJustCreated(undefined)
+		setConfirming(made)
+	}, [justCreated, jobs])
 	// A job that was deleted (here or in a terminal) while its page was open: back to the list.
 	useEffect(() => {
 		if (openId && schedule.loaded && schedule.jobs && !open) setOpenId(undefined)
@@ -166,11 +198,11 @@ export function SchedulePage({
 	}
 
 	const view = listView(jobs, { query, filter, sort, showCompleted })
-	const service = serviceLine(schedule.service)
+	const service = serviceLine(schedule.service, jobs)
 	const [serviceBusy, setServiceBusy] = useState(false)
-	const flipService = async (enabled: boolean) => {
+	const changeService = async (enabled: boolean, repair = false) => {
 		setServiceBusy(true)
-		const result = await setScheduleService(api, enabled)
+		const result = await setScheduleService(api, enabled, repair)
 		setServiceBusy(false)
 		notify(result.message, { tone: result.ok ? 'success' : 'warning' })
 	}
@@ -214,11 +246,11 @@ export function SchedulePage({
 								value={tab}
 								onValueChange={(value) => setTab(value as 'yours' | 'templates')}
 							>
-								<Tabs.List className="customize-tabs" aria-label="Scheduled task views">
-									<Tabs.Tab value="yours" className="customize-tab">
+								<Tabs.List className="schedule-tabs" aria-label="Scheduled task views">
+									<Tabs.Tab value="yours" className="schedule-tab">
 										Yours
 									</Tabs.Tab>
-									<Tabs.Tab value="templates" className="customize-tab">
+									<Tabs.Tab value="templates" className="schedule-tab">
 										Templates
 									</Tabs.Tab>
 								</Tabs.List>
@@ -258,7 +290,7 @@ export function SchedulePage({
 									<button
 										type="button"
 										className="schedule-icon-button"
-										aria-label="Search"
+										aria-label="Search scheduled tasks"
 										onClick={() => setSearching(true)}
 									>
 										<SearchIcon />
@@ -267,7 +299,7 @@ export function SchedulePage({
 								<Menu.Root>
 									<Menu.Trigger
 										className="schedule-icon-button"
-										aria-label="Filter"
+										aria-label="Filter scheduled tasks"
 										data-active={filter !== 'all' || undefined}
 									>
 										<FilterIcon />
@@ -282,7 +314,7 @@ export function SchedulePage({
 									/>
 								</Menu.Root>
 								<Menu.Root>
-									<Menu.Trigger className="schedule-icon-button" aria-label="Sort">
+									<Menu.Trigger className="schedule-icon-button" aria-label="Sort scheduled tasks">
 										<SortIcon />
 									</Menu.Trigger>
 									<MenuPopup
@@ -294,13 +326,19 @@ export function SchedulePage({
 										}))}
 									/>
 								</Menu.Root>
-								<button
-									type="button"
-									className="customize-add schedule-new"
-									onClick={() => onCreateWithNamzu()}
-								>
-									New task
-								</button>
+								<Menu.Root>
+									<Menu.Trigger className="customize-add schedule-new">
+										New task
+										<ChevronDownIcon aria-hidden="true" />
+									</Menu.Trigger>
+									<MenuPopup
+										label="New task"
+										items={[
+											{ label: 'Create with Namzu', onSelect: () => onCreateWithNamzu() },
+											{ label: 'Set up manually', onSelect: () => setCreating(true) },
+										]}
+									/>
+								</Menu.Root>
 							</div>
 						</div>
 						{schedule.error && (
@@ -320,26 +358,37 @@ export function SchedulePage({
 							</p>
 						))}
 						{service && (
-							<p className="schedule-service" data-tone={service.tone}>
+							<p className="schedule-service" data-tone={service.tone} data-schedule-service>
 								<span className="schedule-dot" aria-hidden="true" />
-								<span>{service.text}</span>
-								<Switch
-									on={service.on}
-									disabled={serviceBusy}
-									label={SERVICE_SWITCH_LABEL}
-									title={serviceBusy ? 'Working on it…' : SERVICE_SWITCH_LABEL}
-									onChange={() => void flipService(!service.on)}
-								/>
+								<span className="schedule-service-text">{service.text}</span>
+								{service.action && (
+									<button
+										type="button"
+										className="schedule-secondary"
+										disabled={serviceBusy}
+										onClick={() => void changeService(true, service.action?.kind === 'repair')}
+									>
+										{serviceBusy ? 'Working on it…' : service.action.label}
+									</button>
+								)}
+								{service.canTurnOff && (
+									<button
+										type="button"
+										className="schedule-link"
+										disabled={serviceBusy}
+										onClick={() => void changeService(false)}
+									>
+										Turn off
+									</button>
+								)}
 							</p>
 						)}
 						{tab === 'templates' ? (
-							<div className="schedule-narrow">
-								<TemplateList onUse={useTemplate} />
-							</div>
+							<TemplateList onUse={useTemplate} />
 						) : !schedule.loaded ? (
 							<p className="schedule-quiet">Reading your scheduled tasks…</p>
 						) : jobs.length === 0 ? (
-							<Empty onCreate={() => onCreateWithNamzu()} onUse={useTemplate} />
+							<Empty onCreate={() => setCreating(true)} onUse={useTemplate} />
 						) : view.rows.length === 0 && view.hidden === 0 ? (
 							<p className="schedule-quiet">No task matches.</p>
 						) : (
@@ -397,6 +446,19 @@ export function SchedulePage({
 					</>
 				)}
 			</div>
+			{creating && (
+				<CreateDialog
+					api={api}
+					folders={folders}
+					{...(defaultFolder ? { defaultFolder } : {})}
+					returnFocus={() => returnTo.current}
+					onClose={() => setCreating(false)}
+					onCreated={(id) => {
+						setCreating(false)
+						setJustCreated(id)
+					}}
+				/>
+			)}
 			{confirming && (
 				<ConfirmDialog
 					api={api}
@@ -645,12 +707,12 @@ function Empty({
 	onUse,
 }: { onCreate: () => void; onUse: (t: ScheduleTemplate) => void }) {
 	return (
-		<div className="schedule-narrow">
+		<div>
 			<div className="schedule-empty">
-				<ClockIcon className="schedule-stopwatch" aria-hidden="true" />
+				<TimerIcon className="schedule-stopwatch" aria-hidden="true" />
 				<p>No scheduled tasks yet.</p>
 				<button type="button" className="schedule-secondary" onClick={onCreate}>
-					Create with Namzu
+					Set up manually
 				</button>
 			</div>
 			<div className="schedule-divider" aria-hidden="true" />
@@ -658,6 +720,220 @@ function Empty({
 		</div>
 	)
 }
+
+const FOLDER_OTHER = '__other__'
+
+/**
+ * "Set up manually": a settings-style dialog, never a form that grows in the page. It builds the same
+ * task the terminal's add command does, through the engine, and the task then waits in the usual
+ * confirmation dialog, so nothing runs until the person has read what it will do.
+ */
+function CreateDialog({
+	api,
+	folders,
+	defaultFolder,
+	onClose,
+	onCreated,
+	returnFocus,
+}: {
+	api: Bridge
+	folders: readonly ScheduleFolder[]
+	defaultFolder?: string
+	onClose: () => void
+	onCreated: (id: string) => void
+	returnFocus: () => HTMLElement | null
+}) {
+	const [name, setName] = useState('')
+	const [prompt, setPrompt] = useState('')
+	const [frequency, setFrequency] = useState<Frequency>('daily')
+	const [time, setTime] = useState('09:00')
+	const [weekday, setWeekday] = useState(1)
+	const [custom, setCustom] = useState('')
+	const [folder, setFolder] = useState(
+		() => folders.find((item) => item.path === defaultFolder)?.path ?? folders[0]?.path ?? '',
+	)
+	const [picked, setPicked] = useState<string>()
+	const [access, setAccess] = useState<'read-only' | 'edit-in-folder'>('read-only')
+	const [working, setWorking] = useState(false)
+	const [refusal, setRefusal] = useState<string>()
+	const first = useRef<HTMLInputElement>(null)
+	const when = cronFor({ frequency, time, weekday, custom })
+	const problem = createProblem({ name, prompt, folder, when })
+	const saved = slugName(name)
+	const create = async () => {
+		if (problem || working || !when) return
+		setWorking(true)
+		setRefusal(undefined)
+		const result = await createScheduleJob(api, { name: saved, prompt, when, folder, access })
+		setWorking(false)
+		if (result.ok) onCreated(result.id)
+		else setRefusal(result.message)
+	}
+	const chooseFolder = async (value: string) => {
+		if (value !== FOLDER_OTHER) return setFolder(value)
+		const chosen = await api.pickFolder?.().catch(() => null)
+		if (!chosen) return
+		setPicked(chosen)
+		setFolder(chosen)
+	}
+	const options = [
+		...folders,
+		...(picked && !folders.some((item) => item.path === picked)
+			? [{ path: picked, name: tidyFolder(picked) }]
+			: []),
+	]
+	return (
+		<Dialog.Root open onOpenChange={(open) => !open && !working && onClose()}>
+			<Dialog.Portal>
+				<Dialog.Backdrop className="dialog-scrim" />
+				<Dialog.Viewport className="dialog-viewport">
+					<Dialog.Popup
+						className="dialog-popup schedule-howto schedule-create"
+						initialFocus={first}
+						finalFocus={returnFocus}
+					>
+						<Dialog.Title className="dialog-title">New scheduled task</Dialog.Title>
+						<Dialog.Description className="dialog-body">
+							Say what it should do and when. You read and confirm it before it runs.
+						</Dialog.Description>
+						<form
+							className="schedule-form"
+							onSubmit={(event) => {
+								event.preventDefault()
+								void create()
+							}}
+						>
+							<label className="schedule-field">
+								<span>Name</span>
+								<input
+									ref={first}
+									type="text"
+									value={name}
+									maxLength={64}
+									placeholder="Morning briefing"
+									onChange={(event) => setName(event.target.value)}
+								/>
+								{saved && saved !== name && <small>Saved as {saved}</small>}
+							</label>
+							<label className="schedule-field">
+								<span>Instructions</span>
+								<textarea
+									rows={4}
+									value={prompt}
+									maxLength={8000}
+									placeholder="Write a short briefing of what needs my attention today."
+									onChange={(event) => setPrompt(event.target.value)}
+								/>
+							</label>
+							<div className="schedule-field-row">
+								<label className="schedule-field">
+									<span>Frequency</span>
+									<select
+										value={frequency}
+										onChange={(event) => setFrequency(event.target.value as Frequency)}
+									>
+										{FREQUENCIES.map((item) => (
+											<option key={item.id} value={item.id}>
+												{item.label}
+											</option>
+										))}
+									</select>
+								</label>
+								{frequency === 'weekly' && (
+									<label className="schedule-field">
+										<span>Day</span>
+										<select
+											value={weekday}
+											onChange={(event) => setWeekday(Number(event.target.value))}
+										>
+											{WEEKDAYS.map((day, index) => (
+												<option key={day} value={index}>
+													{day}
+												</option>
+											))}
+										</select>
+									</label>
+								)}
+								{frequency !== 'hourly' && frequency !== 'custom' && (
+									<label className="schedule-field">
+										<span>Time</span>
+										<input
+											type="time"
+											value={time}
+											onChange={(event) => setTime(event.target.value)}
+										/>
+									</label>
+								)}
+							</div>
+							{frequency === 'custom' && (
+								<label className="schedule-field">
+									<span>Schedule</span>
+									<input
+										type="text"
+										value={custom}
+										placeholder="0 9 * * 1"
+										onChange={(event) => setCustom(event.target.value)}
+									/>
+									<small>Minute, hour, day, month, weekday.</small>
+								</label>
+							)}
+							<label className="schedule-field">
+								<span>Folder</span>
+								<select value={folder} onChange={(event) => void chooseFolder(event.target.value)}>
+									{options.length === 0 && <option value="">No folder yet</option>}
+									{options.map((item) => (
+										<option key={item.path} value={item.path}>
+											{item.name}
+										</option>
+									))}
+									{api.pickFolder && <option value={FOLDER_OTHER}>Choose another folder…</option>}
+								</select>
+							</label>
+							<label className="schedule-field">
+								<span>Files</span>
+								<select
+									value={access}
+									onChange={(event) =>
+										setAccess(event.target.value as 'read-only' | 'edit-in-folder')
+									}
+								>
+									<option value="read-only">Read only</option>
+									<option value="edit-in-folder">Can change files in the folder</option>
+								</select>
+							</label>
+							{refusal && (
+								<p className="schedule-problem" role="alert">
+									<TriangleAlertIcon aria-hidden="true" />
+									{refusal}
+								</p>
+							)}
+							<div className="dialog-actions">
+								<button
+									type="button"
+									className="schedule-secondary"
+									disabled={working}
+									onClick={onClose}
+								>
+									Cancel
+								</button>
+								<button
+									type="submit"
+									className="schedule-primary"
+									disabled={!!problem || working}
+									title={problem}
+								>
+									{working ? 'Creating…' : 'Create'}
+								</button>
+							</div>
+						</form>
+					</Dialog.Popup>
+				</Dialog.Viewport>
+			</Dialog.Portal>
+		</Dialog.Root>
+	)
+}
+
+const tidyFolder = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path
 
 /**
  * Confirming a task is the person's act: the engine words exactly what will run (the preview, a script
