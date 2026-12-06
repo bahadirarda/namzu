@@ -1,5 +1,24 @@
 # @namzu/desktop
 
+## 0.8.46
+
+### Patch Changes
+
+- b68a06b: `computer_use` now reads `action` as `type`, so a model that names the operation `action` is no longer sent back to retry; a call naming two different operations is refused with a plain message. A request the tool refuses now says what was wrong ("The request named a field the tool doesn't know: action") instead of "Namzu sent the tool a request it couldn't read".
+- da00918: The installer carries its own Python 3.12 with the document libraries (openpyxl, python-docx, python-pptx, pypdf, pdfplumber, reportlab, pandas, numpy and others) under resources/runtime/python, so making a Word, Excel, PowerPoint or PDF file needs no Python on the machine. The installer is about 145 MB larger unpacked. Nothing to do on your side.
+- 5e2329b: Settings now says plainly which engine Namzu uses: its own, kept up to date, with the command line version you see in `namzu --version`. An older stored engine that the new app simply outgrew is no longer reported as a "newer version that failed its checks", and old give-up notes disappear after a week. "Use this app's own engine" moved under Advanced, and Check for updates on that page also looks for a new engine.
+- 3b51407: Settings ▸ Desktop app ▸ Programs Namzu works with gains a "Python for documents" row: it says Ready with the Python version and library count, or Not working with a plain reason, and Check again runs the check again. The app tells the engine it starts where its own document Python is, and local speech looks for its Python in that same folder first.
+- e34e141: The spreadsheet viewer in the Files pane now looks like a spreadsheet: sheet tabs along the bottom with their full names, a name box and a formula bar for the selected cell, column letters and row numbers, and the workbook's own fills, fonts, borders, number and date formats, merged cells, widths and frozen panes. A workbook whose every element carries a prefix opens instead of failing, a formula with no stored result shows its calculated value instead of an empty cell, and a large sheet no longer stops at 1,000 rows (the limit is 50,000 rows, 200 columns). Nothing to do on your side; the viewer stays read-only and "Save a copy" and "Open" are unchanged.
+- 82ef8bb: The sidebar's header band and the top bar's hairline end on one line again: the band had grown 6 px taller than the top bar, so the two lines no longer met. Nothing to do on your side.
+- 71e00ac: The Plugins page has a Plugins chip beside Connectors, Skills and Extensions, which lists plugin packages only. The first section's heading follows the chip (Yours under All, then Your plugins, Your connectors, Your skills, Your extensions), each chip says its own words when it is empty, and "No plugins are installed for this project." no longer appears above a list that has rows.
+- 80b385e: The document Python can install libraries. A `pip install` in the shell tool now lands in a writable layer in Namzu's own folder (`~/.namzu/runtimes/python-env/<version>`; Desktop keeps it in its data folder), never in the system or in the read-only runtime, and the preinstalled libraries stay visible. Libraries added are remembered and reinstalled when a newer runtime replaces the base. New SDK exports: `ensurePythonLayer`, `readAddedPackages`, `recordAddedPackages`, `inspectPythonLayer`, `pythonEnvPaths`, `readyPythonLayer`, `settledPythonLayer`; `withPythonRuntime` takes an optional layer as its fourth argument, and a shell command's environment gains `PIP_DISABLE_PIP_VERSION_CHECK=1` and `VIRTUAL_ENV` (a person's own `VIRTUAL_ENV` is removed there). The model is told it may `pip install` what is missing instead of that the libraries are fixed. New terminal commands `namzu runtime status` and `namzu runtime setup` (setup says the download is not published yet). Desktop's Python for documents row shows how many libraries were added. Nothing is removed; no existing export changed.
+- 57cf70a: The engine Desktop carries reads spreadsheets from any program, including `.xls` and `.ods`, and works out formula values a file leaves out.
+- Updated dependencies [b68a06b]
+- Updated dependencies [80b385e]
+- Updated dependencies [22483fb]
+- Updated dependencies [57cf70a]
+  - @namzu/sdk@79.1.0
+
 ## 0.8.45
 
 ### Patch Changes
