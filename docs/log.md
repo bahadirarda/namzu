@@ -2,6 +2,7 @@
 
 ## 2026-12-06
 
+- **Update** [Desktop](cli/desktop.md#the-input-box-and-the-home-screen): the row under the box stays inside the box at any width: the effort level shortens, then "Hypermode" becomes an icon with the word in its tooltip, then the model's name is cut with an ellipsis; the word stays at normal widths. `.changeset/composer-footer-narrow.md`.
 - **Update** [Desktop](cli/desktop.md#the-plan-card): a turn's plan is one card at the top of the turn (done check, spinner with the step's present-tense wording, dashed circle for waiting steps, no title or count), updated live, kept with its final states when the turn ends, and no longer repeated in the work block. `.changeset/desktop-turn-plan-card.md`.
 - **Update** [Desktop](cli/desktop.md#action-rows): a finished command opens as an input and an output: the model's own title for the step, **Failed** in red with the step open, the command in a dark box with a `$ ` prompt, an **Exit code N** line, then the output at 400 px. `bash` reports its `description` on the call's facts. `.changeset/step-input-output.md`.
 - **Update** [Desktop](cli/desktop.md#copying-a-reply): copying a reply writes rendered HTML and plain text without Markdown marks (no `**`, `#` or list dashes) in one clipboard write, so Word, Docs, Outlook and Teams keep bold, lists, links and tables while a plain paste shows clean text; a code block's Copy still copies its raw code. `.changeset/copy-reply-formatted.md`.

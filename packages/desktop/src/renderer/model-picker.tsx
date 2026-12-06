@@ -1,7 +1,7 @@
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import type { ReasoningEffort } from '@namzu/sdk'
-import { ChevronRight, EyeOff, Zap } from 'lucide-react'
+import { ChevronRight, EyeOff, Rocket, Zap } from 'lucide-react'
 import {
 	type CSSProperties,
 	Fragment,
@@ -45,6 +45,7 @@ import {
 	SECTION_HEADINGS,
 	chipUnavailableReason,
 	effortLabel,
+	effortShortLabel,
 	followCatalogue,
 	modelSections,
 	recommendedRow,
@@ -532,12 +533,23 @@ export function ModelPicker({
 					)}
 					{(shownEffort?.value || (hypermode?.on && !settings?.workflowsOff)) && (
 						<span className="model-picker-trigger-effort" aria-hidden="true">
-							{[
-								shownEffort?.value ? effortLabel(shownEffort.value) : undefined,
-								hypermode?.on && !settings?.workflowsOff ? 'Hypermode' : undefined,
-							]
-								.filter(Boolean)
-								.join(' · ')}
+							{shownEffort?.value && (
+								<span className="model-picker-trigger-level">
+									<span className="model-picker-level-full">{effortLabel(shownEffort.value)}</span>
+									<span className="model-picker-level-short">
+										{effortShortLabel(shownEffort.value)}
+									</span>
+								</span>
+							)}
+							{shownEffort?.value && hypermode?.on && !settings?.workflowsOff && (
+								<span className="model-picker-trigger-dot"> · </span>
+							)}
+							{hypermode?.on && !settings?.workflowsOff && (
+								<span className="model-picker-trigger-hypermode" title="Hypermode">
+									<span className="model-picker-hypermode-text">Hypermode</span>
+									<Rocket className="model-picker-hypermode-icon" aria-hidden="true" />
+								</span>
+							)}
 						</span>
 					)}
 					<ComposerControlChevron />
