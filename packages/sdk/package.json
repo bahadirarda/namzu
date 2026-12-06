@@ -29,6 +29,16 @@
 			"import": "./dist/machine-name.js",
 			"default": "./dist/machine-name.js"
 		},
+		"./brand": {
+			"types": "./dist/brand/index.d.ts",
+			"import": "./dist/brand/index.js",
+			"default": "./dist/brand/index.js"
+		},
+		"./brand/text": {
+			"types": "./dist/brand/text.d.ts",
+			"import": "./dist/brand/text.js",
+			"default": "./dist/brand/text.js"
+		},
 		"./testing": {
 			"types": "./dist/testing.d.ts",
 			"import": "./dist/testing.js",

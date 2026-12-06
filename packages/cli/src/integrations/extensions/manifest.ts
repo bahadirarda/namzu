@@ -592,6 +592,12 @@ export function parseManifest(bytes: Uint8Array | string): ParsedManifest {
 		return fail('V', `the manifest is not valid JSON: ${(error as Error).message}`)
 	}
 	if (depthOf(raw) > MAX_DEPTH) return fail('V', 'the manifest is nested deeper than 12 levels')
+	// A brand pack is data only and has its own manifest (`@namzu/sdk/brand`); it is never an extension.
+	if (typeof raw === 'object' && raw !== null && (raw as Rec).kind === 'brand')
+		return fail(
+			'KB',
+			'this is a brand pack (kind brand), not an extension: it is added with `namzu extension add` and read as data, it never runs',
+		)
 	const w = new Walk()
 	if (!w.isObj('', raw)) return { ok: false, issues: w.issues }
 	w.keys(
