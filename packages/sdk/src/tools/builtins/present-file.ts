@@ -9,18 +9,64 @@ import { resolveWithinAnyReal, toolRoots } from '../paths.js'
 /** How many files one call may hand over. */
 export const MAX_PRESENTED_FILES = 10
 
-const inputSchema = z.object({
-	paths: z
-		.array(z.string().min(1))
-		.min(1)
-		.max(MAX_PRESENTED_FILES)
-		.describe('Paths of finished files to hand over. Each is one file, not a folder.'),
-	caption: z
-		.string()
-		.max(300)
-		.optional()
-		.describe('One short line saying what the files are, shown beside them.'),
-})
+/**
+ * Models send one `path`, a bare string, or a JSON list written as text. Each
+ * reads as the list it means; anything else is left for the schema to name.
+ */
+function toPathList(value: unknown): unknown {
+	if (typeof value !== 'string') return value
+	const text = value.trim()
+	if (text.startsWith('[')) {
+		try {
+			const parsed: unknown = JSON.parse(text)
+			if (Array.isArray(parsed)) return parsed
+		} catch {
+			// Not a list after all; it is taken as a path below.
+		}
+	}
+	return [value]
+}
+
+const inputSchema = z.preprocess(
+	(raw) => {
+		if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
+		const { path, paths, ...rest } = raw as Record<string, unknown>
+		const chosen = paths !== undefined ? paths : path
+		return chosen === undefined ? rest : { ...rest, paths: toPathList(chosen) }
+	},
+	z.object({
+		paths: z
+			.array(z.string().min(1))
+			.min(1)
+			.max(MAX_PRESENTED_FILES)
+			.describe('Paths of finished files to hand over. Each is one file, not a folder.'),
+		caption: z
+			.string()
+			.max(300)
+			.optional()
+			.describe('One short line saying what the files are, shown beside them.'),
+	}),
+)
+
+/** What a model is held to; `path` and a text list are still understood when sent. */
+const modelInputSchema: Record<string, unknown> = {
+	type: 'object',
+	properties: {
+		paths: {
+			type: 'array',
+			items: { type: 'string', minLength: 1 },
+			minItems: 1,
+			maxItems: MAX_PRESENTED_FILES,
+			description: 'Paths of finished files to hand over. Each is one file, not a folder.',
+		},
+		caption: {
+			type: 'string',
+			maxLength: 300,
+			description: 'One short line saying what the files are, shown beside them.',
+		},
+	},
+	required: ['paths'],
+}
 
 export interface PresentedFile {
 	readonly path: string
@@ -70,11 +116,12 @@ async function check(
  * fact that a host draws as its own row or card. It copies nothing and
  * returns no bytes to the model.
  */
-export const PresentFileTool: ToolDefinition<z.infer<typeof inputSchema>> = defineTool({
+export const PresentFileTool: ToolDefinition<z.output<typeof inputSchema>> = defineTool({
 	name: 'present_file',
 	description:
 		"Show a file to the person: from the scratch folder or to open now; one already there, say its path. A file you wrote in the person's own folder is already there. Each path must be a regular file, not a folder.",
 	inputSchema,
+	modelInputSchema,
 	category: 'filesystem',
 	permissions: ['file_read'],
 	readOnly: true,

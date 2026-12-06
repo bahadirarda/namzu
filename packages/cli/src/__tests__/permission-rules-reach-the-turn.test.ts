@@ -131,6 +131,8 @@ describe('a permissions rule written in a config file', () => {
 			expect.objectContaining({ type: 'predicate' }),
 			// Last of the rules: search runs unasked unless a rule above says otherwise.
 			{ type: 'allow_by_name', toolNames: ['web_search'] },
+			// Loading a skill (written instructions only) runs unasked too, after every operator rule.
+			{ type: 'allow_by_name', toolNames: ['skill'] },
 		])
 	})
 
@@ -171,6 +173,8 @@ describe('a permissions rule written in a config file', () => {
 			expect.objectContaining({ type: 'predicate' }),
 			// Last of the rules: search runs unasked unless a rule above says otherwise.
 			{ type: 'allow_by_name', toolNames: ['web_search'] },
+			// Loading a skill (written instructions only) runs unasked too, after every operator rule.
+			{ type: 'allow_by_name', toolNames: ['skill'] },
 		])
 	})
 })

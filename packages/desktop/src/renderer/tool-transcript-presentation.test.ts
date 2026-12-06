@@ -578,7 +578,7 @@ it('labels a delegated child while waiting and after it stops', () => {
 	const thread = start(view, 'Agent')
 	expect(toolTranscriptPresentation(thread, key)).toMatchObject({
 		kind: 'delegate',
-		label: 'Waiting for Çalışma 🧪 東京',
+		label: 'Running subagent Çalışma 🧪 東京',
 	})
 	const stopped = result(thread, view, 'failed', 'Agent')
 	stopped.tools[key] = {
@@ -589,4 +589,51 @@ it('labels a delegated child while waiting and after it stops', () => {
 		kind: 'delegate',
 		label: 'Stopped',
 	})
+})
+
+import {
+	delegateRowLabel,
+	delegateRowParts,
+	isDelegateTool,
+	messagedAgentLabel,
+} from './tool-transcript-presentation.js'
+
+it('words the subagent rows for running, done, failed and stopped, and the message rows', () => {
+	expect(delegateRowLabel('Scan', 'running')).toBe('Running subagent Scan')
+	expect(delegateRowLabel('Scan', 'completed')).toBe('Ran subagent Scan')
+	expect(delegateRowLabel('Scan', 'failed')).toBe('Failed to run subagent Scan')
+	expect(delegateRowLabel('Scan', 'completed', 'failed')).toBe('Failed to run subagent Scan')
+	expect(delegateRowLabel('Scan', 'failed', 'canceled')).toBe('Stopped')
+	expect(messagedAgentLabel('running')).toBe('Messaging agent')
+	expect(messagedAgentLabel('completed')).toBe('Messaged agent')
+	expect(messagedAgentLabel('failed')).toBe('Failed to message agent')
+})
+
+it('labels a send_message call as a message to an agent', () => {
+	const thread = result(
+		start({ kind: 'generic', label: 'Look at tests too' }, 'send_message'),
+		{ kind: 'generic', label: 'Look at tests too' },
+		'completed',
+		'send_message',
+	)
+	expect(toolTranscriptPresentation(thread, key)).toMatchObject({ label: 'Messaged agent' })
+})
+
+it('splits a subagent row into the muted words and the task name, and stops at the verb when stopped', () => {
+	expect(delegateRowParts('Scan', 'completed')).toEqual({ verb: 'Ran subagent', title: 'Scan' })
+	expect(delegateRowParts('Scan', 'running')).toEqual({ verb: 'Running subagent', title: 'Scan' })
+	expect(delegateRowParts('Scan', 'completed', 'canceled')).toEqual({ verb: 'Stopped' })
+	// The call that started a background agent is done, the agent is not.
+	expect(delegateRowParts('Scan', 'completed', 'running')).toEqual({
+		verb: 'Running subagent',
+		title: 'Scan',
+	})
+})
+
+it('takes a call that started an agent as a row of its own, and no other call', () => {
+	expect(isDelegateTool({ title: 'Agent', status: 'pending' })).toBe(true)
+	expect(isDelegateTool({ title: 'Agent', status: 'completed' })).toBe(false)
+	expect(isDelegateTool({ title: 'x', status: 'completed', childSessionId: 'c' })).toBe(true)
+	expect(isDelegateTool({ title: 'read', status: 'completed' })).toBe(false)
+	expect(isDelegateTool(undefined)).toBe(false)
 })

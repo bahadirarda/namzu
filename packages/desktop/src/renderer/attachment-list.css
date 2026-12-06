@@ -147,7 +147,7 @@
 .attachment-tile {
 	padding: 0;
 	overflow: hidden;
-	border-radius: 12px;
+	border-radius: var(--radius-card);
 }
 .attachment-tile .attachment-name {
 	display: none;
@@ -173,7 +173,7 @@
 	top: 6px;
 	right: 6px;
 	opacity: 0;
-	border-radius: 999px;
+	border-radius: var(--radius-pill);
 	background: color-mix(in srgb, var(--background) 85%, transparent);
 	transition: opacity 120ms ease;
 }

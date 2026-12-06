@@ -98,6 +98,8 @@ export class RuntimeClient extends EventEmitter {
 	turnRedo = false
 	turnRewind = false
 	private agents = false
+	/** The engine takes a message the person writes to one of its agents. */
+	agentMessage = false
 	supportsAgents(): boolean {
 		return this.agents
 	}
@@ -586,6 +588,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnRedo = offers('turnRedo')
 		this.turnRewind = offers('turnRewind')
 		this.agents = offers('agents')
+		this.agentMessage = offers('agentMessage')
 		this.toolOutput = offers('toolOutput')
 		this.toolImage = offers('toolImage')
 		this.attachmentImage = offers('attachmentImage')
@@ -724,6 +727,9 @@ export class RuntimeClient extends EventEmitter {
 								// A stable code the engine attached; Desktop words the failure by it.
 								const engineCode = (frame.error as { data?: { code?: unknown } }).data?.code
 								if (typeof engineCode === 'string') Object.assign(error, { engineCode })
+								// The prompt never reached its conversation: nothing was recorded.
+								if ((frame.error as { data?: { notSent?: unknown } }).data?.notSent === true)
+									Object.assign(error, { notSent: true })
 								this.report('cli_request_failed', {
 									operation: entry.method,
 									request: frame.id,

@@ -39,8 +39,8 @@ test('a delegated transcript opens while the child runs and after Desktop restar
 		// The read finishes at once; while the child's model is held the card says what the child is
 		// doing now, not the step it already left.
 		await expect(world.page.getByText('Writing a reply', { exact: true })).toBeVisible()
-		await world.page.getByRole('button', { name: 'Open transcript' }).click()
-		const pane = world.page.getByRole('region', { name: 'Delegated transcript' })
+		await world.page.locator('.tool-summary', { hasText: /subagent Inspect fixture/ }).click()
+		const pane = world.page.getByRole('region', { name: 'Subagent' })
 		await expect(pane.getByText('Read the child fixture file.', { exact: true })).toBeVisible()
 		world.model.release('next-tool')
 		// glob also finishes at once, so the step shows in the child's own transcript.
@@ -55,8 +55,8 @@ test('a delegated transcript opens while the child runs and after Desktop restar
 		const activity = world.page.locator('.activity-trigger').last()
 		if (await activity.getAttribute('aria-expanded') === 'false') await activity.click()
 
-		await world.page.getByRole('button', { name: 'Open transcript' }).click()
-		await expect(world.page.getByRole('region', { name: 'Delegated transcript' })
+		await world.page.locator('button.tool-summary').last().click()
+		await expect(world.page.getByRole('region', { name: 'Subagent' })
 			.getByText('Read the child fixture file.', { exact: true })).toBeVisible()
 	} finally {
 		await dispose(world)

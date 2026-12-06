@@ -108,13 +108,16 @@ describe('a full check that the next start remembers', () => {
 
 	it('gives the engine up and tells the person when the full pass finds a file changed in place', async () => {
 		const { h } = await installed()
-		await h.manager.resolve()
 		const file = join(folderOf(h), 'dist', 'chunk-one.js')
-		const before = await stat(file)
+		// A whole-second time survives the round trip through utimes exactly; a time with a fraction
+		// of a millisecond does not on every file system, and the remembered record compares times exactly.
+		const sameTime = 1_700_000_000
+		await utimes(file, sameTime, sameTime)
+		await h.manager.resolve()
 		// Same size, same time: what the quick comparison cannot see.
 		const original = await readFile(file)
 		await writeFile(file, Buffer.alloc(original.length, 0x78))
-		await utimes(file, before.atimeMs / 1000, before.mtimeMs / 1000)
+		await utimes(file, sameTime, sameTime)
 
 		const { KernelManager } = await import('./manager.js')
 		const next = await h.restart()

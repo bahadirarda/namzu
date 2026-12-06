@@ -323,7 +323,7 @@
 	flex: 1 1 14rem;
 	min-width: 0;
 	color: var(--foreground);
-	font-size: var(--text-body, 14px);
+	font-size: var(--text-interface);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }

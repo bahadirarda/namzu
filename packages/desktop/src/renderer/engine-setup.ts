@@ -1,3 +1,4 @@
+import { namedFailure } from '../shared/named-failures.js'
 import type { HarnessView } from '../shared/protocol.js'
 
 /** What a person needs to get an outside engine going: how to install it and how to sign in. */
@@ -57,6 +58,9 @@ export interface SignInHelp {
  * own text and no sign-in advice.
  */
 export function signInHelpFor(message: string): SignInHelp | undefined {
+	// Namzu's own provider sentences (a sign-in that expired, a model not set up) are about
+	// Namzu's sign-in, never about an external engine's.
+	if (namedFailure(message)) return undefined
 	if (!/signed[- ]in|sign in|log ?in|logged in|not authenticated|authenticat/iu.test(message))
 		return undefined
 	const engine: ExternalEngine | undefined = message.toLowerCase().includes('codex')
@@ -67,4 +71,15 @@ export function signInHelpFor(message: string): SignInHelp | undefined {
 	if (!engine) return undefined
 	const setup = engineSetup(engine, 'linux')
 	return { engine, name: setup.name }
+}
+
+/**
+ * The sign-in advice for a conversation: only one that runs an outside engine can need that
+ * engine's own sign-in. A conversation on Namzu's own provider never shows terminal advice.
+ */
+export function signInHelpForConversation(
+	message: string,
+	externalHarness: boolean,
+): SignInHelp | undefined {
+	return externalHarness ? signInHelpFor(message) : undefined
 }

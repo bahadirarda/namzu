@@ -134,7 +134,7 @@ function doneCard(
 		canOpenWithSystem: !gone && mayOpenWithSystem(path),
 		canCopy: !gone && isTextOutput(path),
 		canSave: !gone,
-		canShowInFolder: false,
+		canShowInFolder: !gone,
 	}
 }
 

@@ -9,11 +9,13 @@ import {
 	Image as PictureIcon,
 	TriangleAlert,
 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ThreadState } from '../shared/projection.js'
 import type { DesktopApi, SessionOutputDetail } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
 import { pathCandidates } from './file-panel/project-refs.js'
+import { ActionTip } from './message-actions.js'
 import {
 	type OutputCard,
 	type OutputGroupView,
@@ -25,6 +27,7 @@ import {
 import type { OutputFile } from './outputs-model.js'
 import { plainErrorText } from './plain-error.js'
 import type { TurnChanges } from './turn-changes.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './output-card.css'
 
 /** What the cards need from the app: the host calls, the conversation, and where a card leads. */
@@ -113,44 +116,33 @@ function CardActions({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextV
 	return (
 		<span className="output-card-actions">
 			{card.canOpenInBrowser && (
-				<button
-					type="button"
-					className="output-card-action"
-					title="Open in browser"
-					aria-label={`Open ${card.name} in the browser`}
+				<CardActionButton
+					extra
+					label="Open in browser"
+					description="Shows the page in the Browser pane."
+					aria={`Open ${card.name} in the browser`}
 					onClick={() => open('browser')}
 				>
 					<AppWindow aria-hidden />
-				</button>
-			)}
-			{card.canOpenWithSystem && (
-				<button
-					type="button"
-					className="output-card-action"
-					title="Open with the app for this kind of file"
-					aria-label={`Open ${card.name} with the app for this kind of file`}
-					onClick={() => open('system')}
-				>
-					<ExternalLink aria-hidden />
-				</button>
+				</CardActionButton>
 			)}
 			{card.canShowInFolder && (
-				<button
-					type="button"
-					className="output-card-action"
-					title="Show in folder"
-					aria-label={`Show ${card.name} in its folder`}
+				<CardActionButton
+					extra
+					label="Show in folder"
+					description="Shows the file in your file manager."
+					aria={`Show ${card.name} in its folder`}
 					onClick={() => open('file-manager')}
 				>
 					<FolderOpen aria-hidden />
-				</button>
+				</CardActionButton>
 			)}
 			{card.canCopy && (
-				<button
-					type="button"
-					className="output-card-action"
-					title={copied ? 'Copied' : card.generated ? 'Copy the picture' : 'Copy the text'}
-					aria-label={
+				<CardActionButton
+					extra
+					label={copied ? 'Copied' : card.generated ? 'Copy the picture' : 'Copy the text'}
+					description="Puts it on the clipboard."
+					aria={
 						copied
 							? 'Copied'
 							: card.generated
@@ -160,20 +152,68 @@ function CardActions({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextV
 					onClick={copy}
 				>
 					<Copy aria-hidden />
-				</button>
+				</CardActionButton>
+			)}
+			{card.canOpenWithSystem && (
+				<CardActionButton
+					label="Open"
+					description="Opens the file with the app for this kind of file."
+					aria={`Open ${card.name} with the app for this kind of file`}
+					onClick={() => open('system')}
+				>
+					<ExternalLink aria-hidden />
+				</CardActionButton>
 			)}
 			{card.canSave && (
-				<button
-					type="button"
-					className="output-card-action"
-					title="Save a copy…"
-					aria-label={`Save a copy of ${card.name}`}
+				<CardActionButton
+					label="Save a copy"
+					description="Saves a copy of the file where you choose."
+					aria={`Save a copy of ${card.name}`}
 					onClick={save}
 				>
 					<Download aria-hidden />
-				</button>
+				</CardActionButton>
 			)}
 		</span>
+	)
+}
+
+/** One quiet icon button of a card, with the two-line tooltip the message action rows use. */
+function CardActionButton({
+	label,
+	description,
+	aria,
+	extra,
+	onClick,
+	children,
+}: {
+	label: string
+	description: string
+	aria: string
+	/** Shown only while the card is hovered or focused; the others stay in view at rest. */
+	extra?: boolean
+	onClick: () => void
+	children: ReactNode
+}) {
+	return (
+		<Tooltip>
+			<TooltipTrigger
+				render={
+					<button
+						type="button"
+						className="output-card-action"
+						data-extra={extra ? '' : undefined}
+						aria-label={aria}
+						onClick={onClick}
+					/>
+				}
+			>
+				{children}
+			</TooltipTrigger>
+			<TooltipPopup>
+				<ActionTip title={label} description={description} />
+			</TooltipPopup>
+		</Tooltip>
 	)
 }
 
@@ -265,6 +305,7 @@ export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCar
 	return (
 		<div
 			className="output-card"
+			data-actions={card.state === 'done' ? '' : undefined}
 			data-output-card={card.path}
 			data-state={card.state}
 			data-generated={card.generated ? '' : undefined}

@@ -420,7 +420,7 @@ export function createProjectCompare(options: { run?: GitBytes } = {}) {
 			const { bytes, tooLarge } = await readCapped(confined.absolute, COMPARE_TEXT_MAX_BYTES)
 			if (tooLarge) return plain
 			const decoded = decodeText(bytes)
-			if ('binary' in decoded) return { ...plain, status: 'binary' }
+			if ('binary' in decoded) return { ...plain, binary: true }
 			return { ...plain, added: countLines(decoded.text) }
 		} catch {
 			return plain
@@ -581,7 +581,9 @@ export function createProjectCompare(options: { run?: GitBytes } = {}) {
 					? { op: 'resolve', exists: true, parent: commit.parent }
 					: { op: 'resolve', exists: false }
 			}
-			const ref = base.kind === 'branch' ? base.ref : 'HEAD'
+			// Before the first commit HEAD names nothing, yet the working tree still compares against an empty tree.
+			if (base.kind === 'head') return { op: 'resolve', exists: true }
+			const ref = base.ref
 			const found = await optional(['rev-parse', '--verify', '-q', `${ref}^{commit}`], cwd)
 			return { op: 'resolve', exists: Boolean(found) }
 		}

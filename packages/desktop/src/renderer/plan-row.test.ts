@@ -24,6 +24,7 @@ it('knows the plan tools by any spelling and nothing else', () => {
 		'TaskUpdate',
 		'task_list',
 		'TodoWrite',
+		'todo_write',
 		'update_plan',
 		'srv.task_create',
 	])
@@ -106,6 +107,25 @@ it('folds an engine list tool only once there is a plan to fold it into', () => 
 	expect(isTaskEntry(thread, entry)).toBe(false)
 	expect(latestPlanTurn(thread)).toBeUndefined()
 	expect(isTaskEntry({ ...thread, tasks: [task('a', 'pending')] }, entry)).toBe(true)
+})
+
+it("folds Namzu's own checklist tool into the plan even before a task event has arrived", () => {
+	let thread = applyEvent(emptyThread(), { kind: 'prompt', sessionId: 's', prompt: 'p' })
+	thread = applyEvent(thread, {
+		kind: 'update',
+		sessionId: 's',
+		update: {
+			kind: 'tool_call',
+			toolCallId: 'c',
+			title: 'todo_write',
+			status: 'completed',
+			view: { kind: 'generic', label: 'Update checklist' },
+		},
+	} as never)
+	const entry = thread.timeline.find((candidate) => candidate.kind === 'tool')
+	if (!entry) throw new Error('no tool entry')
+	expect(isTaskEntry(thread, entry)).toBe(true)
+	expect(latestPlanTurn(thread)).toBe(entry.turn)
 })
 
 // Owner decision (2026-12-06): loading deferred tools is bookkeeping and is not shown or counted.

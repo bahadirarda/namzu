@@ -6,6 +6,7 @@ import {
 	keyProblem,
 	savedKeyIgnoredNote,
 	testOutcome,
+	wslStoppedHint,
 } from './provider-connections-model.js'
 
 const row = (over: Partial<ProviderConnectionView>): ProviderConnectionView => ({
@@ -75,5 +76,25 @@ describe('savedKeyIgnoredNote', () => {
 	it('says nothing without both, or when something else supplies the key', () => {
 		expect(savedKeyIgnoredNote(row({ how: 'environment', hasSavedKey: false }))).toBeUndefined()
 		expect(savedKeyIgnoredNote(row({ how: 'saved-key', hasSavedKey: true }))).toBeUndefined()
+	})
+})
+
+describe('a sign-in borrowed from WSL', () => {
+	it('says where it came from', () => {
+		expect(
+			connectionStatus(row({ id: 'anthropic', how: 'claude-sign-in', fromWsl: 'Ubuntu' })),
+		).toBe('Using Claude Code’s sign-in from WSL (Ubuntu)')
+		expect(connectionStatus(row({ id: 'anthropic', how: 'claude-sign-in' }))).toBe(
+			'Connected with your Claude sign-in',
+		)
+	})
+	it('points at a stopped distribution only for Claude and ChatGPT sign-ins', () => {
+		const stopped = row({ id: 'anthropic', state: 'not-connected', wslStopped: ['Ubuntu'] })
+		expect(wslStoppedHint(stopped)).toBe(
+			'Claude Code in WSL (Ubuntu) may be signed in; start it and press Retry.',
+		)
+		expect(wslStoppedHint({ ...stopped, wslStopped: ['A', 'B'] })).toContain('(A or B)')
+		expect(wslStoppedHint({ ...stopped, id: 'openai' })).toBeUndefined()
+		expect(wslStoppedHint(row({ id: 'anthropic' }))).toBeUndefined()
 	})
 })

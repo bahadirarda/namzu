@@ -23,7 +23,7 @@ export interface ProjectChangeFile {
 	added: number
 	removed: number
 	oldPath?: string
-	/** Set on a renamed file whose content is not text, so the rename itself stays visible. */
+	/** Set on a renamed or untracked file whose content is not text, so its status stays visible. */
 	binary?: true
 }
 
@@ -287,7 +287,7 @@ export function createProjectChanges(options: { run?: GitRunBytes } = {}) {
 			const { bytes, tooLarge } = await readCapped(confined.absolute, DIFF_TEXT_MAX_BYTES)
 			if (tooLarge) return plain
 			const decoded = decodeText(bytes)
-			if ('binary' in decoded) return { ...plain, status: 'binary' }
+			if ('binary' in decoded) return { ...plain, binary: true }
 			return { ...plain, added: countLines(decoded.text) }
 		} catch {
 			return plain

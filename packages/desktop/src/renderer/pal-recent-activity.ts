@@ -18,6 +18,7 @@ const actions: Record<
 	read_pal_messages: { title: 'Pal inbox', category: 'message', done: 'Checked' },
 	task_create: { title: 'Add a plan step', category: 'other' },
 	task_update: { title: 'Update the plan', category: 'other' },
+	todo_write: { title: 'Update the plan', category: 'other' },
 	task_list: { title: 'Check the plan', category: 'other' },
 	read: { title: 'Read a file', category: 'file' },
 	write: { title: 'Write a file', category: 'file' },
@@ -26,7 +27,7 @@ const actions: Record<
 	grep: { title: 'Search files', category: 'file' },
 	bash: { title: 'Run a command', category: 'computer' },
 }
-const planningTools = new Set(['task_create', 'task_update', 'task_list'])
+const planningTools = new Set(['task_create', 'task_update', 'task_list', 'todo_write'])
 
 /** Safe intent labels, never reconstructed from arguments, output or private receipts. */
 export function palRecentActivity(thread: ThreadState): PalRecentAction[] {

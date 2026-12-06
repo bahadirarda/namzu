@@ -100,6 +100,7 @@ import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
 import {
 	engineUpdateCacheFile,
+	quietRunner,
 	realPathOf,
 	registryBase,
 	registryLatest,
@@ -132,7 +133,7 @@ import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
 import { withPackedNativeHelper } from './native-helper.js'
 import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
-import { createNewProject, discardNewProject } from './new-project.js'
+import { createNewProject, discardNewProject, initNewProjectGit } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -191,6 +192,13 @@ import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
 import { SidebarSnapshotStore } from './sidebar-snapshot-store.js'
+import {
+	answeredSince,
+	findOwnAppProcesses,
+	handleRefusedLaunch,
+	killProcess,
+	noteSecondLaunchAnswered,
+} from './single-instance.js'
 import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
@@ -258,7 +266,50 @@ import {
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
-if (!app.requestSingleInstanceLock()) app.exit(0)
+if (!app.requestSingleInstanceLock()) {
+	// A second launch does nothing visible unless the running instance answers; a stale or hung
+	// one is offered to the person to end. The module stops here and never starts a second app.
+	const refusedLog = new DesktopDiagnostics(app.getPath('userData'))
+	await handleRefusedLaunch({
+		userData: app.getPath('userData'),
+		record: (event) => refusedLog.record(event),
+		now: Date.now,
+		sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+		answered: (since) => answeredSince(app.getPath('userData'), since),
+		askEndOld: async () => {
+			await app.whenReady()
+			return (
+				(
+					await dialog.showMessageBox({
+						type: 'question',
+						buttons: ['End the old Namzu and start', 'Cancel'],
+						defaultId: 0,
+						cancelId: 1,
+						title: 'Namzu',
+						message: 'Namzu is already running but not responding.',
+						detail:
+							'Ending it closes the old Namzu process of this account so a new one can start. Unsaved typing in it is lost.',
+					})
+				).response === 0
+			)
+		},
+		findOthers: () =>
+			findOwnAppProcesses({
+				platform: process.platform,
+				execPath: process.execPath,
+				ownPid: process.pid,
+				userName:
+					process.platform === 'win32'
+						? `${process.env.USERDOMAIN ?? ''}\\${process.env.USERNAME ?? ''}`
+						: (process.env.USER ?? ''),
+				packaged: app.isPackaged,
+			}),
+		kill: (pid) => killProcess(pid, process.platform),
+		relaunch: () => app.relaunch(),
+		exit: (code) => app.exit(code),
+	})
+	await new Promise<never>(() => undefined)
+}
 // Windows shows a notification only under the identity the installer registered for the app; without
 // this, a toast is dropped or credited to the runtime instead of Namzu.
 if (process.platform === 'win32') app.setAppUserModelId('com.cogitave.namzu')
@@ -564,14 +615,17 @@ function watchTransfer(id: string): void {
 	timer.unref()
 	transferTimers.set(id, timer)
 }
-app.on('second-instance', (_event, argv) =>
+app.on('second-instance', (_event, argv) => {
+	// Tell the refused launch someone is home; while quitting there is no window to show, so it
+	// stays unanswered and that launch offers to end this process.
+	if (!quitting && !stopped) noteSecondLaunchAnswered(app.getPath('userData'))
 	secondInstance(
 		argv,
 		CONTINUE_SETUP_FLAG,
 		() => void palComputerSetup.continueAfterRestart(),
 		showMainWindow,
-	),
-)
+	)
+})
 const SAFE_START_FLAG = '--safe-start'
 const safeStart = process.argv.includes(SAFE_START_FLAG)
 const normalLaunchArgs = process.argv.slice(1).filter((arg) => arg !== SAFE_START_FLAG)
@@ -1631,6 +1685,8 @@ function register(): void {
 		['listAgents', 0],
 		['readAgent', 0],
 		['stopAgent', 0],
+		['agentMessageSupport', 0],
+		['sendAgent', 0],
 		['contextUsage', 0],
 		['harnesses', 1],
 		['providers', 1],
@@ -2050,8 +2106,8 @@ function register(): void {
 		validate: (path, value) => operator.validateConfigSetting(path, value),
 	})
 	handle('configSettings', (projectId?: string) => configSettings.read(projectId))
-	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown) =>
-		configSettings.change(id, change, token),
+	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown, projectId: unknown) =>
+		configSettings.change(id, change, token, projectId),
 	)
 	const userMcpServers = new UserMcpServers({
 		read: () => operator.userMcpServers(),
@@ -2830,14 +2886,27 @@ function register(): void {
 				await saveInstructions(project.path)
 				return nameNewProject(project)
 			}
-			const path = await createNewProject({ documents: documentsFolder(), name: form.name })
+			// The row comes back as soon as the folder exists and is registered. `git init` and the
+			// project's engine start behind it; an `updated` connection event says when it is ready.
+			const path = await createNewProject({
+				documents: documentsFolder(),
+				name: form.name,
+				deferGit: true,
+			})
 			let project: ProjectView
 			// Recorded before the project connects, so its view already says Namzu made the folder.
 			const origin = canonicalFolder(path)
 			try {
 				projectOrigins.add(origin)
-				project = await folderAccess.created(path)
+				const git = initNewProjectGit(path)
+				const opened = await operator.openCreatedProject(path, git)
+				project = opened.row
 				saveProjects()
+				void opened.ready.then(
+					() => saveProjects(),
+					// The row stays, in its error state with Try again; the folder is the person's now.
+					() => undefined,
+				)
 			} catch (failure) {
 				// The project never got registered (the host is away, say): do not leave its folder behind.
 				try {
@@ -3132,6 +3201,10 @@ function register(): void {
 		operator.readAgent(id, child, cursor),
 	)
 	handle('stopAgent', (id: string, child: string) => operator.stopAgent(id, child))
+	handle('agentMessageSupport', (id: string) => operator.agentMessageSupport(id))
+	handle('sendAgent', (id: string, child: string, message: string) =>
+		operator.sendAgent(id, child, message),
+	)
 	handle('readJob', (id: string, job: string) => operator.readJob(id, job))
 	handle('contextUsage', (id: string, detail?: 'summary' | 'full') =>
 		operator.contextUsage(id, detail),
@@ -3431,6 +3504,9 @@ const updates = new UpdateController({
 	// Nothing is checked unless a feed was named (environment) or the build itself declares one.
 	enabled: appCanUpdate,
 	feed: updateFeed,
+	// Only a feed named by the environment can legitimately hold no release; an installed build
+	// came from one, so a missing feed file there is a failed check, not "up to date".
+	feedMayHoldNoRelease: updateFeed !== undefined,
 	autoDownload: () => settingsStore.get().autoDownloadUpdates && !downloadsPaused(),
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
@@ -3522,13 +3598,20 @@ function settleUpdateAttempt(): void {
 		buttons: ['OK'],
 	})
 }
-/** The project an update's terminal tab starts in: the one asked for if it can run one, else any that can. */
+/**
+ * The project an update's terminal tab starts in: the one asked for if it can run one, else any
+ * that can, else Namzu's own conversation folder under the home folder. An update never needs a
+ * folder of the person's.
+ */
 function updateTerminalProject(preferred: string | undefined): string {
-	const usable = operator
-		.listProjects()
-		.filter((item) => item.status === 'ready' && item.trusted && !item.palId && !item.isChat)
-	const chosen = usable.find((item) => item.id === preferred) ?? usable[0]
-	if (!chosen) throw new ExpectedHostAnswer('Open a trusted folder in Namzu first, then try again.')
+	const ready = operator.listProjects().filter((item) => item.status === 'ready' && !item.palId)
+	const usable = ready.filter((item) => item.trusted && !item.isChat)
+	const chosen =
+		usable.find((item) => item.id === preferred) ?? usable[0] ?? ready.find((item) => item.isChat)
+	if (!chosen)
+		throw new ExpectedHostAnswer(
+			'Namzu has no folder to run the update in yet. Restart Namzu, then try again.',
+		)
 	return chosen.id
 }
 function sendToWindow(windowId: string | undefined, channel: string, payload: unknown): void {
@@ -3601,6 +3684,7 @@ const engineUpdates = new EngineUpdates({
 	stopServers: async (id) => {
 		if (id !== 'namzu-cli') await operator.releaseEngine(id)
 	},
+	runQuietly: quietRunner({}),
 	open: async (context, launch) => {
 		const result = await terminals.openCommand({
 			projectId: updateTerminalProject(context.projectId),

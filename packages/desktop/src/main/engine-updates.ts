@@ -182,6 +182,7 @@ export function failureText(
 	id: EngineUpdateId,
 	platform: NodeJS.Platform,
 	tail: string | undefined,
+	terminal = true,
 ): string {
 	const name = ENGINE_UPDATE_NAMES[id]
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping terminal escape sequences is the point.
@@ -193,7 +194,9 @@ export function failureText(
 		return `${name} could not be replaced because it is still open. Close other ${name} windows, and any ${name} conversation or terminal tab in Namzu, then try again.`
 	if (/EACCES|permission denied|administrator/iu.test(plain))
 		return `${name} could not be updated: npm cannot write to its folder. Give your account permission to write to that folder, then try again.`
-	return `${name} update failed. The terminal tab shows why.`
+	return terminal
+		? `${name} update failed. The terminal tab shows why.`
+		: `${name} update failed. Try again, or update it the way you installed it.`
 }
 
 /* ------------------------------------------------------------------ the controller */
@@ -235,6 +238,11 @@ export interface EngineUpdatesDeps {
 	blocker(id: EngineUpdateId): string | undefined
 	/** Ends the idle servers Namzu itself keeps for this engine. */
 	stopServers(id: EngineUpdateId): Promise<void>
+	/**
+	 * Runs the command with no terminal and no project, and says how it ended. Present only where
+	 * Namzu can do that; the row shows the progress and the result.
+	 */
+	runQuietly?(launch: EngineLaunchSpec): Promise<{ exitCode?: number; tail?: string }>
 	/** Starts the command in a visible terminal tab and says which one. */
 	open(context: EngineUpdateContext, launch: EngineLaunchSpec): Promise<{ tabId: string }>
 	/** The engine changed on disk: its stored model lists are no longer true. */
@@ -254,7 +262,8 @@ export interface EngineUpdateContext {
 }
 
 interface Operation {
-	tabId: string
+	/** Absent when the update runs without a terminal. */
+	tabId?: string
 	windowId?: string
 	from?: string
 }
@@ -592,6 +601,28 @@ export class EngineUpdates {
 		// A turn or an engine tab may have started while the servers were stopping.
 		const later = this.deps.blocker(id)
 		if (later) return { ok: false, reason: later }
+		const quiet = this.deps.runQuietly
+		if (
+			quiet &&
+			(item.method === 'npm-global' || item.method === 'native' || item.method === 'standalone')
+		) {
+			this.failures.delete(id)
+			this.justUpdated.delete(id)
+			this.operations.set(id, {
+				...(context.windowId ? { windowId: context.windowId } : {}),
+				...(inspection?.installed ? { from: inspection.installed } : {}),
+			})
+			this.publish()
+			void quiet(launch).then(
+				(ended) => this.settle(id, ended),
+				(error) =>
+					this.settle(id, {
+						exitCode: 1,
+						tail: error instanceof Error ? error.message : String(error),
+					}),
+			)
+			return { ok: true }
+		}
 		let opened: { tabId: string }
 		try {
 			opened = await this.deps.open(context, launch)
@@ -625,7 +656,16 @@ export class EngineUpdates {
 	}): Promise<void> {
 		const entry = [...this.operations].find(([, operation]) => operation.tabId === info.tabId)
 		if (!entry) return
-		const [id, operation] = entry
+		await this.settle(entry[0], info)
+	}
+
+	/** An update ended, with or without a terminal: read what is installed and say how it went. */
+	private async settle(
+		id: EngineUpdateId,
+		info: { tabId?: string; exitCode?: number; closed?: boolean; tail?: string },
+	): Promise<void> {
+		const operation = this.operations.get(id)
+		if (!operation) return
 		this.operations.delete(id)
 		const name = ENGINE_UPDATE_NAMES[id]
 		await this.inspect(id)
@@ -645,14 +685,16 @@ export class EngineUpdates {
 					tone: 'success',
 				})
 				// Nothing is left to read in a finished, successful update: the tab closes itself.
-				this.deps.finished?.(info.tabId)
+				if (info.tabId) this.deps.finished?.(info.tabId)
 			} else {
 				this.failures.set(
 					id,
 					`Updated, but the old copy still runs first (version ${installed ?? 'unknown'}). Another copy may be installed elsewhere on this computer.`,
 				)
 				this.deps.notice(operation.windowId, {
-					text: `${name} update failed. The terminal tab shows why.`,
+					text: info.tabId
+						? `${name} update failed. The terminal tab shows why.`
+						: `${name} update failed.`,
 					tone: 'error',
 				})
 			}
@@ -660,7 +702,7 @@ export class EngineUpdates {
 			const text =
 				info.exitCode === undefined && info.closed
 					? `The ${name} update was stopped before it finished.`
-					: failureText(id, this.deps.platform, info.tail)
+					: failureText(id, this.deps.platform, info.tail, info.tabId !== undefined)
 			this.failures.set(id, text)
 			this.deps.notice(operation.windowId, { text, tone: 'error' })
 		}

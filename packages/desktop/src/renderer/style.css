@@ -1,4 +1,5 @@
 @import "./theme.css";
+@import "./subagent-pane.css";
 @import "./appearance-prefs.css";
 @import "./menu.css";
 @import "./dialog.css";
@@ -1012,6 +1013,81 @@ pre {
 }
 .tool-summary:hover {
 	background: none;
+}
+/* A subagent row: the verb muted, the task's name in the text colour, a chevron on hover when it opens the panel. */
+.tool-kind-delegate {
+	margin-block: 1rem;
+}
+.tool-kind-delegate .tool-delegate-title {
+	color: var(--foreground);
+}
+.tool-kind-delegate button.tool-trigger {
+	cursor: pointer;
+}
+.tool-kind-delegate .tool-trigger:hover {
+	background: none;
+}
+.tool-kind-delegate .tool-trigger .disclosure-chevron {
+	opacity: 0;
+	transition: opacity var(--dur-quick);
+}
+.tool-kind-delegate .tool-trigger:is(:hover, :focus-visible) .disclosure-chevron {
+	opacity: 1;
+}
+.tool-delegate-line {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+.tool-delegate-line > .tool-trigger {
+	width: auto;
+	max-width: 100%;
+	min-width: 0;
+}
+.tool-delegate-spinner {
+	width: 12px;
+	height: 12px;
+	flex-shrink: 0;
+	color: var(--muted-foreground);
+	animation: tool-delegate-spin 1s linear infinite;
+}
+@keyframes tool-delegate-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .tool-delegate-spinner {
+		animation: none;
+	}
+}
+/* Stop shows on row hover or focus; it stays a real button, so the keyboard reaches it. */
+.tool-delegate-stop {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	flex-shrink: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: none;
+	color: var(--muted-foreground);
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity var(--dur-quick), background-color var(--dur-quick);
+}
+.tool-delegate-stop svg {
+	width: 12px;
+	height: 12px;
+}
+.tool-kind-delegate:is(:hover, :focus-within) .tool-delegate-stop {
+	opacity: 1;
+}
+.tool-delegate-stop:hover {
+	background: color-mix(in srgb, var(--accent) 20%, transparent);
+	color: var(--foreground);
 }
 .tool-label {
 	min-width: 0;

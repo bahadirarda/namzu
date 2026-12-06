@@ -18,7 +18,12 @@ import {
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
-import { describeFailure, providerWaitAnnouncement, providerWaitText } from './friendly-errors.js'
+import {
+	describeFailure,
+	providerWaitAnnouncement,
+	providerWaitText,
+	withoutSavedClaim,
+} from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
 import { TurnOutputs, useTurnOutputCards } from './output-card.js'
@@ -30,8 +35,9 @@ import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
+import { reportRowsBefore } from './subagent-pane-model.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
-import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
+import { SubagentReportRow, ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
 	actionRunKind,
 	actionRunLabel,
@@ -142,7 +148,7 @@ function Entry({
 	return message?.text.trim() || message?.attachments?.length ? (
 		<Message
 			from={message.role}
-			className={`message ${message.role}${message.phase === 'commentary' ? ' commentary' : ''}`}
+			className={`message ${message.role}${message.phase === 'commentary' ? ' commentary' : ''}${message.unsent ? ' unsent' : ''}`}
 			role={message.phase === 'commentary' ? 'group' : undefined}
 			aria-label={message.phase === 'commentary' ? 'Progress update' : undefined}
 			title={
@@ -174,7 +180,13 @@ function Entry({
 					<AttachmentList attachments={message.attachments} />
 				</div>
 			)}
-			{!footerBelow && (
+			{message.unsent && (
+				<div className="unsent-row">
+					<span className="unsent-mark">Not sent</span>
+					{action}
+				</div>
+			)}
+			{!footerBelow && !message.unsent && (
 				<MessageFooter
 					time={quiet || !showTime ? undefined : message.time}
 					direction={timeRoleOf(message.role)}
@@ -859,10 +871,15 @@ const TurnGroupView = memo(function TurnGroupView({
 		],
 	)
 	const turn = thread.turns[group.turn]
-	const failure =
+	// A turn whose message the engine never received has no saved reply to try again.
+	const unsentTurn = group.segments.some((segment) =>
+		segment.user.some((entry) => entry.kind === 'message' && thread.messages[entry.index]?.unsent),
+	)
+	const described =
 		!live && !clockShownBelow && (turn?.error || turn?.stopReason === 'error')
 			? describeFailure(turn.error || unfinishedReply)
 			: undefined
+	const failure = described && unsentTurn ? withoutSavedClaim(described) : described
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
 	const answerText = group.segments
@@ -873,6 +890,7 @@ const TurnGroupView = memo(function TurnGroupView({
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them.
 	const footerBelow = !live && outputs.cards.length > 0 && clock !== undefined
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
+	const reports = reportRowsBefore(thread, group, delegation?.live)
 	const clockMessage =
 		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
 	return (
@@ -952,6 +970,17 @@ const TurnGroupView = memo(function TurnGroupView({
 									{entryKey(entry) in separators && (
 										<DateSeparator at={separators[entryKey(entry)] as number} />
 									)}
+									{entry.kind === 'message' &&
+										delegation &&
+										reports
+											.get(entry.index)
+											?.map((report) => (
+												<SubagentReportRow
+													key={`report:${report.child}`}
+													title={report.title}
+													open={() => delegation.open(report.child, report.title)}
+												/>
+											))}
 									<Entry
 										entry={entry}
 										thread={thread}
@@ -1049,6 +1078,7 @@ export function Transcript({
 	animate = false,
 	renderMessageAction,
 	renderPromptAction,
+	renderUnsentAction,
 	workDisclosures,
 	onWorkDisclosureChange,
 	onOpenTurnChanges,
@@ -1075,6 +1105,8 @@ export function Transcript({
 	animate?: boolean
 	renderMessageAction?: (message: ChatMessage, key: string) => ReactNode
 	renderPromptAction?: (message: ChatMessage, userOrdinal: number) => ReactNode
+	/** The action under a message the engine never received (Send again). */
+	renderUnsentAction?: (message: ChatMessage) => ReactNode
 	workDisclosures?: WorkDisclosureChoices
 	onWorkDisclosureChange?: (key: string, open: boolean) => void
 	/** Receipt ids of the edits one reply made; without it no per-reply edit card shows. */
@@ -1203,7 +1235,8 @@ export function Transcript({
 	const promptOrdinals = new Map<ChatMessage, number>()
 	if (renderPromptAction)
 		for (const message of thread.messages)
-			if (message.role === 'user') promptOrdinals.set(message, promptOrdinals.size)
+			if (message.role === 'user' && !message.unsent)
+				promptOrdinals.set(message, promptOrdinals.size)
 	return (
 		<div className="normal-transcript" ref={ref}>
 			{thread.historyWorkPartial && (
@@ -1219,6 +1252,10 @@ export function Transcript({
 				])) {
 					const at = separators.get(entryKey(entry))
 					if (at !== undefined) groupSeparators[entryKey(entry)] = at
+					if (renderUnsentAction && entry.kind === 'message') {
+						const unsent = thread.messages[entry.index]
+						if (unsent?.unsent) actions[entryKey(entry)] = renderUnsentAction(unsent)
+					}
 					if (renderPromptAction && entry.kind === 'message') {
 						const message = thread.messages[entry.index]
 						const ordinal = message && promptOrdinals.get(message)

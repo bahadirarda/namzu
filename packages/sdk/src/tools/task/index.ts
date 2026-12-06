@@ -5,6 +5,7 @@ import type { ToolDefinition } from '../../types/tool/index.js'
 import { buildTaskCreateTool } from './create.js'
 import { buildTaskGetTool } from './get.js'
 import { buildTaskListTool } from './list.js'
+import { buildTodoWriteTool } from './todo-write.js'
 import { buildTaskUpdateTool } from './update.js'
 
 /**
@@ -36,11 +37,14 @@ export function buildTaskTools(taskStore: TaskStore, scope: TaskToolScope): Tool
 	]
 	// A list that several sessions share also lets a task be read in full.
 	if (isClaimableTaskStore(taskStore)) tools.push(buildTaskGetTool(taskStore))
+	// A list only this session uses can also be kept as one checklist written in a single call.
+	else tools.push(buildTodoWriteTool(taskStore, resolved))
 	return tools
 }
 
 export { buildTaskCreateTool } from './create.js'
 export { buildTaskGetTool } from './get.js'
 export { buildTaskUpdateTool } from './update.js'
+export { buildTodoWriteTool, TODO_LIST_MARK } from './todo-write.js'
 export { buildTaskListTool } from './list.js'
 export { plainTaskReceipt } from './number.js'

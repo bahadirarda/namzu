@@ -55,7 +55,7 @@ export function recoveryKey(conversationId: string, failures: readonly FriendlyF
  */
 export function TurnRecovery({
 	retry,
-	failures = [],
+	failures: failuresIn = [],
 	disabled,
 	model,
 	time,
@@ -79,7 +79,14 @@ export function TurnRecovery({
 	const [open, setOpen] = useState(false)
 	const detailsId = useId()
 	const canRetry = Boolean(retry && onRetry)
+	let failures = failuresIn
 	if (failures.length === 0 && !canRetry) return null
+	// With nothing to repeat, the card must not say the message is saved or tell the person to try again.
+	if (!canRetry && !retrySavedMessage)
+		failures = failures.map((failure) => ({
+			...failure,
+			text: failure.text.replace(/\s*Your message is saved\.?/i, '').trim(),
+		}))
 	const actions = recoveryActions(failures, canRetry || !!retrySavedMessage)
 	const others = actions.filter((action): action is OtherAction => action !== 'try-again')
 	const details = failures.map((failure) => failure.details).filter(Boolean)

@@ -213,6 +213,21 @@ function engineFailure(code: string, message: string): Error {
 	return Object.assign(new Error(message), { data: { code } })
 }
 
+/**
+ * A prompt that failed before its turn started wrote nothing: no message, no turn record. The
+ * failure keeps its own words and code and adds `data.notSent`, so a front end can tell "the
+ * session never saw this message" from "the reply stopped" and must not offer to retry a turn
+ * that does not exist. The log's writer lease is claimed before the first record, so recording
+ * the message earlier is not an option: an unfenced write would be the one a second writer can
+ * overtake.
+ */
+function markNotSent(error: unknown): unknown {
+	if (!(error instanceof Error)) return error
+	const data = (error as { data?: unknown }).data
+	const known = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+	return Object.assign(error, { data: { ...known, notSent: true } })
+}
+
 function readPackageVersion(): string {
 	try {
 		const here = dirname(fileURLToPath(import.meta.url))
@@ -357,6 +372,7 @@ type AcpLiveSession = Pick<
 	| 'readJob'
 	| 'stopJob'
 	| 'stopSubagent'
+	| 'messageSubagent'
 	| 'subagents'
 	| 'monitors'
 	| 'plugins'
@@ -740,10 +756,27 @@ export interface CliAcpRuntime {
 		sessionId?: string
 		status: string
 		completedAt?: number
+		startedAt?: number
+		runStartedAt?: number
+		activeBeforeMs?: number
 		latestActivity?: string
 		toolUseId?: string
+		description?: string
+		model?: string
+		tokens?: number
+		toolCalls?: number
+		stoppedBy?: 'user' | 'parent'
 	}[]
 	stopAgent?(sessionId: string, childSessionId: string): boolean
+	/**
+	 * The person writes to one of this conversation's agents: queued into a running one, or a
+	 * finished one starts again. Refuses an agent the person stopped and a saved one.
+	 */
+	messageAgent?(
+		sessionId: string,
+		childSessionId: string,
+		message: string,
+	): Promise<{ kind: 'queued' | 'started' }>
 	jobs(sessionId: string): readonly import('@namzu/sdk').BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
@@ -1744,7 +1777,16 @@ export function createCliAcpRuntime(
 				reading.close()
 			}
 		},
-		run: async (
+		run: async (request: Parameters<AcpAgentGateway['prompt']>[0], repeatFailed = false) => {
+			const began = { turn: false }
+			try {
+				return await prompts.runTurn(request, repeatFailed, began)
+			} catch (error) {
+				if (began.turn || repeatFailed || request.signal.aborted) throw error
+				throw markNotSent(error)
+			}
+		},
+		runTurn: async (
 			{
 				sessionId,
 				prompt,
@@ -1757,7 +1799,8 @@ export function createCliAcpRuntime(
 				ask,
 				history,
 			}: Parameters<AcpAgentGateway['prompt']>[0],
-			repeatFailed = false,
+			repeatFailed: boolean,
+			began: { turn: boolean },
 		) => {
 			let record: AcpRuntimeRecord
 			try {
@@ -1834,7 +1877,10 @@ export function createCliAcpRuntime(
 			// A conversation with no name is asked for one beside each turn until it has one.
 			if (!repeatFailed && prompt.trim().length > 0) titleFeed?.expect(sessionId, prompt)
 			const routedEvent = (event: SessionEvent): void => {
-				if (event.type === 'turn_started') record.lastTurnId = event.turnId
+				if (event.type === 'turn_started') {
+					record.lastTurnId = event.turnId
+					began.turn = true
+				}
 				if (
 					event.type === 'turn_completed' ||
 					event.type === 'turn_failed' ||
@@ -2260,26 +2306,46 @@ export function createCliAcpRuntime(
 			return undefined
 		}
 	}
+	// A person's action on a conversation ends the automatic wait of a paused turn in it at once.
+	const personWatchers = new Map<string, Set<() => void>>()
+	const watchPerson = (sessionId: string) => (wake: () => void) => {
+		const set = personWatchers.get(sessionId) ?? new Set()
+		personWatchers.set(sessionId, set)
+		set.add(wake)
+		return () => {
+			set.delete(wake)
+			if (set.size === 0) personWatchers.delete(sessionId)
+		}
+	}
+	const personActed = (sessionId: string): void => {
+		for (const wake of [...(personWatchers.get(sessionId) ?? [])]) wake()
+	}
 	const gateway: AcpAgentGateway = {
 		...singleRun,
-		prompt: (request) =>
-			runWithAutoResume({
+		prompt: (request) => {
+			personActed(request.sessionId)
+			return runWithAutoResume({
+				onPersonAction: watchPerson(request.sessionId),
 				run: (onEvent) => prompts.run({ ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
 				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
 				onEvent: request.onEvent,
 				signal: request.signal,
-			}),
-		retry: (request) =>
-			runWithAutoResume({
+			})
+		},
+		retry: (request) => {
+			personActed(request.sessionId)
+			return runWithAutoResume({
+				onPersonAction: watchPerson(request.sessionId),
 				run: (onEvent) => resumePausedRun.call(singleRun, { ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
 				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
 				onEvent: request.onEvent,
 				signal: request.signal,
-			}),
+			})
+		},
 	}
 
 	/**
@@ -2661,6 +2727,7 @@ export function createCliAcpRuntime(
 			}
 		},
 		abandonPausedTurn: async (sessionId, requestedCwd, turnId, options) => {
+			personActed(sessionId)
 			const record = await ensureSession(sessionId, requestedCwd, new AbortController().signal)
 			// Closing a reply is one append to the conversation's own log; it needs no provider and no
 			// live-session method, so a session that does not carry one is closed through the log.
@@ -2999,6 +3066,7 @@ export function createCliAcpRuntime(
 		},
 		selectProvider: async (sessionId, provider, model) => {
 			if (!isEntityId(sessionId, 'session')) throw new Error('Invalid conversation id.')
+			personActed(sessionId)
 			if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 400))
 				throw new Error('Invalid model.')
 			if (constructing.has(sessionId) || selecting.has(sessionId))
@@ -3173,6 +3241,32 @@ export function createCliAcpRuntime(
 				?.getSnapshot()
 				.find((child) => !child.replayed && child.sessionId === childSessionId)
 			return child ? (session?.stopSubagent?.(child.viewId) ?? false) : false
+		},
+		messageAgent: async (sessionId, childSessionId, message) => {
+			const record = records.get(sessionId)
+			const session = record?.session
+			const child = session?.subagents
+				?.getSnapshot()
+				.find((row) => row.sessionId === childSessionId)
+			if (!record || !session?.messageSubagent || !child)
+				throw new Error('This agent is not part of the open conversation.')
+			if (child.replayed)
+				throw new Error('This agent is a saved record and cannot receive messages.')
+			const signal = new AbortController().signal
+			const receipt = await session.messageSubagent(child.viewId, message, {
+				signal,
+				permissionMode: record.liveMode?.mode ?? 'prompt',
+				currentPermissionMode: () => record.liveMode?.mode ?? 'prompt',
+				// A message to a working agent joins what it already does under the approvals it has. An
+				// agent that would start again for this message has no open conversation turn to ask the
+				// person in, so a call that needs a yes is declined and the agent is told why.
+				onPermission: async () => ({
+					kind: 'reject' as const,
+					feedback:
+						'This message came from the person directly and no approval can be asked for it; continue with what needs no approval.',
+				}),
+			})
+			return { kind: receipt.kind }
 		},
 		jobs: (sessionId) => records.get(sessionId)?.session.jobs?.() ?? [],
 		readJob: (sessionId, jobId) => {

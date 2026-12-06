@@ -156,7 +156,7 @@ import type {
 } from '../shared/pal-communication-protocol.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
-import { engineFailureText } from '../shared/plain-error.js'
+import { engineFailureText, notSentText, wasNotSent } from '../shared/plain-error.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import type {
@@ -1093,7 +1093,9 @@ export class Operator {
 					!!item.needsHistory ||
 					(item.hasPrompted &&
 						(!item.view.palId ||
-							item.projection.messages.some((message) => message.role === 'user'))),
+							item.projection.messages.some(
+								(message) => message.role === 'user' && !message.unsent,
+							))),
 				draft: item.draft,
 				...(item.draftSettings ? { draftSettings: structuredClone(item.draftSettings) } : {}),
 				...(item.providerSelection ? { providerSelection: { ...item.providerSelection } } : {}),
@@ -3456,9 +3458,34 @@ export class Operator {
 	async openProject(path: string): Promise<ProjectView> {
 		return this.openProjectDirectory(path)
 	}
+	/**
+	 * Opens a folder Desktop itself just made: the project's row exists, connecting and already
+	 * trusted (creating the folder was the consent), as soon as it is registered, and the engine
+	 * starts behind it. `ready` settles when the engine is up and the folder trusted, or fails; an
+	 * `updated` connection event reaches every window at both points. `before` is awaited first by
+	 * the engine's start (the folder's own setup), never by the row.
+	 */
+	async openCreatedProject(
+		path: string,
+		before: Promise<unknown> = Promise.resolve(),
+	): Promise<{ row: ProjectView; ready: Promise<ProjectView> }> {
+		let register: (view: ProjectView) => void = () => undefined
+		const registered = new Promise<ProjectView>((resolveRow) => {
+			register = resolveRow
+		})
+		const ready = this.openProjectDirectory(path, false, {
+			registered: (view) => register({ ...view }),
+			before,
+		})
+		// A failure after the row went out is read from `ready`; here it must not go unhandled.
+		ready.catch(() => undefined)
+		const row = await Promise.race([registered, ready])
+		return { row, ready }
+	}
 	private async openProjectDirectory(
 		path: string,
 		ownedPalWorkspace = false,
+		created?: CreatedProjectStart,
 	): Promise<ProjectView> {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const canonical = await this.reachableFolder(() => realpath(path))
@@ -3497,7 +3524,7 @@ export class Operator {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		const pending = this.projectStarting.get(cwd)
 		if (pending) return pending
-		const operation = this.connectProject(cwd, ownedPalWorkspace ? canonical : undefined)
+		const operation = this.connectProject(cwd, ownedPalWorkspace ? canonical : undefined, created)
 		this.projectStarting.set(cwd, operation)
 		try {
 			return await operation
@@ -3505,7 +3532,11 @@ export class Operator {
 			if (this.projectStarting.get(cwd) === operation) this.projectStarting.delete(cwd)
 		}
 	}
-	private async connectProject(cwd: string, ownedPalCanonical?: string): Promise<ProjectView> {
+	private async connectProject(
+		cwd: string,
+		ownedPalCanonical?: string,
+		created?: CreatedProjectStart,
+	): Promise<ProjectView> {
 		const existing = [...this.projects.values()].find(
 			({ view }) =>
 				view.path === cwd ||
@@ -3549,7 +3580,7 @@ export class Operator {
 			...(!isChat && this.options.projectFolders?.owns(cwd)
 				? { folderIsNamzus: true as const }
 				: {}),
-			trusted: false,
+			trusted: created !== undefined,
 			status: 'connecting',
 		}
 		const client = new RuntimeClient(cwd, this.command, this.diagnostics)
@@ -3641,7 +3672,13 @@ export class Operator {
 			this.emit({ kind: 'connection', project: { ...view } })
 			if (lost && this.options.autoReconnect) void this.reconnectAfterLoss(view.id)
 		})
+		if (created) {
+			// The row is on screen now; the engine starts behind it.
+			this.emit({ kind: 'connection', project: { ...view } })
+			created.registered(view)
+		}
 		try {
+			if (created) await created.before.catch(() => undefined)
 			await client.start()
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 			const status = (await client.request('namzu/project/status')) as {
@@ -3650,12 +3687,14 @@ export class Operator {
 			}
 			if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 			view.trusted = status.trusted === true
-			// A folder Namzu just renamed was trusted under its old name: the creation is still the
-			// consent, and asking now, before the first event, keeps the window from reading it twice.
-			if (!view.trusted && !status.pal && this.trustOnConnect.has(cwd)) {
+			// A folder Namzu just renamed was trusted under its old name, and one Namzu just made was
+			// created by the person's own click: either way the creation is the consent, and asking now,
+			// before the first event, keeps the window from reading it twice.
+			if (!view.trusted && !status.pal && (created || this.trustOnConnect.has(cwd))) {
 				await client.request('namzu/project/trust', { cwd, confirmed: true })
 				view.trusted = true
 				await this.recordTrustedSettings(cwd)
+				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 			}
 			if (view.trusted && !status.pal) {
 				// The host says trusted, but the folder's automatic settings may have changed since
@@ -3679,6 +3718,8 @@ export class Operator {
 		} catch (error) {
 			view.status = 'error'
 			view.error = engineFailureText(error)
+			// The early row said trusted; a failed start must not leave that claim standing.
+			if (created) view.trusted = false
 			await this.closeClient(client)
 			if (this.closing) throw error
 		}
@@ -3998,7 +4039,9 @@ export class Operator {
 			session &&
 				!session.hasPrompted &&
 				!session.needsHistory &&
-				!session.projection.messages.some((message) => message.role === 'user') &&
+				!session.projection.messages.some(
+					(message) => message.role === 'user' && !message.unsent,
+				) &&
 				!session.projection.timeline.some((entry) => entry.kind !== 'message'),
 		)
 		// Only a row that was never live this run (unsent, catalogue-only, or restored from the
@@ -4839,7 +4882,9 @@ export class Operator {
 			!before.messageId
 		)
 			throw new ExpectedHostAnswer('Invalid conversation fork request.')
-		const prompts = session.projection.messages.filter((message) => message.role === 'user')
+		const prompts = session.projection.messages.filter(
+			(message) => message.role === 'user' && !message.unsent,
+		)
 		const selected = prompts[before.userOrdinal]
 		const changed = () =>
 			new ExpectedHostAnswer('The selected prompt has changed. Open the conversation again.')
@@ -8853,7 +8898,7 @@ export class Operator {
 		const hadPrompted =
 			session.hasPrompted &&
 			(!session.view.palId ||
-				session.projection.messages.some((message) => message.role === 'user'))
+				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
 		if (session.view.title === 'New conversation') {
 			session.view.title = (prompt.trim() || files.map((file) => file.view.name).join(', ')).slice(
@@ -8862,18 +8907,20 @@ export class Operator {
 			)
 			session.promptTitle = session.view.title
 		}
+		const messageId = `live:${randomUUID()}`
 		this.emit({
 			kind: 'prompt',
 			sessionId: session.view.id,
 			prompt,
 			...(repeatFailed ? { repeatFailed } : {}),
-			messageId: `live:${randomUUID()}`,
+			messageId,
 			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
 		})
 		this.state(session)
 		let completed = false
 		let failed = false
 		let restoredDraft: string | undefined
+		let notSent = false
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
 			await this.reattach(session)
@@ -8956,8 +9003,23 @@ export class Operator {
 					sessionId: session.view.id,
 					update: { kind: 'turn_ended', stopReason: 'error' },
 				})
-			this.state(session, engineFailureText(error))
+			// The engine says the prompt failed before its turn started: no message or turn was
+			// recorded. The bubble stays, marked unsent, and the text goes back to an empty box.
+			if (!repeatFailed && wasNotSent(error)) {
+				notSent = true
+				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
+				this.state(session, notSentText(error))
+			} else this.state(session, engineFailureText(error))
 		} finally {
+			if (
+				notSent &&
+				!this.closing &&
+				!session.draft &&
+				(session.draftRevision ?? 0) === item.draftRevision
+			) {
+				session.draft = prompt
+				restoredDraft = prompt
+			}
 			if (
 				!repeatFailed &&
 				!hadPrompted &&
@@ -9331,7 +9393,7 @@ export class Operator {
 	private lastUserMessage(session: Conversation): ChatMessage {
 		const last = [...session.projection.messages]
 			.reverse()
-			.find((message) => message.role === 'user')
+			.find((message) => message.role === 'user' && !message.unsent)
 		if (!last) throw new ExpectedHostAnswer('This conversation has no message to put back.')
 		return last
 	}
@@ -9967,6 +10029,18 @@ export class Operator {
 			childSessionId,
 		})
 	}
+	agentMessageSupport(sessionId: string): boolean {
+		return this.agentSupport(sessionId) && this.session(sessionId).client.agentMessage
+	}
+	async sendAgent(sessionId: string, childSessionId: string, message: string) {
+		if (!this.agentMessageSupport(sessionId)) throw new Error('Messaging an agent is unavailable.')
+		const session = this.session(sessionId)
+		return (await session.client.request('namzu/agents/send', {
+			sessionId: session.runtimeSessionId,
+			childSessionId,
+			message,
+		})) as { accepted: boolean; kind: 'queued' | 'started' }
+	}
 	async readJob(sessionId: string, jobId: string): Promise<unknown> {
 		const session = this.session(sessionId)
 		if (typeof jobId !== 'string' || jobId.length > 400) throw new Error('Invalid job.')
@@ -10041,6 +10115,12 @@ export class Operator {
 const BACKGROUND_ENTRIES = new Set(['.git', '.DS_Store', 'desktop.ini', 'Thumbs.db'])
 
 /** True when the folder holds nothing the person made: it is empty, or has only what the system adds. */
+/** What a project Desktop made itself adds to a normal open: an early row, and the setup the engine waits for. */
+interface CreatedProjectStart {
+	registered: (view: ProjectView) => void
+	before: Promise<unknown>
+}
+
 export async function folderHasNoWork(path: string): Promise<boolean> {
 	try {
 		const entries = await readdir(path)

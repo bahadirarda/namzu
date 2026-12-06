@@ -7,11 +7,14 @@ import {
 	ChevronRightIcon,
 	FileTextIcon,
 	ImageIcon,
+	LoaderCircleIcon,
 	PencilIcon,
 	SearchIcon,
+	SquareIcon,
 	TerminalIcon,
 	WrenchIcon,
 } from './icons.js'
+import { ActionTip } from './message-actions.js'
 import { MessageTime, timeDescription } from './message.js'
 import { ScheduleCreatedCard } from './schedule-created-card.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
@@ -80,6 +83,39 @@ function VerbAndObject({ text }: { text: string }) {
 			<span className="tool-verb">{text.slice(0, space)}</span>
 			{text.slice(space)}
 		</>
+	)
+}
+
+/** A subagent row's words: what happened in the muted verb, the task's short name in the normal text colour. */
+function SubagentWords({ verb, title }: { verb: string; title?: string }) {
+	return (
+		<span className="tool-label">
+			<span className="tool-verb">{verb}</span>
+			{title ? (
+				<>
+					{' '}
+					<span className="tool-delegate-title">{title}</span>
+				</>
+			) : null}
+		</span>
+	)
+}
+
+/** The row in the reply where a subagent's result came back to the conversation; it opens that agent's panel. */
+export function SubagentReportRow({
+	title,
+	open,
+}: {
+	title: string
+	open: () => void
+}) {
+	return (
+		<div className="tool tool-kind-delegate tool-subagent-report completed">
+			<button type="button" className="tool-trigger" onClick={open}>
+				<SubagentWords verb="Report from subagent" title={title} />
+				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+			</button>
+		</div>
 	)
 }
 
@@ -273,47 +309,75 @@ export function ToolTranscriptRow({
 		: delegation?.live?.get(`tool:${tool.toolCallId}`)
 	const child = recordedChild ?? liveAgent?.sessionId
 	const childStatus = tool.childStatus ?? delegate?.childStatus
-	const liveProgress =
-		tool.progress?.message ?? (liveAgent?.running ? liveAgent.activity : undefined)
 	const canStop =
 		liveAgent?.running ??
 		(!tool.historicalStatus && (childStatus === 'running' || childStatus === 'pending'))
-	if (kind === 'delegate')
+	if (kind === 'delegate') {
+		const summary = (
+			<>
+				{liveAgent?.status === 'cancelled' ? (
+					<span className="tool-label">Stopped</span>
+				) : presentation.subagent ? (
+					<SubagentWords
+						{...(liveAgent &&
+						!liveAgent.running &&
+						presentation.subagent.verb === 'Running subagent'
+							? { ...presentation.subagent, verb: 'Ran subagent' }
+							: liveAgent?.running && presentation.subagent.verb === 'Ran subagent'
+								? { ...presentation.subagent, verb: 'Running subagent' }
+								: presentation.subagent)}
+					/>
+				) : (
+					text
+				)}
+				{canStop && <LoaderCircleIcon className="tool-delegate-spinner" aria-hidden="true" />}
+				{child && delegation && (
+					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+				)}
+				{trailing}
+			</>
+		)
+		const openChild = () => {
+			if (child && delegation) delegation.open(child, delegate?.description ?? 'Subagent')
+		}
 		return (
 			<div {...props}>
-				<div className="tool-trigger tool-summary">
-					<Icon className="tool-icon" aria-hidden="true" />
-					{liveAgent?.status === 'cancelled' ? <span className="tool-label">Stopped</span> : text}
-					{trailing}
+				<div className="tool-delegate-line">
+					{child && delegation ? (
+						<button type="button" className="tool-trigger tool-summary" onClick={openChild}>
+							{summary}
+						</button>
+					) : (
+						<div className="tool-trigger tool-summary">{summary}</div>
+					)}
+					{child && delegation && canStop && (
+						<Tooltip>
+							<TooltipTrigger
+								render={
+									<button
+										type="button"
+										className="tool-delegate-stop"
+										aria-label="Stop"
+										disabled={stopping}
+										onClick={() => {
+											setStopping(true)
+											void delegation.stop(child).finally(() => setStopping(false))
+										}}
+									/>
+								}
+							>
+								<SquareIcon aria-hidden="true" />
+							</TooltipTrigger>
+							<TooltipPopup>
+								<ActionTip title="Stop" description="Ends this subagent's work." />
+							</TooltipPopup>
+						</Tooltip>
+					)}
 				</div>
 				{thumb}
-				{liveProgress && (
-					<output className="tool-progress">{plainTerminalText(liveProgress)}</output>
-				)}
-				{child && delegation && (
-					<div>
-						<button
-							type="button"
-							onClick={() => delegation.open(child, delegate?.description ?? 'Delegated work')}
-						>
-							Open transcript
-						</button>
-						{canStop && (
-							<button
-								type="button"
-								disabled={stopping}
-								onClick={() => {
-									setStopping(true)
-									void delegation.stop(child).finally(() => setStopping(false))
-								}}
-							>
-								Stop
-							</button>
-						)}
-					</div>
-				)}
 			</div>
 		)
+	}
 	if (opens && file && actions)
 		return (
 			<div {...props}>

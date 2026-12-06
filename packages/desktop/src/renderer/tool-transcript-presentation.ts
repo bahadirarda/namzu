@@ -84,6 +84,8 @@ export interface ToolTranscriptPresentation {
 	operation?: 'created' | 'edited' | 'deleted'
 	/** One line shown on hover or focus: the command, or the full search text. */
 	tooltip?: string
+	/** A subagent row's two parts; `label` is both said together. */
+	subagent?: { verb: string; title?: string }
 	state: ToolTranscriptState
 	statusLabel: string
 	quietCompleted?: true
@@ -859,6 +861,57 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 	}
 }
 
+/** The row for a subagent the conversation started: running, done, or failed, with the task's short name. */
+export function delegateRowLabel(
+	name: string,
+	state: ToolTranscriptState,
+	childStatus?: string,
+): string {
+	const { verb, title } = delegateRowParts(name, state, childStatus)
+	return title ? `${verb} ${title}` : verb
+}
+
+/** The same row in two parts: the words that say what happened (muted) and the task's short name (normal text). */
+export function delegateRowParts(
+	name: string,
+	state: ToolTranscriptState,
+	childStatus?: string,
+): { verb: string; title?: string } {
+	if (childStatus === 'canceled') return { verb: 'Stopped' }
+	// The call that started a background agent is done at once; the agent itself is still going.
+	if (
+		state === 'running' ||
+		state === 'waiting' ||
+		(state === 'completed' && (childStatus === 'running' || childStatus === 'pending'))
+	)
+		return { verb: 'Running subagent', title: name }
+	if (state === 'failed' || childStatus === 'failed')
+		return { verb: 'Failed to run subagent', title: name }
+	return { verb: 'Ran subagent', title: name }
+}
+
+/**
+ * A call that started a subagent, as the transcript reads it: typed facts, a recorded child, or an
+ * agent call still going. Such a call is its own row in the reply, not a step inside the work fold.
+ */
+export function isDelegateTool(
+	tool: Pick<ProjectedToolCall, 'facts' | 'childSessionId' | 'title' | 'status'> | undefined,
+): boolean {
+	if (!tool) return false
+	return (
+		tool.facts?.kind === 'delegate' ||
+		Boolean(tool.childSessionId) ||
+		((tool.title === 'Agent' || tool.title === 'create_task') && tool.status === 'pending')
+	)
+}
+
+/** The row for the conversation writing to one of its subagents. */
+export function messagedAgentLabel(state: ToolTranscriptState): string {
+	if (state === 'running' || state === 'waiting') return 'Messaging agent'
+	if (state === 'failed') return 'Failed to message agent'
+	return 'Messaged agent'
+}
+
 /** Present only admitted tool metadata; never infer outcomes from result text. */
 export function toolTranscriptPresentation(
 	thread: ThreadState,
@@ -885,6 +938,7 @@ export function toolTranscriptPresentation(
 	let file: ActionFile | undefined
 	let operation: Operation | undefined
 	let tooltip: string | undefined
+	let subagent: { verb: string; title?: string } | undefined
 	let main: string | undefined
 	let tail: string | undefined
 	let body: ToolBody | undefined
@@ -914,12 +968,12 @@ export function toolTranscriptPresentation(
 		const delegated = tool.facts?.kind === 'delegate' ? tool.facts : undefined
 		const name = delegated?.description || callCaption || 'agent'
 		const status = tool.childStatus ?? delegated?.childStatus
-		label =
-			status === 'canceled'
-				? 'Stopped'
-				: state === 'running' || state === 'waiting'
-					? `Waiting for ${name}`
-					: `Delegated to ${name}`
+		label = delegateRowLabel(name, state, status)
+		subagent = delegateRowParts(name, state, status)
+		detailView = undefined
+	} else if (tool.title === 'send_message') {
+		kind = 'delegation'
+		label = messagedAgentLabel(state)
 		detailView = undefined
 	} else if (palName) {
 		// The row names the Pal and says the message reached its inbox, never that it was read.
@@ -1067,6 +1121,7 @@ export function toolTranscriptPresentation(
 		...(reasonDetail ? { reasonDetail } : {}),
 		...(operation ? { operation } : {}),
 		...(tooltip ? { tooltip } : {}),
+		...(subagent ? { subagent } : {}),
 		state,
 		statusLabel: statusLabels[state],
 		...(observed && state === 'completed' ? { quietCompleted: true as const } : {}),

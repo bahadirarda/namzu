@@ -108,7 +108,7 @@ export interface EngineUpdateRequest {
 }
 
 export type EngineUpdateResult =
-	| { ok: true; tabId: string }
+	| { ok: true; tabId?: string }
 	| {
 			ok: false
 			reason: string

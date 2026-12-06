@@ -1,5 +1,23 @@
 # Changelog
 
+## 78.3.1
+
+### Patch Changes
+
+- 36fda5d: A session writer lease that keeps failing to renew now ends the turn once the lease's lifetime has passed without a successful renewal. Short failures inside the lifetime (a virus scan or sync client holding the file) still keep the lease and retry; a takeover or stale fence still stops the turn at once. Nothing to change in callers.
+
+## 78.3.0
+
+### Minor Changes
+
+- 5608ef4: New tool `todo_write` (also exported as `buildTodoWriteTool`): an agent keeps a checklist for an ordinary multi-step turn in one call, so the plan card in Desktop and the plan block in the terminal fill without plan mode or delegation. It is added by `buildTaskTools` for a list only one session uses, and nothing changes for a caller that already passes `runtimeToolOverrides` for the other task tools except that `todo_write` is a new key there. The built-in instructions now tell the model to write the list before the first step of work with three or more steps. The CLI offers it with the other planning tools.
+
+### Patch Changes
+
+- 9b44fed: `present_file` now accepts a single `path`, a bare string or a JSON list written as text, instead of refusing them. Tool-input messages say "too many entries" or "too long" for a list or text over its limit, and show an example when a list or object field got the wrong type. A browser `navigate` or `tabs new` that fails comes back as a failure marked NOT LOADED, and a pane that cannot open tabs uses the tab it already has. No change needed on your side.
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+- dbc3767: A message that failed before its reply started is now shown as not sent. The host tells Desktop when a prompt never reached its conversation, and Desktop draws the message muted with a "Not sent" mark and a Send again button, puts its text back in an empty message box, and no longer says "Your message is saved" or offers Try again when nothing was saved. Nothing to change on upgrade.
+
 ## 78.2.0
 
 ### Minor Changes
