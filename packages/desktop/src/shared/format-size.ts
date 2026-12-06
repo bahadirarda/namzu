@@ -25,3 +25,22 @@ export function shortFileName(name: string, max = 40): string {
 	const head = Math.max(8, max - tail - 1)
 	return `${chars.slice(0, head).join('')}…${chars.slice(chars.length - tail).join('')}`
 }
+
+/**
+ * A file's size as a chip beside its name reads it: units 1000 apart, one decimal at most, "kB" and
+ * "MB" ("10.8 kB"). The limits elsewhere stay on `formatSize`'s 1024 units; this one is only for
+ * showing a file's own size.
+ */
+export function formatDecimalSize(bytes: number): string {
+	const value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0
+	if (value < 1000) return `${Math.round(value)} B`
+	const units = ['kB', 'MB', 'GB', 'TB']
+	let amount = value
+	let at = -1
+	while (amount >= 1000 && at < units.length - 1) {
+		amount /= 1000
+		at++
+	}
+	const text = amount.toFixed(1).replace(/\.0$/, '')
+	return `${text} ${units[at]}`
+}

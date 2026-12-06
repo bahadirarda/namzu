@@ -371,3 +371,21 @@ it('keeps five opened panes at four so a reload shows what was drawn', () => {
 	expect(layout.columns.every((c) => c.tiles.length <= 2)).toBe(true)
 	expect(layout.columns.some((c) => c.tiles.some((t) => t.kind === 'tasks'))).toBe(true)
 })
+
+describe('a conversation with nothing in it', () => {
+	it('draws only the panes that need no session, and leaves the stored layout alone', async () => {
+		const { layoutBeforeStart, placePane, hasPane, emptyLayout } = await import('./pane-grid.js')
+		let layout = emptyLayout(true)
+		for (const kind of ['terminal', 'changes', 'files'] as const)
+			layout = placePane(layout, kind, 900)
+		const shown = layoutBeforeStart(layout, ['terminal', 'browser'])
+		expect(shown.sessionWanted).toBe(false)
+		expect(hasPane(shown, 'terminal')).toBe(true)
+		expect(hasPane(shown, 'changes')).toBe(false)
+		expect(hasPane(shown, 'files')).toBe(false)
+		expect(layout.sessionWanted).toBe(true)
+		expect(hasPane(layout, 'changes')).toBe(true)
+		const terminalOnly = placePane(emptyLayout(), 'terminal', 900)
+		expect(layoutBeforeStart(terminalOnly, ['terminal', 'browser'])).toBe(terminalOnly)
+	})
+})

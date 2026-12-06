@@ -87,7 +87,7 @@ const MEASURE = () => {
 		settingsHeaderShadow: q(".plugins-sidebar-header") ? getComputedStyle(q(".plugins-sidebar-header")).boxShadow : null,
 		brand: rect(q(".sidebar-wordmark")),
 		brandInk: (() => { const el = q(".sidebar-wordmark"); const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect().left; })(),
-		search: rect(q(".sidebar-chrome .sidebar-search")),
+		search: rect(q(".sidebar-search-row")),
 		gone: document.querySelectorAll(".beta-badge, .brand-dither, .sidebar-workspace-menu, .sidebar .namzu-wordmark").length,
 		newConversation: row(q(".sidebar-new-conversation"), q(".sidebar-new-conversation")),
 		scheduled: q(".sidebar-scheduled-row") ? row(q(".sidebar-scheduled-row"), q(".sidebar-scheduled-name")) : null,
@@ -102,7 +102,7 @@ const MEASURE = () => {
 		footButtons: foot ? [...foot.querySelectorAll("button")].map((b) => ({ ...rect(b), icon: rect(b.querySelector("svg")) })) : [],
 		windowHeight: window.innerHeight,
 		tab: rect(q(".conversation-tab")),
-		controls: [...document.querySelectorAll(".sidebar-search, .conversation-bar-buttons > button")].map(rect),
+		controls: [...document.querySelectorAll(".conversation-bar-buttons > button")].map(rect),
 		titleX: labelX(q(".conversation-bar-title") ?? q(".breadcrumb")),
 	};
 };
@@ -158,10 +158,11 @@ for (const tabs of ["shown", "hidden"]) {
 				assert.equal(control.h, 28, `${tag}: a control in the band is 28 high`);
 				assert.equal(control.y - m.topbar.y, 4, `${tag}: and 4 from the top of the band`);
 			}
-			// The word Namzu is in the 36 band uncut, on the rows' icon slot's left edge, with the search at the band's right; the pill, dither band and menu are gone.
+			// The word Namzu is in the 36 band uncut, on the rows' icon slot's left edge, the pill, dither band and menu are gone.
 			assert.ok(m.brand.y >= m.chrome.y && m.brand.bottom <= m.chrome.bottom, `${tag}: the word Namzu is inside the header band`);
 			assert.equal(m.brandInk, 18, `${tag}: the word starts on the rows' icon slot's left edge`);
-			assert.ok(m.brand.right <= m.search.x, `${tag}: the word ends before the search begins`);
+			assert.equal(m.search.x, m.newConversation.x, `${tag}: Search lines up with New conversation`);
+			assert.equal(m.search.y, m.newConversation.y + m.newConversation.h, `${tag}: Search is directly under New conversation`);
 			assert.equal(m.gone, 0, `${tag}: no Beta pill, dither band, workspace menu or pixel wordmark in the sidebar`);
 			// C. The title (the bar's own; the strip has its tabs) starts after the left cluster: 12 in, four
 			// 28 controls 4 apart, 12 after.
@@ -183,10 +184,11 @@ for (const tabs of ["shown", "hidden"]) {
 				assert.equal(r.radius, "10px", `${tag}: ${name} row's corners are 10`);
 			}
 			assert.equal(m.newConversation.y - m.chrome.bottom, 8, `${tag}: the first row starts 8 under the header band`);
-			// Scheduled is the second row of the top group (since #1222): the two rows of that group touch (32 apart),
+			// Search is the second row of the top group and Scheduled the third: the rows of that group touch (32 apart),
 			// and the list under them starts 2 further down.
 			assert.ok(m.scheduled, `${tag}: the Scheduled row is under New conversation`);
-			assert.equal(m.scheduled.y - m.newConversation.y, 32, `${tag}: the navigation rows' tops are 32 apart`);
+			assert.equal(m.scheduled.y - m.search.y, 32, `${tag}: the navigation rows' tops are 32 apart`);
+			assert.equal(m.search.y - m.newConversation.y, 32, `${tag}: Search is the second row, 32 under New conversation`);
 			assert.equal(m.pal.y - m.scheduled.y, 34, `${tag}: and the first Pal row is 34 under Scheduled`);
 			assert.equal(m.conversation.y - m.project.y, 33, `${tag}: a conversation's top is 33 under its project's top (32 high and 1 apart)`);
 			assert.equal(m.pal.label, 44, `${tag}: a Pal row's label starts at x 44`);

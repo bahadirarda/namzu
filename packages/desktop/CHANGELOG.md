@@ -1,5 +1,19 @@
 # @namzu/desktop
 
+## 0.8.40
+
+### Patch Changes
+
+- d30a9f1: The question card is tighter: a muted header, a bold question with the pager and a close, compact rows with number boxes and thin dividers, and a last row for your own words with Skip.
+- 224f360: A file the agent made or handed over now shows as a small chip (a grey type badge such as DOCX, the name and the size) right inside the reply, after the paragraph that names it, instead of a large card under the reply. Click opens the preview, Ctrl or Cmd with click opens the file with its app, and the "..." button or a right-click gives open, show in folder, save a copy and copy.
+- 4d7c0a4: The picture viewer now fits the window instead of running past the bottom, its close button no longer sits under the window's own buttons, and those buttons dim together with the page when a dialog or the viewer is open.
+- d81daa6: A new conversation no longer keeps the Session pane open before it has a message, and the line under the title bar now runs the full width on the home screen when a pane is open.
+- 85988c5: A chat without a project now shows its own temporary folder in the Files pane: files open as previews, paths in replies and steps are clickable again, and a file the agent hands over keeps its card instead of disappearing when the reply names it.
+- ca303d3: The sidebar's Search is now a row directly under New conversation, with its keys shown on hover, instead of a small icon beside the word Namzu. The collapsed rail keeps a Search icon under New conversation with a two-line tooltip.
+- 753e6fa: The Sources rows in the Session pane can now be clicked: a picture opens in the viewer with the conversation's other pictures, a file takes you to its message, and a "…" menu on each row offers Open picture, Show in conversation and Copy file name. It also opens by right-click, the menu key or Shift+F10.
+- df1be8a: An opened command step shows its output under a header row with the exit code at the left and the copy icon at the right, so the icon no longer sits on top of the output text.
+- dd86b71: A tooltip no longer flashes open when a reply finishes and its action row, with the time, appears under a pointer that is resting. Tooltips now open when the pointer is moved onto the button or it takes keyboard focus.
+
 ## 0.8.39
 
 ### Patch Changes

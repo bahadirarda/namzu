@@ -327,11 +327,11 @@ pre {
 .sidebar-chrome {
 	position: relative;
 	isolation: isolate;
-	/* The sidebar's header draws no line under it: the rows start 8 below the band. It holds the word Namzu and the search. */
+	/* The sidebar's header draws no line under it: the rows start 8 below the band. It holds the word Namzu. */
 	background: var(--sidebar);
 	/* The room above the word is the window's corner radius, so the word clears the rounded corner and its
 	   top margin matches the inset on its left. Under it the band keeps the gap it always had (the band's
-	   height less the word's line, halved), and the search is centred on the word's line. */
+	   height less the word's line, halved). */
 	--sidebar-brand-top: var(--radius);
 	box-sizing: border-box;
 	padding-top: var(--sidebar-brand-top);
@@ -348,7 +348,7 @@ pre {
 	height: var(--frame-header-height);
 }
 /* The word Namzu: plain text on the band's left, in the serif cut of the interface family, in the text
-   colour, on the left edge of the rows' icon slot below it (x 18). It is text, not a control; the search
+   colour, on the left edge of the rows' icon slot below it (x 18). It is text, not a control.
    is at the band's right end. */
 .sidebar-wordmark {
 	flex: none;
@@ -633,8 +633,10 @@ pre {
 	/* The hairline is drawn inside the header's height, so it never changes it. */
 	box-shadow: inset 0 -1px 0 var(--border);
 }
-/* The home screen (a new conversation with nothing in it) has nothing to separate: no line. */
-.workspace:has([data-composer-home]) > .topbar {
+/* The home screen (a new conversation with nothing in it) has nothing to separate: no line, until a pane
+   is open beside it; then the line runs the full width of the band, over the pane and under the window's
+   own buttons, as it does in a conversation. */
+.workspace:has([data-composer-home]):not([data-panes-drawn]) > .topbar {
 	box-shadow: none;
 }
 /* Plugins and the Pals page have no top bar of their own; the same line is drawn across the

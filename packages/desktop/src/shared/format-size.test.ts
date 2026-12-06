@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { formatSize, shortFileName } from './format-size.js'
+import { formatDecimalSize, formatSize, shortFileName } from './format-size.js'
 
 it('writes sizes in one style', () => {
 	expect(formatSize(0)).toBe('0 B')
@@ -19,4 +19,12 @@ it('keeps the start and the extension of a long file name', () => {
 	const short = shortFileName(long)
 	expect(Array.from(short).length).toBeLessThanOrEqual(40)
 	expect(short).toMatch(/^a+….*\.pdf$/)
+})
+
+it('writes a file’s own size in units 1000 apart with one decimal at most, as its chip does', () => {
+	expect(formatDecimalSize(10811)).toBe('10.8 kB')
+	expect(formatDecimalSize(999)).toBe('999 B')
+	expect(formatDecimalSize(11000)).toBe('11 kB')
+	expect(formatDecimalSize(2_500_000)).toBe('2.5 MB')
+	expect(formatDecimalSize(0)).toBe('0 B')
 })

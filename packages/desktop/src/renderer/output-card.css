@@ -1,4 +1,4 @@
-/* The cards under a reply: one for each result it made that the reply's text does not link. They start on
+/* The picture cards under a reply, and the chips that follow the paragraphs naming a file. The cards start on
    the text column's left edge and sit close under the text; the reply's action row comes after them. */
 .output-group {
 	display: flex;
@@ -52,12 +52,6 @@
 	outline: none;
 	box-shadow: var(--focus-ring);
 }
-.output-card[data-state="failed"] {
-	border-color: color-mix(in srgb, var(--error) 40%, transparent);
-}
-.output-card[data-state="gone"] {
-	opacity: 0.75;
-}
 .output-card-main {
 	appearance: none;
 	display: flex;
@@ -93,9 +87,6 @@ div.output-card-main {
 	width: 16px;
 	height: 16px;
 }
-.output-card[data-state="failed"] .output-card-icon {
-	color: var(--error);
-}
 .output-card-name {
 	flex: 1 1 auto;
 	min-width: 0;
@@ -113,9 +104,6 @@ div.output-card-main {
 	line-height: var(--leading-small);
 	transition: opacity 120ms ease-out;
 }
-.output-card[data-state="failed"] .output-card-state {
-	color: var(--error);
-}
 .output-card-chevron {
 	flex: none;
 	width: 14px;
@@ -130,16 +118,6 @@ div.output-card-main {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	color: var(--muted-foreground);
-	font-size: var(--text-caption);
-	line-height: var(--leading-caption);
-}
-.output-card-reason {
-	flex: 1 1 100%;
-	padding: 0 14px 6px 38px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	color: var(--error);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
@@ -207,44 +185,15 @@ div.output-card-main {
 	background: var(--background);
 	color: var(--foreground);
 }
-.output-card-progress {
-	position: absolute;
-	right: 0;
-	bottom: 0;
-	left: 0;
-	height: 2px;
-	overflow: hidden;
-	background: var(--border);
-}
-.output-card-progress::after {
-	content: "";
-	display: block;
-	width: 40%;
-	height: 100%;
-	background: var(--primary);
-	animation: output-card-slide 1.2s ease-in-out infinite;
-}
 @keyframes output-card-in {
 	from {
 		opacity: 0;
-	}
-}
-@keyframes output-card-slide {
-	from {
-		transform: translateX(-100%);
-	}
-	to {
-		transform: translateX(250%);
 	}
 }
 @media (prefers-reduced-motion: reduce) {
 	:root:not([data-motion="full"]) .output-card {
 		animation: none;
 		transition: none;
-	}
-	:root:not([data-motion="full"]) .output-card-progress::after {
-		animation: none;
-		width: 100%;
 	}
 }
 
@@ -269,4 +218,137 @@ div.output-card-main {
 	display: -webkit-box;
 	-webkit-line-clamp: 2;
 	-webkit-box-orient: vertical;
+}
+
+/* A file as a chip: a grey type badge, the name, the size. It follows the paragraph that names the file and
+   stays quiet: no border at rest, a soft fill, the "..." only on hover or focus. Several stack, one a line. */
+.output-chips {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--space-1, 4px);
+	margin: var(--space-2, 8px) 0;
+	max-width: 100%;
+}
+.output-chip-wrap {
+	display: inline-flex;
+	max-width: 100%;
+	min-width: 0;
+}
+.output-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	max-width: min(100%, 28rem);
+	min-width: 0;
+	min-height: 32px;
+	padding: 0 4px 0 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--muted);
+	color: var(--foreground);
+	transition: background-color 120ms ease-out;
+}
+.output-chip:hover,
+.output-chip:has(:focus-visible) {
+	background: var(--accent);
+}
+.output-chip:has(.output-chip-main:focus-visible) {
+	box-shadow: var(--focus-ring);
+}
+.output-chip[data-state="writing"],
+.output-chip[data-state="failed"],
+.output-chip[data-state="declined"],
+.output-chip[data-state="gone"] {
+	opacity: 0.7;
+}
+.output-chip-main {
+	appearance: none;
+	display: flex;
+	flex: 1 1 auto;
+	align-items: center;
+	gap: var(--space-2, 8px);
+	min-width: 0;
+	min-height: 30px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+span.output-chip-main {
+	cursor: default;
+}
+.output-chip-main:focus-visible {
+	outline: none;
+}
+.output-chip-badge {
+	flex: none;
+	padding: 1px 6px;
+	border-radius: var(--radius-chip);
+	background: var(--accent);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+.output-chip:hover .output-chip-badge,
+.output-chip:has(:focus-visible) .output-chip-badge {
+	background: var(--background);
+}
+.output-chip-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.output-chip-size {
+	flex: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.output-chip-more {
+	appearance: none;
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	border: 0;
+	border-radius: var(--radius-chip);
+	background: none;
+	color: var(--muted-foreground);
+	cursor: pointer;
+	opacity: 0;
+}
+.output-chip-more svg {
+	width: 16px;
+	height: 16px;
+}
+.output-chip:hover .output-chip-more,
+.output-chip:has(:focus-visible) .output-chip-more,
+.output-chip-more[data-popup-open] {
+	opacity: 1;
+}
+.output-chip-more:hover,
+.output-chip-more:focus-visible {
+	background: var(--background);
+	color: var(--foreground);
+}
+@media (pointer: coarse) {
+	.output-chip-more {
+		opacity: 1;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .output-chip {
+		transition: none;
+	}
 }

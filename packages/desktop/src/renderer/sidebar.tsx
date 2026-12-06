@@ -11,6 +11,7 @@ import {
 	USE_EXISTING_FOLDER_LABEL,
 } from './add-project-menu.js'
 import { ArchivedThreadRow } from './archived-thread-row.js'
+import { useCommandShortcuts } from './command-shortcuts-context.js'
 import type { ConversationBatchAction } from './conversation-actions.js'
 import { compareConversationOrder } from './conversation-order.js'
 import {
@@ -24,6 +25,7 @@ import {
 	XIcon,
 } from './icons.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
+import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
 	type ArchiveView,
@@ -340,6 +342,8 @@ export function Sidebar({
 			current[activeProjectId] !== false ? { ...current, [activeProjectId]: false } : current,
 		)
 	}, [activeProjectId, sessionId, conversationCollection])
+	const shortcuts = useCommandShortcuts()
+	const searchKeys = searchShortcutLabel(shortcuts)
 	return (
 		<>
 			{open && (
@@ -404,24 +408,6 @@ export function Sidebar({
 					<span className="sidebar-wordmark" data-sidebar-wordmark>
 						Namzu
 					</span>
-					<Tooltip>
-						<TooltipTrigger
-							render={
-								<Button
-									variant="ghost-muted"
-									size="icon-sm"
-									className="sidebar-search relative z-10 ml-auto"
-									aria-label="Search conversations"
-									aria-keyshortcuts="Control+k Meta+k"
-									data-sidebar-search
-									onClick={onSearch}
-								/>
-							}
-						>
-							<SearchIcon className="size-4" aria-hidden="true" />
-						</TooltipTrigger>
-						<TooltipPopup side="bottom">Search conversations</TooltipPopup>
-					</Tooltip>
 					<Button
 						variant="ghost-muted"
 						size="icon-xs"
@@ -440,6 +426,18 @@ export function Sidebar({
 				>
 					<SquarePenIcon aria-hidden="true" />
 					New conversation
+				</button>
+				<button
+					type="button"
+					className="sidebar-search-row"
+					data-sidebar-search
+					aria-label="Search"
+					aria-keyshortcuts="Control+k Meta+k"
+					onClick={onSearch}
+				>
+					<SearchIcon aria-hidden="true" />
+					<span className="sidebar-search-name">Search</span>
+					{searchKeys && <kbd className="sidebar-search-keys">{searchKeys}</kbd>}
 				</button>
 				{scheduled}
 				<div className="sidebar-scroll">

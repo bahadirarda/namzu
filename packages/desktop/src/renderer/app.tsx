@@ -292,6 +292,7 @@ import {
 	closePane,
 	columnCapacity,
 	hasPane,
+	layoutBeforeStart,
 	openKinds,
 	placePane,
 	setMaximised,
@@ -335,6 +336,7 @@ import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
+import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
 import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-model.js'
 import { SettingsDialog } from './settings-page.js'
@@ -1510,11 +1512,12 @@ export function App({
 	)
 	const palConversation = Boolean(project?.palId || conversation?.palId)
 	const detailsOpen = jobsOpen && !palConversation
-	// Files belong to a trusted, ready project the person opened; never a chat or a Pal's workspace.
+	// Files belong to a trusted, ready project the person opened, or a chat's own scratch folder;
+	// never the shared chat folder or a Pal's workspace.
 	const filesEnabled = Boolean(
 		project?.trusted &&
 			project.status === 'ready' &&
-			!project.isChat &&
+			(!project.isChat || project.scratch) &&
 			!project.palId &&
 			!palConversation &&
 			api.readProjectFile &&
@@ -1796,7 +1799,7 @@ export function App({
 	// The working tree is read through the host, for a trusted, ready project the person opened.
 	const workingTree = useMemo(
 		() =>
-			filesEnabled && filesProjectId && api.projectChanges && api.projectDiff
+			filesEnabled && !project?.isChat && filesProjectId && api.projectChanges && api.projectDiff
 				? {
 						projectId: filesProjectId,
 						changes: () => api.projectChanges?.(filesProjectId) ?? Promise.resolve(null),
@@ -1810,7 +1813,7 @@ export function App({
 							: undefined,
 					}
 				: undefined,
-		[filesEnabled, filesProjectId, api],
+		[filesEnabled, filesProjectId, api, project?.isChat],
 	)
 	useLayoutEffect(() => {
 		const pending = pendingPresentationScroll.current
@@ -2004,7 +2007,17 @@ export function App({
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
 	// The session panel reads the project's tool servers only while it is open.
-	const sessionPanelActive = sessionPanelOpen && !palConversation && Boolean(sessionId)
+	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
+	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
+	// layout once it has a message. An old conversation whose history is still loading keeps its layout.
+	const panesNeedSession = !(
+		historyPending ||
+		thread.messages.length > 0 ||
+		thread.running ||
+		pageOpen
+	)
+	const sessionPanelActive =
+		sessionPanelOpen && !palConversation && Boolean(sessionId) && !panesNeedSession
 	const mcp = useMcpServers(api, sessionPanelActive ? gitProjectId : undefined)
 	const sessionServers: SessionServers =
 		!project || project.isChat || externalHarness || !api.mcpServers
@@ -8007,21 +8020,23 @@ export function App({
 
 	// A pane is open while the panes are showing and the layout holds it; the Session pane is its own flag.
 	const paneOpen: Record<PaneKind, boolean> = {
-		session: paneLayout.sessionWanted,
+		session: paneLayout.sessionWanted && !panesNeedSession,
 		terminal: detailsOpen && hasPane(paneLayout, 'terminal'),
-		changes: detailsOpen && hasPane(paneLayout, 'changes'),
+		changes: detailsOpen && hasPane(paneLayout, 'changes') && !panesNeedSession,
 		browser: detailsOpen && hasPane(paneLayout, 'browser'),
-		files: detailsOpen && hasPane(paneLayout, 'files'),
-		tasks: detailsOpen && hasPane(paneLayout, 'tasks'),
+		files: detailsOpen && hasPane(paneLayout, 'files') && !panesNeedSession,
+		tasks: detailsOpen && hasPane(paneLayout, 'tasks') && !panesNeedSession,
 	}
 	// What the grid draws: with the panes hidden (a conversation switch clears them) nothing of the layout shows.
-	const shownPaneLayout = useMemo<PaneLayout>(
-		() => ({
-			...(detailsOpen ? paneLayout : { ...paneLayout, columns: [], maximised: undefined }),
-			sessionWanted: Boolean(openedAgent) || paneLayout.sessionWanted,
-		}),
-		[detailsOpen, openedAgent, paneLayout],
-	)
+	const shownPaneLayout = useMemo<PaneLayout>(() => {
+		const base = panesNeedSession
+			? layoutBeforeStart(paneLayout, ['terminal', 'browser'])
+			: paneLayout
+		return {
+			...(detailsOpen ? base : { ...base, columns: [], maximised: undefined }),
+			sessionWanted: Boolean(openedAgent) || base.sessionWanted,
+		}
+	}, [detailsOpen, openedAgent, paneLayout, panesNeedSession])
 	const darkTheme =
 		appearance === 'dark' ||
 		(appearance === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
@@ -10315,6 +10330,25 @@ export function App({
 												: undefined
 									}
 									onAttach={() => void act(attached.pick)}
+									sessionId={sessionId}
+									onShowSource={(key) => {
+										const chips = [...document.querySelectorAll('[data-attachment-id]')].filter(
+											(chip) => chip.closest('.session-panel') === null,
+										)
+										const target = sources.find((source) => source.key === key)
+										const ofName = chips.filter(
+											(chip) => chip.getAttribute('data-attachment-id') === target?.attachment.id,
+										)
+										const chip = transcriptChipFor(ofName, sources, key)
+										if (chip instanceof HTMLElement) {
+											chip.scrollIntoView({ block: 'center', behavior: 'smooth' })
+											if (!chip.hasAttribute('tabindex')) chip.setAttribute('tabindex', '-1')
+											chip.focus({ preventScroll: true })
+										} else notify('That message is not on screen.', { tone: 'warning' })
+									}}
+									onCopySourceName={(name) =>
+										void act(() => copyToClipboard(name, 'File name copied.'))
+									}
 									onOpenArchived={
 										project && !project.isChat && api.archivedConversations
 											? showArchivedConversations

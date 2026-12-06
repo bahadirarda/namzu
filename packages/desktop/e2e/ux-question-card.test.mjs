@@ -57,7 +57,6 @@ function flow(name, options, body) {
 const card = (w) => w.page.getByRole("region", { name: "A question from Namzu" });
 const row = (w, name) => card(w).locator('[role="radio"], [role="checkbox"]').filter({ hasText: name });
 const send_ = (w) => card(w).getByRole("button", { name: /^Send/ });
-const skip = (w) => card(w).getByRole("button", { name: /^Skip/ });
 
 /** The tool result the model was handed after the person answered: the last tool message it received. */
 function toolResult(w) {
@@ -132,7 +131,8 @@ flow(
 		await expect(card(w).getByText("Who is the audience for the deck?")).toBeVisible();
 		await expect(row(w, /Board/)).toBeVisible();
 		await expect(row(w, /Engineers/)).toBeVisible();
-		await expect(row(w, /Other/)).toBeVisible();
+		await expect(card(w).getByPlaceholder("Something else")).toBeVisible();
+		await expect(card(w).getByRole("button", { name: "Skip" })).toBeVisible();
 		await expect(card(w).getByText("High level, a few slides")).toBeVisible();
 		// The recommendation is said in words, on the one choice the model flagged.
 		assert.equal(await card(w).getByText("Recommended", { exact: true }).count(), 1);
@@ -179,7 +179,7 @@ flow(
 		await expect(card(w).getByText("1 of 2", { exact: true })).toBeVisible();
 		// The card has the keyboard: the third row is Other, so 3 opens its box and puts the caret in it.
 		await w.page.keyboard.press("3");
-		const words = card(w).getByRole("textbox", { name: "Your own answer" });
+		const words = card(w).getByRole("textbox", { name: "Something else, in your own words" });
 		await expect(words).toBeFocused();
 		await shot(w, "question-other-open");
 		await w.page.keyboard.type("the sales team");
@@ -211,6 +211,48 @@ flow(
 		const result = toolResult(w);
 		assert.match(result, /Audience \(own words\): "the sales team"/);
 		assert.match(result, /Environment: "Staging", "Production"/);
+	},
+);
+
+const FOUR = (header, question) => ({
+	question,
+	header,
+	options: [
+		{ label: "Every day", description: "Runs once a day at the time you choose" },
+		{ label: "Weekdays only", description: "Monday to Friday at the time you choose" },
+		{ label: "Every week", description: "Once a week on a day you choose" },
+		{ label: "Once only", description: "A single run at a specific date and time" },
+	],
+});
+
+flow(
+	"the card in pictures: four rows with descriptions, Something else being typed, the second question, a multiple choice",
+	{
+		rules: [
+			rule(/schedule it/i, [
+				FOUR("Name", "What should it be called?"),
+				FOUR("Set up a scheduled task", "How often should it run?"),
+				{ ...ENVIRONMENTS, header: "Where", question: "Where should it run?", allowFreeText: true },
+			]),
+		],
+	},
+	async (w) => {
+		await send(w, "Please schedule it");
+		await expect(card(w)).toBeVisible({ timeout: T });
+		await size(w, 1280, 833);
+		await appearance(w, "dark");
+		await shot(w, "askcard-1-first");
+		await card(w).getByPlaceholder("Something else").click();
+		await w.page.keyboard.type("Twice a day");
+		await shot(w, "askcard-2-typing");
+		await w.page.keyboard.press("Enter");
+		await expect(card(w).getByText("2 of 3", { exact: true })).toBeVisible();
+		await shot(w, "askcard-3-second");
+		await w.page.keyboard.press("2");
+		await expect(card(w).getByText("3 of 3", { exact: true })).toBeVisible();
+		await w.page.keyboard.press("1");
+		await shot(w, "askcard-4-multi");
+		await audit(w, "multi");
 	},
 );
 
@@ -287,7 +329,7 @@ flow(
 		await send(w, "Please make the deck");
 		await expect(card(w)).toBeVisible({ timeout: T });
 		await w.page.keyboard.press("3");
-		const words = card(w).getByRole("textbox", { name: "Your own answer" });
+		const words = card(w).getByRole("textbox", { name: "Something else, in your own words" });
 		await expect(words).toBeFocused();
 		await w.page.keyboard.type("the sales team");
 		await w.page.keyboard.press("Escape");

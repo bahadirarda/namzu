@@ -1,6 +1,7 @@
 import {
 	type ComponentProps,
 	type ComponentPropsWithoutRef,
+	Fragment,
 	type HTMLAttributes,
 	type ReactNode,
 	createContext,
@@ -348,7 +349,13 @@ export const MarkdownContent = memo(function MarkdownContent({
 	text,
 	settled = false,
 	document,
-}: { text: string; settled?: boolean; document?: DocumentOptions }) {
+	afterBlock,
+}: {
+	text: string
+	settled?: boolean
+	document?: DocumentOptions
+	afterBlock?: ReadonlyMap<number, ReactNode>
+}) {
 	const [handle] = useState(() => PreviewCardCreateHandle<LinkPreviewPayload>())
 	// A reply that is still streaming is shown at most every 50 ms; a settled one at once.
 	const shown = useThrottledText(text, !settled && !document)
@@ -356,7 +363,7 @@ export const MarkdownContent = memo(function MarkdownContent({
 	return (
 		<LinkPreviewContext.Provider value={handle}>
 			<ResolvedRefsContext.Provider value={refs}>
-				<MarkdownBody text={shown} document={document} settled={settled} />
+				<MarkdownBody text={shown} document={document} settled={settled} afterBlock={afterBlock} />
 			</ResolvedRefsContext.Provider>
 			<LinkPreviews handle={handle} />
 		</LinkPreviewContext.Provider>
@@ -455,7 +462,15 @@ export const MarkdownBody = memo(function MarkdownBody({
 	document,
 	split = true,
 	settled = false,
-}: { text: string; document?: DocumentOptions; split?: boolean; settled?: boolean }) {
+	afterBlock,
+}: {
+	text: string
+	document?: DocumentOptions
+	split?: boolean
+	settled?: boolean
+	/** Content that follows a block of the reply, by the block's position (a file chip after its paragraph). */
+	afterBlock?: ReadonlyMap<number, ReactNode>
+}) {
 	const blocks = useMemo(
 		() => (document || !split ? [text] : markdownBlockSources(text)),
 		[text, document, split],
@@ -468,17 +483,21 @@ export const MarkdownBody = memo(function MarkdownBody({
 			)}
 		>
 			{blocks.map((block, index) => (
-				<MarkdownBlock
+				<Fragment
 					// biome-ignore lint/suspicious/noArrayIndexKey: A block's identity is its position; only the tail grows.
 					key={index}
-					text={block}
-					document={document}
-					// Only the tail of a streaming reply can still change; a finished reply, a document and every
-					// block before the tail are settled, so their code is coloured once.
-					// A block without a fence has nothing to colour, so its prop never changes and its parsed
-					// tree is kept when it stops being the tail.
-					settled={hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)}
-				/>
+				>
+					<MarkdownBlock
+						text={block}
+						document={document}
+						// Only the tail of a streaming reply can still change; a finished reply, a document and every
+						// block before the tail are settled, so their code is coloured once.
+						// A block without a fence has nothing to colour, so its prop never changes and its parsed
+						// tree is kept when it stops being the tail.
+						settled={hasFence(block) && blockIsSettled(index, blocks.length, settled, !!document)}
+					/>
+					{afterBlock?.get(index)}
+				</Fragment>
 			))}
 		</div>
 	)
@@ -490,8 +509,11 @@ export function MessageContent({
 	text,
 	markdown,
 	settled,
+	afterBlock,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
+	/** Content after a block of the reply's text, by the block's position. */
+	afterBlock?: ReadonlyMap<number, ReactNode>
 	text?: string
 	markdown?: boolean
 	/** The reply has finished streaming, so its file references may be looked up. */
@@ -507,7 +529,7 @@ export function MessageContent({
 			{...props}
 		>
 			{markdown && text !== undefined ? (
-				<MarkdownContent text={text} settled={settled} />
+				<MarkdownContent text={text} settled={settled} afterBlock={afterBlock} />
 			) : text !== undefined ? (
 				<div className="message-text whitespace-pre-wrap type-reading [overflow-wrap:anywhere]">
 					{text}

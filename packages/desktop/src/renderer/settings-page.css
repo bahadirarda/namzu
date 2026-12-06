@@ -559,7 +559,7 @@
 }
 .settings-dialog {
 	--settings-dialog-side: clamp(16px, 10vw, var(--settings-dialog-margin-x));
-	--settings-dialog-block: clamp(16px, 4.4vh, var(--settings-dialog-margin-y));
+	--settings-dialog-block: clamp(var(--frame-header-height), 4.4vh, var(--settings-dialog-margin-y));
 	position: fixed;
 	inset: 0;
 	margin: auto;

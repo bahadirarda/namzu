@@ -121,10 +121,13 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 				assert.equal(title.x - forward.right, 12, "the title starts 12 after the cluster");
 				assert.equal(title.h <= 36, true);
 			}
-			// The sidebar's band holds the plain word Namzu (Geist Serif, text colour, not a control) and the search at its right.
-			const search = await area(w, ".sidebar-chrome .sidebar-search");
+			// The sidebar's band holds the plain word Namzu (Geist Serif, text colour, not a control); Search is the row under New conversation.
+			const search = await area(w, ".sidebar-search-row");
+			const newRow = await area(w, ".sidebar-new-conversation");
 			const brand = await area(w, ".sidebar-wordmark");
-			assert.ok(brand.right <= search.x, `${screen}: the word ends before the search begins`);
+			assert.equal(await w.page.locator(".sidebar-chrome .sidebar-search").count(), 0, `${screen}: the band holds no search button`);
+			assert.equal(search.x, newRow.x, `${screen}: Search lines up with New conversation`);
+			assert.equal(search.y, newRow.bottom, `${screen}: Search sits directly under New conversation`);
 			assert.ok(brand.y >= sidebar.y && brand.bottom <= sidebar.bottom, `${screen}: the word is inside the sidebar's band`);
 			const word = await w.page.evaluate(() => {
 				const el = document.querySelector(".sidebar-wordmark");

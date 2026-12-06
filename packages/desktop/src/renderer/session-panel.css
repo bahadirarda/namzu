@@ -330,3 +330,34 @@
 	outline: none;
 	box-shadow: var(--focus-ring);
 }
+
+/* A source: the row opens the file; the "…" shows on hover or focus and while its menu is open. */
+.session-list > li.session-source {
+	padding: 0;
+	gap: 0;
+	position: relative;
+}
+.session-source-open {
+	flex: 1 1 auto;
+	width: auto;
+	min-width: 0;
+}
+.session-source[data-state="gone"] .session-source-open {
+	color: var(--muted-foreground);
+	cursor: default;
+}
+.session-source-more {
+	flex: none;
+	opacity: 0;
+	margin-inline-end: 4px;
+}
+.session-source:hover .session-source-more,
+.session-source:focus-within .session-source-more,
+.session-source-more[data-popup-open] {
+	opacity: 1;
+}
+@media (hover: none) {
+	.session-source-more {
+		opacity: 1;
+	}
+}

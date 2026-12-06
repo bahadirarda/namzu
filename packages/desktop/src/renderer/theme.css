@@ -272,6 +272,9 @@
 	/* The request for permission: a card of padding --ask-pad with a band across its top, the path in a row of
 	   its own, the preview as a framed block and a footer whose buttons are 28 high. */
 	--ask-pad: 16px;
+	/* The question card is tighter than the approval: 14 at the sides, rows 6 above and below. */
+	--ask-pad-question: 14px;
+	--ask-row-air: 6px;
 	--ask-band: 48px;
 	/* The band sits inside the card's 1px ring, so its top corners are one pixel tighter than the card's. */
 	--ask-band-radius: calc(var(--radius-card) - 1px);

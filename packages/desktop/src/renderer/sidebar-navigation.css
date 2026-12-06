@@ -1,8 +1,63 @@
-.sidebar-chrome .sidebar-search {
-	width: var(--frame-control-size);
-	height: var(--frame-control-size);
-	margin-right: var(--frame-bar-gap);
+/* The Search row sits right under New conversation: the same row as the others of the top group, with the keys on the right while the pointer or focus is on it. */
+.sidebar-search-row {
+	display: flex;
+	align-items: center;
+	gap: var(--frame-row-gap);
+	box-sizing: border-box;
+	width: calc(100% - var(--frame-row-inset) - var(--frame-row-inset-end));
+	height: var(--frame-row-height);
+	margin: 0 var(--frame-row-inset-end) 0 var(--frame-row-inset);
+	padding: 0 var(--frame-row-padding);
+	border: 0;
+	border-radius: var(--frame-row-radius);
+	background: transparent;
+	text-align: left;
+	font: inherit;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	color: var(--sidebar-foreground);
+	cursor: pointer;
+}
+.sidebar-search-row > svg {
+	width: var(--frame-icon-slot);
+	height: var(--frame-icon-slot);
 	flex: none;
+	color: var(--muted-foreground);
+}
+.sidebar-search-name {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sidebar-search-keys {
+	flex: none;
+	font: inherit;
+	font-size: var(--text-caption);
+	color: var(--muted-foreground);
+	opacity: 0;
+	transition: opacity var(--dur-quick) var(--ease-out);
+}
+.sidebar-search-row:hover .sidebar-search-keys,
+.sidebar-search-row:focus-visible .sidebar-search-keys {
+	opacity: 1;
+}
+.sidebar-search-row:hover {
+	background: var(--sidebar-row-hover);
+}
+.sidebar-search-row:focus-visible {
+	outline: 2px solid transparent;
+	outline-offset: -2px;
+	box-shadow: var(--focus-ring-inset);
+}
+.rail-tooltip-lines {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.rail-tooltip-keys {
+	color: var(--muted-foreground);
 }
 
 .sidebar-project-navigation {

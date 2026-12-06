@@ -528,7 +528,7 @@ anyway*. Updates are then checked by sha512 only, not by signature.
 
 ### Buttons under a message
 
-Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line).
+Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line). A tooltip opens when the pointer is moved onto its button, or when the button takes keyboard focus; it does not open because a row appeared under a pointer that is resting (a reply's row arrives under it when the reply ends) or because code moved focus there.
 
 Under your own message the row is aligned to the right edge of the bubble: the time, **Copy message**, **Fork from here**, **Rewind to here** and **Edit message**. **Fork from here** opens a new conversation from before the message with its text ready to send, and leaves this one as it is. **Rewind to here** opens a small menu: **Restore code**, **Restore conversation** (a new conversation from before the message) or **Both**. **Edit message** puts the message back in the message box to change and send again; it is unavailable while Namzu is working and while the message box already holds a draft, and it never replaces that draft.
 
@@ -2244,6 +2244,13 @@ carries one short block saying it is in a temporary folder made for this chat, t
 should work in a project folder the person names instead, and that it can offer to copy
 what is worth keeping into a folder the person chooses.
 
+That folder is the chat's own work folder for the **Files** pane: its files list and open
+as previews, a path the reply or a step names is a link that opens it, and the same
+confinement as a project applies (only inside that folder; the marker file is hidden and
+`.git` is refused). The shared `chats` folder of older chats is not one chat's folder and
+still shows no files, and a chat has no Changes view. A file the agent hands over with
+`present_file` always keeps its chip in the reply, also when the reply names the file.
+
 The app tidies these folders once at start and then daily. A folder is removed only when
 its marker is valid, nothing but the marker is inside, nothing in it changed for 7 days,
 and no conversation or open chat uses it; removal is the marker file and then an empty
@@ -2698,7 +2705,7 @@ button with its badge and its announcement. Home is not repeated there, because 
 screen as the New conversation row; on the Settings and Customize pages, whose own sidebars have no such
 row, the foot also carries Home, so the way back is never lost. While the sidebar is collapsed
 (by the header's panel control, Ctrl/Cmd+B, a narrow window, or the Changes pane at 1280 px and
-below) the 48 px rail is drawn with a New conversation icon button in its header band (36 px) at the top, Search under it (the sidebar's magnifier, one 28 px button) and Settings in its foot (45 px, with the same line above it as the sidebar's foot) at the bottom; a control that had the
+below) the 48 px rail is drawn with a New conversation icon button in its header band (36 px) at the top, Search under it (the same search as the sidebar's Search row, one 28 px button, its tooltip two lines: the name and Ctrl+K) and Settings in its foot (45 px, with the same line above it as the sidebar's foot) at the bottom; a control that had the
 focus when the rail and the foot swap keeps it. Opening or closing the sidebar moves the conversation by
 exactly the width that changes (288 px open, 48 px collapsed). In a window of 767 px or less the sidebar is an
 overlay beside the rail (its left edge is the rail's right edge, 48 px from the window's, and it is placed over the whole grid so it never starts a rail's width further in) that starts under the 36 px header band, so the band's menu, toggle, back, forward and title stay in view and reachable while it is open (the scrim leaves the band undimmed), and the foot is not drawn. The sidebar's header and the top bar's hairline end on
@@ -4565,7 +4572,7 @@ A command the agent starts in the background, and a monitor it starts to watch a
 - **Tool servers**: the project's tool servers with the count of connected ones ("2 connected", "None", "Checking…"), a warning line for ones that wait for approval or failed, and the list on a click. The section keeps Namzu's own word for them.
 - **Outputs**: the files this conversation made (the Changes panel's edit receipts plus the result files the host found; `outputFiles`), newest first, one row 32 px apart with the file's kind mark and its name. Pressing one opens it where its kind belongs: a page or a picture in the Browser pane, a document or code in the Files pane. Not drawn while there are none.
 - **Applications**: the applications computer use has been allowed or has used in this conversation, each with Take back; drawn only once there is one.
-- **Sources**: the files and images sent in this conversation, newest first, three shown with "View all", and a "+" that opens the attach flow (it says why when it cannot); "Nothing attached yet" when empty.
+- **Sources**: the files and images sent in this conversation, newest first, three shown with "View all", and a "+" that opens the attach flow (it says why when it cannot); "Nothing attached yet" when empty. Each row is a button. A picture opens in the image viewer, paged together with the other pictures of the conversation; any other file takes you to the message that carried it. The "…" at the row's end (shown on hover and on focus, or by right-click, the menu key or Shift+F10) offers Open picture, Show in conversation and Copy file name. Tooltips have two lines: the name, then what a click does. A picture no copy of which was kept is drawn muted with "Not kept" and does not open. Only files attached to this conversation are listed; the rows never reach a path on disk.
 - **Changes**: "+312 −0", counted from this conversation's edits (the tooltip says so), and **Commit changes** (below).
 - **Background tasks**: the short form of [the Background tasks pane](#the-background-tasks-pane). A "N running" line, at most four running rows (each with its own running time and a stop square; a click opens the pane at that task, and a fifth or later shows as "N more running"), and an "N finished" link that opens the pane on its Finished section. Tasks the person cleared in the pane stay out of both counts. "None" when there are none; "Not known" when the host cannot say, with no count. There is no second full list: the output and the finished rows live in the pane.
 
@@ -4603,24 +4610,25 @@ before them), so a lone running command shows no tail.
 
 ### Cards under a reply
 
-Only a document gets a card. Ordinary files (code, data, pages, pictures, and plain Markdown the agent wrote with the file tools) have no card list: they show as steps in the activity line, as the reply's own links. A document is a file the built-in `document` skill wrote in this reply (`isDocumentFile` in `output-card-model.ts`, found by the reply's skill row); Word, PDF, slides and spreadsheets made by a document service join it later. The card is one compact row (`output-card-model.ts`, `output-card.tsx`, `output-card.css`); the turn-end line stays below it. The card and the reply's receipts read one source, `outputFiles(thread, made)`.
+Only a document gets a chip. Ordinary files (code, data, pages, pictures, and plain Markdown the agent wrote with the file tools) have no chip: they show as steps in the activity line, as the reply's own links. A document is a file the built-in `document` skill wrote in this reply (`isDocumentFile` in `output-card-model.ts`, found by the reply's skill row); Word, PDF, slides and spreadsheets made by a document service join it later. The chip is drawn by `output-card.tsx` and `output-card.css`, placed by `output-card-model.ts`. The chip and the reply's receipts read one source, `outputFiles(thread, made)`.
 
 - **Which files.** A Markdown or text file the document skill created or changed in the reply, and a document write that is running, failed or was declined. A file a shell command or a tool made counts as an output (the host notes when a turn starts, lists the work folder when it ends and reports result-kind files written during the turn, by their own time: `made-files.ts`; at most 4,000 result files, 2,000 folders and 6 levels, skipping dot folders and build and dependency folders; when a limit cuts the walk short the turn reports none rather than a partial list; not kept across a restart); it gets a card only when it is a document of that reply. The system's own program is never started on older Word, Excel, PowerPoint or rich-text files, which can carry macros. The window asks `madeSessionFiles` when a turn ends.
-- **The row.** 384 wide and 48 tall, flat (the page's own fill, a 1 px border, no lift): a 16 px document icon, the file's name cut with an ellipsis, one state word (Created, Edited, Opened once pressed, Writing, Failed, Declined, Missing) and a chevron, both of which a finished card gives up to its actions. The kind and size ("Document · Markdown · 6 KB") are in the tooltip, not drawn. Hover shows the soft fill only. A group has no caption; more than three fold behind "Show N more", failures first. The cards sit 8 px under the reply's text and start on its left edge. A file the reply's own text already links or names has no card: the link opens it in the Files pane. The reply's action row (time, read aloud, try again, copy) is drawn after the cards, not under the text, and shows when the pointer is anywhere on the reply.
-- **States.** "Writing" with a moving line under the row while the call runs; a failed write keeps a compact red row (a red icon and "Failed") with one plain reason in a second line (no permission, not allowed, already exists, too long); "Declined"; "Missing" when the host cannot find the file any more.
-- **Actions** sit at the row's right in the place of the state word and the chevron, so the row never changes size. **Open** (with the system's own program) and **Save a copy** are in view at rest, in the card's quiet colours, with two-line tooltips like the message action rows, and stay on a touch screen. **Show in folder**, open in the browser (pages) and copy the text join them while the card is hovered or focused. Pressing the row opens the document in the Files pane. Save a copy opens the system's save dialog in the main process; the window names only the conversation and the source file, and the destination is what the dialog returns (`saveSessionOutput`). Opening with the system's program is limited to result kinds, never a program, a script or a shortcut (`mayOpenWithSystem`). The Files pane header carries **Save a copy** for the open file too.
+- **The chip.** A finished file is a compact chip inside the reply, not a row under it (`OutputChip` in `output-card.tsx`): a quiet grey type badge with the extension in capitals ("DOCX"), the file's name cut with an ellipsis, and its size in units of 1000 with one decimal ("10.8 kB", `formatDecimalSize`). It sits in a soft fill with a 1 px border and a 32 px height. The kind line ("Document · Markdown · 6 KB") and, for a handed-over file, the agent's caption are its tooltip. Pressing it opens the preview beside the conversation; Ctrl or Cmd with the press opens the file with the system's program. A "…" button (shown on hover or focus, always on a touch screen) and a right-click open the same menu: Open, Open in browser (pages), Show in folder, Save a copy, Copy the text, each with its two-line tooltip.
+- **States.** A file still being written shows muted with "Writing…" in place of the size; a failed or declined write and a file the host cannot find any more show muted with the badge and the name and no way in, and the reason (no permission, not allowed, already exists, too long, "No longer in the folder") is in the tooltip.
+- **Actions.** Save a copy opens the system's save dialog in the main process; the window names only the conversation and the source file, and the destination is what the dialog returns (`saveSessionOutput`). Opening with the system's program is offered only for kinds that cannot run code (no macro-capable Office formats).
+- **Where it sits.** The chip follows the first paragraph of the reply that names the file (its name or path in the text, not a fenced block); when none does, it follows the reply's last paragraph (`placeChips` in `output-card-model.ts`, drawn by `MarkdownBody`'s `afterBlock`). Several files stack one a line, in the order they were made, each file once. The place depends only on the finished text: while the reply streams a finished file waits and shows once the reply settles, a file being written or failed shows at once after the reply so far, so nothing appears and vanishes. The name in the prose is also a link to the preview when it is a Markdown link or a code span that resolves to the conversation's file; the chip stays besides. No file is dropped because the reply names it, and nothing folds behind "Show N more".
 - **Host calls.** `describeSessionOutputs(sessionId, paths)` answers size for files the conversation owns (anything else reads as gone), `madeSessionFiles(sessionId)`, `saveSessionOutput(sessionId, path)`, and `openSessionOutput` gained the target `system`. All go through the same check as `readSessionOutput`.
 
 #### A file the agent hands over
 
-The agent can hand a finished file to the person with `present_file` (see [Handing a file to the person](../sdk/present-file.md)). The call reports a `shared` fact on the tool row, and the reply gets one card for each file, with no document skill needed. The card is the same row as above, with these differences (`sharedFilesOf` and `sharedCard` in `output-card-model.ts`).
+The agent can hand a finished file to the person with `present_file` (see [Handing a file to the person](../sdk/present-file.md)). The call reports a `shared` fact on the tool row, and the reply gets one chip for each file, with no document skill needed. The chip is the same as above, with these differences (`sharedFilesOf` and `sharedCard` in `output-card-model.ts`).
 
-- **The row.** The state word is **Shared**; the tooltip says kind and size ("Document · PDF · 3 KB", the size from the call and read again from disk when the reply ends); the one line the agent gave with the call sits under the first card of that call in muted text; the same file handed over twice is one card.
-- **Actions** (as above; Open and Save a copy at rest): open with the system's own program (result kinds only), **Show in folder** (`openSessionOutput` with the target `file-manager`), copy the text, **Save a copy**.
-- **Pressing the row.** A file inside the conversation's folder opens in the Files pane (the pane names files from the folder, so the absolute path is shortened to it first, `openOutputBeside`). A file outside it, in the scratch folder or an added directory, cannot be shown there: the row opens it with the system's program when the kind allows that, and shows it in its folder otherwise, and it draws no chevron.
+- **The chip.** The tooltip says kind and size ("Document · PDF · 3 KB", the size from the call and read again from disk when the reply ends) and carries the one line the agent gave with the call (on the first chip of that call); the same file handed over twice is one chip.
+- **Actions** (as above, in the chip's menu): open with the system's own program (result kinds only), **Show in folder** (`openSessionOutput` with the target `file-manager`), copy the text, **Save a copy**.
+- **Pressing the chip.** A file inside the conversation's folder opens in the Files pane (the pane names files from the folder, so the absolute path is shortened to it first, `openOutputBeside`). A file outside it, in the scratch folder or an added directory, cannot be shown there: the chip opens it with the system's program when the kind allows that, and shows it in its folder otherwise.
 - **Access.** The window may read, save and open a handed-over file outside the folder because the host adds the completed `shared` receipts of the conversation to the files it allows (`outputAccess` in `operator.ts`), never because the window asked. A call that was refused makes no card; the tool row says why.
-- **A generated image.** `generate_image` ([Image generation](image-generation.md)) reports the same `shared` fact with `generatedImage.prompt`. Its card is the same row with the state word **Generated**, the picture itself under the row (read through `readSessionOutput`, up to 4 MiB), the prompt as its text, and **Copy** putting the picture, not text, on the clipboard.
-- **Evidence.** `e2e/ux-present-file.test.mjs` hands over files from a scratch folder and from the project, checks the actions, the open-beside path, the refused folder and the layout at 1280 and 720 wide, and writes pictures.
+- **A generated image.** `generate_image` ([Image generation](image-generation.md)) reports the same `shared` fact with `generatedImage.prompt`. A picture keeps a card under the reply (it needs room for the picture): the compact row with the state word **Generated**, the picture itself under the row (read through `readSessionOutput`, up to 4 MiB), the prompt as its text, and **Copy** putting the picture, not text, on the clipboard.
+- **Evidence.** `e2e/ux-present-file.test.mjs` hands over files from a scratch folder and from the project, checks the chips, their menu actions, the place after the paragraph that names a Word file, the refused folder and the layout at 1280 and 720 wide, and writes pictures.
 
 #### The activity line
 
@@ -4638,8 +4646,7 @@ them in the running app at 1280 by 820.
   28 by 28, 4 apart and centred in the band. Back and Forward are at half strength while there is nowhere
   to go. The title, or the strip of tabs, starts 12 px after the cluster.
 - **The word Namzu** is plain text, not a control, in the sidebar's band: Geist Serif at 20/28, in the
-  text colour (no green), letter-spacing -0.01em, its left edge on the rows' icon slot (x 18), with the
-  search button at the band's right end. The pixel lettering, its dither band, the Beta pill, the chevron
+  text colour (no green), letter-spacing -0.01em, its left edge on the rows' icon slot (x 18); Search is the row under New conversation. The pixel lettering, its dither band, the Beta pill, the chevron
   and the one-item workspace menu are gone from the sidebar. In the narrow overlay the word is in the same
   band, in the place the brand was.
 - **The Menu button** opens one menu with **File**, **Edit**, **View** and **Window** as rows with a chevron;
@@ -4709,6 +4716,13 @@ and no resize rewrites the layout.
 - **The Session pane** docks as a 320 px column at the right edge when the conversation would keep 560 px beside it,
   otherwise (with three or four panes at most widths) it is a 280 px card over the conversation, 8 px from the first column. The choice is kept even while
   there is no room, and the pane docks by itself when room appears. Esc inside the card and the button close it.
+- **Before the first message.** A conversation with nothing in it has no session yet, so the grid draws only the
+  panes that need none (Terminal and Browser); the Session, Changes, Files and Background tasks panes are closed there
+  and the top bar offers only Terminal and Browser (`layoutBeforeStart` in `pane-grid.ts`). The stored layout is not
+  touched: the conversation's own panes are drawn again once it has a message.
+- **The title bar line.** The line under the 36 px header band runs the full width of the workspace, under the window's
+  own buttons and above any pane (the top bar spans the pane columns). It is drawn on every screen with a conversation;
+  the empty home screen draws it only while a pane is drawn beside it (`data-panes-drawn` on the workspace).
 - **The top bar** reads, at the right, Session, a thin divider, Terminal, Changes, Browser, Files, "…" and then the
   window buttons. Each pane button toggles its pane; open is a filled rounded square behind the icon,
   `aria-pressed` is always a boolean. The tooltip ("Show terminal (Ctrl+')", "Hide terminal (Ctrl+')") is drawn to
@@ -6712,3 +6726,19 @@ A file that is not a picture and not plain short text is kept in memory and, whe
 ### A failed reply's row
 
 Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Copy, Try again and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.
+
+## The picture viewer and the window's own buttons
+
+The picture viewer sizes its picture from the window: it keeps clear of the header band (36 px,
+where the window's own buttons are) above, the pager below and a margin at the sides, so a tall
+picture ends above "1 of N" and a wide one inside the sides, at any window size. The close button
+sits in the header band, left of the window's own buttons (`--frame-controls-inset`, from the
+title bar overlay's geometry). The settings dialog keeps at least the header band's height free
+above it for the same reason.
+
+On Windows and Linux the window's own buttons are drawn by the system above the page, so a scrim
+would leave them bright. The renderer counts the scrims in the page (`window-scrim.ts`: the
+dialog, settings, palette, update, Pal and viewer scrims), combines their strengths and reports it
+with `setWindowScrim(strength)` when it changes; main dims the overlay's fill and symbol colours by
+it (`windowCaptionColors(appearance, strength)`) and keeps the strength per window, so a theme
+change while a dialog is open keeps them dimmed and closing the last scrim restores them.

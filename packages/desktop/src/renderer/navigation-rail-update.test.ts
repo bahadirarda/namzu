@@ -91,10 +91,10 @@ describe('the collapsed rail keeps search', () => {
 				onSettings: () => {},
 			}),
 		)
-		expect(labels(markup).slice(0, 2)).toEqual(['New conversation', 'Search conversations'])
+		expect(labels(markup).slice(0, 2)).toEqual(['New conversation', 'Search'])
 		expect(labels(markup).at(-1)).toBe('Settings')
 	})
 	it('has no Search button in a window that cannot search', () => {
-		expect(labels(rail())).not.toContain('Search conversations')
+		expect(labels(rail())).not.toContain('Search')
 	})
 })

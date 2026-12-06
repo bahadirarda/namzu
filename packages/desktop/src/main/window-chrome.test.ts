@@ -4,7 +4,9 @@ import {
 	TRAFFIC_LIGHT_POSITION,
 	WINDOW_CAPTION_FILL,
 	WINDOW_CHROME_HEIGHT,
+	dimHex,
 	drawsMenuButton,
+	scrimStrength,
 	windowCaptionColors,
 	windowChrome,
 	windowChromeOptions,
@@ -53,5 +55,26 @@ describe('native window chrome', () => {
 		expect(drawsMenuButton('linux')).toBe(true)
 		expect(drawsMenuButton('freebsd')).toBe(true)
 		expect(drawsMenuButton('darwin')).toBe(false)
+	})
+})
+
+describe('window buttons under a scrim', () => {
+	it('dims the fill and the symbols by the scrim strength, and restores them at 0', () => {
+		expect(dimHex('#ffffff', 0.5)).toBe('#808080')
+		expect(dimHex('#121212', 0)).toBe('#121212')
+		const clear = windowCaptionColors('dark')
+		const dimmed = windowCaptionColors('dark', 0.78)
+		expect(dimmed.color).not.toBe(clear.color)
+		expect(dimmed.symbolColor).toBe('#2f2f2f')
+		expect(windowCaptionColors('dark', 0)).toEqual(clear)
+		expect(windowCaptionColors('light', 0.5).height).toBe(WINDOW_CHROME_HEIGHT)
+	})
+
+	it('reads a scrim strength only as a number from 0 to 1', () => {
+		expect(scrimStrength(0.4)).toBe(0.4)
+		expect(scrimStrength(3)).toBe(1)
+		expect(scrimStrength(-1)).toBe(0)
+		expect(scrimStrength('x')).toBe(0)
+		expect(scrimStrength(Number.NaN)).toBe(0)
 	})
 })

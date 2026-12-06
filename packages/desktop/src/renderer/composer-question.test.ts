@@ -46,7 +46,7 @@ it('draws the question, each choice with its line, the recommended one named, an
 	// The recommendation is a word, not only a colour, and sits on the option the model flagged.
 	expect(html.match(/Recommended/g)).toHaveLength(1)
 	expect(html).toMatch(/data-recommended="true"[\s\S]*?Board/)
-	expect(html).toContain('Say it in your own words')
+	expect(html).toContain('placeholder="Something else"')
 	// Numbers to press are on the rows, and named for assistive tools.
 	expect(html).toContain('aria-keyshortcuts="1"')
 	expect(html).toContain('aria-keyshortcuts="3"')
@@ -57,7 +57,7 @@ it('draws a multiple choice as checkboxes and leaves Other out where the questio
 	expect(html).toContain('role="group"')
 	expect(html).toMatch(/role="checkbox"/)
 	expect(html).not.toContain('role="radio"')
-	expect(html).not.toContain('own words')
+	expect(html).not.toContain('Something else')
 })
 
 it('shows one question at a time with a pager, and Next until the last one', () => {
@@ -68,17 +68,29 @@ it('shows one question at a time with a pager, and Next until the last one', () 
 	expect(html).toContain('aria-label="Next question"')
 	expect(html).toContain('Who is the audience?')
 	expect(html).not.toContain('Which environments?')
-	expect(html).toMatch(/data-action="next"/)
 	expect(html).not.toMatch(/data-action="submit"/)
 })
 
-it('has Skip on Esc and a Send that waits for an answer, with the key that sends from anywhere', () => {
+it('has Skip in the last row and a close, both on Esc, and a Send that waits for an answer', () => {
 	const html = draw(ask(item()))
-	expect(html).toMatch(
-		/data-action="skip"[^>]*>Skip<span class="approval-key" aria-hidden="true">Esc</,
-	)
+	expect(html).toMatch(/data-action="skip"[^>]*>Skip</)
+	expect(html).toMatch(/data-action="close"[^>]*aria-label="Close the question"/)
 	expect(html).toMatch(/data-action="submit"[^>]*disabled/)
 	expect(html).toMatch(/aria-keyshortcuts="Control\+Enter"/)
+})
+
+it('shows the header above the question and a pencil row for words of one’s own', () => {
+	const html = draw(ask(item()))
+	expect(html).toMatch(/class="question-header"[^>]*>Audience/)
+	expect(html).toContain('question-other-row')
+})
+
+it('leaves the footer out of a single choice that is not the last question', () => {
+	const html = draw(ask(item(), item({ id: 'q2' })))
+	expect(html).not.toMatch(/data-action="next"/)
+	const multi = draw(ask(item({ multiSelect: true }), item({ id: 'q2' })))
+	expect(html === multi).toBe(false)
+	expect(multi).toMatch(/data-action="next"/)
 })
 
 it('names how many requests wait when there is more than this one', () => {

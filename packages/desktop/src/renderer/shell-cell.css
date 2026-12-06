@@ -108,7 +108,7 @@
 	line-height: var(--leading-code);
 	color: var(--muted-foreground);
 }
-.command-exit[data-exit-code] {
+.command-exit[data-failed] {
 	color: var(--destructive-foreground, var(--ansi-red));
 }
 .shell-cell[data-structured] .shell-cell-output {
@@ -118,7 +118,7 @@
 .tool.failed > .tool-trigger .tool-status {
 	color: var(--destructive-foreground, var(--ansi-red));
 }
-/* The output's copy button floats over its top right corner, so the output has no row of its own under it. */
+/* The output has a header row: how it ended at the left, its copy button at the right, so the button never covers text. */
 .shell-cell[data-structured] {
 	position: relative;
 }
@@ -129,16 +129,21 @@
 	position: relative;
 	min-width: 0;
 }
-.command-output > .message-copy-action {
-	position: absolute;
-	top: 0;
-	right: 4px;
-	z-index: 1;
+.command-output-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 24px;
+}
+.command-output-head .command-exit {
+	min-width: 0;
 }
 .command-output-copy {
 	opacity: 0;
 }
-.command-output:hover .command-output-copy,
+.command-output-head:hover .command-output-copy,
+.shell-cell:hover .command-output-copy,
 .command-output-copy:focus-within {
 	opacity: 1;
 }

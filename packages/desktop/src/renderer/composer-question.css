@@ -1,10 +1,8 @@
 /* A question the agent puts to the person. It is the approval's card (the same ring, band, footer and
    button sizes, every number an --ask-* token) with a body of choices: one question at a time, each
    choice a row of 36 to 52 high, the recommended one named in words, and a box for the person's own
-   answer. No filled accent: a chosen row has a stronger ring and a check, so no state is colour alone. */
-.question-head-icon {
-	color: var(--muted-foreground);
-}
+   answer. A muted header, a bold question with its pager and a close at the right, tight rows split by
+   thin dividers, and a last row for the person's own words with Skip. No filled accent. */
 .question-pager {
 	display: inline-flex;
 	flex: none;
@@ -47,19 +45,44 @@
 	text-align: center;
 	font-variant-numeric: tabular-nums;
 }
+.approval-card.question-card {
+	padding: 12px var(--ask-pad-question) 6px;
+}
+.approval-card.question-card > :not(.approval-head) {
+	margin-top: 0;
+}
+.question-header {
+	margin: 0;
+	overflow: hidden;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.question-headline {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	margin-top: 2px;
+	margin-bottom: 8px;
+}
 .question-text {
+	flex: 1;
+	min-width: 0;
 	margin: 0;
 	color: var(--foreground);
 	font-size: var(--text-interface);
-	font-weight: var(--weight-control);
+	font-weight: var(--weight-strong);
 	line-height: var(--leading-interface);
 	overflow-wrap: anywhere;
 }
 .approval-card > .question-options {
 	display: flex;
 	flex-direction: column;
-	gap: 4px;
-	margin-top: 8px;
+	gap: 0;
+	margin-top: 0;
 }
 .question-row {
 	display: flex;
@@ -67,27 +90,28 @@
 	gap: 10px;
 	width: 100%;
 	min-width: 0;
-	min-height: 36px;
-	padding: 8px 12px 8px 10px;
-	border: 1px solid transparent;
-	border-radius: var(--ask-button-radius);
+	padding: var(--ask-row-air) 4px;
+	border: 0;
+	border-top: 1px solid var(--border);
+	border-radius: 0;
 	background: transparent;
 	color: var(--foreground);
 	font: inherit;
 	text-align: start;
 	cursor: pointer;
-	transition: background-color 120ms var(--motion-ease);
+}
+.question-row:first-child {
+	border-top: 0;
 }
 .question-row:hover {
 	background: var(--ask-fill);
 }
 .question-row:focus-visible {
 	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	outline-offset: -2px;
+	box-shadow: inset var(--focus-ring);
 }
 .question-row[data-selected] {
-	border-color: color-mix(in srgb, var(--foreground) 40%, transparent);
 	background: var(--ask-fill);
 }
 /* The number to press, or for a multiple choice the box it ticks. */
@@ -96,11 +120,10 @@
 	flex: none;
 	align-items: center;
 	justify-content: center;
-	width: 20px;
-	height: 20px;
-	margin-top: 0;
-	border-radius: var(--ask-chip-radius);
-	background: var(--ask-quiet);
+	width: 24px;
+	height: 24px;
+	border-radius: var(--ask-button-radius);
+	background: var(--ask-fill);
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	font-weight: var(--weight-control);
@@ -113,17 +136,18 @@
 	color: var(--foreground);
 }
 .question-mark svg {
-	width: 12px;
-	height: 12px;
+	width: 14px;
+	height: 14px;
 }
 .question-row[data-selected] .question-mark:not([data-multi]) {
+	background: var(--ask-quiet);
 	color: var(--foreground);
 }
 .question-row-text {
 	display: flex;
 	flex: 1;
 	flex-direction: column;
-	gap: 2px;
+	gap: 0;
 	min-width: 0;
 }
 .question-row-label {
@@ -156,33 +180,49 @@
 	line-height: var(--leading-caption);
 	white-space: nowrap;
 }
-.question-check {
-	flex: none;
-	width: 16px;
-	height: 16px;
-	margin-top: 2px;
-	color: var(--foreground);
+/* The last row: a pencil, the person's own words in a plain field, and Skip at the end. */
+.question-other-row {
+	align-items: center;
+	cursor: text;
 }
-.approval-card > .question-other {
-	display: block;
-	width: 100%;
-	min-height: 56px;
-	max-height: 140px;
-	margin-top: 8px;
-	padding: 8px 10px;
-	border: 1px solid var(--input);
-	border-radius: var(--radius-control);
+.question-other-row:hover {
+	background: transparent;
+}
+.question-other-row:focus-within {
+	background: var(--ask-fill);
+}
+.question-other {
+	flex: 1;
+	min-width: 0;
+	height: var(--ask-button);
+	padding: 0;
+	border: 0;
 	background: transparent;
 	color: var(--foreground);
 	font: inherit;
-	resize: vertical;
+	font-size: var(--text-interface);
+	outline: none;
 }
 .question-other::placeholder {
 	color: var(--placeholder);
 }
-.question-other:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
+.question-skip {
+	flex: none;
+	height: var(--ask-button);
+	padding: 0 12px;
+	border: 0;
+	border-radius: var(--ask-button-radius);
+	background: var(--ask-quiet);
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	font-weight: var(--weight-control);
+	cursor: pointer;
+}
+.question-skip:focus-visible {
+	outline: 2px solid transparent;
+	outline-offset: 2px;
+	box-shadow: var(--focus-ring);
 }
 /* What the highlighted choice would look like, when the agent sent one. Text as written, never run. */
 .approval-card > .question-preview {
@@ -201,5 +241,5 @@
 }
 /* The footer of a question has no consequence line, so its buttons sit at the end and wrap whole. */
 .question-card > .approval-footer {
-	margin-top: 16px;
+	margin-top: 8px;
 }
