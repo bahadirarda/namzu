@@ -1,74 +1,7 @@
 import { useEffect, useState } from 'react'
-import { restoreHistoryWork } from '../shared/history-work.js'
-import { emptyThread } from '../shared/projection.js'
-import type { AgentTranscriptPage, DesktopApi, LiveAgentActivity } from '../shared/protocol.js'
-import { Transcript } from './transcript.js'
+import type { DesktopApi, LiveAgentActivity } from '../shared/protocol.js'
 
-export function DelegationPane({
-	label,
-	read,
-	close,
-}: {
-	label: string
-	read: (cursor?: number) => Promise<AgentTranscriptPage>
-	close: () => void
-}) {
-	const [pages, setPages] = useState<Map<number, AgentTranscriptPage>>(() => new Map())
-	const [error, setError] = useState(false)
-	const [cursor, setCursor] = useState(0)
-	const last = pages.get(cursor)
-
-	useEffect(() => {
-		let closed = false
-		let timer: ReturnType<typeof setTimeout> | undefined
-		const refresh = async () => {
-			try {
-				const page = await read(cursor)
-				if (closed) return
-				setError(false)
-				setPages((old) => new Map(old).set(cursor, page))
-				if (page.running && page.nextCursor === undefined)
-					timer = setTimeout(() => void refresh(), 1000)
-			} catch {
-				if (!closed) setError(true)
-			}
-		}
-		void refresh()
-		return () => {
-			closed = true
-			clearTimeout(timer)
-		}
-	}, [cursor, read])
-
-	return (
-		<section
-			aria-label="Delegated transcript"
-			style={{ padding: 12, overflowY: 'auto', maxHeight: '70vh' }}
-		>
-			<header>
-				<strong>{label}</strong>{' '}
-				<button type="button" onClick={close}>
-					Close
-				</button>
-			</header>
-			{error && <p role="alert">Could not read delegated work.</p>}
-			{pages.size === 0 && !error && <p>Loading transcript…</p>}
-			{[...pages].map(([offset, page]) => (
-				<Transcript
-					key={offset}
-					thread={restoreHistoryWork(emptyThread(), page.messages, page.work)}
-					dateSeparators={false}
-				/>
-			))}
-			{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
-				<button type="button" onClick={() => setCursor(last.nextCursor ?? cursor)}>
-					More messages
-				</button>
-			)}
-		</section>
-	)
-}
-
+/** The agents the engine runs for this conversation, polled once a second while any of them works. */
 export function useBackgroundAgents(api: DesktopApi, owner: string, watch: string | undefined) {
 	const [snapshot, setSnapshot] = useState<{
 		owner: string

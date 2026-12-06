@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 
 import type { ChatMessage, DesktopApi, SideChatRequest } from '../shared/protocol.js'
+import { CompactComposer } from './compact-composer.js'
 import { Button } from './ui/button.js'
 
 type Message = Pick<ChatMessage, 'role' | 'text'>
@@ -24,11 +25,9 @@ export function SideChatPanel({
 }) {
 	const [turns] = useState(() => recentMessages(context))
 	const [messages, setMessages] = useState<readonly Message[]>([])
-	const [draft, setDraft] = useState('')
 	const [pending, setPending] = useState(false)
 	const [failure, setFailure] = useState('')
 	const request = useRef<string | null>(null)
-	const input = useRef<HTMLTextAreaElement>(null)
 	const transcript = useRef<HTMLDivElement>(null)
 
 	const send = async (value: string) => {
@@ -42,7 +41,6 @@ export function SideChatPanel({
 			history: recentMessages(messages),
 		}
 		request.current = requestId
-		setDraft('')
 		setFailure('')
 		setPending(true)
 		const next: Message[] = [...messages, { role: 'user', text }]
@@ -67,7 +65,6 @@ export function SideChatPanel({
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: React effect events are intentionally excluded.
 	useEffect(() => {
-		input.current?.focus()
 		let mounted = true
 		queueMicrotask(() => {
 			if (mounted) sendOpeningQuestion()
@@ -113,31 +110,14 @@ export function SideChatPanel({
 			</div>
 			{pending && <output>Waiting for reply…</output>}
 			{failure && <p role="alert">{failure}</p>}
-			<form
-				onSubmit={(event) => {
-					event.preventDefault()
-					void send(draft)
-				}}
-			>
-				<textarea
-					ref={input}
-					aria-label="Message the side chat"
-					placeholder="Message the side chat"
-					rows={2}
-					maxLength={2000}
-					value={draft}
-					onChange={(event) => setDraft(event.target.value)}
-					onKeyDown={(event) => {
-						if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-							event.preventDefault()
-							void send(draft)
-						}
-					}}
-				/>
-				<Button type="submit" size="xs" disabled={pending || !draft.trim()}>
-					Send
-				</Button>
-			</form>
+			<CompactComposer
+				label="Message the side chat"
+				placeholder="Message the side chat"
+				maxLength={2000}
+				disabled={pending}
+				autoFocus
+				onSend={(text) => send(text)}
+			/>
 		</section>
 	)
 }

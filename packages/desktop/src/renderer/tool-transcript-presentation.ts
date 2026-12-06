@@ -859,6 +859,25 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 	}
 }
 
+/** The row for a subagent the conversation started: running, done, or failed, with the task's short name. */
+export function delegateRowLabel(
+	name: string,
+	state: ToolTranscriptState,
+	childStatus?: string,
+): string {
+	if (childStatus === 'canceled') return 'Stopped'
+	if (state === 'running' || state === 'waiting') return `Running subagent ${name}`
+	if (state === 'failed' || childStatus === 'failed') return `Failed to run subagent ${name}`
+	return `Ran subagent ${name}`
+}
+
+/** The row for the conversation writing to one of its subagents. */
+export function messagedAgentLabel(state: ToolTranscriptState): string {
+	if (state === 'running' || state === 'waiting') return 'Messaging agent'
+	if (state === 'failed') return 'Failed to message agent'
+	return 'Messaged agent'
+}
+
 /** Present only admitted tool metadata; never infer outcomes from result text. */
 export function toolTranscriptPresentation(
 	thread: ThreadState,
@@ -914,12 +933,11 @@ export function toolTranscriptPresentation(
 		const delegated = tool.facts?.kind === 'delegate' ? tool.facts : undefined
 		const name = delegated?.description || callCaption || 'agent'
 		const status = tool.childStatus ?? delegated?.childStatus
-		label =
-			status === 'canceled'
-				? 'Stopped'
-				: state === 'running' || state === 'waiting'
-					? `Waiting for ${name}`
-					: `Delegated to ${name}`
+		label = delegateRowLabel(name, state, status)
+		detailView = undefined
+	} else if (tool.title === 'send_message') {
+		kind = 'delegation'
+		label = messagedAgentLabel(state)
 		detailView = undefined
 	} else if (palName) {
 		// The row names the Pal and says the message reached its inbox, never that it was read.

@@ -278,42 +278,47 @@ export function ToolTranscriptRow({
 	const canStop =
 		liveAgent?.running ??
 		(!tool.historicalStatus && (childStatus === 'running' || childStatus === 'pending'))
-	if (kind === 'delegate')
+	if (kind === 'delegate') {
+		const summary = (
+			<>
+				<Icon className="tool-icon" aria-hidden="true" />
+				{liveAgent?.status === 'cancelled' ? <span className="tool-label">Stopped</span> : text}
+				{trailing}
+			</>
+		)
+		const openChild = () => {
+			if (child && delegation) delegation.open(child, delegate?.description ?? 'Subagent')
+		}
 		return (
 			<div {...props}>
-				<div className="tool-trigger tool-summary">
-					<Icon className="tool-icon" aria-hidden="true" />
-					{liveAgent?.status === 'cancelled' ? <span className="tool-label">Stopped</span> : text}
-					{trailing}
-				</div>
+				{child && delegation ? (
+					<button type="button" className="tool-trigger tool-summary" onClick={openChild}>
+						{summary}
+					</button>
+				) : (
+					<div className="tool-trigger tool-summary">{summary}</div>
+				)}
 				{thumb}
 				{liveProgress && (
 					<output className="tool-progress">{plainTerminalText(liveProgress)}</output>
 				)}
-				{child && delegation && (
+				{child && delegation && canStop && (
 					<div>
 						<button
 							type="button"
-							onClick={() => delegation.open(child, delegate?.description ?? 'Delegated work')}
+							disabled={stopping}
+							onClick={() => {
+								setStopping(true)
+								void delegation.stop(child).finally(() => setStopping(false))
+							}}
 						>
-							Open transcript
+							Stop
 						</button>
-						{canStop && (
-							<button
-								type="button"
-								disabled={stopping}
-								onClick={() => {
-									setStopping(true)
-									void delegation.stop(child).finally(() => setStopping(false))
-								}}
-							>
-								Stop
-							</button>
-						)}
 					</div>
 				)}
 			</div>
 		)
+	}
 	if (opens && file && actions)
 		return (
 			<div {...props}>

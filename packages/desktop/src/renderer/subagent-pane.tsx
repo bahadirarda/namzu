@@ -1,0 +1,297 @@
+import { useCallback, useEffect, useState } from 'react'
+import { restoreHistoryWork } from '../shared/history-work.js'
+import { emptyThread } from '../shared/projection.js'
+import type { AgentTranscriptPage } from '../shared/protocol.js'
+import { CompactComposer } from './compact-composer.js'
+import { ChevronDownIcon, ChevronLeftIcon, Maximize2Icon, XIcon } from './icons.js'
+import { Message, MessageContent } from './message.js'
+import { composerState, footerText, stoppedLabel } from './subagent-pane-model.js'
+import { Transcript } from './transcript.js'
+import { Button } from './ui/button.js'
+
+export interface SubagentChoice {
+	child: string
+	title: string
+	running: boolean
+}
+
+/** The panel beside the conversation for one subagent: what it was asked, what it did, and a box to write to it while it works. */
+export function SubagentPane({
+	title,
+	read,
+	send,
+	close,
+	back,
+	expanded,
+	onToggleExpanded,
+	choices,
+	activeChild,
+	onChoose,
+	now = Date.now,
+}: {
+	title: string
+	read: (cursor?: number) => Promise<AgentTranscriptPage>
+	/** Absent when the engine cannot take a message to an agent: the panel is then read-only. */
+	send?: (message: string) => Promise<unknown>
+	close: () => void
+	back?: () => void
+	expanded?: boolean
+	onToggleExpanded?: () => void
+	choices?: readonly SubagentChoice[]
+	activeChild?: string
+	onChoose?: (child: string) => void
+	now?: () => number
+}) {
+	const [pages, setPages] = useState<Map<number, AgentTranscriptPage>>(() => new Map())
+	const [error, setError] = useState(false)
+	const [cursor, setCursor] = useState(0)
+	const [queued, setQueued] = useState<string[]>([])
+	const [clock, setClock] = useState(() => now())
+	const [refreshKey, setRefreshKey] = useState(0)
+	const first = pages.get(0)
+	const last = pages.get(cursor)
+	const running = first?.running === true || last?.running === true
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a send asks for one more read at once.
+	useEffect(() => {
+		let closed = false
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const refresh = async () => {
+			try {
+				const page = await read(cursor)
+				if (closed) return
+				setError(false)
+				setPages((old) => new Map(old).set(cursor, page))
+				// A finished agent is looked at less often: the conversation's own agent may start it again.
+				if (page.nextCursor === undefined)
+					timer = setTimeout(() => void refresh(), page.running ? 1000 : 3000)
+			} catch {
+				if (!closed) setError(true)
+			}
+		}
+		void refresh()
+		return () => {
+			closed = true
+			clearTimeout(timer)
+		}
+	}, [cursor, read, refreshKey])
+
+	useEffect(() => {
+		if (!running) return
+		const timer = setInterval(() => setClock(now()), 1000)
+		return () => clearInterval(timer)
+	}, [running, now])
+
+	// A message is confirmed once the agent's own transcript shows it.
+	useEffect(() => {
+		if (queued.length === 0) return
+		const written = [...pages.values()].flatMap((page) =>
+			page.messages.filter((message) => message.role === 'user').map((message) => message.text),
+		)
+		setQueued((old) => {
+			const rest = old.filter((text) => !written.some((line) => line.includes(text)))
+			return rest.length === old.length ? old : rest
+		})
+	}, [pages, queued.length])
+
+	const submit = useCallback(
+		async (text: string) => {
+			if (!send) return
+			await send(text)
+			setQueued((old) => [...old, text])
+			setRefreshKey((key) => key + 1)
+		},
+		[send],
+	)
+
+	return (
+		<SubagentPaneView
+			title={title}
+			pages={pages}
+			error={error}
+			queued={queued}
+			clock={clock}
+			cursor={cursor}
+			setCursor={setCursor}
+			canSend={Boolean(send)}
+			submit={submit}
+			close={close}
+			back={back}
+			expanded={expanded}
+			onToggleExpanded={onToggleExpanded}
+			choices={choices}
+			activeChild={activeChild}
+			onChoose={onChoose}
+		/>
+	)
+}
+
+/** What the panel draws from what was read; no reading and no timers, so it can be drawn on its own. */
+export function SubagentPaneView({
+	title,
+	pages,
+	error,
+	queued,
+	clock,
+	cursor,
+	setCursor,
+	canSend,
+	submit,
+	close,
+	back,
+	expanded,
+	onToggleExpanded,
+	choices,
+	activeChild,
+	onChoose,
+}: {
+	title: string
+	pages: ReadonlyMap<number, AgentTranscriptPage>
+	error: boolean
+	queued: readonly string[]
+	clock: number
+	cursor: number
+	setCursor: (cursor: number) => void
+	canSend: boolean
+	submit: (text: string) => Promise<void>
+	close: () => void
+	back?: () => void
+	expanded?: boolean
+	onToggleExpanded?: () => void
+	choices?: readonly SubagentChoice[]
+	activeChild?: string
+	onChoose?: (child: string) => void
+}) {
+	const [menu, setMenu] = useState(false)
+	const first = pages.get(0)
+	const last = pages.get(cursor)
+	const running = first?.running === true || last?.running === true
+	const state = composerState(first, { supported: canSend })
+	const stats = first?.stats
+	const shownStats = stats
+		? {
+				...stats,
+				durationMs:
+					running && first?.startedAt !== undefined
+						? Math.max(0, clock - first.startedAt)
+						: stats.durationMs,
+			}
+		: undefined
+	const stopped = first ? stoppedLabel(first) : undefined
+	const others = choices && choices.length > 1 ? choices : undefined
+
+	return (
+		<section className="subagent-pane" aria-label="Subagent" data-expanded={expanded || undefined}>
+			<header className="subagent-pane-header">
+				{back && (
+					<Button type="button" size="icon-xs" variant="ghost" aria-label="Back" onClick={back}>
+						<ChevronLeftIcon aria-hidden="true" />
+					</Button>
+				)}
+				{others ? (
+					<div className="subagent-pane-switcher">
+						<Button
+							type="button"
+							size="xs"
+							variant="ghost"
+							aria-haspopup="true"
+							aria-expanded={menu}
+							onClick={() => setMenu((open) => !open)}
+						>
+							<span className="subagent-pane-title">{title}</span>
+							<ChevronDownIcon aria-hidden="true" />
+						</Button>
+						{menu && (
+							<ul className="subagent-pane-menu">
+								{others.map((choice) => (
+									<li key={choice.child}>
+										<button
+											type="button"
+											aria-current={choice.child === activeChild || undefined}
+											onClick={() => {
+												setMenu(false)
+												onChoose?.(choice.child)
+											}}
+										>
+											<span
+												className="subagent-pane-dot"
+												data-running={choice.running || undefined}
+											/>
+											<span className="subagent-pane-title">{choice.title}</span>
+											<span>{choice.running ? 'Working' : 'Done'}</span>
+										</button>
+									</li>
+								))}
+							</ul>
+						)}
+					</div>
+				) : (
+					<strong className="subagent-pane-title">{title}</strong>
+				)}
+				<span className="subagent-pane-spacer" />
+				{onToggleExpanded && (
+					<Button
+						type="button"
+						size="icon-xs"
+						variant="ghost"
+						aria-label={expanded ? 'Make narrower' : 'Make wider'}
+						aria-pressed={expanded}
+						onClick={onToggleExpanded}
+					>
+						<Maximize2Icon aria-hidden="true" />
+					</Button>
+				)}
+				<Button type="button" size="icon-xs" variant="ghost" aria-label="Close" onClick={close}>
+					<XIcon aria-hidden="true" />
+				</Button>
+			</header>
+			<div className="subagent-pane-body">
+				{error && <p role="alert">Could not read this subagent’s work.</p>}
+				{pages.size === 0 && !error && <p>Loading…</p>}
+				{first?.task && (
+					<Message from="user" className="subagent-pane-task">
+						<MessageContent text={first.task} />
+					</Message>
+				)}
+				{first?.model && (
+					<p className="subagent-pane-model">
+						<span>Model</span> {first.model}
+					</p>
+				)}
+				{[...pages].map(([offset, page]) => (
+					<Transcript
+						key={offset}
+						thread={restoreHistoryWork(emptyThread(), page.messages, page.work)}
+						dateSeparators={false}
+					/>
+				))}
+				{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
+					<button type="button" onClick={() => setCursor(last.nextCursor ?? cursor)}>
+						More messages
+					</button>
+				)}
+				{queued.map((text) => (
+					<Message key={text} from="user" className="subagent-pane-queued">
+						<MessageContent text={text} />
+						<span className="subagent-pane-queued-mark">Queued</span>
+					</Message>
+				))}
+			</div>
+			{shownStats && (
+				<footer className="subagent-pane-footer">
+					{stopped && <strong>{stopped} · </strong>}
+					{footerText(shownStats)}
+				</footer>
+			)}
+			{state !== 'hidden' && (
+				<CompactComposer
+					label="Message this agent"
+					placeholder="Message this agent"
+					disabled={state === 'busy'}
+					disabledReason="This agent is busy starting again. Try once it has begun."
+					onSend={submit}
+				/>
+			)}
+		</section>
+	)
+}
