@@ -51,6 +51,25 @@ describe('the managed native helper', () => {
 		expect(fetcher).not.toHaveBeenCalled()
 	})
 
+	it('refuses a response announcing more bytes than the pin, without reading it', async () => {
+		const big = vi.fn(
+			async () =>
+				new Response(new Uint8Array(BYTES), {
+					status: 200,
+					headers: { 'content-length': String(BYTES.length + 1) },
+				}),
+		) as unknown as typeof fetch
+		const found = await resolveManagedNativeHelper({
+			arch: 'x64',
+			release,
+			cacheDir: dir,
+			fetch: big,
+			verifySignature: valid,
+		})
+		expect(found.kind).toBe('none')
+		expect(await readdir(dir)).toEqual([])
+	})
+
 	it('downloads once, checks hash and signature, and then uses the cache', async () => {
 		const fetcher = okFetch()
 		const told: string[] = []

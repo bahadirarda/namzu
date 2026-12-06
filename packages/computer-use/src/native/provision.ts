@@ -158,6 +158,13 @@ export async function resolveManagedNativeHelper(
 			signal: AbortSignal.timeout(options.downloadTimeoutMs ?? 120_000),
 		})
 		if (!response.ok) return { kind: 'none', reason: `${url} answered HTTP ${response.status}` }
+		const announced = Number(response.headers.get('content-length'))
+		if (Number.isFinite(announced) && announced > asset.size) {
+			return {
+				kind: 'none',
+				reason: `${url} is larger than its pinned size; nothing was installed`,
+			}
+		}
 		content = Buffer.from(await response.arrayBuffer())
 	} catch (error) {
 		return {
@@ -188,6 +195,16 @@ export async function resolveManagedNativeHelper(
 		await rename(temporary, exe)
 	} catch (error) {
 		await rm(temporary, { force: true }).catch(() => undefined)
+		// Another Namzu process may have put the same build there first (a running exe cannot be replaced).
+		const raced = await readFile(exe).catch(() => undefined)
+		if (
+			raced &&
+			raced.length === asset.size &&
+			sha256(raced) === asset.sha256 &&
+			(await signedAs(exe, asset, verify))
+		) {
+			return { kind: 'ready', path: exe, source: 'cache' }
+		}
 		return {
 			kind: 'none',
 			reason: `the helper could not be written to ${dir}: ${error instanceof Error ? error.message : String(error)}`,
