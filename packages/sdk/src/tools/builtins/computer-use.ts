@@ -3932,7 +3932,7 @@ export function createComputerUseTool(
 							!FIELD_NAVIGATION_KEYS.test(item.keys) &&
 							tier !== 'view'))
 				)
-					return `computer_use does not type into a password field in ${name}. Nothing was done. Ask the person to type it themselves, then continue.`
+					return `computer_use does not type into a password field in ${name}. Nothing was done. Ask the person to type it themselves, then continue. If focus has since moved to another field, take a fresh ui_snapshot first.`
 				if (tier === 'view') {
 					const refused = await checkBrowserWindowAccess(window, context)
 					if (refused) return refused

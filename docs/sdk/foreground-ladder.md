@@ -343,11 +343,16 @@ screen bursts.
   `packages/computer-use/src/presence/notice.ts`: `Paused: you are using
   <app>. Going on when you stop.` The ladder tells `onPause(state | undefined)`;
   the CLI host logs it and hands the line to `onComputerPause`.
-- **Escape** still wins. A real Escape while the ladder waits for the person
-  stops the turn like one during a burst; every later call of the turn,
-  of any kind, gets the same fixed words (`STOPPED_TEXT`) until a new turn.
-  Escape sent by the agent itself is injected input, which the monitor does not
-  count, so it is never read as the person's stop.
+- **Escape** is unchanged. The helper holds the Escape hotkey only during a
+  burst (`lease.begin` arms it, `lease.end` gives it back), so while the ladder
+  waits for the person in `quietFor` there is no hotkey and a press reaches the
+  person's own program. If the monitor does report an Escape count that moved
+  during the wait (a burst of another call holding the hotkey), the ladder stops
+  the turn like one during a burst, and every later call of the turn, of any
+  kind, gets the same fixed words (`STOPPED_TEXT`) until a new turn. Arming the
+  hotkey for the wait itself needs a native command and conformance vector; it
+  is not built. The wait is bounded (`userActiveWaitMs`) and the Stop button
+  (the call's abort signal) ends it at once.
 
 ## A cancelled turn
 
