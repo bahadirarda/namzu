@@ -223,9 +223,9 @@ for (const [width, height, nav, rule] of [
 			await openSection(w, "Your Namzu");
 			const m = await w.page.evaluate(FRAME);
 			const label = (what) => `${width}x${height}: ${what}`;
-			// The dialog keeps at least 16 of the app around it, and is never wider than 1024 or taller than 761.
+			// The dialog keeps at least 16 of the app at each side and 36 (the header height) above and below, and is never wider than 1024 or taller than 761.
 			near(m.dialog.w, Math.min(1024, m.win.w - 2 * Math.min(128, Math.max(16, 0.1 * m.win.w))), label("the dialog width"), 1);
-			near(m.dialog.h, Math.min(761, m.win.h - 2 * Math.min(36, Math.max(16, 0.044 * m.win.h))), label("the dialog height"), 1);
+			near(m.dialog.h, Math.min(761, m.win.h - 2 * 36), label("the dialog height"), 1);
 			assert.ok(m.dialog.x >= 16 - 0.5 && m.win.w - m.dialog.right >= 16 - 0.5, label("at least 16 of the app shows at each side"));
 			assert.ok(m.dialog.y >= 16 - 0.5 && m.win.h - m.dialog.bottom >= 16 - 0.5, label("at least 16 of the app shows above and below"));
 			near(m.nav.w, nav, label("the section list width"));

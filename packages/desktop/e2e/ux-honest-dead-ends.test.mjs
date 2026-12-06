@@ -75,6 +75,7 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 		offered.sort(),
 		["Plugins", "New conversation", "Scheduled", "Search", "Settings"].sort(),
 		"the rail offers New conversation, search, Scheduled, Plugins and Settings only",
+	);
 	await shot(w, "rail");
 });
 

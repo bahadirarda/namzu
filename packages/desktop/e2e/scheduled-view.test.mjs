@@ -227,7 +227,7 @@ test("search, filter, sort and the hidden completed line", { skip: PHASE === "be
 		await open(world);
 		const page = world.page;
 		await expect(page.locator("li.schedule-card")).toHaveCount(5, { timeout: T });
-		await page.getByRole("button", { name: "Search", exact: true }).click();
+		await page.getByRole("button", { name: "Search scheduled tasks" }).click();
 		await page.getByRole("searchbox", { name: "Search scheduled tasks" }).fill("export");
 		await expect(page.locator("li.schedule-card")).toHaveCount(1);
 		await page.getByRole("button", { name: "Close search" }).click();
@@ -349,7 +349,7 @@ test("the empty state: stopwatch, Create with Namzu, six templates, the New task
 		await open(world);
 		const page = world.page;
 		await expect(page.getByText("No scheduled tasks yet.")).toBeVisible({ timeout: T });
-		await expect(page.getByRole("button", { name: "Create with Namzu" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "Set up manually" })).toBeVisible();
 		await expect(page.locator("ul.schedule-templates li")).toHaveCount(6);
 		// No task, nothing waiting: no mark on the sidebar button.
 		await expect(page.locator("[data-schedule-mark]")).toHaveCount(0);

@@ -125,6 +125,8 @@ const auditPage = (w) =>
 			for (const el of sheet.querySelectorAll("*")) {
 				const b = el.getBoundingClientRect();
 				if (b.width === 0 || b.height === 0) continue;
+				// The pictures strip scrolls sideways by design: what lies past its edge is reached by scrolling, so only the strip itself must fit.
+				if (el.closest(".recording-review-strip") && !el.classList.contains("recording-review-strip")) continue;
 				if (b.right > box.right + 1 || b.left < box.left - 1) bad.push(`${el.className || el.tagName} leaves the sheet (${Math.round(b.left)}..${Math.round(b.right)})`);
 			}
 		}
