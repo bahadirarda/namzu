@@ -292,6 +292,7 @@ import {
 	closePane,
 	columnCapacity,
 	hasPane,
+	layoutBeforeStart,
 	openKinds,
 	placePane,
 	setMaximised,
@@ -2004,7 +2005,17 @@ export function App({
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
 	// The session panel reads the project's tool servers only while it is open.
-	const sessionPanelActive = sessionPanelOpen && !palConversation && Boolean(sessionId)
+	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
+	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
+	// layout once it has a message. An old conversation whose history is still loading keeps its layout.
+	const panesNeedSession = !(
+		historyPending ||
+		thread.messages.length > 0 ||
+		thread.running ||
+		pageOpen
+	)
+	const sessionPanelActive =
+		sessionPanelOpen && !palConversation && Boolean(sessionId) && !panesNeedSession
 	const mcp = useMcpServers(api, sessionPanelActive ? gitProjectId : undefined)
 	const sessionServers: SessionServers =
 		!project || project.isChat || externalHarness || !api.mcpServers
@@ -8007,21 +8018,23 @@ export function App({
 
 	// A pane is open while the panes are showing and the layout holds it; the Session pane is its own flag.
 	const paneOpen: Record<PaneKind, boolean> = {
-		session: paneLayout.sessionWanted,
+		session: paneLayout.sessionWanted && !panesNeedSession,
 		terminal: detailsOpen && hasPane(paneLayout, 'terminal'),
-		changes: detailsOpen && hasPane(paneLayout, 'changes'),
+		changes: detailsOpen && hasPane(paneLayout, 'changes') && !panesNeedSession,
 		browser: detailsOpen && hasPane(paneLayout, 'browser'),
-		files: detailsOpen && hasPane(paneLayout, 'files'),
-		tasks: detailsOpen && hasPane(paneLayout, 'tasks'),
+		files: detailsOpen && hasPane(paneLayout, 'files') && !panesNeedSession,
+		tasks: detailsOpen && hasPane(paneLayout, 'tasks') && !panesNeedSession,
 	}
 	// What the grid draws: with the panes hidden (a conversation switch clears them) nothing of the layout shows.
-	const shownPaneLayout = useMemo<PaneLayout>(
-		() => ({
-			...(detailsOpen ? paneLayout : { ...paneLayout, columns: [], maximised: undefined }),
-			sessionWanted: Boolean(openedAgent) || paneLayout.sessionWanted,
-		}),
-		[detailsOpen, openedAgent, paneLayout],
-	)
+	const shownPaneLayout = useMemo<PaneLayout>(() => {
+		const base = panesNeedSession
+			? layoutBeforeStart(paneLayout, ['terminal', 'browser'])
+			: paneLayout
+		return {
+			...(detailsOpen ? base : { ...base, columns: [], maximised: undefined }),
+			sessionWanted: Boolean(openedAgent) || base.sessionWanted,
+		}
+	}, [detailsOpen, openedAgent, paneLayout, panesNeedSession])
 	const darkTheme =
 		appearance === 'dark' ||
 		(appearance === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)

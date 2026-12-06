@@ -633,8 +633,10 @@ pre {
 	/* The hairline is drawn inside the header's height, so it never changes it. */
 	box-shadow: inset 0 -1px 0 var(--border);
 }
-/* The home screen (a new conversation with nothing in it) has nothing to separate: no line. */
-.workspace:has([data-composer-home]) > .topbar {
+/* The home screen (a new conversation with nothing in it) has nothing to separate: no line, until a pane
+   is open beside it; then the line runs the full width of the band, over the pane and under the window's
+   own buttons, as it does in a conversation. */
+.workspace:has([data-composer-home]):not([data-panes-drawn]) > .topbar {
 	box-shadow: none;
 }
 /* Plugins and the Pals page have no top bar of their own; the same line is drawn across the
