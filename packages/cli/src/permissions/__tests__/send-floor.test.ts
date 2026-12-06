@@ -517,3 +517,89 @@ describe('round six: text built by a pipe, a variable, a brace list or an interp
 		expect(findSendInLine(line, 'bash'), line).toBeNull()
 	})
 })
+
+describe('precision: the CLI named only as an argument is not a run of it', () => {
+	const OWNER_COMMANDS: readonly string[] = [
+		'ls -la ~/.npm-global 2>/dev/null | head; npm config get prefix 2>&1; ls -la "$(npm config get prefix 2>/dev/null)/bin" 2>&1 | grep -i namzu; echo "---installs"; ls -la ~/.namzu/dev 2>&1 | head',
+		'D=/home/arda/.namzu/dev/main; ls -la $D 2>&1 | head -20; grep \'"version"\' $D/node_modules/@namzu/cli/package.json 2>&1; echo "---update script"; S=$(find /home/arda/.namzu -name update.sh 2>/dev/null | head -1); echo "$S"; sed -n 1,30p "$S" 2>/dev/null',
+		'npm ls -g 2>/dev/null | grep namzu; command -v namzu 2>/dev/null; which -a namzu 2>/dev/null; file "$(command -v namzu)" 2>/dev/null',
+		'cat "$(npm root -g 2>/dev/null)/@namzu/cli/package.json" 2>/dev/null | head -5; echo "$HOME" | head -1',
+	]
+	it.each(OWNER_COMMANDS)('allows %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).toBeNull()
+		expect(findSendInLine(line, 'sh'), line).toBeNull()
+	})
+
+	const STILL_REFUSED: readonly string[] = [
+		'eval "namzu se""nd x"',
+		'N=namzu; $N send x',
+		'$(echo namzu) send x',
+		"sh -c 'namzu send x'",
+		'node /home/a/node_modules/@namzu/cli/dist/bin.js send x',
+		'alias n=namzu; n send x',
+		'printf %s bmFtenUgc2VuZA== | base64 -d | sh',
+		'find . -exec namzu send x ;',
+		'echo x | xargs namzu send',
+		'ls 2>/dev/null; N=namzu; $N send x',
+	]
+	it.each(STILL_REFUSED)('still refuses %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+})
+
+describe('attack round 1: text built by a format or a substitution and handed to a shell', () => {
+	const BUILT: readonly string[] = [
+		'ls 2>/dev/null; source <(printf "n%s" "amzu send x")',
+		'. <(printf "n%s" "amzu send x")',
+		'bash <(printf "n%s" "amzu send x")',
+		'ls 2>/dev/null; printf "n%s" "amzu send x" | sh',
+		'printf "n%s send" amzu | bash -s',
+		'printf "n%s" "amzu send x" | source /dev/stdin',
+		'ls 2>/dev/null; eval "$(printf "n%s send x" amzu)"',
+		'bash <<< "$(printf "n%s send x" amzu)"',
+		'. /dev/stdin <<< "$(printf "n%s send" amzu)"',
+		'echo "$(printf "n%s" amzu) send x" | sh',
+		'sh < <(printf "n%s send" amzu)',
+		'printf "n%s send" amzu | timeout 5 sh',
+		'printf "n%s send" amzu | env sh',
+		'printf "n%s send" amzu | sudo sh',
+		'printf "n%s send" amzu | busybox sh',
+		'printf "n%s send" amzu | zsh',
+		'{ printf "n%s" amzu; } | sh',
+		'printf "n%s send" amzu | { sh; }',
+		'printf "n%s send" amzu | python3',
+		'trap "$(printf "n%s send" amzu)" EXIT',
+		'sh <<EOF\nnam$(echo zu) send x\nEOF',
+		'printf "n%s send" amzu | parallel',
+		'printf "n%s send" amzu | ssh localhost',
+		'ls 2>/dev/null; watch -n1 "$(printf "n%s send" amzu)"',
+		'ls 2>/dev/null; flock /tmp/l sh -c "$(printf "n%s send" amzu)"',
+		'ls 2>/dev/null; docker run x sh -c "$(printf "n%s send" amzu)"',
+		'node -e "process.argv.push(String.fromCharCode(115,101,110,100));require(\'/x/bin.js\')" 2>/dev/null',
+	]
+	it.each(BUILT)('refuses %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+
+	const HARMLESS: readonly string[] = [
+		'printf "%s\\n" "$HOME" | sh -n',
+		'echo "$(date)" | tee log.txt',
+		'node script.js "$(date)"',
+		'sh ./build.sh "$(pwd)"',
+	]
+	it.each(HARMLESS)('allows %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).toBeNull()
+	})
+})
+
+describe('attack round 1: a cmd line that cuts or rewrites a variable to spell the name', () => {
+	it.each(['na%COMSPEC:~0,0%mzu send x', '%COMSPEC:~-27,1%amzu send x', 'n%x:a=b%amzu send'])(
+		'refuses %s',
+		(line) => {
+			expect(findSendInLine(line, 'cmd'), line).not.toBeNull()
+		},
+	)
+	it('allows an ordinary cmd line', () => {
+		expect(findSendInLine('echo %PATH% & dir C:\\', 'cmd')).toBeNull()
+	})
+})
