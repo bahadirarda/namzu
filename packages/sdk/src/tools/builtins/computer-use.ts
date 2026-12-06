@@ -96,7 +96,6 @@ async function settleAfterActions(
 	await wait(() => sleep(settleMs, signal))
 }
 const MAX_LISTED_WINDOWS = 50
-/** Steps after which a batch may end with the window's controls instead of a picture. */
 /** Actions that move or press with the person's own pointer when they run on the display. */
 const POINTER_ACTIONS: ReadonlySet<string> = new Set([
 	'mouse_move',
@@ -117,6 +116,7 @@ export interface ComputerUseUsage {
 	windowsBroughtForward: number
 }
 
+/** Steps after which a batch may end with the window's controls instead of a picture. */
 const TREE_ENDING_STEPS: ReadonlySet<string> = new Set(['ui_act', 'ui_do', 'type_text', 'key'])
 /** Steps that aim at a pixel of a screenshot. */
 const PIXEL_STEPS: ReadonlySet<string> = new Set(['mouse_click', 'mouse_drag', 'scroll'])
@@ -2196,8 +2196,9 @@ export function createComputerUseTool(
 						: undefined
 				return observedTree ? { ...outcome, observedTree } : outcome
 			}
-			const result = await host.execute(action, callSignal)
+			// Counted before the call: a refused or failed move may still have touched the pointer.
 			if (POINTER_ACTIONS.has(action.type)) usageCounts.pointerActions++
+			const result = await host.execute(action, callSignal)
 			if (result.type === 'cursor_position') {
 				const selected = frame ?? frames.latest()
 				if (!selected) return `at display pixel ${pointLabel(result.point)}`
@@ -3116,12 +3117,6 @@ export function createComputerUseTool(
 		workingState: pin(shot.frame),
 	})
 
-	/**
-	 * The first look at a window carries its controls with the picture, so the
-	 * model starts from names, not pixels. Later looks are the picture alone
-	 * (ui_snapshot shows what changed). A host that cannot read the tree, or a
-	 * read that fails, leaves the screenshot as it was.
-	 */
 	/** The window a plain screenshot should show: the one last read, while it can be captured. */
 	const backgroundTarget = (): string | undefined =>
 		uiSnapshotWindowId !== undefined &&
@@ -3137,6 +3132,12 @@ export function createComputerUseTool(
 		return { ...result, content: [{ type: 'text', text: `${note}\n${head.text}` }, ...rest] }
 	}
 
+	/**
+	 * The first look at a window carries its controls with the picture, so the
+	 * model starts from names, not pixels. Later looks are the picture alone
+	 * (ui_snapshot shows what changed). A host that cannot read the tree, or a
+	 * read that fails, leaves the screenshot as it was.
+	 */
 	const firstLookWithTree = async (
 		shot: Capture,
 		windowId: string | undefined,
@@ -3425,13 +3426,20 @@ export function createComputerUseTool(
 		if (unsent.length > 0 && !failure && !signal?.aborted) {
 			try {
 				if (changed) await settle(undefined, signal)
-				frameShot = await capture()
+				// A window already being worked in is the frame, not the person's whole screen.
+				const readWindow = backgroundTarget()
+				frameShot = readWindow
+					? await capture(readWindow).catch((error) => {
+							if (signal?.aborted) throw error
+							return capture()
+						})
+					: await capture()
 				const before = single
 					? ''
 					: planned.length === 0
 						? ' Nothing in the batch ran.'
 						: ` Actions 1-${planned.length} ran; action ${planned.length + 1}${unsent.length > 1 ? ' and the ones after it' : ''} did not.`
-				framePrelude = `No screenshot had been taken yet, so nothing was clicked or typed: the ${single ? 'action' : 'input'} was not sent.${before} The display screenshot follows (${frameShot.frame.id}, ${frameShot.frame.imageWidth}x${frameShot.frame.imageHeight}); choose the target on it and send the action again.`
+				framePrelude = `No screenshot had been taken yet, so nothing was clicked or typed: the ${single ? 'action' : 'input'} was not sent.${before} The ${frameShot.frame.window ? 'window' : 'display'} screenshot follows (${frameShot.frame.id}, ${frameShot.frame.imageWidth}x${frameShot.frame.imageHeight}); choose the target on it and send the action again.`
 			} catch (error) {
 				const why = signal?.aborted ? 'cancelled' : errorText(error)
 				const reason = `no screenshot has been taken yet, so nothing was clicked or typed, and the display screenshot could not be taken: ${why}`
@@ -4054,7 +4062,13 @@ export function createComputerUseTool(
 								// The window is gone or cannot be captured: the display is what is left.
 							}
 						}
-						return firstLookWithTree(await capture(input.window_id), input.window_id)
+						const display = await firstLookWithTree(await capture(input.window_id), input.window_id)
+						return target !== undefined
+							? withNote(
+									display,
+									'The window you were working in could not be captured, so this is the whole display.',
+								)
+							: display
 					})
 				case 'zoom':
 					return await timeStep(input.type, () => zoom(input))

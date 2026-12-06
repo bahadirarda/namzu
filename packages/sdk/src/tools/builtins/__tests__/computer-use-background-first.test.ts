@@ -259,4 +259,19 @@ describe('background first', () => {
 		expect(shot.success).toBe(true)
 		expect(counts.displayShots).toBe(1)
 	})
+
+	it('a batch of coordinate or keyboard steps after a window was read stays on that window', async () => {
+		for (const steps of [
+			[{ type: 'key', keys: 'Tab' }],
+			[{ type: 'type_text', text: 'hi' }],
+			[{ type: 'mouse_click', at: { x: 10, y: 10 } }],
+			[{ type: 'wait', ms: 1 }],
+		]) {
+			const { host, counts } = makeHost(true)
+			const tool = createComputerUseTool(host, { settleMs: 0 })
+			await run(tool, { type: 'ui_snapshot', window_id: '0x10' })
+			await run(tool, { type: 'batch', actions: steps })
+			expect(counts.displayShots, JSON.stringify(steps)).toBe(0)
+		}
+	})
 })
