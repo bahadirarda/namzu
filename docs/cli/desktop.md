@@ -1309,6 +1309,8 @@ folder main just made is removed again, only while it is still empty or holds a 
 create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
 create the new project: *message*".
 
+A project's **…** menu also has **Project settings…**, a dialog with General and Memory (and Environment, Usage and Advanced as later sections); see [Project settings in Desktop](desktop-project-settings.md).
+
 A project's **…** menu has **Rename project…**. The name Namzu shows is kept in `project-names.json` in the
 profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
 (under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named

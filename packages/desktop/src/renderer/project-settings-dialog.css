@@ -96,7 +96,7 @@
 .project-settings-count {
 	align-self: flex-end;
 	color: var(--muted-foreground);
-	font-size: var(--text-caption, 0.75rem);
+	font-size: var(--text-caption);
 	font-variant-numeric: tabular-nums;
 }
 .project-icon-button {

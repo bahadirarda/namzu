@@ -23,8 +23,14 @@ export function ProjectSettingsDialog({
 	const [active, setActive] = useState(sectionById(initialSection).id)
 	const section = sectionById(active)
 	const Body = section.Component
+	// A field saves when it loses focus; closing with Escape or a click outside would unmount it
+	// first, so the focused field is released before the dialog goes.
+	const requestClose = () => {
+		if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+		onClose()
+	}
 	return (
-		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+		<Dialog.Root open onOpenChange={(open) => !open && requestClose()}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-scrim" />
 				<Dialog.Viewport className="dialog-viewport">
@@ -46,7 +52,11 @@ export function ProjectSettingsDialog({
 						</nav>
 						<div className="project-settings-body">
 							<h2 className="project-settings-heading">{section.label}</h2>
-							<Body projectId={projectId} close={onClose} openConversation={openConversation} />
+							<Body
+								projectId={projectId}
+								close={requestClose}
+								openConversation={openConversation}
+							/>
 						</div>
 					</Dialog.Popup>
 				</Dialog.Viewport>
