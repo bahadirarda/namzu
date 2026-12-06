@@ -204,6 +204,45 @@ describe('resolving cua-driver', () => {
 		await expect(resolveCuaDriver({ path: join(dir, 'nope.exe') })).rejects.toThrow(/not a file/)
 	})
 
+	it("uses the app's own copy when it is the pinned build, with no download and nothing written to the cache", async () => {
+		const bundled = join(dir, 'app', 'cua-driver.exe')
+		await mkdir(join(dir, 'app'))
+		await writeFile(bundled, exe)
+		const fetcher = serving(archive)
+		const notices: string[] = []
+		const resolved = await resolveCuaDriver({
+			bundledPath: bundled,
+			cacheDir: join(dir, 'cache'),
+			asset,
+			fetch: fetcher,
+			onDownload: (notice) => notices.push(notice),
+		})
+		expect(resolved).toEqual({ path: bundled, source: 'bundled' })
+		expect(fetcher).not.toHaveBeenCalled()
+		expect(notices).toEqual([])
+		expect(await readdir(dir)).toEqual(['app'])
+	})
+
+	it('ignores an app copy that is not the pinned build and falls back to the download', async () => {
+		const bundled = join(dir, 'app-cua-driver.exe')
+		await writeFile(bundled, Buffer.alloc(exe.length, 7))
+		const resolved = await resolveCuaDriver({
+			bundledPath: bundled,
+			cacheDir: join(dir, 'cache'),
+			asset,
+			fetch: serving(archive),
+		})
+		expect(resolved.source).toBe('download')
+		await expect(
+			resolveCuaDriver({
+				bundledPath: join(dir, 'missing.exe'),
+				cacheDir: join(dir, 'cache'),
+				asset,
+				download: false,
+			}),
+		).resolves.toMatchObject({ source: 'cache' })
+	})
+
 	it('refuses an architecture cua-driver does not build for', async () => {
 		await expect(resolveCuaDriver({ cacheDir: dir, arch: 'ia32' })).rejects.toThrow(/ia32/)
 	})

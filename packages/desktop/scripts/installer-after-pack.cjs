@@ -99,6 +99,8 @@ async function verifyComplete(context, { check, log = console.log } = {}) {
 	const carriesUpdater = !existsSync(join(resources, 'updater', 'README.txt'))
 	const result = lib.checkPackedResources(resources, {
 		requireToolchain: true,
+		// The Windows driver must still be the file that was staged (its note records the SHA-256).
+		checkCuaDriverHash: true,
 		requirePythonRuntime: true,
 		// The Windows build machine really runs the packed interpreter, with no PATH at all.
 		runPython:

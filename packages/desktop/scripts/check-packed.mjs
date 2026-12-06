@@ -10,10 +10,12 @@
 // node / import / require / default conditions, walking node_modules folders upward. Each file it
 // resolves to is followed in turn, so a package that needs another package it was not given is found
 // (a file nothing imports, such as a package's unused ESM build, is never read). installer-after-pack.cjs runs it on every packed app, whatever platform it is for.
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { CUA_DRIVER_FOLDER, programsFor } from './bundled-programs.mjs'
 
 // ---- the archive ---------------------------------------------------------------------------------
 
@@ -480,15 +482,10 @@ export function describeFailures(failing, lead) {
  * machine has none.
  */
 export function toolchainFiles(platform) {
-	const shims = platform === 'win32' ? ['node.cmd', 'npm.cmd', 'npx.cmd', 'namzu.cmd'] : ['node', 'npm', 'npx']
-	return [
-		...shims.map((name) => `bin/${name}`),
-		'npm/package.json',
-		'npm/bin/npm-cli.js',
-		'npm/bin/npx-cli.js',
-		'npm/node_modules/semver/package.json',
-		...(platform === 'win32' ? ['git/cmd/git.exe'] : []),
-	]
+	return programsFor(platform)
+		.flatMap((program) => program.files(platform))
+		.filter((file) => file.startsWith('toolchain/'))
+		.map((file) => file.slice('toolchain/'.length))
 }
 
 /**
@@ -501,6 +498,38 @@ export function checkNativeHelper(resources, platform) {
 	return existsSync(join(resources, 'native', 'namzu-native.exe'))
 		? []
 		: ['native/namzu-native.exe is not packed; Windows computer use would fall back to PowerShell scripts.']
+}
+
+/**
+ * Every program the installer carries (scripts/bundled-programs.mjs) must be packed. Names the program
+ * in the person's words, so a build that lost one says which feature would not work.
+ */
+export function checkBundledPrograms(resources, platform) {
+	const failures = []
+	for (const program of programsFor(platform))
+		for (const file of program.files(platform))
+			if (!existsSync(join(resources, file)))
+				failures.push(`${file} is not packed; ${program.title} (${program.purpose.replace(/\.$/, '').toLowerCase()}) would be missing on a fresh PC.`)
+	return failures
+}
+
+/**
+ * cua-driver.exe must be packed with the note stage-cua-driver.mjs wrote beside it, and (`hash`) the file
+ * must still hash to the SHA-256 that note records, which the stage step took from the pin after
+ * checking the archive. A build that was truncated or swapped after staging fails here.
+ */
+export function checkCuaDriver(resources, platform, options = {}) {
+	if (platform !== 'win32') return []
+	const folder = join(resources, CUA_DRIVER_FOLDER)
+	const exe = join(folder, 'cua-driver.exe')
+	if (!existsSync(exe)) return [`${CUA_DRIVER_FOLDER}/cua-driver.exe is not packed; computer use would download its driver on first use.`]
+	const noteFile = join(folder, 'NAMZU-CUA-DRIVER.txt')
+	if (!existsSync(noteFile)) return [`${CUA_DRIVER_FOLDER}/NAMZU-CUA-DRIVER.txt is not packed; the driver's version and licence note is missing.`]
+	if (!options.hash) return []
+	const recorded = /^sha256 ([0-9a-f]{64})$/m.exec(readFileSync(noteFile, 'utf8'))?.[1]
+	if (!recorded) return [`${CUA_DRIVER_FOLDER}/NAMZU-CUA-DRIVER.txt records no sha256.`]
+	const actual = createHash('sha256').update(readFileSync(exe)).digest('hex')
+	return actual === recorded ? [] : [`${CUA_DRIVER_FOLDER}/cua-driver.exe is not the file that was staged (sha256 ${actual}, expected ${recorded}).`]
 }
 
 /** The plain sentences for what a packed toolchain lacks; empty when it is complete. */
@@ -618,6 +647,12 @@ export function checkPackedResources(resources, options = {}) {
 	if (options.requireToolchain) failures.push(...checkToolchain(resources, options.platform ?? process.platform))
 	// Packed beside the toolchain on every Windows installer build (verifyComplete asks for both).
 	if (options.requireToolchain) failures.push(...checkNativeHelper(resources, options.platform ?? process.platform))
+	// Anything else the inventory lists outside those three places also fails the build when it is not packed.
+	if (options.requireToolchain) {
+		const platform = options.platform ?? process.platform
+		failures.push(...checkBundledPrograms(resources, platform).filter((line) => !/^(toolchain\/|native\/|computer-use\/cua-driver\/)/.test(line)))
+		failures.push(...checkCuaDriver(resources, platform, { hash: options.checkCuaDriverHash === true }))
+	}
 	return { failures, report }
 }
 

@@ -1,6 +1,7 @@
 import { LoaderCircle } from 'lucide-react'
 import { useId, useState } from 'react'
 import type { EngineUpdateId } from '../shared/engine-update-protocol.js'
+import { BundledProgramRows, useBundledPrograms } from './bundled-programs-row.js'
 import { DocumentRuntimeRow, useDocumentRuntime } from './document-runtime-row.js'
 import { EngineInstallDetails } from './engine-install-details.js'
 import { type ExternalEngine, setupPlatform } from './engine-setup.js'
@@ -38,6 +39,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 	const heading = useId()
 	const [refused, setRefused] = useState<Partial<Record<EngineUpdateId, Refusal>>>({})
 	const documents = useDocumentRuntime(typeof window === 'undefined' ? undefined : window.namzu)
+	const carried = useBundledPrograms(typeof window === 'undefined' ? undefined : window.namzu)
 	const platform = setupPlatform(typeof navigator === 'undefined' ? '' : navigator.userAgent)
 	if (!engines || engines.state.items.length === 0) return null
 	const now = Date.now()
@@ -178,6 +180,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 					)
 				})}
 				{documents && <DocumentRuntimeRow status={documents.status} recheck={documents.recheck} />}
+				<BundledProgramRows programs={carried} />
 			</ul>
 		</section>
 	)

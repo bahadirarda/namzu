@@ -9,6 +9,7 @@ import type {
 } from '@namzu/sdk'
 import type { BackgroundWorkStatus, BackgroundWorkStatusEvent } from './background-work-protocol.js'
 import type { BrowserPaneRequest, BrowserPaneState } from './browser-pane.js'
+import type { BundledProgramsStatus } from './bundled-programs-protocol.js'
 import type { CommitOutcomeView, CommitPreviewView, CommitRequestView } from './commit-protocol.js'
 import type {
 	ComputerAppsView,
@@ -2055,6 +2056,8 @@ export interface DesktopApi {
 	checkEngineUpdates?(): Promise<void>
 	/** The Python the app carries for documents: whether it really runs. `recheck` runs the check again now. */
 	documentRuntimeStatus?(request?: DocumentRuntimeRequest): Promise<DocumentRuntimeStatus>
+	/** The other programs the app carries (Node, Git, the command shell, the computer use driver): ready, or not working with the reason. */
+	bundledProgramsStatus?(): Promise<BundledProgramsStatus>
 	/** Runs the update in a visible terminal tab in the given pane; only ever for a click. */
 	updateEngine?(request: EngineUpdateRequest): Promise<EngineUpdateResult>
 	/** Installs a program that is not on this computer, in the background, with no terminal. */

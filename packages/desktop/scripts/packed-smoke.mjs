@@ -94,6 +94,9 @@ export function toolchainCommands(toolchainDir, platform) {
 	]
 	const git = join(toolchainDir, 'git', 'cmd', 'git.exe')
 	if (existsSync(git)) commands.push({ name: 'git', path: git, expect: /^git version \d+\.\d+/, direct: true })
+	// MinGit's own shell, which the command tool runs lines in on a PC without Git for Windows.
+	const sh = join(toolchainDir, 'git', 'usr', 'bin', 'sh.exe')
+	if (existsSync(sh)) commands.push({ name: 'sh', path: sh, args: ['-c', 'echo ok'], expect: /^ok$/, direct: true })
 	return commands
 }
 
@@ -127,7 +130,7 @@ function runShim(ctx, command, timeoutMs) {
 						windowsHide: true,
 						windowsVerbatimArguments: true,
 					})
-				: spawn(command.path, ['--version'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+				: spawn(command.path, command.args ?? ['--version'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
 		} catch (error) {
 			return finish({ code: null, error: error.message })
 		}

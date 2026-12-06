@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop toolchain](cli/desktop-toolchain.md#the-command-shell-on-windows): zero setup on Windows. The `bash` tool runs lines in MinGit's own `usr\bin\sh.exe` when no Git Bash exists (MinGit has no `bash.exe`), so a PC without Git for Windows needs no approval per cmd.exe line; the installer carries the pinned cua-driver 0.73.1 (`NAMZU_CUA_DRIVER_BUNDLED`, used only when it matches the pin); one list of what the app carries feeds the staging scripts, the packed-app check and Settings ▸ Desktop app ▸ Programs Namzu works with (Ready, Preparing or Not working with a reason); the install smoke starts each program with only System32 on PATH. `.changeset/zero-setup-windows-shell-sdk.md`, `.changeset/zero-setup-cua-driver-bundled.md`, `.changeset/zero-setup-desktop-programs.md`.
 - **Update** The collapsed navigation rail lists Scheduled and Plugins under New conversation and Search, in the open sidebar's order, and keeps only the Settings gear at the bottom.
 - **Update** [Computer use settings](cli/computer-use-settings.md#the-glow-while-namzu-works): a project file can only keep `computerUse.screenSignal` on; its `false` is ignored, like the other settings a repository may only tighten. `.changeset/cu-screen-signal-project-tighten.md`.
 - **Update** The Plugins page uses the shared Customize page column again (960 px at most, centred, 32 px side padding) instead of a left-pinned one; the Plugins page test checks equal side gaps with the sidebar open and collapsed.

@@ -80,9 +80,9 @@ export function mingitFor(target) {
 	return target.arch === 'arm64' ? MINGIT.arm64 : target.arch === 'x64' ? MINGIT.x64 : undefined
 }
 
-const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+export const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
 
-async function fetched(pin, scratch, explicit) {
+export async function fetched(pin, scratch, explicit) {
 	const file = explicit ?? join(scratch, pin.file)
 	if (!existsSync(file)) {
 		const response = await fetch(pin.url)
@@ -95,7 +95,7 @@ async function fetched(pin, scratch, explicit) {
 }
 
 /** Unpack a zip with whatever the build machine has: unzip, then bsdtar (macOS, Windows), then Python. */
-function unzip(archive, into) {
+export function unzip(archive, into) {
 	const tools = [
 		['unzip', ['-q', archive, '-d', into]],
 		['bsdtar', ['-xf', archive, '-C', into]],
@@ -166,6 +166,9 @@ export async function stageToolchain(out, target, options = {}) {
 		unzip(archive, join(root, 'git'))
 		if (!existsSync(join(root, 'git/cmd/git.exe')))
 			throw new Error('The MinGit archive has no cmd/git.exe.')
+		// MinGit has no bash.exe; its usr/bin/sh.exe is the shell the command tool runs lines in.
+		if (!existsSync(join(root, 'git/usr/bin/sh.exe')))
+			throw new Error('The MinGit archive has no usr/bin/sh.exe, so no shell would run the agent\'s commands.')
 		writeFileSync(
 			join(root, 'git/NAMZU-GIT.txt'),
 			`MinGit ${MINGIT.version} (Git for Windows ${MINGIT.release})\n${pins.git.url}\nsha256 ${pins.git.sha256}\nGit for Windows is under the GNU General Public License version 2 (LICENSE.txt in this folder). Its source is published at https://github.com/git-for-windows/git/releases/tag/${MINGIT.release}.\n`,
