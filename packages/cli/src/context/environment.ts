@@ -458,7 +458,7 @@ const FACTS_FRAMING =
  * offered and while it is not, so a flip never changes the prompt.
  */
 export const COMPUTER_USE_OFFER_FACT =
-	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls. When no computer_use tool is in your tool list it is off, or it is on and could not start (a reason is given to you when that is so). You never turn it on yourself. If you need it and you have request_computer_use, call it: the person sees one question and only their yes turns it on, and computer_use appears from their next message. Without that tool, say in one line that you need it and that they turn it on with /config computerUse.enabled on (or Settings, Tools).'
+	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls. It is on when a computer_use tool is in your tool list or named under deferred_tools: a deferred one has no schema yet, so load it with search_tools by exact name, then call it, and never tell the person it is off or to turn it on. Look there before you say anything about it. It is off only when computer_use is in neither place (when it is on but could not start, a reason is given to you). You never turn it on yourself. If it is off and you need it and you have request_computer_use, call it: the person sees one question and only their yes turns it on, and computer_use appears from their next message. Without that tool, say in one line that you need it and that they turn it on in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal).'
 
 /** Said to a run that ends with its turn: no event can start another one. */
 export const MONITOR_OFF_FACT =
