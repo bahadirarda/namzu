@@ -14,12 +14,26 @@ import { foldedIncludes } from './text-fold.js'
  */
 
 export type PluginKind = 'plugin' | 'skill' | 'connector' | 'extension'
-export type PluginFilter = 'all' | 'connectors' | 'skills'
+export type PluginFilter = 'all' | 'connectors' | 'skills' | 'extensions'
+/**
+ * Owner decision (2026-12-06): one place to manage everything a person adds. Plugins, skills,
+ * connectors and extensions are one list; the Extensions chip is the way to it. An extension keeps
+ * its own screen (notice, licence, data it collects), so the permission story stays explicit.
+ */
 export const PLUGIN_FILTERS: readonly { id: PluginFilter; label: string }[] = [
 	{ id: 'all', label: 'All' },
 	{ id: 'connectors', label: 'Connectors' },
 	{ id: 'skills', label: 'Skills' },
+	{ id: 'extensions', label: 'Extensions' },
 ]
+
+/** The kind of a row in a word, for the tag drawn on it. Separate from the badge, which is the state. */
+export const KIND_LABEL: Record<'plugin' | 'skill' | 'connector' | 'extension', string> = {
+	plugin: 'Plugin',
+	skill: 'Skill',
+	connector: 'Connector',
+	extension: 'Extension',
+}
 
 export type PluginBadge =
 	| 'installed-locally'
@@ -39,11 +53,13 @@ export const BADGE_WORDS: Record<PluginBadge, string> = {
 	'needs-setup': 'Needs setup',
 }
 
-export type PluginShip = 'skills' | 'connectors'
-export type IncludedKind = 'skill' | 'connector'
+export type PluginShip = 'skills' | 'connectors' | 'extensions'
+export type IncludedKind = 'skill' | 'connector' | 'extension'
 export interface IncludedItem {
 	kind: IncludedKind
 	name: string
+	/** Set on an included extension: the id its own screen is opened by. */
+	extensionId?: string
 }
 
 export interface PluginRow {
@@ -68,7 +84,11 @@ export interface PluginRow {
 }
 
 /** What a plugin's subtitle says it ships, in the order skills then connectors, joined the way a person says it. */
-const SHIP_WORDS: Record<PluginShip, string> = { skills: 'skills', connectors: 'connectors' }
+const SHIP_WORDS: Record<PluginShip, string> = {
+	skills: 'skills',
+	connectors: 'connectors',
+	extensions: 'extension',
+}
 
 export function joinWords(words: readonly string[]): string {
 	if (words.length <= 1) return words.join('')
@@ -81,7 +101,7 @@ export function shipsSubtitle(row: PluginRow): string {
 	if (row.kind === 'connector') return `Connector · ${row.origin}`
 	if (row.kind === 'extension') return `Extension · ${row.origin}`
 	const ships = joinWords(
-		(['connectors', 'skills'] as const)
+		(['connectors', 'skills', 'extensions'] as const)
 			.filter((id) => row.ships.includes(id))
 			.map((id) => SHIP_WORDS[id]),
 	)
@@ -102,6 +122,33 @@ const LOCAL_UPLOADS = 'local-uploads'
 /** A plugin's skill is named `<plugin>__<skill>` in the engine; the row says what a person would type after the plugin. */
 const unprefixed = (name: string, plugin: string): string =>
 	name.startsWith(`${plugin}__`) ? name.slice(plugin.length + 2) : name
+
+/** An extension's state in the one badge the list draws: what needs the person, what failed, what is off. */
+export function extensionBadge(
+	extension: Pick<ExtensionRow, 'state' | 'enabled'> & Partial<Pick<ExtensionRow, 'needs'>>,
+): { badge?: PluginBadge; note?: string } {
+	// A fresh extension is added and off with its notice unread: that is something it needs from the person.
+	if (!extension.enabled && extension.needs?.includes('notice'))
+		return { badge: 'needs-approval', note: 'Read its notice and turn it on.' }
+	if (!extension.enabled && extension.needs?.includes('license'))
+		return { badge: 'needs-approval', note: 'It needs a licence before it can start.' }
+	switch (extension.state) {
+		case 'needs-notice':
+			return { badge: 'needs-approval', note: 'Read its notice and turn it on.' }
+		case 'needs-license':
+			return { badge: 'needs-approval', note: 'It needs a licence before it can start.' }
+		case 'license-expired':
+		case 'license-revoked':
+			return { badge: 'needs-approval', note: 'Its licence is no longer valid.' }
+		case 'update-waiting':
+			return { badge: 'needs-approval', note: 'An update asks for more and waits for you.' }
+		case 'failed':
+		case 'not-responding':
+			return { badge: 'failed', note: 'It stopped or does not answer.' }
+		default:
+			return extension.enabled ? {} : { badge: 'disabled' }
+	}
+}
 
 /** One badge, the most important: off beats an update, which beats where it came from. */
 export function badgeOf(input: {
@@ -144,10 +191,18 @@ export function toRows(source: RowSources): PluginRow[] {
 		const off = source.live ? plugin.status === 'disabled' : plugin.startupEnabled === false
 		const skills = plugin.skills ?? []
 		const servers = plugin.servers ?? []
+		const carried = plugin.extensions ?? []
 		const ships: PluginShip[] = [
 			...(skills.length > 0 ? (['skills'] as const) : []),
 			...(servers.length > 0 ? (['connectors'] as const) : []),
+			...(carried.length > 0 ? (['extensions'] as const) : []),
 		]
+		// A plugin that carries an extension which is not on yet asks for setup: the extension is
+		// added off and its own notice is read on its screen.
+		const setup = carried.some(
+			(item) =>
+				item.state === 'added' || item.state === 'needs-notice' || item.state === 'needs-license',
+		)
 		const local = !plugin.marketplace || plugin.marketplace === LOCAL_UPLOADS
 		rows.push({
 			key: pluginKey(plugin),
@@ -158,7 +213,9 @@ export function toRows(source: RowSources): PluginRow[] {
 				off,
 				update: Boolean((plugin.id && source.updates?.has(plugin.id)) || plugin.updateKnown),
 				local,
+				setup,
 			}),
+			...(setup ? { note: 'Its extension is added and waits for you to read its notice.' } : {}),
 			ships,
 			...(plugin.author ? { author: plugin.author } : {}),
 			origin: local ? 'Installed locally' : (plugin.marketplace ?? ''),
@@ -174,6 +231,11 @@ export function toRows(source: RowSources): PluginRow[] {
 				...servers.map((item) => ({
 					kind: 'connector' as const,
 					name: unprefixed(item.name, plugin.name),
+				})),
+				...carried.map((item) => ({
+					kind: 'extension' as const,
+					name: item.name,
+					extensionId: item.id,
 				})),
 			],
 		})
@@ -225,12 +287,14 @@ export function toRows(source: RowSources): PluginRow[] {
 		})
 	}
 	for (const extension of source.extensions ?? []) {
+		const state = extensionBadge(extension)
 		rows.push({
 			key: `extension:${extension.id}`,
 			kind: 'extension',
 			name: extension.name,
 			description: extension.chip,
-			badge: badgeOf({ off: !extension.enabled, update: false }),
+			badge: state.badge,
+			...(state.note ? { note: state.note } : {}),
 			ships: [],
 			author: extension.publisher,
 			origin: extension.publisher,
@@ -244,6 +308,8 @@ export function toRows(source: RowSources): PluginRow[] {
 /** What each chip keeps: a plugin that ships skills and servers is under both Skills and Connectors. */
 export function matchesFilter(row: PluginRow, filter: PluginFilter): boolean {
 	if (filter === 'all') return true
+	if (filter === 'extensions')
+		return row.kind === 'extension' || (row.kind === 'plugin' && row.ships.includes('extensions'))
 	if (filter === 'skills')
 		return row.kind === 'skill' || (row.kind === 'plugin' && row.ships.includes('skills'))
 	return row.kind === 'connector' || (row.kind === 'plugin' && row.ships.includes('connectors'))
@@ -251,10 +317,11 @@ export function matchesFilter(row: PluginRow, filter: PluginFilter): boolean {
 
 /** The words people used for each kind before the page was one list: a search for them still finds the row. */
 const KIND_WORDS: Record<PluginKind, string> = {
-	plugin: 'plugin plugins customize',
+	plugin: 'plugin plugins paket customize',
 	skill: 'skill skills customize',
 	connector: 'connector connectors mcp tool servers tools customize',
-	extension: 'extension extensions program programs from a file',
+	extension:
+		'extension extensions eklenti eklentiler add-on addon add on addons manifest nzx program programs from a file',
 }
 
 export function matchesQuery(row: PluginRow, query: string): boolean {
@@ -361,7 +428,7 @@ export function offerCards(
 				filter !== 'all' &&
 				!foldedIncludes(
 					`${plugin.name} ${plugin.description ?? ''}`,
-					filter === 'skills' ? 'skill' : 'connector',
+					filter === 'skills' ? 'skill' : filter === 'extensions' ? 'extension' : 'connector',
 				)
 			)
 				continue

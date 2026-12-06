@@ -2128,14 +2128,15 @@ export class Operator {
 			'namzu/plugins/uninstall',
 			change,
 			{
-				allowed: ['id', 'scope', 'deleteData', 'confirm'],
+				allowed: ['id', 'scope', 'deleteData', 'deleteExtensionData', 'confirm'],
 				required: ['id', 'scope', 'confirm'],
 				what: 'plugin removal',
 				check: (r) =>
 					typeof r.id === 'string' &&
 					r.id.length <= 200 &&
 					r.confirm === true &&
-					(r.deleteData === undefined || typeof r.deleteData === 'boolean'),
+					(r.deleteData === undefined || typeof r.deleteData === 'boolean') &&
+					(r.deleteExtensionData === undefined || typeof r.deleteExtensionData === 'boolean'),
 			},
 			readPluginUninstall,
 			projectId,

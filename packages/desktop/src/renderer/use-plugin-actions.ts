@@ -28,7 +28,11 @@ export interface PluginActions {
 	setSaved: (plugin: ComposerPlugin, on: boolean) => Promise<void>
 	check: (plugin: ComposerPlugin) => Promise<void>
 	update: (plugin: ComposerPlugin) => Promise<void>
-	remove: (plugin: ComposerPlugin, deleteData: boolean) => Promise<void>
+	remove: (
+		plugin: ComposerPlugin,
+		deleteData: boolean,
+		deleteExtensionData?: boolean,
+	) => Promise<void>
 	updateMarket: (name: string) => Promise<void>
 	removeMarket: (name: string) => Promise<void>
 }
@@ -108,11 +112,21 @@ export function usePluginActions(
 		}
 	}
 
-	const remove = async (plugin: ComposerPlugin, deleteData: boolean) => {
+	const remove = async (
+		plugin: ComposerPlugin,
+		deleteData: boolean,
+		deleteExtensionData = false,
+	) => {
 		const scope = recordScope(plugin)
 		if (!plugin.id || !scope || !api.uninstallPlugin) return
 		const answer = await api.uninstallPlugin(
-			{ id: plugin.id, scope, confirm: true, ...(deleteData ? { deleteData: true } : {}) },
+			{
+				id: plugin.id,
+				scope,
+				confirm: true,
+				...(deleteData ? { deleteData: true } : {}),
+				...(deleteExtensionData ? { deleteExtensionData: true } : {}),
+			},
 			projectId,
 		)
 		if (!answer) throw new Error('Update Namzu to remove plugins from here.')

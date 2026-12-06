@@ -243,7 +243,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 	plugins: [
 		{
 			heading: 'Plugins',
-			ids: ['plugins-manage'],
+			ids: ['plugins-manage', 'plugins-extensions'],
 			paths: [
 				'plugins.enabled',
 				'plugins.autoDiscovery',
@@ -472,6 +472,7 @@ export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
 	'engine-delivery': ['Updates'],
 	'keep-engine': ['Updates'],
 	'plugins-manage': ['Extensions', 'Tools', 'Desktop app'],
+	'plugins-extensions': ['Extensions'],
 	'trusted-folders': ['Desktop app'],
 	'quick-entry-shortcut': ['Desktop app'],
 	'dictation-shortcut': ['Desktop app'],

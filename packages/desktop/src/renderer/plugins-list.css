@@ -205,3 +205,16 @@
 	color: var(--muted-foreground);
 	padding: 8px 0;
 }
+
+/* An included extension is a button: it opens that extension's own screen. */
+.plugins-included-open {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+	text-align: left;
+}

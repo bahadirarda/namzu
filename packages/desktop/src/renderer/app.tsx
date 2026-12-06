@@ -9396,6 +9396,7 @@ export function App({
 						info={desktopInfo.info}
 						infoError={desktopInfo.error}
 						onOpenPlugins={() => openCustomize('all')}
+						setPluginFilter={setSettingsPluginFilter}
 						renderPlugins={(handlers) => (
 							<CustomizePage
 								mode="settings"
@@ -9471,7 +9472,11 @@ export function App({
 							requestAddConnector()
 							openSettings('plugins', 'mcpServers')
 						}}
-						onOpenExtension={() => openSettings('plugins')}
+						onOpenExtension={() => {
+							// The extension's screen opens in Settings; the chip you left is the one back returns to.
+							setSettingsPluginFilter(pluginFilter)
+							openSettings('plugins')
+						}}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}
 					/>
 				)}

@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ExtensionsLayer } from './extensions-layer.js'
-import { ExtensionsSection } from './extensions-section.js'
+import { ExtensionsSection, partOfPlugin } from './extensions-section.js'
 import { refreshExtensions, selectExtension, snapshotForTest } from './extensions-store.js'
 
 const ROW = {
@@ -114,7 +114,7 @@ describe("Settings, Extensions: an extension's own screen", () => {
 		selectExtension(ROW.id)
 		expect(snapshotForTest().selected).toBe(ROW.id)
 		const markup = renderToStaticMarkup(createElement(ExtensionsSection, {}))
-		expect(markup).toContain('aria-label="Back to Extensions"')
+		expect(markup).toContain('aria-label="Back to Plugins"')
 		expect(markup).toContain('Activity Tracker')
 		expect(markup).toContain('Cogitave · 0.2.0')
 		expect(markup).toContain('Dev key')
@@ -216,5 +216,15 @@ describe('the administrator lock on the extension screen', () => {
 		selectExtension(OFF.id)
 		const markup = renderToStaticMarkup(createElement(ExtensionsSection, {}))
 		expect(markup).not.toMatch(/Administrator lock|Locked by|Unlock/)
+	})
+})
+
+describe('an extension a plugin carries', () => {
+	it('says on Remove that it is part of the plugin, and nothing for a file', () => {
+		expect(partOfPlugin({})).toBe('')
+		expect(partOfPlugin({ origins: [{ kind: 'file' }] })).toBe('')
+		expect(
+			partOfPlugin({ origins: [{ kind: 'file' }, { kind: 'plugin', plugin: 'suite@team' }] }),
+		).toContain('Part of the plugin suite@team. Removing it here leaves the plugin without it.')
 	})
 })

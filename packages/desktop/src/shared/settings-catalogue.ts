@@ -502,7 +502,6 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: [
 			'plugins',
 			'plugin',
-			'add-on',
 			'manage',
 			'install',
 			'extension',
@@ -517,6 +516,26 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'background',
 			'sign in',
 			'remove',
+		],
+	},
+	{
+		id: 'plugins-extensions',
+		owner: 'view',
+		label: 'Extensions',
+		description:
+			'Signed programs you add from a file or a plugin. Each has its own notice, licence and what it collects, and turning one on always shows its notice first.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: [
+			'extension',
+			'extensions',
+			'eklenti',
+			'eklentiler',
+			'manifest',
+			'add-on',
+			'addon',
+			'nzx',
+			'program',
 		],
 	},
 	{

@@ -92,7 +92,7 @@ export function Chip({
 	children,
 	tone,
 	title,
-}: { children: ReactNode; tone?: 'off'; title?: string }) {
+}: { children: ReactNode; tone?: 'off' | 'kind'; title?: string }) {
 	return (
 		<span className="customize-chip" data-tone={tone} title={title}>
 			{children}

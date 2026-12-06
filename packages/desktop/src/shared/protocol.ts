@@ -1516,7 +1516,14 @@ export interface DesktopApi {
 		projectId?: string,
 	): Promise<PluginUpdateView | null>
 	uninstallPlugin?(
-		change: { id: string; scope: PluginScope; deleteData?: boolean; confirm: true },
+		change: {
+			id: string
+			scope: PluginScope
+			deleteData?: boolean
+			/** Also delete what an extension the plugin carried collected. */
+			deleteExtensionData?: boolean
+			confirm: true
+		},
 		projectId?: string,
 	): Promise<PluginUninstallView | null>
 	/** Stops a long step by the id the app named it with. */
