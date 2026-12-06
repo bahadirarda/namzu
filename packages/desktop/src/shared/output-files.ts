@@ -130,3 +130,15 @@ export function isTextOutput(path: string): boolean {
 	if (kind === 'code') return true
 	return ['html', 'htm', 'md', 'markdown', 'txt', 'csv', 'tsv', 'svg'].includes(ext)
 }
+
+/**
+ * Whether a path sits in a temporary place: the system's temp folder or a conversation's scratch
+ * folder. A file made there is thrown away with the session, so a list says so and offers a copy.
+ */
+export function inTemporaryFolder(path: string, workFolder?: string): boolean {
+	const flat = path.replace(/\\/g, '/').toLowerCase()
+	// The folder the conversation works in is where it keeps files, wherever that sits.
+	const work = workFolder?.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+	if (work && flat.startsWith(`${work}/`)) return false
+	return /(^|\/)(temp|tmp|scratchpad)\//.test(flat) || /\/namzu-[0-9a-f]{6,}\//.test(flat)
+}

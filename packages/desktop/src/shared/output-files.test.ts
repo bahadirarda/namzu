@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
 	extensionOf,
+	inTemporaryFolder,
 	isMadeFileKind,
 	isTextOutput,
 	mayOpenWithSystem,
@@ -61,5 +62,21 @@ describe('the preview line', () => {
 		expect(previewLine('a.html', '<h1>x</h1>')).toBeUndefined()
 		expect(previewLine('a.md', '\n\n')).toBeUndefined()
 		expect(previewLine('a.md', 'x'.repeat(500))?.length).toBe(140)
+	})
+})
+
+describe('a temporary folder', () => {
+	it('is the system temp folder or a conversation scratch folder, and nothing else', () => {
+		expect(
+			inTemporaryFolder(
+				'C:\\Users\\a\\AppData\\Local\\Temp\\namzu-b43feccee9a1\\x\\scratchpad\\a.xlsx',
+			),
+		).toBe(true)
+		expect(inTemporaryFolder('/tmp/namzu-0123456789ab/s/scratchpad/a.xlsx')).toBe(true)
+		expect(inTemporaryFolder('/home/a/projects/site/a.xlsx')).toBe(false)
+		expect(inTemporaryFolder('/home/a/attempt/a.xlsx')).toBe(false)
+		// A conversation working in a folder under the temp folder keeps its own files there.
+		expect(inTemporaryFolder('/tmp/work/a.xlsx', '/tmp/work')).toBe(false)
+		expect(inTemporaryFolder('/tmp/other/a.xlsx', '/tmp/work')).toBe(true)
 	})
 })

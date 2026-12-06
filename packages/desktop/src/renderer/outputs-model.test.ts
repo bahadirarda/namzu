@@ -205,3 +205,45 @@ describe('outputOpensInBrowser', () => {
 		expect(outputOpensInBrowser({ kind: 'markdown', cardKind: 'document' })).toBe(false)
 	})
 })
+
+describe('a file the agent handed over or a command made outside the folder', () => {
+	const handed = (thread: ThreadState, path: string): ThreadState =>
+		applyEvent(thread, {
+			kind: 'update',
+			sessionId: 's',
+			projectId: 'p',
+			update: {
+				kind: 'tool_call',
+				toolCallId: `share-${path}`,
+				title: 'present_file',
+				status: 'completed',
+				view: { kind: 'generic', label: 'Share' },
+				facts: { kind: 'shared', files: [{ path }] },
+			} as AcpSessionUpdate,
+		})
+	const scratch = '/tmp/namzu-b43feccee9a1/proj/sess/scratchpad/sample.xlsx'
+	it('lists a handed-over file from a temporary folder, with the hint', () => {
+		const thread = handed(turn(emptyThread(), 'make me a sample'), scratch)
+		expect(outputFiles(thread)).toMatchObject([
+			{ path: scratch, name: 'sample.xlsx', made: true, temporary: true, turn: 1 },
+		])
+	})
+	it('lists one from the work folder without the hint, and once when a command also made it', () => {
+		const path = '/home/a/work/report.docx'
+		const thread = handed(turn(emptyThread(), 'a report'), path)
+		const [file] = outputFiles(thread, [{ path, turn: 1 }])
+		expect(outputFiles(thread, [{ path, turn: 1 }])).toHaveLength(1)
+		expect(file?.temporary).toBeUndefined()
+	})
+	it('carries the hint a command-made file got from the host', () => {
+		const thread = turn(emptyThread(), 'go')
+		const out = outputFiles(thread, [{ path: scratch, turn: 1, temporary: true }])
+		expect(out[0]).toMatchObject({ path: scratch, temporary: true, made: true })
+	})
+	it('does not list a handed-over file of a turn that was put back', () => {
+		let thread = handed(turn(emptyThread(), 'x'), scratch)
+		const turnId = thread.turns[1]?.turnId
+		thread = { ...thread, undo: { [turnId as string]: { status: 'undone' } } as never }
+		if (turnId) expect(outputFiles(thread)).toHaveLength(0)
+	})
+})

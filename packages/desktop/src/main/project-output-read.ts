@@ -3,7 +3,7 @@ import { isAbsolute, relative, sep } from 'node:path'
 import { isAbsoluteOutputPath, tidyOutputPath } from '../shared/output-path.js'
 import type { ProjectFileContent } from '../shared/protocol.js'
 import { ProjectPathError } from './project-files.js'
-import { type OutputAccess, readOutput } from './session-output.js'
+import { type OutputAccess, readOutput, resolveOutput } from './session-output.js'
 
 /**
  * Reads the file the Files pane names. The pane sends a project-relative path, but a file a turn
@@ -52,6 +52,41 @@ export async function readProjectOrOutput(
 	for (const access of accesses()) {
 		try {
 			return await readOutput(access, native, reader as never)
+		} catch (error) {
+			if (!(error instanceof ProjectPathError)) throw error
+		}
+	}
+	throw new ProjectPathError('That path is not inside this project.')
+}
+
+/**
+ * The real file a document read names when it is a file a conversation of the project handed over
+ * or made outside the folder, or `undefined` when the path is one the project's own reader decides
+ * (relative, or inside the folder). A path no conversation of the project made is refused.
+ */
+export async function outputDocumentPath(
+	root: string,
+	path: unknown,
+	accesses: () => OutputAccess[],
+): Promise<string | undefined> {
+	if (typeof path !== 'string' || path.length > 1_024) return undefined
+	const tidy = tidyOutputPath(path, platform())
+	if (!isAbsoluteOutputPath(tidy)) return undefined
+	if (platform() === 'posix' && !tidy.startsWith('/'))
+		throw new ProjectPathError('That path is not inside this project.')
+	const native = process.platform === 'win32' ? tidy.replace(/\//g, '\\') : tidy
+	let real: string
+	let realRoot: string
+	try {
+		realRoot = await realpath(root)
+		real = await realpath(native)
+	} catch {
+		throw new ProjectPathError('That file or folder was not found.')
+	}
+	if (insideRoot(realRoot, real) !== undefined) return undefined
+	for (const access of accesses()) {
+		try {
+			return (await resolveOutput(access, native)).absolute
 		} catch (error) {
 			if (!(error instanceof ProjectPathError)) throw error
 		}

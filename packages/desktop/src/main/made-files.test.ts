@@ -3,6 +3,7 @@ import {
 	type FolderReader,
 	madeBetween,
 	madeSince,
+	reportedCandidates,
 	scanFolder,
 	snapshotFolder,
 } from './made-files.js'
@@ -79,5 +80,37 @@ describe('listing result files', () => {
 	})
 	it('says so when the folder limit cut the walk short', async () => {
 		expect((await scanFolder('/w', reader(tree), { folders: 1 })).complete).toBe(false)
+	})
+})
+
+describe('files a command names', () => {
+	it('takes an absolute result file, and a bare name beside a printed folder', () => {
+		const found = reportedCandidates([
+			'cd "$NAMZU_SCRATCH" && python make.py && ls -l sample.xlsx',
+			'/tmp/namzu-b43feccee9a1/p/s/scratchpad\n-rw-r--r-- 1 a a 6079 sample.xlsx',
+		])
+		expect(found).toContain('/tmp/namzu-b43feccee9a1/p/s/scratchpad/sample.xlsx')
+	})
+	it('keeps an absolute result file as it is and ignores code and logs', () => {
+		const found = reportedCandidates([
+			'wrote /home/a/out/deck.pptx and /home/a/out/run.log and /home/a/x.py',
+		])
+		expect(found).toEqual(['/home/a/out/deck.pptx'])
+	})
+	it('reads a Windows path', () => {
+		const found = reportedCandidates(['saved C:\\Users\\a\\Temp\\n\\sample.xlsx'])
+		expect(found).toEqual(['C:\\Users\\a\\Temp\\n\\sample.xlsx'])
+	})
+	it('does not read a URL, a relative path or a network share as a place on disk', () => {
+		expect(
+			reportedCandidates([
+				'fetched https://example.com/files/a.pdf and ./out/b.xlsx and //host/share/c.docx',
+				'\\\\host\\share\\d.xlsx',
+			]),
+		).toEqual([])
+	})
+	it('is bounded', () => {
+		const text = Array.from({ length: 200 }, (_, i) => `/tmp/a/f${i}.png`).join(' ')
+		expect(reportedCandidates([text]).length).toBeLessThanOrEqual(24)
 	})
 })

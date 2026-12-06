@@ -20,6 +20,11 @@ const refuse = (reason: string): ProjectDocument => ({ kind: 'refused', reason }
  */
 export async function readProjectDocument(root: string, path: unknown): Promise<ProjectDocument> {
 	const { absolute, relative } = await confineProjectPath(root, path)
+	return readDocumentAt(absolute, relative)
+}
+
+/** A document the host already decided may be read (a handed-over file outside the folder): the same checks on its bytes. */
+export async function readDocumentAt(absolute: string, relative: string): Promise<ProjectDocument> {
 	if (isOfficeFileOpenedElsewhere(relative))
 		return refuse('This kind of file is older than the preview can show. Open it with its own app.')
 	const format = documentFormatOf(relative)

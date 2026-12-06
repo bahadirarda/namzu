@@ -26,7 +26,7 @@ describe('the "Where files go" guidance', () => {
 	it('puts a requested file where the person said and asks for no backup copy beside an edit', () => {
 		const text = composeFilePlacementGuidance()
 		for (const phrase of [
-			'A file they asked for goes where they said, or where the project keeps such files',
+			'A file they asked for goes where they said, or where the project keeps such files, or in the working directory, never in the scratch folder',
 			'A backup copy goes in the scratch folder, not beside the file',
 			'Give a full path only when the person needs it',
 		]) {

@@ -330,6 +330,31 @@
 	outline: none;
 	box-shadow: var(--focus-ring);
 }
+/* A file in a temporary folder says so, and offers a copy that stays. */
+.session-output-hint {
+	flex: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.session-output-save {
+	flex: none;
+	min-height: 24px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: var(--control-radius);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: var(--text-caption);
+	cursor: pointer;
+}
+.session-output-save:hover {
+	background: var(--accent);
+}
+.session-output-save:focus-visible {
+	outline: none;
+	box-shadow: var(--focus-ring);
+}
 
 /* A source: the row opens the file; the "…" shows on hover or focus and while its menu is open. */
 .session-list > li.session-source {

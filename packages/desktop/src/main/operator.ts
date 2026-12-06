@@ -150,7 +150,7 @@ import {
 } from '../shared/memory-protocol.js'
 import { modelIdentityKey } from '../shared/model-memory.js'
 import { OUTCOME_NOTIFICATION, readOutcomeNotice } from '../shared/outcome-protocol.js'
-import { mayOpenWithSystem } from '../shared/output-files.js'
+import { inTemporaryFolder, isMadeFileKind, mayOpenWithSystem } from '../shared/output-files.js'
 import type {
 	PalPermissionChange,
 	PalSubscriptionCreate,
@@ -297,11 +297,11 @@ import {
 	type SavedLastModel,
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
-import { readProjectDocument } from './document-preview.js'
+import { readDocumentAt, readProjectDocument } from './document-preview.js'
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
-import { type MadeFile, madeSince, scanFolder } from './made-files.js'
+import { type MadeFile, madeSince, reportedCandidates, scanFolder } from './made-files.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
 import { ModelMemoryStore } from './model-memory-store.js'
 import { isNormalChatWorkspace } from './normal-chat-workspace.js'
@@ -328,7 +328,7 @@ import {
 	runUndoable,
 } from './project-folder-rename.js'
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
-import { readProjectOrOutput } from './project-output-read.js'
+import { outputDocumentPath, readProjectOrOutput } from './project-output-read.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
 import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
 import { createScratchWorkspace, isScratchWorkspace } from './scratch-workspace.js'
@@ -5669,24 +5669,31 @@ export class Operator {
 			(await this.projectRoots(projectId))[0] as string,
 			path,
 			this.projectFiles,
-			() => {
-				const found: OutputAccess[] = []
-				for (const [id, item] of this.conversations) {
-					if (item.view.projectId !== projectId || item.view.palId) continue
-					try {
-						found.push(this.outputAccess(id))
-					} catch {
-						// A conversation that cannot say what it made adds nothing.
-					}
-				}
-				return found
-			},
+			() => this.projectOutputAccesses(projectId),
 		)
+	}
+	/** What each conversation of the project may show beside it. */
+	private projectOutputAccesses(projectId: string): OutputAccess[] {
+		const found: OutputAccess[] = []
+		for (const [id, item] of this.conversations) {
+			if (item.view.projectId !== projectId || item.view.palId) continue
+			try {
+				found.push(this.outputAccess(id))
+			} catch {
+				// A conversation that cannot say what it made adds nothing.
+			}
+		}
+		return found
 	}
 	/** One document of the project as bytes, for the page that draws it; nothing outside the folder. */
 	async readProjectDocument(projectId: string, path: string): Promise<ProjectDocument> {
 		try {
-			return await readProjectDocument((await this.projectRoots(projectId))[0] as string, path)
+			const root = (await this.projectRoots(projectId))[0] as string
+			const outside = await outputDocumentPath(root, path, () =>
+				this.projectOutputAccesses(projectId),
+			)
+			if (outside !== undefined) return await readDocumentAt(outside, basename(outside))
+			return await readProjectDocument(root, path)
 		} catch (error) {
 			if (error instanceof ProjectPathError) throw new ExpectedHostAnswer(error.message)
 			throw error
@@ -5752,11 +5759,13 @@ export class Operator {
 	private madeFolder(session: Conversation): string | undefined {
 		if (session.view.palId) return undefined
 		const project = this.projects.get(session.view.projectId)
-		if (!project?.view.trusted || project.view.palId) return undefined
+		if (project?.view.palId) return undefined
+		// A conversation's own scratch folder is Namzu's, so it needs no trust to be looked in.
+		if (!project?.view.trusted && !project?.view.scratch) return undefined
 		return project.view.path
 	}
 	private beginMadeScan(session: Conversation): void {
-		if (!this.madeFolder(session)) return
+		if (session.view.palId) return
 		const entry = this.madeScans.get(session.view.id) ?? { made: [] }
 		// Files are told apart by their own time, not by a listing taken now: a listing taken while
 		// the turn already runs can miss a file the turn wrote first.
@@ -5767,19 +5776,52 @@ export class Operator {
 		const entry = this.madeScans.get(session.view.id)
 		const folder = this.madeFolder(session)
 		const startedAt = entry?.startedAt
-		if (!entry || startedAt === undefined || !folder) return
+		if (!entry || startedAt === undefined) return
 		entry.startedAt = undefined
 		const turn = session.projection.turn
+		const texts = this.commandTexts(session, turn)
 		entry.settled = (async () => {
-			const scan = await scanFolder(folder).catch(() => undefined)
-			// A walk cut short may miss files or cut at a different place than another; say nothing.
-			if (!scan?.complete) return
-			for (const file of madeSince(scan.files, startedAt))
+			const add = (file: MadeFile) => {
 				entry.made = [...entry.made.filter((old) => old.path !== file.path), { ...file, turn }]
+			}
+			const scan = folder ? await scanFolder(folder).catch(() => undefined) : undefined
+			// A walk cut short may miss files or cut at a different place than another; say nothing.
+			if (scan?.complete) for (const file of madeSince(scan.files, startedAt)) add(file)
+			// A file a command printed the place of, outside the work folder, made during this turn.
+			const known = new Set(entry.made.map((file) => file.path))
+			for (const candidate of reportedCandidates(texts)) {
+				if (known.has(candidate)) continue
+				try {
+					const info = await stat(candidate)
+					if (!info.isFile() || !isMadeFileKind(candidate)) continue
+					if (
+						madeSince(
+							new Map([[candidate, { size: info.size, modified: info.mtimeMs }]]),
+							startedAt,
+						).length === 0
+					)
+						continue
+					add({ path: candidate, size: info.size, modified: info.mtimeMs })
+				} catch {
+					// A name that is not a file there is only a name.
+				}
+			}
 		})().catch(() => undefined)
 	}
+	/** What the turn's shell calls ran and printed, as text. */
+	private commandTexts(session: Conversation, turn: number): string[] {
+		const texts: string[] = []
+		for (const entry of session.projection.timeline) {
+			if (entry.kind !== 'tool' || entry.turn !== turn) continue
+			const view = session.projection.tools[entry.id]?.view
+			if (view?.kind === 'terminal') texts.push(view.command ?? '', view.output)
+		}
+		return texts
+	}
 	/** Result files the conversation's turns made by running something, with the turn that made each. */
-	async madeSessionFiles(sessionId: string): Promise<{ path: string; turn: number }[]> {
+	async madeSessionFiles(
+		sessionId: string,
+	): Promise<{ path: string; turn: number; temporary?: true }[]> {
 		// A conversation the host has not opened yet has made nothing; the window asks again once it is.
 		if (typeof sessionId === 'string' && !this.conversations.has(sessionId)) {
 			this.assertConversationAvailable(sessionId)
@@ -5788,7 +5830,12 @@ export class Operator {
 		this.outputAccess(sessionId)
 		// A turn still ending has its scan under way; wait for it, so a pull right after sees it.
 		await this.madeScans.get(sessionId)?.settled
-		return (this.madeScans.get(sessionId)?.made ?? []).map(({ path, turn }) => ({ path, turn }))
+		const work = this.projects.get(this.session(sessionId).view.projectId)?.view.path
+		return (this.madeScans.get(sessionId)?.made ?? []).map(({ path, turn }) => ({
+			path,
+			turn,
+			...(inTemporaryFolder(path, work) ? { temporary: true as const } : {}),
+		}))
 	}
 	async describeSessionOutputs(sessionId: string, paths: string[]): Promise<OutputDetail[]> {
 		// The sizes are a tooltip: a conversation the host has not opened (or has let go of) has none to
