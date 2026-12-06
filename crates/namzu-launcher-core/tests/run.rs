@@ -473,3 +473,29 @@ fn the_schedule_daemon_follows_the_current_file_after_an_update_and_survives_a_g
     let mut host = FakeHost::default();
     assert_eq!(launch::daemon(&mut fs, &mut host, INSTALL, &[]), 1);
 }
+
+#[test]
+fn the_first_start_of_a_converted_install_runs_the_new_version_and_a_later_early_end_rolls_back() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    // What the installer's conversion writes: a trial with no start time, never run yet.
+    let mut file = CurrentFile::new("0.8.47");
+    file.previous = Some("0.8.46".to_string());
+    file.state = State::Trial;
+    fs = with_file(fs, &file);
+    let mut host = FakeHost {
+        now: 5000,
+        ..FakeHost::default()
+    };
+    let out = go(&mut fs, &mut host, &[]);
+    assert_eq!(out.started.as_deref(), Some("0.8.47"));
+    let after = read(&fs);
+    assert_eq!(after.current, "0.8.47");
+    assert_eq!(after.trial_since, Some(5000));
+    assert!(after.failed.is_empty());
+    // It then ends early without a report: now it is held against the version.
+    host.now = 9000;
+    let out = go(&mut fs, &mut host, &[]);
+    assert_eq!(out.started.as_deref(), Some("0.8.46"));
+    assert_eq!(read(&fs).failed.len(), 1);
+}

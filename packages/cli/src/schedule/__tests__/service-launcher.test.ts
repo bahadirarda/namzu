@@ -281,6 +281,18 @@ describe('the task in the versioned layout', () => {
 		expect(versionFolderTaskProgram(half)).toBe(`${install}\\Namzu.exe`)
 		expect(versionFolderTaskProgram(legacyXml)).toBeUndefined()
 	})
+
+	it('does not take a folder that merely starts with app- for a version folder', () => {
+		const odd = 'C:\\Tools\\app-tools\\Namzu'
+		const task = taskXml({
+			userId: 'PC\\Arda',
+			description: 'x',
+			command: `${odd}\\Namzu.exe`,
+			args: ['--schedule-daemon', '--home', versioned.namzuHome],
+		})
+		expect(versionFolderTaskProgram(task)).toBeUndefined()
+		expect(versionedLauncher(`${odd}\\app-tools\\Namzu-app.exe`, () => true)).toBeUndefined()
+	})
 })
 
 describe('migration of a task that names a version folder', () => {

@@ -140,7 +140,7 @@ export class LayoutRuntime {
 	 * shown: both stay failed starts.
 	 */
 	onQuit(): void {
-		if (this.marked || !this.shown) return
+		if (!this.shown) return
 		const { root, version } = this.deps.layout
 		const file = this.current()
 		if (file?.current !== version || file.state !== 'trial') return

@@ -80,7 +80,8 @@ describe('the helper commands', () => {
 
 describe('ending the trial', () => {
 	const root = 'C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu'
-	function make(state: string) {
+	function make(initial: string, launcherWritesOk = true) {
+		let state = initial
 		const calls: string[][] = []
 		const timers: (() => void)[] = []
 		const quits: string[][] = []
@@ -102,6 +103,7 @@ describe('ending the trial', () => {
 			tools: {
 				execFile: (file, args, _o, done) => {
 					calls.push([file, ...args])
+					if (launcherWritesOk && args[0]?.startsWith('--launcher-mark-good=')) state = 'ok'
 					done(null, '{"ok":true}')
 					return undefined
 				},
@@ -165,5 +167,13 @@ describe('ending the trial', () => {
 		ok.runtime.onTimeline('window_shown')
 		ok.runtime.onQuit()
 		expect(ok.quits).toEqual([])
+	})
+	it('still reports a quit while the mark-good call has not yet changed the file', () => {
+		const { runtime, quits } = make('trial', false)
+		runtime.onTimeline('window_shown')
+		// The trial is being ended, but the launcher has not written `ok` yet when the quit comes.
+		runtime.onTimeline('engine_ready')
+		runtime.onQuit()
+		expect(quits).toEqual([[`${root}\\Namzu.exe`, '--launcher-quit-clean=0.8.48']])
 	})
 })

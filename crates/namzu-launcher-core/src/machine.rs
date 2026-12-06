@@ -227,7 +227,8 @@ pub fn decide(file: &CurrentFile, seen: &Seen, policy: &Policy) -> Result<Decisi
 
     if file.state == State::Trial {
         if is_running(seen, &file.current) {
-            next.quit_clean = false;
+            // `quit_clean` stays as it is: an app that reported its quit may still be on its way
+            // out, and a start in that moment must not turn its normal quit into a failed start.
             return Ok(Decision {
                 start: next.current.clone(),
                 file: next,
@@ -243,6 +244,17 @@ pub fn decide(file: &CurrentFile, seen: &Seen, policy: &Policy) -> Result<Decisi
                 start: next.current.clone(),
                 file: next,
                 why: Why::TrialQuit,
+            });
+        }
+        // A trial with no start time was written by something that put the version in place but
+        // never ran it (the installer's conversion): this start is its first, so the trial begins
+        // now. Reading it as an app that already died would roll back a start that never happened.
+        if file.trial_since.is_none() && is_present(seen, &file.current) {
+            next.trial_since = Some(seen.now);
+            return Ok(Decision {
+                start: next.current.clone(),
+                file: next,
+                why: Why::Promoted,
             });
         }
         let lived = seen

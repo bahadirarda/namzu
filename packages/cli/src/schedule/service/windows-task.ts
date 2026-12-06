@@ -43,7 +43,9 @@ export const SCHEDULE_DAEMON_FLAG = '--schedule-daemon'
 /** Names the packaged CLI entry the launcher starts, so an updated engine is not guessed at. */
 export const SCHEDULE_DAEMON_CLI_FLAG = '--cli'
 
-const APP_FOLDER = /^app-[A-Za-z0-9._+-]+$/i
+// A version folder is `app-` and a version that starts with a number (`app-0.8.47`); a folder
+// someone named `app-tools` is not one, or a task in it would be registered again at every start.
+const APP_FOLDER = /^app-\d+(\.\d+)*([-+._][A-Za-z0-9._+-]*)?$/i
 
 /**
  * The stable launcher of a versioned Desktop install (docs/cli/desktop-launcher.md) for a path

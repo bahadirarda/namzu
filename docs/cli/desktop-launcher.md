@@ -81,7 +81,10 @@ same version again as a new trial (`trial-quit`) with nothing held against it an
 exit and an app that never showed a window send no such report and still count as a failed start.
 
 After the bridge from the flat layout the first start of the new version is a trial too (`state: trial`, with
-`previous` the converted copy): if it does not come up, the next start goes back to the copy the person had.
+`previous` the converted copy): if it does not come up, the next start goes back to the copy the person had. The installer's conversion writes
+that trial with no `trialSince`: a trial with no start time was never run, so the first start runs it and the
+trial begins then (`promoted`); an early end after that rolls back as for any trial. A start that finds the trial's
+app still running leaves `quitClean` as it is, so a quick relaunch during a normal quit does not turn it into a failure.
 
 Versions compare as numbers, part by part (`0.8.10` is newer than `0.8.9`).
 
