@@ -126,7 +126,7 @@ describe('namzu config', () => {
 			const listed = JSON.parse(out) as {
 				settings: { key: string; default?: unknown; control: unknown }[]
 			}
-			const desktop = readSettings({ home, env: {} as NodeJS.ProcessEnv })
+			const desktop = readSettings({ home, env: { NAMZU_HOME: home } as NodeJS.ProcessEnv })
 			// Listed in the order of the Settings nav, so compare as sets.
 			expect(listed.settings.map((s) => s.key).sort()).toEqual(
 				descriptors.map((d) => d.path).sort(),
