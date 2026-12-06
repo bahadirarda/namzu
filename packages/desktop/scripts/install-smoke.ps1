@@ -299,6 +299,37 @@ try {
 	if ($entry.Count -ne 1) { throw ('expected one per-user uninstall entry named Namzu, found {0}' -f $entry.Count) }
 	Log ('installed to {0}' -f $installDir)
 
+	# The native helper the installer packs answers its handshake. It is asked two things that touch
+	# nothing: hello (its protocol and version) and quit. It is never asked to read or drive the desktop.
+	try {
+		$helper = Join-Path $installDir 'resources\native\namzu-native.exe'
+		if (-not (Test-Path -LiteralPath $helper)) { throw ('the install is missing {0}' -f $helper) }
+		$psi = New-Object Diagnostics.ProcessStartInfo
+		$psi.FileName = $helper
+		$psi.UseShellExecute = $false
+		$psi.RedirectStandardInput = $true
+		$psi.RedirectStandardOutput = $true
+		$psi.RedirectStandardError = $true
+		$psi.CreateNoWindow = $true
+		$helperProc = [Diagnostics.Process]::Start($psi)
+		try {
+			$helperProc.StandardInput.WriteLine('{"id":1,"op":"hello","protocol":"namzu-native/1","cliVersion":"0.0.0"}')
+			$helperProc.StandardInput.Flush()
+			$helloTask = $helperProc.StandardOutput.ReadLineAsync()
+			if (-not $helloTask.Wait(20000)) { throw 'the packed native helper did not answer hello within 20 seconds' }
+			$hello = $helloTask.Result
+			Log ('native helper hello reply: ' + $hello)
+			$helloJson = ConvertFrom-Json -InputObject $hello
+			if ($helloJson.id -ne 1 -or $helloJson.ok -ne $true) { throw ('the packed native helper refused hello: ' + $hello) }
+			$helperProc.StandardInput.WriteLine('{"id":2,"op":"quit"}')
+			$helperProc.StandardInput.Flush()
+			if (-not $helperProc.WaitForExit(20000)) { throw 'the packed native helper did not end after quit' }
+			if ($helperProc.ExitCode -ne 0) { throw ('the packed native helper exited with {0}' -f $helperProc.ExitCode) }
+		} finally {
+			if (-not $helperProc.HasExited) { Stop-Tree $helperProc.Id }
+		}
+	} catch { throw ('Native helper: ' + $_.Exception.Message) }
+
 	# The installed engine answers the Pal list for this account, with a throwaway Namzu home. The app asks
 	# the same question at launch, but when it asks is not ours to time, so this asks it directly: it is
 	# the first thing that touches the Pal folders, and a refusal names its cause in the reply.

@@ -127,6 +127,7 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
+import { withPackedNativeHelper } from './native-helper.js'
 import { createNewProject, discardNewProject } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
@@ -661,7 +662,7 @@ const engineDelivery = createEngineDelivery({
 // The host is told which app it serves; the number is the app's own, read at run time.
 const command: RuntimeCommand = {
 	...hostCommand,
-	transformEnv: (env) => toolchain.env(env),
+	transformEnv: (env) => withPackedNativeHelper(toolchain.env(env), process.resourcesPath),
 	// Where the engine can read the app's own preferences, for the settings tools. Read only: a
 	// change is asked of the app by notification.
 	extraEnv: {

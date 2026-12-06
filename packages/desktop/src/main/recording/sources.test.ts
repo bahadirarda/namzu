@@ -39,6 +39,11 @@ describe('finding the native helper', () => {
 		expect(seen).toHaveLength(1)
 	})
 
+	it('finds the helper the installer packs under resources/native first', () => {
+		const found = helperPath({}, '/opt/namzu/resources', () => true)
+		expect(found?.replace(/\\/g, '/')).toBe('/opt/namzu/resources/native/namzu-native.exe')
+	})
+
 	it('says there is none when neither exists', () => {
 		expect(helperPath({ NAMZU_WIN_HELPER: '/missing' }, '/opt/res', () => false)).toBeUndefined()
 		expect(helperPath({}, undefined, () => true)).toBeUndefined()

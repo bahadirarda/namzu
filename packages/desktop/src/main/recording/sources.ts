@@ -22,7 +22,7 @@ export function isWsl(platform: NodeJS.Platform = process.platform): boolean {
 
 /**
  * The native helper: `NAMZU_NATIVE_HELPER`, else the deprecated `NAMZU_WIN_HELPER` (read until the
- * next major of `@namzu/computer-use`), else `namzu-native.exe` beside the app's resources; undefined
+ * next major of `@namzu/computer-use`), else the packed `resources/native/namzu-native.exe` (or one directly in the resources folder); undefined
  * when none exists.
  */
 export function helperPath(
@@ -35,8 +35,11 @@ export function helperPath(
 		if (named && exists(named)) return named
 	}
 	if (resources) {
-		const beside = join(resources, 'namzu-native.exe')
-		if (exists(beside)) return beside
+		for (const beside of [
+			join(resources, 'native', 'namzu-native.exe'),
+			join(resources, 'namzu-native.exe'),
+		])
+			if (exists(beside)) return beside
 	}
 	return undefined
 }

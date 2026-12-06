@@ -213,7 +213,14 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: packages/desktop/scripts/check-pal-image.mjs
+          # The Windows helper is built on this runner too (below), so the Rust workspace comes along.
+          sparse-checkout: |
+            packages/desktop/scripts/check-pal-image.mjs
+            Cargo.toml
+            Cargo.lock
+            rust-toolchain.toml
+            crates
+            conformance
           sparse-checkout-cone-mode: false
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -236,6 +243,27 @@ jobs:
           npm install --save-exact --ignore-scripts --no-audit --no-fund "electron-builder@$env:ELECTRON_BUILDER_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
           Pop-Location
+
+      # crates/namzu-native, for the x64 installer: packed as resources\native\namzu-native.exe, which the
+      # app hands the engine in NAMZU_NATIVE_HELPER so Windows computer use does not run PowerShell
+      # scripts. It is asked hello and quit only; it is never asked to read or drive this runner's desktop.
+      - name: Build the Windows helper and put it into the staged project
+        shell: pwsh
+        env:
+          CARGO_HOME: ${{ runner.temp }}\cargo-home
+          CARGO_TARGET_DIR: ${{ runner.temp }}\cargo-target
+          NAMZU_NATIVE_BUILD_HASH: ${{ github.sha }}
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-native
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          $exe = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc\release\namzu-native.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }
+          $target = "$env:RUNNER_TEMP\stage\extra\native"
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          Copy-Item -LiteralPath $exe -Destination "$target\namzu-native.exe"
+          if ((Get-Item "$target\namzu-native.exe").Length -eq 0) { throw 'the helper is empty' }
 
       - name: Build the NSIS installer (unsigned, never published by electron-builder)
         shell: pwsh
