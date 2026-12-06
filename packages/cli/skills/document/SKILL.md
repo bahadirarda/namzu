@@ -7,23 +7,8 @@ invocation: both
 # Writing a document
 
 Markdown is the default document here: Desktop shows it beside the conversation
-as a page. For Word, Excel or PowerPoint make the real file with the helpers
-below, then say in one reply what you made.
-
-**For Word, Excel or PowerPoint, make exactly three calls.**
-
-1. `bash`, with only `echo "$NAMZU_SCRATCH"` in it: the real scratch path. The
-   `write` tool and the helper need it spelled out, never the variable.
-2. `write`, the description file in that folder (never a heredoc inside `bash`:
-   a command that writes a file and runs a program in one line is refused).
-3. `bash`, one command that only runs the helper by plain absolute paths:
-   `node /abs/path/word.mjs make /scratch/desc.json /project/name.docx`.
-
-Never run `ls`, `cat`, `find` or `which`, and never look at the helpers' folder
-or code: it is outside the project, so a call that names it as a folder is
-refused, while running a helper with `node` is allowed. After any refusal, make
-the three calls again at once. Never build the file by hand (no zip, XML or
-Python) and never ask the person to start the session differently.
+as a page. For Word, Excel or PowerPoint make the real file with Python and its
+standard libraries, then say in one reply what you made.
 
 ## Which file
 
@@ -31,67 +16,90 @@ Python) and never ask the person to start the session differently.
 - **A PDF:** use the `pdf` skill. Write and read back the Markdown first when
   the content is yours to write.
 - **Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`):** make the real file
-  with the helpers in "Office files" below; they need nothing installed. Never
-  install anything, never give a Markdown or CSV file a `.docx`, `.xlsx` or
-  `.pptx` name, and never tell the person to download, convert or install.
+  with `python` (see "Office files"). Never give a Markdown or CSV file a
+  `.docx`, `.xlsx` or `.pptx` name.
 - Ask only when the person did not say which they want, in one short question
   ("Word or a PDF?"); write the Markdown meanwhile.
 
 ## Office files
 
-The helpers are three files in `dist/office` of this program's folder. The
-folder of this skill is two levels below it: `<skill folder>/../../dist/office/`
-(the load result names the skill folder). Run them with `node`; only if that run
-says `node` is not found, try `node.exe`, and if that fails too say in one plain
-sentence that this machine cannot make the file right now and offer the
-Markdown. Each prints one line starting `ok:` when the file opens, or one plain
-sentence saying what is wrong (fix the description and run again; never hand
-over a file without an `ok:`).
+`python` in the `bash` tool is Python 3.12 with openpyxl, xlsxwriter, pandas,
+numpy, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, lxml
+and Pillow already installed. The set is fixed: use these libraries, and do not
+look for other tools or try to add packages. Write the script to a file in the
+session's scratch folder (the path is `$NAMZU_SCRATCH`; the `write` tool needs it
+spelled out, so print it once with `echo "$NAMZU_SCRATCH"`) and run it with
+`python /scratch/make.py`. Keep scripts out of the project; the Office file
+itself goes in the project folder.
 
-| Format | Helper | Commands |
-|---|---|---|
-| Word | `word.mjs` | `make desc.json out.docx`, `read f.docx`, `replace f.docx "old" "new"`, `check f.docx` |
-| Excel | `sheet.mjs` | `make desc.json out.xlsx`, `read f.xlsx`, `set f.xlsx "Sheet!B4" value`, `check f.xlsx` |
-| PowerPoint | `slides.mjs` | `make desc.json out.pptx`, `read f.pptx`, `replace f.pptx "old" "new"`, `check f.pptx` |
+If `import openpyxl` fails, the document runtime is missing: say so in one
+plain sentence (Desktop: it comes with the app, so reinstalling Namzu restores
+it; terminal: `namzu runtime setup`) and offer Markdown. Do not hunt for Python.
 
-Write the description (`desc.json`) in the session's scratch folder, never in the
-project; the finished Office file itself goes in the project folder, never in
-scratch. The description's shape:
+Reading comes first. To see what a file holds, `read` it (or open it with
+`openpyxl.load_workbook(path)`, `docx.Document(path)`, `pptx.Presentation(path)`)
+and look at the real content before changing anything.
 
-- **Word:** `{"title", "titleSize" (points, to make the title larger or smaller), "subtitle", "blocks": [...]}` where a block is
-  `{"type":"heading","level":1,"text"}`, `{"type":"paragraph","text"}`,
-  `{"type":"bullets","items":[...]}`, `{"type":"numbered","items":[...]}`,
-  `{"type":"table","header":[...],"rows":[[...]]}` or `{"type":"pagebreak"}`.
-  `**bold**` and `*italic*` work inside text.
-- **Excel:** `{"sheets":[{"name","columns":[{"header","width","format"}],"rows":[[...]]}]}`.
-  A cell that starts with `=` is a formula: write the total as `=SUM(B2:B9)`,
-  never as a number you worked out yourself. Use only functions old Excel has
-  (no `XLOOKUP`, `FILTER`, `LET`); the helper refuses the others.
-- **PowerPoint:** `{"title","slides":[...]}` where a slide is
-  `{"layout":"title","title","subtitle"}`, `{"title","bullets":[...]}`,
-  `{"layout":"text","title","text"}` or `{"layout":"table","title","header","rows"}`;
-  any slide may carry `"notes"`. Keep a slide to a title and about five short
-  lines.
+- **Word:** `python-docx`. `Document()`, `add_heading`, `add_paragraph`,
+  `add_table` with the `Table Grid` style, `add_page_break`. Set the title as a
+  `Title` paragraph and keep headings in order.
+- **PowerPoint:** `python-pptx`. `Presentation()`, layouts 0 (title), 1 (title and
+  content), 5 (title only); keep a slide to a title and about five short lines;
+  put speaker notes in `slide.notes_slide.notes_text_frame.text`.
+- **Excel:** `openpyxl` for new files and for editing; `pandas` to shape data
+  first; `xlsxwriter` only for a new file that needs charts.
+
+Spreadsheet rules:
+
+1. **Formulas, not results.** A total, average, ratio or running balance is a
+   formula (`ws["B10"] = "=SUM(B2:B9)"`), never a number you worked out. Put
+   each assumption in its own labelled cell and refer to it; no constants
+   buried inside formulas. Guard a denominator that can be zero.
+2. **Show the results.** openpyxl writes no calculated values, so a previewer
+   shows empty cells. Make the numbers visible: write the formula with
+   `xlsxwriter` and pass the computed value as its `value` argument
+   (`ws.write_formula("B10", "=SUM(B2:B9)", fmt, 123.4)`), or recalculate the
+   file when the machine has a spreadsheet engine. Compute that value in Python
+   from the same data so the two agree. Then read the file back with
+   `openpyxl.load_workbook(path, data_only=True)` and check the cells hold
+   numbers.
+3. **No formula errors.** Read back and scan every cell for `#DIV/0!`, `#REF!`,
+   `#NAME?`, `#VALUE!`, `#N/A`. Quote sheet names that contain spaces
+   (`='Sales Data'!B2`). Use functions old Excel has (`SUMIFS`, `INDEX`,
+   `MATCH`, `IFERROR`); `TEXTJOIN`, `CONCAT`, `IFS`, `SWITCH` need the `_xlfn.`
+   prefix; leave out `XLOOKUP`, `FILTER`, `SORT`, `UNIQUE`, `LET`.
+4. **Typed cells and formats.** Numbers are numbers, dates are dates, percents
+   are fractions (`0.15`) with a `0.0%` format. Give every formula cell a
+   number format. Bold header row, frozen under it, readable column widths.
+5. **Editing a file you were given: match it.** Find how it is laid out first
+   (header rows, input cells, sign convention, the formulas already there) and
+   follow it; for instance in a ledger, money leaving the account is an
+   expense and is negative. Write only where asked, leave existing formulas
+   alone, add no tabs unasked, and keep what you do not understand: loading and
+   saving with openpyxl drops charts, images and slicers, and
+   `data_only=True` then saving replaces formulas with their values. When the
+   file has such parts, say so, or change only the cells and tell the person.
+   Never save over the original; work on a copy (see the naming rule).
+6. A sheet you make for someone to fill in gets a short legend of which cells to
+   edit. Do not add example rows to a file you were asked to edit.
 
 Steps for an Office file:
 
 1. Follow steps 1 to 3 below (who it is for, the name, the folder), with the
    right extension. Save the file in the project folder itself unless it
    already has a documents folder; with no project, in the conversation's folder.
-2. Write `desc.json`, run `make`, read the `ok:` line. On an error sentence fix
-   the description and run `make` again, up to three times, then say plainly
-   what blocked it.
-3. Run `read` on the new file once and check the content (numbers, names,
-   order). In a spreadsheet, every total must be a formula.
+2. Write the script, run it, and read the output. On an error fix the script
+   and run again, up to three times, then say plainly what blocked it.
+3. Open the new file again and check the content (numbers, names, order,
+   formula results, no error values). Say what you checked.
 4. **Changing a file later is a change to the same file**, same place and name,
-   never a copy. For a small wording change use `replace` (or `set` for a cell).
-   For a bigger one, `read` the file, write the new description and `make` over
-   the same path; ask first if the file is newer than your last change, since
-   hand edits made outside this conversation would be lost.
+   never a copy, unless it is the person's own file (then a `_v2` copy). Ask
+   first when the file is newer than your last change: hand edits made
+   outside this conversation would be lost.
 
 ## Steps
 
-Steps 4 and 5 are for Markdown; an Office file is made and checked with the helpers above.
+Steps 4 and 5 are for Markdown; an Office file is made and checked with Python as above.
 
 0. **Write a file only when the person asked for one.** A question, a
    research request or an analysis is answered in the reply (the
@@ -105,14 +113,17 @@ Steps 4 and 5 are for Markdown; an Office file is made and checked with the help
    ask one short question; otherwise pick a sensible default, write the
    document, and list the guesses at the end of the reply.
 2. **Choose the title and the file name.** The title is plain and specific
-   ("Project kickoff: Billing rewrite", not "Document"). Follow the project's
-   own file naming when it has one. With none, the file name is the title in
-   English words, lowercase, joined by hyphens, with no spaces:
-   `project-kickoff-billing-rewrite.md`. Never turn a title in another
-   language into an ASCII-folded name with spaces; give the file an English
-   name and keep the real title on its first line. No slashes or colons. If a file
-   of that name exists and the person did not ask to change it, add a number
-   (`... 2.md`) rather than replacing it.
+   ("Project kickoff: Billing rewrite", not "Document"); keep it, in the
+   person's language, on the first line. Follow the project's own file naming
+   when it has one. With none, name every file you make after what is in it, in
+   the language the person is writing in, using plain ASCII: Turkish and other
+   accented letters become their plain forms (`Satış Raporu` becomes
+   `Satis_Raporu`). Join words with underscores and capitalise each one
+   (`Project_Kickoff_Billing_Rewrite.md`). When one request makes an ordered set,
+   start each name with `01_`, `02_` and so on. Never use a generic name such as
+   `output`, `document` or `excel-practice`. Keep it under 60 characters, add no
+   slashes or colons, and never overwrite an existing file the person did not
+   ask to change: add `_2`. When you finish, tell the person the full path.
 3. **Choose the folder.** If the project already has a folder for documents
    (`docs`, `documents`), use it. With none, use a `docs` folder in the
    project. With no project, use the folder this conversation works in. Never
@@ -155,7 +166,7 @@ Steps 4 and 5 are for Markdown; an Office file is made and checked with the help
 Keep it short, and in this order:
 
 1. One sentence that names the document by its title as a link to the file, for
-   example: `I wrote [Project kickoff - Billing rewrite](docs/project-kickoff-billing-rewrite.md).`
+   example: `I wrote [Project kickoff - Billing rewrite](docs/Project_Kickoff_Billing_Rewrite.md).`
    Write the link once, in the first sentence. Do not paste the document into
    the reply. When the file is in the scratch folder, or is the edited copy of an
    upload, also hand it over with `present_file` (load it with `search_tools`)
@@ -180,6 +191,6 @@ Update the date line only if the person asks.
 - Write a document into a folder the project does not own.
 - Replace an existing file the person did not ask to change.
 - Claim a PDF, Word, slide or spreadsheet file exists when you wrote Markdown or CSV,
-  or when its `check` did not print `ok:`.
-- Say "download", "install" or "convert" to the person: the file is already in
-  their folder; say its name and that it opens in Word, Excel or PowerPoint.
+  or when you did not open the finished file again to check it.
+- Tell the person to download or convert anything: the file is already in
+  their folder; say its full path and that it opens in Word, Excel or PowerPoint.

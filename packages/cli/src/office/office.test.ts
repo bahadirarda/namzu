@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { OfficeError, writeAtomic } from './common.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEPRECATION_NOTICE, OfficeError, run, writeAtomic } from './common.js'
 import { replaceInParts } from './common.js'
 import { buildSheet, checkSheet, readSheet, setCell } from './sheet.js'
 import { buildSlides, checkSlides, readSlides } from './slides.js'
@@ -137,5 +137,22 @@ describe('a presentation', () => {
 
 	it('refuses a slide with no title', async () => {
 		await expect(buildSlides({ slides: [{ bullets: ['a'] }] })).rejects.toThrow(/needs a title/)
+	})
+})
+
+describe('the retired helpers', () => {
+	it('print the deprecation notice to stderr at start and still run', async () => {
+		const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+		let ran = false
+		await run(async () => {
+			ran = true
+		})
+		const written = err.mock.calls.map((c) => String(c[0])).join('')
+		err.mockRestore()
+		expect(ran).toBe(true)
+		expect(written).toContain(DEPRECATION_NOTICE)
+		expect(DEPRECATION_NOTICE).toBe(
+			'Deprecated: this Namzu document helper is retired and will be removed in the next major release. Use python with python-docx, openpyxl or python-pptx; the document skill shows how.',
+		)
 	})
 })
