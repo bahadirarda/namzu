@@ -818,6 +818,7 @@ export type {
 	ComputerSecretSource,
 	ReadSecretOptions,
 	LocalSession,
+	MachineNameRandom,
 	MailDecision,
 	MailDecisionInput,
 	MailSetting,

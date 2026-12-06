@@ -118,7 +118,7 @@ function machine(
 		interfaces: loopback,
 		allowLoopback: true,
 		listenPort: 0,
-		hostname: name,
+		machineName: name,
 		// never read the real gateway from a test
 		networkIdentity: async () => undefined,
 		...extra,

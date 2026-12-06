@@ -121,7 +121,7 @@ Under `<home>/network/` (mode 0700, created only when the network starts; an off
 
 | file | content |
 |---|---|
-| `machine.json` | machine id, name, role, listen port |
+| `machine.json` | machine id, name, role, listen port. A name not given by the host is made up once (`generateMachineName`, two words such as `quiet-harbor`, also at `@namzu/sdk/machine-name` for a screen) and kept; a name saved from the host name by an older version is replaced at start, one the person set is kept. The host name is never sent |
 | `machine.key.pem`, `machine.cert.pem` | the Ed25519 key and the certificate over it |
 | `network.json`, `members.json` | network id, founder key, admissions and revocations |
 | `peers.json` | remembered addresses per member |

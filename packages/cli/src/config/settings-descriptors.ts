@@ -257,6 +257,11 @@ export type SettingControl =
 			readonly kind: 'text'
 			readonly placeholder?: string
 			readonly picker?: 'folder'
+			/**
+			 * A button beside the box fills it with a new made-up name of this kind (`machine-name`,
+			 * two words such as `quiet-harbor`). A screen that does not know it shows the box alone.
+			 */
+			readonly generate?: 'machine-name'
 			/** Prose a person writes: a box that wraps and keeps line breaks, under the row. */
 			readonly multiline?: true
 	  }
@@ -1060,12 +1065,12 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'network.machineName',
 		'terminal',
 		'This machine’s name',
-		'What your other machines call this one in the list of sessions. Leave it empty to use the computer’s host name.',
-		{ kind: 'text', placeholder: 'Host name' },
+		'What your other machines call this one in the session list. Leave it empty to go back to the name Namzu made up for it.',
+		{ kind: 'text', placeholder: 'Made-up name', generate: 'machine-name' },
 		{
 			group: 'terminal-network',
-			keywords: ['peers', 'host name', 'other machines', 'rename'],
-			defaultText: 'the computer’s host name',
+			keywords: ['peers', 'host name', 'other machines', 'rename', 'random name', 'machine id'],
+			defaultText: 'a name Namzu made up',
 		},
 	),
 	d(

@@ -24,6 +24,11 @@
 			"import": "./dist/index.js",
 			"default": "./dist/index.js"
 		},
+		"./machine-name": {
+			"types": "./dist/machine-name.d.ts",
+			"import": "./dist/machine-name.js",
+			"default": "./dist/machine-name.js"
+		},
 		"./testing": {
 			"types": "./dist/testing.d.ts",
 			"import": "./dist/testing.js",
