@@ -42,6 +42,11 @@ interface PdfjsModule {
 	getDocument(source: Record<string, unknown>): PdfLoadingTask
 }
 
+/** Text items read from one page; a page past this is cut, not laid out. */
+const PAGE_ITEMS_MAX = 200_000
+/** The whole read of one file; pdfjs runs in this process, so it is bounded. */
+const PDF_READ_TIMEOUT_MS = 30_000
+
 let loaded: Promise<PdfjsModule> | undefined
 
 function loadPdfjs(): Promise<PdfjsModule> {
@@ -64,6 +69,7 @@ function isTextItem(item: unknown): item is TextItem {
  */
 export function layoutItems(items: readonly TextItem[]): string {
 	const placed = items
+		.slice(0, PAGE_ITEMS_MAX)
 		.filter((item) => item.str !== '')
 		.map((item) => ({
 			text: item.str,
@@ -71,13 +77,16 @@ export function layoutItems(items: readonly TextItem[]): string {
 			y: item.transform[5] ?? 0,
 			size: Math.abs(item.transform[3] ?? 0) || Math.abs(item.transform[0] ?? 0) || 10,
 		}))
+	// Sorted by baseline first, so rows are found in one pass (a page of a
+	// million items must not cost a million times a million comparisons).
+	placed.sort((a, b) => b.y - a.y)
 	const rows: { y: number; size: number; cells: { x: number; text: string }[] }[] = []
 	for (const item of placed) {
-		const row = rows.find((candidate) => Math.abs(candidate.y - item.y) <= candidate.size * 0.4)
-		if (row) row.cells.push({ x: item.x, text: item.text })
+		const row = rows[rows.length - 1]
+		if (row && Math.abs(row.y - item.y) <= row.size * 0.4)
+			row.cells.push({ x: item.x, text: item.text })
 		else rows.push({ y: item.y, size: item.size, cells: [{ x: item.x, text: item.text }] })
 	}
-	rows.sort((a, b) => b.y - a.y)
 	const lines: string[] = []
 	for (const row of rows) {
 		row.cells.sort((a, b) => a.x - b.x)
@@ -135,19 +144,40 @@ export async function pdfText(
 			useSystemFonts: false,
 			verbosity: 0,
 		})
-		const document = await task.promise
-		const total = document.numPages
-		const end = Math.min(last, total)
-		const pages: string[] = []
-		for (let n = first; n <= end; n += 1) {
-			if (signal?.aborted) break
-			const page = await document.getPage(n)
-			const content = await page.getTextContent()
-			pages.push(layoutItems(content.items.filter(isTextItem)))
-			page.cleanup()
+		const loading = task
+		const work = (async (): Promise<PdfTextResult> => {
+			const document = await loading.promise
+			const total = document.numPages
+			const end = Math.min(last, total)
+			const pages: string[] = []
+			for (let n = first; n <= end; n += 1) {
+				if (signal?.aborted) break
+				const page = await document.getPage(n)
+				const content = await page.getTextContent()
+				pages.push(layoutItems(content.items.filter(isTextItem)))
+				page.cleanup()
+			}
+			return { ok: true, read: { totalPages: total, pages } }
+		})()
+		work.catch(() => {})
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const expired = new Promise<PdfTextResult>((resolve) => {
+			timer = setTimeout(
+				() =>
+					resolve({
+						ok: false,
+						reason: 'unavailable',
+						detail: 'Reading the PDF text took too long and was stopped.',
+					}),
+				PDF_READ_TIMEOUT_MS,
+			)
+		})
+		try {
+			return await Promise.race([work, expired])
+		} finally {
+			clearTimeout(timer)
+			await task.destroy().catch(() => {})
 		}
-		await task.destroy().catch(() => {})
-		return { ok: true, read: { totalPages: total, pages } }
 	} catch (error) {
 		await task?.destroy().catch(() => {})
 		return { ok: false, ...classify(error) }
