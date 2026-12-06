@@ -189,6 +189,8 @@ export interface EngineChoices {
 	permissionMode: ReviewMode
 	/** What the person typed in the composer: the first message of the engine's CLI (after `--` for Namzu). */
 	prompt?: string
+	/** Run the engine's own sign-in: no model, effort, mode or message, only its first-run prompts. */
+	signIn?: boolean
 }
 
 /** How the host starts what it launches: the Desktop's own runtime for Namzu, an installed CLI otherwise. */
@@ -373,6 +375,13 @@ export function buildEngineLaunch(
 		throw new Error(
 			`${TERMINAL_ENGINE_LABELS[choices.engine]} is not installed, or is not on this app’s PATH.`,
 		)
+	if (choices.signIn)
+		// The program's own sign-in, with nothing of the composer's: its login command, or the bare program, whose first run asks.
+		return {
+			...wrap(host, program.path, choices.engine === 'codex-cli' ? ['login'] : [], program.shim),
+			title,
+			omitted,
+		}
 	const args: string[] = []
 	if (choices.engine === 'codex-cli') {
 		if (choices.model) args.push('-m', choices.model)

@@ -9,7 +9,7 @@ import { dirname } from 'node:path'
 import { buildJob, confirmJob } from '../../cli/src/schedule/build.js'
 import { schedulePaths } from '../../cli/src/schedule/paths.js'
 import { appendHistory } from '../../cli/src/schedule/store/history.js'
-import { createJob, updateJob } from '../../cli/src/schedule/store/jobs.js'
+import { createJob, readJob, updateJob } from '../../cli/src/schedule/store/jobs.js'
 import { writeState } from '../../cli/src/schedule/store/state.js'
 import type { ScheduleJob, ScheduleJobState } from '../../cli/src/schedule/types.js'
 
@@ -212,11 +212,14 @@ if (mode !== 'empty') {
 		pausedAt: ago(40 * 24 * H),
 		pausedBy: 'operator',
 	}))
-	// A file edited by hand since the confirmation: the job is held, whatever its state says.
+	// A file edited by hand since the confirmation: the job is held, whatever its state says. It keeps the
+	// revision the file has now, so confirming it again from the app is an ordinary update.
+	const written = readJob(paths, invoice.id)
 	writeFileSync(
 		paths.job(invoice.id),
 		JSON.stringify({
 			...JSON.parse(JSON.stringify({ ...invoice, state: 'active' })),
+			...(written ? { revision: written.revision } : {}),
 			prompt: 'List unpaid invoices older than 30 days and send a reminder for each.',
 		}),
 	)

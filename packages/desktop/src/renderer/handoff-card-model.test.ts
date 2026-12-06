@@ -17,7 +17,7 @@ it('says a sign-in in plain words, naming the site and where to do it', () => {
 	expect(card.body).toBe(
 		'Sign in to github.com in the browser window Namzu opened, then choose Continue.',
 	)
-	expect(card.fallback).toBeUndefined()
+	expect(card).not.toHaveProperty('fallback')
 })
 
 it('has a sentence for every reason the browser gives, and none says a tool or an id', () => {
@@ -31,23 +31,27 @@ it('has a sentence for every reason the browser gives, and none says a tool or a
 		expect(said(cause)).not.toMatch(/browser_human|human-required|turn|checkpoint/i)
 })
 
-it('says how to get a window when the browser has none, with the command to copy', () => {
+it('says what to do instead when the browser has no window, with no command', () => {
 	const card = describeHandoff({
 		...base,
 		window: 'none',
 		loginCommand: 'namzu browser login default https://github.com',
 	})
 	expect(card.body).toContain('has no window of its own')
-	expect(card.fallback?.command).toBe('namzu browser login default https://github.com')
+	expect(card.body).toContain('Browser pane')
+	expect(card.body).not.toContain('namzu ')
+	expect(card).not.toHaveProperty('fallback')
 })
 
-it('hedges when it is not known whether a window is open, as after a conversation is opened again', () => {
+it('keeps to one sentence when it is not known whether a window is open, as after a conversation is opened again', () => {
 	const card = describeHandoff({
 		...base,
 		loginCommand: 'namzu browser login default https://github.com',
 	})
-	expect(card.body).toContain('in the browser window Namzu opened')
-	expect(card.fallback?.lead).toMatch(/No window on screen/)
+	expect(card.body).toBe(
+		'Sign in to github.com in the browser window Namzu opened, then choose Continue.',
+	)
+	expect(card).not.toHaveProperty('fallback')
 })
 
 it('uses the tool’s own words for any other tool, or a reason it has no sentence for', () => {
@@ -74,7 +78,7 @@ it('sends a sign-in to the Browser pane when the page is a tab there, with no co
 		loginCommand: 'namzu browser login default https://github.com',
 	})
 	expect(card.body).toBe('Sign in to github.com in the Browser pane, then choose Continue.')
-	expect(card.fallback).toBeUndefined()
+	expect(card).not.toHaveProperty('fallback')
 })
 
 it('picks the agent tab a handoff names, else the first agent tab', () => {

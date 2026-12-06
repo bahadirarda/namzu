@@ -276,20 +276,85 @@
 .engine-command-line {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 8px;
 	min-width: 0;
+	padding: 3px 3px 3px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-chip);
+	background: var(--background);
 }
 .engine-command-line code {
 	flex: 1;
 	min-width: 0;
-	padding: 3px 6px;
-	border-radius: var(--radius-chip);
-	background: var(--background);
 	color: var(--foreground);
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 	overflow-wrap: anywhere;
 	user-select: all;
+}
+.engine-command-line > button {
+	flex: none;
+}
+/* A notice card: icon, title and actions on the first line; details and commands below at full width. */
+.notice-card {
+	display: grid;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-xl, 12px);
+	background: var(--surface);
+}
+.notice-card-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: 8px;
+	min-width: 0;
+}
+.notice-card-icon {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin-top: 2px;
+}
+.notice-card-title {
+	flex: 1 1 14rem;
+	min-width: 0;
+	color: var(--foreground);
+	font-size: var(--text-body, 14px);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.notice-card-actions {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 6px;
+	margin-left: auto;
+}
+.notice-card-body {
+	display: grid;
+	gap: 8px;
+	min-width: 0;
+	padding-left: 24px;
+	color: var(--muted-foreground);
+}
+.notice-card-body p {
+	margin: 0;
+}
+@media (max-width: 480px) {
+	.notice-card-actions {
+		flex-basis: 100%;
+		justify-content: flex-start;
+		padding-left: 24px;
+	}
+	.notice-card-body {
+		padding-left: 0;
+	}
 }
 .engine-install-actions {
 	display: flex;
