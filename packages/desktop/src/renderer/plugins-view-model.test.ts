@@ -181,6 +181,16 @@ describe('shipsSubtitle', () => {
 		)
 		expect(shipsSubtitle(row({ kind: 'extension', origin: 'Acme' }))).toBe('Extension · Acme')
 	})
+	it('leaves the kind word out when the kind chip shows it', () => {
+		expect(shipsSubtitle(row({ kind: 'extension', origin: 'Installed locally' }), false)).toBe(
+			'Installed locally',
+		)
+		expect(shipsSubtitle(row({ kind: 'skill', origin: 'Built in' }), false)).toBe('Built in')
+		expect(shipsSubtitle(row({ ships: [], origin: 'Installed locally' }), false)).toBe(
+			'Installed locally',
+		)
+		expect(shipsSubtitle(row({ ships: ['skills'], author: 'Acme' }), false)).toBe('Skills · By Acme')
+	})
 })
 
 describe('includedLine', () => {

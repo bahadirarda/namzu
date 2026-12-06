@@ -208,7 +208,7 @@ export function PluginItem({
 								</span>
 							)}
 							{rowBadge && <span className="plugins-item-badge">{rowBadge}</span>}
-							<span className="plugins-item-source">{rowSubtitle(row)}</span>
+							<span className="plugins-item-source">{rowSubtitle(row, showKind || row.kind === 'extension')}</span>
 						</span>
 					</span>
 				</button>
@@ -315,11 +315,9 @@ export function PluginCard({
 export const iconOfRow = tileFor
 
 /** What the second line of a row says: the reference's "what it ships · by whom", and for a skill or connector what it does too. */
-const rowSubtitle = (row: PluginRow): string => {
-	const head =
-		row.kind !== 'plugin' && row.description
-			? `${shipsSubtitle(row)} · ${row.description}`
-			: shipsSubtitle(row)
+const rowSubtitle = (row: PluginRow, kindShown: boolean): string => {
+	const sub = shipsSubtitle(row, !kindShown)
+	const head = row.kind !== 'plugin' && row.description ? `${sub} · ${row.description}` : sub
 	// Why a connector failed or needs setup is written, not only a tooltip a keyboard cannot reach.
 	return row.note && (row.badge === 'failed' || row.badge === 'needs-setup')
 		? `${head} · ${row.note}`

@@ -96,7 +96,9 @@ export function joinWords(words: readonly string[]): string {
 }
 
 /** "Connectors & skills · By <author>", or "Skill · <origin>" for a row that is not a plugin. */
-export function shipsSubtitle(row: PluginRow): string {
+export function shipsSubtitle(row: PluginRow, withKind = true): string {
+	// A row whose kind chip is drawn does not say its kind a second time.
+	if (!withKind && row.kind !== 'plugin') return row.origin
 	if (row.kind === 'skill') return `Skill · ${row.origin}`
 	if (row.kind === 'connector') return `Connector · ${row.origin}`
 	if (row.kind === 'extension') return `Extension · ${row.origin}`
@@ -105,6 +107,7 @@ export function shipsSubtitle(row: PluginRow): string {
 			.filter((id) => row.ships.includes(id))
 			.map((id) => SHIP_WORDS[id]),
 	)
+	if (!ships && !withKind) return row.author ? `By ${row.author}` : row.origin
 	const head = ships ? `${ships[0]?.toUpperCase()}${ships.slice(1)}` : 'Plugin'
 	return row.author ? `${head} · By ${row.author}` : `${head} · ${row.origin}`
 }
