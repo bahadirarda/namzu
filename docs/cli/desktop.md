@@ -25,6 +25,8 @@ require an engine that advertises the three delegated-work methods.
 
 When the model writes a plan in a turn, Desktop shows it as one bordered card at the top of that turn, above the turn's step groups. Each step is a row: a filled check for a done step, a spinner for the step being worked on, a dashed circle for a step still waiting. Done and waiting steps read muted; the working step reads in normal text and, when the model gave one, in its present-tense wording ("Creating the file" rather than "Create the file"). The card has no title, count or state words and updates live as the plan changes. A turn has one card; a later plan update in the same turn changes that card. When the turn ends the card stays with its final states, and a step left unfinished shows as not done, never as spinning. A turn with no plan has no card, and the work block no longer repeats the plan. Plans longer than six steps show six rows and a "+N more" link to the full task list. The rows are drawn by `PlanBox` in `packages/desktop/src/renderer/plan-row-view.tsx`.
 
+A normal turn gets a plan without plan mode or delegation: the engine offers a `todo_write` tool (see [Task tracking](../sdk/task-tracking.md#the-checklist-for-an-ordinary-turn)) and the instructions ask the model to write the list before the first step of work with three or more steps. Its list arrives as the same task events, so the card needs nothing more; the tool's own row folds into the card.
+
 ## Local Turkish speech
 
 **Settings ▸ Speech** (see [Settings](#settings)) offers Turkish playback through EMA Lightning

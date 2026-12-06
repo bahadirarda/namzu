@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Task tracking](sdk/task-tracking.md#the-checklist-for-an-ordinary-turn): a `todo_write` tool keeps a whole checklist in one call for an ordinary turn, on the same events the plan card already draws, restored on resume; the instructions tell the model when to write one. `.changeset/todo-write-checklist.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.

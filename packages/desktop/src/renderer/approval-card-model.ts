@@ -102,6 +102,7 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
 	task_create: 'add a task',
 	update_task: 'change a task',
 	task_update: 'change a task',
+	todo_write: 'update the checklist',
 	approve_plan: 'approve the plan',
 	consult_advisor: 'ask an advisor',
 	update_goal: 'change the goal',

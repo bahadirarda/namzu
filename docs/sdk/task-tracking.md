@@ -14,7 +14,7 @@ to compose; displaying a task does not create a running worker.
 
 | Record | Existing API and tools | What its state means |
 | --- | --- | --- |
-| Session planning task | `TaskStore`, `buildTaskTools`; `task_create`, `task_update`, `task_list` | Agent-maintained plan with subject, owner and dependency edges. |
+| Session planning task | `TaskStore`, `buildTaskTools`; `task_create`, `task_update`, `task_list`, `todo_write` | Agent-maintained plan with subject, owner and dependency edges. |
 | Delegated invocation | `AgentManager`, `TaskScheduler`; coordinator `create_task`, `agent_task_list`, `continue_task`, `cancel_task` | Actual admission, execution, cancellation and retained worker result. |
 | Approved plan and steps | `PlanManager`; coordinator `approve_plan` and optional plan-step correlation | A host-approved plan and reported step outcomes. |
 
@@ -44,6 +44,27 @@ current session and tenant before exposing them.
 replacing an authoritative view uses `listStrict()` instead: incomplete reads
 reject, preserving the previous view rather than treating unreadable tasks as
 deleted. A session without a task directory remains a valid empty list.
+
+## The checklist for an ordinary turn
+
+`todo_write` keeps a short checklist in one call. Each call sends the whole list
+(`todos`: `content`, `status` of `pending`, `in_progress` or `completed`, and an
+optional present-tense `activeForm`) and replaces the previous one, so a plan of
+five steps costs one tool call, not five. More than one `in_progress` item is
+refused and nothing changes. `buildTaskTools` adds it for a list only one session
+uses; a list a team shares keeps `task_create` and `task_update`, which claim and
+own. The checklist is stored as ordinary planning tasks marked with
+`metadata.todoList`, so it needs no store of its own: it emits the same
+`task_created` and `task_updated` events as `task_create`, a host's plan view
+draws it without a change, a resumed session finds the list as it was left, and
+a task made by another tool is never touched. A step left out of a call is
+dropped; a closed step never moves back. Its call reads as
+`Update checklist · <the step running>`, and it is bookkeeping a person can read,
+not proof that the work succeeded. The `runtimeToolOverrides` entry
+`todo_write` makes it active, deferred or `disabled`; the SDK defers it like the other
+planning tools, and the CLI always loads it up front, even when the others wait
+behind `search_tools`, because a checklist the model must search for first is one
+it never writes.
 
 `task_create` tells the model to call `task_list` first, and `task_update` to delete a task that no longer applies, so the list stays the current plan. Deleting a task also removes its dependency edges from related tasks. Both
 built-in stores publish each changed related record as `task.updated` before

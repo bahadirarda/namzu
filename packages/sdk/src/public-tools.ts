@@ -272,6 +272,7 @@ export {
 	buildTaskListTool,
 	buildTaskTools,
 	buildTaskUpdateTool,
+	buildTodoWriteTool,
 	plainTaskReceipt,
 } from './tools/task/index.js'
 export { buildAdvisoryTools } from './tools/advisory/index.js'

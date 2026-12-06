@@ -145,3 +145,26 @@ export function presentTaskListResult(_input: unknown, result: ToolResult): Tool
 				: `Current-turn task view · ${completed}/${total} done${failed ? ` · ${failed} failed` : ''}`,
 	}
 }
+
+export function presentTodoWriteCall(input: { readonly todos?: unknown }): ToolCallView {
+	const todos = Array.isArray(input.todos) ? input.todos : []
+	const running = todos.find(
+		(item): item is { status: string; activeForm?: unknown; content?: unknown } =>
+			typeof item === 'object' &&
+			item !== null &&
+			(item as { status?: unknown }).status === 'in_progress',
+	)
+	const said = running
+		? typeof running.activeForm === 'string' && running.activeForm
+			? running.activeForm
+			: typeof running.content === 'string'
+				? running.content
+				: ''
+		: ''
+	return activity(said ? `Update checklist · ${oneLine(said)}` : 'Update checklist')
+}
+
+export function presentTodoWriteResult(_input: unknown, result: ToolResult): ToolResultView {
+	if (!result.success) return { kind: 'generic', label: 'The checklist was not saved' }
+	return HIDDEN_RESULT
+}
