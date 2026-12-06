@@ -7,7 +7,7 @@ import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { killTree } from '../../process/kill-tree.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
-import { foundPythonRuntime, startPythonRuntimeCheck } from '../../runtime/python-state.js'
+import { healthyPythonRuntime, startPythonRuntimeCheck } from '../../runtime/python-state.js'
 import { cancelCauseOf } from '../../types/session/cancel-cause.js'
 import type { ToolProgressDetails } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
@@ -983,10 +983,11 @@ const BashToolBase = defineTool({
 			return recordDirectory(context.sessionId, cwdFile, context, context.workingDirectoryChanged)
 		}
 
-		// Found once per process, in the background: the command never waits on the
-		// disk for it, and a machine without the runtime changes nothing.
+		// Found and checked once per process, in the background: only a runtime that passed its
+		// import check goes on PATH, so a broken one never shadows the person's own python. The
+		// command never waits on the disk for it, and a machine without the runtime changes nothing.
 		void startPythonRuntimeCheck()
-		const pythonRuntime = foundPythonRuntime()
+		const pythonRuntime = healthyPythonRuntime()
 
 		try {
 			const { stdout, stderr, stdoutBytes, stderrBytes, backgroundedJobId, backgroundedBy } =

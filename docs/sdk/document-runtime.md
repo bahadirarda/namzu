@@ -30,7 +30,7 @@ A folder counts only when `runtime.json` parses with `schema: 1`, its `platform`
 
 ## In a shell command
 
-`withPythonRuntime(env, runtime)` (`utils/python-on-path.ts`) is applied next to `withNodeOnPath` in the bash tool, for host commands only. It puts the runtime's folder at the FRONT of `PATH`, sets `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1` and `NAMZU_PYTHON_RUNTIME=<root>`, and removes `PYTHONHOME`, `PYTHONPATH` and every `PIP_*` variable so a person's own Python setup cannot affect it. The engine's own environment is never changed. A machine without a runtime gets no change at all, and a command started before the background lookup finishes simply runs without it.
+`withPythonRuntime(env, runtime)` (`utils/python-on-path.ts`) is applied next to `withNodeOnPath` in the bash tool, for host commands only, and only once the runtime has passed its health check (a broken runtime never shadows the person's own `python`). It puts the runtime's folder at the FRONT of `PATH`, sets `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1` and `NAMZU_PYTHON_RUNTIME=<root>`, and removes `PYTHONHOME`, `PYTHONPATH` and every `PIP_*` variable so a person's own Python setup cannot affect it. The engine's own environment is never changed. A machine without a runtime gets no change at all, and a command started before the background lookup finishes simply runs without it.
 
 ## What the model is told
 

@@ -64,4 +64,37 @@ describe.skipIf(process.platform === 'win32')('a shell command and the document 
 		expect(process.env.PATH).toBe(before)
 		expect(process.env.PYTHONPATH).toBe('/somewhere/else')
 	})
+
+	it('leaves a runtime that fails its import check off PATH', async () => {
+		const root = join(scratch, 'broken')
+		mkdirSync(join(root, 'python', 'bin'), { recursive: true })
+		const interpreter = join(root, 'python', 'bin', 'python3')
+		writeFileSync(interpreter, '#!/bin/sh\necho broken >&2\nexit 1\n')
+		chmodSync(interpreter, 0o755)
+		writeFileSync(
+			join(root, 'runtime.json'),
+			JSON.stringify({
+				schema: 1,
+				runtimeVersion: '1.0.0',
+				pythonVersion: '3.12.14',
+				platform: `${process.platform}-${process.arch}`,
+				interpreter: 'python/bin/python3',
+			}),
+		)
+		vi.stubEnv('NAMZU_PYTHON_RUNTIME', root)
+		vi.stubEnv('HOME', join(scratch, 'home'))
+
+		await startPythonRuntimeCheck()
+		const result = await BashTool.execute(
+			{ command: 'echo "$PATH|$PYTHONUTF8"', timeout: 10_000 },
+			context(),
+		)
+
+		const [path, utf8] = String(result.output)
+			.replace(/^STDOUT:\n/, '')
+			.trim()
+			.split('|')
+		expect(path?.startsWith(join(root, 'python', 'bin'))).toBe(false)
+		expect(utf8).toBe('')
+	})
 })
