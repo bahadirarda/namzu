@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { realpath, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 import { basename } from 'node:path'
@@ -195,6 +195,8 @@ export interface FolderAccessDeps {
 	listProjects?(): readonly ProjectView[]
 	trust(id: string): Promise<ProjectView>
 	canonical?: (path: string) => string
+	/** Takes the place of `canonical` when given; the real one never blocks the main thread. */
+	canonicalAsync?: (path: string) => Promise<string>
 	env?: BroadFolderEnv
 	tokens?: FolderAccessTokens
 	/** What a folder carries that runs code on its own; empty for an ordinary one. */
@@ -217,6 +219,24 @@ export function canonicalFolder(path: string): string {
 	}
 }
 
+/** The same answer without holding the main thread: a slow, offline or network path waits here, not for every IPC call. */
+export async function canonicalFolderAsync(path: string): Promise<string> {
+	// The native form (the one that expands short 8.3 names on Windows) runs on the thread pool.
+	return new Promise((done) => {
+		realpath.native(path, (failure, resolved) => done(failure ? path : resolved))
+	})
+}
+
+/** Every folder the broad-folder rules name for this machine, so they can be resolved side by side. */
+export function broadFolderCandidates(input: BroadFolderEnv): string[] {
+	const found = new Set<string>()
+	for (const rule of BROAD_FOLDER_RULES) {
+		if (rule.platforms && !rule.platforms.includes(input.platform)) continue
+		for (const candidate of rule.paths(input)) if (candidate) found.add(candidate)
+	}
+	return [...found]
+}
+
 function risky(
 	found: readonly AutoRunFinding[],
 	token: string,
@@ -236,12 +256,13 @@ function risky(
 }
 
 export class FolderAccess {
-	private readonly canonical: (path: string) => string
+	private readonly resolve: (path: string) => Promise<string>
 	private readonly env: BroadFolderEnv
 	private readonly tokens: FolderAccessTokens
 	private readonly findSettings: (path: string) => Promise<FolderFindings>
 	constructor(private readonly deps: FolderAccessDeps) {
-		this.canonical = deps.canonical ?? canonicalFolder
+		const sync = deps.canonical
+		this.resolve = deps.canonicalAsync ?? (sync ? async (path) => sync(path) : canonicalFolderAsync)
 		const own = deps.findSettings ?? inspectAutoRunSettings
 		this.findSettings = deps.inspectFolder ?? (async (path) => ({ found: await own(path) }))
 		this.env = deps.env ?? { platform: process.platform, home: homedir(), env: process.env }
@@ -251,21 +272,31 @@ export class FolderAccess {
 			new FolderAccessTokens(undefined, undefined, undefined, (a, b) => same(a, b, windows))
 	}
 
+	/** classifyBroadFolder with the listed folders resolved in parallel instead of one blocking call each. */
+	private async broadKind(path: string): Promise<BroadFolderKind | undefined> {
+		const candidates = broadFolderCandidates(this.env)
+		const resolved = new Map(
+			await Promise.all(
+				candidates.map(async (candidate) => [candidate, await this.resolve(candidate)] as const),
+			),
+		)
+		return classifyBroadFolder(path, this.env, (value) => resolved.get(value) ?? value)
+	}
+
 	/** The person chose this folder in the native picker. */
 	async picked(windowId: string, path: string): Promise<ProjectView> {
-		const canonical = this.canonical(path)
-		// A folder that is already a trusted project opens as it is: nothing new to consent to.
+		// The folder and every trusted project are resolved side by side, off the main thread.
 		const windows = this.env.platform === 'win32'
-		const known = this.deps
-			.listProjects?.()
-			.find(
-				(item) =>
-					item.trusted &&
-					item.status === 'ready' &&
-					!item.palId &&
-					!item.isChat &&
-					same(this.canonical(item.path), canonical, windows),
-			)
+		const trusted = (this.deps.listProjects?.() ?? []).filter(
+			(item) => item.trusted && item.status === 'ready' && !item.palId && !item.isChat,
+		)
+		const [canonical, ...others] = await Promise.all([
+			this.resolve(path),
+			...trusted.map((item) => this.resolve(item.path)),
+		])
+		// A folder that is already a trusted project opens as it is: nothing new to consent to.
+		const index = others.findIndex((other) => same(other, canonical as string, windows))
+		const known = index >= 0 ? trusted[index] : undefined
 		if (known) return { ...known, alreadyAdded: true }
 		const pending = {
 			id: PENDING_FOLDER_ID,
@@ -277,16 +308,19 @@ export class FolderAccess {
 		}
 		// A folder that needs an answer is not added by the pick: nothing joins the app (no sidebar
 		// row, no saved project) until the token is redeemed, and cancelling leaves no trace.
-		const kind = classifyBroadFolder(canonical, this.env, this.canonical)
+		const kind = await this.broadKind(canonical as string)
 		if (kind)
-			return { ...pending, broadFolder: { kind, token: this.tokens.issue(windowId, canonical) } }
-		const { found, incomplete } = await this.findSettings(canonical)
+			return {
+				...pending,
+				broadFolder: { kind, token: this.tokens.issue(windowId, canonical as string) },
+			}
+		const { found, incomplete } = await this.findSettings(canonical as string)
 		if (found.length > 0)
 			return {
 				...pending,
 				riskySettings: risky(
 					found,
-					this.tokens.issue(windowId, canonical),
+					this.tokens.issue(windowId, canonical as string),
 					[],
 					incomplete === true,
 				),
@@ -322,14 +356,14 @@ export class FolderAccess {
 		if (!project) throw new Error('Unknown project.')
 		if (project.trusted || project.status !== 'ready') return project
 		if (token === undefined) return this.decide(windowId, project)
-		if (!this.tokens.redeem(token, windowId, this.canonical(project.path)))
+		if (!this.tokens.redeem(token, windowId, await this.resolve(project.path)))
 			throw new ExpectedHostAnswer('This folder confirmation expired. Choose the folder again.')
 		return this.deps.trust(id)
 	}
 
 	private async decide(windowId: string, project: ProjectView): Promise<ProjectView> {
-		const path = this.canonical(project.path)
-		const kind = classifyBroadFolder(path, this.env, this.canonical)
+		const path = await this.resolve(project.path)
+		const kind = await this.broadKind(path)
 		if (kind) return { ...project, broadFolder: { kind, token: this.tokens.issue(windowId, path) } }
 		const { found, incomplete } = await this.findSettings(path)
 		// A folder whose settings changed is never trusted on the renderer's word: it gets the

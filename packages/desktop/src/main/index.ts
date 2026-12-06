@@ -113,9 +113,10 @@ import { isQuitRefusal } from './expected-close.js'
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
 import { externalSourceUrl } from './external-url.js'
-import { FolderAccessTokens, canonicalFolder } from './folder-access.js'
+import { FolderAccessTokens, canonicalFolder, canonicalFolderAsync } from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
+import { createFolderPicker } from './folder-picker.js'
 import { humanComputer } from './host-computer.js'
 import {
 	installerRolledBack,
@@ -1152,6 +1153,12 @@ operatorReady = true
 /** Documents as the platform names it; the home folder's Documents when the platform has none. */
 /** The folders each window chose for the new-project form, until its create has run. */
 const newProjectFolders = createNewProjectFolders()
+// One chooser for every folder dialog: it opens at once, and each answer is timed in the log.
+const folderPicker = createFolderPicker<BrowserWindow>({
+	showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
+	record: (event, context) => diagnostics.record(event, context),
+	documents: documentsFolder,
+})
 /** What a new-project form asked for, kept while its folder waits for the trust dialog. */
 const pendingNewProjects = new Map<string, { name: string; brief: string }>()
 
@@ -2168,11 +2175,7 @@ function register(): void {
 	})
 	handleWindow('pickFolder', async ({ window }) => {
 		if (!window) return null
-		const picked = await dialog.showOpenDialog(window, {
-			title: 'Add a folder',
-			properties: ['openDirectory'],
-		})
-		return picked.canceled || !picked.filePaths[0] ? null : picked.filePaths[0]
+		return (await folderPicker.choose(window, { title: 'Add a folder', kind: 'other' })) ?? null
 	})
 	handle('existingFolders', (paths: unknown) => existingFolders(paths))
 	handle('installedSkills', (projectId?: string) => operator.installedSkills(projectId))
@@ -2206,11 +2209,8 @@ function register(): void {
 	})
 	handleWindow('chooseSkillFolder', async ({ id, window }) => {
 		if (!window) return []
-		const picked = await dialog.showOpenDialog(window, {
-			title: 'Choose a folder',
-			properties: ['openDirectory'],
-		})
-		return picked.canceled ? [] : skillPaths.register(id, picked.filePaths)
+		const folder = await folderPicker.choose(window, { title: 'Choose a folder', kind: 'other' })
+		return folder ? skillPaths.register(id, [folder]) : []
 	})
 	handleWindow('dropSkillFiles', ({ id }, paths: unknown) =>
 		skillPaths.register(
@@ -2254,11 +2254,8 @@ function register(): void {
 	})
 	handleWindow('choosePluginFolder', async ({ id, window }) => {
 		if (!window) return []
-		const picked = await dialog.showOpenDialog(window, {
-			title: 'Choose a folder',
-			properties: ['openDirectory'],
-		})
-		return picked.canceled ? [] : skillPaths.registerPlugin(id, picked.filePaths)
+		const folder = await folderPicker.choose(window, { title: 'Choose a folder', kind: 'other' })
+		return folder ? skillPaths.registerPlugin(id, [folder]) : []
 	})
 	handleWindow('dropPluginFile', ({ id }, paths: unknown) =>
 		skillPaths.registerPlugin(
@@ -2891,41 +2888,42 @@ function register(): void {
 	})
 	handleWindow('openProject', async ({ id: windowId, window }) => {
 		if (!window) return null
-		const picked = await dialog.showOpenDialog(window, {
-			title: 'Open a project',
-			properties: ['openDirectory'],
-		})
-		if (picked.canceled || !picked.filePaths[0]) return null
+		const chosen = await folderPicker.choose(window, { title: 'Open a project', kind: 'project' })
+		if (!chosen) return null
+		const ready = folderPicker.ready('project')
 		// The native picker is the only consent a normal folder needs; main records it here.
-		const project = await folderAccess.picked(windowId, picked.filePaths[0])
+		const project = await folderAccess.picked(windowId, chosen)
 		saveProjects()
+		ready()
 		return project
 	})
 	handleWindow('locateProject', async ({ id: windowId, window }, id: string) => {
 		if (!window) return null
 		const missing = operator.missingProject(id)
 		if (!missing) throw new ExpectedHostAnswer('This project is no longer waiting for its folder.')
-		const picked = await dialog.showOpenDialog(window, {
+		const chosen = await folderPicker.choose(window, {
 			title: `Find the folder for \u201c${missing.name}\u201d`,
-			properties: ['openDirectory'],
+			kind: 'locate',
 		})
-		if (picked.canceled || !picked.filePaths[0]) return null
+		if (!chosen) return null
+		const ready = folderPicker.ready('locate')
 		// The conversations stay with the project: the new folder takes over its id when it connects.
-		operator.expectRelocation(canonicalFolder(picked.filePaths[0]), id)
-		const project = await folderAccess.picked(windowId, picked.filePaths[0])
+		operator.expectRelocation(await canonicalFolderAsync(chosen), id)
+		const project = await folderAccess.picked(windowId, chosen)
 		if (project.id !== id && !project.pending) await operator.removeProject(id)
 		saveProjects()
+		ready()
 		return project
 	})
 	handleWindow('pickProjectFolder', async ({ id: windowId, window }, dropped?: unknown) => {
 		if (dropped !== undefined) return newProjectFolders.remember(windowId, dropped)
 		if (!window) return null
-		const picked = await dialog.showOpenDialog(window, {
-			title: 'Add a folder',
-			properties: ['openDirectory'],
-		})
-		if (picked.canceled || !picked.filePaths[0]) return null
-		return newProjectFolders.remember(windowId, picked.filePaths[0])
+		const chosen = await folderPicker.choose(window, { title: 'Add a folder', kind: 'new-project' })
+		if (!chosen) return null
+		const ready = folderPicker.ready('new-project')
+		const folder = await newProjectFolders.remember(windowId, chosen)
+		ready()
+		return folder
 	})
 	handleWindow('createProject', async ({ id: windowId }, input: unknown) => {
 		const form = readNewProjectInput(input)
@@ -2933,7 +2931,9 @@ function register(): void {
 		try {
 			if (chosen[0]) {
 				// A folder the person chose is used as it is: the pick is the consent, as for any project.
+				const ready = folderPicker.ready('new-project')
 				const project = await folderAccess.picked(windowId, chosen[0])
+				ready()
 				if (project.pending) {
 					// The name and instructions wait for the person's answer; `trustFolder` applies them.
 					const token = project.broadFolder?.token ?? project.riskySettings?.token

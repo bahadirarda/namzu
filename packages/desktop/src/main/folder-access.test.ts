@@ -310,3 +310,41 @@ describe('picking a folder that is already a project', () => {
 		expect(answer.riskySettings).toBeDefined()
 	})
 })
+
+describe('FolderAccess resolves paths without blocking', () => {
+	it('uses the async resolver for the pick, the listed folders and the known projects', async () => {
+		const asked: string[] = []
+		const sync: string[] = []
+		const access = new FolderAccess({
+			env: windows,
+			canonical: (path) => {
+				sync.push(path)
+				return path
+			},
+			canonicalAsync: async (path) => {
+				asked.push(path)
+				return path
+			},
+			listProjects: () => [
+				{ id: 'k', path: 'C:\\Work\\Known', name: 'Known', trusted: true, status: 'ready' },
+			],
+			openProject: async (path) => ({
+				id: 'p',
+				path,
+				name: path,
+				trusted: true,
+				status: 'ready',
+			}),
+			findProject: () => undefined,
+			trust: async () => {
+				throw new Error('not needed')
+			},
+			findSettings: async () => [],
+		})
+		await access.picked('w', 'C:\\Work\\New')
+		expect(sync).toEqual([])
+		expect(asked).toContain('C:\\Work\\New')
+		expect(asked).toContain('C:\\Work\\Known')
+		expect(asked.length).toBeGreaterThan(3)
+	})
+})

@@ -54,6 +54,8 @@ const EVENTS = {
 	update_result: 'Desktop read the line its swap helper left',
 	install_leftover_removed: 'Desktop removed the old install folder an update left behind',
 	window_shown: 'Desktop window shown',
+	folder_picker_opened: 'Desktop folder chooser answered',
+	folder_picked_ready: 'Desktop folder choice ready on screen',
 	engine_ready: 'Desktop first project connected',
 	conversations_listed: 'Desktop first conversation list read',
 	quit_requested: 'Desktop quit requested',
@@ -84,6 +86,10 @@ export interface DesktopDiagnosticContext {
 	elapsedMs?: number
 	/** engine_resolve: milliseconds the choice took, the files in the engine, how they were checked, which engine, and for the background pass whether it ended well. */
 	durationMs?: number
+	/** folder_picker_opened: milliseconds from the request to the call that opens the chooser, and from that call until the person answered. folder_picked_ready: milliseconds from the answer until the folder was ready. */
+	beforeDialogMs?: number
+	dialogMs?: number
+	readyMs?: number
 	files?: number
 	checkMode?: 'full' | 'remembered' | 'quick' | 'background' | 'none'
 	engineSource?: 'bundled' | 'managed' | 'override'
@@ -140,6 +146,10 @@ const OS_CODES = new Set([
 	'ERR_MODULE_NOT_FOUND',
 ])
 const OPERATIONS = new Set([
+	'folder.project',
+	'folder.new-project',
+	'folder.locate',
+	'folder.other',
 	'openExternal',
 	'copyText',
 	'copyRich',
@@ -626,6 +636,9 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				'survivors',
 				'killed',
 				'durationMs',
+				'beforeDialogMs',
+				'dialogMs',
+				'readyMs',
 				'files',
 			] as const) {
 				const value = context[key]
@@ -697,6 +710,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					? context.severity
 					: event === 'started' ||
 							event === 'window_shown' ||
+							event === 'folder_picker_opened' ||
+							event === 'folder_picked_ready' ||
 							event === 'update_cache_cleared' ||
 							event === 'install_leftover_removed' ||
 							event === 'update_installer_log' ||
