@@ -46,6 +46,7 @@ on:
       - 'pnpm-lock.yaml'
       - 'scripts/kernel/**'
       - 'crates/namzu-native*/**'
+      - 'crates/namzu-updater*/**'
       - 'conformance/namzu-native/**'
       - '.github/workflows/desktop-install-smoke.yml'
   workflow_dispatch:
