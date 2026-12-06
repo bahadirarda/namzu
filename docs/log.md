@@ -1,5 +1,8 @@
 # Documentation update log
 
+## 2026-12-07
+- **Update** [The native helper](sdk/native-helper.md#one-uia-stack-one-ref-space) and [Computer actions](sdk/computer-actions.md): on Windows, toggle, expand, collapse and select go through the native helper's UI Automation pattern with its own read-back when the helper is up and names the same control (automation id, or role, name and place); the model's refs stay the driver adapter's, and the driver presses whatever the helper cannot place. `.changeset/cu-one-uia-stack.md`.
+
 ## 2026-12-06
 - **Update** [Plugins in Desktop](cli/desktop-customize.md#settings-plugins): Settings, Plugins shows only the plugin settings, **Manage plugins** and **Add a program from a file**; the list, chips, filter, Add and Browse plugins live on the Plugins page alone, and a link or search result for Extensions opens the page on the Extensions chip. `.changeset/desktop-settings-plugins-only-settings.md`.
 - **Update** [Desktop](cli/desktop.md): the spreadsheet viewer draws a workbook's charts over the grid, read-only and anchored to their cells (column, bar, line, area, pie, doughnut, scatter; titles, legends, axis titles, series colours), following the grid's scroll; a chart kind it does not draw shows a plain box with its title instead of vanishing. `.changeset/desktop-viewer-charts.md`.

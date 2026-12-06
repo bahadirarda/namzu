@@ -733,11 +733,16 @@ reports no toggle state is judged by its `selected` flag, a changed name, then
 what the window shows afterwards (a navigation toggle whose panel appears is
 verified); only when none of these gives anything is it `delivered_unverified`
 (`sent, not confirmed`). `expand` and `collapse` use the control's own expand
-state (`expanded`) in the same way when it is reported. Whether the native
-helper's UI Automation pattern calls could carry `toggle`, `expand` and
-`select` on Windows is not decided: the driver's tokens and the helper's
-`r<revision>.<index>` refs name controls in different spaces, so the adapter
-keeps one route (the driver) and relies on the read-backs above. The driver's own verdict is read as well: where the
+state (`expanded`) in the same way when it is reported. On Windows, when the
+native helper is running and said `act` in its greeting, `toggle`, `expand`,
+`collapse` and `select` go through the control's own UI Automation pattern, read
+back by the helper (see [one UIA stack](native-helper.md#one-uia-stack-one-ref-space)),
+and `invoke` stays with the driver. The refs the model holds are always the
+adapter's own; a helper ref never leaves the adapter. The adapter finds the same
+control in the helper's read by automation id, or by role, name and place on
+screen, and when it cannot name exactly one control, the helper does not see the
+window, or the control offers no such pattern, the driver does the press as
+before. The driver's own verdict is read as well: where the
 control cannot be read back, an `effect` of `confirmed` makes a toggle or select
 verified when its evidence is a read-back (a window change alone does not count); where it reads the same, the answer stays unconfirmed, and says that
 the driver saw an effect, that only part of the input was delivered (`partial`),
