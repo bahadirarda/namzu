@@ -279,6 +279,7 @@ Window "Hesap Makinesi"
 - Everything the application wrote sits inside an untrusted-content frame;
   the header, refs and positions are the tool's. A name cannot close the
   frame early.
+- Control names and read-back values quoted in a step line (`Button "Save" (e12)`, `(reads "...")`) are one line, cut to 64 characters, with the frame delimiter defanged; a batch result that carries any says once that they are application text, not instructions.
 - A large window comes back as an outline: the top levels, with each region
   that was left out marked `(+N more inside)` and given a ref.
   `ui_snapshot { root: "e12" }` reads just that region (a long one in pages:
