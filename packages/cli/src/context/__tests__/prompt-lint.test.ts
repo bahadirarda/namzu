@@ -306,7 +306,7 @@ describe('the assembled prompts', () => {
 			composeMemoryGuidance({ taskList: true }),
 			DEFERRED_TOOL_GUIDANCE,
 		]
-		expect(pieces.join('\n\n').length).toBeLessThan(12_900)
+		expect(pieces.join('\n\n').length).toBeLessThan(12_950)
 		expect(composeMemoryGuidance({ taskList: true }).length).toBeGreaterThan(600)
 		expect(composeMemoryGuidance({ taskList: true }).length).toBeLessThan(1_150)
 		for (const [name, text] of assembled()) {

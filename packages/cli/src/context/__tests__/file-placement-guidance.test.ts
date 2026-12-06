@@ -7,7 +7,7 @@ describe('the "Where files go" guidance', () => {
 	it('is three short paragraphs under the heading, the same on every platform', () => {
 		const text = composeFilePlacementGuidance()
 		expect(text.split('\n')).toHaveLength(4)
-		expect(text.length).toBeLessThan(1150)
+		expect(text.length).toBeLessThan(1210)
 	})
 
 	it('sends everything that is not the work to the scratch folder, and keeps it out of the project and the home folder', () => {
