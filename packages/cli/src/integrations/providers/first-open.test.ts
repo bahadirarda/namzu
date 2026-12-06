@@ -44,21 +44,19 @@ afterEach(() => {
 })
 
 describe('what a first open starts with when nothing is saved', () => {
-	it('is the free Zen models when nothing else is on the computer', async () => {
+	it('is nothing when nothing is connected: no model is picked on its own', async () => {
 		const list = await discoverProviders({ ...HERMETIC, home: home(), fetch: serversUp() })
-		const choice = automaticChoice(list)
-		expect(choice?.provider.entry.id).toBe('zen')
-		expect(choice?.kind).toBe('free')
-		expect(list[0]?.entry.id).toBe('zen')
+		expect(list).toEqual([])
+		expect(automaticChoice(list)).toBeNull()
 	})
 
-	it('prefers a local server to the free models', async () => {
+	it('finds a local server', async () => {
 		const list = await discoverProviders({
 			...HERMETIC,
 			home: home(),
 			fetch: serversUp('http://localhost:11434'),
 		})
-		expect(list.map((item) => item.entry.id).slice(0, 2)).toEqual(['ollama', 'zen'])
+		expect(list.map((item) => item.entry.id)).toEqual(['ollama'])
 		expect(automaticChoice(list)).toMatchObject({ kind: 'local' })
 		expect(automaticChoice(list)?.provider.entry.id).toBe('ollama')
 	})
@@ -81,7 +79,7 @@ describe('what a first open starts with when nothing is saved', () => {
 		})
 		expect(automaticChoice(list)).toMatchObject({ kind: 'key' })
 		expect(automaticChoice(list)?.provider.entry.id).toBe('openai')
-		expect(list.map((item) => item.entry.id)).toEqual(['openai', 'ollama', 'zen'])
+		expect(list.map((item) => item.entry.id)).toEqual(['openai', 'ollama'])
 	})
 
 	it('prefers a sign-in already on the computer to a key and a local server', async () => {
@@ -96,7 +94,7 @@ describe('what a first open starts with when nothing is saved', () => {
 		expect(automaticChoice(list)).toMatchObject({ kind: 'sign-in' })
 		expect(automaticChoice(list)?.provider.entry.id).toBe('anthropic')
 		expect(list[0]?.entry.id).toBe('anthropic')
-		expect(list.at(-1)?.entry.id).toBe('zen')
+		expect(list.at(-1)?.entry.id).toBe('ollama')
 	})
 
 	it('is nothing only when nothing at all is available', () => {
@@ -126,7 +124,7 @@ describe('local server probes stay quick', () => {
 		const list = await pending
 		expect(findDetected(list, 'ollama')).toBeNull()
 		expect(findDetected(list, 'lmstudio')).toBeNull()
-		expect(list[0]?.entry.id).toBe('zen')
+		expect(list).toEqual([])
 	})
 
 	it('asks only the two local server addresses, whatever else was found', async () => {
@@ -166,17 +164,13 @@ describe('the sentence that says what was picked', () => {
 				fetch: serversUp('http://localhost:11434'),
 			}),
 		)
-		const free = automaticChoice(
-			await discoverProviders({ ...HERMETIC, home: home(), fetch: serversUp() }),
-		)
-		const words = [sign, key, local, free].map((choice) =>
+		const words = [sign, key, local].map((choice) =>
 			describeAutomaticChoice(choice as NonNullable<typeof choice>),
 		)
 		expect(words).toEqual([
 			'Using your Claude sign-in, found on this computer.',
 			'Using your OpenAI key, found on this computer.',
 			'Using Ollama running on this computer.',
-			"Using Zen's free models (experimental).",
 		])
 		for (const sentence of words) {
 			expect(sentence).not.toMatch(/OPENAI_API_KEY|space-bunny|11434|localhost|sk-/)

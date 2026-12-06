@@ -29,7 +29,8 @@ function zenOnly(): readonly DetectedProvider[] {
 	return [
 		{
 			entry: PROVIDER_REGISTRY.zen,
-			source: { kind: 'public' },
+			apiKey: 'not-a-real-key',
+			source: { kind: 'opencode-file', path: '/synthetic/auth.json' },
 			alternatives: [],
 		},
 	]

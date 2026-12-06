@@ -239,6 +239,8 @@ describe('runCli', () => {
 		['worktree', 'fork', 'nope', 'x'],
 		['resume', 'nope'],
 	])('explains a malformed conversation id (%s)', async (...args) => {
+		// A provider is connected, so the id is what is checked; with none, exec stops earlier.
+		vi.stubEnv('OPENAI_API_KEY', 'sk-fixture-not-a-key')
 		expect(await invoke(args)).toBe(64)
 		expect(stderr).toContain('"nope" is not a conversation ID')
 	})

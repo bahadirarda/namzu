@@ -783,7 +783,6 @@
         "engine": "src/integrations/providers/connections.ts#ProviderConnection.state",
         "members": [
           "connected",
-          "free",
           "not-connected"
         ]
       },
@@ -797,8 +796,7 @@
           "gemini-sign-in",
           "namzu-sign-in",
           "opencode-key",
-          "local",
-          "free"
+          "local"
         ]
       },
       "namzu/pals/communication/inbox.messages[].status": {

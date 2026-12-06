@@ -595,11 +595,6 @@ describe('first-run signed-in subscriptions', () => {
 })
 
 describe('first-run automatic start with nothing saved', () => {
-	const PUBLIC_ZEN: DetectedProvider = {
-		entry: PROVIDER_REGISTRY.zen,
-		source: { kind: 'public' },
-		alternatives: [],
-	}
 	const OLLAMA: DetectedProvider = {
 		entry: PROVIDER_REGISTRY.ollama,
 		source: { kind: 'probe', url: 'http://localhost:11434/api/tags' },
@@ -623,25 +618,17 @@ describe('first-run automatic start with nothing saved', () => {
 		expect(harness.lastFrame()).not.toContain('Choose a provider')
 	}
 
-	it('starts on the free Zen models when they are all there is, and says so', async () => {
-		await startsOn([PUBLIC_ZEN], 'zen', "Using Zen's free models (experimental).")
-	})
-
-	it('starts on a local server before the free models', async () => {
-		await startsOn([OLLAMA, PUBLIC_ZEN], 'ollama', 'Using Ollama running on this computer.')
+	it('starts on a local server when it is all there is', async () => {
+		await startsOn([OLLAMA], 'ollama', 'Using Ollama running on this computer.')
 	})
 
 	it('starts on a key found on the computer without asking', async () => {
-		await startsOn(
-			[...DETECTED, PUBLIC_ZEN],
-			'openai',
-			'Using your A Provider key, found on this computer.',
-		)
+		await startsOn([...DETECTED], 'openai', 'Using your A Provider key, found on this computer.')
 	})
 
 	it('says which sign-in it used', async () => {
 		await startsOn(
-			[CLAUDE_DEVICE, PUBLIC_ZEN],
+			[CLAUDE_DEVICE],
 			'anthropic',
 			'Using your Claude sign-in, found on this computer.',
 		)
@@ -652,7 +639,7 @@ describe('first-run automatic start with nothing saved', () => {
 		emptyDetection = true
 		const harness = render(<App ctx={ctx} />)
 		mounted.push(harness)
-		await frameShows(harness.lastFrame, 'No providers detected')
+		await frameShows(harness.lastFrame, 'Connect a model to start')
 	})
 })
 
@@ -2079,7 +2066,7 @@ describe('publishing a picker selection', () => {
 			constructionStarted = true
 			return candidate.promise
 		}
-		const { stdin, lastFrame } = await pickerOnFirstRun('No providers detected')
+		const { stdin, lastFrame } = await pickerOnFirstRun('Connect a model to start')
 
 		stdin.write('k')
 		await frameShows(lastFrame, 'Paste an API key')
@@ -2177,7 +2164,7 @@ describe('cancelling the picker on first run', () => {
 			pickerSignal = options.signal
 			return pendingStart
 		}
-		const { stdin, lastFrame } = await pickerOnFirstRun('No providers detected')
+		const { stdin, lastFrame } = await pickerOnFirstRun('Connect a model to start')
 
 		await tick(80)
 		stdin.write('l')

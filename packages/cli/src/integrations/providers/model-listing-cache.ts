@@ -67,8 +67,6 @@ function model(value: unknown): ListedModel | undefined {
 		...(outputPrice !== undefined ? { outputPrice } : {}),
 		...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
 		...(value.limitsVerified === false ? { limitsVerified: false as const } : {}),
-		...(value.requiresKey === true ? { requiresKey: true as const } : {}),
-		...(value.group === 'free' || value.group === 'key' ? { group: value.group } : {}),
 	} as ListedModel
 }
 

@@ -27,30 +27,20 @@ const discover = (env: NodeJS.ProcessEnv = {}, windowsHome?: string) =>
 		skipStored: true,
 	})
 
-it('offers public Zen without an install, key, sign-in or network probe', async () => {
-	const detected = await discover()
-	expect(detected.map((provider) => provider.entry.id)).toEqual(['zen'])
-	expect(detected[0]).toMatchObject({
-		source: { kind: 'public' },
-		entry: { defaultModel: 'space-bunny-free' },
-	})
-	expect(detected[0]?.apiKey).toBeUndefined()
-	expect(signedInSubscriptionProviders(detected)).toEqual([])
+it('offers nothing without an install, key, sign-in or network probe', async () => {
+	expect(await discover()).toEqual([])
 })
 
-it('keeps genuine credentials before the public headless fallback', async () => {
+it('keeps genuine credentials and offers no keyless Zen beside them', async () => {
 	expect(
 		(await discover({ OPENAI_API_KEY: 'openai-fixture' })).map((provider) => provider.entry.id),
-	).toEqual(['openai', 'zen'])
+	).toEqual(['openai'])
 })
 
-it('also orders an explicit anonymous environment selection after an account-backed provider', async () => {
+it('does not treat the retired public marker as a key, whatever else is set', async () => {
 	const detected = await discover({ OPENCODE_API_KEY: 'public', OPENCODE_GO_API_KEY: 'go-account' })
-	expect(detected.map((provider) => provider.entry.id)).toEqual(['zen-go', 'zen'])
-	expect(findDetected(detected, 'zen')).toMatchObject({
-		source: { kind: 'env', envName: 'OPENCODE_API_KEY' },
-	})
-	expect(findDetected(detected, 'zen')?.apiKey).toBeUndefined()
+	expect(detected.map((provider) => provider.entry.id)).toEqual(['zen-go'])
+	expect(findDetected(detected, 'zen')).toBeNull()
 })
 
 it('borrows exact API entries independently and records the owner path', async () => {
@@ -122,9 +112,7 @@ it.each([
 		writeAuth(opencodeCredentialsPath(home, {}), {
 			opencode: { type: 'api', key: 'stale-file' },
 		})
-		expect(findDetected(await discover({ OPENCODE_AUTH_CONTENT: content }), 'zen')?.source).toEqual(
-			{ kind: 'public' },
-		)
+		expect(findDetected(await discover({ OPENCODE_AUTH_CONTENT: content }), 'zen')).toBeNull()
 	},
 )
 
@@ -142,7 +130,7 @@ it.each([
 ])('ignores unsupported or non-credential owner entries (%#)', async (content) => {
 	writeAuth(opencodeCredentialsPath(home, {}), content)
 	const detected = await discover()
-	expect(findDetected(detected, 'zen')?.source).toEqual({ kind: 'public' })
+	expect(findDetected(detected, 'zen')).toBeNull()
 	expect(findDetected(detected, 'zen-go')).toBeNull()
 })
 
@@ -156,12 +144,8 @@ it('does not classify the public environment marker as an account credential', a
 		OPENCODE_ZEN_API_KEY: 'paid-alias',
 		OPENCODE_GO_API_KEY: 'public',
 	})
-	expect(findDetected(detected, 'zen')?.apiKey).toBeUndefined()
-	expect(findDetected(detected, 'zen')?.source).toEqual({
-		kind: 'env',
-		envName: 'OPENCODE_API_KEY',
-	})
-	expect(findDetected(detected, 'zen-go')).toBeNull()
+	// The marker is skipped; the next real key still counts.
+	expect(findDetected(detected, 'zen')?.apiKey).toBe('paid-alias')
 })
 
 it('honors an absolute XDG data home as the selected owner store', async () => {
@@ -197,7 +181,5 @@ it('refuses an oversized owner file before parsing', async () => {
 	writeAuth(opencodeCredentialsPath(home, {}), {
 		opencode: { type: 'api', key: 'x'.repeat(1024 * 1024) },
 	})
-	expect(findDetected(await discover(), 'zen')?.source).toEqual({
-		kind: 'public',
-	})
+	expect(findDetected(await discover(), 'zen')).toBeNull()
 })

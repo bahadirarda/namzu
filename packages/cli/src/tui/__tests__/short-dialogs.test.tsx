@@ -98,7 +98,12 @@ it.each([40, 80])(
 								source: { kind: 'probe', url: 'http://localhost:11434' },
 								alternatives: [],
 							},
-							{ entry: PROVIDER_REGISTRY.zen, source: { kind: 'public' }, alternatives: [] },
+							{
+								entry: PROVIDER_REGISTRY.zen,
+								apiKey: 'synthetic',
+								source: { kind: 'opencode-file', path: '/synthetic/auth.json' },
+								alternatives: [],
+							},
 						]}
 						onSubmit={vi.fn()}
 						onCancel={vi.fn()}

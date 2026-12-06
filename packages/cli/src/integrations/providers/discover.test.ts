@@ -50,7 +50,7 @@ describe('discoverProviders — env-var scan', () => {
 			source: { kind: 'env', envName: 'OPENCODE_GO_API_KEY' },
 			baseUrl: 'https://opencode.ai/zen/go/v1',
 		})
-		expect(findDetected(go, 'zen')?.source).toEqual({ kind: 'public' })
+		expect(findDetected(go, 'zen')).toBeNull()
 	})
 
 	it('accepts the explicit Zen environment variable when the primary alias is absent', async () => {
@@ -93,15 +93,13 @@ describe('discoverProviders — env-var scan', () => {
 		}
 	})
 
-	it('offers public Zen when no env + no secrets + no probes + no keychain', async () => {
+	it('offers nothing when no env + no secrets + no probes + no keychain', async () => {
 		const list = await discoverProviders({
 			...HERMETIC,
 			env: {},
 			home: tmpHome(),
 		})
-		expect(list.map((provider) => provider.entry.id)).toEqual(['zen'])
-		expect(list[0]?.source).toEqual({ kind: 'public' })
-		expect(list[0]?.apiKey).toBeUndefined()
+		expect(list).toEqual([])
 	})
 
 	it('detects multiple providers in one scan', async () => {

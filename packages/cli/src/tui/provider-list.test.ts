@@ -53,9 +53,10 @@ const CODEX_DEVICE: DetectedProvider = {
 	alternatives: [],
 }
 
-const FREE_ZEN: DetectedProvider = {
+const KEYED_ZEN: DetectedProvider = {
 	entry: PROVIDER_REGISTRY.zen,
-	source: { kind: 'public' },
+	source: { kind: 'env', envName: 'OPENCODE_API_KEY' },
+	apiKey: 'not-a-real-key',
 	alternatives: [],
 }
 
@@ -106,10 +107,10 @@ const reachableIds = (rows: readonly VendorRow[]): string[] => [
 
 describe('the rows a picker draws', () => {
 	it('keeps the detected rows first, in the order discovery produced them', () => {
-		// Discovery sorts anonymous access last, and that order is the screen's
+		// Discovery's order is the screen's order, and that order is the screen's
 		// order. Appending is what keeps it: anything that merged the two groups
 		// would move a row the operator has already learned the position of.
-		const rows = providerListRows([FREE_ZEN, LOCAL_OLLAMA])
+		const rows = providerListRows([KEYED_ZEN, LOCAL_OLLAMA])
 
 		expect(rows.slice(0, 2).map((row) => row.vendor)).toEqual(['zen', 'ollama'])
 		expect(rows.slice(0, 2).every((row) => row.detected.length > 0)).toBe(true)
@@ -155,7 +156,7 @@ describe('the rows a picker draws', () => {
 	})
 
 	it('lists nothing twice when a settable provider was also detected', () => {
-		const rows = providerListRows([FREE_ZEN, LOCAL_OLLAMA])
+		const rows = providerListRows([KEYED_ZEN, LOCAL_OLLAMA])
 		const vendors = rows.map((row) => row.vendor)
 
 		expect(vendors).toHaveLength(new Set(vendors).size)
@@ -166,7 +167,7 @@ describe('the rows a picker draws', () => {
 		// The signed-in-subscription screen asks which session to use. A row that
 		// needs a key first makes that sentence false, and so does a path that
 		// would ask for one.
-		const rows = providerListRows([FREE_ZEN], false)
+		const rows = providerListRows([KEYED_ZEN], false)
 
 		expect(rows.map((row) => row.vendor)).toEqual(['zen'])
 		expect(rows.every((row) => row.paths.every((path) => path.kind === 'detected'))).toBe(true)
@@ -252,31 +253,13 @@ describe('one vendor is one row', () => {
 		expect(rowNeedsChoice(bothWays)).toBe(true)
 	})
 
-	it('offers a key beside the unverified anonymous Zen option', () => {
-		// `zen` declares `requiresApiKey: false`: anonymous selection remains
-		// possible, but inference access is not established by discovery.
-		const rows = providerListRows([FREE_ZEN])
-		const zen = rowOf(rows, 'zen')
+	it('offers no second key beside the Zen key it already has', () => {
+		const zen = rowOf(providerListRows([KEYED_ZEN]), 'zen')
 
 		expect(zen.paths.map((path) => `${path.kind}:${pathProviderId(path)}`)).toEqual([
 			'detected:zen',
-			'credential:zen',
 		])
-		expect(rowNeedsChoice(zen)).toBe(true)
-	})
-
-	it('keeps the credential path when OPENCODE_API_KEY explicitly selects public access', () => {
-		const zen = rowOf(
-			providerListRows([
-				{
-					...FREE_ZEN,
-					source: { kind: 'env', envName: 'OPENCODE_API_KEY' },
-					apiKey: undefined,
-				},
-			]),
-			'zen',
-		)
-		expect(zen.paths.map((path) => path.kind)).toEqual(['detected', 'credential'])
+		expect(rowNeedsChoice(zen)).toBe(false)
 	})
 
 	it('does not offer a key beside the key it already has', () => {
@@ -408,8 +391,8 @@ describe('the ways in a vendor offers', () => {
 })
 
 describe('what a row says is missing', () => {
-	it('names Zen credentialed access without promising anonymous inference', () => {
-		expect(credentialNeed(PROVIDER_REGISTRY.zen)).toBe('OPENCODE_API_KEY for credentialed access')
+	it('names the Zen key as what is missing', () => {
+		expect(credentialNeed(PROVIDER_REGISTRY.zen)).toBe('needs OPENCODE_API_KEY')
 		expect(credentialNeed(PROVIDER_REGISTRY.google)).toBe('needs GEMINI_API_KEY')
 	})
 

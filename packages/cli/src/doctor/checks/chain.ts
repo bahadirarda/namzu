@@ -130,7 +130,6 @@ export async function describeProviderChain(
 	const lines: string[] = []
 	let unusable = 0
 	let primaryUnusable = false
-	let anonymousZen = false
 
 	for (const [index, member] of members.entries()) {
 		const entry = PROVIDER_REGISTRY[member.id]
@@ -145,7 +144,6 @@ export async function describeProviderChain(
 		const needsKey = requiresCredentialForModel(entry, member.model ?? entry.defaultModel)
 		const expired = det?.source.kind === 'gemini-file' && det.source.expired
 		const usable = !expired && (needsKey ? hasApiCredential(entry, det?.apiKey) : Boolean(det))
-		if (entry.id === 'zen' && usable && !hasApiCredential(entry, det?.apiKey)) anonymousZen = true
 		if (!usable) {
 			unusable++
 			if (index === 0) primaryUnusable = true
@@ -217,20 +215,15 @@ export async function describeProviderChain(
 				: 'The primary provider could not be loaded, so no turn can start. Run `namzu` to pick a provider that can.',
 		}
 	}
-	if (unusable > 0 || unreadable.length > 0 || disagreements.length > 0 || anonymousZen) {
+	if (unusable > 0 || unreadable.length > 0 || disagreements.length > 0) {
 		return {
-			// Anonymous Zen may be refused at inference time even when its model
-			// catalogue answers. That is unverified, not a failed credential check.
 			status: 'warn',
 			message:
 				unusable > 0
 					? `${unusable} of ${members.length} chain member(s) cannot be used:\n${message}`
-					: anonymousZen
-						? `provider chain configured, with experimental free-model access:\n${message}`
-						: `provider chain usable, with limitations:\n${message}`,
-			remediation: anonymousZen
-				? 'Zen free models are experimental; the gateway may refuse direct Namzu requests. OpenCode installation is recommended for its own client. If a turn is refused, configure OPENCODE_API_KEY or choose another provider.'
-				: unusable > 0
+					: `provider chain usable, with limitations:\n${message}`,
+			remediation:
+				unusable > 0
 					? 'The primary still works, so turns will start. But a fallback with no credential is not a fallback — set its key, or take it out of the chain.'
 					: 'The primary still works. A fallback that declares less than your primary will serve shorter or less capable turns if the chain ever falls over to it.',
 		}

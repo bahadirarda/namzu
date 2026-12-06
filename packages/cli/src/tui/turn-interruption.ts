@@ -5,11 +5,6 @@ import { currentTimeLine } from '../schedule/fire/unattended-note.js'
 import type { AgentEvent } from './agent.js'
 import { REFUSED_TURN_NOTICE } from './model-refusal.js'
 import { terminalDisplayText } from './terminal-display.js'
-import {
-	ZEN_FREE_REFUSED_NEXT,
-	ZEN_FREE_REFUSED_WHAT,
-	isZenFreeTierRefusal,
-} from './zen-free-refusal.js'
 
 export type Interruption = Extract<AgentEvent, { kind: 'error' | 'paused' }>
 
@@ -141,18 +136,11 @@ export function describeTurnInterruption(event: Interruption): string {
 	if (event.kind === 'paused' && event.handoff) return describeHandoff(event)
 	const explained = event.explanation
 	const rawReason = event.kind === 'paused' ? event.reason : event.message
-	const freeRefused = isZenFreeTierRefusal({
-		providerId: event.providerError?.providerId ?? stringOf(event.failure?.details?.providerId),
-		status: event.providerError?.status,
-		detail: event.providerError?.detail ?? rawReason,
-	})
 	const unpriced = unpricedSpendLimit(event)
 	const lead = line(
 		unpriced !== undefined
 			? `Namzu has no price on file for ${unpriced}, so it cannot count spend against the limit.`
-			: freeRefused
-				? ZEN_FREE_REFUSED_WHAT
-				: explained?.message || rawReason,
+			: explained?.message || rawReason,
 	)
 	const id = explained?.id ? ` [${line(explained.id, 120)}]` : ''
 	const rows = [`${event.kind === 'paused' ? 'Reply paused' : 'Error'}${id}: ${lead}`]
@@ -189,7 +177,6 @@ export function describeTurnInterruption(event: Interruption): string {
 		rows.push(
 			'Next: Remove the spend limit and bound the run with a token limit instead, or choose a model Namzu has a price for.',
 		)
-	else if (freeRefused) rows.push(`Next: ${ZEN_FREE_REFUSED_NEXT}`)
 	else if (explained?.hint) rows.push(`Next: ${line(explained.hint, 720)}`)
 	if (event.kind === 'paused') {
 		rows.push(`Checkpoint preserved: ${line(event.checkpointId, 180)}`)

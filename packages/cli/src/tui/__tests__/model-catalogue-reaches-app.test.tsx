@@ -90,7 +90,7 @@ vi.mock('../agent.js', async (importOriginal) => {
 									name: 'Muse Spark 1.3 Contributor Free',
 									contextWindow: 1048576,
 									effortLevels: ['low', 'medium', 'high'],
-									supportsAnonymousAccess: true,
+									limitsPublishedByTheVendor: true,
 								},
 							],
 							omitted: 0,
@@ -165,10 +165,12 @@ it.each([40, 80])(
 		expect(painted()).toContain('Available models')
 		expect(painted()).toContain('Muse Spark 1.3 Contributor Free')
 		expect(painted()).toContain('Context 1M')
-		expect(painted()).not.toContain('supportsAnonymousAccess')
+		expect(painted()).not.toContain('limitsPublishedByTheVendor')
 		expect(painted()).not.toContain('Explored')
 		screen.press('\x0f')
 		// A long JSON key breaks across rows at a narrow width; read it with the breaks removed.
-		await waitUntil(screen, () => painted().replace(/\s+/g, '').includes('supportsAnonymousAccess'))
+		await waitUntil(screen, () =>
+			painted().replace(/\s+/g, '').includes('limitsPublishedByTheVendor'),
+		)
 	},
 )

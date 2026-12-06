@@ -90,7 +90,7 @@ it('keeps provider selection session-local, preserves delegation/fallback prefer
 	}
 })
 
-it('selects an anonymous Zen model before preparing an unavailable saved provider and refuses paid switches without closing the session', async () => {
+it('selects a keyed Zen model before preparing an unavailable saved provider and refuses a provider with no credential without closing the session', async () => {
 	const sessionId = asSessionId(fixtureUuid('desktop-select-before-provider-preparation'))
 	const close = vi.fn(async () => {})
 	const createSession = vi.fn(async (_preferences: Preferences) => ({
@@ -116,7 +116,14 @@ it('selects an anonymous Zen model before preparing an unavailable saved provide
 		{
 			probe: async () => ({
 				preferences: unavailableSaved,
-				detected: [{ entry: PROVIDER_REGISTRY.zen, source: { kind: 'public' }, alternatives: [] }],
+				detected: [
+					{
+						entry: PROVIDER_REGISTRY.zen,
+						apiKey: 'synthetic',
+						source: { kind: 'env', envName: 'OPENCODE_API_KEY' },
+						alternatives: [],
+					},
+				],
 				needsRepickReason: null,
 				credentialGap: { providerId: 'anthropic', reason: 'No saved provider credential.' },
 			}),
@@ -127,7 +134,7 @@ it('selects an anonymous Zen model before preparing an unavailable saved provide
 		},
 	)
 	try {
-		await runtime.selectProvider(sessionId, 'zen', 'space-bunny-free')
+		await runtime.selectProvider(sessionId, 'zen', 'glm-5.3-flash')
 		expect(createSession).not.toHaveBeenCalled()
 		await runtime.gateway.prompt({
 			sessionId,
@@ -140,17 +147,11 @@ it('selects an anonymous Zen model before preparing an unavailable saved provide
 			ask: async () => ({ kind: 'reject' }),
 		})
 		expect(createSession.mock.calls[0]?.[0]).toMatchObject({
-			providers: [{ id: 'zen', model: 'space-bunny-free' }],
+			providers: [{ id: 'zen', model: 'glm-5.3-flash' }],
 		})
-		await expect(runtime.selectProvider(sessionId, 'zen', 'claude-opus-5')).rejects.toThrow(
-			'requires a credential',
-		)
-		await expect(runtime.selectProvider(sessionId, 'zen', 'unknown-paid')).rejects.toThrow(
-			'requires a credential',
-		)
 		expect(close).not.toHaveBeenCalled()
 		expect(await runtime.providerStatus(sessionId)).toMatchObject({
-			selected: { id: 'zen', model: 'space-bunny-free' },
+			selected: { id: 'zen', model: 'glm-5.3-flash' },
 		})
 		await expect(
 			runtime.selectProvider(sessionId, 'anthropic', 'saved-unavailable'),

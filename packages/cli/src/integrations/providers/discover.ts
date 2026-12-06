@@ -1,16 +1,13 @@
 /**
- * Discover usable credential sources, reachable local servers, and public Zen.
+ * Discover usable credential sources and reachable local servers.
  *
  * Claude/Codex device sessions precede Namzu-owned sign-ins and their optional
  * API environment alternatives. Gemini prefers environment API keys, then a
  * Namzu-owned saved key, then its installed CLI Google session. Zen/Go use
  * direct API environment variables, then exact API entries in OpenCode's owner
- * store. Anonymous Zen is offered without a credential or local installation
- * and is ordered last; discovery has not verified inference access.
- *
- * A public source means the documented anonymous option exists. It does not
- * assert model inference access or network reachability. Local servers require a
- * successful bounded probe. Discovery never writes borrowed credentials.
+ * store. Nothing is offered without a credential or a running local server.
+ * Local servers require a successful bounded probe. Discovery never writes
+ * borrowed credentials.
  */
 
 import { EnvCredentialProvider } from '@namzu/sdk'
@@ -56,8 +53,6 @@ import { type WslLookup, noteWslPath, sharedWslHomes } from './wsl-credentials.j
 
 export type DetectionSource =
 	| { readonly kind: 'env'; readonly envName: string }
-	/** Anonymous Zen option; inference access and connectivity are unverified. */
-	| { readonly kind: 'public' }
 	/** A read-only API key owned by OpenCode, kept on its original billing route. */
 	| { readonly kind: 'opencode-file'; readonly path: string }
 	| { readonly kind: 'probe'; readonly url: string }
@@ -336,7 +331,6 @@ export async function discoverProviders(
 		const entry = PROVIDER_REGISTRY[id]
 		const sources: DetectionSource[] = []
 		let apiKey: string | undefined
-		let anonymousSelected = false
 		let oauth: DetectedProvider['oauth']
 		let codex: DetectedProvider['codex']
 		let gemini: DetectedProvider['gemini']
@@ -435,14 +429,6 @@ export async function discoverProviders(
 			// provider, and that the "is this a credential" vocabulary is the
 			// one the host-bash scrub uses rather than a third table beside it.
 			const resolved = await credentials.resolve(envName)
-			if (anonymousSelected) continue
-			if ((id === 'zen' || id === 'zen-go') && resolved?.value.trim() === 'public') {
-				if (sources.length === 0) {
-					anonymousSelected = true
-					sources.push({ kind: 'env', envName })
-				}
-				continue
-			}
 			if (resolved && hasApiCredential(entry, resolved.value)) {
 				if (apiKey === undefined) apiKey = resolved.value
 				sources.push({ kind: 'env', envName })
@@ -503,14 +489,11 @@ export async function discoverProviders(
 		}
 		if (id === 'zen' || id === 'zen-go') {
 			for (const candidate of openCodeCredentials) {
-				if (anonymousSelected) break
 				if (candidate.provider !== id) continue
 				if (apiKey === undefined) apiKey = candidate.apiKey
 				sources.push(candidate.source)
 			}
-			if (id === 'zen' && sources.length === 0) sources.push({ kind: 'public' })
 		}
-		if (id === 'zen-go' && anonymousSelected) continue
 		if (sources.length === 0 && entry.probeUrl && probes.has(id)) {
 			const reachable = await probes.get(id)
 			if (reachable) {
@@ -532,9 +515,8 @@ export async function discoverProviders(
 		}
 	}
 	// With nothing saved the first entry is the default: a sign-in already on this computer, then
-	// an API key, then a local server, then the keyless Zen free models. The sort is stable, so
-	// the registry order still decides between two of the same kind. An explicit public
-	// environment marker retains env provenance but is still anonymous.
+	// an API key, then a local server. The sort is stable, so the registry order still decides
+	// between two of the same kind.
 	const { config } = readEndpointSettings({
 		env,
 		...(opts.home === undefined ? {} : { home: opts.home }),
@@ -546,18 +528,12 @@ export async function discoverProviders(
 	return [...detected, ...custom].sort((left, right) => automaticRank(left) - automaticRank(right))
 }
 
-/** Whether this is the keyless Zen free tier: offered, but nothing the person connected. */
-export function isAnonymousZen(provider: DetectedProvider): boolean {
-	return provider.entry.id === 'zen' && !hasApiCredential(provider.entry, provider.apiKey)
-}
-
 /** How a provider was found, in the order a first open prefers them. */
-export type AutomaticKind = 'sign-in' | 'key' | 'local' | 'free'
+export type AutomaticKind = 'sign-in' | 'key' | 'local'
 
-const AUTOMATIC_ORDER: readonly AutomaticKind[] = ['sign-in', 'key', 'local', 'free']
+const AUTOMATIC_ORDER: readonly AutomaticKind[] = ['sign-in', 'key', 'local']
 
 export function automaticKind(provider: DetectedProvider): AutomaticKind {
-	if (isAnonymousZen(provider)) return 'free'
 	if (signedInSubscriptionProviders([provider]).length > 0) return 'sign-in'
 	if (provider.customEndpoint || provider.source?.kind === 'probe') return 'local'
 	return 'key'
@@ -605,8 +581,6 @@ export function describeAutomaticChoice(choice: {
 			return `Using your ${product} key, found on this computer.`
 		case 'local':
 			return `Using ${product} running on this computer.`
-		case 'free':
-			return "Using Zen's free models (experimental)."
 	}
 }
 

@@ -1,6 +1,5 @@
 import { codexModelLabel } from '../integrations/harness/codex-protocol.js'
-import type { ModelGroup, ModelListing } from '../tui/agent.js'
-import { withKeyNote } from '../tui/model-choices.js'
+import type { ModelListing } from '../tui/agent.js'
 
 /**
  * A GPT display name written "GPT-5.6-Sol" reads "GPT-5.6 Sol".
@@ -24,7 +23,6 @@ export interface DesktopModelRow {
 	/** The source says this model is current; the picker folds the rest under older models. */
 	current?: true
 	/** Zen only; the picker draws a heading where it changes. Absent when no price is published. */
-	group?: ModelGroup
 	/** Tokens the context holds and USD per million tokens, only where the source published them. */
 	contextWindow?: number
 	inputPrice?: number
@@ -79,20 +77,11 @@ export function desktopModelCatalogue(
 			id: model.id,
 			label: modelListLabel(model.name || model.id, model.id).slice(0, 400),
 			...(notes.length ? { note: `(${notes.join(' · ')})` } : {}),
-			...(model.group ? { group: model.group } : {}),
 			...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
 			...(model.inputPrice !== undefined ? { inputPrice: model.inputPrice } : {}),
 			...(model.outputPrice !== undefined ? { outputPrice: model.outputPrice } : {}),
 			...(model.id === defaultModel ? { default: true as const } : {}),
 		})
-	}
-	// The headings say which rows need a key. A list that cannot show both headings (only one
-	// group, or none) keeps the note on those rows so the fact is not lost.
-	if (!models.some((m) => m.group === 'free') || !models.some((m) => m.group === 'key')) {
-		for (const row of models) {
-			if (row.group !== 'key') continue
-			row.note = withKeyNote(row.note)
-		}
 	}
 	const selectedUnavailable = currentModel !== undefined && !seen.has(currentModel)
 	return {

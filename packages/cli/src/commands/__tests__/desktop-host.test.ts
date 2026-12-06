@@ -535,7 +535,8 @@ it('prepares the selected provider on a real fresh ACP slot before its first jou
 				detected: [
 					{
 						entry: PROVIDER_REGISTRY.zen,
-						source: { kind: 'public' },
+						apiKey: 'synthetic',
+						source: { kind: 'env', envName: 'OPENCODE_API_KEY' },
 						alternatives: [],
 					},
 				],
@@ -602,11 +603,11 @@ it('prepares the selected provider on a real fresh ACP slot before its first jou
 			await request('namzu/providers/select', {
 				sessionId,
 				provider: 'zen',
-				model: 'space-bunny-free',
+				model: 'glm-5.3-flash',
 			}),
 		).toMatchObject({ result: { selected: true } })
 		expect(await request('namzu/providers/status', { sessionId })).toMatchObject({
-			result: { selected: { id: 'zen', model: 'space-bunny-free' } },
+			result: { selected: { id: 'zen', model: 'glm-5.3-flash' } },
 		})
 		// No routing block here, so Auto is neither offered nor selectable, and it says why plainly.
 		expect(await request('namzu/providers/status', { sessionId })).not.toHaveProperty('result.auto')
@@ -622,7 +623,7 @@ it('prepares the selected provider on a real fresh ACP slot before its first jou
 			}),
 		).toMatchObject({ result: { stopReason: 'end_turn' } })
 		expect(createSession.mock.calls[0]?.[0]).toMatchObject({
-			providers: [{ id: 'zen', model: 'space-bunny-free' }],
+			providers: [{ id: 'zen', model: 'glm-5.3-flash' }],
 		})
 		const foreignCreated = await request('session/new', { cwd: foreign })
 		const foreignId = (foreignCreated.result as { sessionId: string }).sessionId
@@ -631,7 +632,7 @@ it('prepares the selected provider on a real fresh ACP slot before its first jou
 				await request('namzu/providers/select', {
 					sessionId: id,
 					provider: 'zen',
-					model: 'space-bunny-free',
+					model: 'glm-5.3-flash',
 				}),
 			).toMatchObject({
 				error: {
