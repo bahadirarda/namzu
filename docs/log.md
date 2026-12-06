@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md#a-failed-replys-row): a failed reply's Try again and Details are icon buttons like the other message actions, on one line aligned with the reply; an older failed reply keeps a dimmed Try again icon whose tooltip says only the latest can be tried again. `.changeset/failed-reply-row.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.

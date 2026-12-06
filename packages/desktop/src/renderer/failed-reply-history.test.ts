@@ -52,7 +52,7 @@ it.each([
 	expect(html).toContain(text)
 	expect(html).toContain('<time')
 	expect(html).not.toContain('turn-clock')
-	expect(html.includes('>Try again</button>')).toBe(retry)
+	expect(html.includes('aria-label="Try again"')).toBe(retry)
 })
 
 it('retains the live error when starting a later reply', () => {

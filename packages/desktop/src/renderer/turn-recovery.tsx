@@ -1,9 +1,11 @@
 import { useId, useState } from 'react'
 import type { ChatMessage, DesktopTurnRetry } from '../shared/protocol.js'
 import type { FailureAction, FriendlyFailure } from './friendly-errors.js'
-import { MessageActions } from './message-actions.js'
+import { InfoIcon } from './icons.js'
+import { ActionTip, MessageActions } from './message-actions.js'
 import { MessageTime } from './message.js'
 import { Button } from './ui/button.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './turn-recovery.css'
 
 type OtherAction = Exclude<FailureAction, 'try-again'>
@@ -81,7 +83,7 @@ export function TurnRecovery({
 			(failure.kind === 'connection' || failure.kind === 'timeout') &&
 			failure.actions.includes('try-again'),
 	)
-	const retryText = networkFailure ? 'Try again' : 'Retry'
+	const retryText = networkFailure || retrySavedMessage ? 'Try again' : 'Retry'
 	const retryLabel = model ? `${retryText} with ${model}` : retryText
 	return (
 		<div className="turn-recovery" role={failures.length ? 'alert' : undefined} aria-live="polite">
@@ -112,12 +114,12 @@ export function TurnRecovery({
 						</span>
 					) : undefined
 				}
-				onRetry={canRetry || retrySavedMessage ? onRetry : undefined}
-				retryText={retrySavedMessage && actions.includes('try-again') ? 'Try again' : undefined}
+				onRetry={
+					canRetry || (retrySavedMessage && actions.includes('try-again')) ? onRetry : undefined
+				}
 				retryUnavailable={retrySavedMessage ? retryUnavailable : undefined}
 				retryLabel={retryLabel}
-				showRetryLabel={networkFailure}
-				retryTooltip={retryLabel}
+				retryTooltip={<ActionTip title={retryLabel} description="Ask the same thing again." />}
 				retryDisabled={disabled}
 				after={
 					<>
@@ -133,16 +135,26 @@ export function TurnRecovery({
 							</Button>
 						))}
 						{details.length > 0 && (
-							<Button
-								size="xs"
-								variant="ghost-muted"
-								className="message-actions-text"
-								aria-expanded={open}
-								aria-controls={detailsId}
-								onClick={() => setOpen((value) => !value)}
-							>
-								Details
-							</Button>
+							<Tooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											size="icon-xs"
+											variant="ghost-muted"
+											className="message-details-button size-6"
+											aria-label="Details"
+											aria-expanded={open}
+											aria-controls={detailsId}
+											onClick={() => setOpen((value) => !value)}
+										/>
+									}
+								>
+									<InfoIcon aria-hidden="true" />
+								</TooltipTrigger>
+								<TooltipPopup>
+									<ActionTip title="Details" description="Show what went wrong." />
+								</TooltipPopup>
+							</Tooltip>
 						)}
 					</>
 				}

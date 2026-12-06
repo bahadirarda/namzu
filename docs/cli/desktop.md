@@ -6470,3 +6470,7 @@ Each file stands on its own. When you pick, drop or paste several files, the one
 | All drafts and queued messages held in memory | 96 MB |
 
 A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.
+
+### A failed reply's row
+
+Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Try again, Copy and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.

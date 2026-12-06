@@ -30,7 +30,7 @@ test('a failed reply stays in place after a later answer, reopening and restarti
 			})
 			const error = firstTurn.locator('.turn-recovery')
 			await expect(error.locator('.turn-recovery-text')).toHaveText(errorText)
-			await expect(error.getByRole('button', { name: 'Try again', exact: true })).toBeDisabled()
+			await expect(error.getByRole('button', { name: 'Try again', exact: true })).toHaveAttribute('aria-disabled', 'true')
 			await expect(error.locator('time')).toHaveCount(1)
 			await expect(world.page.locator('.turn-clock')).toHaveCount(0)
 			await expect(world.page.locator('[data-transcript-live]')).toHaveCount(0)
