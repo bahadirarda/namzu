@@ -99,6 +99,7 @@ import { OVERLAY_SIZE, overlayBitmap } from './attention-overlay.js'
 import { AttentionSignals } from './attention-signals.js'
 import { BringBack } from './bring-back.js'
 import { AGENT_PERSISTENT_PARTITION, BrowserPaneHost, partitionOf } from './browser-pane.js'
+import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.js'
 import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
 import { ClipboardTextWriter } from './clipboard-text.js'
@@ -816,7 +817,10 @@ const command: RuntimeCommand = {
 	...hostCommand,
 	transformEnv: (env) =>
 		withDocumentRuntime(
-			withPackedNativeHelper(toolchain.env(env), process.resourcesPath),
+			withPackedCuaDriver(
+				withPackedNativeHelper(toolchain.env(env), process.resourcesPath),
+				process.resourcesPath,
+			),
 			process.resourcesPath,
 			process.platform,
 			process.arch,
@@ -2669,6 +2673,13 @@ function register(): void {
 	handle('engineUpdates', () => engineUpdates.state())
 	handle('documentRuntimeStatus', (request?: DocumentRuntimeRequest) =>
 		request?.recheck === true ? documentRuntime.recheck() : documentRuntime.status(),
+	)
+	handle('bundledProgramsStatus', () =>
+		bundledProgramsStatus({
+			resourcesPath: process.resourcesPath,
+			platform: process.platform,
+			packaged: app.isPackaged,
+		}),
 	)
 	handle('checkEngineUpdates', () => {
 		// "Check for updates" on the page reads the engine feed too, not only the long interval.

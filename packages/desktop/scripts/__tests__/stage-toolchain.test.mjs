@@ -79,6 +79,7 @@ test('stageToolchain unpacks a pinned npm and MinGit, checks hashes, and writes 
 		'npm/package/man/x.1': 'man',
 		'npm/package/node_modules/semver/package.json': '{}',
 		'git/cmd/git.exe': 'exe',
+		'git/usr/bin/sh.exe': 'sh',
 		'git/LICENSE.txt': 'gpl',
 	})
 	const tgz = join(work, 'npm.tgz')
@@ -108,6 +109,21 @@ test('stageToolchain unpacks a pinned npm and MinGit, checks hashes, and writes 
 	)
 })
 
+test('a MinGit without a shell is refused: the command tool would have nothing to run lines in', async () => {
+	const work = scratch()
+	put(join(work, 'src'), { 'npm/package/package.json': '{}', 'npm/package/bin/npm-cli.js': '', 'npm/package/bin/npx-cli.js': '', 'git/cmd/git.exe': 'exe' })
+	const tgz = join(work, 'npm.tgz')
+	execFileSync('tar', ['-czf', tgz, '-C', join(work, 'src/npm'), 'package'])
+	const zip = join(work, 'mingit.zip')
+	execFileSync('python3', ['-I', '-c', 'import shutil,sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2])', zip.replace(/\.zip$/, ''), join(work, 'src/git')])
+	const out = join(work, 'out')
+	mkdirSync(out)
+	await assert.rejects(
+		stageToolchain(out, { platform: 'win32', arch: 'x64' }, { npm: { ...NPM, sha256: sha(tgz) }, git: { ...MINGIT.x64, sha256: sha(zip) }, npmArchive: tgz, gitArchive: zip }),
+		/no usr\/bin\/sh\.exe/,
+	)
+})
+
 test('a Linux staging has no git folder', async () => {
 	const work = scratch()
 	put(join(work, 'src'), { 'package/package.json': '{}', 'package/bin/npm-cli.js': '', 'package/bin/npx-cli.js': '' })
@@ -127,14 +143,15 @@ test('the packed-app check names what a toolchain lacks', () => {
 	const missing = checkToolchain(resources, 'win32').join('\n')
 	assert.match(missing, /toolchain\/bin\/npm\.cmd is not packed/)
 	assert.match(missing, /toolchain\/git\/cmd\/git\.exe is not packed/)
+	assert.match(missing, /toolchain\/git\/usr\/bin\/sh\.exe is not packed/)
 	assert.ok(toolchainFiles('linux').every((file) => !file.startsWith('git/')))
 })
 
 test('the packed smoke runs node, npm, npx and git through the shims', () => {
 	const root = scratch()
-	put(root, { 'npm/package.json': '{"version":"11.21.3"}', 'git/cmd/git.exe': '' })
+	put(root, { 'npm/package.json': '{"version":"11.21.3"}', 'git/cmd/git.exe': '', 'git/usr/bin/sh.exe': '' })
 	const win = toolchainCommands(root, 'win32')
-	assert.deepEqual(win.map((c) => c.name), ['node', 'npm', 'npx', 'git'])
+	assert.deepEqual(win.map((c) => c.name), ['node', 'npm', 'npx', 'git', 'sh'])
 	assert.ok(win[0].path.endsWith('node.cmd'))
 	assert.ok(win[1].expect.test('11.21.3') && !win[1].expect.test('11.21.30'))
 	assert.ok(win[3].direct)

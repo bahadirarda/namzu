@@ -1,5 +1,13 @@
 # Changelog
 
+## 79.4.0
+
+### Minor Changes
+
+- e8d308d: `read` renders a PDF's pages as pictures with the document Python (pypdfium2) when no `pdftoppm` is on PATH, so page pictures and scanned PDFs work on a computer with no poppler installed. `pdftoppm` is still used first when it is there, so `read` behaves exactly as before wherever poppler exists. Without poppler and without the document runtime the answer is the text layer plus one sentence that now also says page pictures need the Python that comes with the Namzu desktop app.
+- 6da672c: New `provisionTool(pin, options)`, `ensureGit(options)`, `readProvisionStatus(name)`, `MINGIT_PINS` and `ToolchainUnavailableError`: fetch a pinned program into `<NAMZU_HOME>/toolchain/<name>/<version>` with a SHA-256 check, resume, a swap-in unpack and a lock shared across processes. On Windows, `GitWorktreeDriver` now fetches the pinned MinGit the first time it needs git and the PC has none (it puts it on the process's PATH only). Nothing changes where git is already on PATH, and nothing is fetched on macOS or Linux.
+- d9124b6: On Windows the `bash` tool now also runs lines in the `usr\bin\sh.exe` of a Git that has no `bash.exe` (MinGit, the portable Git Namzu Desktop carries), and finds `bash.exe` under `usr\bin` too. Before, a PC with only that Git fell back to cmd.exe with an approval per line. New export `findGitSh(probe)`; `findCommandShell` returns `{ dialect: 'sh', source: 'sh', windows: true }` for it, so permission rules read the line as POSIX sh, not bash. Nothing to change for a caller: a machine with Git for Windows still gets its `bin\bash.exe` first.
+
 ## 79.3.0
 
 ### Minor Changes

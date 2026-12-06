@@ -37,7 +37,8 @@ import {
 import { isIP } from 'node:net'
 import { dirname, join } from 'node:path'
 
-import { checkedAddresses, proxyConfigured } from '@namzu/sdk'
+import { checkedAddresses, ensureGit, proxyConfigured } from '@namzu/sdk'
+import type { ProvisionEvent } from '@namzu/sdk'
 
 import {
 	EXIT_DATAERR,
@@ -583,6 +584,44 @@ export interface CloneResult {
 	readonly submodules: number
 }
 
+/**
+ * On Windows with no git on PATH, Namzu fetches its pinned MinGit once (into `~/.namzu/toolchain/git`) and puts it
+ * on this process's PATH; `env` then takes the new PATH so the run that needs it finds it. One line says what is
+ * happening, with the licence; no question is asked. Elsewhere, and when git is there, nothing happens.
+ */
+export async function useProvisionedGit(
+	env: NodeJS.ProcessEnv,
+	deps: {
+		readonly platform?: NodeJS.Platform
+		readonly ensure?: (options: { onEvent: (event: ProvisionEvent) => void }) => Promise<unknown>
+		readonly notice?: (text: string) => void
+		readonly source?: NodeJS.ProcessEnv
+	} = {},
+): Promise<void> {
+	if ((deps.platform ?? process.platform) !== 'win32') return
+	const notice = deps.notice ?? ((text: string) => void process.stderr.write(`${text}\n`))
+	let told = false
+	const onEvent = (event: ProvisionEvent): void => {
+		if (event.state === 'preparing' && !told) {
+			told = true
+			notice(
+				`Namzu is fetching a portable Git (about 50 MB), once, because this computer has none. ${event.message ?? ''}`.trim(),
+			)
+		}
+	}
+	try {
+		await (deps.ensure ?? ((options) => ensureGit(options)))({ onEvent })
+	} catch (error) {
+		// The run reports "Git is needed"; say why the fetch did not work first.
+		notice(error instanceof Error ? error.message : String(error))
+		return
+	}
+	const source = deps.source ?? process.env
+	const key = (target: NodeJS.ProcessEnv) =>
+		Object.keys(target).find((name) => name.toLowerCase() === 'path') ?? 'PATH'
+	env[key(env)] = source[key(source)] ?? env[key(env)]
+}
+
 class Git {
 	readonly env: NodeJS.ProcessEnv
 	readonly settings: string[]
@@ -603,6 +642,8 @@ class Git {
 		this.runner = options.runner ?? defaultRunner
 	}
 	async run(args: readonly string[], url: string, cwd?: string): Promise<GitRun> {
+		if (this.options.runner === undefined && this.options.env === undefined)
+			await useProvisionedGit(this.env)
 		const run = await this.runner([...this.settings, ...args], {
 			...(cwd !== undefined ? { cwd } : {}),
 			env: this.env,

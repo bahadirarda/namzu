@@ -60,6 +60,12 @@ const EXE_NAME = 'cua-driver.exe'
 export interface ResolveCuaDriverOptions {
 	/** An existing `cua-driver.exe` to use as it is: no download, no hash check. */
 	readonly path?: string
+	/**
+	 * The `cua-driver.exe` an installed Desktop carries (`NAMZU_CUA_DRIVER_BUNDLED`). Used, with no
+	 * download, only when it is the pinned build: its size and SHA-256 are checked like the cache's.
+	 * Any other file there is ignored and the cache and the download decide, as without it.
+	 */
+	readonly bundledPath?: string
 	/** Where the pinned build is kept. Default `<NAMZU_HOME>/computer-use/cua-driver/<version>`. */
 	readonly cacheDir?: string
 	/** Download the pinned build when it is not cached. Default true. */
@@ -82,8 +88,8 @@ export interface ResolveCuaDriverOptions {
 
 export interface ResolvedCuaDriver {
 	readonly path: string
-	/** Where it came from: the caller, the cache, or a download just now. */
-	readonly source: 'configured' | 'cache' | 'download'
+	/** Where it came from: the caller, the app's own copy, the cache, or a download just now. */
+	readonly source: 'configured' | 'bundled' | 'cache' | 'download'
 }
 
 export class CuaDriverUnavailableError extends Error {
@@ -135,6 +141,13 @@ export async function resolveCuaDriver(
 		throw new CuaDriverUnavailableError(
 			`cua-driver publishes no Windows build for the ${arch} architecture.`,
 		)
+	}
+	if (
+		options.bundledPath !== undefined &&
+		options.bundledPath !== '' &&
+		(await isPinnedExecutable(options.bundledPath, asset.exeSize, asset.exeSha256))
+	) {
+		return { path: options.bundledPath, source: 'bundled' }
 	}
 	const dir = options.cacheDir ?? defaultCuaDriverCacheDir(options.env)
 	const exe = join(dir, EXE_NAME)

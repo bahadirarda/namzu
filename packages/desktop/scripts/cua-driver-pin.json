@@ -1,0 +1,21 @@
+{
+  "version": "0.73.1",
+  "tag": "cua-driver-rs-v0.73.1",
+  "baseUrl": "https://github.com/trycua/cua/releases/download",
+  "win32": {
+    "x64": {
+      "archive": "cua-driver-rs-0.73.1-windows-x86_64-binary.zip",
+      "archiveSize": 33173717,
+      "archiveSha256": "7a8ce0f05b86f4af8d5e13daa266acd7da3f7a926c88541187fe8937e1428ad9",
+      "exeSize": 33963848,
+      "exeSha256": "944c37c04f9d82628e5bf95f1a555e8ed0ae97c6448bee218f21427080d75aba"
+    },
+    "arm64": {
+      "archive": "cua-driver-rs-0.73.1-windows-arm64-binary.zip",
+      "archiveSize": 30916383,
+      "archiveSha256": "4e808b230086d2bf74c6efb5abadf24b4d770ae8f477a774547ecd09f3c5af33",
+      "exeSize": 29089104,
+      "exeSha256": "fba3581973aba9a0b74799168c4e9a1648b05dd1390178d2453b8d06f7707761"
+    }
+  }
+}

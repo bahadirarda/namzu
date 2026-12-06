@@ -43,6 +43,9 @@ extraResources:
   # The app tells the engine its path in NAMZU_NATIVE_HELPER.
   - from: extra/native
     to: native
+  # cua-driver.exe, the pinned computer use driver (stage-cua-driver.mjs), so computer use needs no download.
+  - from: extra/computer-use
+    to: computer-use
   # The Pal computer image archive and manifest. The archive is already compressed.
   - from: extra/pal-computer
     to: pal-computer

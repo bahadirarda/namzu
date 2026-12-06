@@ -32,6 +32,7 @@ import type {
 	Request,
 	Route,
 } from 'playwright-core'
+import { installPlaywrightChromium } from './chromium-install.js'
 import {
 	type BrowserHumanClassifierOptions,
 	type BrowserPageSignals,
@@ -140,6 +141,11 @@ export interface PlaywrightBrowserHostOptions {
 	readonly snapshotMaxChars?: number
 	/** A browser binary to launch instead of the plan's. */
 	readonly executablePath?: string
+	/**
+	 * Download Playwright's Chromium by itself the first time it is needed and absent (no Chrome or Edge
+	 * on the machine). Default true; `NAMZU_BROWSER_AUTO_INSTALL=off` or `false` here turns it off.
+	 */
+	readonly autoInstallChromium?: boolean
 	/** More sign-in addresses for the classifier. */
 	readonly signInAddresses?: BrowserHumanClassifierOptions['signInAddresses']
 	/** What makes a page a sign-in page: `page` (default) or `address`. See {@link BrowserHumanClassifierOptions.signInDetection}. */
@@ -515,6 +521,12 @@ export class PlaywrightBrowserHost implements BrowserHost {
 		if (plan.engine === 'local') {
 			return new LocalProvider(services, {
 				plan,
+				...(this.options.autoInstallChromium === false ||
+				/^(off|0|false|no)$/i.test(
+					(this.options.env ?? process.env).NAMZU_BROWSER_AUTO_INSTALL ?? '',
+				)
+					? {}
+					: { installChromium: installPlaywrightChromium }),
 				...(this.options.executablePath ? { executablePath: this.options.executablePath } : {}),
 			})
 		}

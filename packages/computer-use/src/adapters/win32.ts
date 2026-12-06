@@ -211,6 +211,9 @@ export class Win32Adapter {
 			const resolveOptions: ResolveCuaDriverOptions = {
 				env,
 				...(cuaDriverPath !== undefined ? { path: cuaDriverPath } : {}),
+				...(env.NAMZU_CUA_DRIVER_BUNDLED?.trim()
+					? { bundledPath: env.NAMZU_CUA_DRIVER_BUNDLED.trim() }
+					: {}),
 				...(options.cacheDir !== undefined ? { cacheDir: options.cacheDir } : {}),
 				...(options.download !== undefined ? { download: options.download } : {}),
 				...(options.onNotice ? { onDownload: options.onNotice } : {}),

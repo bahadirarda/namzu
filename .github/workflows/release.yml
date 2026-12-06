@@ -189,6 +189,12 @@ jobs:
         if: steps.revalidation.outputs.skip != 'true'
         run: node .github/scripts/check-project-references.mjs
 
+      - name: Toolchain pins are complete and agree
+        if: steps.revalidation.outputs.skip != 'true'
+        run: |
+          node --test scripts/__tests__/check-toolchain-pins.test.mjs
+          node .github/scripts/check-toolchain-pins.mjs
+
       # This path runs every package's tests in the `Test` step above, so the
       # check is trivially true here; it is mirrored so the two paths name the
       # same gates.

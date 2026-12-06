@@ -1,5 +1,22 @@
 # @namzu/cli
 
+## 66.12.0
+
+### Minor Changes
+
+- 6da672c: On a Windows PC with no git, `namzu plugins add` (any git address) and managed worktrees fetch a portable Git once into `~/.namzu/toolchain/git`, with one line saying so, instead of failing with "Git is needed". Nothing changes where git is installed. The one-time download is about 50 MB from GitHub's Git for Windows release, checked against a pinned SHA-256.
+
+### Patch Changes
+
+- Updated dependencies [6da672c]
+- Updated dependencies [f72dc4e]
+- Updated dependencies [e8d308d]
+- Updated dependencies [6da672c]
+- Updated dependencies [d9124b6]
+  - @namzu/browser@3.5.0
+  - @namzu/computer-use@4.12.0
+  - @namzu/sdk@79.4.0
+
 ## 66.11.1
 
 ### Patch Changes

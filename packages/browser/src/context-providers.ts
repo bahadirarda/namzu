@@ -1,4 +1,5 @@
 import type { BrowserContext } from 'playwright-core'
+import type { ChromiumInstaller } from './chromium-install.js'
 import type { LocalBrowserPlan, WindowsCdpBrowserPlan } from './detect.js'
 import { BrowserUnavailableError, ProfileBusyError } from './errors.js'
 import {
@@ -64,7 +65,20 @@ export interface ProviderHost {
 export interface LocalProviderOptions {
 	readonly plan: LocalBrowserPlan
 	readonly executablePath?: string
+	/**
+	 * Fetches Playwright's Chromium when the plan needs it and it is not there. Absent: the launch error says
+	 * how to install it, as before.
+	 */
+	readonly installChromium?: ChromiumInstaller
+	/** For tests: starts the browser in place of Playwright's. */
+	readonly launch?: (
+		userDataDir: string,
+		options: Record<string, unknown>,
+	) => Promise<BrowserContext>
 }
+
+const MISSING_EXECUTABLE =
+	/Executable doesn't exist|executable doesn't exist|browserType\.launch.*not found/i
 
 export function firstLine(error: unknown): string {
 	const text = error instanceof Error ? error.message : String(error)
@@ -88,34 +102,60 @@ export class LocalProvider implements BrowserContextProvider {
 		const lease = new BrowserLeaseStore(home).acquire(this.host.profile, this.host.sessionId, {
 			exclusive: true,
 		})
-		let context: BrowserContext
-		try {
+		const launchOptions = {
+			headless: plan.headless,
+			...(plan.channel ? { channel: plan.channel } : {}),
+			...(this.options.executablePath ? { executablePath: this.options.executablePath } : {}),
+			acceptDownloads: false,
+			// The terminal owns Ctrl-C; the browser closes with the host.
+			handleSIGINT: false,
+			...(plan.headless ? {} : { viewport: null }),
+			timeout: 60_000,
+		}
+		const launch = async (): Promise<BrowserContext> => {
+			if (this.options.launch) return this.options.launch(descriptor.userDataDir, launchOptions)
 			// Loaded here, on the first browser launch: playwright-core is several
 			// megabytes of source that a session which never opens a browser must
 			// not compile at startup.
 			const { chromium } = await import('playwright-core')
-			context = await chromium.launchPersistentContext(descriptor.userDataDir, {
-				headless: plan.headless,
-				...(plan.channel ? { channel: plan.channel } : {}),
-				...(this.options.executablePath ? { executablePath: this.options.executablePath } : {}),
-				acceptDownloads: false,
-				// The terminal owns Ctrl-C; the browser closes with the host.
-				handleSIGINT: false,
-				...(plan.headless ? {} : { viewport: null }),
-				timeout: 60_000,
-			})
+			return chromium.launchPersistentContext(descriptor.userDataDir, launchOptions)
+		}
+		let context: BrowserContext
+		try {
+			try {
+				context = await launch()
+			} catch (error) {
+				const text = error instanceof Error ? error.message : String(error)
+				// No Chrome, no Edge and no Chromium of Playwright's: fetch it once, tell the person, no question.
+				if (
+					!(
+						plan.browser === 'chromium' &&
+						this.options.installChromium &&
+						MISSING_EXECUTABLE.test(text)
+					)
+				)
+					throw error
+				this.host.note(
+					'This computer has no Chrome or Edge, so Namzu is downloading its own browser (about 150 MB), once. The browser tools wait for it.',
+				)
+				const installed = await this.options.installChromium()
+				if (!installed.ok) {
+					throw new BrowserUnavailableError(
+						`Namzu could not download its browser. ${installed.message ?? ''} Run \`namzu browser install\` to try again.`.trim(),
+					)
+				}
+				context = await launch()
+			}
 		} catch (error) {
 			lease.release()
-			throw this.launchError(plan, error)
+			throw error instanceof BrowserUnavailableError ? error : this.launchError(plan, error)
 		}
 		return { context, policy: 'route', lease }
 	}
 
 	private launchError(plan: LocalBrowserPlan, error: unknown): Error {
 		const text = error instanceof Error ? error.message : String(error)
-		if (
-			/Executable doesn't exist|executable doesn't exist|browserType\.launch.*not found/i.test(text)
-		) {
+		if (MISSING_EXECUTABLE.test(text)) {
 			const which =
 				plan.browser !== 'chromium'
 					? `The installed ${plan.browser === 'chrome' ? 'Google Chrome' : 'Microsoft Edge'} was not found where it should be.`
