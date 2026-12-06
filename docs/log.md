@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Computer use settings](cli/computer-use-settings.md#the-signal-when-there-is-no-desktop-app): a terminal run with no Desktop app says it is using the computer through a start notification, a terminal title suffix, and a bell with one notice when held for the person; on Windows the CLI uses the native helper by default from a pinned, signed download (PowerShell only as the fallback). `.changeset/computer-signal-cli.md`.
 - **Update** [Desktop](cli/desktop.md): a message sent into a running reply now sits above the answer that follows it. The transcript places the bubble when a new assistant message starts after the send, instead of waiting for a delivery receipt that could arrive after the reply and its tool calls; a first text chunk without an id no longer merges into the previous answer.
 - **Update** [Desktop](cli/desktop.md): the sidebar foot and the collapsed rail's foot hold only the Settings gear; a waiting update is a dot on the gear (which then opens Settings ▸ Updates) instead of a separate download button. Plugins stays under Scheduled. `.changeset/desktop-foot-gear-only.md`.
 - **Update** [Desktop](cli/desktop.md): the chat engine picker's "How to install" now shows the same **Install** button as Settings (background install, "Installing…", result or **Try again**) instead of printing commands; the command is only behind **Install another way**. `.changeset/desktop-install-programs-in-app.md`.
