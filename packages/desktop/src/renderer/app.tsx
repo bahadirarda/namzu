@@ -8390,7 +8390,11 @@ export function App({
 							<RenameConversationDialog
 								key={`rename-project:${renamingProject.id}`}
 								heading="Rename project"
-								description="This changes the name Namzu shows. The folder keeps its name. Leave the name empty to show the folder name."
+								description={
+									renamingProject.folderIsNamzus
+										? 'The folder is renamed too. Leave the name empty to show the folder name.'
+										: 'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.'
+								}
 								fieldLabel="Project name"
 								maxLength={80}
 								initialTitle={renamingProject.name}
@@ -8408,6 +8412,8 @@ export function App({
 									setProjects((items) =>
 										items.map((row) => (row.id === renamed.id ? renamed : row)),
 									)
+									if (renamed.folderNote)
+										notify(`${renamed.folderNote} Only the name in Namzu changed.`)
 								}}
 							/>
 						)}

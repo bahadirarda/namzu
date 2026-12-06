@@ -153,6 +153,7 @@ import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
 import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
+import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
 import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
@@ -880,6 +881,8 @@ const storageLayout = (): StorageLayout => ({
 	userData: app.getPath('userData'),
 	namzuHome: namzuHome(),
 })
+/** The folders Namzu made for new projects; only these are renamed with their project. */
+const projectOrigins = new ProjectOriginStore(join(app.getPath('userData'), 'project-origins.json'))
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -969,6 +972,27 @@ const operator = new Operator(
 		autoReconnect: true,
 		newConversationModel: () => settingsStore.get().newConversationModel,
 		projectNames: new ProjectNameStore(join(app.getPath('userData'), 'project-names.json')),
+		// A folder Namzu made is renamed with its project; one the person chose never is.
+		projectFolders: {
+			owns: (path) =>
+				isNamzuFolder(
+					path,
+					canonicalFolder(join(documentsFolder(), 'Namzu')),
+					projectOrigins,
+					(a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b),
+				),
+			home: () => namzuHome(),
+			moved: (from, to) => projectOrigins.move(from, to),
+			saveList: () => saveProjects(),
+			// A test copy can make the folder look held (as it is on Windows by an open file).
+			...(testProfile !== undefined && process.env.NAMZU_E2E_FOLDER_HELD === '1'
+				? {
+						rename: async () => {
+							throw Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' })
+						},
+					}
+				: {}),
+		},
 		viewedConversations,
 		openConversationTabs: () =>
 			new Set(
@@ -2420,7 +2444,16 @@ function register(): void {
 		saveProjects()
 		return project
 	})
-	handle('renameProject', (id: string, name: string) => operator.renameProject(id, name))
+	handle('renameProject', async (id: string, name: string) => {
+		const renamed = await operator.renameProjectAndFolder(id, name)
+		// projects.json holds folder paths; the operator saves it as the folder moves, and again here.
+		try {
+			saveProjects()
+		} catch (error) {
+			diagnostics.record('ipc_failed', { operation: 'renameProject', error })
+		}
+		return renamed
+	})
 	handle('renameConversation', (id: string, title: string) =>
 		operator.renameConversation(id, title),
 	)
@@ -2753,11 +2786,19 @@ function register(): void {
 			}
 			const path = await createNewProject({ documents: documentsFolder(), name: form.name })
 			let project: ProjectView
+			// Recorded before the project connects, so its view already says Namzu made the folder.
+			const origin = canonicalFolder(path)
 			try {
+				projectOrigins.add(origin)
 				project = await folderAccess.created(path)
 				saveProjects()
 			} catch (failure) {
 				// The project never got registered (the host is away, say): do not leave its folder behind.
+				try {
+					projectOrigins.delete(origin)
+				} catch {
+					// A record that cannot be dropped names a folder that is gone; it is never matched again.
+				}
 				await discardNewProject(path)
 				throw failure
 			}

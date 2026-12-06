@@ -123,7 +123,7 @@ flow("a folder the person adds is used as it is and keeps its name on disk", {},
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
 	const rename = w.page.getByRole("dialog", { name: "Rename project" });
-	await expect(rename).toContainText("The folder keeps its name");
+	await expect(rename).toContainText("This folder is yours, so it keeps its name");
 	await shot(w, "rename");
 	await rename.getByLabel("Project name").fill("Notes 2");
 	await rename.getByRole("button", { name: "Save" }).click();

@@ -347,6 +347,10 @@ export interface ProjectView {
 	missing?: true
 	/** The folder held nothing the person made when the project connected: a project to start from scratch. */
 	emptyFolder?: true
+	/** Namzu made this folder, so renaming the project renames it too; a folder the person chose keeps its name. */
+	folderIsNamzus?: true
+	/** Said once, on the answer to a rename: why the folder kept its name. */
+	folderNote?: string
 	/**
 	 * Present only on the answer to a pick or a trust request for a broad folder: it was
 	 * not trusted, and `token` is the one-time proof to send back to `trustProject`.
@@ -1629,8 +1633,12 @@ export interface DesktopApi {
 	 * the trust list. Refused while work is running. Files and conversation journals stay.
 	 */
 	removeProject?(projectId: string): Promise<ProjectRemovalResult>
-	/** Gives a project the name Namzu shows for it; the folder keeps its name. An empty name clears the choice. */
-	renameProject?(projectId: string, name: string): Promise<ProjectView>
+	/**
+	 * Gives a project the name Namzu shows for it. A folder Namzu made is renamed with it
+	 * (`folderRenamed`); a folder the person chose keeps its name, and `folderNote` says why when
+	 * a Namzu folder could not move. An empty name clears the choice.
+	 */
+	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
 	 * project's conversations with it. Resolves null when the picker is cancelled.

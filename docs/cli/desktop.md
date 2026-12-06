@@ -1151,10 +1151,24 @@ folder main just made is removed again, only while it is still empty or holds a 
 create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
 create the new project: *message*".
 
-A project's **…** menu has **Rename project…**: it changes the name Namzu shows (kept in
-`project-names.json` in the profile folder, by folder path; an empty name brings the folder's own name
-back) and never the folder, so rename the folder itself in the file manager and use
-**Locate folder** on the "Folder not found" row (see
+A project's **…** menu has **Rename project…**. The name Namzu shows is kept in `project-names.json` in the
+profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
+(under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
+"New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."
+and the folder is renamed to the sanitised new name, numbered when taken, in one transaction: the project's
+engine is stopped (the line "Namzu is renaming the project. Your conversation is safe." shows meanwhile),
+the folder is renamed, the conversation records under the Namzu home are re-homed to it
+(`rehomeProject`, see [Session log](../sdk/session-log.md)), the project list, names, origin record, saved
+conversations and trust record take the new path, and the project reopens at the new path, trusted (the
+folder's creation was the consent), with the same id, its conversations and its history. If any step fails,
+the steps already taken are undone, the project reopens where it was and the dialog says "Could not rename
+the folder; the name was kept as it was." The folder keeps its name and only the shown name changes, with a
+plain note, when work is running in the project ("The folder keeps its name until work in this project
+finishes.") or something holds the folder (the rename fails with EBUSY, EPERM, EACCES or ENOTEMPTY, an open file or
+terminal on Windows; or the project has git worktrees or a running conversation record): "The folder keeps its name
+because something is using it. Only the name in Namzu changes." A folder the person chose is never renamed:
+the dialog says "This folder is yours, so it keeps its name. Only the name in Namzu changes.", and the
+way to rename it is the file manager plus **Locate folder** on the "Folder not found" row (see
 [A project whose folder is gone](#a-project-whose-folder-is-gone)).
 
 A conversation without a project shows ideas that need no files ("Explain something",
