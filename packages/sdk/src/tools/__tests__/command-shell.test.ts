@@ -425,3 +425,28 @@ describe('scheduled script shells on Windows', () => {
 		expect(Buffer.from(encoded, 'base64').toString('utf16le')).toContain(script)
 	})
 })
+
+describe('Python under a host command', () => {
+	it('is told to write UTF-8, only where the caller has not chosen', async () => {
+		const { withUtf8Python } = await import('../command-shell.js')
+		expect(withUtf8Python({}, 'linux')).toMatchObject({
+			PYTHONIOENCODING: 'utf-8:surrogateescape',
+			PYTHONUTF8: '1',
+		})
+		const own = withUtf8Python({ pythonioencoding: 'latin-1', PYTHONUTF8: '0' }, 'win32')
+		expect(own.pythonioencoding).toBe('latin-1')
+		expect(own.PYTHONIOENCODING).toBeUndefined()
+		expect(own.PYTHONUTF8).toBe('0')
+	})
+
+	it('treats the Windows Store alias as no Python', async () => {
+		const { isStoreStub } = await import('../command-shell.js')
+		expect(isStoreStub('C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\python3.exe')).toBe(
+			true,
+		)
+		expect(isStoreStub('C:\\Users\\a\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe')).toBe(
+			true,
+		)
+		expect(isStoreStub('C:\\Python312\\python.exe')).toBe(false)
+	})
+})
