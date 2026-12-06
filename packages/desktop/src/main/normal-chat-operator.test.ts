@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -81,6 +81,12 @@ it('reads the files of a chat\u2019s own scratch folder, and hides the app\u2019
 	expect(names).not.toContain('.desktop-scratch.json')
 	expect(await owner.readProjectFile(chat.id, 'report.md')).toMatchObject({ kind: 'text' })
 	await expect(owner.readProjectFile(chat.id, '../outside.txt')).rejects.toThrow()
+	// A link inside the folder that points outside it opens nothing and is never offered as a link.
+	const outside = join(userData, 'outside.txt')
+	await writeFile(outside, 'secret\n')
+	await symlink(outside, join(chat.path, 'escape.txt'))
+	await expect(owner.readProjectFile(chat.id, 'escape.txt')).rejects.toThrow()
+	expect(await owner.resolveProjectLinks(chat.id, ['escape.txt'])).toEqual([{ ref: 'escape.txt' }])
 	expect(await owner.resolveProjectLinks(chat.id, ['report.md'])).toEqual([
 		{ ref: 'report.md', path: 'report.md' },
 	])
