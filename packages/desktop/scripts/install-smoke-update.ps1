@@ -60,8 +60,9 @@
 #                   protocol-next feature) than the installed release knows; the staged helper is chosen
 #                   (a newer helper accepts the older protocol), the update succeeds through it, its log
 #                   names protocol=1 via=staged-helper, and no staged folder is left.
-#   helper-broken   the staged helper fails --selftest: the order falls past it (the previous release has
-#                   no helper of its own) to the installer, which updates; no lock is left behind.
+#   helper-broken   the staged helper fails --selftest: the order falls past it to the installed copy's helper
+#                   (checked, then broken too), and with neither answering to the installer, which updates;
+#                   no lock is left behind.
 #   helper-missing  the staged copy carries the helper (its self test answers) and then loses it: the
 #                   installer fallback still updates, which is what the app does without a helper.
 #
@@ -899,12 +900,21 @@ try {
 			Summary ('helper-changed: path staged-helper, helper protocol {0}, total {1} ms' -f $said.current, (Total-Ms))
 		}
 		'helper-broken' {
-			# The staged helper cannot answer --selftest (a file that is not a program). The previous release
-			# has no helper of its own, so the order ends at the installer, which still updates.
+			# The staged helper cannot answer --selftest (a file that is not a program), and neither can the
+			# installed copy's, when it has one: the order ends at the installer, which still updates.
 			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
 			Check-Staged 'after staging'
 			[IO.File]::WriteAllBytes((Packed-Updater), [byte[]](0x4d, 0x5a, 0x00, 0x01, 0x02))
 			Check ($null -eq (Get-HelperProtocol (Packed-Updater))) 'the broken staged helper answered its self test'
+			# The order falls past a broken staged helper to the installed copy's helper when that one answers
+			# (releases since 0.8.44 carry one); the installer is the end of the order only when neither does.
+			$installedHelper = Join-Path $installDir 'resources\updater\namzu-updater.exe'
+			if (Test-Path -LiteralPath $installedHelper) {
+				$choice = Choose-Helper
+				Check ($choice.path -eq 'installed-helper' -or $choice.path -eq 'installer') ('the app chose "' + $choice.path + '" over a broken staged helper, expected the installed helper or the installer')
+				[IO.File]::WriteAllBytes($installedHelper, [byte[]](0x4d, 0x5a, 0x00, 0x01, 0x02))
+				Check ($null -eq (Get-HelperProtocol $installedHelper)) 'the broken installed helper answered its self test'
+			}
 			$choice = Choose-Helper
 			Check ($choice.path -eq 'installer') ('the app chose "' + $choice.path + '", expected the installer')
 			$readyBefore = Count-Event 'engine_ready'
