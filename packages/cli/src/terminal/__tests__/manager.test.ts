@@ -28,6 +28,7 @@ function setup(
 		marked?: (terminalId: string) => Promise<number[]>
 		signalled?: number[]
 		cwd?: string
+		home?: string
 	} = {},
 ) {
 	const { binding, spawned } = fakeBinding()
@@ -38,6 +39,7 @@ function setup(
 		loadPty: async () => binding,
 		emit: (event) => events.push(event),
 		cwd: options.cwd ?? process.cwd(),
+		...(options.home ? { home: options.home } : {}),
 		env: { PATH: '/bin', ELECTRON_RUN_AS_NODE: '1', HOME: '/home/x' },
 		platform: options.platform ?? 'linux',
 		defer: flush.defer,
@@ -142,6 +144,17 @@ describe('creating', () => {
 		const { manager } = setup()
 		const info = await manager.create(request({ cwd: `${process.cwd()}/src` }))
 		expect(info.cwd).toBe(`${process.cwd()}/src`)
+	})
+
+	it('starts in the home folder itself for a conversation without a project, and nowhere below it', async () => {
+		const home = mkdtempSync(join(tmpdir(), 'namzu-term-home-'))
+		mkdirSync(join(home, 'docs'))
+		const { manager } = setup({ home })
+		const info = await manager.create(request({ cwd: home }))
+		expect(info.cwd).toBe(home)
+		await expect(manager.create(request({ cwd: join(home, 'docs') }))).rejects.toThrow(
+			/project folder or below/,
+		)
 	})
 
 	it('says what failed when the program cannot start', async () => {
