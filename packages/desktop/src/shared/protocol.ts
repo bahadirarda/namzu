@@ -97,6 +97,11 @@ import type {
 	ArchiveProjectChatsOptions,
 	ArchiveProjectChatsResult,
 } from './project-archive-chats-protocol.js'
+	PickFolderOptions,
+	ProjectFoldersView,
+	SaveProjectInput,
+	SaveProjectResult,
+} from './project-folders-protocol.js'
 import type {
 	PlanApprovalCard,
 	QuestionItem,
@@ -1404,7 +1409,11 @@ export interface DesktopApi {
 		projectId?: string,
 	): Promise<ConfigSettingResult>
 	/** The system folder picker; the chosen folder's path, or null when the person cancels. */
-	pickFolder?(): Promise<string | null>
+	pickFolder?: {
+		/** Several folders at once (the Edit project dialog): the chosen folders, none when the person cancels. */
+		(options: PickFolderOptions & { multiple: true }): Promise<string[]>
+		(options?: PickFolderOptions & { multiple?: false }): Promise<string | null>
+	}
 	/** Which of these folders exist (a folder, not a file), asked with absolute paths only. */
 	existingFolders?(paths: string[]): Promise<string[]>
 	/** The installed skills (names and where they live), for a project or the person's own; null where the engine cannot say. */
@@ -1668,6 +1677,13 @@ export interface DesktopApi {
 	 * a Namzu folder could not move. An empty name clears the choice.
 	 */
 	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
+	/** The folders a project carries: its own, the one listed first, and the others Namzu can read and edit. */
+	projectFolders?(projectId: string): Promise<ProjectFoldersView>
+	/**
+	 * Saves the Edit project dialog in one step: the folders (checked on disk) and the name. A
+	 * part that could not be saved is told in the error or in `note`; nothing is deleted from disk.
+	 */
+	saveProject?(projectId: string, input: SaveProjectInput): Promise<SaveProjectResult>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
 	 * project's conversations with it. Resolves null when the picker is cancelled.

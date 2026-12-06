@@ -143,7 +143,8 @@ import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
-import { openEditProject } from './edit-project-open.js'
+import { EditProjectDialog } from './edit-project-dialog.js'
+import { onOpenEditProject, openEditProject } from './edit-project-open.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
@@ -4938,10 +4939,20 @@ export function App({
 		})
 	}
 	const requestProjectRename = (value: ProjectView, trigger: HTMLElement | null) => {
-		if (context.current.frozen || value.palId || value.isChat || !api.renameProject) return
+		if (context.current.frozen || value.palId || value.isChat || !api.saveProject) return
 		projectRenameTrigger.current = trigger
 		setRenamingProject(value)
 	}
+	// Any part of the window (a row's menu, a hover card) opens Edit project by project id.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the listener only needs the project list as it is now
+	useEffect(
+		() =>
+			onOpenEditProject((projectId) => {
+				const value = projects.find((item) => item.id === projectId)
+				if (value) requestProjectRename(value, null)
+			}),
+		[projects],
+	)
 	const removeProject = async (value: ProjectView) => {
 		if (!api.removeProject) throw new Error('Removing a project is unavailable.')
 		const result = await api.removeProject(value.id)
@@ -8872,33 +8883,25 @@ export function App({
 							/>
 						)}
 						{renamingProject && (
-							<RenameConversationDialog
-								key={`rename-project:${renamingProject.id}`}
-								heading="Rename project"
-								description={
-									renamingProject.folderIsNamzus
-										? 'The folder is renamed too. Leave the name empty to show the folder name.'
-										: 'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.'
-								}
-								fieldLabel="Project name"
-								maxLength={80}
-								initialTitle={renamingProject.name}
+							<EditProjectDialog
+								key={`edit-project:${renamingProject.id}`}
+								project={renamingProject}
+								api={api}
 								onClose={() => setRenamingProject(undefined)}
 								returnFocus={() =>
 									projectRenameTrigger.current?.isConnected
 										? projectRenameTrigger.current
 										: document.querySelector<HTMLElement>('.sidebar-new-conversation')
 								}
-								onSave={async (name) => {
-									if (context.current.frozen)
-										throw new Error('Wait for this conversation to finish moving.')
-									if (!api.renameProject) throw new Error('Renaming a project is unavailable.')
-									const renamed = await api.renameProject(renamingProject.id, name)
-									setProjects((items) =>
-										items.map((row) => (row.id === renamed.id ? renamed : row)),
-									)
-									if (renamed.folderNote)
-										notify(`${renamed.folderNote} Only the name in Namzu changed.`)
+								onSaved={(saved, note) => {
+									setProjects((items) => items.map((row) => (row.id === saved.id ? saved : row)))
+									if (saved.folderNote)
+										notify(`${saved.folderNote} Only the name in Namzu changed.`)
+									if (note) notify(note)
+								}}
+								onRemove={(value) => {
+									setRenamingProject(undefined)
+									requestProjectRemoval(value, projectRenameTrigger.current)
 								}}
 							/>
 						)}
@@ -9152,7 +9155,7 @@ export function App({
 							unread={unreadConversations}
 							open={sideOpen}
 							onRemoveProject={api.removeProject ? requestProjectRemoval : undefined}
-							onRenameProject={api.renameProject ? requestProjectRename : undefined}
+							onRenameProject={api.saveProject ? requestProjectRename : undefined}
 							onEditProject={requestProjectEdit}
 							onPinProject={api.setProjectPinned ? requestProjectPin : undefined}
 							pinnedFolders={pinnedFolders}

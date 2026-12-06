@@ -885,6 +885,8 @@ export class Operator {
 			 * rename changes the shown name only.
 			 */
 			projectFolders?: ProjectFolderMover
+			/** The folders a project carries besides its own; the engine is told them for new conversations. */
+			extraFolders?: (path: string) => string[]
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
 			openConversationTabs?: () => ReadonlySet<string>
@@ -3715,6 +3717,8 @@ export class Operator {
 					view.settingsChanged = changed
 				}
 			}
+			if (view.trusted && !status.pal)
+				await this.sendProjectFolders(client, cwd).catch(() => undefined)
 			if (status.pal) {
 				view.palId = status.pal.id
 				view.name = status.pal.name
@@ -3820,6 +3824,39 @@ export class Operator {
 		if (this.archivingConversations.has(id) || this.pendingConversationRemovals.has(id))
 			throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
 	}
+	/**
+	 * Tells the engine which folders the project carries besides its own. An engine that does not
+	 * know the call keeps working in the project folder alone; a refusal is recorded, never shown,
+	 * because the project itself is fine.
+	 */
+	private async sendProjectFolders(client: RuntimeClient, path: string): Promise<void> {
+		const folders = this.options.extraFolders?.(path) ?? []
+		if (folders.length === 0 && !this.foldersSent.has(path)) return
+		if (!client.supportsProjectFolders()) return
+		try {
+			await client.request('namzu/project/folders', { cwd: path, folders })
+			if (folders.length === 0) this.foldersSent.delete(path)
+			else this.foldersSent.add(path)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/folders', error })
+			throw new ExpectedHostAnswer(
+				'The project saved its folders, but the engine did not take them. Restart Namzu in this project to try again.',
+			)
+		}
+	}
+	private readonly foldersSent = new Set<string>()
+	/** Hands the engine the project's current folders: conversations opened from now on reach them. */
+	async applyProjectFolders(projectId: unknown): Promise<void> {
+		const project = this.project(projectId)
+		if (!project.view.trusted || project.view.palId) return
+		await this.sendProjectFolders(project.client, project.view.path)
+	}
+	/** The folder the project lives in, for the folders list; absent when the project is unknown. */
+	projectRoot(projectId: unknown): string | undefined {
+		if (typeof projectId !== 'string') return undefined
+		const known = this.projects.get(projectId)?.view ?? this.missingProjects.get(projectId)
+		return known && !known.palId && !known.isChat ? known.path : undefined
+	}
 	async trust(id: string): Promise<ProjectView> {
 		const project = this.project(id)
 		await project.client.request('namzu/project/trust', {
@@ -3829,6 +3866,7 @@ export class Operator {
 		project.view.trusted = true
 		project.view.settingsChanged = undefined
 		await this.recordTrustedSettings(project.view.path)
+		await this.sendProjectFolders(project.client, project.view.path).catch(() => undefined)
 		// Every window hears it, the asking one included: a window's last word on a project is its
 		// latest event, and an answer may reach the window before the event that preceded it.
 		this.emit({ kind: 'connection', project: { ...project.view } })

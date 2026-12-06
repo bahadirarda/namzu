@@ -197,6 +197,7 @@ import { createDesktopHostExtensions } from './desktop-host.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
+import { projectFoldersFor } from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
 import { createHeldNames } from './held-names.js'
@@ -1604,7 +1605,10 @@ export function createCliAcpRuntime(
 						: {}),
 					// Every key the configuration sets for a session, through the one function
 					// `exec` reads them with: this host cannot miss one the terminal honours.
-					...sessionOptionsFromConfig(projectCtx.config, { cwd }),
+					...sessionOptionsFromConfig(projectCtx.config, {
+						cwd,
+						additionalDirectories: projectFoldersFor(cwd),
+					}),
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
 					...waitOptionsFromHost(host),
