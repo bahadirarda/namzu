@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop settings](cli/desktop-settings.md#python-for-documents): Settings ▸ Desktop app shows a "Python for documents" row (Ready with version and library count, Checking, or Not working with a plain reason, and Check again); the app points the engine it starts at its own document Python via `NAMZU_PYTHON_RUNTIME`, and local speech looks in the same folder first. `.changeset/desktop-python-for-documents-row.md`.
 - **Update** [Desktop](cli/desktop.md): the sidebar foot and the collapsed rail's foot hold only the Settings gear; a waiting update is a dot on the gear (which then opens Settings ▸ Updates) instead of a separate download button. Plugins stays under Scheduled. `.changeset/desktop-foot-gear-only.md`.
 - **Update** [Desktop](cli/desktop.md): the chat engine picker's "How to install" now shows the same **Install** button as Settings (background install, "Installing…", result or **Try again**) instead of printing commands; the command is only behind **Install another way**. `.changeset/desktop-install-programs-in-app.md`.
 - **Update** [Desktop](cli/desktop.md): a program that is not installed (the two outside engines) gets an **Install** button in Settings ▸ Desktop app that installs it in the background with no terminal, shows "Installing…", the installed version or a plain reason, and **Try again**; the command is only behind **Install another way** ▸ **Show the command**. `.changeset/desktop-install-programs-in-app.md`.

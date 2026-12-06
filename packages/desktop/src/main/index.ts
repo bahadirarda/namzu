@@ -33,6 +33,7 @@ import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/att
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
+import type { DocumentRuntimeRequest } from '../shared/document-runtime-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
 import {
 	readEngineInstallRequest,
@@ -106,6 +107,7 @@ import {
 	observeRendererConsole,
 	watchEventLoop,
 } from './diagnostics.js'
+import { DocumentRuntimeKeeper, withDocumentRuntime } from './document-runtime.js'
 import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
 import {
@@ -787,7 +789,11 @@ const engineDelivery = createEngineDelivery({
 // The host is told which app it serves; the number is the app's own, read at run time.
 const command: RuntimeCommand = {
 	...hostCommand,
-	transformEnv: (env) => withPackedNativeHelper(toolchain.env(env), process.resourcesPath),
+	transformEnv: (env) =>
+		withDocumentRuntime(
+			withPackedNativeHelper(toolchain.env(env), process.resourcesPath),
+			process.resourcesPath,
+		),
 	// Where the engine can read the app's own preferences, for the settings tools. Read only: a
 	// change is asked of the app by notification.
 	extraEnv: {
@@ -2374,6 +2380,9 @@ function register(): void {
 	})
 	handle('engineUpdates', () => engineUpdates.state())
 	handle('checkEngineUpdates', () => engineUpdates.check())
+	handle('documentRuntimeStatus', (request?: DocumentRuntimeRequest) =>
+		request?.recheck === true ? documentRuntime.recheck() : documentRuntime.status(),
+	)
 	handle('claimEngineUpdateAnnouncements', () => engineUpdates.claimAnnouncements())
 	handleWindow('updateEngine', ({ id: windowId }, value: unknown) => {
 		const request = readEngineUpdateRequest(value)
@@ -3861,6 +3870,11 @@ function sendToWindow(windowId: string | undefined, channel: string, payload: un
 		if (!window.isDestroyed()) window.webContents.send(channel, payload)
 }
 const engineFirstCheck = Number(process.env.NAMZU_ENGINE_FIRST_CHECK_MS)
+// The Python the app carries for documents: checked once in the background, never in a turn's way.
+const documentRuntime = new DocumentRuntimeKeeper({
+	resourcesPath: process.resourcesPath,
+	env: process.env,
+})
 const engineUpdates = new EngineUpdates({
 	platform: process.platform,
 	install: {
@@ -4330,6 +4344,7 @@ void app
 		whenFirstScreenDone(() => {
 			palComputerIdle.start()
 			engineUpdates.start()
+			documentRuntime.start()
 			engineDelivery?.start()
 			// Every start that relied on a remembered check now hashes every file.
 			void engineDelivery?.startBackgroundChecks()

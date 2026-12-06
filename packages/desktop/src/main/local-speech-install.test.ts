@@ -232,6 +232,23 @@ it('prefers the interpreter bundled under resources and ignores a directory or a
 	})
 })
 
+it('looks at the document runtime first and keeps the older folder as the fallback', async () => {
+	const resources = directory()
+	await mkdir(join(resources, 'python', 'bin'), { recursive: true })
+	await writeFile(join(resources, 'python', 'bin', 'python3'), 'fixture; never executed')
+	expect(await bundledLocalSpeechPython(resources, 'linux')).toEqual({
+		program: join(resources, 'python', 'bin', 'python3'),
+		args: [],
+	})
+	const runtime = join(resources, 'runtime', 'python', 'python', 'bin')
+	await mkdir(runtime, { recursive: true })
+	await writeFile(join(runtime, 'python3'), 'fixture; never executed')
+	expect(await bundledLocalSpeechPython(resources, 'linux')).toEqual({
+		program: join(runtime, 'python3'),
+		args: [],
+	})
+})
+
 it('asks for the Visual C++ runtime wheel on Windows only, pinned', () => {
 	expect(windowsRuntimeRequirements('win32')).toEqual(['msvc-runtime==14.44.35112'])
 	expect(windowsRuntimeRequirements('linux')).toEqual([])

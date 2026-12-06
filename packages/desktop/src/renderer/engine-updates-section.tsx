@@ -1,6 +1,7 @@
 import { LoaderCircle } from 'lucide-react'
 import { useId, useState } from 'react'
 import type { EngineUpdateId } from '../shared/engine-update-protocol.js'
+import { DocumentRuntimeRow, useDocumentRuntime } from './document-runtime-row.js'
 import { EngineInstallDetails } from './engine-install-details.js'
 import { type ExternalEngine, setupPlatform } from './engine-setup.js'
 import { useSignedOutEngines } from './engine-sign-in.js'
@@ -36,6 +37,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 	const signedOut = useSignedOutEngines()
 	const heading = useId()
 	const [refused, setRefused] = useState<Partial<Record<EngineUpdateId, Refusal>>>({})
+	const documents = useDocumentRuntime(typeof window === 'undefined' ? undefined : window.namzu)
 	const platform = setupPlatform(typeof navigator === 'undefined' ? '' : navigator.userAgent)
 	if (!engines || engines.state.items.length === 0) return null
 	const now = Date.now()
@@ -175,6 +177,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 						</li>
 					)
 				})}
+				{documents && <DocumentRuntimeRow status={documents.status} recheck={documents.recheck} />}
 			</ul>
 		</section>
 	)

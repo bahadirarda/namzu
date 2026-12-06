@@ -454,6 +454,7 @@ const api: DesktopApi = {
 	},
 	engineUpdates: () => invoke('engineUpdates'),
 	checkEngineUpdates: () => invoke('checkEngineUpdates'),
+	documentRuntimeStatus: (request) => invoke('documentRuntimeStatus', request),
 	updateEngine: (request) => invoke('updateEngine', request),
 	installEngine: (request) => invoke('installEngine', request),
 	claimEngineUpdateAnnouncements: () => invoke('claimEngineUpdateAnnouncements'),
