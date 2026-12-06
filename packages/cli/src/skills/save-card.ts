@@ -17,7 +17,7 @@ import {
 /** One place the skill could be saved to. */
 export interface SkillSaveCardTarget {
 	readonly scope: SkillSaveScope
-	/** The `SKILL.md` as the person would type it (`~/…`, `./…`). */
+	/** The full path of the `SKILL.md`. */
 	readonly path: string
 	/** What saving here does to a skill that already has this name; empty when nothing does. */
 	readonly shadows: readonly string[]
@@ -34,7 +34,8 @@ export interface SkillSaveCardPayload {
 	readonly warnings: readonly string[]
 	/** Where the model suggested the skill go; the card marks it and preselects nothing. */
 	readonly suggested: SkillSaveScope
-	readonly targets: readonly [SkillSaveCardTarget, SkillSaveCardTarget]
+	/** User first; the project one only when the conversation has a project of its own. */
+	readonly targets: readonly SkillSaveCardTarget[]
 	/** True when either target would replace, or be hidden by, an existing skill. */
 	readonly shadowsExisting: boolean
 }
@@ -52,7 +53,7 @@ export function skillSaveCardPayload(request: SaveSkillRequest, cwd: string): Sk
 			shadows: planned.collisions.map((collision) => describeCollision(collision, cwd)),
 		}
 	}
-	const targets = [target('user'), target('project')] as const
+	const targets = request.projectAvailable ? [target('user'), target('project')] : [target('user')]
 	return {
 		name: request.draft.name,
 		description: request.draft.description,

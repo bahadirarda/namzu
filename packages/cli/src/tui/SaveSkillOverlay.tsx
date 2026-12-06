@@ -40,6 +40,13 @@ export const SAVE_SKILL_CHOICES: readonly {
 	{ answer: 'cancel', label: 'Cancel' },
 ]
 
+/** The choices for a request: no project choice when the conversation has no project of its own. */
+export function saveSkillChoices(request: SaveSkillRequest): typeof SAVE_SKILL_CHOICES {
+	return request.projectAvailable
+		? SAVE_SKILL_CHOICES
+		: SAVE_SKILL_CHOICES.filter((choice) => choice.answer !== 'project')
+}
+
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 /**
@@ -109,21 +116,39 @@ export function wrapProse(text: string, width: number): { text: string; continue
 	return rows
 }
 
-function targetLines(target: SkillSaveTarget, cwd: string, suggested: boolean): string[] {
-	const head = `${target.scope === 'user' ? 'User   ' : 'Project'}  ${target.displayPath}${suggested ? '  (suggested)' : ''}`
-	return [head, ...target.collisions.map((c) => `         ${describeCollision(c, cwd)}`)]
+function targetLines(
+	target: SkillSaveTarget,
+	cwd: string,
+	suggested: boolean,
+	both: boolean,
+): string[] {
+	const place = both
+		? target.scope === 'user'
+			? 'All projects'
+			: 'This project'
+		: 'Every conversation'
+	const head = `${place}  ${target.displayPath}${suggested ? '  (suggested)' : ''}`
+	return [head, ...target.collisions.map((c) => `  ${describeCollision(c, cwd)}`)]
 }
 
 export function SaveSkillOverlay({ request, cwd, columns, rows, onAnswer }: SaveSkillOverlayProps) {
 	const width = Math.max(20, (columns ?? 80) - 4)
-	const [selected, setSelected] = useState(SAVE_SKILL_CHOICES.length - 1)
+	const choices = saveSkillChoices(request)
+	const [selected, setSelected] = useState(choices.length - 1)
 	const [offset, setOffset] = useState(0)
 
 	const header = [
 		`Save skill "${request.draft.name}"? PROPOSED BY THE MODEL — a skill is read by every later conversation that loads it.`,
 		`Origin ${request.draft.origin}`,
-		...targetLines(request.targets.user, cwd, request.suggested === 'user'),
-		...targetLines(request.targets.project, cwd, request.suggested === 'project'),
+		...targetLines(
+			request.targets.user,
+			cwd,
+			request.suggested === 'user',
+			request.projectAvailable,
+		),
+		...(request.projectAvailable
+			? targetLines(request.targets.project, cwd, request.suggested === 'project', true)
+			: []),
 		...request.warnings.map((w) => `Warning  ${w}`),
 	]
 	// The question and the warnings are prose; the target lines carry paths, which break only when too long.
@@ -146,19 +171,19 @@ export function SaveSkillOverlay({ request, cwd, columns, rows, onAnswer }: Save
 			return
 		}
 		if (key.return) {
-			onAnswer(SAVE_SKILL_CHOICES[selected]?.answer ?? 'cancel')
+			onAnswer(choices[selected]?.answer ?? 'cancel')
 			return
 		}
-		if (input === '1' || input === '2' || input === '3') {
+		if (input >= '1' && Number(input) <= choices.length && input.length === 1) {
 			setSelected(Number(input) - 1)
 			return
 		}
 		if (key.leftArrow || (key.shift && key.tab)) {
-			setSelected((i) => (i + SAVE_SKILL_CHOICES.length - 1) % SAVE_SKILL_CHOICES.length)
+			setSelected((i) => (i + choices.length - 1) % choices.length)
 			return
 		}
 		if (key.rightArrow || key.tab) {
-			setSelected((i) => (i + 1) % SAVE_SKILL_CHOICES.length)
+			setSelected((i) => (i + 1) % choices.length)
 			return
 		}
 		if (key.upArrow) setOffset(Math.max(0, top - 1))
@@ -201,7 +226,7 @@ export function SaveSkillOverlay({ request, cwd, columns, rows, onAnswer }: Save
 				</Text>
 			))}
 			<Box paddingTop={1}>
-				{SAVE_SKILL_CHOICES.map((choice, index) => (
+				{choices.map((choice, index) => (
 					<Box key={choice.answer} marginRight={2}>
 						<Text
 							color={index === selected ? theme.accent.user : theme.text.secondary}
