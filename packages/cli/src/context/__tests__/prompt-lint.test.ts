@@ -60,6 +60,7 @@ const NOT_A_SDK_TOOL = new Set<string>([
 	'ask_user_question',
 	'task_create',
 	'task_update',
+	'todo_write',
 	'search_tools',
 	'save_memory',
 	'search_memory',

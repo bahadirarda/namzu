@@ -73,7 +73,9 @@ const TABLE: readonly (readonly [string, 'all' | readonly string[]])[] = [
 	['KillShell', ['job']],
 	['TaskStop', ['job']],
 	['ToolSearch', ['search_tools']],
-	['TodoWrite', []],
+	// The other common spelling of the checklist tool: matching ignores case and
+	// underscores, so it reaches `todo_write` and a config written that way works.
+	['TodoWrite', ['todo_write']],
 	['Browser*', ['browser', 'browser_act']],
 	['computer_use|browser', ['browser', 'computer_use']],
 	['Bash(git push *)', []],

@@ -65,6 +65,8 @@ const core = [
 	'save_memory',
 	'update_memory',
 	'search_memory',
+	// The checklist is always offered, never behind a search.
+	'todo_write',
 ]
 // Deferred by default: named in the catalogue, loaded through search_tools.
 const deferredByDefault = [
@@ -274,7 +276,7 @@ describe('explicit tool loading reaches the real session and query', () => {
 				]),
 			)
 			expect(names(requests[0])).not.toContain('search_tools')
-			expect(names(requests[0])).toHaveLength(27)
+			expect(names(requests[0])).toHaveLength(28)
 			expect(JSON.stringify(requests[0].messages)).not.toContain('Before using a tool listed under')
 		} finally {
 			await session.close()
@@ -316,7 +318,7 @@ describe('explicit tool loading reaches the real session and query', () => {
 			)
 			expect(names(requests[0])).toContain('monitor')
 			expect(names(requests[0])).not.toContain('search_tools')
-			expect(names(requests[0])).toHaveLength(28)
+			expect(names(requests[0])).toHaveLength(29)
 			expect(JSON.stringify(requests[0].messages)).not.toContain('Before using a tool listed under')
 		} finally {
 			await session.close()
