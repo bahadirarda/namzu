@@ -18,6 +18,7 @@ import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
+import type { NewProjectInput } from '../shared/new-project-form.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
 	BROWSER_PANE_FOCUS_EVENT,
@@ -63,7 +64,7 @@ import {
 import {
 	ADD_PROJECT_LABEL,
 	AddProjectMenu,
-	START_FROM_SCRATCH_LABEL,
+	NEW_PROJECT_LABEL,
 	USE_EXISTING_FOLDER_LABEL,
 } from './add-project-menu.js'
 import {
@@ -229,6 +230,7 @@ import {
 } from './model-replaced-memory.js'
 import { ModelReplacedNotice } from './model-replaced-notice.js'
 import { NavigationRail, ScheduledSidebarRow, SidebarFoot } from './navigation-rail.js'
+import { NewProjectScreen } from './new-project-screen.js'
 import {
 	type NewTabActionId,
 	type NewTabPlacement,
@@ -638,6 +640,8 @@ export function App({
 	const openingRun = useRef(0)
 	const [palOpening, setPalOpening] = useState<PalOpening>()
 	const [palsPage, setPalsPage] = useState(false)
+	// The new-project screen is a page over the main area; the view under it is left as it was.
+	const [newProjectOpen, setNewProjectOpen] = useState(false)
 	const [creatingPal, setCreatingPal] = useState(false)
 	const [editingPal, setEditingPal] = useState<PalView>()
 	const [deletingPal, setDeletingPal] = useState<PalView>()
@@ -3896,42 +3900,62 @@ export function App({
 		},
 		[abandonTabRestore, adoptPicked, api],
 	)
-	const createProject = useCallback(async () => {
-		abandonTabRestore()
-		const generation = ++navigation.current
-		setLoading(true)
-		try {
+	const openNewProject = useCallback(() => setNewProjectOpen(true), [])
+	const closeNewProject = useCallback(() => setNewProjectOpen(false), [])
+	// Any other move (a project, a conversation, a page) leaves the screen behind.
+	useEffect(() => {
+		void [projectId, sessionId, railSection, palsPage]
+		setNewProjectOpen(false)
+	}, [projectId, sessionId, railSection, palsPage])
+	const submitNewProject = useCallback(
+		async (input: NewProjectInput) => {
 			if (!api.createProject)
 				throw newProjectFailure(new Error('Restart the desktop app, then try again.'))
-			let item: ProjectView
+			abandonTabRestore()
+			const generation = ++navigation.current
+			setLoading(true)
 			try {
-				item = await api.createProject()
-			} catch (failure) {
-				throw newProjectFailure(failure)
+				let item: ProjectView
+				try {
+					item = await api.createProject(input)
+				} catch (failure) {
+					throw newProjectFailure(failure)
+				}
+				// A folder that still needs the person's say opens the trust dialog, over the form.
+				if (item.pending) {
+					await adoptPicked(item, generation)
+					return
+				}
+				setNewProjectOpen(false)
+				await landOnProject(item, generation)
+				if (item.alreadyAdded) {
+					notify(`“${item.name}” is already in your projects, so it was opened.`)
+					return
+				}
+				// Nothing else says where a project made from scratch lives.
+				if (!input.folders?.length) {
+					const created = createdProjectNotice(item)
+					notify(created.text, {
+						tone: 'success',
+						tooltip: created.tooltip,
+						timeoutMs: 12_000,
+						action: api.openProjectPath
+							? {
+									label: 'Show in folder',
+									onClick: () =>
+										void act(async () => {
+											await api.openProjectPath?.(item.id, '', 'file-manager')
+										}),
+								}
+							: undefined,
+					})
+				}
+			} finally {
+				if (generation === navigation.current) setLoading(false)
 			}
-			await landOnProject(item, generation)
-			// Nothing else says where a project made from scratch lives.
-			const created = createdProjectNotice(item)
-			notify(created.text, {
-				tone: 'success',
-				tooltip: created.tooltip,
-				timeoutMs: 12_000,
-				action: api.openProjectPath
-					? {
-							label: 'Show in folder',
-							onClick: () =>
-								void act(async () => {
-									await api.openProjectPath?.(item.id, '', 'file-manager')
-								}),
-						}
-					: undefined,
-			})
-		} catch (failure) {
-			if (generation === navigation.current) throw failure
-		} finally {
-			if (generation === navigation.current) setLoading(false)
-		}
-	}, [abandonTabRestore, landOnProject, api, act])
+		},
+		[abandonTabRestore, adoptPicked, landOnProject, api, act],
+	)
 	const leaveProject = async () => {
 		if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
 		abandonTabRestore()
@@ -7483,12 +7507,12 @@ export function App({
 		},
 		{
 			id: 'create-project',
-			label: `Add project: ${START_FROM_SCRATCH_LABEL.toLowerCase()}`,
+			label: `Add project: ${NEW_PROJECT_LABEL.toLowerCase()}`,
 			group: 'Actions',
 			icon: <FolderIcon aria-hidden="true" />,
 			keywords: ['new project', 'folder', 'create'],
 			disabled: loading,
-			onAction: () => void act(createProject),
+			onAction: openNewProject,
 		},
 		{
 			id: 'open-project',
@@ -8507,7 +8531,11 @@ export function App({
 							<RenameConversationDialog
 								key={`rename-project:${renamingProject.id}`}
 								heading="Rename project"
-								description="This changes the name Namzu shows. The folder keeps its name. Leave the name empty to show the folder name."
+								description={
+									renamingProject.folderIsNamzus
+										? 'The folder is renamed too. Leave the name empty to show the folder name.'
+										: 'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.'
+								}
 								fieldLabel="Project name"
 								maxLength={80}
 								initialTitle={renamingProject.name}
@@ -8525,6 +8553,8 @@ export function App({
 									setProjects((items) =>
 										items.map((row) => (row.id === renamed.id ? renamed : row)),
 									)
+									if (renamed.folderNote)
+										notify(`${renamed.folderNote} Only the name in Namzu changed.`)
 								}}
 							/>
 						)}
@@ -8673,7 +8703,7 @@ export function App({
 							onToggleSidebar={toggleSidebar}
 							sidebarExpanded={mobile ? sideOpen : !sideCollapsed}
 							onOpenProject={() => void act(openProject)}
-							onCreateProject={() => void act(createProject)}
+							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							newConversationDisabled={loading}
 							onError={setError}
@@ -8799,7 +8829,7 @@ export function App({
 							opening={loading}
 							onClose={() => setSideOpen(false)}
 							onOpenProject={() => void act(openProject)}
-							onCreateProject={() => void act(createProject)}
+							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
 							onSearch={openCommands}
 							onProject={(id) => void act(() => selectProject(id))}
@@ -8842,13 +8872,15 @@ export function App({
 				data-computer-chat={computerPage ? chatMotion.renderedLayout : undefined}
 				data-chat-minimized={computerPage && floatingChatMinimized}
 				data-page={
-					railSection === 'customize' || railSection === 'scheduled'
-						? railSection
-						: palsPage
-							? 'pals'
-							: computerPage
-								? 'computer'
-								: 'chat'
+					newProjectOpen
+						? 'new-project'
+						: railSection === 'customize' || railSection === 'scheduled'
+							? railSection
+							: palsPage
+								? 'pals'
+								: computerPage
+									? 'computer'
+									: 'chat'
 				}
 			>
 				<WorkspacePageHeader
@@ -9133,6 +9165,13 @@ export function App({
 						}}
 					/>
 				)}
+				{newProjectOpen && (
+					<NewProjectScreen
+						onCreate={submitNewProject}
+						onCancel={closeNewProject}
+						pickFolder={api.pickProjectFolder}
+					/>
+				)}
 				{palsPage && (
 					<PalsPage
 						model={draftPalModel}
@@ -9298,7 +9337,7 @@ export function App({
 						</EmptyHeader>
 						<AddProjectMenu
 							disabled={loading}
-							onCreate={() => void act(createProject)}
+							onCreate={openNewProject}
 							onOpen={() => void act(openProject)}
 							trigger={
 								<Button type="button" className="primary" size="default">
@@ -9735,7 +9774,7 @@ export function App({
 								projects={projects.filter((item) => !item.palId)}
 								onSelectProject={(item) => selectProject(item.id)}
 								onOpenProject={() => void act(openProject)}
-								onCreateProject={() => void act(createProject)}
+								onCreateProject={openNewProject}
 								empty={!pal && !historyPending && thread.messages.length === 0}
 								draft={draft}
 								onOpenReference={openReference}

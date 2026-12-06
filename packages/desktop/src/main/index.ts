@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { rehomeProject } from '@namzu/sdk'
 import {
 	net,
 	BrowserWindow,
@@ -52,6 +54,7 @@ import type {
 	PalComputerInput,
 	PalCreateInput,
 	PermissionResponse,
+	ProjectView,
 	WindowAppearance,
 	WorkspaceAction,
 } from '../shared/protocol.js'
@@ -127,6 +130,7 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
+import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
 import { createNewProject, discardNewProject } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
@@ -150,7 +154,10 @@ import { PalStreamProxy } from './pal-stream-proxy.js'
 import { PendingQueue } from './pending-entries.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
+import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
+import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
+import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
 import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
@@ -879,6 +886,12 @@ const storageLayout = (): StorageLayout => ({
 	userData: app.getPath('userData'),
 	namzuHome: namzuHome(),
 })
+/** The folders Namzu made for new projects; only these are renamed with their project. */
+const projectOrigins = new ProjectOriginStore(join(app.getPath('userData'), 'project-origins.json'))
+const projectNameStore = new ProjectNameStore(join(app.getPath('userData'), 'project-names.json'))
+const projectRenameJournal = new ProjectRenameJournal(
+	join(app.getPath('userData'), 'project-rename-pending.json'),
+)
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -967,7 +980,29 @@ const operator = new Operator(
 	{
 		autoReconnect: true,
 		newConversationModel: () => settingsStore.get().newConversationModel,
-		projectNames: new ProjectNameStore(join(app.getPath('userData'), 'project-names.json')),
+		projectNames: projectNameStore,
+		// A folder Namzu made is renamed with its project; one the person chose never is.
+		projectFolders: {
+			owns: (path) =>
+				isNamzuFolder(
+					path,
+					canonicalFolder(join(documentsFolder(), 'Namzu')),
+					projectOrigins,
+					(a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b),
+				),
+			home: () => namzuHome(),
+			journal: projectRenameJournal,
+			moved: (from, to) => projectOrigins.move(from, to),
+			saveList: () => saveProjects(),
+			// A test copy can make the folder look held (as it is on Windows by an open file).
+			...(testProfile !== undefined && process.env.NAMZU_E2E_FOLDER_HELD === '1'
+				? {
+						rename: async () => {
+							throw Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' })
+						},
+					}
+				: {}),
+		},
 		viewedConversations,
 		openConversationTabs: () =>
 			new Set(
@@ -1009,6 +1044,11 @@ working.pill = new WorkingPill({
 })
 operatorReady = true
 /** Documents as the platform names it; the home folder's Documents when the platform has none. */
+/** The folders each window chose for the new-project form, until its create has run. */
+const newProjectFolders = createNewProjectFolders()
+/** What a new-project form asked for, kept while its folder waits for the trust dialog. */
+const pendingNewProjects = new Map<string, { name: string; brief: string }>()
+
 function documentsFolder(): string {
 	try {
 		return app.getPath('documents')
@@ -2423,7 +2463,16 @@ function register(): void {
 		saveProjects()
 		return project
 	})
-	handle('renameProject', (id: string, name: string) => operator.renameProject(id, name))
+	handle('renameProject', async (id: string, name: string) => {
+		const renamed = await operator.renameProjectAndFolder(id, name)
+		// projects.json holds folder paths; the operator saves it as the folder moves, and again here.
+		try {
+			saveProjects()
+		} catch (error) {
+			diagnostics.record('ipc_failed', { operation: 'renameProject', error })
+		}
+		return renamed
+	})
 	handle('renameConversation', (id: string, title: string) =>
 		operator.renameConversation(id, title),
 	)
@@ -2741,22 +2790,92 @@ function register(): void {
 		saveProjects()
 		return project
 	})
-	handle('createProject', async () => {
-		const path = await createNewProject({ documents: documentsFolder() })
+	handleWindow('pickProjectFolder', async ({ id: windowId, window }, dropped?: unknown) => {
+		if (dropped !== undefined) return newProjectFolders.remember(windowId, dropped)
+		if (!window) return null
+		const picked = await dialog.showOpenDialog(window, {
+			title: 'Add a folder',
+			properties: ['openDirectory'],
+		})
+		if (picked.canceled || !picked.filePaths[0]) return null
+		return newProjectFolders.remember(windowId, picked.filePaths[0])
+	})
+	handleWindow('createProject', async ({ id: windowId }, input: unknown) => {
+		const form = readNewProjectInput(input)
+		const chosen = newProjectFolders.take(windowId, form.folders)
 		try {
-			const project = await folderAccess.created(path)
-			saveProjects()
-			return project
-		} catch (failure) {
-			// The project never got registered (the host is away, say): do not leave its folder behind.
-			await discardNewProject(path)
-			throw failure
+			if (chosen[0]) {
+				// A folder the person chose is used as it is: the pick is the consent, as for any project.
+				const project = await folderAccess.picked(windowId, chosen[0])
+				if (project.pending) {
+					// The name and instructions wait for the person's answer; `trustFolder` applies them.
+					const token = project.broadFolder?.token ?? project.riskySettings?.token
+					if (token) {
+						pendingNewProjects.set(token, { name: form.name, brief: form.brief })
+						if (pendingNewProjects.size > 16)
+							pendingNewProjects.delete(pendingNewProjects.keys().next().value as string)
+					}
+					return project
+				}
+				if (project.alreadyAdded) return project
+				saveProjects()
+				await saveInstructions(project.path)
+				return nameNewProject(project)
+			}
+			const path = await createNewProject({ documents: documentsFolder(), name: form.name })
+			let project: ProjectView
+			// Recorded before the project connects, so its view already says Namzu made the folder.
+			const origin = canonicalFolder(path)
+			try {
+				projectOrigins.add(origin)
+				project = await folderAccess.created(path)
+				saveProjects()
+			} catch (failure) {
+				// The project never got registered (the host is away, say): do not leave its folder behind.
+				try {
+					projectOrigins.delete(origin)
+				} catch {
+					// A record that cannot be dropped names a folder that is gone; it is never matched again.
+				}
+				await discardNewProject(path)
+				throw failure
+			}
+			// Registered now: a failure past this point never removes the folder.
+			await saveInstructions(path)
+			return nameNewProject(project)
+		} finally {
+			newProjectFolders.forget(windowId, chosen)
+		}
+		async function saveInstructions(folder: string): Promise<void> {
+			if (!form.brief) return
+			try {
+				await writeProjectInstructions(folder, form.brief)
+			} catch (failure) {
+				diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
+				throw new ExpectedHostAnswer(
+					'The project was created, but its instructions could not be saved. Add them in the project’s AGENTS.md.',
+				)
+			}
+		}
+		function nameNewProject(project: ProjectView): ProjectView {
+			// What the person typed is what the sidebar shows, even where the folder name was made safe.
+			return project.name === form.name ? project : operator.renameProject(project.id, form.name)
 		}
 	})
 	handleWindow('trustFolder', async ({ id: windowId }, token: string) => {
+		const asked = pendingNewProjects.get(token)
 		const project = await folderAccess.admit(windowId, token)
 		saveProjects()
-		return project
+		if (!asked) return project
+		pendingNewProjects.delete(token)
+		if (asked.brief) {
+			try {
+				await writeProjectInstructions(project.path, asked.brief)
+			} catch (failure) {
+				diagnostics.record('ipc_failed', { operation: 'trustFolder', error: failure })
+			}
+		}
+		return project.name === asked.name ? project : operator.renameProject(project.id, asked.name)
 	})
 	handle('reconnectProject', (id: string) => operator.reconnect(id))
 	handleWindow('restartProject', async ({ window }, id: string) => {
@@ -3131,6 +3250,7 @@ async function createWindow(
 	window.webContents.on('will-attach-webview', (event) => event.preventDefault())
 	const abortTransfers = () => {
 		localSpeechRouting.cancelWindow(windowId)
+		newProjectFolders.closeWindow(windowId)
 		voiceInput.stopWindow(windowId)
 		workspace.abortTransfers(windowId)
 		discardAbortedWindows()
@@ -3841,6 +3961,36 @@ void app
 		const saved = workspace.snapshot().windows
 		const tabs = layoutTabs()
 		for (const layout of saved) launchWindows.add(layout.id)
+		// A rename cut short by a crash is finished before the saved list is read.
+		await recoverProjectRename({
+			journal: projectRenameJournal,
+			exists: (path) =>
+				stat(path).then(
+					() => true,
+					() => false,
+				),
+			rehome: async (from, to) => {
+				const canonicalTo = await realpath(to).catch(() => to)
+				await rehomeProject({ home: namzuHome(), from, to: canonicalTo })
+			},
+			followFolder: (from, to, name) => {
+				projectNameStore.set(from, undefined)
+				projectNameStore.set(to, name)
+				projectOrigins.move(from, to)
+				const file = join(app.getPath('userData'), 'projects.json')
+				try {
+					const list: unknown = JSON.parse(readFileSync(file, 'utf8'))
+					if (Array.isArray(list) && list.includes(from)) {
+						const next = [...new Set(list.map((item) => (item === from ? to : item)))]
+						writeFileSync(`${file}.tmp`, JSON.stringify(next), { mode: 0o600 })
+						renameSync(`${file}.tmp`, file)
+					}
+				} catch (error) {
+					diagnostics.record('project_restore_failed', { error })
+				}
+			},
+			failed: (error) => diagnostics.record('project_restore_failed', { error }),
+		})
 		const storedPaths = readStoredFile({
 			file: join(app.getPath('userData'), 'projects.json'),
 			parse: (text) => parseJsonShape(text, 'array'),

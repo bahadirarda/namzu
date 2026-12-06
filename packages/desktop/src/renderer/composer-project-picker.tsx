@@ -5,7 +5,7 @@ import type { ProjectView } from '../shared/protocol.js'
 import {
 	ADD_PROJECT_LABEL,
 	AddProjectMenu,
-	START_FROM_SCRATCH_LABEL,
+	NEW_PROJECT_LABEL,
 	USE_EXISTING_FOLDER_LABEL,
 } from './add-project-menu.js'
 import { ComposerControl, ComposerControlChevron } from './composer-control.js'
@@ -233,7 +233,7 @@ export function ComposerProjectPicker({
 								onCreateProject()
 							}}
 						>
-							<FolderPlusIcon aria-hidden="true" /> {START_FROM_SCRATCH_LABEL}
+							<FolderPlusIcon aria-hidden="true" /> {NEW_PROJECT_LABEL}
 						</Button>
 					)}
 					<Button

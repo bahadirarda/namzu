@@ -19,7 +19,7 @@ export interface ProjectRowActions {
 	onOpenFolder?: () => void
 	/** Switch the sidebar to its archived conversations, from every project. */
 	onArchived?: () => void
-	/** Change the name Namzu shows for the project; the folder keeps its name. */
+	/** Rename the project; a folder Namzu made is renamed with it, one the person chose keeps its name. */
 	onRename?: () => void
 	onRestart?: () => void
 	/** Leave Namzu; the caller confirms and performs it. */

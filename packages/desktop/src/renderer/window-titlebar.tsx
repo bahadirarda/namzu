@@ -7,7 +7,7 @@ import type {
 	WindowMenuEntry,
 	WindowMenuModel,
 } from '../shared/protocol.js'
-import { START_FROM_SCRATCH_LABEL, USE_EXISTING_FOLDER_LABEL } from './add-project-menu.js'
+import { NEW_PROJECT_LABEL, USE_EXISTING_FOLDER_LABEL } from './add-project-menu.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import {
 	ArrowLeftIcon,
@@ -306,7 +306,7 @@ function ApplicationMenu({
 			</Menu.Item>
 			{onCreateProject && (
 				<Menu.Item className="window-titlebar-item" onClick={() => run(onCreateProject)}>
-					<span>{START_FROM_SCRATCH_LABEL}</span>
+					<span>{NEW_PROJECT_LABEL}</span>
 				</Menu.Item>
 			)}
 			<Menu.Item className="window-titlebar-item" onClick={() => run(onOpenProject)}>

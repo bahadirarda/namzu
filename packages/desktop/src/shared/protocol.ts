@@ -83,6 +83,7 @@ import type {
 	StandingInstructionsView,
 } from './memory-protocol.js'
 import type { ModelMemory, RememberedModel } from './model-memory.js'
+import type { NewProjectInput, ProjectFolderChoice } from './new-project-form.js'
 import type { OutcomeNotice } from './outcome-protocol.js'
 import type {
 	PalCommunicationView,
@@ -348,6 +349,10 @@ export interface ProjectView {
 	missing?: true
 	/** The folder held nothing the person made when the project connected: a project to start from scratch. */
 	emptyFolder?: true
+	/** Namzu made this folder, so renaming the project renames it too; a folder the person chose keeps its name. */
+	folderIsNamzus?: true
+	/** Said once, on the answer to a rename: why the folder kept its name. */
+	folderNote?: string
 	/**
 	 * Present only on the answer to a pick or a trust request for a broad folder: it was
 	 * not trusted, and `token` is the one-time proof to send back to `trustProject`.
@@ -1632,8 +1637,12 @@ export interface DesktopApi {
 	 * the trust list. Refused while work is running. Files and conversation journals stay.
 	 */
 	removeProject?(projectId: string): Promise<ProjectRemovalResult>
-	/** Gives a project the name Namzu shows for it; the folder keeps its name. An empty name clears the choice. */
-	renameProject?(projectId: string, name: string): Promise<ProjectView>
+	/**
+	 * Gives a project the name Namzu shows for it. A folder Namzu made is renamed with it
+	 * (`folderRenamed`); a folder the person chose keeps its name, and `folderNote` says why when
+	 * a Namzu folder could not move. An empty name clears the choice.
+	 */
+	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
 	 * project's conversations with it. Resolves null when the picker is cancelled.
@@ -1642,8 +1651,17 @@ export interface DesktopApi {
 	/** Adds a just-removed folder back (`token` came from the removal); a risky or broad one still asks. */
 	restoreProject?(token: string): Promise<ProjectView>
 	openChat?(): Promise<ProjectView>
-	/** Creates a new project folder in Documents, trusted and open. */
-	createProject?(): Promise<ProjectView>
+	/**
+	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
+	 * `Documents/Namzu` named after the project; with one from `pickProjectFolder`, that folder is
+	 * used as it is. A folder that needs the person's say first comes back pending, as from a pick.
+	 */
+	createProject?(input: NewProjectInput): Promise<ProjectView>
+	/**
+	 * Opens the folder picker for the new-project form, or takes one dropped on it (`dropped` is
+	 * the path the preload read). The answer is the only kind of folder `createProject` accepts.
+	 */
+	pickProjectFolder?(dropped?: File): Promise<ProjectFolderChoice | null>
 	/** Adds a pending picked folder after the in-app trust dialog; `token` came from the pick. */
 	trustFolder?(token: string): Promise<ProjectView>
 	reconnectProject(projectId: string): Promise<ProjectView>

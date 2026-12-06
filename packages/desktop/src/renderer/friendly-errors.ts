@@ -466,6 +466,12 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			text: 'Namzu is restarting its engine. Your conversation is safe.',
 			actions: [],
 		}
+	if (/renaming the project/i.test(message))
+		return {
+			kind: 'lost-connection',
+			text: 'Namzu is renaming the project. Your conversation is safe.',
+			actions: [],
+		}
 	if (
 		/connection (?:to namzu )?closed|not connected|did not answer|stopped responding|reopen (?:this|the) project/i.test(
 			message,
