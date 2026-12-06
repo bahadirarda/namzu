@@ -395,7 +395,7 @@ export function Sidebar({
 					selectRow(id)
 				}}
 			>
-				<div className="sidebar-chrome relative flex h-(--frame-header-height) shrink-0 items-center gap-2 px-3 md:px-0">
+				<div className="sidebar-chrome relative flex shrink-0 items-center gap-2 px-3 md:px-0">
 					<span className="sidebar-wordmark" data-sidebar-wordmark>
 						Namzu
 					</span>

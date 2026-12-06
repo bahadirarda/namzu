@@ -30,7 +30,7 @@ describe('how the entries of a list are drawn', () => {
 					descriptor: { path: 'x', label: 'X' } as never,
 					control: { kind: 'list', itemLabel } as never,
 					value: ['Calendar'],
-					config: { change: () => undefined } as never,
+					config: { change: () => undefined, errors: {} } as never,
 				}),
 			)
 		expect(view('app')).toContain('settings-config-item settings-config-name')

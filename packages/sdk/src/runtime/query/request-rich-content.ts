@@ -8,7 +8,7 @@ import type { Message, MessageAttachment, ToolResultBlock } from '../../types/me
  * the encoded value rather than estimating decoded bytes: request gateways
  * reject the body they receive, not the file the body represents.
  */
-export const DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES = 24 * 1024 * 1024
+export const DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES = 64 * 1024 * 1024
 
 const MAX_REQUEST_RICH_CONTENT_BYTES = Number.MAX_SAFE_INTEGER
 
@@ -33,6 +33,33 @@ export function resolveMaxRequestRichContentBytes(
 		)
 	}
 	return resolved
+}
+
+/** A picture of the person's own that a request left out to stay within its size budget. */
+export interface BudgetOmittedPicture {
+	/** 1-based place among the attachments of the message that carried it. */
+	readonly position: number
+	/** How many attachments that message carried. */
+	readonly of: number
+	/** Decoded size. */
+	readonly bytes: number
+	/** The message's own text, to name which message. */
+	readonly messageText: string
+}
+
+/** The plain sentence a person reads when pictures were left out of a request only for its size. */
+export function describeBudgetOmission(
+	pictures: readonly BudgetOmittedPicture[],
+	budgetBytes: number,
+): string {
+	const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`
+	const which = pictures
+		.slice(0, 6)
+		.map((p) => `picture ${p.position}${p.of > 1 ? ` of ${p.of}` : ''} (${mb(p.bytes)})`)
+		.join(', ')
+	const more = pictures.length > 6 ? ` and ${pictures.length - 6} more` : ''
+	const noun = pictures.length === 1 ? 'A picture was' : `${pictures.length} pictures were`
+	return `${noun} left out of this request because the pictures in this conversation add up to more than the ${mb(budgetBytes)} one request can carry: ${which}${more}. They stay in the conversation; send the ones that matter again in a new message.`
 }
 
 type RichKind = 'image' | 'document'
@@ -191,7 +218,11 @@ function appendMarkers(content: string, occurrences: readonly RichOccurrence[]):
 export function projectRequestRichContent(
 	messages: Message[],
 	maxBytes: number,
-	options: { readonly imagesReadable?: boolean } = {},
+	options: {
+		readonly imagesReadable?: boolean
+		/** Told of each user picture left out only to fit `maxBytes`, so a host can tell the person. */
+		readonly onBudgetOmission?: (picture: BudgetOmittedPicture) => void
+	} = {},
 ): Message[] {
 	const occurrences = collectRichOccurrences(messages, options.imagesReadable ?? true)
 	if (occurrences.length === 0) return messages
@@ -220,6 +251,15 @@ export function projectRequestRichContent(
 			if (occurrence.reason !== 'budget') continue
 			total -= occurrence.bytes
 			omit(occurrence)
+			if (occurrence.source === 'user' && occurrence.kind === 'image' && options.onBudgetOmission) {
+				const message = messages[occurrence.messageIndex]
+				options.onBudgetOmission({
+					position: occurrence.itemIndex + 1,
+					of: message?.role === 'user' ? (message.attachments?.length ?? 0) : 0,
+					bytes: Math.floor((occurrence.bytes * 3) / 4),
+					messageText: message?.role === 'user' ? message.content : '',
+				})
+			}
 		}
 	}
 	if (omitted.size === 0) return messages

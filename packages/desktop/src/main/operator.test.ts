@@ -981,6 +981,7 @@ it('adds the files that can be attached and leaves out the one that cannot', asy
 	expect(files.map((file) => file.name)).toEqual(['a.txt', 'report.pdf', 'old.txt'])
 	expect(files[1]?.mediaType).toBe('application/pdf')
 	expect(() => owner.addAttachments(session.id, [{ name: 'phone.heic', bytes: heic }])).toThrow(
-		'HEIC picture',
+		// The refusal no longer names the format; it says what Namzu reads and what to save as (unsupportedPictureMessage).
+		'is an unsupported file type',
 	)
 })

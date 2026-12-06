@@ -342,6 +342,15 @@ export type AcpSessionUpdate =
 			readonly serverDirected: boolean
 			readonly turnId?: string
 	  }
+	/**
+	 * Pictures were left out of one model request only to fit its size. `text` is a plain
+	 * sentence naming which and why; the conversation still holds them.
+	 */
+	| {
+			readonly kind: 'media_omitted'
+			readonly text: string
+			readonly turnId?: string
+	  }
 	/** The turn is over. Carries the same reason the prompt result will. */
 	| {
 			readonly kind: 'turn_ended'

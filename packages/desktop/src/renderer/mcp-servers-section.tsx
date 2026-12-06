@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { UserMcpServerView } from '../shared/config-lists-protocol.js'
 import type { SignInStatus } from '../shared/sign-in-protocol.js'
@@ -22,45 +23,36 @@ import {
 } from './mcp-servers-model.js'
 import type { McpServerRowView } from './mcp-servers-model.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
+import { SettingsDialog } from './settings-dialog.js'
 import { SHOWN_WHEN_READABLE, isSettingsFileError } from './settings-file-error.js'
 import { Row } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { McpRowActions, McpServersControls } from './use-mcp-servers.js'
 import type { UserMcpServersControls } from './use-user-mcp-servers.js'
 
-/** The form for one server: its name, then a command with arguments or an address. */
-export function ServerForm({
+/** The words of a server dialog: its title and its main button. */
+export function serverDialogCopy(draft: ServerDraft): { title: string; submit: string } {
+	return draft.mode === 'add'
+		? { title: 'Add a tool server', submit: 'Add server' }
+		: { title: `Change ${draft.name}`, submit: 'Save server' }
+}
+
+/** The fields for one server: its name, then a command with arguments or an address. */
+export function ServerFields({
 	draft,
 	file,
-	busy,
-	error,
 	onChange,
-	onSave,
-	onCancel,
+	onPending,
+	missing,
 }: {
 	draft: ServerDraft
 	file: string | undefined
-	busy?: boolean
-	error?: string
 	onChange: (next: ServerDraft) => void
-	onSave: () => void
-	onCancel: () => void
+	onPending: (text: string) => void
+	missing: string | undefined
 }) {
-	const [pending, setPending] = useState('')
-	const missing =
-		draftMissing(draft) ??
-		(draft.kind === 'command' && pending.trim() !== ''
-			? 'Add the argument you typed, or clear the box.'
-			: undefined)
 	return (
-		<form
-			className="mcp-form"
-			aria-label={draft.mode === 'add' ? 'Add a tool server' : `Change ${draft.name}`}
-			onSubmit={(event) => {
-				event.preventDefault()
-				if (!missing) onSave()
-			}}
-		>
+		<div className="mcp-form" aria-label={serverDialogCopy(draft).title}>
 			<label className="mcp-form-field">
 				<span>Name</span>
 				<input
@@ -114,7 +106,8 @@ export function ServerForm({
 							itemLabel="argument"
 							placeholder="-y"
 							items={draft.args}
-							onPending={setPending}
+							inlineAdd
+							onPending={onPending}
 							onChange={(args) => {
 								onChange({ ...draft, args })
 								return undefined
@@ -136,23 +129,61 @@ export function ServerForm({
 				</label>
 			)}
 			<p className="settings-note">{variablesNote(file)}</p>
-			{pending.trim() !== '' && draft.kind === 'command' && (
+			{missing && draft.kind === 'command' && missing.startsWith('Add the argument') && (
 				<p className="settings-note">{missing}</p>
 			)}
-			{error && (
-				<p role="alert" className="settings-error">
-					{error}
-				</p>
-			)}
-			<span className="settings-config-field">
-				<Button variant="outline" size="sm" type="submit" disabled={busy || missing !== undefined}>
-					{draft.mode === 'add' ? 'Add server' : 'Save server'}
-				</Button>
-				<Button variant="ghost-muted" size="sm" onClick={onCancel}>
-					Cancel
-				</Button>
-			</span>
-		</form>
+		</div>
+	)
+}
+
+/** Adding or changing one server, in a dialog: the fields, the refusal, Cancel and the main button. */
+export function ServerDialog({
+	draft,
+	file,
+	busy,
+	error,
+	onChange,
+	onSave,
+	onCancel,
+	returnFocus,
+}: {
+	draft: ServerDraft
+	file: string | undefined
+	busy?: boolean
+	error?: string
+	onChange: (next: ServerDraft) => void
+	onSave: () => void
+	onCancel: () => void
+	returnFocus?: () => HTMLElement | null
+}) {
+	const [pending, setPending] = useState('')
+	const missing =
+		draftMissing(draft) ??
+		(draft.kind === 'command' && pending.trim() !== ''
+			? 'Add the argument you typed, or clear the box.'
+			: undefined)
+	const copy = serverDialogCopy(draft)
+	return (
+		<SettingsDialog
+			name="server"
+			title={copy.title}
+			description="A tool server gives Namzu more tools: a program it starts, or a web address it connects to."
+			submitLabel={copy.submit}
+			busy={busy ?? false}
+			canSubmit={missing === undefined}
+			error={error}
+			onSubmit={onSave}
+			onCancel={onCancel}
+			{...(returnFocus ? { returnFocus } : {})}
+		>
+			<ServerFields
+				draft={draft}
+				file={file}
+				onChange={onChange}
+				onPending={setPending}
+				missing={missing}
+			/>
+		</SettingsDialog>
 	)
 }
 
@@ -373,6 +404,7 @@ export function McpServersRows({
 }) {
 	const [draft, setDraft] = useState<ServerDraft>()
 	const [removing, setRemoving] = useState<string>()
+	const opener = useRef<HTMLButtonElement>(null)
 	const canAdd = Boolean(own)
 	// Customize's "Add custom connector" lands here with the form open.
 	useEffect(() => {
@@ -396,7 +428,7 @@ export function McpServersRows({
 		/>
 	)
 	const form = own && draft && (
-		<ServerForm
+		<ServerDialog
 			draft={draft}
 			file={file}
 			busy={own.busy}
@@ -412,14 +444,20 @@ export function McpServersRows({
 				own.clearError()
 				setDraft(undefined)
 			}}
+			{...(draft.mode === 'add' ? { returnFocus: () => opener.current } : {})}
 		/>
 	)
-	const addButton = own && !draft && (
-		<span className="settings-config-field">
-			<Button variant="outline" size="sm" onClick={() => setDraft(emptyDraft())}>
-				Add server
-			</Button>
-		</span>
+	const addButton = own && (
+		<Button
+			ref={opener}
+			variant="outline"
+			size="sm"
+			disabled={own.busy}
+			onClick={() => setDraft(emptyDraft())}
+		>
+			<Plus aria-hidden="true" />
+			Add server
+		</Button>
 	)
 	const actions = (name: string) => {
 		const held = ownByName.get(name)
@@ -439,10 +477,17 @@ export function McpServersRows({
 		) : null
 	}
 	const ownError = own?.error && !draft ? own.error : undefined
+	const rowAction = addButton || undefined
 	// The row stays when no project is open, and says why it has nothing to show of the project's.
 	if (!servers.supported)
 		return (
-			<Row id="mcpServers" label="Tool servers" description={mcpServersNote(projectName)} stacked>
+			<Row
+				id="mcpServers"
+				label="Tool servers"
+				description={mcpServersNote(projectName)}
+				action={rowAction}
+				stacked
+			>
 				<div className="mcp-servers">
 					<p className="settings-note">{OPEN_A_PROJECT_FOR_SERVERS}</p>
 					{own?.view && own.view.servers.length > 0 && (
@@ -467,8 +512,7 @@ export function McpServersRows({
 						</p>
 					)}
 					{form}
-					{addButton}
-					{own && !draft && <p className="settings-note">{variablesNote(file)}</p>}
+					{own && <p className="settings-note">{variablesNote(file)}</p>}
 					{dialog}
 				</div>
 			</Row>
@@ -479,7 +523,13 @@ export function McpServersRows({
 	const fileBroken = isSettingsFileError(servers.error) || isSettingsFileError(servers.view?.error)
 	const rows = (servers.view?.servers ?? []).map(mcpServerRowView)
 	return (
-		<Row id="mcpServers" label="Tool servers" description={mcpServersNote(projectName)} stacked>
+		<Row
+			id="mcpServers"
+			label="Tool servers"
+			description={mcpServersNote(projectName)}
+			action={rowAction}
+			stacked
+		>
 			<div className="mcp-servers">
 				{servers.loading && !servers.view && (
 					<p className="settings-note">Reading the tool servers…</p>
@@ -563,8 +613,7 @@ export function McpServersRows({
 					</p>
 				)}
 				{form}
-				{addButton}
-				{own && !draft && <p className="settings-note">{variablesNote(file)}</p>}
+				{own && <p className="settings-note">{variablesNote(file)}</p>}
 				{dialog}
 			</div>
 		</Row>

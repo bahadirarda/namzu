@@ -659,7 +659,7 @@
 	transition: box-shadow 150ms var(--motion-ease);
 }
 .settings-nav-search:focus-within {
-	box-shadow: var(--focus-ring);
+	box-shadow: inset 0 0 0 1px var(--field-focus-border);
 }
 .settings-nav-search > svg {
 	width: 16px;
@@ -952,8 +952,8 @@ input.settings-config-number {
 	cursor: default;
 }
 .settings-config-input:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	outline: none;
+	border-color: var(--field-focus-border);
 }
 .settings-config-list {
 	display: flex;

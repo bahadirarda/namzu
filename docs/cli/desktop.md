@@ -1188,7 +1188,7 @@ Every error a person reads goes through one function, `plainError(error, context
 
 Picking a folder that is gone says "That folder no longer exists. Choose another folder." and opens no tab; a folder Namzu cannot read says so with the next step.
 
-Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.zip” is 30 MB. Files can be up to 20 MB. Choose a smaller file.", "You can attach up to 20 files to one message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
+Attachments name the file and the limit in one size style (`shared/format-size.ts`: "12 KB", "1.2 MB", rounded up, never KiB or MiB): "“big.zip” is over the 30 MB limit. Choose a smaller file.", "Maximum of 20 file attachments per message." The same style is used for the voice download and the 4 MB copy limit. A Pal that was created but did not start says "*name* was created, but Namzu couldn’t open it." with **Retry**, **Dismiss** and **Details** (the raw cause), and the first-run welcome that asks for a name is not shown for a Pal that exists.
 
 A model or engine list read that a newer choice overtook is never an error and never leaves the model button on "Not available": the main process waits for the choice to settle and reads again against the current selection (`readCurrent`, `Operator.rereadCurrent`), a read whose connection was replaced runs once more against the new one, and a choice that a later choice replaced answers with what is selected now. The window has no message matching and no retry loop of its own.
 
@@ -1414,6 +1414,24 @@ older app refuse the file. A missing, damaged or hand-edited file never blocks s
 bad entry reads as its default and the next change rewrites the file whole. The typed
 renderer API is `settings()`, `setSettings(patch)`, `desktopInfo()` and `openDataFolder(kind)`.
 
+### Buttons and dialogs in Settings
+
+A button that adds or changes something in Settings never opens a form under itself, and no text box
+stays open in the page. A section's own actions (**Add endpoint** under Providers, **Add server** on the
+Tool servers row) sit at the right of the title on the same line, and wrap under it in a narrow window
+(`SettingsSectionHeader`, `renderer/settings-dialog.tsx`). Pressing one, or **Add key**, **Add a rule**,
+**Add a check**, **Add a site**, an **Add** under a list of entries, or **Edit** on an endpoint or a
+server, opens one dialog (`SettingsDialog`): a title, one plain sentence, the fields, and **Cancel**
+beside the main button. **Esc** and **Cancel** close it, **Enter** in a one-line field saves, focus starts
+on the first field and returns to the button that opened it, and a refusal (a bad address, a key the
+provider rejects) is written inside the dialog above the buttons. Nothing in the page grows or moves
+when it opens.
+
+A long text (custom instructions, the output style, the commit and pull request text, a JSON setting)
+is a row that shows the setting's current text, shortened to one line, or "Not set", with **Edit** at
+the right. **Edit** opens the dialog with the whole text and **Save** and **Cancel** (`TextSummary`);
+**Ctrl+Enter** saves. Emptying the text and saving puts the setting back to its default.
+
 ## Connecting a provider
 
 To connect a local or self-hosted model server, open **Settings → Models →
@@ -1508,10 +1526,13 @@ there (best first: a sign-in, a key, a local server, then the free models), and 
 names the one it stands in for (`selected.replaced`). A restored conversation whose saved model
 sits on a missing service is not sent that model; it opens on what the engine runs. The composer's
 model label is always the model the conversation really uses. Above the conversation one line says
-what happened, for example "Anthropic needs signing in again on this computer, so this conversation
-uses GPT-6.1 Terra.", with **Sign in** and **Switch model** (both open Settings, Models) and a close
+what happened, for example "Switched to GPT-6.1 Terra. Anthropic needs signing in again.", with **Sign in** and
+**Switch model** (both open Settings, Models) and a close
 button; it is not the red "This model is not set up yet" banner and has no Retry setup. The saved
-default is never overwritten, so signing in again restores it. Only the desktop app does this: any
+default is never overwritten, so signing in again restores it. The line is quiet: it shows once per
+app run (and again in a conversation that is itself on the missing service), and closing it hides it
+for good under that service and reason (`renderer/model-replaced-memory.ts`, kept in the window's own
+storage) until the service is signed in again, so a new expiry or another service shows it again. Only the desktop app does this: any
 other client of the engine has no such line, so it keeps the refusal rather than switch silently.
 
 ## What a failed reply says
@@ -1923,7 +1944,7 @@ says the trust entry was left as it was.
 
 **New conversation** opens an ordinary conversation, including when a Pal or its
 computer is selected. It reuses the current or last available trusted ordinary
-project, never a Pal control directory. With no such project, the native host
+project, never a Pal control directory or another chat's temporary folder. With no such project, the native host
 creates a private normal chat context beneath its application data directory.
 Only an app-created, unredirected directory with its exact ownership marker can
 receive implicit folder trust. This context is not listed under Projects; its
@@ -2005,6 +2026,28 @@ the Pal's conversation is on screen, not when every background read behind it ha
 created, but it could not start." with the reason, **Retry** and **Dismiss**, and nothing stays
 busy. The e2e flows hold or fail the start with a gate in the main process
 (`e2e/pals-create.test.mjs`), so none of them waits on the clock.
+
+### A temporary folder for each chat
+
+A chat without a project works in a folder of its own, `scratch/<date>-<6 hex>/`
+under the application data directory (for example `2026-12-06-a1b2c3`), made
+private to the person and holding a `.desktop-scratch.json` marker. The folder is
+made when the chat is opened and an unwritten one is reused, so opening **New
+conversation** again does not leave a folder per click. It is the engine's working
+directory, not a project and not a git repository, and it carries the same implicit
+trust as the shared chat folder, but only for a direct child of `scratch/` whose marker is
+valid (a regular file with one link that names its own folder). Chats made before this
+change keep the shared `chats` folder; nothing is moved or deleted. The model's context
+carries one short block saying it is in a temporary folder made for this chat, that it
+should work in a project folder the person names instead, and that it can offer to copy
+what is worth keeping into a folder the person chooses.
+
+The app tidies these folders once at start and then daily. A folder is removed only when
+its marker is valid, nothing but the marker is inside, nothing in it changed for 7 days,
+and no conversation or open chat uses it; removal is the marker file and then an empty
+folder, never a recursive delete. A folder that holds any file is never deleted. When
+such a folder is 30 days old it is marked once as noticed (the marker's `noticedAt`).
+Moving a chat into a project is not built yet.
 
 ### Starting a Pal for a waiting message
 
@@ -2409,10 +2452,11 @@ semantic radii (`--radius-chip`, `--radius-control`, `--radius-card`, `--radius-
 stronger in dark), named layers (`--z-local` to `--z-toast`) and a translucent ink ramp
 (`--ink-1` to `--ink-4`). The older `--motion-duration`, `--motion-ease` and `--control-radius`
 keep their values. In dark, the popover layer sits between the surface and the raised surface
-(`#2a2a2a`), so a menu is never darker than the control that opened it. Every control shows one
-keyboard focus ring, `--focus-ring` (`--focus-ring-inset` inside clipped rows,
+(`#2a2a2a`), so a menu is never darker than the control that opened it. Every button and other
+control shows one keyboard focus ring, `--focus-ring` (`--focus-ring-inset` inside clipped rows,
 `--focus-ring-danger` on an invalid field): a two-pixel gap in the page colour and a two-pixel band in
-the accent. It appears for keyboard focus only, never after a click, and in forced-colors mode
+the accent. A text field (search boxes, inputs, text areas) draws no ring: its border turns to
+`--field-focus-border`, a lighter neutral. The ring appears for keyboard focus only, never after a click, and in forced-colors mode
 the control keeps a system-coloured outline.
 Every surface draws its corners, elevation and stacking from those tokens instead of its own numbers:
 corners fold onto the five radii (plain circles and 1-3 px corners stay), floating menus and the toast
@@ -4349,7 +4393,7 @@ It is not drawn for a Pal, a chat has no Tool servers or Changes sections, and b
 
 ## Usage limits
 
-The indicator beside the model opens **Your usage limits**: for each provider in use, only what is honestly known, in three row shapes (a window with its reset and percent, a spend estimate or credit); a provider that reports nothing has no row, and the popover ends with one Context row whose Details opens the Session panel. It turns amber at 75 percent and red at 90 of the worst of the context and the account's windows; a rejected window reads full; nothing is ever blocked by Desktop. What is shown per provider, where it comes from and what is kept is on [Usage limits](usage-limits.md).
+The indicator beside the model opens **Your usage limits**: for each provider in use, only what is honestly known, in three row shapes (a window with its reset and percent, a spend estimate or credit); a provider that reports nothing has no row, and the popover ends with one Context row whose Details opens the Session panel. It turns amber at 75 percent and red at 90 of the worst of the context and the account's windows; a rejected window reads full; nothing is ever blocked by Desktop. Settings, Usage asks each signed-in Anthropic and Codex subscription for its current usage when it opens and on **Refresh**, and says why for one it cannot read. What is shown per provider, where it comes from and what is kept is on [Usage limits](usage-limits.md).
 
 While a turn is live, the action its header names is not drawn again as a row under the header: the
 quiet rows there are the last two finished actions (and "N more steps" counts the finished ones
@@ -6125,7 +6169,7 @@ ACP methods and are not automatically installed in embedded SDK servers.
 | `namzu/mcp/login/status`, `namzu/mcp/login/cancel` | exact `attemptId` | `{state, reason?}` for an attempt owned by the host. Cancellation closes its callback listener. |
 | `namzu/mcp/test`, `namzu/mcp/logout` | exact `name` | Test checks the named server and returns `{state}`. Sign-out removes its saved authorization and returns `{removed}`. These actions and sign-in require the current approval for a waiting project or plugin server. |
 | `namzu/project/git` | `{}` | `{branch, subject}` for the host folder, or `null` when untrusted, not a repository, git is missing or slower than 3 s. `branch` is `null` on a detached HEAD, `subject` is the last commit's first line (200 characters). Runs `git -c core.fsmonitor=false --no-optional-locks` with no shell, `GIT_OPTIONAL_LOCKS=0`, a 64 KiB output cap and a 15 s cache per folder |
-| `namzu/limits/refresh` | `{}` | `{providers: [{provider, label, kind, plan?, windows?, credit?, spend?, asOf?}]}`: what each provider in use says about its account ([Usage limits](usage-limits.md)); optional group `limits`. A provider that has to be asked is asked at most once a minute; one whose numbers ride on responses already made costs no request. The same shape is sent as the host-level notification `namzu/limits` after a turn when it changed |
+| `namzu/limits/refresh` | `{force?: true}` | `{providers: [{provider, label, kind, plan?, windows?, credit?, spend?, asOf?, unavailable?: {reason}}]}`: what each provider in use says about its account ([Usage limits](usage-limits.md)); optional group `limits`. A provider that has to be asked is asked at most once a minute; one whose numbers ride on responses already made costs no request. The same shape is sent as the host-level notification `namzu/limits` after a turn when it changed |
 | `namzu/project/commit-preview` | `sessionId`, `paths` (the files the conversation changed) | `{files: [{path, state, fingerprint}], otherDirty, skippedSecrets, skippedLocalSettings?, branch, detached, suggestedMessage, messageSource, blocker?}`; optional group `projectCommit`. Reads git; asks the small model once for the message; nothing is written |
 | `namzu/project/commit` | `paths`, `message`, `fingerprints` | `{ok: true, hash, subject}`, or `{ok: false, reason}` with git's own words (a hook, no identity, a changed file, an untrusted folder). Commits only the named files, never pushes or skips a hook |
 | `namzu/project/changes` | `{}` | `{files, truncated}` of the working tree against HEAD, or `null` when untrusted or not a repository (a timeout is an error, never an empty list). Each file is `{path, status, added, removed, oldPath?, binary?}` (a renamed binary file stays `renamed` and carries `binary: true`) with `status` one of `modified`, `added`, `deleted`, `renamed`, `untracked`, `binary`, paths relative to the host folder. At most 2,000 files, then `truncated: true` |
@@ -6394,17 +6438,35 @@ The app used to read every file of the installed engine (about 5,000 files, 150 
 - **The log.** `engine_resolve` records milliseconds, the check mode (`full`, `remembered`, `quick`, `background`, `none`), the engine source and the file count; the `background` line says whether the full pass ended well. Provider failure records carry the provider id.
 
 
+## Dropping files anywhere in the window
+
+Files dragged over any part of the window (the transcript, the side panel, the sidebar) are taken wherever they are let go (`renderer/window-drop.ts`, `renderer/window-drop-overlay.tsx`). While a drag that carries files is over the window, the content behind it is blurred and dimmed, a thin rounded frame in the accent colour runs round the window, and a pill that reads "Drop files here" follows the pointer. A drag of text or a link shows nothing. The overlay goes away when the drag leaves the window, ends or Escape is pressed, and the window never opens the dropped file in its own place.
+
+The files go to the open conversation's message box through the same path as the file picker, so each file is added or gets its own note. When files cannot be attached (no conversation open, Namzu not connected, a message still being sent, an engine that takes no attachments) the pill says why while the drag is over the window, and a drop says the same sentence once and attaches nothing. A drop that arrives while an earlier one is still being prepared (a large picture being scaled) waits its turn and is added after it; it is no longer ignored.
+
+In the message box, attached pictures show as a row of 118 px rounded square thumbnails above the input. The row scrolls sideways with a thin scrollbar and fades at the edge that has more; other files stay compact chips in the same row. A thumbnail's remove button shows on hover and on keyboard focus.
+
+## Sent pictures and the picture viewer
+
+A user message's pictures sit above its bubble, right-aligned, as square rounded 160 px tiles in a grid of up to four to a row with 6 px gaps; a fifth tile starts a new row and the last row sits against the right edge (`renderer/attachment-list.tsx`, `renderer/attachment-list.css`). Pressing a sent picture, or a thumbnail in the message box, opens the viewer (`renderer/image-lightbox.tsx`): the window dims, the picture shows large with rounded corners, a close button sits at the top right and, when the message has more than one picture, a pager reads "7 of 10" with previous and next buttons. Escape closes it, the left and right arrow keys step (the pager stops at either end), focus stays inside while it is open and goes back to the tile that opened it.
+
+The file chooser lists "All Files (*.*)" first, then "Images" and "Documents" (`ATTACHMENT_PICKER_FILTERS`), so no file is hidden until a person picks a narrower list.
+
+When the engine must leave pictures out of one request only to keep it within the size the provider accepts (the default budget is 64 MB of encoded pictures; the model is told by a marker), a line under the conversation names which pictures and why ("2 pictures were left out of this request because …") until the next message is sent (`capability_warning` with `contentSource: 'media-budget'`, sent to the app as a `media_omitted` update). A prompt may carry up to 40 attachments (20 pictures and 20 other files), each up to 12 MiB encoded and 64 MiB together; it used to stop at eight files and 3 MiB.
+
 ## Attaching several files at once
 
 Each file stands on its own. When you pick, drop or paste several files, the ones that can be attached are added and each one that cannot gets its own plain sentence in one note (too large, empty, a HEIC photo, past the twentieth file, a message already full); one bad file never turns the others away (`renderer/prepare-attachments.ts`, `renderer/use-attachments.ts`, `main/operator.ts` `addAttachments`, `readChosenFiles`). A picked file that cannot be read arrives as an entry with `skipped` set, which carries the reason and no bytes.
 
 | What | Limit |
 |---|---|
-| Files per message | 20 |
-| One picture sent to the engine | 8 MB; a larger picture (up to 50 MB) is scaled down in steps (4000, 2400, 1600, 1000 px on the long edge) and sent as JPEG until it fits |
-| Pictures per message together | 24 MB |
+| Pictures per message | 20 ("Maximum of 20 images allowed.") |
+| Other files per message | 20 ("Maximum of 20 file attachments per message.") |
+| One file of any kind, as picked | 30 MB ("“name” is over the 30 MB limit. Choose a smaller file.") |
+| A picture over 2000 px on a side or over 512,000 bytes | Re-encoded before it is sent: WebP when the app can write it (PNG, GIF and WebP sources), else JPEG on white; long side 2000, 1500, 1125, 843 and 632 px each at quality 0.9, 0.8 and 0.7, then 500 px at 0.7, taking the first result at or under 512,000 bytes (or the smallest). The original goes instead when the result is not smaller, unless a side is over 3000 px (a request of more than 20 pictures is refused above that) |
+| Pictures per message together | 24 MB (shrunk pictures stay far below it) |
 | Text put into the message | 128 KB a file, 256 KB together; bytes that are not UTF-8 are read as Windows Turkish or Western text, and ANSI colour codes are allowed |
-| Anything else: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, notebooks, archives, long text | 20 MB a file, 40 MB together |
+| Anything else: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, notebooks, archives, long text | 30 MB a file, 60 MB together |
 | All drafts and queued messages held in memory | 96 MB |
 
 A file that is not a picture and not plain short text is kept in memory and, when the message is sent, saved to `.namzu/attachments/<id>-<name>` in the project. The message then names the saved path and tells the model to read it with the read tool, which reads PDF text and Office files. These files are not written to the drafts file, so they do not survive a restart before they are sent; neither do pictures over 3 MB.

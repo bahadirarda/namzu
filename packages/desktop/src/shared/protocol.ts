@@ -339,6 +339,8 @@ export interface ProjectView {
 	permissionModes?: ('bypass' | 'classify')[]
 	/** App-created ordinary chat context, not a user project or Pal workspace. */
 	isChat?: boolean
+	/** The chat's own temporary folder (one per chat), as opposed to the shared folder older chats use. */
+	scratch?: boolean
 	/**
 	 * The folder is gone (moved, renamed or deleted). The project stays listed, without a
 	 * connection, so the person can point Namzu at the new place (`locateProject`) or remove it.
@@ -1677,7 +1679,7 @@ export interface DesktopApi {
 	 * What each provider in use says about its account, read again. The host asks a vendor at most once
 	 * a minute; null where the engine cannot say. Account data: never stored or logged.
 	 */
-	refreshLimits?(projectId: string): Promise<LimitsNotification | null>
+	refreshLimits?(projectId: string, force?: boolean): Promise<LimitsNotification | null>
 	/**
 	 * Which of the conversation's changed files would be committed, with a suggested message; null
 	 * where the engine cannot say. Reads only. `paths` are the files the conversation changed.

@@ -28,6 +28,7 @@ import {
 	openSessionIndex,
 } from '@namzu/sdk'
 import { limitsSources } from '../integrations/limits/sources.js'
+import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
@@ -3356,6 +3357,8 @@ export async function runAcpCommand(
 		? createLimitsFeed({
 				sources: limitsSources,
 				spend: localSpendEstimate,
+				// Opening Settings, Usage asks each signed-in subscription for its current usage.
+				probe: () => probeAccounts(),
 				notify: announce,
 				now: () => Date.now(),
 			})

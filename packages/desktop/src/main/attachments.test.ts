@@ -63,7 +63,7 @@ it('tells a person who picks a HEIC photo what Namzu reads and what to do, befor
 		Buffer.alloc(4 * 1024 * 1024),
 	])
 	expect(() => admitAttachment({ name: 'IMG_0001.HEIC', bytes: heic })).toThrow(
-		'“IMG_0001.HEIC” is a HEIC picture. Namzu reads PNG, JPEG, GIF and WebP pictures. Save this one as JPEG or PNG.',
+		'“IMG_0001.HEIC” is an unsupported file type. Namzu reads PNG, JPEG, GIF and WebP pictures; save this one as JPEG or PNG.',
 	)
 	expect(isHeifPicture(Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypmif1')]))).toBe(true)
 	expect(isHeifPicture(Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypmp42')]))).toBe(false)
@@ -76,10 +76,17 @@ it('bounds count and aggregate picture, file and text budgets', () => {
 				admitAttachment({ name: 'small.txt', bytes: Buffer.from('x') }),
 			),
 		),
-	).toThrow('You can attach up to 20 files to one message.')
+	).toThrow('Maximum of 20 file attachments per message.')
 	expect(() =>
-		admitAttachment({ name: 'huge.pdf', bytes: Buffer.alloc(21 * 1024 * 1024, 65) }),
-	).toThrow('“huge.pdf” is 21 MB. Files can be up to 20 MB. Choose a smaller file.')
+		admitAttachment({ name: 'huge.pdf', bytes: Buffer.alloc(31 * 1024 * 1024, 65) }),
+	).toThrow('“huge.pdf” is over the 30 MB limit. Choose a smaller file.')
+	expect(() =>
+		validateAttachmentBatch(
+			Array.from({ length: 21 }, (_, index) =>
+				admitAttachment({ name: `${index}.png`, bytes: png }),
+			),
+		),
+	).toThrow('Maximum of 20 images allowed.')
 	const image = Buffer.alloc(7 * 1024 * 1024)
 	png.copy(image)
 	expect(() =>
@@ -94,11 +101,11 @@ it('bounds count and aggregate picture, file and text budgets', () => {
 			Array.from({ length: 3 }, () =>
 				admitAttachment({
 					name: 'a.pdf',
-					bytes: Buffer.from(`%PDF-${'x'.repeat(14 * 1024 * 1024)}`),
+					bytes: Buffer.from(`%PDF-${'x'.repeat(24 * 1024 * 1024)}`),
 				}),
 			),
 		),
-	).toThrow('Files to read can add up to 40 MB per message.')
+	).toThrow('Files to read can add up to 60 MB per message.')
 	expect(() =>
 		validateAttachmentBatch(
 			Array.from({ length: 3 }, () =>
@@ -109,8 +116,8 @@ it('bounds count and aggregate picture, file and text budgets', () => {
 })
 it('names the file and the limit in the same units a person reads', () => {
 	expect(() =>
-		admitAttachment({ name: 'big.txt', bytes: Buffer.alloc(30 * 1024 * 1024, 65) }),
-	).toThrow('“big.txt” is 30 MB. Files can be up to 20 MB. Choose a smaller file.')
+		admitAttachment({ name: 'big.txt', bytes: Buffer.alloc(31 * 1024 * 1024, 65) }),
+	).toThrow('“big.txt” is over the 30 MB limit. Choose a smaller file.')
 	expect(() => admitAttachment({ name: 'empty.txt', bytes: Buffer.alloc(0) })).toThrow(
 		'“empty.txt” is empty. Choose another file.',
 	)
@@ -124,10 +131,12 @@ it('lets the picker read an image for resizing and bounds source and admitted by
 		await truncate(path, size)
 		const input = await readChosenFile(path)
 		expect(input.bytes.byteLength).toBe(size)
-		expect(() => admitAttachment(input)).toThrow('Pictures can be up to 8 MB.')
+		expect(() => admitAttachment(input)).toThrow(
+			'“screen.png” is over the 8 MB limit. Choose a smaller file.',
+		)
 		await truncate(path, 60 * 1024 * 1024)
 		await expect(readChosenFile(path)).rejects.toThrow(
-			'“screen.png” is 60 MB. Pictures can be up to 50 MB. Choose a smaller file.',
+			'“screen.png” is over the 30 MB limit. Choose a smaller file.',
 		)
 	} finally {
 		await rm(directory, { recursive: true })

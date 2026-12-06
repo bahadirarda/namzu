@@ -21,6 +21,7 @@ export interface CapabilityNoticeInput {
 		| 'media-removed'
 		| 'media-removed-current'
 		| 'media-limit'
+		| 'media-budget'
 	readonly providerId?: string
 	/** Set when one model of the provider reads text only, rather than the whole provider. */
 	readonly model?: string
@@ -29,6 +30,9 @@ export interface CapabilityNoticeInput {
 /** One sentence: what the provider cannot do, what Namzu did about it, and what the person can do. */
 export function describeCapabilityNotice(input: CapabilityNoticeInput): string {
 	const name = productName(input.providerId) ?? 'This provider'
+	if (input.contentSource === 'media-budget') {
+		return 'The pictures in this conversation add up to more than one request can carry, so Namzu left the oldest out of what it sends. They stay in the conversation; send the ones that matter again in a new message.'
+	}
 	if (input.contentSource === 'media-limit') {
 		// Not a fault in any file: the provider takes only so many at once.
 		return 'This conversation holds more pictures or files than this model accepts at once, so Namzu left the oldest out of what it sends. They stay in the conversation.'

@@ -17,7 +17,7 @@ import {
 	variablesNote,
 	waitingServers,
 } from './mcp-servers-model.js'
-import { McpServersRows, ServerForm } from './mcp-servers-section.js'
+import { McpServersRows, ServerFields, serverDialogCopy } from './mcp-servers-section.js'
 import type { McpServersControls } from './use-mcp-servers.js'
 import type { UserMcpServersControls } from './use-user-mcp-servers.js'
 
@@ -193,16 +193,17 @@ describe('adding, changing and removing the servers in your own settings', () =>
 	})
 })
 
+// Owner decision (2026-12-06): adding or changing a server opens a dialog; the page never grows a
+// form. The fields are drawn by ServerFields, the dialog's words come from serverDialogCopy.
 describe('the server form', () => {
 	const draw = (draft: ServerDraft, error?: string) =>
 		renderToStaticMarkup(
-			createElement(ServerForm, {
+			createElement(ServerFields, {
 				draft,
 				file: '/h/config.yaml',
-				error,
 				onChange: () => {},
-				onSave: () => {},
-				onCancel: () => {},
+				onPending: () => {},
+				missing: error,
 			}),
 		)
 
@@ -214,8 +215,10 @@ describe('the server form', () => {
 		expect(html).toContain('Arguments')
 		expect(html).not.toContain('Address</span>')
 		expect(html).toContain('Variables and headers are edited in the file: /h/config.yaml.')
-		expect(html).toContain('Add server')
-		expect(html).toContain('disabled')
+		expect(serverDialogCopy(emptyDraft())).toEqual({
+			title: 'Add a tool server',
+			submit: 'Add server',
+		})
 		// Nothing about variables or headers is a field.
 		expect(html).not.toMatch(/placeholder="[^"]*(token|key|secret)/i)
 	})
@@ -225,18 +228,18 @@ describe('the server form', () => {
 		const html = draw(draft)
 		expect(html).toContain('value="https://example.com/mcp"')
 		expect(html).toContain('readOnly')
-		expect(html).toContain('Save server')
+		expect(serverDialogCopy(draft).submit).toBe('Save server')
 		expect(html).not.toContain('Arguments')
 	})
 
-	it('prefills a command and its arguments for an edit, and says what is wrong', () => {
+	it('prefills a command and its arguments for an edit', () => {
 		const html = draw(
 			draftFor({ name: 'notes', kind: 'command', command: 'run', args: ['--fast'] }),
-			'There is no server called notes here.',
 		)
 		expect(html).toContain('value="run"')
 		expect(html).toContain('--fast')
-		expect(html).toContain('There is no server called notes here.')
+		// The arguments are already inside a dialog, so their box stays in place.
+		expect(html).toContain('aria-label="Add argument"')
 	})
 })
 

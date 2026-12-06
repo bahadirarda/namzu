@@ -1,0 +1,129 @@
+/* A section's title with its actions at the right: one line, the same height, wrapping when narrow. */
+.settings-section-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 16px;
+	margin: var(--settings-group-before) 0 var(--settings-group-after);
+}
+.settings-section-header > .settings-section-title {
+	margin: 0;
+	min-width: 0;
+}
+.settings-section > .settings-section-header:first-child {
+	margin-top: 0;
+}
+.settings-section-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+/* The dialog for an add or an edit in Settings: wide enough for a field and its label, no wider. */
+.dialog-popup.settings-edit-dialog {
+	width: min(480px, 100%);
+}
+.dialog-popup.settings-edit-dialog[data-dialog-size="wide"] {
+	width: min(640px, 100%);
+}
+.settings-edit-body {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	margin-top: 16px;
+}
+.settings-edit-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+.settings-edit-label {
+	font-size: var(--text-small);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-small);
+}
+.settings-edit-hint {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.settings-edit-body :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+	box-sizing: border-box;
+	width: 100%;
+}
+.settings-edit-area {
+	resize: vertical;
+	min-height: 120px;
+}
+.settings-edit-mono {
+	font-family: var(--font-mono, ui-monospace, monospace);
+}
+.settings-edit-error {
+	margin: 12px 0 0;
+}
+.settings-edit-check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: var(--text-interface);
+}
+
+/* A text setting in its row: the words it says now, shortened, and Edit at the right. */
+.settings-summary {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+	width: 100%;
+}
+.settings-summary-line {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	min-width: 0;
+}
+.settings-summary-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+}
+.settings-summary-text[data-empty] {
+	color: var(--muted-foreground);
+}
+.settings-summary-line > button {
+	flex: none;
+}
+
+/* A stacked row's name and its Add button on one line. */
+.settings-row-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+}
+.settings-row-head > .settings-row-copy {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.settings-row-action {
+	flex: none;
+}
+
+/* The add button at the foot of a list of entries: where the add line used to be. */
+.settings-config-add-button {
+	display: flex;
+	justify-content: flex-start;
+}
+
+/* Fields in a column keep their own height: a flex-grow meant for a row would stretch them. */
+.settings-edit-body .models-key-input {
+	flex: none;
+}

@@ -1,13 +1,29 @@
-import { type FormEvent, useEffect, useState } from 'react'
+import { Plus } from 'lucide-react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import type {
 	CustomEndpointAction,
 	CustomEndpointView,
 	CustomEndpointsView,
 } from '../shared/custom-endpoint-protocol.js'
 import { customEndpointOutcome } from './provider-connections-model.js'
+import { DialogField, SettingsDialog } from './settings-dialog.js'
 import { Button } from './ui/button.js'
 
-export function CustomEndpoints() {
+export interface CustomEndpointsControls {
+	view: CustomEndpointsView
+	editing: CustomEndpointView | 'new' | undefined
+	pending: boolean
+	status: string | undefined
+	error: string | undefined
+	/** The error of the last save, shown inside the open dialog. */
+	formError: string | undefined
+	perform(input: CustomEndpointAction): Promise<boolean>
+	open(target: CustomEndpointView | 'new'): void
+	close(): void
+}
+
+/** The endpoints, what is being added or changed, and what the last action said. */
+export function useCustomEndpoints(): CustomEndpointsControls | undefined {
 	const [view, setView] = useState<CustomEndpointsView>()
 	const [editing, setEditing] = useState<CustomEndpointView | 'new'>()
 	const [pending, setPending] = useState(false)
@@ -27,41 +43,84 @@ export function CustomEndpoints() {
 			current = false
 		}
 	}, [read])
-	if (!view || !act) return null
+	if (!view || !act) return undefined
 
-	const perform = async (input: CustomEndpointAction) => {
+	const perform = async (input: CustomEndpointAction): Promise<boolean> => {
 		setPending(true)
 		setError(undefined)
 		setStatus(undefined)
 		try {
 			const outcome = await act(input)
-			if ('status' in outcome) setStatus(customEndpointOutcome[outcome.status])
-			else {
-				setView(outcome)
-				setEditing(undefined)
+			if ('status' in outcome) {
+				setStatus(customEndpointOutcome[outcome.status])
+				return false
 			}
+			setView(outcome)
+			setEditing(undefined)
+			return true
 		} catch (failure) {
 			setError(failure instanceof Error ? failure.message : 'The endpoint action failed.')
+			return false
 		} finally {
 			setPending(false)
 		}
 	}
+	return {
+		view,
+		editing,
+		pending,
+		status: editing ? undefined : status,
+		error: editing ? undefined : error,
+		// A refusal or a failed check is told inside the open dialog, not on the page behind it.
+		formError: editing ? (error ?? status) : undefined,
+		perform,
+		open: (target) => {
+			setError(undefined)
+			setStatus(undefined)
+			setEditing(target)
+		},
+		close: () => {
+			setEditing(undefined)
+			setError(undefined)
+		},
+	}
+}
+
+/** Add endpoint, at the right of the section's title. Nothing when the endpoints are fixed. */
+export function AddEndpointButton({
+	endpoints,
+	opener,
+}: {
+	endpoints: CustomEndpointsControls | undefined
+	opener: RefObject<HTMLButtonElement | null>
+}) {
+	if (!endpoints?.view.editable) return null
+	return (
+		<Button
+			ref={opener}
+			size="sm"
+			variant="outline"
+			disabled={endpoints.pending}
+			onClick={() => endpoints.open('new')}
+		>
+			<Plus aria-hidden="true" />
+			Add endpoint
+		</Button>
+	)
+}
+
+export function CustomEndpoints({
+	endpoints,
+	addOpener,
+}: {
+	endpoints: CustomEndpointsControls | undefined
+	addOpener: RefObject<HTMLButtonElement | null>
+}) {
+	const editOpener = useRef<HTMLButtonElement | null>(null)
+	if (!endpoints) return null
+	const { view, editing, pending, status, error, perform } = endpoints
 	return (
 		<section aria-label="Custom model endpoints">
-			{view.editable && !editing && (
-				<Button
-					size="sm"
-					variant="outline"
-					disabled={pending}
-					onClick={() => {
-						setError(undefined)
-						setStatus(undefined)
-						setEditing('new')
-					}}
-				>
-					Add endpoint
-				</Button>
-			)}
 			<p className="settings-help">
 				Saved endpoints appear in the model picker. Connection changes apply when a conversation
 				opens or changes models.
@@ -93,10 +152,9 @@ export function CustomEndpoints() {
 											variant="outline"
 											disabled={pending || !!editing}
 											aria-label={`Edit endpoint ${endpoint.name}`}
-											onClick={() => {
-												setError(undefined)
-												setStatus(undefined)
-												setEditing(endpoint)
+											onClick={(event) => {
+												editOpener.current = event.currentTarget
+												endpoints.open(endpoint)
 											}}
 										>
 											Edit
@@ -118,15 +176,14 @@ export function CustomEndpoints() {
 				</ul>
 			)}
 			{editing && (
-				<EndpointForm
+				<EndpointDialog
 					key={editing === 'new' ? 'new' : editing.id}
 					current={editing === 'new' ? undefined : editing}
 					pending={pending}
+					error={endpoints.formError}
 					save={perform}
-					cancel={() => {
-						setEditing(undefined)
-						setError(undefined)
-					}}
+					cancel={endpoints.close}
+					returnFocus={() => (editing === 'new' ? addOpener.current : editOpener.current)}
 				/>
 			)}
 			{status && <output>{status}</output>}
@@ -139,35 +196,56 @@ export function CustomEndpoints() {
 	)
 }
 
-function EndpointForm({
+function EndpointDialog({
 	current,
 	pending,
+	error,
 	save,
 	cancel,
+	returnFocus,
 }: {
 	current?: CustomEndpointView | undefined
 	pending: boolean
-	save(input: CustomEndpointAction): Promise<void>
+	error: string | undefined
+	save(input: CustomEndpointAction): Promise<boolean>
 	cancel(): void
+	returnFocus: () => HTMLElement | null
 }) {
-	const submit = (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault()
-		const data = new FormData(event.currentTarget)
-		const field = (name: string) => String(data.get(name) ?? '').trim()
+	const formRef = useRef<HTMLDivElement>(null)
+	const [missing, setMissing] = useState('')
+	const submit = () => {
+		const root = formRef.current
+		if (!root) return
+		const read = (name: string) => {
+			const element = root.querySelector<
+				HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+			>(`[name="${name}"]`)
+			return element
+		}
+		const field = (name: string) => (read(name)?.value ?? '').trim()
 		const lines = (name: string) =>
 			field(name)
 				.split('\n')
 				.map((part) => part.trim())
 				.filter(Boolean)
+		const name = field('name')
+		const baseUrl = field('baseUrl')
+		const models = lines('models')
+		if (!name || !baseUrl || models.length === 0) {
+			setMissing('Fill in the name, the base URL and at least one model ID.')
+			return
+		}
+		setMissing('')
 		const credential = field('credential')
-		const input = event.currentTarget.elements.namedItem('credential')
-		if (input instanceof HTMLInputElement) input.value = ''
+		const credentialBox = read('credential')
+		if (credentialBox instanceof HTMLInputElement) credentialBox.value = ''
+		const clear = read('clear')
 		const endpoint = {
-			name: field('name'),
-			baseUrl: field('baseUrl'),
+			name,
+			baseUrl,
 			wireKind:
 				field('wireKind') === 'messages' ? ('messages' as const) : ('chat-completions' as const),
-			models: lines('models'),
+			models,
 			headerNames: lines('headers'),
 		}
 		void save(
@@ -176,19 +254,32 @@ function EndpointForm({
 						action: 'change',
 						id: current.id,
 						endpoint,
-						...(credential ? { credential } : data.has('clear') ? { credential: null } : {}),
+						...(credential
+							? { credential }
+							: clear instanceof HTMLInputElement && clear.checked
+								? { credential: null }
+								: {}),
 					}
 				: { action: 'add', endpoint, ...(credential ? { credential } : {}) },
 		)
 	}
 	return (
-		<form className="models-key-form" onSubmit={submit}>
-			<fieldset disabled={pending} className="custom-endpoint-fields">
-				<label>
-					Endpoint name <input name="name" required maxLength={100} defaultValue={current?.name} />
-				</label>
-				<label>
-					Base URL{' '}
+		<SettingsDialog
+			name="endpoint"
+			title={current ? `Edit ${current.name}` : 'Add endpoint'}
+			description="Connect a model service you run or rent. Its models appear in the model picker."
+			submitLabel={current ? 'Save endpoint' : 'Add endpoint'}
+			busy={pending}
+			error={missing || error}
+			onSubmit={submit}
+			onCancel={cancel}
+			returnFocus={returnFocus}
+		>
+			<div ref={formRef} className="custom-endpoint-fields">
+				<DialogField label="Endpoint name">
+					<input name="name" required maxLength={100} defaultValue={current?.name} />
+				</DialogField>
+				<DialogField label="Base URL">
 					<input
 						name="baseUrl"
 						type="url"
@@ -196,45 +287,33 @@ function EndpointForm({
 						maxLength={2047}
 						defaultValue={current?.baseUrl}
 					/>
-				</label>
-				<label>
-					Wire format{' '}
+				</DialogField>
+				<DialogField label="Wire format">
 					<select name="wireKind" defaultValue={current?.wireKind}>
 						<option value="chat-completions">Chat Completions</option>
 						<option value="messages">Messages</option>
 					</select>
-				</label>
-				<label>
-					Model IDs, one per line{' '}
-					<textarea name="models" required defaultValue={current?.models.join('\n')} />
-				</label>
-				<label>
-					Credential header names, one per line (optional){' '}
-					<textarea name="headers" defaultValue={current?.headerNames?.join('\n')} />
-				</label>
-				<label>
-					Credential (optional){' '}
+				</DialogField>
+				<DialogField label="Model IDs, one per line">
+					<textarea name="models" required rows={3} defaultValue={current?.models.join('\n')} />
+				</DialogField>
+				<DialogField label="Credential header names, one per line (optional)">
+					<textarea name="headers" rows={2} defaultValue={current?.headerNames?.join('\n')} />
+				</DialogField>
+				<DialogField label="Credential (optional)">
 					<input name="credential" type="password" autoComplete="off" maxLength={4096} />
-				</label>
+				</DialogField>
 				{current && (
 					<>
 						<p className="settings-help">
 							Enter a credential again if you change the name, URL, wire format or header names.
 						</p>
-						<label>
+						<label className="settings-edit-check">
 							<input type="checkbox" name="clear" /> Clear saved credential
 						</label>
 					</>
 				)}
-				<div className="models-row-actions">
-					<Button size="sm" type="submit">
-						Save endpoint
-					</Button>
-					<Button size="sm" variant="outline" type="button" onClick={cancel}>
-						Cancel
-					</Button>
-				</div>
-			</fieldset>
-		</form>
+			</div>
+		</SettingsDialog>
 	)
 }

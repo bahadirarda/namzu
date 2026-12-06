@@ -88,10 +88,15 @@
 	.attachment-name {
 	display: none;
 }
+.attachment-grid {
+	/* Four tiles and three gaps: a fifth wraps, and the last row sits against the right edge. */
+	gap: 6px;
+	max-width: calc(4 * 162px + 3 * 6px);
+}
 .attachment-card-box {
 	display: grid;
 	place-items: center;
-	width: 200px;
+	width: 160px;
 	height: auto;
 	aspect-ratio: 1;
 	border-radius: 0;
@@ -103,80 +108,83 @@
 	height: 18px;
 	animation: attachment-spin 1s linear infinite;
 }
+/* The composer's row: large square thumbnails and compact chips side by side, scrolling sideways. */
+.attachment-tray {
+	position: relative;
+	min-width: 0;
+}
+.attachment-tray-row {
+	flex-wrap: nowrap;
+	align-items: flex-start;
+	gap: 8px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	padding-bottom: 4px;
+	scrollbar-width: thin;
+	scrollbar-color: var(--border) transparent;
+}
+.attachment-tray-row > .attachment-item {
+	flex: none;
+}
+.attachment-tray[data-fade-end] .attachment-tray-row {
+	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+	mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+}
+.attachment-tray[data-fade-start] .attachment-tray-row {
+	-webkit-mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+	mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+}
+.attachment-tray[data-fade-start][data-fade-end] .attachment-tray-row {
+	-webkit-mask-image: linear-gradient(
+		to right,
+		transparent,
+		#000 40px,
+		#000 calc(100% - 40px),
+		transparent
+	);
+	mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+}
+.attachment-tile {
+	padding: 0;
+	overflow: hidden;
+	border-radius: 12px;
+}
+.attachment-tile .attachment-name {
+	display: none;
+}
+.attachment-tile-box {
+	display: grid;
+	place-items: center;
+	flex: none;
+	/* 116 inside a 1px border makes the 118px tile. */
+	width: 116px;
+	height: 116px;
+	border-radius: 0;
+	background: var(--accent);
+	color: var(--muted-foreground);
+}
+.attachment-tile-box img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.attachment-tile .attachment-remove {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	opacity: 0;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--background) 85%, transparent);
+	transition: opacity 120ms ease;
+}
+.attachment-tile:hover .attachment-remove,
+.attachment-tile:focus-within .attachment-remove {
+	opacity: 1;
+}
 @keyframes attachment-spin {
 	to {
 		transform: rotate(360deg);
 	}
-}
-.attachment-preview-backdrop {
-	position: fixed;
-	inset: 0;
-	z-index: var(--z-overlay-scrim);
-	background: var(--dialog-scrim);
-	transition: opacity 160ms ease;
-}
-.attachment-preview {
-	position: fixed;
-	top: 50%;
-	left: 50%;
-	z-index: var(--z-overlay);
-	width: min(90vw, 960px);
-	max-height: 90vh;
-	transform: translate(-50%, -50%);
-	border: 1px solid var(--border);
-	border-radius: var(--dialog-radius);
-	padding: var(--dialog-padding);
-	background: var(--popover);
-	color: var(--foreground);
-	outline: none;
-	transition: opacity 160ms ease;
-}
-.attachment-preview header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 0 4px 8px;
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-}
-.attachment-preview header h2 {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.attachment-preview > img {
-	display: block;
-	width: 100%;
-	max-height: calc(90vh - 72px);
-	object-fit: contain;
-	border-radius: var(--radius-card);
-}
-.attachment-preview[data-starting-style],
-.attachment-preview[data-ending-style],
-.attachment-preview-backdrop[data-starting-style],
-.attachment-preview-backdrop[data-ending-style] {
-	opacity: 0;
-}
-.composer-drop-target {
-	position: absolute;
-	inset: 4px;
-	z-index: var(--z-panel);
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 8px;
-	border: 1px dashed var(--primary);
-	border-radius: var(--radius-composer);
-	background: var(--background);
-	color: var(--foreground);
-	font-size: var(--text-small);
-	line-height: var(--leading-small);
-	pointer-events: none;
-}
-.composer-drop-target svg {
-	width: 18px;
-	height: 18px;
 }
 @keyframes attachment-arrive {
 	from {
@@ -192,9 +200,5 @@
 	:root:not([data-motion="full"]) .attachment-item,
 	:root:not([data-motion="full"]) .attachment-card-pending svg {
 		animation: none;
-	}
-	:root:not([data-motion="full"]) .attachment-preview,
-	:root:not([data-motion="full"]) .attachment-preview-backdrop {
-		transition: none;
 	}
 }

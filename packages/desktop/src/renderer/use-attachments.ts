@@ -22,6 +22,9 @@ export function useAttachments(
 			revisions: {} as Record<string, number>,
 			reads: new Map<string, { revision: number; promise: Promise<void> }>(),
 			pending: new Set<string>(),
+			// Changes to one draft run one after another; a later one waits for the earlier.
+			queued: new Map<string, number>(),
+			tails: new Map<string, Promise<unknown>>(),
 		}),
 		[api],
 	)
@@ -140,19 +143,36 @@ export function useAttachments(
 	const change = async (target: string, operation: () => Promise<AttachmentView[]>) => {
 		if (activeOwner.current?.scope !== scope)
 			throw new Error('This conversation’s attachments changed. Try again.')
-		if (scope.pending.has(target)) return
+		// A drop that arrives while an earlier one is still being prepared waits its turn
+		// instead of being ignored, so every file the person gave is considered.
+		const earlier = scope.tails.get(target)
+		scope.queued.set(target, (scope.queued.get(target) ?? 0) + 1)
 		scope.pending.add(target)
-		scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
 		setBusy(target, true)
-		try {
+		const run = async () => {
+			if (earlier) await earlier.catch(() => undefined)
+			if (activeOwner.current?.scope !== scope)
+				throw new Error('This conversation’s attachments changed. Try again.')
+			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
 			const files = await operation()
 			// A read can begin while the native chooser is open. Its older result must
 			// not replace the mutation's admitted files when that chooser completes.
 			scope.revisions[target] = (scope.revisions[target] ?? 0) + 1
 			put(target, files)
+		}
+		const mine = run()
+		scope.tails.set(target, mine)
+		try {
+			await mine
 		} finally {
-			scope.pending.delete(target)
-			setBusy(target, false)
+			const left = (scope.queued.get(target) ?? 1) - 1
+			if (left > 0) scope.queued.set(target, left)
+			else {
+				scope.queued.delete(target)
+				scope.tails.delete(target)
+				scope.pending.delete(target)
+				setBusy(target, false)
+			}
 		}
 	}
 	return {

@@ -603,7 +603,6 @@ function SectionBody(props: SectionProps) {
 						settings={props.settings}
 						target={props.modelSettingsTarget}
 					/>
-					<h2 className="settings-section-title">Providers</h2>
 					<ModelsContainer />
 				</>
 			)}

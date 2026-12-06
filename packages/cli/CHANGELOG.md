@@ -1,5 +1,29 @@
 # @namzu/cli
 
+## 66.4.0
+
+### Minor Changes
+
+- 0791775: Settings > Usage in Desktop is no longer empty until a reply. The Desktop host now answers `namzu/limits/refresh` by asking each signed-in Anthropic and Codex subscription for its current usage (read-only requests, never a message; an answer is kept for a minute) and takes an optional `force: true` for the new Refresh button; the notice gains an optional `unavailable.reason` for an account whose usage cannot be read. Additions only: nothing to change when upgrading.
+
+### Patch Changes
+
+- ace901f: Files dragged over any part of the window are taken: the window blurs and dims, a frame and a "Drop files here" pill show, and the files attach to the open conversation, or the pill says why they cannot. A drop made while an earlier one is still being added now waits its turn instead of being ignored, so several pictures all attach. Pictures in the message box show as a row of large thumbnails that scrolls sideways.
+
+  Pictures are shrunk before they are sent (only when over 2000 px or 512,000 bytes), a message takes up to 20 pictures and 20 other files of up to 30 MB each, and the file chooser opens on "All Files". Sent pictures show as a grid of up to four per row and open large in a viewer with a "7 of 10" pager, Escape to close and the arrow keys to step.
+
+- 682ec68: Desktop: a chat without a project now works in a temporary folder of its own instead of one folder shared by every chat, so files one chat makes no longer mix with another's. The folder is made when the chat is opened, the model is told it is a temporary folder (the engine reads the folder's marker), and an empty one nobody came back to is removed after a week; a folder with any file in it is never deleted. Chats you already have keep their old shared folder. Nothing to change on your side.
+- Updated dependencies [2a909e2]
+  - @namzu/sdk@78.0.0
+  - @namzu/browser@3.4.0
+  - @namzu/computer-use@4.9.0
+  - @namzu/anthropic@7.3.2
+  - @namzu/http@6.1.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@53.0.0
+
 ## 66.3.2
 
 ### Patch Changes

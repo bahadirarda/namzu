@@ -40,4 +40,14 @@ describe('one focus ring', () => {
 			)
 		expect(offenders).toEqual([])
 	})
+
+	it('a text field shows focus as a neutral border, not the accent ring', () => {
+		const theme = readFileSync(join(root, '../renderer/theme.css'), 'utf8')
+		expect(theme).toMatch(/--field-focus-border:/)
+		for (const file of ['ui/input.tsx', 'ui/textarea.tsx']) {
+			const src = readFileSync(join(root, file), 'utf8')
+			expect(src).toContain('var(--field-focus-border)')
+			expect(src).not.toMatch(/has-focus-visible:\[box-shadow:var\(--focus-ring\)\]/)
+		}
+	})
 })
