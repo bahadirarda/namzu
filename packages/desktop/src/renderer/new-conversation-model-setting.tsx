@@ -58,9 +58,9 @@ export function NewConversationModelSetting({
 	const saved = settings.settings?.newConversationModel
 	return (
 		<section id="setting-new-conversation-model" aria-labelledby="new-conversation-model-heading">
-			<h2 className="settings-section-title" id="new-conversation-model-heading">
+			<h3 className="settings-subtitle" id="new-conversation-model-heading">
 				Model for new conversations
-			</h2>
+			</h3>
 			<p className="settings-help">
 				Applies to new conversations on the chosen engine. If the model is unavailable, Namzu uses
 				the last picked model.

@@ -636,4 +636,4 @@ tool listing carries one name line until the model loads it with `search_tools`.
 `memory.searchPastConversations` (default `true`) turns it off: the tool is then not
 offered and the tool listing and prompt are as they were without it. It is read when a
 conversation starts. A project file cannot set it. In Desktop the row is **Search and
-reference conversations**, under Settings, Agent, Memory.
+reference conversations**, under Settings, Your Namzu, Memory.

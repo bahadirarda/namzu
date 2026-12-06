@@ -604,7 +604,7 @@ flow(
 		await expect(
 			w.page.getByRole("switch", { name: "Restore terminal tabs" }),
 		).not.toBeChecked();
-		await openSettings(w, "Updates");
+		await openSettings(w, "Desktop app");
 		await expect(
 			w.page.getByRole("switch", { name: "Download updates automatically" }),
 		).toHaveCount(0);

@@ -146,14 +146,17 @@ it('knows the sections, the Desktop app one among them', () => {
 		'general',
 		'projects',
 		'appearance',
-		'updates',
-		'speech',
+		'your-namzu',
+		'capabilities',
 		'about',
 		'desktop',
 		'terminal',
 	])
 		expect(isSettingsSection(section)).toBe(true)
 	expect(isSettingsSection('plugins')).toBe(false)
+	// The pages that were split are no longer sections; their ids redirect (settings-sections.test.ts).
+	for (const old of ['agent', 'tools', 'telemetry', 'updates', 'speech'])
+		expect(isSettingsSection(old)).toBe(false)
 	expect(isSettingsSection(undefined)).toBe(false)
 })
 
@@ -201,6 +204,16 @@ it('remembers the section Settings was last on, and ignores anything that is not
 	})
 	expect(() => desktopSettingsPatch({ lastSettingsSection: 'plugins' })).toThrow()
 	expect(storedDesktopSettings({ lastSettingsSection: 'about' }).lastSettingsSection).toBe('about')
+	// A file saved while Settings had an Agent or Tools page opens the page that took its rows.
+	expect(storedDesktopSettings({ lastSettingsSection: 'agent' }).lastSettingsSection).toBe(
+		'your-namzu',
+	)
+	expect(storedDesktopSettings({ lastSettingsSection: 'tools' }).lastSettingsSection).toBe(
+		'capabilities',
+	)
+	expect(storedDesktopSettings({ lastSettingsSection: 'updates' }).lastSettingsSection).toBe(
+		'desktop',
+	)
 	expect(storedDesktopSettings({ lastSettingsSection: 'desktop' }).lastSettingsSection).toBe(
 		'desktop',
 	)

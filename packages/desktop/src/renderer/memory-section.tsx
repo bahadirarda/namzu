@@ -20,7 +20,7 @@ import { Button } from './ui/button.js'
 import type { InstructionsControls, SavedMemoryControls } from './use-memory-controls.js'
 
 /**
- * Settings ▸ Agent ▸ Memory, the rows that are the person's own text: standing instructions and
+ * Settings ▸ Your Namzu ▸ Instructions and Memory, the rows that are the person's own text: standing instructions and
  * the saved memories of the open project. Both are the files the terminal app reads. Nothing here
  * starts a model, and nothing leaves the computer.
  */
@@ -29,7 +29,10 @@ export function MemoryRows({
 	memory,
 	projectName,
 	hasProject,
+	only,
 }: {
+	/** Draw one of the two rows (each sits under its own heading); both when absent. */
+	only?: 'instructions' | 'memory'
 	instructions: InstructionsControls
 	memory: SavedMemoryControls & { open: boolean; setOpen(open: boolean): void }
 	projectName?: string
@@ -37,8 +40,10 @@ export function MemoryRows({
 }) {
 	return (
 		<>
-			{instructions.supported && <InstructionsRow instructions={instructions} />}
-			{memory.supported && (
+			{instructions.supported && only !== 'memory' && (
+				<InstructionsRow instructions={instructions} />
+			)}
+			{memory.supported && only !== 'instructions' && (
 				<ManageMemoryRow memory={memory} projectName={projectName} hasProject={hasProject} />
 			)}
 		</>

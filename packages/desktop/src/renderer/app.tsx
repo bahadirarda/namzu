@@ -1128,7 +1128,7 @@ export function App({
 	}, [desktopSettings.settings, showTabs])
 	const desktopInfo = useDesktopInfo(
 		api,
-		settingsOpen && (settingsSection === 'about' || settingsSection === 'speech'),
+		settingsOpen && (settingsSection === 'about' || settingsSection === 'desktop'),
 	)
 	const updateInfo = useUpdateInfo(api, update?.state ?? NO_UPDATER, settingsOpen)
 	const previousRailSection = useRef(railSection)
@@ -6477,7 +6477,7 @@ export function App({
 	useEffect(
 		() =>
 			focused
-				? engineUpdates?.registerOpenUpdates(() => openSettingsRef.current('updates'))
+				? engineUpdates?.registerOpenUpdates(() => openSettingsRef.current('desktop', 'version'))
 				: undefined,
 		[focused, engineUpdates?.registerOpenUpdates],
 	)
@@ -7990,12 +7990,12 @@ export function App({
 		}
 		if (project?.trusted && !project.isChat && !externalHarness && api.mcpServers)
 			slashHandlers.mcp = () => openCustomize('connectors')
-		if (!externalHarness) slashHandlers.hooks = () => openSettings('tools', 'hooks')
+		if (!externalHarness) slashHandlers.hooks = () => openSettings('extensions', 'hooks')
 		slashHandlers.config = () => openSettings()
 		if (!externalHarness) slashHandlers.plugins = () => openCustomize('plugins')
 		slashHandlers.theme = () => openSettings('appearance')
 		slashHandlers.login = () => openSettings('models', 'models')
-		slashHandlers['release-notes'] = () => openSettings('updates')
+		slashHandlers['release-notes'] = () => openSettings('desktop', 'version')
 		// The request goes back into the box, to be read and sent; the skill-creator flow takes it on.
 		if (!externalHarness) slashHandlers['skills-new'] = (argument) => newSkillPrompt(argument)
 		if (conversations.length > 1) slashHandlers.resume = () => setCommandOpen(true)
@@ -8972,7 +8972,7 @@ export function App({
 								}}
 								onSettings={() => openSettings()}
 								update={update}
-								onOpenUpdates={() => openSettings('updates')}
+								onOpenUpdates={() => openSettings('desktop', 'version')}
 							/>
 						)}
 						<Sidebar
@@ -8982,7 +8982,7 @@ export function App({
 									onCustomize={() => openCustomize()}
 									onSettings={() => openSettings()}
 									update={update}
-									onOpenUpdates={() => openSettings('updates')}
+									onOpenUpdates={() => openSettings('desktop', 'version')}
 								/>
 							}
 							scheduled={
@@ -9383,10 +9383,10 @@ export function App({
 							pendingSeed.current = `/${name} `
 							void act(newConversation)
 						}}
-						onOpenConnector={() => openSettings('tools', 'mcpServers')}
+						onOpenConnector={() => openSettings('extensions', 'mcpServers')}
 						onAddConnector={() => {
 							requestAddConnector()
-							openSettings('tools', 'mcpServers')
+							openSettings('extensions', 'mcpServers')
 						}}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}
 					/>
@@ -10191,7 +10191,7 @@ export function App({
 										voice={voice}
 										engine={listening}
 										hasConversation={Boolean(sessionId)}
-										onOpenSettings={() => openSettings('speech', 'voice-input')}
+										onOpenSettings={() => openSettings('desktop', 'voice-input')}
 									/>
 								}
 								speechStatus={<VoiceInputStatus voice={voice} />}

@@ -141,7 +141,7 @@ flow(
 		await shot(w, "05-terminal-opened");
 		// Settings > Updates says the same, in the same words, instead of suggesting the person is offline.
 		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-		await w.page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Updates", exact: true }).click();
+		await w.page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Desktop app", exact: true }).click();
 		const row = w.page.locator("#setting-engine-codex-cli");
 		await expect(row).toContainText("Signed out \u2014 sign in to Codex CLI", { timeout: T });
 		await expect(row).not.toContainText("offline");

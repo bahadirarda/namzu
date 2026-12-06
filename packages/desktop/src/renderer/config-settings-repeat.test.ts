@@ -64,7 +64,7 @@ describe('a second line never repeats the description', () => {
 		const html = (value: string) =>
 			renderToStaticMarkup(
 				createElement(ConfigSettingsGroup, {
-					section: 'agent',
+					section: 'your-namzu',
 					config: controlsFor(view(value)),
 				}),
 			)

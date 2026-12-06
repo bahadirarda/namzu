@@ -109,7 +109,7 @@ test(
 			await w.page.getByRole("button", { name: "Settings", exact: true }).click();
 			const sections = w.page.getByRole("navigation", { name: "Settings sections" });
 			await expect(sections).toBeVisible({ timeout: T });
-			await sections.getByRole("button", { name: "Speech", exact: true }).click();
+			await sections.getByRole("button", { name: "Desktop app", exact: true }).click();
 			const card = w.page.getByRole("heading", { name: "Voice input", exact: true });
 			await expect(card).toBeVisible({ timeout: T });
 			await card.scrollIntoViewIfNeeded();

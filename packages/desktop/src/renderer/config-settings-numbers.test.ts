@@ -7,6 +7,7 @@ import {
 	readConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
 import {
+	configPlacement,
 	formatDuration,
 	numberFromText,
 	numberPlaceholder,
@@ -148,8 +149,13 @@ const controls = (view: ConfigSettingsView): ConfigSettingsControls => ({
 	confirm: async () => {},
 	dismiss: () => {},
 })
-const draw = (view: ConfigSettingsView, section: 'agent' | 'general') =>
-	renderToStaticMarkup(createElement(ConfigSettingsGroup, { section, config: controls(view) }))
+/** Every page the view's rows land on, drawn one after the other: where a row sits is the placement table's business. */
+const draw = (view: ConfigSettingsView, _page?: string) =>
+	[...new Set(view.descriptors.map((d) => configPlacement(d).section))]
+		.map((section) =>
+			renderToStaticMarkup(createElement(ConfigSettingsGroup, { section, config: controls(view) })),
+		)
+		.join('')
 
 describe('rows drawn from the engine', () => {
 	it('names the config file under a file-only row, set or not', () => {
@@ -187,7 +193,7 @@ describe('rows drawn from the engine', () => {
 			],
 			[{ path: 'limits.timeoutMs', set: true, value: 300000 }],
 		)
-		const html = draw(view, 'agent')
+		const html = draw(view, 'your-namzu')
 		expect(html).toContain('From 1 to 16.')
 		expect(html).toContain('placeholder="default"')
 		expect(html).toContain('value="5m"')

@@ -4,6 +4,7 @@ import type {
 	ConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
 import { environmentNote, layerNote, turnedOffNote } from '../shared/config-settings-values.js'
+import { pageHeadings } from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
 import {
 	AutoModeEditor,
@@ -47,74 +48,76 @@ import { Row, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
 
-interface LeadRows {
+/**
+ * Rows the app draws itself on a page, under one of its headings. `before` is drawn first under the
+ * heading, `after` follows the engine's own rows of that heading, and `hideHeading` leaves the
+ * heading out when the rows say what it would (the page title, or a panel with its own title).
+ * A block with no rows and no engine rows under its heading draws nothing, not even the heading.
+ */
+export interface PageRows {
 	heading: string
-	rows: ReactNode
+	before?: ReactNode
+	after?: ReactNode
+	hideHeading?: boolean
 }
 
-/** Every engine setting that belongs to `section`, drawn from the engine's own description. */
+/** Every setting that belongs to a page: the app's own rows and the engine's, under the page's headings. */
 export function ConfigSettingsGroup({
 	section,
 	config,
-	heading,
-	fallbackHeading,
 	omit,
-	lead,
-	after,
+	blocks = [],
 }: {
 	section: SettingsSection
 	config: ConfigSettingsControls
-	/** A line above the group, when the section has nothing else on the page. */
-	heading?: string
-	/**
-	 * The heading to draw over the engine's rows when the engine names no group (an older engine),
-	 * so they do not run on from the app's own rows above them.
-	 */
-	fallbackHeading?: string
 	/** Settings the page shows another way. */
 	omit?: readonly string[]
-	/**
-	 * Rows the app draws itself that belong under one of the engine's own headings: they are drawn
-	 * first under it, so the heading is said once. Without such a heading they get their own.
-	 */
-	lead?: LeadRows | readonly LeadRows[]
-	/**
-	 * Rows the app draws itself that belong with one of the engine's headings but under a heading of
-	 * their own: drawn right after the engine's rows of `heading`, or first when it names none.
-	 */
-	after?: { heading: string; title: string; rows: ReactNode }
+	blocks?: readonly PageRows[]
 }) {
 	const rows = configSettingsFor(config.view, section).filter(
 		(descriptor) => !omit?.includes(descriptor.path),
 	)
-	const runs = config.view && rows.length > 0 ? configRowRuns(rows) : []
-	const leads: readonly LeadRows[] = lead === undefined ? [] : 'heading' in lead ? [lead] : lead
-	const unjoined = leads.filter((item) => !runs.some((run) => run.heading === item.heading))
-	// The app's own rows are drawn at once when there is no engine heading of that name to join.
-	const afterFits = after !== undefined && runs.some((run) => run.heading === after.heading)
-	const afterRows = after ? (
-		<>
-			<h2 className="settings-section-title">{after.title}</h2>
-			{after.rows}
-		</>
-	) : null
-	const own =
-		unjoined.length > 0 || (after && !afterFits) ? (
-			<>
-				{unjoined.map((item) => (
-					<Fragment key={item.heading}>
-						<h2 className="settings-section-title">{item.heading}</h2>
-						{item.rows}
-					</Fragment>
+	const order = pageHeadings(section)
+	const runs = config.view && rows.length > 0 ? configRowRuns(rows, order) : []
+	const own = (block: PageRows) => block.before !== undefined || block.after !== undefined
+	// The page's headings in order, then any heading only the engine named.
+	const headings = [
+		...order,
+		...blocks.map((block) => block.heading).filter((heading) => !order.includes(heading)),
+		...runs
+			.map((run) => run.heading)
+			.filter((heading): heading is string => heading !== undefined && !order.includes(heading)),
+	]
+	const hasEngine = (heading: string) => runs.some((run) => run.heading === heading)
+	const hasBlock = (heading: string) =>
+		blocks.some((block) => block.heading === heading && own(block))
+	const unheaded = runs.find((run) => run.heading === undefined)
+	const drawn = (heading: string) => {
+		const block = blocks.find((item) => item.heading === heading)
+		const run = runs.find((item) => item.heading === heading)
+		const showHeading = !block?.hideHeading
+		return (
+			<Fragment key={heading}>
+				{showHeading && <h2 className="settings-section-title">{heading}</h2>}
+				{block?.before}
+				{run?.rows.map((descriptor) => (
+					<ConfigRow
+						key={descriptor.path}
+						descriptor={descriptor}
+						view={config.view as ConfigSettingsView}
+						config={config}
+					/>
 				))}
-				{after && !afterFits && afterRows}
-			</>
-		) : null
+				{block?.after}
+			</Fragment>
+		)
+	}
+	const visible = headings.filter((heading) => hasEngine(heading) || hasBlock(heading))
 	// Every page with engine rows says when the list could not be read or is still being read.
 	if (config.loadError)
 		return (
 			<div className="settings-config-state">
-				{own}
+				{visible.filter(hasBlock).map(drawn)}
 				<p role="alert" className="settings-error">
 					{config.loadError}
 				</p>
@@ -126,17 +129,12 @@ export function ConfigSettingsGroup({
 	if (config.loading)
 		return (
 			<>
-				{own}
+				{visible.filter(hasBlock).map(drawn)}
 				<p className="settings-note">Reading your settings…</p>
 			</>
 		)
-	if (!config.view || rows.length === 0) return own
 	return (
 		<>
-			{own}
-			{heading && !rows.some((row) => row.group) && (
-				<h2 className="settings-section-title">{heading}</h2>
-			)}
 			{config.confirmation && (
 				<SettingsConfirmDialog
 					onConfirm={config.confirm}
@@ -144,27 +142,15 @@ export function ConfigSettingsGroup({
 					copy={confirmationCopy(config.confirmation.message)}
 				/>
 			)}
-			{runs.map((run) => {
-				const title = run.heading ?? (rows.some((row) => row.group) ? undefined : fallbackHeading)
-				return (
-					<Fragment key={title ?? ''}>
-						{title && <h2 className="settings-section-title">{title}</h2>}
-						{leads.map(
-							(item) =>
-								run.heading === item.heading && <Fragment key={item.heading}>{item.rows}</Fragment>,
-						)}
-						{run.rows.map((descriptor) => (
-							<ConfigRow
-								key={descriptor.path}
-								descriptor={descriptor}
-								view={config.view as ConfigSettingsView}
-								config={config}
-							/>
-						))}
-						{after && afterFits && run.heading === after.heading && afterRows}
-					</Fragment>
-				)
-			})}
+			{unheaded?.rows.map((descriptor) => (
+				<ConfigRow
+					key={descriptor.path}
+					descriptor={descriptor}
+					view={config.view as ConfigSettingsView}
+					config={config}
+				/>
+			))}
+			{visible.map(drawn)}
 		</>
 	)
 }

@@ -290,3 +290,21 @@ it('reads older files and round trips a fixed new-conversation model', () => {
 	store.set({ newConversationModel: null })
 	expect(new DesktopSettingsStore({ file }).get().newConversationModel).toBeNull()
 })
+
+it('reads a stored Agent, Tools or Updates page as the page that took its rows, and rewrites it on the next change', () => {
+	for (const [old, now] of [
+		['agent', 'your-namzu'],
+		['tools', 'capabilities'],
+		['telemetry', 'privacy'],
+		['updates', 'desktop'],
+		['speech', 'desktop'],
+	] as const) {
+		writeFileSync(file, JSON.stringify({ lastSettingsSection: old }))
+		const store = new DesktopSettingsStore({ file, onError: vi.fn() })
+		expect(store.get().lastSettingsSection, old).toBe(now)
+	}
+	writeFileSync(file, JSON.stringify({ lastSettingsSection: 'agent' }))
+	const store = new DesktopSettingsStore({ file, onError: vi.fn() })
+	store.set({ lastSettingsSection: 'about' })
+	expect(JSON.parse(readFileSync(file, 'utf8')).lastSettingsSection).toBe('about')
+})

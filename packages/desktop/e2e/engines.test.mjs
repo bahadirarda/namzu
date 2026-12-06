@@ -329,7 +329,7 @@ const openUpdates = async (w) => {
 	// Settings is a dialog over the app: when it is already open there is no Settings button to press.
 	if ((await w.page.getByRole("navigation", { name: "Settings sections" }).count()) === 0)
 		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-	await w.page.getByRole("button", { name: "Updates", exact: true }).click();
+	await w.page.getByRole("button", { name: "Desktop app", exact: true }).click();
 	await expect(w.page.getByRole("heading", { name: "Programs Namzu works with" })).toBeVisible({
 		timeout: T,
 	});

@@ -19,6 +19,7 @@ import {
 	CODE_THEMES,
 } from './code-themes.js'
 import { readRememberedModel } from './model-memory.js'
+import { placementOfId } from './settings-placement.js'
 import type { DesktopSettings } from './settings-protocol.js'
 import { SETTINGS_SECTIONS, type SettingsSection } from './settings-sections.js'
 import { DICTATION_CHOICES, isShortcutSetting } from './shortcuts.js'
@@ -133,12 +134,11 @@ const BANNER_LEVEL_OPTIONS: readonly CatalogueOption[] = [
 const toggle: CatalogueControl = { kind: 'toggle' }
 const panel: CatalogueControl = { kind: 'panel' }
 
-export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
+const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 	{
 		id: 'command-shortcuts',
 		key: 'commandShortcuts',
 		owner: 'desktop',
-		section: 'keyboard',
 		label: 'Command shortcuts',
 		description: 'Change, clear or reset keys for commands inside Namzu.',
 		control: { kind: 'command-shortcuts' },
@@ -152,7 +152,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'startup',
 		key: 'startup',
 		owner: 'desktop',
-		section: 'general',
 		label: 'When Namzu starts',
 		description: 'Continue where you left off, or start on the home screen.',
 		control: {
@@ -179,7 +178,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'attention-signals',
 		key: 'attentionSignals',
 		owner: 'desktop',
-		section: 'notifications',
 		label: 'Draw attention when a conversation needs you',
 		description:
 			'Show a count on the icon and flash the taskbar when a conversation is waiting for you.',
@@ -204,7 +202,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'notify-permission',
 		key: 'notifyPermission',
 		owner: 'desktop',
-		section: 'notifications',
 		label: 'Permission requests',
 		description: 'When Namzu needs your approval to use a tool.',
 		control: { kind: 'select', options: NOTICE_LEVEL_OPTIONS },
@@ -226,7 +223,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'notify-question',
 		key: 'notifyQuestion',
 		owner: 'desktop',
-		section: 'notifications',
 		label: 'Questions',
 		description: 'When Namzu asks you to choose.',
 		control: { kind: 'select', options: NOTICE_LEVEL_OPTIONS },
@@ -249,7 +245,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'notify-task-complete',
 		key: 'notifyTaskComplete',
 		owner: 'desktop',
-		section: 'notifications',
 		label: 'Task complete',
 		description: 'When Namzu finishes a response that took longer than the time set below.',
 		control: { kind: 'select', options: BANNER_LEVEL_OPTIONS },
@@ -273,7 +268,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'notify-long-reply',
 		key: 'notifyLongReplySeconds',
 		owner: 'desktop',
-		section: 'notifications',
 		label: 'Long response time',
 		description:
 			'A response that finishes in fewer seconds than this never sends a Task complete notification.',
@@ -300,7 +294,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'notify-error',
 		key: 'notifyError',
 		owner: 'desktop',
-		section: 'notifications',
 		label: 'Response errors',
 		description:
 			'When a response stops with an error while Namzu is in the background, however long it ran.',
@@ -322,7 +315,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'notify-sound',
 		key: 'notificationSound',
 		owner: 'desktop',
-		section: 'notifications',
 		label: 'Notification sound',
 		description: 'Play a sound when a notification is shown.',
 		control: {
@@ -347,7 +339,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'terminal-shell',
 		key: 'terminalShell',
 		owner: 'desktop',
-		section: 'terminal',
 		label: 'Default terminal shell',
 		description:
 			'Windows only. Automatic uses PowerShell 7 when it is installed and otherwise Command Prompt, which is set to UTF-8. Windows PowerShell can drop some typed Turkish capitals.',
@@ -364,7 +355,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'terminal-restore',
 		key: 'restoreTerminals',
 		owner: 'desktop',
-		section: 'terminal',
 		label: 'Restore terminal tabs',
 		description:
 			'After a restart, terminal tabs return as ended terminals with their last screen. Their programs do not keep running while Namzu is closed.',
@@ -373,33 +363,11 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		appliesWhen: 'next-launch',
 		keywords: ['Bring terminal tabs back', 'terminal', 'restore', 'restart', 'tabs'],
 	},
-	{
-		id: 'terminal-code-link',
-		owner: 'view',
-		section: 'terminal',
-		label: 'Code theme and font',
-		description: 'Change how code looks in the terminal and in files and diffs.',
-		control: panel,
-		appliesWhen: 'now',
-		keywords: [
-			'Code font and colours',
-			'The terminal draws in the code font and size. They are set under Appearance, with the colours of code.',
-			'terminal',
-			'font',
-			'font size',
-			'colours',
-			'colors',
-			'code',
-			'appearance',
-			'theme',
-		],
-	},
 
 	{
 		id: 'hardware-acceleration',
 		key: 'hardwareAcceleration',
 		owner: 'desktop',
-		section: 'desktop',
 		label: 'Use hardware acceleration',
 		description:
 			"Turn this off if Namzu's windows flicker, go blank or stop working soon after they open.",
@@ -422,7 +390,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'run-on-startup',
 		key: 'runOnStartup',
 		owner: 'desktop',
-		section: 'desktop',
 		label: 'Run on startup',
 		description:
 			'Automatically start Namzu when you log in to your computer. Available on Windows and macOS.',
@@ -444,7 +411,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'system-tray',
 		key: 'systemTray',
 		owner: 'desktop',
-		section: 'desktop',
 		label: 'System tray',
 		description:
 			'Keep Namzu running in the system tray. Closing the window then leaves Namzu running so conversations keep working; choose Quit from the icon to close it.',
@@ -466,10 +432,9 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'keep-awake',
 		key: 'keepAwakeAppOpen',
 		owner: 'desktop',
-		section: 'desktop',
 		label: 'Keep computer awake',
 		description:
-			"Prevent your computer from going to sleep on its own for as long as Namzu is open. Your display can still turn off, and closing a laptop lid still puts it to sleep. To do this only while a conversation is working, use 'Keep computer awake while Namzu works' under Agent.",
+			"Prevent your computer from going to sleep on its own for as long as Namzu is open. Your display can still turn off, and closing a laptop lid still puts it to sleep. To do this only while a conversation is working, use 'Keep computer awake while Namzu works', just below.",
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
@@ -488,7 +453,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'pause-on-metered',
 		key: 'pauseOnMetered',
 		owner: 'desktop',
-		section: 'desktop',
 		label: 'Pause downloads on metered connections',
 		description:
 			'While this connection is metered, Namzu waits with the downloads it starts by itself, such as a new app version or engine. Downloads you start yourself still go. Windows only.',
@@ -510,7 +474,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'storage',
 		owner: 'view',
-		section: 'desktop',
 		label: 'Storage',
 		description:
 			'See how much space Namzu uses on this computer, by part. Logs and caches can be cleared; your work and settings never are.',
@@ -521,7 +484,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'trusted-folders',
 		owner: 'view',
-		section: 'desktop',
 		label: 'Trusted folders',
 		description:
 			'The folders Namzu may use on this computer, and the folders inside them. Remove one and Namzu asks again the next time you add it.',
@@ -532,7 +494,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'extensions-manage',
 		owner: 'view',
-		section: 'desktop',
 		label: 'Plugins',
 		description: 'Plugins that let Namzu use more apps, data and tools on your computer.',
 		control: panel,
@@ -542,7 +503,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'extensions-list',
 		owner: 'view',
-		section: 'extensions',
 		label: 'Extensions',
 		description:
 			'Programs you add from a file. Turn one on or off, see what it collects, its licence and its notice.',
@@ -566,8 +526,7 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'quick-entry-shortcut',
 		key: 'quickEntryShortcut',
 		owner: 'desktop',
-		section: 'desktop',
-		label: 'Quick Entry keyboard shortcut',
+		label: 'Quick Entry shortcut',
 		description:
 			'Quickly open Namzu from anywhere. Type a line and press Enter to start a new conversation with it; Escape closes the box.',
 		// Ctrl+Alt+N, not Ctrl+Alt+Space: another desktop assistant often holds that one on Windows,
@@ -591,7 +550,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'dictation-shortcut',
 		key: 'dictationShortcut',
 		owner: 'desktop',
-		section: 'desktop',
 		label: 'Dictation shortcut',
 		description: 'Start or stop voice input in the message box you are typing in.',
 		control: {
@@ -615,7 +573,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'voice-shortcut',
 		key: 'voiceShortcut',
 		owner: 'desktop',
-		section: 'desktop',
 		label: 'Voice shortcut',
 		description:
 			'Speak to Namzu from anywhere on your desktop: it brings Namzu forward and starts voice input in the message box. Off until you set it.',
@@ -637,7 +594,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'voice-consent',
 		key: 'voiceInputAccepted',
 		owner: 'desktop',
-		section: 'speech',
 		label: 'Microphone access',
 		description: "You agreed once that Namzu's own windows may open the microphone.",
 		control: toggle,
@@ -655,7 +611,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'screen-recording',
 		key: 'screenRecording',
 		owner: 'desktop',
-		section: 'privacy',
 		label: 'Record your screen to make skills',
 		description:
 			'Shows Record your screen under Customize, Skills, Add. Off removes it. Each recording asks again before it starts.',
@@ -677,7 +632,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'screen-recording-voice',
 		key: 'screenRecordingVoice',
 		owner: 'desktop',
-		section: 'privacy',
 		label: 'Record voice narration',
 		description: 'The last recording had voice narration on; the next one starts the same way.',
 		control: toggle,
@@ -691,7 +645,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'usage-limits',
 		owner: 'view',
-		section: 'usage',
 		label: 'Usage limits',
 		description:
 			'The limit windows each provider reports, how much of each is used, and when it starts over. Set a spending budget for a provider that has no limit of its own.',
@@ -720,7 +673,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'standingInstructions',
 		owner: 'view',
-		section: 'agent',
 		label: 'Instructions',
 		description:
 			'Namzu keeps these in mind in every conversation, here and in the terminal app. Empty the text to remove them.',
@@ -739,8 +691,7 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'savedMemory',
 		owner: 'view',
-		section: 'agent',
-		label: 'Your memory',
+		label: 'Namzu’s memory',
 		description: 'See, edit or delete what Namzu has saved for the open project.',
 		control: panel,
 		appliesWhen: 'now',
@@ -757,7 +708,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'keep-awake-working',
 		key: 'keepAwakeWhileWorking',
 		owner: 'desktop',
-		section: 'agent',
 		label: 'Keep computer awake while Namzu works',
 		description:
 			'Prevent your computer from going to sleep on its own while a conversation is working, and let it sleep again when none is. Your display can still turn off, and closing a laptop lid still puts it to sleep.',
@@ -780,7 +730,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'keep-awake-battery',
 		key: 'keepAwakeOnBattery',
 		owner: 'desktop',
-		section: 'agent',
 		label: 'Keep awake on battery power',
 		description:
 			"Keep the computer awake on battery power too, while a conversation is working. Needs 'Keep computer awake while Namzu works'. Off, it can sleep whenever it is unplugged.",
@@ -801,7 +750,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'models',
 		owner: 'view',
-		section: 'models',
 		label: 'Providers and API keys',
 		description:
 			'Connect a provider: paste an API key, or use a sign-in Namzu finds on this computer. Check or remove a key.',
@@ -832,7 +780,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'mcpServers',
 		owner: 'view',
-		section: 'tools',
 		label: 'Tool servers',
 		description:
 			"The servers that give Namzu more tools: where each is set up and whether it is running. You can add, change and remove the ones in your own settings here; a project's own servers are changed in the project.",
@@ -852,7 +799,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'runHooks',
 		owner: 'view',
-		section: 'tools',
 		label: 'Run hooks',
 		description:
 			"Hooks are commands your settings, plugins, skills and agent files start by themselves at set moments. Switched off, the ones from your own and a project's files do not run; ones from your administrator still do.",
@@ -871,7 +817,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'hooks',
 		owner: 'view',
-		section: 'tools',
 		label: 'Hooks',
 		description:
 			'What runs by itself in the open project: each hook, when it runs, where it comes from and whether it is on.',
@@ -883,7 +828,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'browser-auto-open',
 		key: 'autoOpenFiles',
 		owner: 'desktop',
-		section: 'tools',
 		label: 'Auto-open files Namzu writes',
 		description:
 			'Open a page or picture Namzu writes in the built-in browser as soon as it is written.',
@@ -906,7 +850,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'browser-cookies',
 		key: 'browserCookies',
 		owner: 'desktop',
-		section: 'tools',
 		label: 'Keep cookies',
 		description: 'How long a site you sign in to in the built-in browser remembers you.',
 		control: {
@@ -948,7 +891,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'agent-browser',
 		key: 'agentBrowser',
 		owner: 'desktop',
-		section: 'tools',
 		label: 'Where Namzu browses',
 		description: 'Where the pages Namzu opens for you show up.',
 		control: {
@@ -986,7 +928,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'open-links-in-browser',
 		key: 'openLinksInBrowser',
 		owner: 'desktop',
-		section: 'tools',
 		label: 'Open links in built-in browser',
 		description:
 			"Links in replies open in the built-in browser instead of your computer's default browser.",
@@ -999,7 +940,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'always-use-bundled-node',
 		key: 'alwaysUseBundledNode',
 		owner: 'desktop',
-		section: 'tools',
 		label: "Use Namzu's own Node",
 		description:
 			"Tool servers, plugins and hooks run on the Node that comes with Namzu, even when this computer has one. Off, this computer's Node is used when it is new enough; with none, Namzu's own is used either way.",
@@ -1011,7 +951,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'connected-browsers',
 		owner: 'view',
-		section: 'tools',
 		label: 'Connected browsers',
 		description: 'The browsers Namzu can use, and whether each is ready.',
 		control: panel,
@@ -1023,7 +962,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'projects',
 		owner: 'view',
-		section: 'projects',
 		label: 'Your projects',
 		description:
 			'Removing a project only takes it out of Namzu; your files and conversations stay. Locate points a moved project at its new folder and asks you to trust that folder.',
@@ -1035,7 +973,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'retrust',
 		key: 'retrustOnConfigChange',
 		owner: 'desktop',
-		section: 'projects',
 		label: 'Ask again when a trusted project changes',
 		description:
 			'Before a trusted project loads hooks, servers or plugins that changed since you trusted it, Namzu asks again.',
@@ -1058,7 +995,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'theme',
 		owner: 'renderer-mirror',
-		section: 'appearance',
 		label: 'Theme',
 		description:
 			"System follows your device's light or dark setting. The terminal app has its own theme under Terminal.",
@@ -1085,7 +1021,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'interface-font',
 		owner: 'renderer-mirror',
-		section: 'appearance',
 		label: 'Interface font',
 		description:
 			'Font for the whole interface: menus, sidebars and panels. Code and the terminal use the Code font below.',
@@ -1123,7 +1058,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'response-font',
 		key: 'responseFont',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Response font',
 		description:
 			'Font for the responses in a conversation. Match interface follows the interface font; code keeps the code font.',
@@ -1146,7 +1080,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'transcript-text-size',
 		key: 'transcriptTextSize',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Transcript text size',
 		description: 'How large the words of a conversation are, and the space between its lines.',
 		control: {
@@ -1165,7 +1098,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'transcript-width',
 		key: 'transcriptWidth',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Transcript width',
 		description: 'Maximum width of the conversation and the box you type in.',
 		control: {
@@ -1192,7 +1124,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'motion',
 		key: 'motion',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Motion',
 		description:
 			"Reduce animation in streaming responses and other parts of the interface. System follows your device's reduce-motion setting; Full keeps animation even when your device asks for less. The terminal app has its own switch under Terminal.",
@@ -1220,7 +1151,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'code-theme-light',
 		key: 'lightCodeTheme',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Light code theme',
 		description:
 			'The colors of code in replies, diffs and file views while Namzu is light. The card below shows a sample.',
@@ -1247,7 +1177,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'code-theme-dark',
 		key: 'darkCodeTheme',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Dark code theme',
 		description:
 			'The colors of code in replies, diffs and file views while Namzu is dark. The card below shows a sample.',
@@ -1274,7 +1203,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'code-font',
 		key: 'codeFont',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Code font',
 		description: "Use your own monospace font for code and the terminal. Empty keeps Namzu's own.",
 		control: { kind: 'text', maxLength: 80, placeholder: 'Default · Namzu’s own' },
@@ -1296,7 +1224,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'code-font-size',
 		key: 'codeFontSize',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Code font size',
 		description: 'Applies to code blocks, diffs, file views and the terminal.',
 		control: { kind: 'number', min: CODE_FONT_SIZE_MIN, max: CODE_FONT_SIZE_MAX, unit: 'px' },
@@ -1317,7 +1244,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'conversation-tabs',
 		key: 'showConversationTabs',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Show conversation tabs',
 		description:
 			'A strip of tabs above the conversation, one for each open conversation. Off, the sidebar lists your conversations and the bar above shows the one you are in. Also in the View menu.',
@@ -1330,7 +1256,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'auto-dismiss-popups',
 		key: 'autoDismissPopups',
 		owner: 'desktop',
-		section: 'appearance',
 		label: 'Auto-dismiss popups',
 		description:
 			"Close popup messages, such as 'Copied to clipboard', after a few seconds. When off, each one stays until you close it.",
@@ -1354,8 +1279,7 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'virtualize-conversations',
 		key: 'virtualizeConversations',
 		owner: 'desktop',
-		section: 'appearance',
-		label: 'Virtualize conversations',
+		label: 'Render long conversations lazily',
 		description:
 			'Speeds up long conversations by not rendering the messages that are off screen. Turn it off if something in a long conversation looks wrong.',
 		control: toggle,
@@ -1379,7 +1303,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'last-settings-section',
 		key: 'lastSettingsSection',
 		owner: 'desktop',
-		section: 'general',
 		label: 'Last section of Settings',
 		description: 'Settings opens on the section you looked at last.',
 		control: {
@@ -1398,7 +1321,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'new-conversation-model',
 		key: 'newConversationModel',
 		owner: 'desktop',
-		section: 'models',
 		label: 'Model for new conversations',
 		description: 'Use the last picked model or choose a specific model.',
 		control: { kind: 'model' },
@@ -1411,7 +1333,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'version',
 		owner: 'view',
-		section: 'updates',
 		label: 'Desktop app version',
 		description: 'The version you have, when Namzu last checked, and a button to check now.',
 		control: panel,
@@ -1430,7 +1351,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'auto-download',
 		key: 'autoDownloadUpdates',
 		owner: 'desktop',
-		section: 'updates',
 		label: 'Download updates automatically',
 		description:
 			'When off, a new version is only offered with a badge, and nothing is downloaded until you ask.',
@@ -1443,7 +1363,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'engine-delivery',
 		owner: 'view',
-		section: 'updates',
 		label: 'Namzu engine',
 		description: 'Which engine is running, where it came from and what the last check found.',
 		control: panel,
@@ -1454,7 +1373,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		id: 'keep-engine',
 		key: 'keepEngineUpToDate',
 		owner: 'desktop',
-		section: 'updates',
 		label: 'Keep the engine up to date',
 		description:
 			'Namzu fetches a newer engine in the background and starts it the next time a project opens. Off, only the engine this app was installed with runs.',
@@ -1469,7 +1387,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'voice',
 		owner: 'view',
-		section: 'speech',
 		label: 'Read replies aloud',
 		description:
 			'Namzu reads replies aloud in Turkish. The voice runs on this device, so nothing is sent away. Download, remove and options.',
@@ -1490,7 +1407,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'voice-input',
 		owner: 'view',
-		section: 'speech',
 		label: 'Voice input',
 		description:
 			'Talk to Namzu instead of typing, in Turkish. What you say is turned into text on this computer and never sent away as audio. Download, remove and microphone permission.',
@@ -1512,7 +1428,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'about',
 		owner: 'view',
-		section: 'about',
 		label: 'About Namzu',
 		description: 'Versions of the app and its command line.',
 		control: panel,
@@ -1522,7 +1437,6 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 	{
 		id: 'folders',
 		owner: 'view',
-		section: 'about',
 		label: 'Data folders',
 		description:
 			'Logs and the downloaded voice are safe to delete. The Namzu home folder holds your work, so keep it.',
@@ -1539,6 +1453,16 @@ export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = [
 		],
 	},
 ]
+
+/**
+ * Every Desktop-owned setting. Which page it is on comes from the one placement table
+ * (`settings-placement.ts`), so a row is moved there and nowhere else.
+ */
+export const SETTINGS_CATALOGUE: readonly CatalogueEntry[] = CATALOGUE_ROWS.map((row) => {
+	const placed = placementOfId(row.id)
+	if (!placed) throw new Error(`The setting ${row.id} has no place in the settings pages.`)
+	return { ...row, section: placed.section }
+})
 
 /** The entries that save to `desktop-settings.json`. */
 export const DESKTOP_KEYED_ENTRIES: readonly (CatalogueEntry & { key: keyof DesktopSettings })[] =

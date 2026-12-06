@@ -42,6 +42,7 @@ import {
 	useExtensionsSnapshot,
 } from './extensions-store.js'
 import { ArrowLeftIcon, ChevronRightIcon, PlusIcon, PuzzleIcon } from './icons.js'
+import { SettingsSectionHeader } from './settings-dialog.js'
 import { Row, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
 import './extensions-section.css'
@@ -463,7 +464,17 @@ const NO_API: Api = {} as Api
  * Settings, Extensions: a row for each extension, and inside a row the extension's own screen. Namzu's
  * own words and Namzu's own rows, switches and buttons throughout; an extension draws only its pages.
  */
-export function ExtensionsSection({ api }: { api?: Api | undefined }) {
+export function ExtensionsSection({
+	api,
+	embedded,
+}: {
+	api?: Api | undefined
+	/**
+	 * Drawn under the page's own header, after the other rows of Extensions: the list gets a heading
+	 * of its own instead of the page title. An open extension's screen always takes the whole page.
+	 */
+	embedded?: boolean
+}) {
 	const bridge = api ?? NO_API
 	const snap = useExtensionsSnapshot()
 	const [panel, setPanel] = useState<Panel>()
@@ -529,6 +540,18 @@ export function ExtensionsSection({ api }: { api?: Api | undefined }) {
 	useEffect(() => {
 		if (snap.loadedOnce && snap.selected && !selected) selectExtension(undefined)
 	}, [snap.loadedOnce, snap.selected, selected])
+	const addButton = (
+		<Button
+			variant="outline"
+			size="sm"
+			className="extension-add"
+			onClick={() => void add()}
+			disabled={adding}
+		>
+			<PlusIcon aria-hidden="true" />
+			Add from file
+		</Button>
+	)
 	if (selected && panel?.kind === 'collected')
 		return <CollectedPage api={bridge} row={selected} onBack={() => setPanel(undefined)} />
 	if (selected)
@@ -556,22 +579,20 @@ export function ExtensionsSection({ api }: { api?: Api | undefined }) {
 		)
 	return (
 		<>
-			<header className="settings-page-header">
-				<div>
-					<h1>{EXTENSIONS_TITLE}</h1>
-					<p>{EXTENSIONS_INTRO}</p>
-				</div>
-				<Button
-					variant="outline"
-					size="sm"
-					className="extension-add"
-					onClick={() => void add()}
-					disabled={adding}
-				>
-					<PlusIcon aria-hidden="true" />
-					Add from file
-				</Button>
-			</header>
+			{embedded ? (
+				<>
+					<SettingsSectionHeader title="Added from a file" actions={addButton} />
+					<p className="settings-help">{EXTENSIONS_INTRO}</p>
+				</>
+			) : (
+				<header className="settings-page-header">
+					<div>
+						<h1>{EXTENSIONS_TITLE}</h1>
+						<p>{EXTENSIONS_INTRO}</p>
+					</div>
+					{addButton}
+				</header>
+			)}
 			<Failure failure={failure ?? snap.error} />
 			<div id="setting-extensions-list">
 				{snap.supported === false && (
