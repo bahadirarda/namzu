@@ -7950,6 +7950,7 @@ export function App({
 								api={api}
 								projectId={project.id}
 								projectName={project.name}
+								projectFolder={project.path}
 								activePath={activePath}
 								line={panelTabs.line}
 								editors={editors}

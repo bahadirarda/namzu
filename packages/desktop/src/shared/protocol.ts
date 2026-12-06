@@ -1063,7 +1063,7 @@ export interface ProjectChangeFile {
 	removed: number
 	/** Previous path when `status` is 'renamed'. */
 	oldPath?: string
-	/** Set on a renamed file whose content is not text. */
+	/** Set on a renamed or untracked file whose content is not text. */
 	binary?: true
 	/** With whitespace hidden, a file whose only changes were whitespace. */
 	whitespaceOnly?: true

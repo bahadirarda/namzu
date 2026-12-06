@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md#working-tree-changes): Changes works in a repository with no commit yet (staged and untracked files list), an untracked binary file stays `untracked` with a `binary` flag so Files marks it U, the Files breadcrumb starts with the real folder name, and the model choice on the Customize your Pal page waits as a bar until the first model is read. `.changeset/desktop-smalls-fixes.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.

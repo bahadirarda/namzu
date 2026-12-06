@@ -384,17 +384,43 @@ export function FileView({
 	)
 }
 
-/** project › folder › file: each folder shows itself in the tree. */
+/** The last segment of a folder path, either separator; empty when the path names nothing. */
+export function folderBasename(folder: string | undefined): string {
+	return (
+		(folder ?? '')
+			.replace(/[\\/]+$/, '')
+			.split(/[\\/]/)
+			.pop() ?? ''
+	)
+}
+
+/**
+ * folder › folder › file: each folder shows itself in the tree. The root segment is the folder's
+ * own name, as the disk has it; a project renamed in Namzu keeps its display name as the title.
+ */
 export function FileBreadcrumb({
 	projectName,
+	projectFolder,
 	path,
 	onReveal,
-}: { projectName: string; path: string; onReveal: (folder: string) => void }) {
+}: {
+	projectName: string
+	/** The project's folder on disk; absent, the display name stands in. */
+	projectFolder?: string
+	path: string
+	onReveal: (folder: string) => void
+}) {
 	const parts = path.split('/')
+	const rootName = folderBasename(projectFolder) || projectName
 	return (
 		<nav className="file-breadcrumb" aria-label="File location">
-			<button type="button" className="file-crumb" onClick={() => onReveal('')}>
-				{projectName}
+			<button
+				type="button"
+				className="file-crumb"
+				title={rootName !== projectName ? projectName : undefined}
+				onClick={() => onReveal('')}
+			>
+				{rootName}
 			</button>
 			{parts.length > 1 && (
 				<span className="file-crumb-gap" aria-hidden="true">

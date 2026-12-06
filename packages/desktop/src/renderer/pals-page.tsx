@@ -40,6 +40,11 @@ type ModelLoaders = {
 	loadModels: (provider: string) => Promise<ModelCatalogueView>
 }
 
+/** The picker waits as a skeleton while a new Pal's first model is still being read and nothing names one yet. */
+export function palModelPending(seeding: boolean, model: string): boolean {
+	return seeding && !model
+}
+
 function PalModelChoice({
 	value,
 	onChange,
@@ -63,6 +68,8 @@ function PalModelChoice({
 	const [labels, setLabels] = useState<Record<string, string>>({})
 	const [error, setError] = useState('')
 	const [retry, setRetry] = useState(0)
+	// A new Pal reads a first model before the picker has anything to show: the trigger waits as a bar, not blank.
+	const [seeding, setSeeding] = useState(fillDefault && !value)
 	useEffect(() => {
 		let active = true
 		setError('')
@@ -100,15 +107,20 @@ function PalModelChoice({
 			],
 			providers,
 			loadModels,
-		}).then((picked) => {
-			if (!active || !picked) return
-			if (picked.label)
-				setLabels((all) => ({
-					...all,
-					[`${picked.provider}:${picked.model}`]: picked.label as string,
-				}))
-			onChange({ provider: picked.provider, model: picked.model })
-		})
+		}).then(
+			(picked) => {
+				if (!active) return
+				setSeeding(false)
+				if (!picked) return
+				if (picked.label)
+					setLabels((all) => ({
+						...all,
+						[`${picked.provider}:${picked.model}`]: picked.label as string,
+					}))
+				onChange({ provider: picked.provider, model: picked.model })
+			},
+			() => active && setSeeding(false),
+		)
 		return () => {
 			active = false
 		}
@@ -137,6 +149,7 @@ function PalModelChoice({
 						onChange({ provider: next.provider, model: next.model })
 					}}
 					projectId="pal-profile"
+					pending={palModelPending(seeding, route.model)}
 					positionerClassName={positionerClassName}
 					loadCatalogue={loadModels}
 				/>
