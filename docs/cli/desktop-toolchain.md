@@ -113,6 +113,9 @@ Python for documents has its own row. A development run, which carries none of t
 - `scripts/packed-smoke.mjs` runs `node --version`, `npm --version`, `npx --version` and `git --version`
   through the packed shims on the target platform, and the npm answers must equal the pinned version; it also
   has the shell run `echo ok`.
+- `.github/scripts/check-toolchain-pins.mjs` (a step of `ci.yml` and of `release.yml`) fails when a pin has lost
+  its SHA-256, names a host that is not the publisher's, or when Desktop and the CLI pin different builds of
+  the same program (MinGit, the computer use driver). Nothing is downloaded.
 - `scripts/install-smoke.ps1` (CI, Windows only) starts node, npm, git, the shell and the computer use driver
   from the installed app with an empty environment whose only `PATH` entry is System32, and fails when the
   driver cannot load on a PC without the Visual C++ runtime.
