@@ -1600,8 +1600,6 @@ export class Operator {
 		return view
 	}
 	private configWatch: { file: string; close: () => void } | undefined
-	/** Until when a change of the config file is this app's own save (and needs no event). */
-	private ownConfigWriteUntil = 0
 	/**
 	 * Tells the windows when the engine's config file changes on disk, so Settings shows an edit
 	 * made elsewhere. It watches the file's folder (an editor that replaces the file keeps working),
@@ -1619,11 +1617,7 @@ export class Operator {
 			const watcher = watch(dirname(file), { persistent: false }, (_kind, changed) => {
 				if (changed && String(changed) !== name) return
 				if (timer) clearTimeout(timer)
-				timer = setTimeout(() => {
-					// This app's own save already carries the new view back to the window that made it.
-					if (Date.now() < this.ownConfigWriteUntil) return
-					this.emit({ kind: 'config-file-changed' })
-				}, 150)
+				timer = setTimeout(() => this.emit({ kind: 'config-file-changed' }), 150)
 			})
 			watcher.on('error', () => undefined)
 			this.configWatch = {
@@ -2219,14 +2213,7 @@ export class Operator {
 	}
 	async setConfigSetting(path: string, value: unknown): Promise<ConfigSettingsView> {
 		const client = await this.providerHost()
-		this.ownConfigWriteUntil = Number.POSITIVE_INFINITY
-		let view: ConfigSettingsView
-		try {
-			view = readConfigSettingsView(await client.request('namzu/config/set', { path, value }))
-		} finally {
-			// The file watcher reports a save about 150 ms later; that report is not news.
-			this.ownConfigWriteUntil = Date.now() + 600
-		}
+		const view = readConfigSettingsView(await client.request('namzu/config/set', { path, value }))
 		if (path === 'respectGitignore') {
 			this.respectGitignoreCache = undefined
 			this.projectFiles.invalidate()
@@ -3679,6 +3666,8 @@ export class Operator {
 		} catch (error) {
 			view.status = 'error'
 			view.error = engineFailureText(error)
+			// The early row said trusted; a failed start must not leave that claim standing.
+			if (created) view.trusted = false
 			await this.closeClient(client)
 			if (this.closing) throw error
 		}
