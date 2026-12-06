@@ -320,6 +320,7 @@ import {
 	runUndoable,
 } from './project-folder-rename.js'
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
+import { readProjectOrOutput } from './project-output-read.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
 import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
 import { createScratchWorkspace, isScratchWorkspace } from './scratch-workspace.js'
@@ -5551,7 +5552,23 @@ export class Operator {
 		return this.projectFiles.index((await this.projectRoots(projectId))[0] as string)
 	}
 	async readProjectFile(projectId: string, path: string): Promise<ProjectFileContent> {
-		return this.projectFiles.read((await this.projectRoots(projectId))[0] as string, path)
+		return readProjectOrOutput(
+			(await this.projectRoots(projectId))[0] as string,
+			path,
+			this.projectFiles,
+			() => {
+				const found: OutputAccess[] = []
+				for (const [id, item] of this.conversations) {
+					if (item.view.projectId !== projectId || item.view.palId) continue
+					try {
+						found.push(this.outputAccess(id))
+					} catch {
+						// A conversation that cannot say what it made adds nothing.
+					}
+				}
+				return found
+			},
+		)
 	}
 	/** One document of the project as bytes, for the page that draws it; nothing outside the folder. */
 	async readProjectDocument(projectId: string, path: string): Promise<ProjectDocument> {

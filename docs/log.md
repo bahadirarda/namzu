@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md): opening an output in the Files pane no longer says "That path is not inside this project" when the path is the same file spelled another way (other drive-letter case, forward slashes, a `\\?\` prefix, `/mnt/c/...`, a linked folder, dot segments); the host resolves it on disk, reads it as a project file when it lands inside the folder, and reads a file outside the folder only when the conversation made or handed it over. `.changeset/outputs-path-inside-project.md`.
 - **Update** [Asking the user a question](sdk/user-questions.md): `ask_user_question` is no longer marked strict, and the strict tools of one request are trimmed to the wire budget (20 tools, 24 optional parameters, 16 union-typed parameters), so a request no longer fails with "Schema is too complex". `.changeset/strict-tools-fit-budget.md`.
 - **Update** [Desktop](cli/desktop.md#usage-limits): the usage ring follows the provider of the model selected for the conversation, so another provider's full window no longer turns it red; the red sentence under the composer is gone and the ring's tooltip carries the window and reset time. `.changeset/footer-usage-line.md`.
 - **Update** [Desktop](cli/desktop.md#right-click-menu): right-clicking the composer or any selected text opens the standard native menu (edit actions, spelling, links, images); in-app menus and the browser pane keep their own handling.
