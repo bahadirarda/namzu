@@ -64,8 +64,8 @@ async function renameTo(w, name) {
 	const group = w.page.locator("[data-project-group]").first();
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
-	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
-	const dialog = w.page.getByRole("dialog", { name: "Rename project" });
+	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+	const dialog = w.page.getByRole("dialog", { name: "Edit project" });
 	await expect(dialog).toContainText("The folder is renamed too.");
 	await dialog.getByLabel("Project name").fill(name);
 	await dialog.getByRole("button", { name: "Save" }).click();

@@ -1316,7 +1316,43 @@ folder main just made is removed again, only while it is still empty or holds a 
 create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
 create the new project: *message*".
 
-A project's **…** menu has **Rename project…**. The name Namzu shows is kept in `project-names.json` in the
+### The project row: hover card and menu
+
+Resting the pointer on a project's name (or focusing it with the keyboard) opens a card with the folder
+icon, the name, a pin button, "N chats" (the project's own conversations, never a Pal's), the folder path
+cut in the middle when long, and an **Edit project** button. The card takes the pointer, so its buttons can
+be reached; it closes when the pointer leaves for a moment, on **Esc**, on a press on the row, and whenever
+the row's menu opens. Its open state is kept in `renderer/sidebar-project-hover-card.tsx`, not by the card
+primitive (a focus handed back by a closing dialog once left the primitive "open" with nothing drawn).
+
+The **…** menu (also right-click) lists **Pin** or **Unpin** (P), **Edit** (E), **Project settings**, **Open in File Explorer** /
+**Reveal in Finder** / **Open in File Manager** by platform (O), **Archive chats** (A, unavailable with no
+chats), then **Archived conversations**, **Restart engine** and, set apart, **Remove project…**. The letters
+are shown at the right of the item and pick it while the menu is open (`projectMenuEntries`,
+`projectMenuKeyFor` in `renderer/project-row-model.ts`).
+
+- **Pin** keeps the project at the top of the Projects list, in the order it already had, with a small pin
+  after its name. Pins are the project folders, kept in `project-pins.json` in the profile folder (atomic
+  write, a damaged file is set aside as `.bad`, at most 200). Host methods `projectPins` and
+  `setProjectPinned` (`main/project-pins.ts`).
+- **Edit** opens the Edit project dialog, which the app registers with `renderer/edit-project-open.ts`; if none is registered it falls back to the rename dialog, so Edit and **Edit project** always lead somewhere. The separate
+  **Rename project…** item is gone: renaming is part of Edit.
+- **Archive chats** asks first: "Archive N chats?", "This will archive the chats in {name}. You can find them
+  later in your archived chats." with **Archive all**. When some are still working the button reads **Stop and
+  archive** and the text adds that archiving stops ongoing work. Host method `archiveProjectChats(projectId,
+  { stopRunning })` goes through the single-conversation archive for each chat (so each keeps its checks),
+  stops a working chat first only when asked and waits for it to settle, counts a chat that still refuses
+  as skipped and goes on with the rest (`main/project-archive-chats.ts`). The notice names what was
+  archived and what stayed. Nothing is deleted; there is no Undo for the batch, the chats are in the archive.
+- **Remove project…** keeps its confirmation: it only takes the project out of Namzu; files and existing
+  conversations are not deleted.
+
+The picture from the owner's reference also has a **Section** submenu; Namzu has only fixed sidebar sections
+(Pals and Projects) and no user sections, so it is left out.
+Proof: `e2e/project-row-menu.test.mjs` (card, menu order and keys, pin kept over a restart, archive with its
+confirmation and notice, Edit, the removal confirmation).
+
+A project's **…** menu has **Edit**, which opens the Edit project dialog (see [the project row](#the-project-row-hover-card-and-menu)), and **Project settings**, a dialog with General, Memory, Environment, Usage and Advanced; see [Project settings in Desktop](desktop-project-settings.md). The name Namzu shows is kept in `project-names.json` in the
 profile folder, by folder path (an empty name brings the folder's own name back). For a folder Namzu made
 (under `Documents/Namzu`, recorded in `project-origins.json` when the project was created, or still named
 "New project" / "New project 2" from before the record existed) the dialog says "The folder is renamed too."
@@ -2194,6 +2230,16 @@ when one still covers the folder the notice says "Removed *name*. The folder is 
 through *path*." instead of claiming it was untrusted. A project that was not connected has no
 host to ask, and a runtime that predates `namzu/project/untrust` cannot be asked; the notice
 says the trust entry was left as it was.
+
+## Editing a project
+
+**Edit project** (today reached from **Rename project…** in a project row's menu) is one dialog for the name and the folders a project works with: a name field with a folder icon, **Source folders**, **Add folder**, and a footer with a red **Remove local project** on the left, **Cancel** and **Save**. The empty state reads "Add folders Namzu can read and edit".
+
+- **Add folder** opens the system folder dialog at once, titled "Select Project Root", with several folders allowed. `pickFolder` takes `{ title?, multiple? }` (checked in main; with `multiple` it answers a list, empty when the person cancels, and only folders are returned). A folder that is already in the list, lies inside one that is, or holds one is left out and the dialog says why under the list.
+- **Primary** marks the folder listed first; every other row has **Make primary** and an **×** (named "Remove *folder*"). The project's own folder cannot be removed from the list: it is where the project keeps its conversations, trust and name, so taking it away means **Remove local project**, which asks the usual question ("Files on your computer and existing conversations won't be deleted") and never deletes files. **Make primary** changes the order and the saved primary only. The project's id, its engine folder and its conversation history do not move, so new conversations still start in the project's own folder; the dialog says so in one line when another folder is primary.
+- **Save** is one call, `saveProject(projectId, { name, folders })`: the folders are checked on disk (each exists and is a folder, the project folder is still in the list, no repeats or nesting), kept in `project-folders.json` in the app's data folder (keyed by the project's folder, damaged file moved aside, record follows a renamed folder Namzu made), then the name goes through the same rename as before (a folder Namzu made is renamed with it, a folder you chose keeps its name). Nothing is saved when the folder check fails. If the folders were saved and the name was not, the error says "Folder changes saved; the name was not". `projectFolders(projectId)` reads the list for the dialog.
+- **The engine.** The folders besides the project's own reach the engine as extra directories for conversations opened afterwards: Desktop sends `namzu/project/folders` (`{ cwd, folders }`, the optional group `projectFolders` of the [desktop contract](../sdk/kernel-facts.md#the-desktop-contract)) after the project connects and trust is known, and again on every save; the host checks each path again (absolute, exists, a folder, one inside the project folder dropped, at most 16) and passes them as `additionalDirectories` when a conversation starts, the way `--add-dir` does in the terminal. Conversations already open keep the folders they started with. A host that does not list the method keeps working in the project folder alone. Adding a folder in this dialog is the consent: the folder is chosen in the system dialog, named in the list, and the engine's permission rules still apply to anything done in it. `saveProject` takes a folder the project did not have only if the system dialog returned it during this run, so a request that names a folder nobody picked is refused ("Add folders with the Add folder button").
+- **Not built here:** the project's id is not rekeyed and the engine's working folder does not change with the primary (it would orphan the project's saved conversations); the section menu, cloud environment, repositories and debug access that other project dialogs offer have no counterpart in Namzu.
 
 ## Persistent Pals
 

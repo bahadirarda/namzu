@@ -121,8 +121,8 @@ flow("a folder the person adds is used as it is and keeps its name on disk", {},
 	const group = w.page.locator("[data-project-group]").first();
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
-	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
-	const rename = w.page.getByRole("dialog", { name: "Rename project" });
+	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+	const rename = w.page.getByRole("dialog", { name: "Edit project" });
 	await expect(rename).toContainText("This folder is yours, so it keeps its name");
 	await shot(w, "rename");
 	await rename.getByLabel("Project name").fill("Notes 2");

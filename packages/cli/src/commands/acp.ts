@@ -197,8 +197,10 @@ import { createDesktopHostExtensions } from './desktop-host.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
+import { projectFoldersFor } from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
+import { resolveAddDirs } from './exec-flags.js'
 import { createHeldNames } from './held-names.js'
 import { withPreviews } from './permission-preview.js'
 import type { CommandContext, CommandDef } from './types.js'
@@ -934,6 +936,12 @@ const DEFAULT_RUNTIME_DEPS: AcpRuntimeDependencies = {
  */
 export interface CliAcpRuntimeOptions {
 	/**
+	 * Folders named with `--add-dir` when the host started: each conversation's file tools may also
+	 * reach them. Each one is checked when a conversation opens (a missing one is left out) and is
+	 * made canonical; one inside the conversation's folder is left out as `exec --add-dir` does.
+	 */
+	readonly addDirs?: readonly string[]
+	/**
 	 * Mount the host `computer_use` tool in each conversation. The desktop
 	 * application sets it; a bare `namzu acp` client does not, so its
 	 * behaviour is unchanged. Every call still goes through the person's
@@ -1604,7 +1612,18 @@ export function createCliAcpRuntime(
 						: {}),
 					// Every key the configuration sets for a session, through the one function
 					// `exec` reads them with: this host cannot miss one the terminal honours.
-					...sessionOptionsFromConfig(projectCtx.config, { cwd }),
+					...sessionOptionsFromConfig(projectCtx.config, {
+						cwd,
+						additionalDirectories: [
+							...new Set([
+								...projectFoldersFor(cwd),
+								...(runtimeOptions.addDirs ?? []).flatMap((dir) => {
+									const found = resolveAddDirs([dir], cwd, '/')
+									return 'dirs' in found ? found.dirs : []
+								}),
+							]),
+						],
+					}),
 					// The code index (built on its first call) and opening a page for the person, by host.
 					...toolOptionsFromConfig(projectCtx.config, host),
 					...waitOptionsFromHost(host),
@@ -3466,6 +3485,7 @@ export async function runAcpCommand(
 	ctx: CommandContext,
 	desktop = false,
 	env: Readonly<Record<string, string | undefined>> = process.env,
+	addDirs: readonly string[] = [],
 ): Promise<number> {
 	const refusal = desktop ? desktopHostRefusal(env) : undefined
 	if (refusal !== undefined) {
@@ -3512,6 +3532,7 @@ export async function runAcpCommand(
 		: undefined
 	const runtime = withCliHarnesses(
 		createCliAcpRuntime(ctx, DEFAULT_RUNTIME_DEPS, {
+			addDirs,
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
 			...(paneLink ? { browserPane: paneLink } : {}),
@@ -3668,18 +3689,30 @@ export async function runAcpCommand(
  * application starts the host as `acp --desktop`, so this is the parser that
  * flag lives in, and a test of the desktop contract calls it.
  */
-export function parseAcpArgs(rawArgs: readonly string[]): { desktop: boolean } {
-	if (rawArgs.some((arg) => arg !== '--desktop'))
-		throw new Error('Unknown ACP argument. Use namzu acp --help.')
-	return { desktop: rawArgs.includes('--desktop') }
+export function parseAcpArgs(rawArgs: readonly string[]): { desktop: boolean; addDirs: string[] } {
+	let desktop = false
+	const addDirs: string[] = []
+	for (let i = 0; i < rawArgs.length; i++) {
+		const arg = rawArgs[i] as string
+		if (arg === '--desktop') desktop = true
+		else if (arg === '--add-dir') {
+			const value = rawArgs[++i]
+			if (!value) throw new Error('--add-dir takes a folder. Use namzu acp --help.')
+			addDirs.push(value)
+		} else if (arg.startsWith('--add-dir=') && arg.length > '--add-dir='.length)
+			addDirs.push(arg.slice('--add-dir='.length))
+		else throw new Error('Unknown ACP argument. Use namzu acp --help.')
+	}
+	return { desktop, addDirs }
 }
 
 export const acpCommand: CommandDef = {
 	name: 'acp',
 	description: 'Speak the agent-client protocol over this process’s stdio',
 	passThrough: true,
-	help: 'Usage: namzu acp [--desktop]\nSpeak ACP over stdio. --desktop enables scoped operator methods for the Namzu desktop application.',
+	help: 'Usage: namzu acp [--desktop] [--add-dir <path>]...\nSpeak ACP over stdio. --desktop enables scoped operator methods for the Namzu desktop application. --add-dir lets the file tools of every conversation reach another folder; repeatable.',
 	handler: async ({ ctx, rawArgs }) => {
-		return runAcpCommand(ctx, parseAcpArgs(rawArgs).desktop)
+		const parsed = parseAcpArgs(rawArgs)
+		return runAcpCommand(ctx, parsed.desktop, process.env, parsed.addDirs)
 	},
 }

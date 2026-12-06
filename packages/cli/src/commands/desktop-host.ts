@@ -144,6 +144,7 @@ import { createProviderSignInMethods } from './desktop-host-signin.js'
 import { createDesktopSkillActions } from './desktop-host-skills.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
+import { setProjectFolders } from './desktop-project-folders.js'
 import { storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
 
@@ -1648,6 +1649,13 @@ export function createDesktopHostExtensions(
 				throw error
 			}
 			return { cwd, trusted: true }
+		},
+		'namzu/project/folders': (params: Record<string, unknown>) => {
+			if (text(params, 'cwd', 32768) !== cwd)
+				throw new Error('Folder list does not match this project.')
+			if (!Array.isArray(params.folders)) throw new Error('Invalid folders.')
+			if (!isTrusted(cwd)) throw new Error('Trust this folder first.')
+			return { cwd, folders: setProjectFolders(cwd, params.folders) }
 		},
 		'namzu/project/untrust': (params: Record<string, unknown>) => {
 			if (params.confirmed !== true || text(params, 'cwd', 32768) !== cwd)

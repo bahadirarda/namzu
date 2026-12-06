@@ -191,12 +191,12 @@ flow("A new project says where it was made and can show it", {}, async (w) => {
 	await expect(starters).not.toContainText("Explore this project");
 	await expect(starters).not.toContainText("Review a change");
 	await shot(w, "new-project-made");
-	// Renaming a project Namzu made renames its folder too, and survives a restart.
+	// A folder Namzu made is renamed with its project, and the name survives a restart.
 	const group = w.page.locator("[data-project-group]").first();
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
-	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
-	const rename = w.page.getByRole("dialog", { name: "Rename project" });
+	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+	const rename = w.page.getByRole("dialog", { name: "Edit project" });
 	await expect(rename).toContainText("The folder is renamed too.");
 	await shot(w, "rename-project");
 	await rename.getByLabel("Project name").fill("Garden plan");

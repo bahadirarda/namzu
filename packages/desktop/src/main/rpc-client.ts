@@ -166,6 +166,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsLimits(): boolean {
 		return this.limits
 	}
+	private projectFolders = false
+	/** The engine takes the extra folders a project carries (`namzu/project/folders`). */
+	supportsProjectFolders(): boolean {
+		return this.projectFolders
+	}
 	private projectGit = false
 	supportsProjectGit(): boolean {
 		return this.projectGit
@@ -559,6 +564,7 @@ export class RuntimeClient extends EventEmitter {
 		this.providerSetup = offers('providerSetup')
 		this.customEndpoints = offers('customEndpoints')
 		this.providerSignIn = offers('providerSignIn')
+		this.projectFolders = offers('projectFolders')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')
 		this.projectCommit = offers('projectCommit')

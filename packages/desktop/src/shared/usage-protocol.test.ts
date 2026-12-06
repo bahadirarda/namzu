@@ -46,3 +46,25 @@ it('drops a field that does not read and refuses a notice without a session', ()
 	expect(readUsageNotice(null)).toBeUndefined()
 	expect(readUsageNotice([])).toBeUndefined()
 })
+
+it('reads the tokens of a finished turn and drops figures that do not read', () => {
+	expect(
+		readUsageNotice({
+			sessionId: 's',
+			turnTokens: { turnId: 't', input: 6, output: 417, cacheWrite: 28_400, cacheRead: 175_100 },
+		})?.turnTokens,
+	).toEqual({ turnId: 't', input: 6, output: 417, cacheWrite: 28_400, cacheRead: 175_100 })
+	// A missing cache share is none; a missing input or output means the figures cannot be trusted.
+	expect(
+		readUsageNotice({ sessionId: 's', turnTokens: { turnId: 't', input: 1, output: 2 } })
+			?.turnTokens,
+	).toEqual({ turnId: 't', input: 1, output: 2, cacheWrite: 0, cacheRead: 0 })
+	for (const turnTokens of [
+		{ turnId: 't', input: -1, output: 2 },
+		{ turnId: 't', input: 1 },
+		{ input: 1, output: 2 },
+		[],
+		'x',
+	])
+		expect(readUsageNotice({ sessionId: 's', turnTokens })).toEqual({ sessionId: 's' })
+})
