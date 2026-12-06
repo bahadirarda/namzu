@@ -2302,6 +2302,7 @@ export async function createSubagentRuntime(
 			'Define a specialist inline with `role` — a system prompt describing who the sub-agent is and how to behave (e.g.',
 			'"You are a security auditor; flag vulnerabilities and rate severity"); with `subagent_type: "explore"` or `"plan"` the role keeps the read-only roster.',
 			'Omit `role` for the plain sub-agent.',
+			'This is also how you run work in a separate, nested conversation, for example a role, a request or a customer that should have its own thread: its result comes back here.',
 			'The sub-agent runs in its own context with its own tools and cannot see this conversation — put everything it needs in `prompt`. Agents that write in parallel need a separate worktree each (`workspace: "worktree"`, in a git checkout) or files that do not overlap, or the later write replaces the earlier. Read any record line shown beside a report before relying on it.',
 			"Call this multiple times in one response to run specialists in parallel. Tasks beyond the project's live-agent capacity wait in a queue and start as slots become available. Queued tasks have not started execution and start by themselves, so launch each once.",
 			'When coordinating several specialists, give them the same `workflow` label and an explicit `phase` plus `phase_order` so the operator can follow the work in the agent cockpit. For work with several phases or many agents, use the `workflow` tool instead when it is in your tool list, and keep these labels for a small fan-out.',
