@@ -131,8 +131,8 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 			)}
 			{view.restartNeeded && (
 				<p className="settings-note" data-project-restart-needed>
-					Changes to this list apply after this project’s engine restarts. Restart it under
-					Advanced.
+					New conversations use this list now. Conversations already open keep their folders until
+					this project’s engine restarts (Advanced).
 				</p>
 			)}
 			{asking && (

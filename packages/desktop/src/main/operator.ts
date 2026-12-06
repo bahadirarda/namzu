@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync, watch } from 'node:fs'
+import { existsSync, realpathSync, statSync, watch } from 'node:fs'
 import {
 	copyFile,
 	lstat,
@@ -3598,7 +3598,20 @@ export class Operator {
 			trusted: created !== undefined,
 			status: 'connecting',
 		}
-		const folders = this.options.environment?.directories(view.id) ?? []
+		// The folders keep to the project folder (not its id, which is not registered yet while it
+		// connects); one that is gone is left out of the start, not dropped from the list.
+		const folders = [
+			...new Set([
+				...(this.options.extraFolders?.(cwd) ?? []),
+				...(this.options.environment?.directories(view.id) ?? []),
+			]),
+		].filter((folder) => {
+			try {
+				return statSync(folder).isDirectory()
+			} catch {
+				return false
+			}
+		})
 		this.options.environment?.engineStarted(view.id)
 		const client = new RuntimeClient(
 			cwd,

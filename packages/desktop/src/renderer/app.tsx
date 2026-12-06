@@ -8915,7 +8915,6 @@ export function App({
 							/>
 						)}
 						{fileEdits.dialog}
-						<ProjectSettingsHost />
 						{renamingConversation && (
 							<RenameConversationDialog
 								key={`rename-conversation:${renamingConversation.id}`}

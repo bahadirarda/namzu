@@ -43,7 +43,7 @@ async function openEdit(w) {
 	const group = w.page.locator("[data-project-group]").first();
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
-	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
+	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const dialog = w.page.getByRole("dialog", { name: "Edit project" });
 	await expect(dialog).toBeVisible({ timeout: T });
 	await expect(dialog.getByRole("list", { name: "Source folders" }).locator("li")).not.toHaveCount(0, {

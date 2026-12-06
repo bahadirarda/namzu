@@ -47,8 +47,17 @@ test("project settings: usage, computer, folders, pause and restart", { timeout:
 		await send(world, "count my tokens");
 		await expect(page.getByText("Counted.", { exact: true })).toBeVisible({ timeout: T });
 		const id = await page.evaluate(async () => (await window.namzu.projects())[0].id);
-		const open = (section) =>
-			page.evaluate(([projectId, name]) => window.dispatchEvent(new CustomEvent("namzu:project-settings", { detail: { projectId, section: name } })), [id, section]);
+		// Opens Project settings the way a person does: the project row's menu, then the section.
+		const open = async (section) => {
+			const dialog = page.locator("[data-project-settings]");
+			if (!(await dialog.isVisible())) {
+				await page.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
+				await page.getByRole("menuitem", { name: "Project settings" }).click();
+				await expect(dialog).toBeVisible({ timeout: T });
+			}
+			const label = section.charAt(0).toUpperCase() + section.slice(1);
+			await dialog.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: label }).click();
+		};
 
 		// Usage: the finished turn is counted, split four ways, and the total is the sum of the rows.
 		await expect

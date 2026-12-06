@@ -24,8 +24,9 @@ Three pages of the Project settings dialog. Each acts on one project only.
 - **Folders Namzu can use without asking**. **Add folder** opens the folder dialog from the main process, so a
   path never comes from the page. A drive, the home folder or a system folder is refused outright, as is a file,
   a folder already listed and the project's own folder (always included). Up to 50 folders. The list reaches the
-  project's engine as `--add-dir` when the engine starts; a change made after that says it applies after the
-  engine restarts (Advanced, Restart). A listed folder that no longer exists stays on the list, marked "Not
+  project's engine as `--add-dir` when the engine starts; a change made after that is handed to the engine
+  at once for new conversations, and the page says open conversations keep their folders until the engine
+  restarts (Advanced, Restart). A listed folder that no longer exists stays on the list, marked "Not
   found", and is left out of the engine's start.
   The list is the same one the **Edit project** dialog shows (`project-folders.json`): a folder added on either
   page is on the other, and new conversations reach it at once.
