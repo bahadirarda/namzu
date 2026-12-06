@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Creation** [Computer use settings](cli/computer-use-settings.md#what-i-did-the-step-trail), [Computer](cli/computer.md#what-the-agent-did) and [The computer-use host contract](sdk/computer-use-host.md#the-step-trail): a step trail of what the agent did on the screen (one text line per step, never typed text or field values, addresses cut to their host; pictures only with `computerUse.trail: pictures`), `namzu computer trail`, and a "What I did" list in the Desktop Session pane. `.changeset/computer-step-trail.md`.
 - **Update** [Desktop](cli/desktop.md): a message sent into a running reply now sits above the answer that follows it. The transcript places the bubble when a new assistant message starts after the send, instead of waiting for a delivery receipt that could arrive after the reply and its tool calls; a first text chunk without an id no longer merges into the previous answer.
 - **Update** [Desktop](cli/desktop.md): the sidebar foot and the collapsed rail's foot hold only the Settings gear; a waiting update is a dot on the gear (which then opens Settings ▸ Updates) instead of a separate download button. Plugins stays under Scheduled. `.changeset/desktop-foot-gear-only.md`.
 - **Update** [Desktop](cli/desktop.md): the chat engine picker's "How to install" now shows the same **Install** button as Settings (background install, "Installing…", result or **Try again**) instead of printing commands; the command is only behind **Install another way**. `.changeset/desktop-install-programs-in-app.md`.

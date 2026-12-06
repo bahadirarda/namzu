@@ -5039,7 +5039,8 @@ export function mergeBrowserConfig(
 // computerUse
 // ---------------------------------------------------------------------------
 
-const COMPUTER_USE_KEYS = new Set(['enabled', 'deniedApps', 'browserWindows', 'timings'])
+const COMPUTER_USE_KEYS = new Set(['enabled', 'deniedApps', 'browserWindows', 'timings', 'trail'])
+const TRAIL_RANK = { off: 0, text: 1, pictures: 2 } as const
 const BROWSER_WINDOWS_RANK = { look: 0, ask: 1, act: 2 } as const
 
 function readComputerUseConfig(v: unknown, context: ConfigReaderContext): ComputerUseConfig {
@@ -5049,7 +5050,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			return invalidConfigValue(
 				context,
 				[key],
-				'is not a computer use setting (enabled, deniedApps, browserWindows, timings)',
+				'is not a computer use setting (enabled, deniedApps, browserWindows, timings, trail)',
 			)
 		}
 	}
@@ -5058,6 +5059,8 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		return invalidConfigValue(context, ['timings'], 'must be true or false')
 	if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
 		return invalidConfigValue(context, ['enabled'], 'must be true or false')
+	if (raw.trail !== undefined && (typeof raw.trail !== 'string' || !(raw.trail in TRAIL_RANK)))
+		return invalidConfigValue(context, ['trail'], 'must be off, text or pictures')
 	if (
 		raw.browserWindows !== undefined &&
 		(typeof raw.browserWindows !== 'string' || !(raw.browserWindows in BROWSER_WINDOWS_RANK))
@@ -5084,6 +5087,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}),
 		...(raw.timings !== undefined ? { timings: raw.timings as boolean } : {}),
 		...(deniedApps !== undefined ? { deniedApps } : {}),
+		...(raw.trail !== undefined ? { trail: raw.trail as ComputerUseConfig['trail'] } : {}),
 		...(raw.browserWindows !== undefined
 			? { browserWindows: raw.browserWindows as ComputerUseConfig['browserWindows'] }
 			: {}),
@@ -5101,6 +5105,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
  * - `browserWindows`: the user's file and the managed file set it, the later one winning. A project
  *   file (or a repository's profile) can only tighten it (`act` to `ask` to `look`), so a repository
  *   cannot make a clone of itself click in the person's browser.
+ * - `trail`: set like `browserWindows`; a project file can only keep less (`pictures` to `text` to `off`).
  */
 export function mergeComputerUseConfig(
 	below: ComputerUseConfig | undefined,
@@ -5124,9 +5129,18 @@ export function mergeComputerUseConfig(
 				? below?.browserWindows
 				: layer.browserWindows
 	}
+	let trail = below?.trail
+	if (layer.trail !== undefined) {
+		const held = below?.trail ?? 'text'
+		trail =
+			isProjectSource(source) && TRAIL_RANK[layer.trail] > TRAIL_RANK[held]
+				? below?.trail
+				: layer.trail
+	}
 	return {
 		...(enabled !== undefined ? { enabled } : {}),
 		...(denied.length > 0 ? { deniedApps: denied } : {}),
+		...(trail !== undefined ? { trail } : {}),
 		...(browserWindows !== undefined ? { browserWindows } : {}),
 		...(timings !== undefined ? { timings } : {}),
 	}

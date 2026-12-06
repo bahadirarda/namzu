@@ -589,6 +589,12 @@ export interface ComputerUseConfig {
 	 * `act` clicks and types there like in any other application. A project file can only tighten it.
 	 */
 	readonly browserWindows?: 'look' | 'ask' | 'act'
+	/**
+	 * What the step trail keeps of a computer use run, for the person to read afterwards: `text`
+	 * (the default; one line per step, never typed text or field values), `pictures` (the same
+	 * with small pictures, off until chosen) or `off`. A project file can only tighten it.
+	 */
+	readonly trail?: 'off' | 'text' | 'pictures'
 }
 
 /** See `NamzuCliConfig.browser`. */

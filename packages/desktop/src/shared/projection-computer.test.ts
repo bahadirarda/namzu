@@ -2,7 +2,9 @@ import { expect, it } from 'vitest'
 import {
 	type ComputerFrameView,
 	MAX_COMPUTER_FRAMES,
+	MAX_COMPUTER_STEPS,
 	readComputerBackend,
+	readComputerStep,
 } from './computer-protocol.js'
 import { applyEvent, emptyThread } from './projection.js'
 
@@ -50,4 +52,41 @@ it('keeps validated backend details for the session panel', () => {
 	const thread = applyEvent(emptyThread(), { kind: 'computer-backend', sessionId: 's', backend })
 	expect(thread.computerBackend).toEqual(backend)
 	expect(readComputerBackend({ ...backend, capabilities: {} })).toBeUndefined()
+})
+
+it('reads a step only when it has a conversation, an action and a known verdict', () => {
+	const ok = {
+		sessionId: 's',
+		at: '2026-12-06T10:00:00.000Z',
+		action: 'typed 12 characters',
+		verdict: 'sent',
+		app: 'Notes',
+		control: 'Body',
+		note: 'x\u0000y',
+		extra: 'ignored',
+	}
+	expect(readComputerStep(ok)).toEqual({
+		sessionId: 's',
+		at: '2026-12-06T10:00:00.000Z',
+		action: 'typed 12 characters',
+		verdict: 'sent',
+		app: 'Notes',
+		control: 'Body',
+		note: 'x y',
+	})
+	expect(readComputerStep({ ...ok, verdict: 'great' })).toBeUndefined()
+	expect(readComputerStep({ ...ok, action: '' })).toBeUndefined()
+	expect(readComputerStep(null)).toBeUndefined()
+})
+
+it('lists the newest steps of a conversation, no more than the cap', () => {
+	let thread = emptyThread()
+	for (let n = 0; n < MAX_COMPUTER_STEPS + 5; n++)
+		thread = applyEvent(thread, {
+			kind: 'computer-step',
+			sessionId: 's',
+			step: { sessionId: 's', at: `t${n}`, action: `step ${n}`, verdict: 'sent' },
+		})
+	expect(thread.computerSteps).toHaveLength(MAX_COMPUTER_STEPS)
+	expect(thread.computerSteps?.[0]?.action).toBe('step 5')
 })

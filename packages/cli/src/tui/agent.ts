@@ -1,3 +1,4 @@
+import { trailDirectory } from '../computer/trail.js'
 import { childScratchpadFact } from '../context/subagent-scratchpad-fact.js'
 import { debugRequested } from '../debug-requested.js'
 import { isDefaultAccountId } from '../integrations/accounts/binding.js'
@@ -256,7 +257,12 @@ import {
 	type ResolvedAccountCredential,
 } from '@namzu/sdk'
 
-import { type ComputerUseBackendNotice, SubprocessComputerUseHost } from '@namzu/computer-use'
+import {
+	type ComputerUseBackendNotice,
+	SubprocessComputerUseHost,
+	type TrailRow,
+	createTrailStore,
+} from '@namzu/computer-use'
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
 import { appendFile, mkdir, realpath, stat } from 'node:fs/promises'
@@ -3379,6 +3385,13 @@ export interface AgentSessionOptions {
 	/** The live value of `browserWindows`, read at every computer use call. Wins over `browserWindows`. */
 	readonly readBrowserWindows?: () => 'look' | 'ask' | 'act'
 	/**
+	 * What the step trail keeps (`computerUse.trail`), read at every step. Absent means `text`; a
+	 * run without a saved conversation (`ephemeral`) keeps nothing.
+	 */
+	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
+	/** Told each step of the trail as it is kept (never the pictures), so Desktop can list it live. */
+	readonly onComputerStep?: (sessionId: string, row: TrailRow) => void
+	/**
 	 * Told what the model saw after a `computer_use` call that returned a screenshot,
 	 * made small. The desktop shows it beside the call; it never changes what the
 	 * model is given.
@@ -4553,6 +4566,7 @@ export async function createAgentSession(
 		const startHost = async (): Promise<void> => {
 			let backend: ComputerUseBackendNotice | undefined
 			const publishedSessions = new Set<string>()
+			const trailSessionId = scope.sessionId
 			const candidate = new SubprocessComputerUseHost({
 				onBackend: (notice) => {
 					backend = notice
@@ -4576,6 +4590,24 @@ export async function createAgentSession(
 					),
 				},
 				windows: { onNotice: (notice) => computerUseNotices.push(notice) },
+				...(options.ephemeral
+					? {}
+					: (() => {
+							const store = createTrailStore(
+								trailDirectory(paths.sessionDir({ sessionId: trailSessionId })),
+							)
+							return {
+								trail: {
+									sink: {
+										record: (row: TrailRow, picture?: Parameters<typeof store.record>[1]) => {
+											options.onComputerStep?.(trailSessionId, row)
+											return store.record(row, picture)
+										},
+									},
+									mode: () => options.readComputerTrail?.() ?? 'text',
+								},
+							}
+						})()),
 			})
 			options.onComputerStartup?.(scope.sessionId, true)
 			try {

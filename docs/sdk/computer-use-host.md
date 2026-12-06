@@ -719,3 +719,15 @@ When a batch ends with a control-tree observation, the tool can use the final
 step's verified tree for the diff and skip the extra settle and tree walk.
 It still lists windows to report new ones. A later step, a stale sequence,
 or explicit foreground delivery uses the usual observation path.
+
+## The step trail
+
+`SubprocessComputerUseHost` takes `trail: { sink, mode, now? }`. For each `execute`, `executeWindow`, `uiAct`,
+`captureWindow` it hands the sink one `TrailRow` (`at`, `action`, `verdict`, and `app`, `window`, `control`,
+`role`, `note` when known); `mode()` is read at every step and answers `off`, `text` or `pictures`. A row is
+words only: `type_text` and `set_value` become a character count, a lone key becomes a count and a chord or a
+named key is kept, an address in a title is cut to its host, a field's value is never read. A picture goes to
+the sink only in `pictures` mode and only for a screenshot or window capture. A sink that throws or rejects never
+stops the step. `createTrailStore(directory, limits?)` is a sink that appends `trail.jsonl`, rolls it to
+`trail.1.jsonl` at 500 rows or 256 KB and keeps at most 40 pictures of at most 200 KB; `readTrail(directory)`
+reads both files back oldest first and skips a half-written line; `formatTrailRow` is the one-line text.

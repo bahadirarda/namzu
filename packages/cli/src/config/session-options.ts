@@ -428,6 +428,7 @@ export type HostCapabilityOptions = Pick<
 	| 'browserWindows'
 	| 'readBrowserWindows'
 	| 'readComputerUseTimings'
+	| 'readComputerTrail'
 	| 'readImageGenerationEnabled'
 >
 
@@ -456,6 +457,7 @@ export function capabilityOptionsFromConfig(
 		enableComputerUse: true,
 		computerUseSwitch: () => computerUseEnabled(read()),
 		readComputerUseTimings: () => read().computerUse?.timings !== false,
+		readComputerTrail: () => read().computerUse?.trail ?? 'text',
 		...(host.canAsk && host.hasScreenOwner ? {} : { computerUseUnattended: true }),
 		...(config.computerUse?.deniedApps?.length
 			? { deniedComputerApps: config.computerUse.deniedApps }
