@@ -301,7 +301,7 @@ describe('what the model is told', () => {
 		expect(WINDOWS_BASH_GUIDANCE).toContain(
 			"powershell -NoProfile -Command 'Start-Process program.exe'",
 		)
-		expect(WINDOWS_BASH_GUIDANCE).toContain('`cmd.exe //c start …` does')
+		expect(WINDOWS_BASH_GUIDANCE).toContain('a `cmd.exe` line needs `//c`')
 		expect(WINDOWS_BASH_GUIDANCE).toContain('`-File`')
 		expect(WINDOWS_BASH_GUIDANCE).toContain('[System.IO.File]::WriteAllText($path, $text)')
 		expect(WINDOWS_BASH_GUIDANCE).toContain('without a BOM')
