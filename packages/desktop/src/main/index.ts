@@ -45,13 +45,13 @@ import type {
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
 import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
-import { parseProjectPinRequest } from '../shared/project-pins-protocol.js'
 import {
 	PROJECT_FOLDERS_LIMIT,
 	orderedFolders,
 	readPickFolderOptions,
 	readSaveProjectInput,
 } from '../shared/project-folders-protocol.js'
+import { parseProjectPinRequest } from '../shared/project-pins-protocol.js'
 import { readProjectId } from '../shared/project-usage-protocol.js'
 import type {
 	AttachmentInput,
@@ -1026,23 +1026,26 @@ const projectUsage = new ProjectUsageStore(join(app.getPath('userData'), 'projec
 	onError: (error, operation) =>
 		diagnostics.record('ipc_failed', { operation: `projectUsage.${operation}`, error }),
 })
-const projectAccess: ProjectAccess = new ProjectAccess(join(app.getPath('userData'), 'project-access.json'), {
-	// One list of extra folders: the Edit project dialog's store, shown here too.
-	folders: {
-		list: (id): string[] => {
-			const root: string | undefined = operator.projectRoot(id)
-			return root ? projectFolderStore.extra(root) : []
+const projectAccess: ProjectAccess = new ProjectAccess(
+	join(app.getPath('userData'), 'project-access.json'),
+	{
+		// One list of extra folders: the Edit project dialog's store, shown here too.
+		folders: {
+			list: (id): string[] => {
+				const root: string | undefined = operator.projectRoot(id)
+				return root ? projectFolderStore.extra(root) : []
+			},
+			set: (id, folders) => {
+				const root = operator.projectRoot(id)
+				if (!root) return
+				const before = projectFolderStore.view(root)
+				projectFolderStore.set(root, orderedFolders({ ...before, extra: folders }))
+			},
 		},
-		set: (id, folders) => {
-			const root = operator.projectRoot(id)
-			if (!root) return
-			const before = projectFolderStore.view(root)
-			projectFolderStore.set(root, orderedFolders({ ...before, extra: folders }))
-		},
+		onError: (error, operation) =>
+			diagnostics.record('ipc_failed', { operation: `projectAccess.${operation}`, error }),
 	},
-	onError: (error, operation) =>
-		diagnostics.record('ipc_failed', { operation: `projectAccess.${operation}`, error }),
-})
+)
 const projectPause = new ProjectPauseStore(
 	join(app.getPath('userData'), 'project-paused.json'),
 	(error, operation) =>

@@ -27,6 +27,8 @@ Three pages of the Project settings dialog. Each acts on one project only.
   project's engine as `--add-dir` when the engine starts; a change made after that says it applies after the
   engine restarts (Advanced, Restart). A listed folder that no longer exists stays on the list, marked "Not
   found", and is left out of the engine's start.
+  The list is the same one the **Edit project** dialog shows (`project-folders.json`): a folder added on either
+  page is on the other, and new conversations reach it at once.
 
 ## Usage
 
