@@ -233,12 +233,14 @@ export function parseArguments(args) {
 		pythonArchive: undefined,
 		palComputerImage: undefined,
 		palComputerManifest: undefined,
+		updater: process.env.NAMZU_UPDATER_EXE ? resolve(process.env.NAMZU_UPDATER_EXE) : undefined,
 		target: parseTarget('win32-x64'),
 	}
 	const flags = {
 		'--python-archive': 'pythonArchive',
 		'--pal-computer-image': 'palComputerImage',
 		'--pal-computer-manifest': 'palComputerManifest',
+		'--updater': 'updater',
 		'--target': 'target',
 	}
 	const positional = []
@@ -260,7 +262,7 @@ export function parseArguments(args) {
 	}
 	if (positional.length !== 1)
 		throw new Error(
-			'Usage: stage-installer.mjs <out-dir> [--python-archive <file>] [--pal-computer-image <file> [--pal-computer-manifest <file>]] [--target win32-x64]',
+			'Usage: stage-installer.mjs <out-dir> [--python-archive <file>] [--pal-computer-image <file> [--pal-computer-manifest <file>]] [--updater <namzu-updater.exe>] [--target win32-x64]',
 		)
 	if (options.palComputerManifest && !options.palComputerImage)
 		throw new Error('--pal-computer-manifest needs --pal-computer-image.')
@@ -268,6 +270,29 @@ export function parseArguments(args) {
 	if (options.palComputerImage && !options.palComputerManifest)
 		options.palComputerManifest = join(dirname(options.palComputerImage), 'manifest.json')
 	return options
+}
+
+/**
+ * Put the swap helper (crates/namzu-updater, built for x86_64-pc-windows-msvc) into
+ * <out>/extra/updater, where electron-builder packs it as resources/updater. A file that is named
+ * and missing is an error: a release build passes it (--updater or NAMZU_UPDATER_EXE) and must
+ * not ship without it. With none named, a note is written instead and the app updates through the
+ * installer alone.
+ */
+export function stageUpdater(out, file) {
+	const target = join(out, 'extra/updater')
+	mkdirSync(target, { recursive: true })
+	if (!file) {
+		writeFileSync(
+			join(target, 'README.txt'),
+			'This build carries no namzu-updater.exe (stage-installer ran without --updater); updates go through the installer.\n',
+		)
+		return false
+	}
+	if (!existsSync(file)) throw new Error(`The swap helper ${file} does not exist; build it first (cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater).`)
+	if (statSync(file).size === 0) throw new Error(`The swap helper ${file} is empty.`)
+	cpSync(file, join(target, 'namzu-updater.exe'))
+	return true
 }
 
 /** The reference the Pal computer provider is told to run; anything else is a test build. */
@@ -330,6 +355,7 @@ async function main() {
 		pythonArchive: explicitArchive,
 		palComputerImage,
 		palComputerManifest,
+		updater,
 		target,
 	} = parseArguments(process.argv.slice(2))
 	if (out === repoRoot || out.startsWith(`${repoRoot}/`) || out.startsWith(`${repoRoot}\\`))
@@ -418,6 +444,9 @@ async function main() {
 	// 3. The Pal computer image, when this build carries one.
 	const palComputer = stagePalComputer(out, palComputerImage, palComputerManifest)
 
+	// 3b. The swap helper, when this build carries one.
+	const hasUpdater = stageUpdater(out, updater)
+
 	// 4. Python.
 	const scratch = join(out, '.download')
 	mkdirSync(scratch)
@@ -440,7 +469,7 @@ async function main() {
 	const imageMb = palComputer
 		? `; pal computer image ${(palComputer.compressedBytes / 1e6).toFixed(1)} MB (downloaded on first use, not in the installer)`
 		: ''
-	console.log(`Staged ${out} (version ${desktop.version}); python archive ${archiveMb} MB; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${imageMb}`)
+	console.log(`Staged ${out} (version ${desktop.version}); python archive ${archiveMb} MB; swap helper ${hasUpdater ? 'packed' : 'not packed'}; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${imageMb}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

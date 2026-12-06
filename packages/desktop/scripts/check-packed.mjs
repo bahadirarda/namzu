@@ -500,6 +500,27 @@ export function checkToolchain(resources, platform) {
 		.map((file) => `toolchain/${file} is not packed; the bundled toolchain is incomplete.`)
 }
 
+/** What `namzu-updater.exe --selftest` prints; the same text as `PROTOCOL` in crates/namzu-updater-core. */
+export const UPDATER_PROTOCOL = 'namzu-updater/1'
+
+/**
+ * The swap helper must be packed at resources/updater/namzu-updater.exe. On a machine that can run
+ * it (`run` given, Windows only) it must also say which protocol it speaks; the app and the helper
+ * agree on the command line by that name.
+ */
+export function checkUpdater(resources, run) {
+	const file = join(resources, 'updater', 'namzu-updater.exe')
+	if (!existsSync(file)) return ['updater/namzu-updater.exe is not packed; the app would update through the installer alone.']
+	if (!run) return []
+	let said
+	try {
+		said = String(run(file, ['--selftest'])).trim()
+	} catch (error) {
+		return [`updater/namzu-updater.exe did not run its self test: ${error instanceof Error ? error.message : String(error)}`]
+	}
+	return said === UPDATER_PROTOCOL ? [] : [`updater/namzu-updater.exe says "${said}", not "${UPDATER_PROTOCOL}"; it is not the helper this app was built for.`]
+}
+
 /**
  * Check a packed app's resources folder. Returns the failures as plain sentences (empty when the
  * app is complete) and a report of what was scanned.
@@ -533,6 +554,7 @@ export function checkPackedResources(resources, options = {}) {
 	// The bundled Python carries its own runtime beside its executable; every other native file must not need one.
 	for (const root of [join(resources, 'app.asar.unpacked'), cli])
 		for (const gap of findRuntimeDllGaps(root)) failures.push(`${gap}; a PC without the Visual C++ runtime could not load it.`)
+	if (options.requireUpdater) failures.push(...checkUpdater(resources, options.runUpdater))
 	if (options.requireToolchain) failures.push(...checkToolchain(resources, options.platform ?? process.platform))
 	return { failures, report }
 }

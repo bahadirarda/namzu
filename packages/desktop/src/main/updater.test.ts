@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateBlocker, UpdateState } from '../shared/update-protocol.js'
+import type { HandoverResult } from './update-handover.js'
 import type { StageOutcome } from './update-stage.js'
 import {
 	type AutoUpdaterLike,
@@ -50,8 +51,10 @@ function build(
 		autoDownload?: () => boolean
 		now?: () => number
 		beforeHandover?: (version: string) => Promise<void>
-		failedAttempt?: { to: string }
+		failedAttempt?: { to: string; message?: string }
 		stage?: (file: string) => Promise<StageOutcome>
+		swap?: (version: string) => Promise<HandoverResult>
+		quit?: () => void
 	} = {},
 ) {
 	const updater = new FakeUpdater()
@@ -69,6 +72,8 @@ function build(
 		...(overrides.beforeHandover ? { beforeHandover: overrides.beforeHandover } : {}),
 		...(overrides.failedAttempt ? { failedAttempt: overrides.failedAttempt } : {}),
 		...(overrides.stage ? { stage: overrides.stage } : {}),
+		...(overrides.swap ? { swap: overrides.swap } : {}),
+		...(overrides.quit ? { quit: overrides.quit } : {}),
 		currentVersion: '1.2.3',
 		feed: { provider: 'generic', url: 'http://127.0.0.1:9/feed/' },
 		mainBlockers: overrides.blockers ?? (() => []),
@@ -806,5 +811,101 @@ describe('the hand-over guard', () => {
 		expect(log.filter((entry) => entry === 'relaunch')).toHaveLength(1)
 		await vi.advanceTimersByTimeAsync(handoverGuardMs * 2)
 		expect(log.filter((entry) => entry === 'relaunch')).toHaveLength(1)
+	})
+})
+
+describe('handing the swap to namzu-updater', () => {
+	const downloaded = { version: '2.0.0', downloadedFile: 'C:\\cache\\Namzu-Setup-2.0.0.exe' }
+
+	async function staged(overrides: Parameters<typeof build>[0] = {}) {
+		const made = build({ stage: async () => ({ ok: true }), ...overrides })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		return made
+	}
+
+	it('on Restart starts the helper, quits the app itself and never calls the installer', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const quit = vi.fn()
+		const { controller, log, updater } = await staged({ swap, quit })
+		await expect(controller.install()).resolves.toEqual({ ok: true })
+		expect(swap).toHaveBeenCalledWith('2.0.0')
+		expect(quit).toHaveBeenCalledTimes(1)
+		expect(log.some((line) => line.startsWith('quitAndInstall'))).toBe(false)
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+	})
+
+	it('does not arm the hand-over guard: the helper supervises the exit', async () => {
+		const { controller, log } = await staged({ swap: async () => 'started', quit: () => undefined })
+		await controller.install()
+		await vi.advanceTimersByTimeAsync(handoverGuardMs + 1)
+		expect(log).not.toContain('relaunch')
+	})
+
+	it.each(['missing', 'failed'] as const)(
+		'falls back to the installer when the helper answers %s',
+		async (answer) => {
+			const quit = vi.fn()
+			const { controller, log } = await staged({ swap: async () => answer, quit })
+			await controller.install()
+			expect(log).toContain('quitAndInstall:false:true')
+			expect(quit).not.toHaveBeenCalled()
+		},
+	)
+
+	it('falls back to the installer when asking the helper throws', async () => {
+		const { controller, log, records } = await staged({
+			swap: async () => {
+				throw new Error('spawn failed')
+			},
+			quit: () => undefined,
+		})
+		await controller.install()
+		expect(log).toContain('quitAndInstall:false:true')
+		expect(records).toContain('update_failed')
+	})
+
+	it('does not ask the helper for a copy that was never staged', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const made = build({ swap, quit: () => undefined })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		await made.controller.install()
+		expect(swap).not.toHaveBeenCalled()
+		expect(made.log).toContain('quitAndInstall:false:true')
+	})
+
+	it('on a quit that installs, starts the helper once and switches the library off', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const { controller, updater } = await staged({ swap })
+		expect(updater.autoInstallOnAppQuit).toBe(true)
+		await controller.beforeQuit()
+		await controller.beforeQuit()
+		expect(swap).toHaveBeenCalledTimes(1)
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+		controller.autoDownloadChanged()
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+	})
+
+	it('on a quit where the helper is missing, leaves the library to install on quit', async () => {
+		const { controller, updater } = await staged({ swap: async () => 'missing' })
+		await controller.beforeQuit()
+		expect(updater.autoInstallOnAppQuit).toBe(true)
+	})
+
+	it("shows the helper's own line after a failed update when it left one", () => {
+		const { controller } = build({
+			failedAttempt: {
+				to: '2.0.0',
+				message: 'The update failed. Your previous version was restored.',
+			},
+		})
+		expect(controller.state).toEqual({
+			status: 'ready',
+			version: '2.0.0',
+			error: 'The update failed. Your previous version was restored.',
+		})
 	})
 })

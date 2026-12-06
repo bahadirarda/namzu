@@ -6,6 +6,7 @@ import {
 	type UpdateUiBusy,
 	isUpdateUiBusy,
 } from '../shared/update-protocol.js'
+import type { HandoverResult } from './update-handover.js'
 import type { StageOutcome } from './update-stage.js'
 
 /**
@@ -127,13 +128,21 @@ export interface UpdateControllerOptions {
 	 * the usual way.
 	 */
 	stage?: (downloadedFile: string) => Promise<StageOutcome>
+	/**
+	 * Hands the swap of the staged copy to namzu-updater (update-handover.ts). Only asked while a
+	 * staged copy is waiting. 'started' means the helper holds the update lock and will wait for this
+	 * app to exit; anything else leaves the installer to do the whole job.
+	 */
+	swap?: (version: string) => Promise<HandoverResult>
+	/** Quits the app after a hand-over to the helper. */
+	quit?: () => void
 	/** Read lazily so a test can move the guard; the real value is `handoverGuardMs`. */
 	handoverGuardMs?: number
 	/**
 	 * The last hand-over that did not end in the new version: the installer ran after the app
 	 * quit and the old version is still the one running. The update is offered again.
 	 */
-	failedAttempt?: { to: string }
+	failedAttempt?: { to: string; message?: string }
 	broadcast: (state: UpdateState) => void
 	/** Read each time an update is found; absent means download on its own. */
 	autoDownload?: () => boolean
@@ -165,6 +174,8 @@ export class UpdateController {
 	private downloadedFile?: string
 	private staged = false
 	private staging = false
+	/** namzu-updater is running for the staged copy; the library's install on quit is off. */
+	private helperStarted = false
 	private handoverTimer?: ReturnType<typeof setTimeout>
 	/** Windows is ending the session: nothing may start an installer then. */
 	private sessionEnding = false
@@ -175,7 +186,12 @@ export class UpdateController {
 		const failed = options.enabled ? options.failedAttempt : undefined
 		if (failed) {
 			this.needsFetch = true
-			this.current = { status: 'ready', version: failed.to, error: installerLeftOldFiles }
+			// The helper says why in its own line when it left one.
+			this.current = {
+				status: 'ready',
+				version: failed.to,
+				error: failed.message ?? installerLeftOldFiles,
+			}
 			options.record('update_failed', { stage: 'install-after-quit' })
 		}
 	}
@@ -443,6 +459,7 @@ export class UpdateController {
 		const state = this.current
 		return (
 			!this.sessionEnding &&
+			!this.helperStarted &&
 			!this.installing &&
 			state.status === 'ready' &&
 			state.staged === true &&
@@ -465,6 +482,32 @@ export class UpdateController {
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'handover', error })
 		}
+		// A helper that took the staged copy replaces the installer that would run on quit.
+		await this.swapStaged(state.version)
+	}
+
+	/**
+	 * Starts namzu-updater for the staged copy. When it says it is running, the library's own
+	 * install on quit is switched off so the two never both run. Never throws.
+	 */
+	private async swapStaged(version: string): Promise<HandoverResult> {
+		if (!this.staged || !this.options.swap) return 'missing'
+		let result: HandoverResult
+		try {
+			result = await this.options.swap(version)
+		} catch (error) {
+			this.options.record('update_failed', { stage: 'handover', error })
+			return 'failed'
+		}
+		if (result === 'started') {
+			this.helperStarted = true
+			try {
+				this.options.updater().autoInstallOnAppQuit = false
+			} catch {
+				// The updater is only touched when it exists.
+			}
+		}
+		return result
 	}
 
 	/** Windows is ending the session: never start an installer while it shuts down. */
@@ -505,6 +548,12 @@ export class UpdateController {
 			await this.options.beforeHandover?.(version)
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'handover', error })
+		}
+		if ((await this.swapStaged(version)) === 'started') {
+			// The helper supervises from here: it waits for this app to exit, ends what is left of
+			// it after a grace period, swaps and starts the new copy. No hand-over guard applies.
+			;(this.options.quit ?? (() => undefined))()
+			return { ok: true }
 		}
 		try {
 			// Not silent: the installer shows its small window while it swaps the copy in, and

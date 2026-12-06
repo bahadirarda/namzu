@@ -224,6 +224,11 @@ import {
 	windowsSurvivorList,
 	writeUpdateAttempt,
 } from './update-attempt.js'
+import { recoverCutShortSwap, scheduleLeftoverSweep } from './update-gc.js'
+import { startUpdater } from './update-handover.js'
+import { probeLock, updateLockPath, waitWhileUpdating } from './update-lock.js'
+import { showUpdateNotice } from './update-notice-window.js'
+import { consumeUpdateResult } from './update-result.js'
 import { runStage } from './update-stage.js'
 import { clearInstalledPending } from './updater-cache.js'
 import {
@@ -3303,6 +3308,18 @@ function bakedUpdateConfig(): string | undefined {
 const updateAttemptDir = app.getPath('userData')
 const lastUpdateAttempt = readUpdateAttempt(updateAttemptDir)
 const lastUpdateOutcome = judgeUpdateAttempt(lastUpdateAttempt, app.getVersion())
+// The swap helper's own line about the last update, when it did not end in the new version.
+const lastSwapResult =
+	process.platform === 'win32' && app.isPackaged
+		? consumeUpdateResult(app.getPath('userData'))
+		: undefined
+if (lastSwapResult)
+	diagnostics.record('update_result', {
+		detail: `${lastSwapResult.kind} ${lastSwapResult.version}: ${lastSwapResult.message}`,
+		severity: lastSwapResult.kind === 'finished' ? 'info' : 'warn',
+	})
+/** The folder `Namzu.exe` runs from: what the swap helper renames. */
+const installDir = dirname(process.execPath)
 // The installer's own log is the only record of what a silent update did; keep its end in the diagnostic log.
 if (process.platform === 'win32' && process.env.LOCALAPPDATA && app.isPackaged) {
 	const tail = readInstallerLogTail(join(process.env.LOCALAPPDATA, 'namzu-updater'), 6)
@@ -3357,8 +3374,38 @@ const updates = new UpdateController({
 	shutdown,
 	// Unpacks the downloaded update beside the install while the app runs; only an installed Windows copy.
 	stage: process.platform === 'win32' && app.isPackaged ? (file) => runStage(file) : undefined,
+	// With the staged copy in place, namzu-updater swaps it in and shows its own progress window;
+	// without the helper the installer does it, as before.
+	swap:
+		process.platform === 'win32' && app.isPackaged && process.env.LOCALAPPDATA
+			? async (version) => {
+					const result = await startUpdater(
+						{
+							installDir,
+							version,
+							pid: process.pid,
+							userData: app.getPath('userData'),
+							localAppData: process.env.LOCALAPPDATA ?? '',
+							resourcesPath: process.resourcesPath,
+							relaunchArgs: safeStart ? normalLaunchArgs : [],
+						},
+						{ record: (line) => diagnostics.record('update_swap_started', { detail: line }) },
+					)
+					diagnostics.record('update_swap_started', { detail: `hand-over: ${result}` })
+					return result
+				}
+			: undefined,
+	quit: () => app.quit(),
 	failedAttempt:
-		lastUpdateOutcome === 'failed' && lastUpdateAttempt ? { to: lastUpdateAttempt.to } : undefined,
+		lastUpdateOutcome === 'failed' && lastUpdateAttempt
+			? {
+					to: lastUpdateAttempt.to,
+					// The helper's line says why, and what was kept.
+					...(lastSwapResult && lastSwapResult.kind !== 'finished'
+						? { message: lastSwapResult.message }
+						: {}),
+				}
+			: undefined,
 	beforeHandover: async (to) => {
 		const sessions = countSessions(namzuHome())
 		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), sessions })
@@ -3678,6 +3725,46 @@ app.on('before-quit', (event) => {
 void app
 	.whenReady()
 	.then(async () => {
+		// An update that is swapping the install folder holds the update lock: nothing may start
+		// against that folder, so a small window says so until the helper is done.
+		if (process.platform === 'win32' && app.isPackaged && process.env.LOCALAPPDATA) {
+			const lock = updateLockPath(process.env.LOCALAPPDATA)
+			const began = Date.now()
+			const waited = await waitWhileUpdating({
+				probe: () => probeLock(lock),
+				sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+				now: Date.now,
+				showNotice: (onQuit) => showUpdateNotice(app.getLocale(), onQuit),
+				record: (event) => diagnostics.record('update_wait', { detail: event }),
+			})
+			if (waited === 'quit') {
+				app.exit(0)
+				return
+			}
+			if (waited === 'waited')
+				diagnostics.record('update_wait', { detail: 'ended', durationMs: Date.now() - began })
+			// A helper cut short in the middle of its renames leaves a note: finish or undo it now.
+			if (
+				await recoverCutShortSwap({
+					installDir,
+					resourcesPath: process.resourcesPath,
+					userData: app.getPath('userData'),
+				})
+			) {
+				const recovered = consumeUpdateResult(app.getPath('userData'))
+				if (recovered)
+					diagnostics.record('update_result', {
+						detail: `${recovered.kind} ${recovered.version}: ${recovered.message}`,
+						severity: 'warn',
+					})
+			}
+			// The copy that was replaced goes a minute after start, off the critical path.
+			scheduleLeftoverSweep({
+				installDir,
+				resourcesPath: process.resourcesPath,
+				version: app.getVersion(),
+			})
+		}
 		// Choose and check the engine now: its files are read while the windows are made.
 		engineDelivery?.warm()
 		setFileSortLocale(app.getLocale())

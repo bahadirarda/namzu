@@ -47,6 +47,9 @@ const EVENTS = {
 	update_sessions_checked: 'Desktop compared its conversations before and after an update',
 	update_cache_cleared: 'Desktop removed an installed update from its cache',
 	update_installer_log: 'Desktop read the end of the installer log',
+	update_swap_started: 'Desktop handed the update to its swap helper',
+	update_wait: 'Desktop start waited for an update to finish',
+	update_result: 'Desktop read the line its swap helper left',
 	install_leftover_removed: 'Desktop removed the old install folder an update left behind',
 	window_shown: 'Desktop window shown',
 	engine_ready: 'Desktop first project connected',
@@ -687,6 +690,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'install_leftover_removed' ||
 							event === 'update_installer_log' ||
 							event === 'update_handover' ||
+							event === 'update_swap_started' ||
+							event === 'update_wait' ||
 							event === 'update_sessions_checked' ||
 							event === 'engine_ready' ||
 							event === 'conversations_listed' ||

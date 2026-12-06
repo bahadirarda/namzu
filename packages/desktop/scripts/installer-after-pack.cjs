@@ -94,7 +94,18 @@ exports.resourcesFolder = resourcesFolder
 async function verifyComplete(context, { check, log = console.log } = {}) {
 	const lib = check ?? (await import(pathToFileURL(join(__dirname, 'check-packed.mjs')).href))
 	const resources = resourcesFolder(context.appOutDir, context.electronPlatformName, context.packager.appInfo.productFilename)
-	const result = lib.checkPackedResources(resources, { requireToolchain: true, platform: context.electronPlatformName })
+	// A build staged with the swap helper must pack it, and on Windows it must run its self test.
+	// A build staged without one (stage-installer's note is there instead) is the installer-only path.
+	const carriesUpdater = !existsSync(join(resources, 'updater', 'README.txt'))
+	const result = lib.checkPackedResources(resources, {
+		requireToolchain: true,
+		requireUpdater: carriesUpdater,
+		runUpdater:
+			process.platform === 'win32' && context.electronPlatformName === 'win32'
+				? (file, args) => require('node:child_process').execFileSync(file, args, { encoding: 'utf8', timeout: 30_000 })
+				: undefined,
+		platform: context.electronPlatformName,
+	})
 	if (result.failures.length > 0)
 		throw new Error(`The packed app is missing something it needs, so it was not produced:\n  ${result.failures.join('\n  ')}`)
 	const { app, engine } = result.report

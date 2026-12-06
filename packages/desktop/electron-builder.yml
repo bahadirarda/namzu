@@ -40,6 +40,10 @@ extraResources:
   # The Pal computer image archive and manifest. The archive is already compressed.
   - from: extra/pal-computer
     to: pal-computer
+  # namzu-updater.exe, the Windows helper that swaps a staged update into place (crates/namzu-updater).
+  # Outside the app archive: it is copied to the temp folder and run from there.
+  - from: extra/updater
+    to: updater
 win:
   icon: build/icon.ico
   target:
