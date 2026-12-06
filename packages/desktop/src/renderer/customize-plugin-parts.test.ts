@@ -94,7 +94,7 @@ describe('the Upload a plugin page', () => {
 	it('has the words of the design and Install off with its reason', () => {
 		const markup = page()
 		for (const text of [
-			'Your plugins',
+			'Plugins',
 			'Upload a plugin',
 			'Add a plugin to this computer from a .zip or .plugin file, or a folder.',
 			'Only upload plugins you trust. Namzu cannot check what they do.',

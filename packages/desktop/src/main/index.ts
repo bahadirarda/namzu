@@ -28,6 +28,7 @@ import {
 	session,
 	shell,
 } from 'electron'
+import type { MenuItemConstructorOptions } from 'electron'
 import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
@@ -88,6 +89,7 @@ import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
 import { ClipboardTextWriter } from './clipboard-text.js'
 import { ConfigSettings } from './config-settings.js'
+import { buildContextMenuTemplate } from './context-menu.js'
 import {
 	DamagedFileError,
 	DamagedFilesNotices,
@@ -3282,6 +3284,44 @@ const windowIconPath = join(
 	process.platform === 'win32' ? 'icon.ico' : 'icon.png',
 )
 const windowIcon = existsSync(windowIconPath) ? windowIconPath : undefined
+/** The standard right-click menu (edit actions, spelling, links, images) on a window's own page. */
+function attachContextMenu(window: BrowserWindow): void {
+	const contents = window.webContents
+	contents.on('context-menu', (_event, params) => {
+		const spellcheck = contents.session.spellCheckerEnabled
+		const template = buildContextMenuTemplate(params, { spellcheck })
+		if (template.length === 0) return
+		const items: MenuItemConstructorOptions[] = template.map((entry) => {
+			if ('type' in entry) return { type: 'separator' }
+			if ('role' in entry) return { role: entry.role, enabled: entry.enabled }
+			switch (entry.action) {
+				case 'replace-misspelling':
+					return { label: entry.label, click: () => contents.replaceMisspelling(entry.word) }
+				case 'add-to-dictionary':
+					return {
+						label: entry.label,
+						click: () => contents.session.addWordToSpellCheckerDictionary(entry.word),
+					}
+				case 'copy-image':
+					return { label: entry.label, click: () => contents.copyImageAt(entry.x, entry.y) }
+				case 'open-link':
+					return {
+						label: entry.label,
+						click: () => {
+							try {
+								void shell.openExternal(externalSourceUrl(entry.url))
+							} catch {
+								// Only web links open; anything else stays unopened.
+							}
+						},
+					}
+				case 'copy-link':
+					return { label: entry.label, click: () => clipboard.writeText(entry.url) }
+			}
+		})
+		Menu.buildFromTemplate(items).popup({ window })
+	})
+}
 async function createWindow(
 	windowId: string = randomUUID(),
 	savedBounds?: WorkspaceWindowBounds,
@@ -3309,6 +3349,7 @@ async function createWindow(
 		},
 	})
 	windows.register(windowId, window)
+	attachContextMenu(window)
 	// The page names itself `Namzu`; a test profile keeps the title that says which profile it is.
 	if (testProfile !== undefined)
 		window.on('page-title-updated', (event) => {

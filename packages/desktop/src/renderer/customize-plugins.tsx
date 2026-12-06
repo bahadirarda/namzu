@@ -312,7 +312,7 @@ export function PluginDetail({
 	const words = updateWords(plugin.id ? row?.actions.states[plugin.id] : undefined)
 	return (
 		<DetailFrame
-			backLabel="Your plugins"
+			backLabel="Plugins"
 			onBack={onBack}
 			tile={<Tile icon={PuzzleIcon} size={44} />}
 			title={plugin.name}

@@ -1,5 +1,21 @@
 # @namzu/desktop
 
+## 0.8.43
+
+### Patch Changes
+
+- 5fc054e: Right-clicking the message box (or selected text, a link, an image) now opens the standard menu with Cut, Copy, Paste and Select All, greyed when they do not apply.
+- cc41324: The usage ring beside the model now follows the provider of the selected model: another provider's full usage window no longer paints it red. The red sentence under the composer is removed; when the selected provider is at its limit the ring turns red and its tooltip names the window and the reset time.
+- Updated dependencies [88f3a34]
+  - @namzu/sdk@78.4.1
+
+## 0.8.42
+
+### Patch Changes
+
+- 61099fb: The Customize page is now the Plugins page: plugins, your own skills, connectors and programs you added from a file are one list with the chips All, Connectors and Skills, instead of three tabs. Your plugins, what your marketplaces offer and what is built in each have a section, and the same list is Settings, Plugins (the section that was called Extensions, which also absorbed the tool servers panel). The sidebar has a Plugins row under Scheduled. Nothing you installed or saved changes, and links, slash commands and searches that use the old names (Customize, Extensions, Tools) still land in the right place.
+- adb952b: When a connected tool needs signing in and your first message cannot start, the error card shows which tool and why again, behind Details, so you can open Settings, Plugins and sign in. It had shown only "Your message wasn’t sent".
+
 ## 0.8.41
 
 ### Patch Changes

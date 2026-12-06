@@ -179,7 +179,7 @@ kills a leftover of the extension.
 
 While an extension runs it says so, always, with no setting to hide it: a dot and a
 sentence in the terminal (a row under the composer) and, in Desktop, in the extension's row and on
-its screen in Settings, Extensions (never in the window's title band, and never on Namzu's tray
+its screen in Settings, Plugins (never in the window's title band, and never on Namzu's tray
 icon: a tray mark is the extension's own). The host
 computes it from the live process. The extension supplies only the sentence for the two
 states it may report; the host's own sentences for starting, not responding, failed,
@@ -312,7 +312,7 @@ records, and its status must say the mark is shown; two statuses in a row withou
 extension (`indicator-hidden`) and a restart needs the person. Namzu cannot prove an icon is on the
 screen: it requires the claim, inside a signed package, and stops the extension when the claim stops.
 Every other extension may declare none. What an extension is doing is written in its row and on its
-screen in Settings, Extensions, never on Namzu's tray icon and never in the window's title band.
+screen in Settings, Plugins, never on Namzu's tray icon and never in the window's title band.
 
 **The runner is never Namzu's child.** Desktop ends its engine with `taskkill /pid <engine> /t /f` when
 it cannot stop it politely, and that walks the whole process tree under the engine; a runner in that

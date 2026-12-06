@@ -270,3 +270,79 @@ function hasUngatedProperties(node: unknown): boolean {
 
 	return Object.values(record).some((value) => hasUngatedProperties(value))
 }
+
+/**
+ * The size limits a request's strict tools share, measured on the Messages
+ * wire: at most 20 strict tools, 24 optional parameters and 16 union-typed
+ * parameters, counted across ALL strict tools in the request. Past any of them
+ * the vendor answers 400 "Schema is too complex" and the whole turn dies — one
+ * more optional field in one tool's schema broke every conversation.
+ *
+ * The limits are shared, so no single tool's schema can be checked alone; the
+ * set that is about to go out is what has to fit.
+ */
+export const STRICT_BUDGET = Object.freeze({ tools: 20, optional: 24, unions: 16 })
+
+export interface StrictSchemaCost {
+	/** Properties not listed in `required`, at every depth. */
+	readonly optional: number
+	/** Schemas expressed as `anyOf`/`oneOf` or a `type` array. */
+	readonly unions: number
+	/** Deepest nesting of schemas. */
+	readonly depth: number
+}
+
+/** What one schema costs against {@link STRICT_BUDGET}. */
+export function strictSchemaCost(schema: unknown): StrictSchemaCost {
+	let optional = 0
+	let unions = 0
+	let depth = 0
+	const walk = (node: unknown, level: number): void => {
+		if (Array.isArray(node)) {
+			for (const item of node) walk(item, level)
+			return
+		}
+		if (typeof node !== 'object' || node === null) return
+		const record = node as Record<string, unknown>
+		depth = Math.max(depth, level)
+		if (Array.isArray(record.anyOf) || Array.isArray(record.oneOf) || Array.isArray(record.type)) {
+			unions += 1
+		}
+		for (const keyword of ['anyOf', 'oneOf', 'allOf']) walk(record[keyword], level + 1)
+		walk(record.items, level + 1)
+		const properties = record.properties
+		if (typeof properties === 'object' && properties !== null) {
+			const required = new Set(Array.isArray(record.required) ? record.required : [])
+			for (const [name, child] of Object.entries(properties)) {
+				if (!required.has(name)) optional += 1
+				walk(child, level + 1)
+			}
+		}
+	}
+	walk(schema, 0)
+	return { optional, unions, depth }
+}
+
+/**
+ * The names, in order, of the strict candidates that fit {@link STRICT_BUDGET}
+ * together. A tool that does not fit is left out of the strict set — it is
+ * still sent, and the runtime still validates it — rather than taking the
+ * request down.
+ */
+export function fitStrictBudget(
+	candidates: readonly { readonly name: string; readonly schema: unknown }[],
+): string[] {
+	const kept: string[] = []
+	let optional = 0
+	let unions = 0
+	for (const { name, schema } of candidates) {
+		if (kept.length >= STRICT_BUDGET.tools) break
+		const cost = strictSchemaCost(schema)
+		if (optional + cost.optional > STRICT_BUDGET.optional) continue
+		if (unions + cost.unions > STRICT_BUDGET.unions) continue
+		optional += cost.optional
+		unions += cost.unions
+		kept.push(name)
+	}
+	return kept
+}

@@ -57,7 +57,7 @@ describe('the Upload a skill page', () => {
 	it('shows the words of the design, with Upload off until a file is chosen', () => {
 		const markup = page()
 		for (const text of [
-			'Your skills',
+			'Plugins',
 			'Upload a skill',
 			'Add a skill to this computer.',
 			'Skill file',

@@ -120,7 +120,7 @@ import type { ThreadUsage } from '../shared/projection.js'
 import { tasksButtonText } from './background-tasks-model.js'
 import type { ContextPanelSource } from './context-panel.js'
 import { ContextReadout, ContextRing } from './context-ring-view.js'
-import { UsageIndicator, type UsageLimitsControl, indicatorState } from './usage-limits-popover.js'
+import { UsageIndicator, type UsageLimitsControl } from './usage-limits-popover.js'
 
 /**
  * The picker's modes are the ones this window offers. The kernel's old `auto`,
@@ -826,7 +826,6 @@ export function Composer({
 	const waitingOnPerson = permissions.length > 0
 	// While a question waits for the person the composer is a one-line bar: the question is above it.
 	const waiting = waitingOnPerson && !compact
-	const limitsCritical = limits ? indicatorState(usage, limits)?.limits?.critical : undefined
 	const [plusOpen, setPlusOpen] = useState(false)
 	// Send and Stop share one slot, so Stop can appear under a pointer that is already resting there. No
 	// pointer-enter reaches a button that was not there, so Stop's tooltip also opens on the first move.
@@ -1655,11 +1654,6 @@ export function Composer({
 								</div>
 							</div>
 						</div>
-					)}
-					{limitsCritical && (
-						<p className="composer-limit-note" data-usage-critical="">
-							{limitsCritical}
-						</p>
 					)}
 					{noProvider && (
 						<section className="provider-empty" aria-labelledby="provider-empty-title">

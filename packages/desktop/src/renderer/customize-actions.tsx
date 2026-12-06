@@ -318,7 +318,7 @@ export function UploadSkillPage({
 
 	return (
 		<DetailFrame
-			backLabel="Your skills"
+			backLabel="Plugins"
 			onBack={onBack}
 			tile={<Tile icon={FileIcon} size={44} />}
 			title="Upload a skill"

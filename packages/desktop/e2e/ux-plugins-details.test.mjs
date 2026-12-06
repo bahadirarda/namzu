@@ -1,7 +1,8 @@
-// The Customize page against the real Electron app, the real CLI host and the scripted model:
-// Skills, Connectors and Plugins, their detail pages, and the way in from the navigation.
-// Pictures go to $NAMZU_UX_OUT (default research/ux-customize/), at 1440x960 and 900x900, in both themes.
-// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-customize.test.mjs
+// The Plugins page's details against the real Electron app, the real CLI host and the scripted model:
+// a skill's page (Overview, Contents, the switch, Try in chat), a plugin's page and a connector's failure,
+// reached from the one list. The list itself is in ux-plugins-page.test.mjs.
+// Pictures go to $NAMZU_UX_OUT (default research/ux-plugins-details/), at 1440x960 and 900x900, in both themes.
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-plugins-details.test.mjs
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -9,7 +10,7 @@ import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
-const OUT = pictureDir(process.env.NAMZU_UX_OUT, resolve(repoRoot, "research/ux-customize"));
+const OUT = pictureDir(process.env.NAMZU_UX_OUT, resolve(repoRoot, "research/ux-plugins-details"));
 const SIZES = [
 	{ name: "1440", width: 1440, height: 960 },
 	{ name: "900", width: 900, height: 900 },
@@ -159,47 +160,19 @@ function flow(name, body) {
 const page = (w) => w.page.locator(".customize-page");
 const nav = (w) => w.page.getByRole("navigation", { name: "Main navigation" });
 
-flow("Customize: skills, connectors and plugins, their detail pages, and the way in", async (w) => {
+flow("Plugins: a skill's page, a plugin's page and a failing connector", async (w) => {
 	await openProject(w);
 	await send(w, "Please greet me politely");
 	await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
 
-	// The way in: a button beside Settings in the sidebar's foot, and in the rail when it is collapsed.
-	await expect(nav(w).getByRole("button", { name: "Customize" })).toBeVisible({ timeout: T });
-	await nav(w).getByRole("button", { name: "Customize" }).click();
-	await expect(page(w).getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
+	// The way in: the Plugins row in the sidebar.
+	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
+	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 	assert.equal(await page(w).evaluate((el) => getComputedStyle(el.querySelector("h1")).fontWeight), "400");
-
-	// Skills: groups in order, rows with chips, no menu on a plugin's skill.
-	const groups = page(w).locator(".customize-group-heading");
-	await expect(groups.first()).toBeVisible({ timeout: T });
-	const titles = (await groups.allInnerTexts()).map((t) => t.replace(/\s*\d+$/, "").trim());
-	if (process.env.NAMZU_UX_SOFT) console.error("TITLES", titles);
-	else assert.deepEqual(titles, ["This project", "Yours", "From plugins", "Built-in"]);
-	await expect(page(w).getByRole("button", { name: "Open trip-planner" })).toBeVisible();
-	await expect(page(w).getByText("Name only", { exact: true })).toBeVisible();
-	await expect(page(w).getByText("acme-tools", { exact: true }).first()).toBeVisible();
+	await expect(page(w).getByRole("button", { name: "Open trip-planner" })).toBeVisible({ timeout: T });
 	assert.equal(await page(w).getByRole("button", { name: "Actions for acme-tools__deploy" }).count(), 0, "a plugin's skill has no menu");
-	const row = await page(w).locator(".customize-row").first().boundingBox();
-	assert.equal(Math.round(row.height), 63, "a row is 63 px high");
-	await noOverflow(w, "skills");
-
-	// Turn a skill off from its menu: the chip and the setting follow.
-	await page(w).getByRole("button", { name: "Actions for old-helper" }).click();
-	await w.page.getByRole("menuitem", { name: "Turn off" }).click();
-	await expect(page(w).locator(".customize-row", { hasText: "old-helper" }).getByText("Off", { exact: true })).toBeVisible({ timeout: T });
-	await shoot(w, "1-skills-list");
-
-	// The Add menu on Skills.
-	await page(w).getByRole("button", { name: "Add" }).click();
-	await expect(w.page.getByRole("menuitem", { name: "Create with Namzu" })).toBeVisible();
-	await shoot(w, "7-skills-add-menu");
-	await w.page.keyboard.press("Escape");
-
-	// Search filters by name and description.
-	await page(w).getByRole("searchbox", { name: "Search skills" }).fill("packing list");
-	await expect(page(w).locator(".customize-row")).toHaveCount(1);
-	await page(w).getByRole("searchbox", { name: "Search skills" }).fill("");
+	await noOverflow(w, "plugins");
+	await shoot(w, "1-list");
 
 	// Skill detail: Overview.
 	await page(w).getByRole("button", { name: "Open trip-planner" }).click();
@@ -233,23 +206,22 @@ flow("Customize: skills, connectors and plugins, their detail pages, and the way
 	await page(w).getByRole("button", { name: "Try in chat" }).click();
 	const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 	await expect(box).toHaveValue("/trip-planner ", { timeout: T });
-	await nav(w).getByRole("button", { name: "Customize" }).click();
-	await expect(page(w).getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
+	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
+	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 
 	// A name-only skill says so in its detail, with the switch still on.
 	await page(w).getByRole("button", { name: "Open half-sure" }).click();
 	await expect(page(w).getByText("Set to name only in this project’s local settings")).toBeVisible({ timeout: T });
 	await w.page.keyboard.press("Escape");
-	await expect(page(w).getByRole("heading", { level: 1, name: "Customize" })).toBeVisible({ timeout: T });
+	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 
 	// Plugins. A plugin is switched in a conversation that is running, so go back to the first one.
 	await w.page.getByRole("button", { name: "Please greet me politely", exact: true }).first().click();
 	await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
-	await nav(w).getByRole("button", { name: "Customize" }).click();
-	await page(w).getByRole("tab", { name: "Plugins" }).click();
+	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
 	await expect(page(w).getByRole("button", { name: "Open acme-tools" })).toBeVisible({ timeout: T });
 	// A plugin a project carries starts off until the person turns it on, so both rows begin as Off.
-	const offChip = (name) => page(w).locator(".customize-row", { hasText: name }).getByText("Off", { exact: true });
+	const offChip = (name) => page(w).locator(".plugins-item", { hasText: name }).getByText("Off", { exact: true });
 	await expect(offChip("quiet-pack")).toBeVisible({ timeout: T });
 	await page(w).getByRole("button", { name: "Actions for quiet-pack" }).click();
 	await w.page.getByRole("menuitem", { name: "Turn on" }).click();
@@ -271,26 +243,29 @@ flow("Customize: skills, connectors and plugins, their detail pages, and the way
 	await shoot(w, "5-plugin-skills");
 	await page(w).getByRole("tab", { name: /^Connectors/ }).click();
 	await expect(page(w).getByText("acme-api")).toBeVisible();
-	await page(w).getByRole("button", { name: "Your plugins" }).click();
+	await page(w).getByRole("button", { name: "Plugins", exact: true }).click();
 
-	// A server that fails to list its tools fails the turn that reaches it; the table shows it as failed.
+	// A server that fails to list its tools fails the turn that reaches it; its row shows it as failed.
 	writeFileSync(join(w.project, "broken.flag"), "1");
 	await w.page.getByRole("button", { name: "New conversation" }).first().click();
 	await send(w, "Please greet me politely once more");
 	await expect(w.page.getByRole("alert").first()).toBeVisible({ timeout: T });
-	await nav(w).getByRole("button", { name: "Customize" }).click();
+	await w.page.getByRole("button", { name: "Plugins", exact: true }).first().click();
 
-	// Connectors: a tick, an Approve button and a failure with its reason.
-	await page(w).getByRole("tab", { name: "Connectors" }).click();
-	const table = page(w).getByRole("table");
-	await expect(table).toBeVisible({ timeout: T });
-	await expect(table.getByRole("row", { name: /notes-bridge/ }).getByRole("img", { name: "Connected" })).toBeVisible({ timeout: T });
-	await expect(table.getByRole("button", { name: "Approve tickets" })).toBeVisible({ timeout: T });
-	await expect(table.getByRole("row", { name: /legacy-sync/ }).getByText("Failed")).toBeVisible({ timeout: T });
+	// Connectors: an Approve entry in the menu and a failure with its reason.
+	await page(w).getByRole("group", { name: "Show" }).getByRole("button", { name: "Connectors" }).click();
+	const connectorRow = (name) => page(w).locator(".plugins-item", { hasText: name });
+	await expect(connectorRow("tickets")).toContainText("Needs your approval", { timeout: T });
+	await page(w).getByRole("button", { name: "Actions for tickets" }).click();
+	await expect(w.page.getByRole("menuitem", { name: "Approve" })).toBeVisible({ timeout: T });
+	await w.page.keyboard.press("Escape");
+	await expect(connectorRow("legacy-sync")).toContainText("Failed", { timeout: T });
+	await expect(connectorRow("legacy-sync").getByText("Failed", { exact: true })).toHaveAttribute("title", /discovery failed/);
+	await expect(connectorRow("notes-bridge")).not.toContainText("Failed");
 	await noOverflow(w, "connectors");
 	await shoot(w, "6-connectors");
 
 	// A row opens Settings on the tool servers.
-	await table.getByRole("button", { name: "notes-bridge" }).click();
+	await page(w).getByRole("button", { name: "Open notes-bridge", exact: true }).click();
 	await expect(w.page.getByRole("list", { name: "Tool server list" })).toBeVisible({ timeout: T });
 });

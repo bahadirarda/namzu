@@ -23,7 +23,7 @@ export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
 	capabilities: 'Capabilities',
 	notifications: 'Notifications',
 	privacy: 'Privacy',
-	extensions: 'Extensions',
+	plugins: 'Plugins',
 	projects: 'Projects',
 	terminal: 'Terminal',
 	keyboard: 'Keyboard',
@@ -42,7 +42,7 @@ export const SETTINGS_SECTION_SUBTITLES: Record<SettingsSection, string> = {
 		'What Namzu may do for you: browse, use your computer, work in parallel, keep going.',
 	notifications: 'When Namzu tells you something while you are in another window.',
 	privacy: 'What Namzu may record on this computer, how long it keeps it, and where it may go.',
-	extensions: 'Tool servers, skills, plugins and hooks you add, and programs you add from a file.',
+	plugins: 'Plugins, skills, tool servers and hooks you add, and programs you add from a file.',
 	projects: 'The folders Namzu knows, what it may do in them, and when it asks you.',
 	terminal: 'The terminals in this window, the terminal app, and the command line.',
 	keyboard: 'Change shortcuts for commands inside Namzu and for the whole computer.',
@@ -80,7 +80,7 @@ export const SETTINGS_SEARCH_SUBTITLE = 'Matches from every section.'
 export const SETTINGS_NAV_GROUPS: readonly (readonly SettingsSection[])[] = [
 	['models', 'usage'],
 	['general', 'appearance', 'your-namzu', 'capabilities', 'notifications', 'privacy'],
-	['extensions', 'projects', 'terminal', 'keyboard'],
+	['plugins', 'projects', 'terminal', 'keyboard'],
 	['desktop', 'about'],
 ]
 

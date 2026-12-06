@@ -223,9 +223,9 @@ for (const [width, height, nav, rule] of [
 			await openSection(w, "Your Namzu");
 			const m = await w.page.evaluate(FRAME);
 			const label = (what) => `${width}x${height}: ${what}`;
-			// The dialog keeps at least 16 of the app around it, and is never wider than 1024 or taller than 761.
+			// The dialog keeps at least 16 of the app at each side and 36 (the header height) above and below, and is never wider than 1024 or taller than 761.
 			near(m.dialog.w, Math.min(1024, m.win.w - 2 * Math.min(128, Math.max(16, 0.1 * m.win.w))), label("the dialog width"), 1);
-			near(m.dialog.h, Math.min(761, m.win.h - 2 * Math.min(36, Math.max(16, 0.044 * m.win.h))), label("the dialog height"), 1);
+			near(m.dialog.h, Math.min(761, m.win.h - 2 * 36), label("the dialog height"), 1);
 			assert.ok(m.dialog.x >= 16 - 0.5 && m.win.w - m.dialog.right >= 16 - 0.5, label("at least 16 of the app shows at each side"));
 			assert.ok(m.dialog.y >= 16 - 0.5 && m.win.h - m.dialog.bottom >= 16 - 0.5, label("at least 16 of the app shows above and below"));
 			near(m.nav.w, nav, label("the section list width"));
@@ -254,7 +254,8 @@ for (const [width, height, nav, rule] of [
 			if (nav === 56) {
 				// Icons only: the names are for the screen reader, and the search field is a button-sized box.
 				for (const b of m.buttons) assert.ok(b.label.w <= 1.5 && b.label.h <= 1.5, label(`${b.name}: the name is not drawn (${b.label.w} by ${b.label.h})`));
-				assert.ok(m.search.x >= m.nav.x - 0.5 && m.search.right <= m.nav.right + 0.5, label("the search field stays in the list"));
+				// The search field sits in the title band (centred on the dialog), not in the list: it must stay inside the dialog.
+				assert.ok(m.search.x >= m.dialog.x - 0.5 && m.search.right <= m.dialog.right + 0.5, label("the search field stays inside the dialog"));
 				assert.ok(m.search.w >= 28, label(`the search field keeps a box of its own (${m.search.w})`));
 			} else {
 				for (const b of m.buttons) assert.ok(b.label.w > 8, label(`${b.name}: the name is drawn`));
@@ -278,7 +279,7 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 		let plain = 0;
 		let switches = 0;
 		let headingsSeen = 0;
-		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Appearance", "Notifications", "Extensions", "Privacy"]) {
+		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Appearance", "Notifications", "Plugins", "Privacy"]) {
 			await openSection(w, section);
 			const m = await w.page.evaluate(() => {
 				const rect = (el) => {
@@ -297,6 +298,10 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 					...style(el, "fontSize", "lineHeight", "fontWeight"),
 					prev: el.previousElementSibling ? rect(el.previousElementSibling).bottom : null,
 					next: el.nextElementSibling ? rect(el.nextElementSibling).y : null,
+					// Providers has its buttons on its own line, and Choosing a model is followed by a group with a heading of its own.
+					// The Privacy note keeps its list 12 under its heading (flex gap in .settings-privacy).
+					gap12: el.parentElement?.classList.contains("settings-privacy") ?? false,
+					actionsBeside: el.nextElementSibling?.classList.contains("settings-section-actions") || el.nextElementSibling?.tagName === "SECTION" || false,
 					first: sectionEl.firstElementChild === el || sectionEl.firstElementChild?.firstElementChild === el,
 				}));
 				const rows = [...document.querySelectorAll(".settings-row")].map((el) => {
@@ -346,7 +351,8 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 				assert.equal(heading.fontWeight, "600");
 				if (heading.first && m.above?.isHeader) near(heading.y - m.header.bottom, 16, label("the first heading is 16 under the title block"));
 				else if (!heading.first && heading.prev !== null) near(heading.y - heading.prev, 40, label("a heading is 40 under what came before"));
-				if (heading.next !== null) near(heading.next - heading.bottom, 16, label("a heading is 16 above what follows"));
+				// A heading with its buttons beside it (Providers and Add provider) has them on its own line, not below it.
+				if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 16, label(`a heading is ${heading.gap12 ? 12 : 16} above what follows`));
 			}
 			for (const row of m.rows) {
 				assert.equal(row.pad.paddingTop, "12px", label(`${row.id} padding above`));
@@ -427,11 +433,14 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 					button: button ? { ...rect(button), radius: getComputedStyle(button).borderTopLeftRadius } : null,
 				};
 			});
-			return { content, header, cards };
+			const voiceTitle = document.querySelector(".settings-speech")?.previousElementSibling;
+			return { content, header, cards, voiceTitle: voiceTitle ? rect(voiceTitle) : null };
 		});
 		assert.equal(speech.cards.length, 2, "Speech shows its two cards");
 		const [voice, input] = speech.cards;
-		near(voice.heading.y - speech.header.bottom, 16, "Speech: the first heading is 16 under the title block");
+		// Voice sits under Keep awake in Desktop app, so its first heading is 16 under the section heading before it.
+		assert.ok(speech.voiceTitle, "Speech: the Voice section heading sits above the cards");
+		near(voice.heading.y - speech.voiceTitle.bottom, 16, "Speech: the first heading is 16 under the Voice section heading");
 		near(input.heading.y - voice.card.bottom, 40, "Speech: the second heading is 40 under the card before");
 		for (const card of speech.cards) {
 			assert.deepEqual([card.title.size, card.title.line, card.title.weight], ["15px", "22px", "600"], "Speech: the group heading is 15/22 at 600");

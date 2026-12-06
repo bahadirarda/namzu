@@ -1,0 +1,382 @@
+import type {
+	MarketplaceAvailableView,
+	MarketplacePluginView,
+} from '../shared/customize-protocol.js'
+import type { ExtensionRow } from '../shared/extensions-view.js'
+import type { ComposerPlugin } from './composer-plugins.js'
+import type { ConnectorRowModel, SkillRowModel } from './customize-model.js'
+import { foldedIncludes } from './text-fold.js'
+
+/**
+ * The one row model of the Plugins page and of Settings, Plugins: a plugin, a skill of your own, a
+ * connector and a program added from a file all become the same row, so the two screens cannot
+ * disagree about what is on. Plain data: no React and no engine call.
+ */
+
+export type PluginKind = 'plugin' | 'skill' | 'connector' | 'extension'
+export type PluginFilter = 'all' | 'connectors' | 'skills'
+export const PLUGIN_FILTERS: readonly { id: PluginFilter; label: string }[] = [
+	{ id: 'all', label: 'All' },
+	{ id: 'connectors', label: 'Connectors' },
+	{ id: 'skills', label: 'Skills' },
+]
+
+export type PluginBadge =
+	| 'installed-locally'
+	| 'built-in'
+	| 'disabled'
+	| 'update-available'
+	| 'needs-approval'
+	| 'failed'
+	| 'needs-setup'
+export const BADGE_WORDS: Record<PluginBadge, string> = {
+	'installed-locally': 'Installed locally',
+	'built-in': 'Built in',
+	disabled: 'Off',
+	'update-available': 'Update available',
+	'needs-approval': 'Needs your approval',
+	failed: 'Failed',
+	'needs-setup': 'Needs setup',
+}
+
+export type PluginShip = 'skills' | 'connectors'
+export type IncludedKind = 'skill' | 'connector'
+export interface IncludedItem {
+	kind: IncludedKind
+	name: string
+}
+
+export interface PluginRow {
+	/** `plugin:<scope>:<name>`, `skill:<name>`, `connector:<name>` or `extension:<id>`: the page finds the source by it. */
+	key: string
+	kind: PluginKind
+	name: string
+	description: string
+	badge?: PluginBadge
+	ships: PluginShip[]
+	author?: string
+	/** Where it came from, in words: a marketplace, "Your own skills", "Built in", a publisher. */
+	origin: string
+	enabled: boolean
+	included: IncludedItem[]
+	/** How often this machine used it in the last seven days; only skills know. */
+	usage?: number
+	/** Why a connector failed or needs setup, for the badge's tooltip. */
+	note?: string
+	/** The last update check in words: "Up to date", "Version 1.2.0 is available". */
+	status?: string
+}
+
+/** What a plugin's subtitle says it ships, in the order skills then connectors, joined the way a person says it. */
+const SHIP_WORDS: Record<PluginShip, string> = { skills: 'skills', connectors: 'connectors' }
+
+export function joinWords(words: readonly string[]): string {
+	if (words.length <= 1) return words.join('')
+	return `${words.slice(0, -1).join(', ')} & ${words[words.length - 1]}`
+}
+
+/** "Connectors & skills · By <author>", or "Skill · <origin>" for a row that is not a plugin. */
+export function shipsSubtitle(row: PluginRow): string {
+	if (row.kind === 'skill') return `Skill · ${row.origin}`
+	if (row.kind === 'connector') return `Connector · ${row.origin}`
+	if (row.kind === 'extension') return `Extension · ${row.origin}`
+	const ships = joinWords(
+		(['connectors', 'skills'] as const)
+			.filter((id) => row.ships.includes(id))
+			.map((id) => SHIP_WORDS[id]),
+	)
+	const head = ships ? `${ships[0]?.toUpperCase()}${ships.slice(1)}` : 'Plugin'
+	return row.author ? `${head} · By ${row.author}` : `${head} · ${row.origin}`
+}
+
+/** "Included: a, b, c and 3 more": nothing when the row includes nothing. */
+export function includedLine(row: PluginRow, limit = 3): string | undefined {
+	if (row.included.length === 0) return undefined
+	const names = row.included.map((item) => item.name)
+	if (names.length <= limit) return `Included: ${names.join(', ')}`
+	return `Included: ${names.slice(0, limit).join(', ')} and ${names.length - limit} more`
+}
+
+const LOCAL_UPLOADS = 'local-uploads'
+
+/** A plugin's skill is named `<plugin>__<skill>` in the engine; the row says what a person would type after the plugin. */
+const unprefixed = (name: string, plugin: string): string =>
+	name.startsWith(`${plugin}__`) ? name.slice(plugin.length + 2) : name
+
+/** One badge, the most important: off beats an update, which beats where it came from. */
+export function badgeOf(input: {
+	off: boolean
+	update: boolean
+	approval?: boolean
+	failed?: boolean
+	setup?: boolean
+	builtIn?: boolean
+	local?: boolean
+}): PluginBadge | undefined {
+	if (input.off) return 'disabled'
+	if (input.failed) return 'failed'
+	if (input.setup) return 'needs-setup'
+	if (input.approval) return 'needs-approval'
+	if (input.update) return 'update-available'
+	if (input.builtIn) return 'built-in'
+	if (input.local) return 'installed-locally'
+	return undefined
+}
+
+export interface RowSources {
+	plugins: readonly ComposerPlugin[]
+	/** True when the plugin list is of a live conversation, where `status` says what is on. */
+	live: boolean
+	/** The ids of the plugins an update check found an update for. */
+	updates?: ReadonlySet<string>
+	/** What the last update check said, by plugin id. */
+	updateText?: ReadonlyMap<string, string>
+	skills?: readonly SkillRowModel[]
+	connectors?: readonly ConnectorRowModel[]
+	extensions?: readonly ExtensionRow[]
+}
+
+export const pluginKey = (plugin: ComposerPlugin): string => `plugin:${plugin.scope}:${plugin.name}`
+
+export function toRows(source: RowSources): PluginRow[] {
+	const rows: PluginRow[] = []
+	for (const plugin of source.plugins) {
+		const off = source.live ? plugin.status === 'disabled' : plugin.startupEnabled === false
+		const skills = plugin.skills ?? []
+		const servers = plugin.servers ?? []
+		const ships: PluginShip[] = [
+			...(skills.length > 0 ? (['skills'] as const) : []),
+			...(servers.length > 0 ? (['connectors'] as const) : []),
+		]
+		const local = !plugin.marketplace || plugin.marketplace === LOCAL_UPLOADS
+		rows.push({
+			key: pluginKey(plugin),
+			kind: 'plugin',
+			name: plugin.name,
+			description: plugin.description,
+			badge: badgeOf({
+				off,
+				update: Boolean((plugin.id && source.updates?.has(plugin.id)) || plugin.updateKnown),
+				local,
+			}),
+			ships,
+			...(plugin.author ? { author: plugin.author } : {}),
+			origin: local ? 'Installed locally' : (plugin.marketplace ?? ''),
+			enabled: !off,
+			...(plugin.id && source.updateText?.get(plugin.id)
+				? { status: source.updateText.get(plugin.id) as string }
+				: {}),
+			included: [
+				...skills.map((item) => ({
+					kind: 'skill' as const,
+					name: unprefixed(item.name, plugin.name),
+				})),
+				...servers.map((item) => ({
+					kind: 'connector' as const,
+					name: unprefixed(item.name, plugin.name),
+				})),
+			],
+		})
+	}
+	for (const skill of source.skills ?? []) {
+		// A skill a plugin brought is listed in that plugin's Included line, not on its own.
+		if (skill.plugin || skill.tier === 'plugin') continue
+		const builtIn = skill.place === 'built-in'
+		rows.push({
+			key: `skill:${skill.name}`,
+			kind: 'skill',
+			name: skill.name,
+			description: skill.description,
+			badge: badgeOf({ off: skill.state === 'off', update: false, builtIn }),
+			ships: ['skills'],
+			origin: builtIn
+				? 'Built in'
+				: skill.place.startsWith('project')
+					? 'This project'
+					: 'Your own skills',
+			enabled: skill.state !== 'off',
+			included: [],
+			...(skill.uses7d !== undefined ? { usage: skill.uses7d } : {}),
+		})
+	}
+	for (const connector of source.connectors ?? []) {
+		if (connector.plugin) continue
+		rows.push({
+			key: `connector:${connector.name}`,
+			kind: 'connector',
+			name: connector.name,
+			description: `${connector.type} connector`,
+			badge: badgeOf({
+				off: false,
+				update: false,
+				approval: connector.status.kind === 'approve',
+				failed: connector.status.kind === 'failed',
+				setup: connector.status.kind === 'setup',
+			}),
+			...(connector.status.kind === 'failed' || connector.status.kind === 'setup'
+				? connector.status.reason
+					? { note: connector.status.reason }
+					: {}
+				: {}),
+			ships: ['connectors'],
+			origin: connector.source,
+			enabled: true,
+			included: [],
+		})
+	}
+	for (const extension of source.extensions ?? []) {
+		rows.push({
+			key: `extension:${extension.id}`,
+			kind: 'extension',
+			name: extension.name,
+			description: extension.chip,
+			badge: badgeOf({ off: !extension.enabled, update: false }),
+			ships: [],
+			author: extension.publisher,
+			origin: extension.publisher,
+			enabled: extension.enabled,
+			included: [],
+		})
+	}
+	return rows
+}
+
+/** What each chip keeps: a plugin that ships skills and servers is under both Skills and Connectors. */
+export function matchesFilter(row: PluginRow, filter: PluginFilter): boolean {
+	if (filter === 'all') return true
+	if (filter === 'skills')
+		return row.kind === 'skill' || (row.kind === 'plugin' && row.ships.includes('skills'))
+	return row.kind === 'connector' || (row.kind === 'plugin' && row.ships.includes('connectors'))
+}
+
+/** The words people used for each kind before the page was one list: a search for them still finds the row. */
+const KIND_WORDS: Record<PluginKind, string> = {
+	plugin: 'plugin plugins customize',
+	skill: 'skill skills customize',
+	connector: 'connector connectors mcp tool servers tools customize',
+	extension: 'extension extensions program programs from a file',
+}
+
+export function matchesQuery(row: PluginRow, query: string): boolean {
+	const term = query.trim()
+	if (!term) return true
+	const text = [
+		row.name,
+		row.description,
+		row.origin,
+		row.author ?? '',
+		row.ships.join(' '),
+		KIND_WORDS[row.kind],
+		row.note ?? '',
+		row.included.map((item) => item.name).join(' '),
+	].join(' ')
+	return foldedIncludes(text, term)
+}
+
+export interface RowFilters {
+	filter: PluginFilter
+	query: string
+	/** Only rows with this badge. */
+	badge?: PluginBadge
+}
+
+export function filterRows(rows: readonly PluginRow[], by: RowFilters): PluginRow[] {
+	return rows.filter(
+		(row) =>
+			matchesFilter(row, by.filter) &&
+			matchesQuery(row, by.query) &&
+			(by.badge === undefined || row.badge === by.badge),
+	)
+}
+
+const byName = (a: PluginRow, b: PluginRow) => a.name.localeCompare(b.name)
+/** Plugins and programs first, then your skills, then connectors: what a person installed leads the page. */
+const KIND_ORDER: Record<PluginKind, number> = { plugin: 0, extension: 1, skill: 2, connector: 3 }
+const byKindThenName = (a: PluginRow, b: PluginRow) =>
+	KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || byName(a, b)
+
+/** Settings, Plugins: what is on, then what is off. */
+export function splitActive(rows: readonly PluginRow[]): {
+	active: PluginRow[]
+	inactive: PluginRow[]
+} {
+	return {
+		active: rows.filter((row) => row.enabled).sort(byKindThenName),
+		inactive: rows.filter((row) => !row.enabled).sort(byKindThenName),
+	}
+}
+
+export type PageSectionId = 'yours' | 'marketplaces' | 'most-used' | 'built-in'
+export const PAGE_SECTION_TITLES: Record<PageSectionId, string> = {
+	yours: 'Your plugins',
+	marketplaces: 'From your marketplaces',
+	'most-used': 'Most used',
+	'built-in': 'Built in',
+}
+
+/**
+ * The rows of the full page. Yours: everything you added. Most used: what this machine used most in
+ * the last week, from its own history and nothing remote; with no use yet it is the built-in
+ * skills, so a new install never shows an empty page.
+ */
+export function pageSections(rows: readonly PluginRow[]): {
+	yours: PluginRow[]
+	mostUsed: { id: 'most-used' | 'built-in'; rows: PluginRow[] }
+	/** The built-in rows the Most used section does not already show, so none is hidden once something has been used. */
+	builtIn: PluginRow[]
+} {
+	const yours = rows.filter((row) => row.badge !== 'built-in').sort(byKindThenName)
+	const used = rows
+		.filter((row) => (row.usage ?? 0) > 0)
+		.sort((a, b) => (b.usage ?? 0) - (a.usage ?? 0) || byName(a, b))
+	const builtIn = rows.filter((row) => row.badge === 'built-in').sort(byName)
+	if (used.length > 0)
+		return {
+			yours,
+			mostUsed: { id: 'most-used', rows: used },
+			builtIn: builtIn.filter((row) => !used.includes(row)),
+		}
+	return { yours, mostUsed: { id: 'built-in', rows: builtIn }, builtIn: [] }
+}
+
+/** A plugin a marketplace offers that is not installed yet, as a card. */
+export interface OfferCard {
+	key: string
+	marketplace: string
+	plugin: MarketplacePluginView
+}
+
+export function offerCards(
+	available: Readonly<Record<string, MarketplaceAvailableView | { error: string }>>,
+	query: string,
+	filter: PluginFilter = 'all',
+): OfferCard[] {
+	const cards: OfferCard[] = []
+	for (const [marketplace, read] of Object.entries(available)) {
+		if (!('plugins' in read)) continue
+		for (const plugin of read.plugins) {
+			if (plugin.installedAt.length > 0) continue
+			// A marketplace entry does not say what it ships, so a chip other than All asks the words.
+			if (
+				filter !== 'all' &&
+				!foldedIncludes(
+					`${plugin.name} ${plugin.description ?? ''}`,
+					filter === 'skills' ? 'skill' : 'connector',
+				)
+			)
+				continue
+			if (
+				query.trim() &&
+				!foldedIncludes(`${plugin.name} ${plugin.description ?? ''} ${plugin.author ?? ''}`, query)
+			)
+				continue
+			cards.push({ key: `offer:${marketplace}:${plugin.id}`, marketplace, plugin })
+		}
+	}
+	return cards.sort((a, b) => a.plugin.name.localeCompare(b.plugin.name))
+}
+
+/** How many a section draws before Show all. */
+export const SECTION_LIMIT = 6
+export const limited = <T>(items: readonly T[], all: boolean): T[] =>
+	all ? [...items] : items.slice(0, SECTION_LIMIT)

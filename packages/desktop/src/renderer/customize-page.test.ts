@@ -1,18 +1,8 @@
-import { Tabs } from '@base-ui/react/tabs'
 import { type ReactElement, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ComposerPlugin, ComposerPluginInventory } from './composer-plugins.js'
-import { ConnectorsTable } from './customize-connectors.js'
-import {
-	NO_CONNECTORS,
-	NO_PLUGINS,
-	NO_SKILLS,
-	type SkillRowModel,
-	connectorRow,
-	groupSkills,
-} from './customize-model.js'
-import { CustomizeHeader } from './customize-parts.js'
+import { NO_PLUGINS, NO_SKILLS, type SkillRowModel, groupSkills } from './customize-model.js'
 import { PluginDetail, PluginsEmpty, PluginsList } from './customize-plugins.js'
 import { SkillContentsView, SkillDetail, SkillsEmpty, SkillsList } from './customize-skills.js'
 
@@ -31,45 +21,6 @@ const row = (over: Partial<SkillRowModel> = {}): SkillRowModel => ({
 	removable: true,
 	updatedAt: day(3),
 	...over,
-})
-
-const header = (over: Partial<Parameters<typeof CustomizeHeader>[0]> = {}) =>
-	html(
-		createElement(
-			Tabs.Root,
-			{ value: over.tab ?? 'skills' },
-			createElement(CustomizeHeader, {
-				tab: 'skills',
-				onTab: none,
-				query: '',
-				onQuery: none,
-				sort: 'name',
-				onSort: none,
-				searchLabel: 'Search skills',
-				add: { items: [{ label: 'Create with Namzu', onSelect: none }] },
-				...over,
-			}),
-		),
-	)
-
-describe('the header row', () => {
-	it('has three tabs, a search, a sort button and Add on Skills', () => {
-		const markup = header()
-		for (const label of ['Skills', 'Connectors', 'Plugins']) expect(markup).toContain(`>${label}<`)
-		expect(markup).toContain('aria-label="Search skills"')
-		expect(markup).toContain('aria-label="Sort"')
-		expect(markup).toContain('customize-add')
-	})
-	it('has no Sort on Connectors and no Add on Plugins', () => {
-		expect(header({ tab: 'connectors' })).not.toContain('aria-label="Sort"')
-		const plugins = header({ tab: 'plugins', add: undefined })
-		expect(plugins).not.toContain('customize-add')
-		expect(plugins).toContain('aria-label="Sort"')
-	})
-	it('offers a way to clear the search once something is typed', () => {
-		expect(header()).not.toContain('Clear search')
-		expect(header({ query: 'no' })).toContain('Clear search')
-	})
 })
 
 describe('the Skills tab', () => {
@@ -139,7 +90,7 @@ describe('a skill’s detail', () => {
 		)
 	it('has the back link, Try in chat, the switch, the tabs and the numbers', () => {
 		const markup = detail(row({ uses7d: 4, lastUsedAt: day(2) }))
-		expect(markup).toContain('Your skills')
+		expect(markup).toContain('Plugins')
 		expect(markup).toContain('Try in chat')
 		expect(markup).toContain('role="switch"')
 		expect(markup).toContain('checked=""')
@@ -301,7 +252,7 @@ describe('a plugin’s detail', () => {
 		)
 	it('has the back link, the facts line, the switch and three tabs with counts', () => {
 		const markup = detail('overview')
-		expect(markup).toContain('Your plugins')
+		expect(markup).toContain('Plugins')
 		expect(markup).toContain('Yours · 1.2.0 · 1 skill · updated on Nov 17')
 		expect(markup).toContain('role="switch"')
 		expect(markup).toContain('Skills')
@@ -330,61 +281,5 @@ describe('a plugin’s detail', () => {
 		expect(detail('overview', idle)).toContain('Open a conversation to enable or disable plugins.')
 		const busy = { plugins: [], live: true, canChange: false }
 		expect(detail('overview', busy)).toContain('Finish the active work before changing plugins.')
-	})
-})
-
-describe('the Connectors table', () => {
-	const rows = [
-		connectorRow({ name: 'good', origin: 'your-config', state: 'connected', detail: 'node' }),
-		connectorRow({ name: 'wait', origin: 'project-file', state: 'waiting', fingerprint: 'f' }),
-		connectorRow({
-			name: 'bad',
-			origin: 'this-project',
-			state: 'failed',
-			detail: 'https://example.com',
-			reason: 'No answer.',
-		}),
-		connectorRow({ name: 'still', origin: 'your-config', state: 'idle' }),
-	]
-	const table = html(
-		createElement(ConnectorsTable, {
-			rows,
-			approving: false,
-			onOpen: none,
-			onApprove: none,
-			searching: false,
-		}),
-	)
-	it('has the four columns', () => {
-		for (const column of ['Connector', 'Type', 'Source', 'Status'])
-			expect(table).toContain(`scope="col">${column}<`)
-	})
-	it('has a tick, an Approve button, a Failed word with the reason, and a dash', () => {
-		expect(table).toContain('aria-label="Connected"')
-		expect(table).toContain('aria-label="Approve wait"')
-		expect(table).toContain('title="No answer."')
-		expect(table).toContain('>Failed<')
-		expect(table).toContain('>—<')
-		expect(table).toContain('title="bad: No answer."')
-	})
-	it('says Local or Remote, and where each is set', () => {
-		expect(table).toContain('>Local<')
-		expect(table).toContain('>Remote<')
-		expect(table).toContain('Your own settings')
-		expect(table).toContain('.mcp.json in this project')
-	})
-	it('says there are none, with the way to add one', () => {
-		const empty = html(
-			createElement(ConnectorsTable, {
-				rows: [],
-				approving: false,
-				onOpen: none,
-				onApprove: none,
-				onAdd: none,
-				searching: false,
-			}),
-		)
-		expect(empty).toContain(NO_CONNECTORS)
-		expect(empty).toContain('Add custom connector')
 	})
 })

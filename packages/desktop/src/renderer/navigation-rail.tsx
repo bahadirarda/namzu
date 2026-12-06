@@ -5,13 +5,12 @@ import type { UpdateState } from '../shared/update-protocol.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { engineAnnouncement, engineBadge } from './engine-updates-model.js'
 import { pageEntries } from './extensions-model.js'
-import { openExtensionPage, openExtensionsPage, useExtensionsSnapshot } from './extensions-store.js'
+import { openExtensionPage, useExtensionsSnapshot } from './extensions-store.js'
 import {
 	ClockIcon,
 	CustomizeIcon,
 	DownloadIcon,
 	HomeIcon,
-	PuzzleIcon,
 	SearchIcon,
 	SettingsIcon,
 	SquarePenIcon,
@@ -41,7 +40,7 @@ export function NavigationRail({
 	onHome: () => void
 	/** Opens the search the sidebar's magnifier opens; the collapsed rail keeps it one click away. */
 	onSearch?: () => void
-	/** Opens the Customize page: skills, connectors and plugins. */
+	/** Opens the Plugins page: plugins, skills and connectors. */
 	onCustomize?: () => void
 	/** Opens the Scheduled page; drawn only where the engine answers the schedule reads. */
 	onScheduled?: () => void
@@ -90,7 +89,7 @@ export function NavigationRail({
 				{onCustomize && (
 					<RailButton
 						control="customize"
-						label="Customize"
+						label="Plugins"
 						active={section === 'customize'}
 						onClick={onCustomize}
 					>
@@ -113,13 +112,15 @@ export function NavigationRail({
 	)
 }
 
-/** Opens the Extensions page; there only when the engine offers extensions or one is added. */
+/**
+ * The sidebar entries an added program draws for its own pages (a letter and an accent dot). There is no
+ * "Extensions" button: the programs are listed in Plugins, beside plugins, skills and connectors; this
+ * only hosts the panes they ask for, so nothing is drawn until one does.
+ */
 function ExtensionsRailButton({ side }: { side?: 'right' | 'top' }) {
-	const { supported, rows } = useExtensionsSnapshot()
-	if (supported !== true && rows.length === 0) return null
+	const { rows } = useExtensionsSnapshot()
 	return (
 		<>
-			{/* The sidebar entries the extensions drew: their name, an accent dot, and nothing else of theirs. */}
 			{pageEntries(rows, 'sidebar').map((p) => (
 				<RailButton
 					key={`${p.extensionId}/${p.pageId}`}
@@ -135,14 +136,6 @@ function ExtensionsRailButton({ side }: { side?: 'right' | 'top' }) {
 					</span>
 				</RailButton>
 			))}
-			<RailButton
-				control="extensions"
-				label="Extensions"
-				{...(side ? { side } : {})}
-				onClick={openExtensionsPage}
-			>
-				<PuzzleIcon />
-			</RailButton>
 		</>
 	)
 }
@@ -212,6 +205,23 @@ function SearchTooltip({ shortcuts }: { shortcuts?: CommandShortcuts }) {
 	)
 }
 
+/** The Plugins entry of the open sidebar, a full-width row under Scheduled in the same look. */
+export function PluginsSidebarRow({ active, onClick }: { active: boolean; onClick: () => void }) {
+	return (
+		<button
+			type="button"
+			className="sidebar-scheduled-row"
+			data-control="customize"
+			aria-label="Plugins"
+			aria-current={active ? 'page' : undefined}
+			onClick={onClick}
+		>
+			<CustomizeIcon aria-hidden="true" />
+			<span className="sidebar-scheduled-name">Plugins</span>
+		</button>
+	)
+}
+
 function settingsTooltip(shortcuts?: CommandShortcuts): string {
 	const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
 	const hint = commandHint('open-settings', mac, shortcuts)
@@ -252,7 +262,7 @@ export function SidebarFoot({
 			{onCustomize && (
 				<RailButton
 					control="customize"
-					label="Customize"
+					label="Plugins"
 					side="top"
 					active={section === 'customize'}
 					onClick={onCustomize}
@@ -356,14 +366,7 @@ function RailButton({
 	children,
 }: {
 	/** Names the control for the hand-over of focus when the rail and the foot swap places. */
-	control:
-		| 'home'
-		| 'search'
-		| 'settings'
-		| 'extensions'
-		| 'extension-page'
-		| 'customize'
-		| 'scheduled'
+	control: 'home' | 'search' | 'settings' | 'extension-page' | 'customize' | 'scheduled'
 	label: string
 	tooltip?: ReactNode
 	side?: 'right' | 'top'

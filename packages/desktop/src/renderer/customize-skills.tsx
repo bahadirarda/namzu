@@ -59,7 +59,7 @@ export const skillCanBeRemoved = (skill: SkillRowModel): boolean =>
 
 type SkillChangeAction = (skill: SkillRowModel, action: 'edit' | 'copy') => void
 
-const menuFor = (
+export const menuFor = (
 	skill: SkillRowModel,
 	onToggle: (on: boolean) => void,
 	onRemove?: (skill: SkillRowModel) => void,
@@ -209,7 +209,7 @@ export function SkillDetail({
 	const menu = menuFor(skill, onToggle, onRemove, onChange)
 	return (
 		<DetailFrame
-			backLabel="Your skills"
+			backLabel="Plugins"
 			onBack={onBack}
 			tile={<Tile icon={FileIcon} size={44} />}
 			title={skill.name}

@@ -240,7 +240,17 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{ heading: 'Traces', paths: ['telemetry.otlp.endpoint', 'telemetry.otlp.headers'] },
 	],
-	extensions: [
+	plugins: [
+		{
+			heading: 'Plugins',
+			ids: ['plugins-manage'],
+			paths: [
+				'plugins.enabled',
+				'plugins.autoDiscovery',
+				'plugins.hookTimeoutMs',
+				'plugins.allowedScopes',
+			],
+		},
 		{
 			heading: 'Tool servers',
 			ids: ['mcpServers'],
@@ -249,16 +259,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{
 			heading: 'Skills',
 			paths: ['skills.builtin', 'skills.disabled', 'disableSkillShellExecution'],
-		},
-		{
-			heading: 'Plugins',
-			ids: ['extensions-manage', 'extensions-list'],
-			paths: [
-				'plugins.enabled',
-				'plugins.autoDiscovery',
-				'plugins.hookTimeoutMs',
-				'plugins.allowedScopes',
-			],
 		},
 		{ heading: 'Hooks', ids: ['runHooks', 'hooks'], paths: ['hooks', 'disableHooks'] },
 	],
@@ -471,7 +471,7 @@ export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
 	'auto-download': ['Updates'],
 	'engine-delivery': ['Updates'],
 	'keep-engine': ['Updates'],
-	'extensions-manage': ['Desktop app'],
+	'plugins-manage': ['Extensions', 'Tools', 'Desktop app'],
 	'trusted-folders': ['Desktop app'],
 	'quick-entry-shortcut': ['Desktop app'],
 	'dictation-shortcut': ['Desktop app'],

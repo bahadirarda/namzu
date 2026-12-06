@@ -6,6 +6,7 @@ import {
 	SETTINGS_SECTIONS,
 	isSettingsSection,
 } from '../shared/settings-protocol.js'
+import { resolveSettingsSection } from '../shared/settings-sections.js'
 import {
 	ENGINE_ONLY_SECTIONS,
 	SETTINGS_ENTRIES,
@@ -127,13 +128,17 @@ describe('where the Desktop rows sit', () => {
 			expect(sectionOf(id)).toBe('notifications')
 	})
 
-	it('lists Extensions first in its group, and a stored or linked Extensions section opens', () => {
-		const group = SETTINGS_NAV_GROUPS.find((g) => g.includes('extensions'))
-		expect(group?.[0]).toBe('extensions')
-		expect(SETTINGS_SECTION_TITLES.extensions).toBe('Extensions')
-		expect(parseSettingsRoute('settings/extensions')).toBe('extensions')
-		expect(isSettingsSection('extensions')).toBe(true)
-		expect(searchSettings('add from file')[0]?.section).toBe('extensions')
+	it('lists Plugins first in its group, and a stored or linked Extensions or Tools link still opens it', () => {
+		const group = SETTINGS_NAV_GROUPS.find((g) => g.includes('plugins'))
+		expect(group?.[0]).toBe('plugins')
+		expect(SETTINGS_SECTION_TITLES.plugins).toBe('Plugins')
+		expect(parseSettingsRoute('settings/plugins')).toBe('plugins')
+		expect(isSettingsSection('plugins')).toBe(true)
+		// The old name is not a section any more, but the redirect lands on Plugins.
+		expect(isSettingsSection('extensions')).toBe(false)
+		expect(resolveSettingsSection('extensions').section).toBe('plugins')
+		expect(searchSettings('add from file')[0]?.section).toBe('plugins')
+		expect(searchSettings('extensions')[0]?.section).toBe('plugins')
 	})
 
 	it('has a Usage section right after Models, found by limit, quota and budget words', () => {

@@ -21,6 +21,7 @@ import { withStreamedMessageIdentity } from '../../../manager/session/streamed-m
 import { renderSkillsSection } from '../../../persona/assembler.js'
 import { modelReadsImages, resolveProviderCapabilities } from '../../../provider/capabilities.js'
 import { collectChatCompletion } from '../../../provider/collect-chat-completion.js'
+import { fitStrictBudget } from '../../../provider/strict-schema.js'
 import { renderToolSchema } from '../../../registry/tool/schema.js'
 import { formatCompletionNotification } from '../../../scheduler/completion-inbox.js'
 import {
@@ -4134,8 +4135,13 @@ function enforcedModelInputToolNames(
 	registry: ToolManager,
 	tools: readonly LLMToolSchema[],
 ): readonly string[] | undefined {
-	const names = tools
-		.map((tool) => tool.function.name)
-		.filter((name) => registry.get(name)?.enforceModelInput === true)
+	// The strict tools of one request share a size budget on the wire; the set
+	// that does not fit is trimmed here rather than rejected there ("Schema is
+	// too complex" fails the whole turn, not the one tool).
+	const names = fitStrictBudget(
+		tools
+			.filter((tool) => registry.get(tool.function.name)?.enforceModelInput === true)
+			.map((tool) => ({ name: tool.function.name, schema: tool.function.parameters })),
+	)
 	return names.length > 0 ? names : undefined
 }

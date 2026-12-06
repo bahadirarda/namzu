@@ -371,7 +371,7 @@ export const CONFIG_GROUP_SECTIONS: readonly SettingsSection[] = [
 	'capabilities',
 	'notifications',
 	'privacy',
-	'extensions',
+	'plugins',
 	'projects',
 	'terminal',
 	'desktop',

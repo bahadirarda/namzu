@@ -385,7 +385,17 @@ describe('the settings page', () => {
 		for (const entry of drawn) {
 			if (!sections.has(entry.section)) sections.set(entry.section, page(entry.section))
 			// Some panels draw their rows from a live connection, which a static render has none of.
-			if (['models', 'runHooks', 'hooks', 'standingInstructions', 'savedMemory'].includes(entry.id))
+			// The tool servers open from a connector's row in Plugins, which the page draws then.
+			if (
+				[
+					'models',
+					'runHooks',
+					'hooks',
+					'standingInstructions',
+					'savedMemory',
+					'mcpServers',
+				].includes(entry.id)
+			)
 				continue
 			expect(sections.get(entry.section), `${entry.id} in ${entry.section}`).toContain(
 				`id="setting-${entry.id}"`,
@@ -1056,16 +1066,16 @@ describe('the storage and data rows', () => {
 		totalBytes: 3072,
 	}
 
-	it('draws Manage for storage in Desktop app, trusted folders in Projects and Plugins in Extensions', () => {
+	it('draws Manage for storage in Desktop app, trusted folders in Projects and the plugin list in Plugins', () => {
 		expect(page('desktop')).toContain('id="setting-storage"')
 		expect(page('projects')).toContain('id="setting-trusted-folders"')
-		const extensions = page('extensions', { onOpenPlugins: () => {} })
-		expect(extensions).toContain('id="setting-extensions-manage"')
-		expect(extensions).toMatch(/aria-label="Manage plugins"(?![^>]*disabled)/)
+		const plugins = page('plugins', { renderPlugins: () => createElement('p', null, 'the list') })
+		expect(plugins).toContain('id="setting-plugins-manage"')
+		expect(plugins).toContain('the list')
 	})
 
-	it('disables Plugins where there is no Plugins page to open', () => {
-		expect(page('extensions')).toMatch(/aria-label="Manage plugins"[^>]*disabled/)
+	it('draws no list where the window has no Plugins list to give', () => {
+		expect(page('plugins')).not.toContain('Manage plugins')
 	})
 
 	it('lists the sizes and offers Clear only on the parts that are safe to clear', () => {

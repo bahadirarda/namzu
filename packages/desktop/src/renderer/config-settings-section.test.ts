@@ -121,7 +121,7 @@ describe('engine settings in the page', () => {
 		// A row of another page is not drawn on this one.
 		expect(
 			renderToStaticMarkup(
-				createElement(ConfigSettingsGroup, { section: 'extensions', config: controls() }),
+				createElement(ConfigSettingsGroup, { section: 'plugins', config: controls() }),
 			),
 		).not.toContain('Mouse')
 	})
@@ -429,7 +429,7 @@ describe('the real engine list, section by section', () => {
 			createElement(ConfigSettingsGroup, {
 				section,
 				config: controls({ view }),
-				omit: section === 'extensions' || section === 'projects' ? OWN_ROW_CONFIG_PATHS : undefined,
+				omit: section === 'plugins' || section === 'projects' ? OWN_ROW_CONFIG_PATHS : undefined,
 			}),
 		)
 
@@ -483,7 +483,7 @@ describe('the real engine list, section by section', () => {
 			check('computerUse.deniedApps', 'capabilities', 'Computer use')
 			check('permissions.allowBypassMode', 'projects', 'Permissions')
 			check('codeAnalysis.enabled', 'capabilities', 'Code tools')
-			check('plugins.enabled', 'extensions', 'Plugins')
+			check('plugins.enabled', 'plugins', 'Plugins')
 			check('format', 'terminal', 'Command line')
 			check('tui.theme', 'terminal', 'Terminal app')
 			check('statusLine', 'terminal', 'Message box')
@@ -644,7 +644,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 
 describe('the extra folders and the turned-off skills, drawn from the real engine list', () => {
 	const drawReal = async (
-		section: 'projects' | 'your-namzu' | 'extensions',
+		section: 'projects' | 'your-namzu' | 'plugins',
 		over: Partial<ConfigSettingsControls> = {},
 		settings: ConfigSettingsView['settings'] = [],
 	) => {
@@ -737,10 +737,10 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 	it(
 		'draws the skills row from the engine’s list, and keeps the typed list where it has none',
 		async () => {
-			const reading = row(await drawReal('extensions', { tools }), 'skills.disabled')
+			const reading = row(await drawReal('plugins', { tools }), 'skills.disabled')
 			expect(reading).toContain('Reading the installed skills')
 			expect(reading).not.toContain('<textarea')
-			const typed = row(await drawReal('extensions', { tools: {} }), 'skills.disabled')
+			const typed = row(await drawReal('plugins', { tools: {} }), 'skills.disabled')
 			expect(typed).toContain('aria-label="Add skill name"')
 		},
 		SLOW_IMPORT_MS,
@@ -750,7 +750,7 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 		'no longer draws any of the three as a raw JSON box',
 		async () => {
 			const projects = await drawReal('projects', { tools })
-			const agent = await drawReal('extensions', { tools })
+			const agent = await drawReal('plugins', { tools })
 			expect(row(projects, 'additionalDirectories')).not.toContain('<textarea')
 			expect(row(agent, 'skills.disabled')).not.toContain('<textarea')
 			expect(projects).not.toContain('id="setting-cfg-mcpServers"')
