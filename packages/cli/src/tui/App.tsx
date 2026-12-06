@@ -7816,6 +7816,9 @@ function AppBody({
 										...(activeCtx.readComputerScreenSignal
 											? { screenSignal: activeCtx.readComputerScreenSignal() }
 											: {}),
+										...(activeCtx.readComputerTrail
+											? { trail: activeCtx.readComputerTrail() }
+											: {}),
 									},
 									...(activeCtx.readImageGenerationEnabled
 										? {

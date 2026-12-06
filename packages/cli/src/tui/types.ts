@@ -321,6 +321,8 @@ export interface TuiContext {
 	readonly readForegroundPolicy?: () => 'ask' | 'never' | 'allow'
 	/** `computerUse.screenSignal` as the settings files say it now, read when a run begins or waits. */
 	readonly readComputerScreenSignal?: () => boolean
+	/** `computerUse.trail` as the settings files say it now, read at every computer use step. */
+	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
 	/** See `NamzuCliConfig.codeAnalysis`. */
 	readonly codeAnalysis?: CodeAnalysisConfig
 	readonly semanticSearch?: NamzuCliConfig['semanticSearch']

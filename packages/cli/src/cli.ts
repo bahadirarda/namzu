@@ -1466,6 +1466,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					readComputerScreenSignal: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.screenSignal !==
 						false,
+					readComputerTrail: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.trail ?? 'text',
 					...(resolvedCtx.config.progressNudge
 						? { progressNudge: resolvedCtx.config.progressNudge }
 						: {}),
