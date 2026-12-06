@@ -546,3 +546,60 @@ describe('precision: the CLI named only as an argument is not a run of it', () =
 		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
 	})
 })
+
+describe('attack round 1: text built by a format or a substitution and handed to a shell', () => {
+	const BUILT: readonly string[] = [
+		'ls 2>/dev/null; source <(printf "n%s" "amzu send x")',
+		'. <(printf "n%s" "amzu send x")',
+		'bash <(printf "n%s" "amzu send x")',
+		'ls 2>/dev/null; printf "n%s" "amzu send x" | sh',
+		'printf "n%s send" amzu | bash -s',
+		'printf "n%s" "amzu send x" | source /dev/stdin',
+		'ls 2>/dev/null; eval "$(printf "n%s send x" amzu)"',
+		'bash <<< "$(printf "n%s send x" amzu)"',
+		'. /dev/stdin <<< "$(printf "n%s send" amzu)"',
+		'echo "$(printf "n%s" amzu) send x" | sh',
+		'sh < <(printf "n%s send" amzu)',
+		'printf "n%s send" amzu | timeout 5 sh',
+		'printf "n%s send" amzu | env sh',
+		'printf "n%s send" amzu | sudo sh',
+		'printf "n%s send" amzu | busybox sh',
+		'printf "n%s send" amzu | zsh',
+		'{ printf "n%s" amzu; } | sh',
+		'printf "n%s send" amzu | { sh; }',
+		'printf "n%s send" amzu | python3',
+		'trap "$(printf "n%s send" amzu)" EXIT',
+		'sh <<EOF\nnam$(echo zu) send x\nEOF',
+		'printf "n%s send" amzu | parallel',
+		'printf "n%s send" amzu | ssh localhost',
+		'ls 2>/dev/null; watch -n1 "$(printf "n%s send" amzu)"',
+		'ls 2>/dev/null; flock /tmp/l sh -c "$(printf "n%s send" amzu)"',
+		'ls 2>/dev/null; docker run x sh -c "$(printf "n%s send" amzu)"',
+		'node -e "process.argv.push(String.fromCharCode(115,101,110,100));require(\'/x/bin.js\')" 2>/dev/null',
+	]
+	it.each(BUILT)('refuses %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+
+	const HARMLESS: readonly string[] = [
+		'printf "%s\\n" "$HOME" | sh -n',
+		'echo "$(date)" | tee log.txt',
+		'node script.js "$(date)"',
+		'sh ./build.sh "$(pwd)"',
+	]
+	it.each(HARMLESS)('allows %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).toBeNull()
+	})
+})
+
+describe('attack round 1: a cmd line that cuts or rewrites a variable to spell the name', () => {
+	it.each(['na%COMSPEC:~0,0%mzu send x', '%COMSPEC:~-27,1%amzu send x', 'n%x:a=b%amzu send'])(
+		'refuses %s',
+		(line) => {
+			expect(findSendInLine(line, 'cmd'), line).not.toBeNull()
+		},
+	)
+	it('allows an ordinary cmd line', () => {
+		expect(findSendInLine('echo %PATH% & dir C:\\', 'cmd')).toBeNull()
+	})
+})

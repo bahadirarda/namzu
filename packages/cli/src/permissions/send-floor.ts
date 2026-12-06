@@ -1266,6 +1266,114 @@ function feedsDecodedShell(readings: readonly ShellLexResult[]): boolean {
 	})
 }
 
+/** Programs that run the next word as a program, in front of the real command (`env sh`, `timeout 5 sh`). */
+const RUNS_NEXT = new Set([
+	'env',
+	'timeout',
+	'nice',
+	'nohup',
+	'sudo',
+	'doas',
+	'busybox',
+	'command',
+	'exec',
+	'time',
+	'stdbuf',
+	'setsid',
+	'ionice',
+	'chronic',
+	'builtin',
+])
+
+/** Programs that run the text they read from standard input, or are sent, as commands. */
+const STDIN_RUNNERS = new Set(['parallel', 'ssh', 'script', 'at', 'batch'])
+
+/** A command's program once the runners in front of it are skipped, with the words after it. */
+function effectiveCommand(command: ShellCommand): { name: string; rest: ShellWord[] } {
+	let own = command.words.slice(command.assignments)
+	for (let step = 0; step < 6 && own[0]; step++) {
+		const name = commandName(own[0].value)
+		if (!RUNS_NEXT.has(name)) break
+		own = own.slice(1)
+		while (own[0] && (own[0].value.startsWith('-') || /^[0-9.]+[smhd]?$/.test(own[0].value)))
+			own = own.slice(1)
+	}
+	return { name: own[0] ? commandName(own[0].value) : '', rest: own.slice(1) }
+}
+
+/** A command that runs text it is handed as a program: `eval`, `source` of a stream, a shell or interpreter reading stdin or `-c`. */
+function runsHandedText(command: ShellCommand): boolean {
+	const { name, rest } = effectiveCommand(command)
+	const operands = rest.filter((word) => !word.value.startsWith('-'))
+	if (STDIN_RUNNERS.has(name)) return true
+	if (name === 'watch' && rest.some((word) => word.expands)) return true
+	// A shell named anywhere in the words (`flock f sh -c …`, `docker run i sh -c …`, `find -exec sh -c …`) given text that expands.
+	const words = command.words.slice(command.assignments)
+	const shellAt = words.findIndex((w) => !w.expands && SHELLS.test(commandName(w.value)))
+	if (
+		shellAt > 0 &&
+		words.slice(shellAt + 1).some((w) => /^-[a-z]*c$/.test(w.value)) &&
+		words.slice(shellAt + 1).some((w) => w.expands)
+	)
+		return true
+	if (name === 'eval') return operands.length > 0
+	if (name === 'source' || name === '.')
+		return (
+			/^<\(|[$`]/.test(operands[0]?.value ?? '') ||
+			/^\/(?:dev|proc)\//.test(operands[0]?.value ?? '')
+		)
+	if (name === 'trap') return rest.some((word) => word.expands)
+	const shell = SHELLS.test(name) || /^(?:fish|csh|tcsh|ksh|mksh)$/.test(name)
+	if (!shell && !INTERPRETER_HEADS.test(name)) return false
+	if (rest.some((word) => /^(?:-[a-z]*n|-[vVh]|--(?:version|help))$/.test(word.value))) return false
+	if (shell && rest.some((word) => /^-[a-z]*c/.test(word.value) && !word.value.startsWith('--')))
+		return true
+	return operands.length === 0 || operands[0]?.expands === true
+}
+
+/** Text made by a program (a format, an escape, a substitution, a decoder) rather than spelled out. */
+function buildsText(command: ShellCommand): boolean {
+	const own = command.words.slice(command.assignments)
+	const head = own[0] ? commandName(own[0].value) : ''
+	if (DECODER_HEADS.has(head) || TRANSFORM_HEADS.has(head)) return true
+	if (head === 'echo' || head === 'printf' || head === 'cat')
+		return own
+			.slice(1)
+			.some((word) => word.expands || /\\(?:x|u|[0-7])|[$`%]|\{[^{}]*,/i.test(word.value))
+	return false
+}
+
+/** Text a line builds that a shell on the same line then runs, whatever name the text spells. */
+function buildsTextForShell(readings: readonly ShellLexResult[]): boolean {
+	return readings.some((reading) =>
+		reading.commands.some(
+			(sink) =>
+				runsHandedText(sink) &&
+				(reading.reasons.includes('process substitution') ||
+					// A here-document body is read by the shell: a substitution in it builds what runs.
+					(sink.redirections.some((r) => r.operator.startsWith('<<')) &&
+						reading.commands.some((other) => other.origin === 'substitution')) ||
+					reading.commands.some((other) => other !== sink && buildsText(other))),
+		),
+	)
+}
+
+/** An interpreter's inline code that loads the CLI and builds what it is told to do. */
+function inlineCodeDrivesCli(readings: readonly ShellLexResult[]): boolean {
+	return readings.some((reading) =>
+		reading.commands.some((command) => {
+			const own = command.words.slice(command.assignments)
+			const head = own[0]
+			if (!head || head.expands || !INLINE_CODE.test(commandName(head.value))) return false
+			const code = lower(inlineCodeText(own))
+			return (
+				/namzu|bin\.[cm]?js/.test(code) &&
+				/argv|fromcharcode|\\x|\\u|atob|buffer\.from|\+\s*['"]/.test(code)
+			)
+		}),
+	)
+}
+
 function unreadOperation(line: string, decoded?: string): string | null {
 	const variants = [...textVariants(line), ...(decoded === undefined ? [] : [decoded])]
 	if (variants.some((value) => CLI_THEN_OPERATOR.test(value)))
@@ -1394,6 +1502,9 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 		// `cmd` carries on a caret (`s^end`), a variable set earlier on the line (`set A=send& namzu %A%`)
 		// and runs in any order, so the words are read with those undone and in either order.
 		let plain = lower(line).replace(/\^/g, '').replace(/["'`]/g, '')
+		// `%COMSPEC:~0,1%`, `%x:a=b%`: a variable cut or rewritten spells any letters, so the name is not on the line.
+		if (/[%!][^%!\s]*:(?:~[-0-9]|[^%!\s=]*=)[^%!]*[%!]/.test(plain))
+			return 'the command line builds words from pieces of variables'
 		// `set A=end& namzu s%A%`: a variable set on the line is read as its value.
 		for (const [, name, value] of plain.matchAll(/\bset\s+(?:\/a\s+)?([a-z0-9_]+)=([^&|\r\n]*)/g))
 			plain = plain
@@ -1484,6 +1595,10 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 	// only searches, lists or reads (`ls "$(npm prefix)/bin" 2>/dev/null | grep x`) has nothing to build.
 	if (unaccounted && obscured && (wroteFiles || mentionsCli(line) || feedsDecodedShell(readings)))
 		return obscured
+	if (buildsTextForShell(readings))
+		return 'it runs text that a decoder, an editor, an escape or a variable builds'
+	if (inlineCodeDrivesCli(readings))
+		return 'it hands an interpreter code that loads the CLI and builds its arguments'
 	if (!unaccounted) return null
 	const decoded = readings
 		.flatMap((r) => r.commands.flatMap((c) => c.words.map((w) => lower(w.value))))
