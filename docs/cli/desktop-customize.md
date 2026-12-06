@@ -45,7 +45,7 @@ Every kind is a row, once:
 
 A row has a badge (one, the most important: **Off**, **Failed**, **Needs setup**, **Needs your
 approval**, **Update available**, **Built in**, **Installed locally**; a connector's reason is the
-badge's tooltip; the last update check, such as *Version 1.1.0 is available*, replaces the badge),
+badge's tooltip and is written after the row's description; the last update check, such as *Version 1.1.0 is available*, replaces the badge),
 an **Update** button when an update waits, a **⋯** menu and, when the row includes something, a
 chevron that opens the **Included:** line (*Included: a, b, c and 3 more*) as a list. Pressing the name opens the
 detail. The menu of a plugin is *Turn on or off*, *Check for updates*, *Update*, *Details* and *Remove*; a skill's
@@ -53,7 +53,7 @@ is *Turn on or off*, *Edit*, *Copy* and *Remove*; a connector's is *Approve* (wh
 *Details*; a built-in skill has none.
 
 The toolbar has a search field (it matches the name, the description, where it is from, the
-author and the names of what a plugin includes), the chips **All | Connectors | Skills** (a plugin
+author, the names of what a plugin includes, why a connector failed, and the words used before the page was one list: *MCP*, *tool servers*, *extension*, *program*, *customize*), the chips **All | Connectors | Skills** (a plugin
 that ships skills and servers is under both), a **Filter** menu for one badge, and **Add**. **Add**
 holds **Add marketplace**, **Upload plugin**, **Create plugin with Namzu**, **Upload skill**,
 **Create a skill**, **Create skill with Namzu**, **Record your screen** (where offered), **Add custom
@@ -66,7 +66,7 @@ limited to six items with **Show all →** (it opens that section alone, with **
 
 - **Your plugins**: plugins and programs first, then skills, then connectors, each by name. With none, *Add your first plugins.* with **Add marketplace** and **Upload plugin** (or **Choose a space** when no trusted project is open).
 - **From your marketplaces**: a two-column grid of cards for what a marketplace you added offers and you have not installed. A card opens the consent sheet; with no marketplace the section says *Add a marketplace to find plugins.*
-- **Most used**: skills this machine used in the last seven days, most first, from its own history only (no remote popularity). With no use yet the section is **Built in**: the skills that ship with Namzu, so a new install never shows an empty page.
+- **Most used**: skills this machine used in the last seven days, most first, from its own history only (no remote popularity). With no use yet the section is **Built in**: the skills that ship with Namzu, so a new install never shows an empty page. Once something was used, the built-in skills that were not used still have a **Built in** section of their own, so none is hidden.
 - **Marketplaces**: the marketplaces you added, with their menu (see below).
 
 ## Settings, Plugins

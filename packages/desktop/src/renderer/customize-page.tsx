@@ -727,11 +727,15 @@ export function CustomizePage({
 		const show = (id: PageSectionId) => () => setExpanded(id)
 		if (expanded) {
 			const body =
-				expanded === 'yours'
-					? yoursList(true)
-					: expanded === 'marketplaces'
-						? offerGrid(true)
-						: usedGrid(true)
+				expanded === 'yours' ? (
+					yoursList(true)
+				) : expanded === 'marketplaces' ? (
+					offerGrid(true)
+				) : expanded === 'built-in' && mostUsed.id === 'most-used' ? (
+					<ul className="plugins-grid">{sections.builtIn.map(card)}</ul>
+				) : (
+					usedGrid(true)
+				)
 			return (
 				<>
 					<button
@@ -792,6 +796,16 @@ export function CustomizePage({
 						onShowAll={mostUsed.rows.length > 6 ? show(mostUsed.id) : undefined}
 					>
 						{usedGrid(false)}
+					</PluginsSection>
+				)}
+				{sections.builtIn.length > 0 && (
+					<PluginsSection
+						id="built-in"
+						title={PAGE_SECTION_TITLES['built-in']}
+						count={sections.builtIn.length}
+						onShowAll={sections.builtIn.length > 6 ? show('built-in') : undefined}
+					>
+						<ul className="plugins-grid">{limited(sections.builtIn, false).map(card)}</ul>
 					</PluginsSection>
 				)}
 				{markets.view && marketCount > 0 && !searching && (

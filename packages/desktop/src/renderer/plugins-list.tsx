@@ -282,10 +282,16 @@ export function PluginCard({
 export const iconOfRow = tileFor
 
 /** What the second line of a row says: the reference's "what it ships · by whom", and for a skill or connector what it does too. */
-const rowSubtitle = (row: PluginRow): string =>
-	row.kind !== 'plugin' && row.description
-		? `${shipsSubtitle(row)} · ${row.description}`
-		: shipsSubtitle(row)
+const rowSubtitle = (row: PluginRow): string => {
+	const head =
+		row.kind !== 'plugin' && row.description
+			? `${shipsSubtitle(row)} · ${row.description}`
+			: shipsSubtitle(row)
+	// Why a connector failed or needs setup is written, not only a tooltip a keyboard cannot reach.
+	return row.note && (row.badge === 'failed' || row.badge === 'needs-setup')
+		? `${head} · ${row.note}`
+		: head
+}
 
 export function offerSource(offer: OfferCard): string {
 	return `Plugin · ${offer.marketplace}${offer.plugin.version ? ` · ${offer.plugin.version}` : ''}`

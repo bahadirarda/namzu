@@ -249,6 +249,14 @@ export function matchesFilter(row: PluginRow, filter: PluginFilter): boolean {
 	return row.kind === 'connector' || (row.kind === 'plugin' && row.ships.includes('connectors'))
 }
 
+/** The words people used for each kind before the page was one list: a search for them still finds the row. */
+const KIND_WORDS: Record<PluginKind, string> = {
+	plugin: 'plugin plugins customize',
+	skill: 'skill skills customize',
+	connector: 'connector connectors mcp tool servers tools customize',
+	extension: 'extension extensions program programs from a file',
+}
+
 export function matchesQuery(row: PluginRow, query: string): boolean {
 	const term = query.trim()
 	if (!term) return true
@@ -258,6 +266,8 @@ export function matchesQuery(row: PluginRow, query: string): boolean {
 		row.origin,
 		row.author ?? '',
 		row.ships.join(' '),
+		KIND_WORDS[row.kind],
+		row.note ?? '',
 		row.included.map((item) => item.name).join(' '),
 	].join(' ')
 	return foldedIncludes(text, term)
@@ -312,16 +322,21 @@ export const PAGE_SECTION_TITLES: Record<PageSectionId, string> = {
 export function pageSections(rows: readonly PluginRow[]): {
 	yours: PluginRow[]
 	mostUsed: { id: 'most-used' | 'built-in'; rows: PluginRow[] }
+	/** The built-in rows the Most used section does not already show, so none is hidden once something has been used. */
+	builtIn: PluginRow[]
 } {
 	const yours = rows.filter((row) => row.badge !== 'built-in').sort(byKindThenName)
 	const used = rows
 		.filter((row) => (row.usage ?? 0) > 0)
 		.sort((a, b) => (b.usage ?? 0) - (a.usage ?? 0) || byName(a, b))
-	if (used.length > 0) return { yours, mostUsed: { id: 'most-used', rows: used } }
-	return {
-		yours,
-		mostUsed: { id: 'built-in', rows: rows.filter((row) => row.badge === 'built-in').sort(byName) },
-	}
+	const builtIn = rows.filter((row) => row.badge === 'built-in').sort(byName)
+	if (used.length > 0)
+		return {
+			yours,
+			mostUsed: { id: 'most-used', rows: used },
+			builtIn: builtIn.filter((row) => !used.includes(row)),
+		}
+	return { yours, mostUsed: { id: 'built-in', rows: builtIn }, builtIn: [] }
 }
 
 /** A plugin a marketplace offers that is not installed yet, as a card. */

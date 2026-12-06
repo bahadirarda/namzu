@@ -64,7 +64,7 @@ const subscribe = (l: () => void) => {
 	return () => listeners.delete(l)
 }
 
-/** The rail's Extensions button: Settings opens on the list (or the screen it was last on). */
+/** Opens Settings, Plugins, where the added programs are listed (no rail button calls it now; a link may). */
 export const openExtensionsPage = (): void => set({ settingsRequest: snapshot.settingsRequest + 1 })
 /** Asked of the window by the Plugins list's Add menu: the extension screen picks a file. */
 export const ADD_EXTENSION_EVENT = 'namzu:add-extension'

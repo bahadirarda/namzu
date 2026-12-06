@@ -2,7 +2,7 @@
 // app and the real CLI host. Pictures go to SETTINGS_SHOTS when it is set.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-settings-engine.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
@@ -15,6 +15,12 @@ async function shot(w, name) {
 	mkdirSync(SHOTS, { recursive: true });
 	await w.page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
+
+// The screen shows a saved value before the engine's file has been written; wait for the file itself.
+const configFile = (w) => () => {
+	const path = join(w.home, "config.yaml");
+	return existsSync(path) ? readFileSync(path, "utf8") : "";
+};
 
 async function openSettings(w, section) {
 	const sections = w.page.getByRole("navigation", { name: "Settings sections" });
@@ -42,8 +48,7 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await steps.fill("9");
 		await steps.press("Enter");
 		await expect(page.getByRole("button", { name: "Use the default for Most steps per reply" })).toBeVisible({ timeout: T });
-		const file = readFileSync(join(w.home, "config.yaml"), "utf8");
-		assert.match(file, /maxIterations: 9/);
+		await expect.poll(configFile(w), { timeout: T }).toMatch(/maxIterations: 9/);
 
 		// The engine's own check refuses a value out of range, and the sentence shows.
 		const concurrency = page.getByRole("spinbutton", { name: "Helpers working at once" });
@@ -59,27 +64,27 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await shot(w, "tools");
 
 		await openSettings(w, "Projects");
-		const escape = page.getByRole("switch", { name: "Let Namzu ask to leave the sandbox" });
 		const dialog = w.page.locator("[data-settings-confirm-dialog=setting]");
-		// It is on by default. Turning it off tightens the sandbox, so nothing asks.
-		await escape.click();
-		await expect(
-			page.getByRole("button", { name: "Use the default for Let Namzu ask to leave the sandbox" }),
-		).toBeVisible({ timeout: T });
-		await expect(dialog).toHaveCount(0);
-		assert.match(readFileSync(join(w.home, "config.yaml"), "utf8"), /allowEscape: false/);
-		// Turning it back on loosens it, and that asks first.
-		await escape.click();
+		// A switch that is on by default asks nothing when it goes back to the default, so the ask is
+		// shown on one that is off by default: turning it on loosens the sandbox, and that asks first.
+		const unattended = page.getByRole("switch", { name: "Leave the sandbox without asking when unattended" });
+		await unattended.click();
 		await expect(dialog).toBeVisible({ timeout: T });
 		await shot(w, "projects-confirm");
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		await expect(dialog).toHaveCount(0);
-		assert.match(readFileSync(join(w.home, "config.yaml"), "utf8"), /allowEscape: false/);
-		await escape.click();
+		await expect(unattended).not.toBeChecked();
+		assert.doesNotMatch(readFileSync(join(w.home, "config.yaml"), "utf8"), /allowUnattendedEscape/);
+		await unattended.click();
 		await dialog.getByRole("button", { name: "Change it" }).click();
 		await expect(dialog).toHaveCount(0, { timeout: T });
-		await expect(escape).toBeChecked({ timeout: T });
-		assert.match(readFileSync(join(w.home, "config.yaml"), "utf8"), /allowEscape: true/);
+		await expect(unattended).toBeChecked({ timeout: T });
+		await expect.poll(configFile(w), { timeout: T }).toMatch(/allowUnattendedEscape: true/);
+		// Turning off one that is on by default tightens the sandbox, so nothing asks.
+		const escape = page.getByRole("switch", { name: "Let Namzu ask to leave the sandbox" });
+		await escape.click();
+		await expect(dialog).toHaveCount(0);
+		await expect.poll(configFile(w), { timeout: T }).toMatch(/allowEscape: false/);
 		await shot(w, "projects");
 
 		await openSettings(w, "Terminal");

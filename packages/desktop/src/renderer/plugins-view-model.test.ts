@@ -213,10 +213,31 @@ describe('splitActive and pageSections', () => {
 		expect(used.mostUsed).toMatchObject({ id: 'most-used' })
 		expect(used.mostUsed.rows.map((r) => r.name)).toEqual(['two', 'one'])
 		expect(used.yours.map((r) => r.name)).toEqual(['one', 'two'])
+		// A built-in skill nobody used yet is still on the page once something else was used.
+		expect(used.builtIn.map((r) => r.name)).toEqual(['commit'])
 		const fresh = pageSections([rows[2] as PluginRow])
 		expect(fresh.mostUsed).toMatchObject({ id: 'built-in' })
 		expect(fresh.mostUsed.rows).toHaveLength(1)
 		expect(fresh.yours).toHaveLength(0)
+	})
+})
+
+describe('search by the words used before the page was one list', () => {
+	it('finds a connector by MCP, tool server and tools, and an extension by program', () => {
+		const rows = [
+			row({ key: 'c', kind: 'connector', name: 'docs' }),
+			row({ key: 'e', kind: 'extension', name: 'recorder' }),
+			row({ key: 's', kind: 'skill', name: 'notes' }),
+		]
+		const by = (query: string) => filterRows(rows, { filter: 'all', query }).map((r) => r.name)
+		expect(by('mcp')).toEqual(['docs'])
+		expect(by('tool server')).toEqual(['docs'])
+		expect(by('extensions')).toEqual(['recorder'])
+		expect(by('customize')).toEqual(['docs', 'notes'])
+	})
+	it('finds a failed connector by the reason it gave', () => {
+		const rows = [row({ key: 'c', kind: 'connector', name: 'docs', note: 'Missing API key' })]
+		expect(filterRows(rows, { filter: 'all', query: 'api key' })).toHaveLength(1)
 	})
 })
 

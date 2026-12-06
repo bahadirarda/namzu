@@ -5,13 +5,12 @@ import type { UpdateState } from '../shared/update-protocol.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { engineAnnouncement, engineBadge } from './engine-updates-model.js'
 import { pageEntries } from './extensions-model.js'
-import { openExtensionPage, openExtensionsPage, useExtensionsSnapshot } from './extensions-store.js'
+import { openExtensionPage, useExtensionsSnapshot } from './extensions-store.js'
 import {
 	ClockIcon,
 	CustomizeIcon,
 	DownloadIcon,
 	HomeIcon,
-	PuzzleIcon,
 	SearchIcon,
 	SettingsIcon,
 	SquarePenIcon,
@@ -113,13 +112,15 @@ export function NavigationRail({
 	)
 }
 
-/** Opens the Extensions page; there only when the engine offers extensions or one is added. */
+/**
+ * The sidebar entries an added program draws for its own pages (a letter and an accent dot). There is no
+ * "Extensions" button: the programs are listed in Plugins, beside plugins, skills and connectors; this
+ * only hosts the panes they ask for, so nothing is drawn until one does.
+ */
 function ExtensionsRailButton({ side }: { side?: 'right' | 'top' }) {
-	const { supported, rows } = useExtensionsSnapshot()
-	if (supported !== true && rows.length === 0) return null
+	const { rows } = useExtensionsSnapshot()
 	return (
 		<>
-			{/* The sidebar entries the extensions drew: their name, an accent dot, and nothing else of theirs. */}
 			{pageEntries(rows, 'sidebar').map((p) => (
 				<RailButton
 					key={`${p.extensionId}/${p.pageId}`}
@@ -135,14 +136,6 @@ function ExtensionsRailButton({ side }: { side?: 'right' | 'top' }) {
 					</span>
 				</RailButton>
 			))}
-			<RailButton
-				control="extensions"
-				label="Extensions"
-				{...(side ? { side } : {})}
-				onClick={openExtensionsPage}
-			>
-				<PuzzleIcon />
-			</RailButton>
 		</>
 	)
 }
@@ -373,14 +366,7 @@ function RailButton({
 	children,
 }: {
 	/** Names the control for the hand-over of focus when the rail and the foot swap places. */
-	control:
-		| 'home'
-		| 'search'
-		| 'settings'
-		| 'extensions'
-		| 'extension-page'
-		| 'customize'
-		| 'scheduled'
+	control: 'home' | 'search' | 'settings' | 'extension-page' | 'customize' | 'scheduled'
 	label: string
 	tooltip?: ReactNode
 	side?: 'right' | 'top'
