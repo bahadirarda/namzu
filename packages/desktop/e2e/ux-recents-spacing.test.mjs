@@ -115,10 +115,11 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 		await w.app.evaluate((_e, path) => {
 			globalThis.__e2eDialog.open = [path];
 		}, open);
-		await w.page.getByRole("button", { name: "Add new project", exact: true }).last().click();
-		await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+		// With a project in the sidebar the header carries a folder button for this choice.
+		await w.page.getByRole("button", { name: "Use an existing folder" }).click();
 		const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
-		if (await consent.isVisible({ timeout: 5000 }).catch(() => false)) await consent.getByRole("button", { name: "Trust this folder" }).click();
+		// The dialog opens at once for a chosen folder; wait for its button (isVisible does not wait).
+		await consent.getByRole("button", { name: "Trust this folder" }).click({ timeout: T });
 		const group = w.page.locator("[data-project-group]").filter({ hasText: "open" });
 		await expect(group).toHaveCount(1, { timeout: T });
 		for (let i = 0; i < OPEN_ROWS; i++) {

@@ -191,19 +191,20 @@ flow("A new project says where it was made and can show it", {}, async (w) => {
 	await expect(starters).not.toContainText("Explore this project");
 	await expect(starters).not.toContainText("Review a change");
 	await shot(w, "new-project-made");
-	// Rename changes the name Namzu shows, never the folder, and survives a restart.
+	// Renaming a project Namzu made renames its folder too, and survives a restart.
 	const group = w.page.locator("[data-project-group]").first();
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Rename project…" }).click();
 	const rename = w.page.getByRole("dialog", { name: "Rename project" });
-	await expect(rename).toContainText("This folder is yours, so it keeps its name");
+	await expect(rename).toContainText("The folder is renamed too.");
 	await shot(w, "rename-project");
 	await rename.getByLabel("Project name").fill("Garden plan");
 	await rename.getByRole("button", { name: "Save" }).click();
 	await expect(rename).toHaveCount(0, { timeout: T });
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden plan");
-	assert.equal(existsSync(join(w.osHome, "Namzu", "Copenhagen Trip")), true);
+	// A folder Namzu made is renamed along with the project.
+	await expect.poll(() => existsSync(join(w.osHome, "Namzu", "Garden plan")), { timeout: T }).toBe(true);
 	await relaunch(w);
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden plan", {
 		timeout: T,
