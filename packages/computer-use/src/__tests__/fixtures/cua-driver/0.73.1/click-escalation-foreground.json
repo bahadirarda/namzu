@@ -1,0 +1,1 @@
+{"code":"background_unavailable","path":"ax","uia_status":"unavailable","effect":"unverifiable","suggestion":"Retry this action with delivery_mode:\"foreground\".","escalation":{"recommended":"foreground","reason":"UIA unavailable; delivery_mode:\"foreground\" is the next rung"}}
