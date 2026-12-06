@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
 	type RefusedLaunchDeps,
 	answeredSince,
+	findOwnAppProcesses,
 	handleRefusedLaunch,
 	noteSecondLaunchAnswered,
 	secondLaunchAnsweredFile,
@@ -68,6 +69,24 @@ describe('a launch whose single-instance lock was refused', () => {
 			'relaunch',
 			'exit:0',
 		])
+	})
+
+	it('does not relaunch into the same lock when there was nothing to end', async () => {
+		const { deps, calls } = world({ accept: true, findOthers: async () => [] })
+		await handleRefusedLaunch(deps)
+		expect(calls.at(-1)).toBe('exit:0')
+		expect(calls).not.toContain('relaunch')
+	})
+
+	it('never searches for processes to end in an unpackaged run or as root', async () => {
+		const base = { execPath: '/x/electron', ownPid: 1, userName: 'u' }
+		expect(
+			await findOwnAppProcesses({ ...base, platform: 'linux', uid: 1000, packaged: false }),
+		).toEqual([])
+		expect(
+			await findOwnAppProcesses({ ...base, platform: 'linux', uid: 0, packaged: true }),
+		).toEqual([])
+		expect(await findOwnAppProcesses({ ...base, platform: 'win32', packaged: true })).toEqual([])
 	})
 
 	it('answer marker: written by the running instance, read as newer than the launch', () => {

@@ -72,6 +72,11 @@ export async function handleRefusedLaunch(deps: RefusedLaunchDeps): Promise<void
 		return
 	}
 	const pids = await deps.findOthers()
+	// Nothing found to end (or nothing safe to end): starting again would only meet the same lock.
+	if (pids.length === 0) {
+		deps.exit(0)
+		return
+	}
 	await Promise.all(pids.map((pid) => deps.kill(pid).catch(() => undefined)))
 	deps.record('old_instance_ended')
 	await deps.sleep(pollMs * 4)
@@ -92,12 +97,17 @@ export async function findOwnAppProcesses(options: {
 	platform: NodeJS.Platform
 	execPath: string
 	ownPid: number
+	/** Windows: DOMAIN\\user as tasklist's USERNAME filter needs it. */
 	userName: string
 	uid?: number
+	/** An unpackaged run is the shared Electron runtime: its image name is not this app's. */
+	packaged: boolean
 }): Promise<number[]> {
+	if (!options.packaged) return []
 	const image = basename(options.execPath)
 	let out = ''
 	if (options.platform === 'win32') {
+		if (!options.userName.includes('\\')) return []
 		out = await run('tasklist', [
 			'/FI',
 			`IMAGENAME eq ${image}`,
@@ -112,12 +122,9 @@ export async function findOwnAppProcesses(options: {
 			.map((line) => Number.parseInt(line.split('","')[1] ?? '', 10))
 			.filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== options.ownPid)
 	}
-	out = await run('pgrep', [
-		'-u',
-		String(options.uid ?? process.getuid?.() ?? 0),
-		'-x',
-		image.slice(0, 15),
-	])
+	const uid = options.uid ?? process.getuid?.()
+	if (uid === undefined || uid === 0) return []
+	out = await run('pgrep', ['-u', String(uid), '-x', image.slice(0, 15)])
 	return out
 		.split(/\s+/)
 		.map((value) => Number.parseInt(value, 10))

@@ -296,7 +296,11 @@ if (!app.requestSingleInstanceLock()) {
 				platform: process.platform,
 				execPath: process.execPath,
 				ownPid: process.pid,
-				userName: process.env.USERNAME ?? process.env.USER ?? '',
+				userName:
+					process.platform === 'win32'
+						? `${process.env.USERDOMAIN ?? ''}\\${process.env.USERNAME ?? ''}`
+						: (process.env.USER ?? ''),
+				packaged: app.isPackaged,
 			}),
 		kill: (pid) => killProcess(pid, process.platform),
 		relaunch: () => app.relaunch(),
