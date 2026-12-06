@@ -44,7 +44,7 @@
 	text-align: start;
 }
 .message-action-tip-title {
-	font-weight: var(--weight-strong, 600);
+	font-weight: var(--weight-strong);
 	line-height: 16px;
 }
 .message-action-tip-text {

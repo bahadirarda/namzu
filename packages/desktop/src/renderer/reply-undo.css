@@ -42,5 +42,6 @@
 	background: var(--accent);
 }
 .reply-undo-action:focus-visible {
-	outline: 2px solid var(--ring);
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring);
 }
