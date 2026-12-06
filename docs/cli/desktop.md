@@ -2850,8 +2850,14 @@ engine. An engine that is not on the computer is not a dead end: its row reads "
 `npm install -g @openai/codex`; the second external engine: its own installer, a shell command or,
 on Windows, a PowerShell one, and its npm package as the other way), each with **Copy**, and **Check again**, which reads the engines again so a program installed
 since turns into a choice without restarting the app ("Still not found." otherwise). Settings ▸
-Updates shows the same commands and a **Check again** for a program that is missing, and says "Not
-installed" once. An engine that is installed but signed out fails with its own error (Codex: "Codex
+Updates shows an **Install** button and a **Check again** for a program that is missing, and says
+"Not installed" once. **Install** runs in the background with no terminal and no command on screen:
+npm installs the program with the Node that goes with it first on the path (the machine's, or the
+app's own), the row reads "Installing…", then the version ("Codex CLI installed — version 0.200.0")
+or a plain reason (the account cannot write to npm's folder, the download did not go through, Node
+and npm are missing) with **Try again**. The command is only behind **Install another way**, a
+dialog whose command is behind **Show the command**. Namzu's own command line is never offered
+here. An engine that is installed but signed out fails with its own error (Codex: "Codex
 needs you to sign in with its own account."); the banner then adds "Choose Sign in to sign in to Codex" with **Sign in** (a terminal tab in the project already
 running the engine's own sign-in, `codex login` for Codex, the program itself for the second engine, which asks on its first run;
 the person only follows its prompts and sees no command) and **Retry setup**, and the model trigger

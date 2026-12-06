@@ -255,11 +255,13 @@ export function quietRunner(options: {
 }): (launch: {
 	command: string
 	args: string[]
+	/** Replaces the runner's environment for this one run (a PATH with the right Node first). */
+	env?: NodeJS.ProcessEnv
 }) => Promise<{ exitCode?: number; tail?: string }> {
 	const run = options.run ?? (execFile as unknown as ExecFileLike)
 	return (launch) =>
 		new Promise((resolve) => {
-			const env = { ...(options.env ?? process.env) }
+			const env = { ...(launch.env ?? options.env ?? process.env) }
 			env.ELECTRON_RUN_AS_NODE = undefined
 			const done = (error: (Error & { code?: unknown }) | null, stdout: string, stderr: string) => {
 				const tail = `${stdout}\n${stderr}`.trim().slice(-QUIET_TAIL_CHARS)

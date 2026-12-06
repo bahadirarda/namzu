@@ -212,6 +212,20 @@ describe('a row of Settings ▸ Updates', () => {
 			versions: '',
 		})
 	})
+	it('offers an Install button for a missing program, shows progress and a plain failure', () => {
+		const missing = { ...codex, installed: undefined, missing: true, status: 'unknown' as const }
+		const idle = engineRowView(missing)
+		expect(idle.action).toBe('install')
+		expect(JSON.stringify(idle)).not.toMatch(/npm|install -g|terminal/iu)
+		expect(engineRowView({ ...missing, installing: true, status: 'updating' })).toMatchObject({
+			status: 'Installing\u2026',
+			busy: true,
+		})
+		expect(
+			engineRowView({ ...missing, status: 'failed', error: 'Codex CLI could not be installed.' }),
+		).toMatchObject({ status: 'Install failed', tone: 'error', action: 'install' })
+		expect(engineRowView({ ...namzu, missing: true, installed: undefined }).action).toBeUndefined()
+	})
 	it('says a newer command line arrives by itself when the app keeps its engine current', () => {
 		expect(
 			engineRowView({
@@ -333,6 +347,7 @@ function controls(
 		state: engines,
 		check: vi.fn(),
 		update: vi.fn(async () => ({ ok: true as const, tabId: 't' })),
+		install: vi.fn(async () => ({ ok: true as const })),
 		openUpdates: vi.fn(),
 		registerOpenUpdates: vi.fn(() => () => undefined),
 		...over,

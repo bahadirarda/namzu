@@ -166,6 +166,7 @@ function page(
 						state: { items: [], checking: false, kernel },
 						check: () => {},
 						update: async () => ({ ok: false as const, reason: '' }),
+						install: async () => ({ ok: false as const, reason: '' }),
 						openUpdates: () => {},
 						registerOpenUpdates: () => () => {},
 					},
@@ -280,6 +281,17 @@ describe('the settings page', () => {
 		})
 		expect((off.match(/<input[^>]*role="switch"[^>]*>/) ?? [''])[0]).not.toContain('checked=""')
 		expect(off).toMatch(/<input[^>]*role="switch"/)
+	})
+
+	it('a fresh profile shows the automatic download switch on, with the default button out of reach', () => {
+		const markup = page('desktop')
+		const tag = (markup.match(/<input[^>]*aria-label="Download updates automatically"[^>]*>/) ?? [
+			'',
+		])[0]
+		expect(tag).toContain('checked=""')
+		// "Use default" only comes alive once the saved value differs from the default (on).
+		const row = markup.slice(markup.indexOf('Download updates automatically'))
+		expect(row.slice(0, row.indexOf('role="switch"'))).toContain('data-idle')
 	})
 
 	it('every section opens with the same header: a title and one subtitle line', () => {

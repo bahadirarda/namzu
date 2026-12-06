@@ -66,6 +66,7 @@ import type {
 import type { ProjectDocument } from './document-preview-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
+	EngineInstallRequest,
 	EngineUpdateAnnouncement,
 	EngineUpdateNotice,
 	EngineUpdateRequest,
@@ -1962,6 +1963,8 @@ export interface DesktopApi {
 	checkEngineUpdates?(): Promise<void>
 	/** Runs the update in a visible terminal tab in the given pane; only ever for a click. */
 	updateEngine?(request: EngineUpdateRequest): Promise<EngineUpdateResult>
+	/** Installs a program that is not on this computer, in the background, with no terminal. */
+	installEngine?(request: EngineInstallRequest): Promise<EngineUpdateResult>
 	/** Versions found since the person was last told, each returned once across all windows. */
 	claimEngineUpdateAnnouncements?(): Promise<EngineUpdateAnnouncement[]>
 	onEngineUpdates?(listener: (state: EngineUpdatesState) => void): () => void

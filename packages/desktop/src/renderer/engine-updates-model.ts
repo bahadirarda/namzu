@@ -18,7 +18,7 @@ export interface EngineRowView {
 	/** The muted line: how it was installed, or why Namzu does not run the update. */
 	note: string
 	/** The button the state calls for. */
-	action?: 'update' | 'retry'
+	action?: 'update' | 'retry' | 'install'
 	/** The update server did not answer for this installed program: one note says so for all rows. */
 	unreachable?: true
 	/** The update server answered with an error or something unreadable: one note says so for all rows. */
@@ -65,16 +65,40 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 		item.id === 'namzu-cli' && !item.bundled && !item.missing
 			? `${item.name} (installed separately)`
 			: item.name
-	if (item.missing)
+	if (item.missing) {
+		// The state is said once, in the status line. Namzu's own command line is never offered here.
+		const installable = item.id !== 'namzu-cli'
+		if (item.installing)
+			return {
+				title,
+				versions: '',
+				status: 'Installing…',
+				tone: 'neutral',
+				note: 'Namzu is installing it in the background. This can take a minute.',
+				busy: true,
+			}
+		if (item.error && item.status === 'failed')
+			return {
+				title,
+				versions: '',
+				status: 'Install failed',
+				tone: 'error',
+				note: item.error,
+				...(installable ? { action: 'install' as const } : {}),
+				busy: false,
+			}
 		return {
 			title,
-			// The state is said once, in the status line.
 			versions: '',
 			status: 'Not installed',
 			tone: 'neutral',
-			note: 'Namzu does not install it for you. Install it with one of these, then choose Check again to look for the program on this computer.',
+			note: installable
+				? 'Choose Install and Namzu sets it up for you. If you installed it some other way, choose Check again.'
+				: 'Choose Check again to look for the program on this computer.',
+			...(installable ? { action: 'install' as const } : {}),
 			busy: false,
 		}
+	}
 	// The command line that comes with the app is behind the registry: the row says so and says how
 	// the newer one arrives. It offers nothing to press and names nothing to run: a number the
 	// registry returned is never a reason to install anything.

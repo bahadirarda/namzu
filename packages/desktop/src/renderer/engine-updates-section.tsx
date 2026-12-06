@@ -1,10 +1,10 @@
 import { LoaderCircle } from 'lucide-react'
 import { useId, useState } from 'react'
 import type { EngineUpdateId } from '../shared/engine-update-protocol.js'
-import { type ExternalEngine, engineSetup, setupPlatform } from './engine-setup.js'
+import { EngineInstallDetails } from './engine-install-details.js'
+import { type ExternalEngine, setupPlatform } from './engine-setup.js'
 import { useSignedOutEngines } from './engine-sign-in.js'
 import { type EngineRowContext, engineCheckNote, engineRowView } from './engine-updates-model.js'
-import { CopyableCommand } from './harness-picker.js'
 import { DownloadIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import { useEngineUpdates } from './use-engine-updates.js'
@@ -48,6 +48,12 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 	const checkNote = engineCheckNote(engines.state, now)
 	const serverSide =
 		engines.state.checkFailure !== undefined && engines.state.checkFailure.kind !== 'network'
+	const runInstall = async (id: EngineUpdateId) => {
+		if (id === 'namzu-cli') return
+		setRefused((all) => ({ ...all, [id]: undefined }))
+		const result = await engines.install(id)
+		if (!result.ok) setRefused((all) => ({ ...all, [id]: { reason: result.reason } }))
+	}
 	const run = async (id: EngineUpdateId) => {
 		if (!target) return
 		setRefused((all) => ({ ...all, [id]: undefined }))
@@ -101,16 +107,10 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 										</button>
 									</p>
 								)}
-								{item.missing && item.id !== 'namzu-cli' && (
-									<div className="engine-update-install">
-										{engineSetup(item.id, platform).install.map((step) => (
-											<CopyableCommand
-												key={step.command}
-												command={step.command}
-												label={step.label}
-											/>
-										))}
-									</div>
+								{item.missing && !view.busy && item.id !== 'namzu-cli' && (
+									<p className="engine-update-command">
+										<EngineInstallDetails engine={item.id} platform={platform} />
+									</p>
 								)}
 								{refusal && (
 									<p role="alert" className="engine-update-refusal">
@@ -119,7 +119,17 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 								)}
 							</div>
 							<div className="engine-update-control">
-								{item.missing && (
+								{view.action === 'install' && (
+									<Button
+										size="sm"
+										aria-label={`Install ${item.name}`}
+										onClick={() => void runInstall(item.id)}
+									>
+										<DownloadIcon aria-hidden="true" />
+										{item.error ? 'Try again' : 'Install'}
+									</Button>
+								)}
+								{item.missing && !view.busy && (
 									<Button
 										size="sm"
 										variant="outline"
@@ -147,7 +157,7 @@ export function EngineUpdateRows({ target }: { target?: EngineUpdateTarget }) {
 											aria-hidden="true"
 											className="animate-spin motion-reduce:animate-none"
 										/>
-										Updating…
+										{item.installing ? 'Installing…' : 'Updating…'}
 									</Button>
 								)}
 								{(view.action === 'update' || view.action === 'retry') && (
