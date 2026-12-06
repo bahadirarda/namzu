@@ -209,14 +209,9 @@
 /*
  * The Plugins page, laid out as one rhythm: a title line with its ⋯ at the far end; one toolbar row
  * (a search that takes the free width, a segmented control, the filter, Add); a section head with
- * Show all; rows with a 32 px tile, the name, and "badge · source" under it. The page is left-aligned
- * in a column of at most 960 px. Settings, Plugins keeps its own compact frame below.
+ * Show all; rows with a 32 px tile, the name, and "badge · source" under it. The page sits in the shared
+ * Customize column (960 px at most, centred, 32 px side padding). Settings, Plugins keeps its own compact frame below.
  */
-.plugins-page:not([data-mode="settings"]) .customize-content {
-	margin-left: 0;
-	padding-left: 14px;
-	padding-right: 14px;
-}
 .plugins-page-head {
 	display: flex;
 	align-items: center;

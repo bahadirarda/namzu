@@ -71,6 +71,33 @@ async function noOverflow(w, label) {
 	assert.deepEqual(bad, [], `${label}: nothing overflows`);
 }
 
+/** The page column sits in the middle of the pane: equal gaps left and right, sidebar open and collapsed, wide and narrow. */
+async function centred(w, label) {
+	const gaps = () =>
+		w.page.evaluate(() => {
+			const page = document.querySelector(".customize-page");
+			const col = document.querySelector(".customize-page .customize-content");
+			const frame = page.getBoundingClientRect();
+			const box = col.getBoundingClientRect();
+			return { left: box.left - frame.left, right: frame.left + page.clientWidth - box.right, width: box.width };
+		});
+	for (const size of SIZES) {
+		await resize(w, size.width, size.height);
+		for (let pass = 0; pass < 2; pass++) {
+			await w.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+			await w.page.waitForTimeout(400);
+			const g = await gaps();
+			assert.ok(Math.abs(g.left - g.right) <= 2, `${label}: centred at ${size.name} px (left ${g.left}, right ${g.right}, pass ${pass})`);
+			if (size.width >= 1400) assert.ok(g.left > 0, `${label}: gaps at ${size.name} px`);
+			mkdirSync(OUT, { recursive: true });
+			await picture(w.page, { path: join(OUT, `centred-${size.name}-pass${pass}.png`) });
+			await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
+		}
+		// two toggles bring the sidebar back to where it began
+	}
+	await resize(w, 1440, 960);
+}
+
 function skill(folder, name, description, files = {}) {
 	const body = ["---", `name: ${name}`, `description: ${description}`, "---", `# ${name}`, "", `Steps for ${name}.`, ""].join("\n");
 	for (const [path, text] of Object.entries({ "SKILL.md": body, ...files })) {
@@ -204,6 +231,7 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 	await expect(page(w).getByRole("heading", { name: "Built in" })).toBeVisible({ timeout: T });
 	await expect(page(w).getByRole("heading", { name: "Yours", exact: true })).toBeVisible();
 	await noOverflow(w, "plugins page");
+	await centred(w, "plugins page");
 	await shoot(w, "1-page");
 
 	// Chips: Connectors keeps connectors and the plugin that ships one; Skills keeps skills and plugins that ship them.
