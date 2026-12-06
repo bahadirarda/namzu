@@ -589,6 +589,13 @@ export interface ComputerUseConfig {
 	 * `act` clicks and types there like in any other application. A project file can only tighten it.
 	 */
 	readonly browserWindows?: 'look' | 'ask' | 'act'
+	/**
+	 * What happens when a step can only be done with the person's real keyboard or mouse. `ask` (the
+	 * default) waits for a still moment and asks once if they stay busy; `never` refuses the step,
+	 * sends nothing and moves nothing; `allow` waits for the still moment without asking. A project
+	 * file can only tighten it (`allow` to `ask` to `never`).
+	 */
+	readonly foreground?: 'ask' | 'never' | 'allow'
 }
 
 /** See `NamzuCliConfig.browser`. */

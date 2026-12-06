@@ -10,7 +10,7 @@ import {
 import { resolveNativeHelper } from '../native/env.js'
 import { NativeForegroundMonitor } from '../native/foreground-monitor.js'
 import { ForegroundLadder, type LadderTiming } from './ladder.js'
-import type { ForegroundApprover, PauseState } from './types.js'
+import type { ForegroundApprover, ForegroundPolicy, PauseState } from './types.js'
 import { WindowsInputMonitor } from './windows-monitor.js'
 
 /** Variable names never handed to a helper process. */
@@ -27,6 +27,8 @@ export interface WindowsLadderOptions {
 	readonly onPause?: (state: PauseState | undefined) => void
 	/** A new turn ends a pause (Desktop and the terminal, where a turn is the person's message). */
 	readonly resumeOnNewTurn?: boolean
+	/** `computerUse.foreground`, read at every burst. */
+	readonly policy?: () => ForegroundPolicy
 	/** The native helper (`namzu-native.exe`); default `NAMZU_NATIVE_HELPER`. Named, the monitor is the helper and no PowerShell runs. */
 	readonly helper?: string
 }
@@ -89,5 +91,6 @@ export function createWindowsForegroundLadder(
 		...(options.timing ? { timing: options.timing } : {}),
 		...(options.onPause ? { onPause: options.onPause } : {}),
 		...(options.resumeOnNewTurn ? { resumeOnNewTurn: true } : {}),
+		...(options.policy ? { policy: options.policy } : {}),
 	})
 }

@@ -3,6 +3,7 @@ import { type LeaseFs, ScreenLease } from '../foreground/lease.js'
 import type {
 	ForegroundApprover,
 	ForegroundMonitor,
+	ForegroundPolicy,
 	MonitorBurstEnd,
 	MonitorState,
 } from '../foreground/types.js'
@@ -150,6 +151,7 @@ export function makeLadder(
 		session?: string
 		pid?: number
 		alive?: (pid: number) => boolean
+		policy?: () => ForegroundPolicy
 	} = {},
 ) {
 	const monitor = options.monitor ?? new FakeMonitor()
@@ -171,6 +173,7 @@ export function makeLadder(
 		lease,
 		...(options.approve ? { approve: options.approve } : {}),
 		...(options.timing ? { timing: options.timing } : {}),
+		...(options.policy ? { policy: options.policy } : {}),
 	})
 	return { ladder, monitor, clock, fs, lease }
 }

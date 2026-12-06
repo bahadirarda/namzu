@@ -7,10 +7,12 @@ import {
 	BurstInterrupted,
 	type EditTextRequest,
 	type EditTextResult,
+	FOREGROUND_NEVER_TEXT,
 	type ForegroundApprover,
 	type ForegroundBlock,
 	type ForegroundMonitor,
 	type ForegroundOutcome,
+	type ForegroundPolicy,
 	type ForegroundSubject,
 	type MenuCommandRequest,
 	type MenuCommandResult,
@@ -118,6 +120,11 @@ export interface ForegroundLadderOptions {
 	 * the terminal). Off for exec and scheduled runs, which only resume by idle.
 	 */
 	readonly resumeOnNewTurn?: boolean
+	/**
+	 * `computerUse.foreground`, read at every burst so a change in settings applies at once.
+	 * Absent means `ask`.
+	 */
+	readonly policy?: () => ForegroundPolicy
 }
 
 /** What the model reads once Escape has stopped the turn. Fixed on purpose. */
@@ -178,6 +185,10 @@ const BLOCKS = {
 	paused: (app: string, canResumeByWords: boolean): ForegroundBlock => ({
 		code: 'paused',
 		detail: notSentText(app, canResumeByWords),
+	}),
+	refused_by_setting: (): ForegroundBlock => ({
+		code: 'refused_by_setting',
+		detail: FOREGROUND_NEVER_TEXT,
 	}),
 	lease_busy: (waited: number): ForegroundBlock => ({
 		code: 'lease_busy',
@@ -320,6 +331,11 @@ export class ForegroundLadder {
 		return this.pause ? pausedLine(this.pause.app) : undefined
 	}
 
+	/** `computerUse.foreground` as it reads now. */
+	currentPolicy(): ForegroundPolicy {
+		return this.options.policy?.() ?? 'ask'
+	}
+
 	/** True after a physical Escape, until the next user turn. */
 	get stopped(): boolean {
 		return this.stop !== undefined
@@ -452,6 +468,9 @@ export class ForegroundLadder {
 	): Promise<ForegroundOutcome<T>> {
 		const { subject, signal } = request
 		if (this.stop) return { kind: 'blocked', block: BLOCKS.stopped() }
+		// Before the helper, the lease and the gate: a refusal moves, raises and sends nothing.
+		if (this.currentPolicy() === 'never')
+			return { kind: 'blocked', block: BLOCKS.refused_by_setting() }
 		const monitor = await this.ensureMonitor()
 		if (!monitor.ok)
 			return {
@@ -844,9 +863,13 @@ export class ForegroundLadder {
 				if (phase === 'gate' && !signal?.aborted) {
 					if (this.denied.has(key)) return { block: BLOCKS.declined(who.app) }
 					// A run repeated with a fresh helper does not put the question again.
-					const given = this.unanswered.has(key)
-						? 'unavailable'
-						: ((await this.options.approve?.(who, signal)) ?? 'unavailable')
+					// `allow`: the person said in settings that the screen may be used for a moment, so nobody is asked.
+					const given =
+						this.currentPolicy() === 'allow'
+							? 'allow'
+							: this.unanswered.has(key)
+								? 'unavailable'
+								: ((await this.options.approve?.(who, signal)) ?? 'unavailable')
 					// Nobody can answer in this run: say so at once, with the approver's own words.
 					if (typeof given === 'object') {
 						this.refused.set(key, given.reason)

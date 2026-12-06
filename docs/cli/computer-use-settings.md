@@ -18,16 +18,37 @@ computerUse:
     - Password Manager
   timings: true            # show stage timings in the tool report
   browserWindows: ask      # look | ask (default) | act: what happens in a browser window you have open
+  foreground: ask          # ask (default) | never | allow: whether a step may use your real keyboard and mouse
 ```
 
 | Key | Default | Who may set it |
 | --- | --- | --- |
 | `enabled` | `false` | **Only the user file and the managed file** can turn it on. A project file or local file can only say `false`; its `true` is dropped. The managed file wins over the user file, so an administrator can lock it off. |
 | `browserWindows` | `ask` | The user file and the managed file set it (the managed one wins). A project or local file can only **tighten** it (`act` to `ask` to `look`); a looser value is dropped, so a repository cannot make a clone of itself click in your browser. |
+| `foreground` | `ask` | The user file and the managed file set it (the managed one wins). A project or local file can only **tighten** it (`allow` to `ask` to `never`); a looser value is dropped, so a repository cannot make a clone of itself take your keyboard. |
 | `deniedApps` | empty | Any file. The lists add up across files and no file removes another's entry (a name matches without regard to case, spaces or a trailing `.exe`). |
 | `timings` | `true` | Any file. The highest-priority value wins. |
 
 These keys are read from settings files.
+
+## Your keyboard and mouse
+
+Most steps run in the background: Namzu presses a control by its reference or sends the input to the window
+without touching your pointer. A step that cannot (a key chord, typing into a plain edit control, a window that
+only takes real focus) needs your actual keyboard or mouse. `computerUse.foreground` says what then happens
+(Settings, Computer use, *Use my keyboard and mouse*).
+
+| Value | What happens |
+| --- | --- |
+| `ask` (default) | Namzu waits until you have been still for about two seconds, asks you once if you keep going, uses the screen for a moment and puts your window and pointer back. |
+| `never` | The step is not sent. Nothing moves, nothing comes to the front, no question is asked. The model reads *Not sent: the setting "Use my keyboard and mouse" is on Never, and this step needs the real keyboard or mouse. Nothing moved.* and is told to use a control by ref or a background action, or to say in one sentence what needs your hands. Looking (screenshots, windows, controls) still works. |
+| `allow` | Namzu waits for the same still moment but does not ask. A run with nobody to ask (`exec`, a scheduled task) stays on `ask`. |
+
+`never` is checked before the helper starts, the screen lease is taken or a window is raised, so a refusal is
+free; a display click, typing or key, and bringing a window to the front, are refused the same way. On Linux
+the only input is the real one, so `never` refuses every action there (looking still works) until a
+background route exists. The setting is read at every action, so a change applies from the next one. The
+result is `not_delivered` and safe to retry once you switch it back.
 
 ## Browser windows
 

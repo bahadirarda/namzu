@@ -3382,6 +3382,10 @@ export interface AgentSessionOptions {
 	readonly browserWindows?: 'look' | 'ask' | 'act'
 	/** The live value of `browserWindows`, read at every computer use call. Wins over `browserWindows`. */
 	readonly readBrowserWindows?: () => 'look' | 'ask' | 'act'
+	/** `computerUse.foreground` at launch (`ask` when absent). */
+	readonly foregroundPolicy?: 'ask' | 'never' | 'allow'
+	/** The live value of `computerUse.foreground`, read at every computer use action. Wins over `foregroundPolicy`. */
+	readonly readForegroundPolicy?: () => 'ask' | 'never' | 'allow'
 	/**
 	 * Told what the model saw after a `computer_use` call that returned a screenshot,
 	 * made small. The desktop shows it beside the call; it never changes what the
@@ -4592,6 +4596,7 @@ export async function createAgentSession(
 						})
 						options.onComputerPause?.(state ? pausedLine(state.app) : undefined)
 					},
+					policy: () => options.readForegroundPolicy?.() ?? options.foregroundPolicy ?? 'ask',
 				},
 				windows: { onNotice: (notice) => computerUseNotices.push(notice) },
 			})

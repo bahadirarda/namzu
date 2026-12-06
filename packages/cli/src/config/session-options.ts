@@ -66,6 +66,7 @@ export type ConfigSessionOptions = Pick<
 	| 'additionalDirectories'
 	| 'deniedComputerApps'
 	| 'browserWindows'
+	| 'foregroundPolicy'
 >
 
 /**
@@ -209,6 +210,9 @@ export function sessionOptionsFromConfig(
 		...(config.computerUse?.browserWindows
 			? { browserWindows: config.computerUse.browserWindows }
 			: {}),
+		// Only the tightening reaches a session from here; `allow` needs to know the host can ask
+		// someone, which `capabilityOptionsFromConfig` does.
+		...(config.computerUse?.foreground === 'never' ? { foregroundPolicy: 'never' as const } : {}),
 		// `!== undefined`, not truthiness: an empty list is the operator turning
 		// the default screen OFF, and a falsy check would drop it.
 		...(config.toolResultScreens !== undefined
@@ -427,6 +431,7 @@ export type HostCapabilityOptions = Pick<
 	| 'deniedComputerApps'
 	| 'browserWindows'
 	| 'readBrowserWindows'
+	| 'readForegroundPolicy'
 	| 'readComputerUseTimings'
 	| 'readImageGenerationEnabled'
 >
@@ -460,6 +465,9 @@ export function capabilityOptionsFromConfig(
 		...(config.computerUse?.deniedApps?.length
 			? { deniedComputerApps: config.computerUse.deniedApps }
 			: {}),
+		// A host with nobody to ask never gets `allow`: it is held at `ask`, which refuses at once.
+		readForegroundPolicy: () =>
+			foregroundPolicyFor(read().computerUse?.foreground, host.canAsk && host.hasScreenOwner),
 		browserWindows: host.canAsk ? (config.computerUse?.browserWindows ?? 'ask') : 'look',
 		...(host.canAsk && !host.oneTurn
 			? { readBrowserWindows: () => read().computerUse?.browserWindows ?? 'ask' }
@@ -670,4 +678,13 @@ export function advertisedPromptModes(
 			(mode !== 'bypass' || bypassOptedIn(settings)) &&
 			launchRefusal(mode, { settings, environment }) === undefined,
 	)
+}
+
+/** `computerUse.foreground` as a host may act on it: `allow` needs someone who could have been asked. */
+export function foregroundPolicyFor(
+	setting: 'ask' | 'never' | 'allow' | undefined,
+	hasPerson: boolean,
+): 'ask' | 'never' | 'allow' {
+	if (setting === 'never') return 'never'
+	return setting === 'allow' && hasPerson ? 'allow' : 'ask'
 }

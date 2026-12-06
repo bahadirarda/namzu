@@ -5039,8 +5039,16 @@ export function mergeBrowserConfig(
 // computerUse
 // ---------------------------------------------------------------------------
 
-const COMPUTER_USE_KEYS = new Set(['enabled', 'deniedApps', 'browserWindows', 'timings'])
+const COMPUTER_USE_KEYS = new Set([
+	'enabled',
+	'deniedApps',
+	'browserWindows',
+	'foreground',
+	'timings',
+])
 const BROWSER_WINDOWS_RANK = { look: 0, ask: 1, act: 2 } as const
+/** Tightest last: a project file may only move toward `never`. */
+const FOREGROUND_RANK = { allow: 0, ask: 1, never: 2 } as const
 
 function readComputerUseConfig(v: unknown, context: ConfigReaderContext): ComputerUseConfig {
 	if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
@@ -5049,7 +5057,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			return invalidConfigValue(
 				context,
 				[key],
-				'is not a computer use setting (enabled, deniedApps, browserWindows, timings)',
+				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings)',
 			)
 		}
 	}
@@ -5063,6 +5071,11 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		(typeof raw.browserWindows !== 'string' || !(raw.browserWindows in BROWSER_WINDOWS_RANK))
 	)
 		return invalidConfigValue(context, ['browserWindows'], 'must be look, ask or act')
+	if (
+		raw.foreground !== undefined &&
+		(typeof raw.foreground !== 'string' || !(raw.foreground in FOREGROUND_RANK))
+	)
+		return invalidConfigValue(context, ['foreground'], 'must be ask, never or allow')
 	let deniedApps: string[] | undefined
 	if (raw.deniedApps !== undefined) {
 		if (!Array.isArray(raw.deniedApps) || raw.deniedApps.some((app) => typeof app !== 'string'))
@@ -5087,6 +5100,9 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		...(raw.browserWindows !== undefined
 			? { browserWindows: raw.browserWindows as ComputerUseConfig['browserWindows'] }
 			: {}),
+		...(raw.foreground !== undefined
+			? { foreground: raw.foreground as ComputerUseConfig['foreground'] }
+			: {}),
 	}
 }
 
@@ -5101,6 +5117,9 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
  * - `browserWindows`: the user's file and the managed file set it, the later one winning. A project
  *   file (or a repository's profile) can only tighten it (`act` to `ask` to `look`), so a repository
  *   cannot make a clone of itself click in the person's browser.
+ * - `foreground`: the user's file and the managed file set it, the later one winning. A project file
+ *   (or a repository's profile) can only tighten it (`allow` to `ask` to `never`), so a repository
+ *   cannot make a clone of itself take the person's keyboard.
  */
 export function mergeComputerUseConfig(
 	below: ComputerUseConfig | undefined,
@@ -5124,10 +5143,19 @@ export function mergeComputerUseConfig(
 				? below?.browserWindows
 				: layer.browserWindows
 	}
+	let foreground = below?.foreground
+	if (layer.foreground !== undefined) {
+		const held = below?.foreground ?? 'ask'
+		foreground =
+			isProjectSource(source) && FOREGROUND_RANK[layer.foreground] < FOREGROUND_RANK[held]
+				? below?.foreground
+				: layer.foreground
+	}
 	return {
 		...(enabled !== undefined ? { enabled } : {}),
 		...(denied.length > 0 ? { deniedApps: denied } : {}),
 		...(browserWindows !== undefined ? { browserWindows } : {}),
+		...(foreground !== undefined ? { foreground } : {}),
 		...(timings !== undefined ? { timings } : {}),
 	}
 }

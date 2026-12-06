@@ -34,8 +34,10 @@ import {
 	LOCKED_TEXT,
 } from './errors.js'
 import {
+	FOREGROUND_NEVER_TEXT,
 	type ForegroundApprover,
 	type ForegroundLadder,
+	type ForegroundPolicy,
 	type LadderTiming,
 	type PauseState,
 	createWindowsForegroundLadder,
@@ -153,6 +155,12 @@ export interface SubprocessComputerUseHostForegroundOptions {
 	readonly resumeOnNewTurn?: boolean
 	/** A ready ladder, instead of the one built for this machine. For tests. */
 	readonly ladder?: ForegroundLadder
+	/**
+	 * `computerUse.foreground`, read at every action. `never` refuses what needs the
+	 * person's real keyboard or mouse (on this host as well as in the ladder); `allow`
+	 * skips the question. Absent means `ask`.
+	 */
+	readonly policy?: () => ForegroundPolicy
 }
 
 export type SubprocessComputerUseHostWindowsOptions = Pick<
@@ -253,6 +261,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				...(this.options.foreground?.timing ? { timing: this.options.foreground.timing } : {}),
 				...(this.options.foreground?.onPause ? { onPause: this.options.foreground.onPause } : {}),
 				...(this.options.foreground?.resumeOnNewTurn ? { resumeOnNewTurn: true } : {}),
+				...(this.options.foreground?.policy ? { policy: this.options.foreground.policy } : {}),
 			})
 		}
 		if (!this.presence && displayServer === 'win32') {
@@ -331,6 +340,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return this.scoped(
 			signal,
 			async () => {
+				// A display action is real input on every platform: under `never` nothing is sent, moved or raised.
+				if (!read && this.neverTakeInput()) {
+					return {
+						type: 'ok',
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: FOREGROUND_NEVER_TEXT,
+					}
+				}
 				if (await this.locked()) {
 					if (read) throw new ComputerUseLockedError()
 					return {
@@ -391,6 +409,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return this.scoped(
 			signal,
 			async () => {
+				// Bringing a window to the front takes the screen.
+				if (this.neverTakeInput())
+					return {
+						ok: false,
+						focusedId: null,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: FOREGROUND_NEVER_TEXT,
+					}
 				if (await this.locked())
 					return {
 						ok: false,
@@ -435,6 +462,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return this.scoped(
 			signal,
 			async () => {
+				// Linux has only real input, so there `never` refuses every window action; elsewhere the
+				// background route runs and the ladder refuses the step that would need the screen.
+				// An explicit foreground request raises the window (macOS) or asks the driver for the screen
+				// directly where no ladder is built, so under `never` it is refused on every platform.
+				if (
+					this.neverTakeInput() &&
+					(this.realInputOnly() ||
+						('delivery_mode' in action && action.delivery_mode === 'foreground'))
+				)
+					return {
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: FOREGROUND_NEVER_TEXT,
+					}
 				if (await this.locked())
 					return {
 						delivery: 'not_delivered',
@@ -630,6 +671,17 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				.catch(() => undefined)
 		}, wait)
 		this.idleTimer.unref?.()
+	}
+
+	/** `computerUse.foreground` is `never` now. */
+	private neverTakeInput(): boolean {
+		return this.options.foreground?.policy?.() === 'never'
+	}
+
+	/** The desktop here has no background input route: every action is the real keyboard or mouse. */
+	private realInputOnly(): boolean {
+		const server = this._capabilities.displayServer
+		return server === 'x11' || server === 'wayland'
 	}
 
 	/** True when the computer is known to be locked; false when it is not or cannot be told. */
