@@ -155,6 +155,13 @@ jobs:
       - name: Stage the installer project
         run: node packages/desktop/scripts/stage-installer.mjs "$RUNNER_TEMP/stage" --updater "$RUNNER_TEMP/updater/namzu-updater.exe"
 
+      # stage-installer.mjs builds the document runtime (CPython 3.12 and the document libraries, from
+      # pinned downloads checked by hash) into extra/runtime/python; this proves the folder that goes
+      # into the installer is complete. The Windows build machine then runs its interpreter (installer-after-pack),
+      # and the install smoke runs the installed copy.
+      - name: The staged project carries the document runtime
+        run: node packages/desktop/scripts/check-packed.mjs --python-runtime "$RUNNER_TEMP/stage/extra/runtime/python" win32
+
       - name: Pack the staged project
         run: tar -czf "$RUNNER_TEMP/stage.tgz" -C "$RUNNER_TEMP/stage" .
 
