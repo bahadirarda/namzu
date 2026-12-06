@@ -25,6 +25,7 @@ import {
 	XIcon,
 } from './icons.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
+import { openProjectSettings } from './project-settings-open.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
@@ -855,6 +856,7 @@ function ProjectHeading({
 			? {
 					onRemove: () => onRemoveProject(project, trigger()),
 					...(onRenameProject ? { onRename: () => onRenameProject(project, trigger()) } : {}),
+					...(!project.missing ? { onSettings: () => openProjectSettings(project.id) } : {}),
 					...(onRestartProject && project.status === 'ready'
 						? { onRestart: () => onRestartProject(project.id) }
 						: {}),

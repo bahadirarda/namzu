@@ -873,7 +873,7 @@ export class Operator {
 		private readonly folderGuard?: FolderTrustGuard,
 		private readonly options: {
 			autoReconnect?: boolean
-			newConversationModel?: () => DesktopSettings['newConversationModel']
+			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
 			projectNames?: ProjectNameStore
 			/**
 			 * Lets renaming a project rename its folder too, for a folder Namzu made. Absent: a
@@ -3116,6 +3116,7 @@ export class Operator {
 			event.kind !== 'connection' &&
 			event.kind !== 'project-request-timeout' &&
 			event.kind !== 'home-notice' &&
+			event.kind !== 'project-settings' &&
 			event.kind !== 'workspace' &&
 			event.kind !== 'terminals' &&
 			event.kind !== 'pal-deleted' &&
@@ -8591,7 +8592,7 @@ export class Operator {
 		if (!context) return undefined
 		const { project, session, engine } = context
 		const status = session ? session.providers : project.providers
-		const fixed = this.options.newConversationModel?.()
+		const fixed = this.options.newConversationModel?.(project.view.id)
 		const fixedSession = engine === 'namzu' && !status ? undefined : session
 		const fixedStatus = fixedSession ? status : project.providers
 		if (
@@ -8640,8 +8641,9 @@ export class Operator {
 	/** A fixed choice can target a provider the new draft has never read before. */
 	async readDraftSettings(ownerId: string): Promise<DraftSettings> {
 		if (this.releasedWhileClosing(ownerId)) return {}
-		const fixed = this.options.newConversationModel?.()
-		const context = fixed && this.startingDraftContext(ownerId)
+		const starting = this.startingDraftContext(ownerId)
+		const fixed = this.options.newConversationModel?.(starting?.project.view.id)
+		const context = fixed && starting
 		if (
 			!fixed ||
 			!context ||

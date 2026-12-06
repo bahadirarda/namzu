@@ -94,6 +94,11 @@ import type {
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
 import type {
+	ProjectInstructionsOutcome,
+	ProjectInstructionsView,
+	ProjectSettings,
+} from './project-settings-protocol.js'
+import type {
 	PlanApprovalCard,
 	QuestionItem,
 	QuestionResponse,
@@ -1036,6 +1041,8 @@ export type DesktopEvent = (
 	| { kind: 'terminals'; terminals: TerminalTabView[] }
 	/** The saved preferences changed; every window follows. */
 	| { kind: 'settings'; settings: DesktopSettings }
+	/** One project's settings changed; the sidebar and the project dialogs follow. */
+	| { kind: 'project-settings'; projectId: string; settings: ProjectSettings }
 	/** The native menu or a shortcut asked for Settings; only the focused window gets it. */
 	| { kind: 'open-settings'; section?: SettingsSection }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
@@ -1403,6 +1410,22 @@ export interface DesktopApi {
 	pickFolder?(): Promise<string | null>
 	/** Which of these folders exist (a folder, not a file), asked with absolute paths only. */
 	existingFolders?(paths: string[]): Promise<string[]>
+	/** What Namzu keeps for one project beyond its folder (icon, brief, models, pinned, paused ...). */
+	projectSettings?(projectId: string): Promise<ProjectSettings>
+	/** Changes some keys; a key set to null is cleared. Answers the new value. */
+	updateProjectSettings?(
+		projectId: string,
+		change: { [K in keyof ProjectSettings]?: ProjectSettings[K] | null },
+	): Promise<ProjectSettings>
+	/** Ids of archived projects (hidden from the sidebar). */
+	archivedProjects?(): Promise<string[]>
+	/** The project's AGENTS.md as the Memory section edits it. */
+	projectInstructions?(projectId: string): Promise<ProjectInstructionsView>
+	saveProjectInstructions?(
+		projectId: string,
+		text: string,
+		revision: string,
+	): Promise<ProjectInstructionsOutcome>
 	/** The installed skills (names and where they live), for a project or the person's own; null where the engine cannot say. */
 	installedSkills?(projectId?: string): Promise<InstalledSkillsView | null>
 	/** Every skill with its state, place, time and use, for the Customize page; null where the engine cannot say. */

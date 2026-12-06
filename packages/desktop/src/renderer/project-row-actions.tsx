@@ -7,6 +7,7 @@ import {
 	MoreHorizontalIcon,
 	PencilIcon,
 	RefreshIcon,
+	SettingsIcon,
 	XIcon,
 } from './icons.js'
 import { Button } from './ui/button.js'
@@ -21,6 +22,8 @@ export interface ProjectRowActions {
 	onArchived?: () => void
 	/** Rename the project; a folder Namzu made is renamed with it, one the person chose keeps its name. */
 	onRename?: () => void
+	/** Open Project settings for this project. */
+	onSettings?: () => void
 	onRestart?: () => void
 	/** Leave Namzu; the caller confirms and performs it. */
 	onRemove: () => void
@@ -37,13 +40,19 @@ function ProjectMenuItems({
 		accepted.current = true
 		action()
 	}
-	const { onOpenFolder, onArchived, onRename, onRestart, onRemove } = actions
+	const { onOpenFolder, onArchived, onRename, onSettings, onRestart, onRemove } = actions
 	return (
 		<>
 			{onRename && (
 				<Menu.Item className="conversation-actions-item" onClick={run(onRename)}>
 					<PencilIcon aria-hidden="true" />
 					<span className="conversation-actions-label">Rename project…</span>
+				</Menu.Item>
+			)}
+			{onSettings && (
+				<Menu.Item className="conversation-actions-item" onClick={run(onSettings)}>
+					<SettingsIcon aria-hidden="true" />
+					<span className="conversation-actions-label">Project settings…</span>
 				</Menu.Item>
 			)}
 			{onOpenFolder && (
@@ -64,7 +73,7 @@ function ProjectMenuItems({
 					<span className="conversation-actions-label">Restart engine</span>
 				</Menu.Item>
 			)}
-			{(onRename || onOpenFolder || onArchived || onRestart) && (
+			{(onRename || onSettings || onOpenFolder || onArchived || onRestart) && (
 				<Menu.Separator className="conversation-actions-separator" />
 			)}
 			<Menu.Item className="conversation-actions-item" data-destructive onClick={run(onRemove)}>
