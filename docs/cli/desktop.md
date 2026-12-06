@@ -343,7 +343,7 @@ file formats are unchanged. A removal is recorded as `update_cache_cleared` with
 The installed app updates itself with `electron-updater` (`src/main/updater.ts`), driven
 by a state machine of `disabled | idle | checking | available | downloading | ready | installing | error`.
 It downloads on its own unless **Download updates automatically** is off in Settings (then a
-found update is `available`: the update button (in the sidebar foot, or in the rail while the sidebar is collapsed) offers **Download**, and nothing is
+found update is `available`: the dot on the Settings gear (in the sidebar foot, or in the rail while the sidebar is collapsed; the gear then opens Settings ▸ Updates) leads to **Download**, and nothing is
 fetched until it is pressed; turning the setting back on takes an offered update at once),
 never installs on quit (`autoInstallOnAppQuit` is off) and never
 downgrades. The first check is 30 seconds after launch and then every four hours; a failed
@@ -511,9 +511,10 @@ silent install on quit, next start is the new version), `swap-locked`, `swap-mis
 full). Each writes how many seconds the stage run, the staged swap and the full install took to
 `smoke.log`; no time is promised anywhere in the app until those are measured on a real run.
 
-When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
-the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
-"Update ready — restart to install"; one polite announcement when it first appears).
+When an update is ready a small accent dot appears on the Settings gear in the foot of the open sidebar (and on
+the gear in the rail while the sidebar is collapsed; the gear's name and tooltip carry "Update ready — restart to
+install", and one polite announcement is made when it first appears). The gear is the only button in the foot; a
+click on it while a dot shows opens Settings ▸ Updates, where the update is installed.
 Clicking it brings the banner back; a found update that was not downloaded opens a dialog with **Download** and **Later**; while installing the dialog reads
 "Installing update / Namzu will restart when installation finishes." with a bar that is
 indeterminate ("Preparing…", then "Installing…") because the installer reports no progress,
@@ -855,7 +856,7 @@ they restart, and the row says so.
 **Where it shows.** Settings ▸ Updates lists the three programs under the app's own row (name,
 `installed → latest`, how it was installed as a muted note, "The update runs in a terminal tab you can watch."
 (the command itself is never shown), and
-**Update**, **Updating…**, **Up to date** or **Check failed**). The download button (in the sidebar foot, or in the rail while the sidebar is collapsed) appears
+**Update**, **Updating…**, **Up to date** or **Check failed**). The dot on the Settings gear (in the sidebar foot, or in the rail while the sidebar is collapsed) appears
 when any program is behind, labelled "Updates available. Open Settings to update" followed by the names of the programs
 that are behind, and opening Settings ▸ Updates; the app's own *ready* state keeps priority over it.
 The engine view of the model popup adds "Update available (0.162.0)" under an engine that is behind
@@ -2719,8 +2720,9 @@ The window is two flat regions divided by one 1px line: the sidebar and the conv
 rounded corner or a shadow, and the frame uses at most two fills (the sidebar side, which includes the
 rail and the menu row, and the conversation). The icon rail is the collapsed sidebar: while the sidebar
 is open the rail is not drawn and its controls are the foot of the sidebar, a row at the bottom with
-Settings (same name, same tooltip with its shortcut) and, when there is something to install, the update
-button with its badge and its announcement. Home is not repeated there, because it leads to the same
+only the Settings gear (same tooltip with its shortcut) and, when there is something to install, a small dot on it
+with the announcement. Plugins is a row under Scheduled in the sidebar's top rows (an icon in the collapsed rail's
+upper stack), not a foot button. Home is not repeated there, because it leads to the same
 screen as the New conversation row; on the Settings and Customize pages, whose own sidebars have no such
 row, the foot also carries Home, so the way back is never lost. While the sidebar is collapsed
 (by the header's panel control, Ctrl/Cmd+B, a narrow window, or the Changes pane at 1280 px and

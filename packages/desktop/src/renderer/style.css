@@ -321,9 +321,6 @@ pre {
 	/* A hairline above the foot; border-box keeps it inside the foot's height. */
 	border-top: 1px solid var(--sidebar-border);
 }
-.sidebar-foot .rail-update-button {
-	margin-inline-start: auto;
-}
 .sidebar-chrome {
 	position: relative;
 	isolation: isolate;

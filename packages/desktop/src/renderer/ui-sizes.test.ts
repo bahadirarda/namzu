@@ -172,7 +172,7 @@ describe('accent fill', () => {
 		expect(hits).toEqual([])
 	})
 
-	it('shows a waiting update as a rail button with a dot, never a filled badge', () => {
+	it('shows a waiting update as a dot on the Settings gear, never a filled badge', () => {
 		const rail = css.filter((d) => d.file === 'navigation-rail.css')
 		const badge = rail.filter((d) => d.selector === '.rail-update-badge')
 		expect(badge.some((d) => /^background/.test(d.prop))).toBe(false)

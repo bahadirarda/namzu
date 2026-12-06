@@ -128,19 +128,20 @@ describe('the foot of the sidebar', () => {
 		expect(foot({ section: 'settings' })).toMatch(/aria-label="Settings"[^>]*aria-current="page"/)
 	})
 
-	it('shows the update button with its name, after Settings, and a place for the announcement', () => {
+	it('shows a waiting update as a dot on the Settings gear, not as a second button, with a place for the announcement', () => {
 		const markup = foot({
 			update: {
 				state: { status: 'ready', version: '2.0.0' },
 				onOpen: () => {},
 				onCheck: () => {},
 			},
+			onOpenUpdates: () => {},
 		})
 		expect(labels(markup)).toEqual([
 			'Main navigation',
-			'Settings',
-			'Update ready. Restart Namzu to install version 2.0.0',
+			'Settings. Update ready. Restart Namzu to install version 2.0.0',
 		])
+		expect(markup).toContain('data-update')
 		expect(markup).toContain('aria-live="polite"')
 	})
 
@@ -148,6 +149,7 @@ describe('the foot of the sidebar', () => {
 		const markup = foot({
 			update: { state: { status: 'idle' }, onOpen: () => {}, onCheck: () => {} },
 		})
-		expect(markup).not.toContain('rail-update-button')
+		expect(markup).not.toContain('data-update')
+		expect(labels(markup)).toEqual(['Main navigation', 'Settings'])
 	})
 })

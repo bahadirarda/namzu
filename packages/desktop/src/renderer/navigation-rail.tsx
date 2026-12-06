@@ -9,7 +9,6 @@ import { openExtensionPage, useExtensionsSnapshot } from './extensions-store.js'
 import {
 	ClockIcon,
 	CustomizeIcon,
-	DownloadIcon,
 	HomeIcon,
 	SearchIcon,
 	SettingsIcon,
@@ -74,14 +73,6 @@ export function NavigationRail({
 			<div className="rail-spacer" />
 			{/* The collapsed rail is one button wide: everything above the foot's line stacks in one column. */}
 			<div className="rail-stack">
-				{(update || (engines && onOpenUpdates)) && (
-					<UpdateRailButton
-						state={update?.state ?? { status: 'disabled' }}
-						onOpen={update?.onOpen ?? (() => {})}
-						engines={engines?.state}
-						onOpenEngines={onOpenUpdates}
-					/>
-				)}
 				<ExtensionsRailButton />
 				{onScheduled && (
 					<ScheduledRailButton active={section === 'scheduled'} onClick={onScheduled} />
@@ -98,15 +89,14 @@ export function NavigationRail({
 				)}
 			</div>
 			<div className="rail-foot">
-				<RailButton
-					control="settings"
-					label="Settings"
-					tooltip={settingsTooltip(shortcuts)}
+				<SettingsRailButton
 					active={section === 'settings'}
-					onClick={onSettings}
-				>
-					<SettingsIcon />
-				</RailButton>
+					shortcuts={shortcuts}
+					onSettings={onSettings}
+					update={update}
+					engines={engines?.state}
+					onOpenUpdates={onOpenUpdates}
+				/>
 			</div>
 		</nav>
 	)
@@ -270,50 +260,45 @@ export function SidebarFoot({
 					<CustomizeIcon />
 				</RailButton>
 			)}
-			<RailButton
-				control="settings"
-				label="Settings"
-				tooltip={settingsTooltip(shortcuts)}
+			<SettingsRailButton
 				side="top"
 				active={section === 'settings'}
-				onClick={onSettings}
-			>
-				<SettingsIcon />
-			</RailButton>
-			{(update || (engines && onOpenUpdates)) && (
-				<UpdateRailButton
-					state={update?.state ?? { status: 'disabled' }}
-					onOpen={update?.onOpen ?? (() => {})}
-					engines={engines?.state}
-					onOpenEngines={onOpenUpdates}
-					side="top"
-				/>
-			)}
+				shortcuts={shortcuts}
+				onSettings={onSettings}
+				update={update}
+				engines={engines?.state}
+				onOpenUpdates={onOpenUpdates}
+			/>
 		</nav>
 	)
 }
 
 /**
- * A real button directly above Settings for an installable update, announced once when it appears. The app's
- * own update comes first (it is a restart); programs that are behind show the same button otherwise.
+ * The Settings gear, the only button in the foot. A waiting update shows as a small accent dot on the gear
+ * (the app's own update first, then programs that are behind) and the gear then opens Settings ▸ Updates,
+ * where the update is installed. The name and tooltip say so, and a polite live region announces it once.
  */
-function UpdateRailButton({
-	state,
-	onOpen,
-	engines,
-	onOpenEngines,
+function SettingsRailButton({
 	side = 'right',
+	active,
+	shortcuts,
+	onSettings,
+	update,
+	engines,
+	onOpenUpdates,
 }: {
-	state: UpdateState
-	onOpen: () => void
-	engines?: EngineUpdatesState
-	onOpenEngines?: () => void
 	side?: 'right' | 'top'
+	active: boolean
+	shortcuts?: CommandShortcuts
+	onSettings: () => void
+	update?: { state: UpdateState; onOpen: () => void; onCheck: () => void }
+	engines?: EngineUpdatesState
+	onOpenUpdates?: () => void
 }) {
+	const state: UpdateState = update?.state ?? { status: 'disabled' }
 	const appBadge = updateBadge(state)
-	const programBadge = onOpenEngines ? engineBadge(engines) : ({ visible: false } as const)
+	const programBadge = onOpenUpdates ? engineBadge(engines) : ({ visible: false } as const)
 	const badge = appBadge.visible ? appBadge : programBadge
-	const click = appBadge.visible ? onOpen : onOpenEngines
 	const previous = useRef<UpdateState>(state)
 	const previousEngines = useRef<EngineUpdatesState | undefined>(engines)
 	const [announcement, setAnnouncement] = useState('')
@@ -325,32 +310,32 @@ function UpdateRailButton({
 		previous.current = state
 		previousEngines.current = engines
 	}, [state, engines])
+	const hasUpdate = badge.visible && onOpenUpdates !== undefined
 	return (
 		<>
 			<output className="sr-only" aria-live="polite">
 				{announcement}
 			</output>
-			{badge.visible && (
-				<Tooltip>
-					<TooltipTrigger
-						render={
-							<Button
-								variant="ghost-muted"
-								size="icon"
-								className="rail-button rail-update-button"
-								data-frame-control="update"
-								aria-label={badge.label}
-								onClick={click}
-							/>
-						}
-					>
-						<span className="rail-update-badge" aria-hidden="true">
-							<DownloadIcon />
-						</span>
-					</TooltipTrigger>
-					<TooltipPopup side={side}>{badge.tooltip}</TooltipPopup>
-				</Tooltip>
-			)}
+			<RailButton
+				control="settings"
+				label={badge.visible ? `Settings. ${badge.label}` : 'Settings'}
+				tooltip={
+					badge.visible
+						? `${settingsTooltip(shortcuts)} · ${badge.tooltip}`
+						: settingsTooltip(shortcuts)
+				}
+				side={side}
+				active={active}
+				onClick={hasUpdate ? onOpenUpdates : onSettings}
+			>
+				<span
+					className="rail-update-badge"
+					data-update={badge.visible || undefined}
+					aria-hidden="true"
+				>
+					<SettingsIcon />
+				</span>
+			</RailButton>
 		</>
 	)
 }
