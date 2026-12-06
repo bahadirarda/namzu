@@ -419,16 +419,15 @@ describe('the rail badge for programs that are behind', () => {
 				}),
 			),
 		)
-	it('is a labelled button directly above Settings when a program is behind', () => {
+	it('is a dot on the Settings gear, named in its label, when a program is behind', () => {
 		const markup = rail(controls(state(codex)), { status: 'idle' })
-		const badge = markup.indexOf(
-			'aria-label="Updates available for Codex CLI. Open Settings to update."',
+		expect(markup).toContain(
+			'aria-label="Settings. Updates available for Codex CLI. Open Settings to update."',
 		)
-		expect(badge).toBeGreaterThan(-1)
-		expect(badge).toBeLessThan(markup.indexOf('aria-label="Settings"'))
+		expect(markup).toContain('data-update="true"')
 	})
 	it('shows without an app updater at all', () => {
-		expect(rail(controls(state(codex)))).toContain('rail-update-button')
+		expect(rail(controls(state(codex)))).toContain('data-update')
 	})
 	it('lets the app’s own restart keep priority', () => {
 		const markup = rail(controls(state(codex)), { status: 'ready', version: '0.2.0' })
@@ -436,13 +435,9 @@ describe('the rail badge for programs that are behind', () => {
 		expect(markup).not.toContain('Open Settings to update')
 	})
 	it('is absent when nothing is behind or there is nowhere to open', () => {
-		expect(rail(controls(state(second, namzu)), { status: 'idle' })).not.toContain(
-			'rail-update-button',
-		)
-		expect(rail(controls(state(codex)), { status: 'idle' }, false)).not.toContain(
-			'rail-update-button',
-		)
-		expect(rail(undefined, { status: 'idle' })).not.toContain('rail-update-button')
+		expect(rail(controls(state(second, namzu)), { status: 'idle' })).not.toContain('data-update')
+		expect(rail(controls(state(codex)), { status: 'idle' }, false)).not.toContain('data-update')
+		expect(rail(undefined, { status: 'idle' })).not.toContain('data-update')
 	})
 })
 

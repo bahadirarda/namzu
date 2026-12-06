@@ -18,19 +18,27 @@ const rail = (state?: UpdateState) =>
 const labels = (markup: string) =>
 	[...markup.matchAll(/<button\b[^>]*>/g)].map((m) => /aria-label="([^"]*)"/.exec(m[0])?.[1])
 
-describe('the rail update badge', () => {
-	it('is a labelled button directly above Settings, the last item, only when an update is ready', () => {
-		const markup = rail({ status: 'ready', version: '0.2.0' })
-		const badge = markup.indexOf(
-			'aria-label="Update ready. Restart Namzu to install version 0.2.0"',
-		)
-		expect(badge).toBeGreaterThan(-1)
-		expect(labels(markup).slice(-2)).toEqual([
-			'Update ready. Restart Namzu to install version 0.2.0',
-			'Settings',
+const ready: UpdateState = { status: 'ready', version: '0.2.0' }
+const railWith = (state?: UpdateState) =>
+	renderToStaticMarkup(
+		createElement(NavigationRail, {
+			section: 'home',
+			onHome: () => {},
+			onSettings: () => {},
+			onOpenUpdates: () => {},
+			update: state ? { state, onOpen: () => {}, onCheck: () => {} } : undefined,
+		}),
+	)
+
+describe('the update dot on the Settings gear', () => {
+	it('is a dot on the gear, not a button of its own, only when an update is ready', () => {
+		const markup = railWith(ready)
+		expect(labels(markup)).toEqual([
+			'New conversation',
+			'Settings. Update ready. Restart Namzu to install version 0.2.0',
 		])
-		expect(markup).toContain('rail-update-button')
-		expect(markup).toContain('aria-hidden="true"')
+		expect(markup).toContain('data-update="true"')
+		expect(markup).not.toContain('rail-update-button')
 	})
 
 	it('is absent otherwise, and absent without an updater', () => {
@@ -41,16 +49,14 @@ describe('the rail update badge', () => {
 			{ status: 'downloading', percent: 5, bytesPerSecond: 1 },
 			{ status: 'installing', version: '0.2.0', phase: 'preparing' },
 		] as UpdateState[])
-			expect(rail(state)).not.toContain('rail-update-button')
-		expect(rail()).not.toContain('rail-update-button')
-		expect(rail()).not.toContain('<output')
+			expect(railWith(state)).not.toContain('data-update')
+		expect(rail()).not.toContain('data-update')
 	})
 
 	it('has no profile control, and Settings is last with or without an update', () => {
-		for (const markup of [rail(), rail({ status: 'ready', version: '0.2.0' })]) {
+		for (const markup of [rail(), railWith(ready)]) {
 			expect(markup).not.toContain('Profile')
-			expect(markup).not.toContain('rail-profile')
-			expect(labels(markup).at(-1)).toBe('Settings')
+			expect(labels(markup).at(-1)).toMatch(/^Settings/)
 		}
 		expect(labels(rail())).toEqual(['New conversation', 'Settings'])
 	})
@@ -61,16 +67,17 @@ describe('the rail update badge', () => {
 })
 
 describe('the collapsed rail', () => {
-	it('keeps one button in the foot and stacks the rest above its line, one per row', () => {
-		const markup = rail({ status: 'ready', version: '0.2.0' })
+	it('keeps only the Settings gear in the foot, with the update as a dot on it', () => {
+		const markup = railWith(ready)
 		const foot = markup.slice(markup.indexOf('class="rail-foot"'))
 		expect(foot.match(/<button\b/g)?.length).toBe(1)
-		expect(foot).toContain('aria-label="Settings"')
+		expect(foot).toContain('aria-label="Settings. Update ready.')
+		expect(foot).toContain('data-update')
 		const stack = markup.slice(
 			markup.indexOf('class="rail-stack"'),
 			markup.indexOf('class="rail-foot"'),
 		)
-		expect(stack).toContain('rail-update-button')
+		expect(stack).not.toContain('Update')
 	})
 
 	it('lays the stack out as a column of foot-sized buttons', async () => {

@@ -324,7 +324,7 @@ const termScreen = (w) =>
 		return id ? (window.__namzuTerminals?.text(id) ?? "") : "";
 	});
 const row = (w, id) => w.page.locator(`#setting-engine-${id}`);
-const railBadge = (w) => w.page.getByRole("button", { name: /^Updates available for .*\. Open Settings to update\.$/ });
+const railBadge = (w) => w.page.getByRole("button", { name: /^Settings\. Updates available for .*\. Open Settings to update\.$/ });
 const openUpdates = async (w) => {
 	// Settings is a dialog over the app: when it is already open there is no Settings button to press.
 	if ((await w.page.getByRole("navigation", { name: "Settings sections" }).count()) === 0)
@@ -368,7 +368,7 @@ updateFlow(
 		w.registry.status = 200;
 		await w.page.getByRole("button", { name: /^Check (for updates|the programs)$/ }).click();
 		await expect(railBadge(w)).toHaveAccessibleName(
-			"Updates available for Codex CLI and Claude Code. Open Settings to update.",
+			"Settings. Updates available for Codex CLI and Claude Code. Open Settings to update.",
 			{ timeout: T },
 		);
 		// The launch toast names each new version once, with an action that opens Settings ▸ Updates.

@@ -178,24 +178,26 @@ test("an update shows in the foot and, collapsed, in the rail, with the same nam
 		await openProject(w);
 		await size(w, 1280, 820);
 		await open(w);
-		const label = "Update ready. Restart Namzu to install version 9.9.9";
+		const label = "Settings. Update ready. Restart Namzu to install version 9.9.9";
 		const foot = w.page.locator(".sidebar-foot");
-		await expect(foot.getByRole("button", { name: /^Update/ })).toHaveCount(0);
+		await expect(foot.locator("[data-update]")).toHaveCount(0);
 		await sendUpdate(w, { status: "ready", version: "9.9.9" });
 		await expect(foot.getByRole("button", { name: label })).toBeVisible({ timeout: T });
 		await expect(foot.locator("output")).toHaveText("Update downloaded. Restart Namzu to install version 9.9.9.");
-		// Settings first, the update at the far end, one row.
+		// The gear is the only button in the foot; the update is a dot on it.
 		const order = await foot.evaluate((el) => [...el.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")));
-		assert.deepEqual(order.slice(-2), ["Settings", label], "the update sits after Settings in the foot");
+		assert.deepEqual(order, [label], "the foot holds only the Settings gear");
+		await expect(foot.locator("[data-update]")).toHaveCount(1);
 		await foot.getByRole("button", { name: label }).hover();
-		await expect(w.page.getByText("Update ready — restart to install", { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.getByText(/Update ready — restart to install/)).toBeVisible({ timeout: T });
 		await toggle(w).click();
 		await collapsed(w);
 		const rail = w.page.getByRole("navigation", { name: "Main navigation" });
 		await expect(rail.getByRole("button", { name: label })).toBeVisible({ timeout: T });
-		assert.equal(await w.page.getByRole("button", { name: label }).count(), 1, "one update button in the tree, never two");
+		assert.equal(await w.page.getByRole("button", { name: label }).count(), 1, "one gear in the tree, never two");
 		await sendUpdate(w, { status: "idle" });
 		await expect(rail.getByRole("button", { name: label })).toHaveCount(0, { timeout: T });
+		await expect(rail.getByRole("button", { name: "Settings" })).toBeVisible({ timeout: T });
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
