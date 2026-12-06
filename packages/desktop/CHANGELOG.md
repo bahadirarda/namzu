@@ -1,5 +1,27 @@
 # @namzu/desktop
 
+## 0.8.37
+
+### Patch Changes
+
+- 713e272: On Windows, when there is no usable Claude Code or Codex sign-in in your Windows account, Namzu now also looks in the WSL distributions that are already running and uses the sign-in it finds there, in place; a stopped distribution is never started, and a credential is never copied out of WSL. The provider list gains two optional fields, `fromWsl` (the distribution in use) and `wslStopped` (stopped distributions that may hold a sign-in); nothing existing changes. In Desktop, a conversation on Namzu's own provider never shows terminal sign-in advice any more. The card for an expired Claude sign-in has Sign in to Claude (opens the browser, takes the pasted code, then tries the failed reply again), Use another model, and a Retry that says "Still signed out" when nothing changed. Settings, under Models, says when a sign-in comes from WSL.
+- 01a63fa: Updating a separately installed command line from Settings no longer asks you to open a trusted folder first. The update runs in the background and the row shows its progress and result; where a terminal is needed it starts in Namzu's own folder.
+- 4fbb8b9: A file the agent made now shows Open and Save a copy on its card without hovering, and keeps them on touch screens. Made files can also be shown in their folder, and the Files pane header has a Save a copy button.
+- 78938cd: Namzu Desktop no longer shows a terminal command to use the app. A held or unconfirmed scheduled task has Review and confirm, which shows what the task will run and confirms it; a signed-out outside engine has a Sign in button that opens its own sign-in in a terminal tab; New task, templates and Edit start a conversation with Namzu; an update Namzu cannot run says to update the program the way it was installed. The desktop host gains `namzu/schedule/confirm/review` and `namzu/schedule/confirm` (group `scheduleConfirm`), additive; the schedule job file may now record `desktop` as the surface that confirmed it. Messages the schedule actions return to Desktop no longer carry terminal commands. Nothing existing is removed.
+- acc5e1f: The Scheduled tasks page in Namzu Desktop no longer shows a terminal command; a switch "Also run tasks when Namzu is closed" installs or removes the optional schedule service. The desktop host gains the method `namzu/schedule/service/set` (`{ enabled: boolean }`), an additive surface; nothing existing changes.
+- e3a4789: Changes now lists staged and untracked files in a folder with no commit yet instead of loading forever, a new PDF or other untracked binary file shows as new (U) rather than modified, the Files breadcrumb starts with the real folder name after a project is renamed, and the model choice on Customize your Pal no longer opens blank.
+- 0fa03de: Settings changes show at once and a new project opens at once: its row and home appear while the folder's git setup and the project's engine start behind them.
+- c3de3c5: A second launch while Namzu is stuck no longer does nothing: it is logged, and after a few seconds without an answer a dialog offers to end the old Namzu and start. A missing update feed file now reads "Couldn't reach the update feed. Try again later." instead of "Up to date".
+- 72fb291: Error and notice cards in Namzu Desktop lay out properly: actions sit at the top right beside the title, the command to run is a block of its own with Copy inside it, and narrow windows stack the actions under the title.
+- 5608ef4: A normal multi-step turn now shows its checklist: the plan card appears at the top of the turn even without plan mode or delegated work.
+- 7bae2ad: A reply no longer ends because a provider was briefly unavailable or a conversation file was held by another program. The Desktop engine host waits out a paused network, server or rate-limit failure and resumes the same reply (up to four times, in view of the person), the session log waits out a short hold on append before failing the record, and a failed reply's Try again and Details are icons with a tooltip that says why an action is unavailable. Nothing to change on upgrade.
+- dbc3767: A message that failed before its reply started is now shown as not sent. The host tells Desktop when a prompt never reached its conversation, and Desktop draws the message muted with a "Not sent" mark and a Send again button, puts its text back in an empty message box, and no longer says "Your message is saved" or offers Try again when nothing was saved. Nothing to change on upgrade.
+- Updated dependencies [5608ef4]
+- Updated dependencies [9b44fed]
+- Updated dependencies [7bae2ad]
+- Updated dependencies [dbc3767]
+  - @namzu/sdk@78.3.0
+
 ## 0.8.36
 
 ### Patch Changes
