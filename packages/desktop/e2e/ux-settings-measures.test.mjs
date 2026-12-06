@@ -3,7 +3,7 @@
 //   1px edge, over a scrim of 52 percent black; its title band is 44 high with a hairline under it, the title 16
 //   from the left, a 28 square close button 8 from the top and right edges. The section list on the left is 211
 //   wide (never under 168, 56 once the dialog is under 520 wide and the names are left to the screen reader),
-//   with a 28 high search box 16 from its top and sides (radius 8), rows 32 high 2 apart in groups 24 apart, the
+//   with a 28 high search box centred in the title band (radius 8), rows 32 high 2 apart in groups 24 apart, the
 //   open one marked and filled. The section on the right starts at the list's edge; its column is 768 wide (less
 //   in a narrow dialog), 16 from the list and 16 under the title band, with the section title block first.
 //   In the column: a group heading is 15/22 at weight 600 with 40 above and 16 under; a row is padded 12 above and
@@ -99,7 +99,7 @@ const FRAME = () => {
 	const title = q(".settings-dialog-title");
 	const heading = title.querySelector("h2");
 	const nav = q(".settings-dialog-nav");
-	const search = q(".settings-nav-search");
+	const search = q(".settings-title-search-field");
 	const buttons = [...document.querySelectorAll(".settings-sidebar-navigation button")];
 	const current = buttons.filter((b) => b.getAttribute("aria-current") === "page");
 	return {
@@ -164,9 +164,10 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 			near(m.nav.bottom, m.dialog.bottom - 1, label("the list runs to the dialog's bottom"));
 			near(m.search.h, 28, label("the search field height"));
 			assert.equal(m.search.radius, "8px", label("the search field radius"));
-			near(m.search.x - m.nav.x, 16, label("the search field is 16 from the list's left"));
-			near(m.search.y - m.nav.y, 16, label("the search field is 16 under the list's top"));
-			near(m.nav.right - m.search.right, 16, label("the search field is 16 from the list's right"));
+			// The field is in the title band, centred on the dialog, 360 to 400 wide at this size.
+			near((m.search.x + m.search.right) / 2, (m.dialog.x + m.dialog.right) / 2, label("the search field is centred on the dialog"));
+			assert.ok(m.search.w >= 360 && m.search.w <= 400, label(`the search field is ${m.search.w} wide`));
+			assert.ok(m.search.y >= m.title.y && m.search.bottom <= m.title.bottom, label("the search field is inside the title band"));
 			const names = m.buttons.map((b) => b.name);
 			for (const name of ["Models", "General", "Appearance", "Notifications", "Updates", "About"]) assert.ok(names.includes(name), label(`${name} is a section`));
 			assert.ok(names.indexOf("Models") < names.indexOf("General") && names.indexOf("General") < names.indexOf("Updates") && names.indexOf("Updates") < names.indexOf("About"), label(`the sections keep their order (${names.join(", ")})`));
@@ -175,7 +176,7 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 			let between = 0;
 			m.buttons.forEach((b, i) => {
 				near(b.h, 32, label(`${b.name}: a section row's height`));
-				near(b.w, m.search.w, label(`${b.name}: a section row is as wide as the search field`));
+				near(b.w, m.nav.w - 32, label(`${b.name}: a section row is as wide as the list less its padding`));
 				near(b.x - m.nav.x, 16, label(`${b.name}: a section row is 16 from the list's left`));
 				assert.equal(b.radius, "8px", label(`${b.name}: a section row's corner`));
 				if (i === 0) return;
