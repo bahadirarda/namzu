@@ -6,8 +6,16 @@
 	height: 100%;
 	background: var(--background);
 }
+/* Wider: the panel lies over the conversation's right side instead of taking a fixed column. */
 .subagent-pane[data-expanded] {
-	min-width: min(42rem, 60vw);
+	position: fixed;
+	inset-block: var(--frame-header-height, 3rem) 0;
+	inset-inline-end: 0;
+	z-index: 30;
+	width: min(46rem, calc(100vw - 18rem));
+	height: auto;
+	border-inline-start: 1px solid var(--border);
+	box-shadow: -8px 0 24px rgb(0 0 0 / 0.18);
 }
 .subagent-pane-header {
 	display: flex;

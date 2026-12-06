@@ -126,6 +126,20 @@ export function SubagentPane({
 	)
 }
 
+/**
+ * The task is the bubble at the top, so the transcript's own copy of it is emptied (an empty message
+ * is not drawn) while it stays in the list, because the agent's steps hang on it.
+ */
+function withoutTaskText(page: AgentTranscriptPage, offset: number) {
+	const [head, ...rest] = page.messages
+	return offset === 0 &&
+		page.task &&
+		head?.role === 'user' &&
+		page.task.startsWith(head.text.slice(0, 200))
+		? [{ ...head, text: '' }, ...rest]
+		: page.messages
+}
+
 /** What the panel draws from what was read; no reading and no timers, so it can be drawn on its own. */
 export function SubagentPaneView({
 	title,
@@ -261,7 +275,7 @@ export function SubagentPaneView({
 				{[...pages].map(([offset, page]) => (
 					<Transcript
 						key={offset}
-						thread={restoreHistoryWork(emptyThread(), page.messages, page.work)}
+						thread={restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)}
 						dateSeparators={false}
 					/>
 				))}

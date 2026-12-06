@@ -1355,6 +1355,14 @@ export function App({
 		}
 		return rows
 	}, [backgroundAgents])
+	const workingNow = agentEngine === sessionId ? workingAgents(backgroundAgents) : []
+	const subagentChip =
+		workingNow.length > 0 ? (
+			<SubagentChip
+				agents={workingNow}
+				open={(child, label) => setAgentPane({ owner: sessionId, child, label })}
+			/>
+		) : undefined
 	const sendToAgent = useMemo(
 		() =>
 			agentPane && agentMessaging === sessionId && agentPane.owner === sessionId && api.sendAgent
@@ -9665,12 +9673,6 @@ export function App({
 									<ArrowDown aria-hidden="true" />
 								</Button>
 							)}
-							{agentEngine === sessionId && (
-								<SubagentChip
-									agents={workingAgents(backgroundAgents)}
-									open={(child, label) => setAgentPane({ owner: sessionId, child, label })}
-								/>
-							)}
 							<Composer
 								slashHandlers={slashHandlers}
 								loadProjectFiles={
@@ -9879,21 +9881,26 @@ export function App({
 										: undefined
 								}
 								topSlot={
-									recording.review ? (
-										<RecordingReview
-											view={recording.review}
-											onEdit={(change) => void act(() => recording.edit(change))}
-											onDiscard={() => void act(recording.discard)}
-											onSend={async (note) => {
-												const sent = await recording.send(draftOwner, note)
-												const { text, references } = readReferenceDraft(
-													draftsRef.current[draftOwner] ?? '',
-												)
-												const next = text.trim() ? `${text}\n\n${sent.text}` : sent.text
-												changeDraft(draftOwner, formatReferenceDraft(next, references))
-												await attached.reload(draftOwner)
-											}}
-										/>
+									subagentChip || recording.review ? (
+										<>
+											{subagentChip}
+											{recording.review ? (
+												<RecordingReview
+													view={recording.review}
+													onEdit={(change) => void act(() => recording.edit(change))}
+													onDiscard={() => void act(recording.discard)}
+													onSend={async (note) => {
+														const sent = await recording.send(draftOwner, note)
+														const { text, references } = readReferenceDraft(
+															draftsRef.current[draftOwner] ?? '',
+														)
+														const next = text.trim() ? `${text}\n\n${sent.text}` : sent.text
+														changeDraft(draftOwner, formatReferenceDraft(next, references))
+														await attached.reload(draftOwner)
+													}}
+												/>
+											) : undefined}
+										</>
 									) : undefined
 								}
 								attachments={attached.files}
@@ -10015,6 +10022,7 @@ export function App({
 									read={readDelegation}
 									send={sendToAgent}
 									close={() => setAgentPane(undefined)}
+									back={() => setAgentPane(undefined)}
 									expanded={agentPaneWide}
 									onToggleExpanded={() => setAgentPaneWide((wide) => !wide)}
 									choices={agentChoices}

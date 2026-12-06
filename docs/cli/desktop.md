@@ -15,11 +15,15 @@ import CLI code or create a second agent execution loop.
 
 ## Delegated work
 
-A delegation row shows the child's latest activity while the parent waits.
-**Open transcript** opens the child's read-only transcript in the right pane.
-The transcript can also be opened after restarting Desktop. **Stop** cancels
-the selected child and leaves the parent's reply running. These controls
-require an engine that advertises the three delegated-work methods.
+A subagent the conversation starts is one row: **Running subagent <name>**, then **Ran subagent <name>** (or **Failed to run subagent <name>**, or **Stopped**), with the task's short name. The conversation writing to one of its subagents is a row too: **Messaging agent**, **Messaged agent**, **Failed to message agent**. Clicking a subagent row opens that agent in the right panel; **Stop** on the row cancels it and leaves the parent's reply running.
+
+Above the message box a chip says **1 subagent working** or **N subagents working**. With one agent it opens that agent; with several it opens a small list.
+
+The panel (`SubagentPane`, `packages/desktop/src/renderer/subagent-pane.tsx`) has a header (back, the agent's name, wider, close) and shows, top to bottom: what the agent was asked as a message bubble, a **Model** line, its steps and reply drawn like the main conversation's, and a card with `N tool calls · 41.2K tokens · 11s` that counts up while the agent works and stops when it ends. With several agents the name in the header opens a menu to switch between them. While the agent works, a message box (**Message this agent**) sits under it; a message is queued into the running agent and shows as a bubble marked **Queued** until the agent's own transcript has it. When the agent has finished, the box is gone and only the totals remain; if the conversation writes to it again and it starts again, the box returns. The box is also absent for an agent you stopped, for one saved from an earlier launch, and on an engine that does not offer `namzu/agents/send`: the panel is then read-only. A message to an agent that would start again cannot ask you to approve calls, so such calls are declined and the agent is told so.
+
+The panel can be opened again after restarting Desktop. It reads the agent every second while it works and every three seconds after, because the conversation may wake it. The small message box is `CompactComposer` (`compact-composer.tsx`), shared with the temporary side chat.
+
+Wire: `namzu/agents/list` rows carry `title`, `model`, `tokens`, `toolCalls`, `startedAt` and `stoppedBy`; `namzu/agents/read` adds `task` (the first message, up to 16000 characters, first page only), `model`, `status`, `startedAt`, `completedAt`, `stoppedBy`, `stats` and `replayed`; `namzu/agents/send` `{ sessionId, childSessionId, message }` (1 to 16000 characters) answers `{ accepted, kind: 'queued' | 'started' }` or refuses with the engine's own sentence. `send` is the optional group `agentMessage`, apart from `agents`, so an older engine still opens the panel.
 
 ## The plan card
 

@@ -1,0 +1,117 @@
+// What the person sees when Namzu starts a subagent, in the real app: the row in the conversation, the
+// "working" chip above the message box, the panel with what the agent was asked, its steps and its totals,
+// writing to it while it works, and the panel after it finished (no message box any more).
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/subagent-panel.test.mjs
+// Pictures go to $SUBAGENT_SHOTS when set.
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { createWorld, dispose, expect, launch, openProject, send } from './harness.mjs'
+
+const SHOTS = process.env.SUBAGENT_SHOTS
+
+async function shot(world, name) {
+	if (!SHOTS) return
+	mkdirSync(SHOTS, { recursive: true })
+	await world.page.screenshot({ path: join(SHOTS, `${name}.png`) })
+}
+
+/** Nothing sticks out sideways, the panel is inside the window and its parts are whole. */
+async function audit(world, label) {
+	const bad = await world.page.evaluate(() => {
+		const found = []
+		const pane = document.querySelector('.subagent-pane')
+		if (!pane) return ['the panel is not open']
+		const box = pane.getBoundingClientRect()
+		if (box.width < 240) found.push(`the panel is only ${Math.round(box.width)} wide`)
+		if (box.left < 0 || box.right > window.innerWidth + 0.5) found.push('the panel leaves the window')
+		for (const part of pane.querySelectorAll('header, footer, .compact-composer, .subagent-pane-task')) {
+			const r = part.getBoundingClientRect()
+			if (r.right > box.right + 0.5 || r.left < box.left - 0.5) found.push(`${part.className || part.tagName} sticks out`)
+		}
+		if (pane.scrollWidth > pane.clientWidth + 1) found.push('the panel scrolls sideways')
+		if (document.documentElement.scrollWidth > window.innerWidth + 1) found.push('the window scrolls sideways')
+		return found
+	})
+	assert.deepEqual(bad, [], `${label}: layout audit`)
+}
+
+test('a subagent shows as a row and a chip, opens in a panel, takes a message while it works and ends with totals', { timeout: 240_000 }, async () => {
+	const world = await createWorld({
+		answerHistory: 'subagent fixture',
+		env: { NAMZU_NETWORK: 'off' },
+		files: { 'fixture.txt': 'Fixture text' },
+		rules: [
+			{
+				match: /^Summarise the folder/,
+				steps: [
+					{
+						tool: 'Agent',
+						args: {
+							description: 'Summarise the working folder',
+							prompt: 'Count the files in the folder and report.',
+							subagent_type: 'explore',
+							run_in_background: true,
+						},
+					},
+					{ text: 'A subagent is counting the files.' },
+				],
+			},
+			{
+				match: /^Count the files in the folder/,
+				steps: [
+					{ tool: 'read', args: { path: 'fixture.txt' } },
+					{ hold: 'next-tool', tool: 'glob', args: { pattern: '*.txt' } },
+					{ hold: 'child-reply', text: 'The folder holds one file.' },
+				],
+			},
+			{ match: /also check the subfolders/, steps: [{ text: 'Checked the subfolders too: none.' }] },
+		],
+	})
+	try {
+		await launch(world)
+		await openProject(world)
+		await send(world, 'Summarise the folder')
+		const chip = world.page.getByRole('button', { name: '1 subagent working' })
+		await expect(chip).toBeVisible()
+		await shot(world, '1-row-and-chip')
+		await chip.click()
+		const pane = world.page.getByRole('region', { name: 'Subagent' })
+		await expect(pane.getByText('Count the files in the folder and report.')).toBeVisible()
+		await expect(pane.getByText('Model', { exact: true })).toBeVisible()
+		const box = pane.getByRole('textbox', { name: 'Message this agent' })
+		await expect(box).toBeVisible()
+		await audit(world, 'working')
+		await shot(world, '2-panel-working')
+		await box.fill('Please also check the subfolders')
+		await box.press('Enter')
+		await expect(pane.getByText('Please also check the subfolders').first()).toBeVisible()
+		await shot(world, '3-message-sent')
+		world.model.release('next-tool')
+		world.model.release('child-reply')
+		await expect(pane.getByText('Checked the subfolders too: none.')).toBeVisible()
+		await expect(pane.getByText(/tool calls? · .* tokens · \d+s/)).toBeVisible()
+		await expect(pane.getByRole('textbox', { name: 'Message this agent' })).toHaveCount(0)
+		await expect(world.page.getByRole('button', { name: /subagents? working/ })).toHaveCount(0)
+		await expect(world.page.getByText('A subagent is counting the files.').first()).toBeVisible()
+		// The row sits inside the turn's step group, which opens with a click.
+		const steps = world.page.locator('.activity-trigger').first()
+		if ((await steps.getAttribute('aria-expanded')) === 'false') await steps.click()
+		await expect(world.page.getByRole('button', { name: /Ran subagent Summarise the working folder/ })).toBeVisible()
+		// The agent's own steps are in the panel, grouped as in the conversation.
+		const childSteps = pane.locator('.activity-trigger').first()
+		await expect(childSteps).toBeVisible()
+		if ((await childSteps.getAttribute('aria-expanded')) === 'false') await childSteps.click()
+		await expect(pane.getByText('Listed *.txt · 1 file', { exact: true })).toBeVisible()
+		await audit(world, 'finished')
+		await shot(world, '4-panel-finished')
+		await pane.getByRole('button', { name: 'Make wider' }).click()
+		await audit(world, 'wider')
+		await shot(world, '5-panel-wider')
+		await pane.getByRole('button', { name: 'Close' }).click()
+		await expect(world.page.locator('.subagent-pane')).toHaveCount(0)
+	} finally {
+		await dispose(world)
+	}
+})

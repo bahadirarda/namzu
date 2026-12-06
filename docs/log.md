@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md#delegated-work): a subagent has rows (Running, Ran, Failed to run subagent; Messaging and Messaged agent), a "N subagents working" chip above the message box and a right panel with its task, model, steps, totals and a message box while it works; `namzu/agents/send` is new and the list and read answers carry more fields. `.changeset/subagent-panel.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.
