@@ -6725,3 +6725,19 @@ A file that is not a picture and not plain short text is kept in memory and, whe
 ### A failed reply's row
 
 Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Copy, Try again and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.
+
+## The picture viewer and the window's own buttons
+
+The picture viewer sizes its picture from the window: it keeps clear of the header band (36 px,
+where the window's own buttons are) above, the pager below and a margin at the sides, so a tall
+picture ends above "1 of N" and a wide one inside the sides, at any window size. The close button
+sits in the header band, left of the window's own buttons (`--frame-controls-inset`, from the
+title bar overlay's geometry). The settings dialog keeps at least the header band's height free
+above it for the same reason.
+
+On Windows and Linux the window's own buttons are drawn by the system above the page, so a scrim
+would leave them bright. The renderer counts the scrims in the page (`window-scrim.ts`: the
+dialog, settings, palette, update, Pal and viewer scrims), combines their strengths and reports it
+with `setWindowScrim(strength)` when it changes; main dims the overlay's fill and symbol colours by
+it (`windowCaptionColors(appearance, strength)`) and keeps the strength per window, so a theme
+change while a dialog is open keeps them dimmed and closing the last scrim restores them.

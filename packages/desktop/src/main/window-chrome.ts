@@ -32,11 +32,34 @@ export function windowChrome(platform: string): WindowChrome {
 	}
 }
 
-export function windowCaptionColors(appearance: unknown): TitleBarOverlayOptions {
+/** `hex` (#rrggbb) with black laid over it at `alpha`: what a black scrim of that strength shows. */
+export function dimHex(hex: string, alpha: number): string {
+	const a = Math.min(1, Math.max(0, alpha))
+	const channel = (at: number) =>
+		Math.round(Number.parseInt(hex.slice(at, at + 2), 16) * (1 - a))
+			.toString(16)
+			.padStart(2, '0')
+	return `#${channel(1)}${channel(3)}${channel(5)}`
+}
+
+/** The strength of a scrim as the renderer reports it: a number from 0 (none) to 1, else none. */
+export function scrimStrength(value: unknown): number {
+	return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
+}
+
+/**
+ * The colours of the window's own buttons. Under a scrim (a dialog or the picture viewer dims the page)
+ * the buttons are drawn by the system above the page, so they are dimmed here by the scrim's strength
+ * or they would stay bright while everything else darkens.
+ */
+export function windowCaptionColors(appearance: unknown, scrim = 0): TitleBarOverlayOptions {
 	if (appearance !== 'light' && appearance !== 'dark') throw new Error('Unknown window appearance.')
+	const alpha = scrimStrength(scrim)
+	const symbol = appearance === 'dark' ? '#d4d4d4' : '#262626'
 	return {
-		color: WINDOW_CAPTION_FILL[appearance],
-		symbolColor: appearance === 'dark' ? '#d4d4d4' : '#262626',
+		color:
+			alpha > 0 ? dimHex(WINDOW_CAPTION_FILL[appearance], alpha) : WINDOW_CAPTION_FILL[appearance],
+		symbolColor: alpha > 0 ? dimHex(symbol, alpha) : symbol,
 		height: WINDOW_CHROME_HEIGHT,
 	}
 }

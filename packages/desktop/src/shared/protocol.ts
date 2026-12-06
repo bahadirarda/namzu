@@ -1552,6 +1552,8 @@ export interface DesktopApi {
 	openPalFolder?(id: string): Promise<void>
 	windowChrome(): Promise<WindowChrome>
 	setWindowAppearance(appearance: WindowAppearance): Promise<void>
+	/** How strongly a dialog or the viewer dims the page, 0 to 1 (0 when none does): the window's own buttons dim with it. */
+	setWindowScrim(strength: number): Promise<void>
 	windowMenuModel(): Promise<WindowMenuModel>
 	runWindowMenuItem(id: string): Promise<void>
 	projects(): Promise<ProjectView[]>

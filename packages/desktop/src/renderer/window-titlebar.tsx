@@ -20,6 +20,7 @@ import {
 import { plainErrorText } from './plain-error.js'
 import { Button } from './ui/button.js'
 import { acceleratorLabel, guessChromePlatform } from './window-menu-labels.js'
+import { watchScrims } from './window-scrim.js'
 
 // A submenu opens to the side of its row, 4 from the menu it belongs to: the row is the popup's padding
 // (4) and border (1) inside that menu's edge, so the offset from the row adds them.
@@ -108,6 +109,15 @@ export function WindowTitlebar({
 		media.addEventListener('change', apply)
 		return () => media.removeEventListener('change', apply)
 	}, [appearance, onError])
+	useEffect(
+		() =>
+			watchScrims(document, (strength) => {
+				void window.namzu
+					.setWindowScrim(strength)
+					.catch((error: unknown) => onError(plainErrorText(error, 'dim the window buttons')))
+			}),
+		[onError],
+	)
 	return (
 		<header
 			className="window-titlebar"

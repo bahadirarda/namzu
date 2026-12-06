@@ -262,6 +262,7 @@ import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceInputManager } from './voice-input.js'
 import {
 	WINDOW_CAPTION_FILL,
+	scrimStrength,
 	windowCaptionColors,
 	windowChrome,
 	windowChromeOptions,
@@ -515,6 +516,7 @@ const workspace = new WorkspaceWindows(
 )
 /** The scheme the renderer last reported; the recovery card, which has no renderer, wears it. */
 let heardAppearance: WindowAppearance = 'dark'
+const windowScrims = new WeakMap<BrowserWindow, number>()
 /** The tabs a person can see now: the active tab of every shown, not minimised window. */
 let operatorReady = false
 function viewedConversations(): ReadonlySet<string> {
@@ -2430,12 +2432,21 @@ function register(): void {
 	})
 	handle('windowChrome', () => windowChrome(process.platform))
 	handleWindow('setWindowAppearance', ({ window }, appearance: unknown) => {
-		const colors = windowCaptionColors(appearance)
+		const colors = windowCaptionColors(appearance, windowScrims.get(window) ?? 0)
 		if (window.isDestroyed()) return
 		nativeTheme.themeSource = appearance === 'light' ? 'light' : 'dark'
 		heardAppearance = appearance === 'light' ? 'light' : 'dark'
 		if (process.platform === 'win32' || process.platform === 'linux')
 			window.setTitleBarOverlay(colors)
+	})
+	// The renderer says how strongly a dialog or the picture viewer dims the page (0 when none does); the
+	// window's own buttons are dimmed with it.
+	handleWindow('setWindowScrim', ({ window }, strength: unknown) => {
+		if (window.isDestroyed()) return
+		const scrim = scrimStrength(strength)
+		windowScrims.set(window, scrim)
+		if (process.platform === 'win32' || process.platform === 'linux')
+			window.setTitleBarOverlay(windowCaptionColors(heardAppearance, scrim))
 	})
 	handle('windowMenuModel', () => windowMenuModel(Menu.getApplicationMenu()))
 	handleWindow('runWindowMenuItem', ({ window }, id: unknown) => {
