@@ -756,11 +756,20 @@ jobs:
         # a run that stops shows where it stopped.
         run: cargo test --workspace --locked --target ${{ matrix.target }} -- --nocapture
 
+      # The swap helper of the Desktop updater (crates/namzu-updater). Built for both targets so a
+      # break in either shows here; its portable logic is tested by the Rust job, and the part that
+      # needs Windows is proved by the update smoke (desktop-install-smoke.yml). The x64 build is the
+      # one the Desktop installer packs; the arm64 build is uploaded but not packed yet, since the
+      # installer is x64 only.
+      - name: Build the Windows updater
+        run: cargo build --release --locked --target ${{ matrix.target }} -p namzu-updater
+
       - name: Record the helper checksum
         shell: bash
         run: |
           cd target/${{ matrix.target }}/release
           sha256sum namzu-native.exe | tee namzu-native.exe.sha256
+          sha256sum namzu-updater.exe | tee namzu-updater.exe.sha256
 
       - name: Upload the helper
         uses: actions/upload-artifact@v4
@@ -769,6 +778,16 @@ jobs:
           path: |
             target/${{ matrix.target }}/release/namzu-native.exe
             target/${{ matrix.target }}/release/namzu-native.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the updater
+        uses: actions/upload-artifact@v4
+        with:
+          name: namzu-updater-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/namzu-updater.exe
+            target/${{ matrix.target }}/release/namzu-updater.exe.sha256
           if-no-files-found: error
           retention-days: 14
 

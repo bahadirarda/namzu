@@ -35,6 +35,30 @@
 #                   the old copy changed and it keeps running; Restart then succeeds through the full
 #                   install.
 #
+# The scenarios below run the swap helper, namzu-updater.exe, the way the new app runs it after the
+# download: the new installer stages its copy ("--stage /S"), the helper is taken from the staged
+# copy's own resources\updater folder (so packing it is part of what is proved), copied to the temp
+# folder and started with the old app's process id. The old release has no hand-over code, so the
+# script plays the part of the app that quits; everything after that is the helper's own work.
+#
+#   helper-update   the old app is stopped, a straggler under the install folder is left running: the
+#                   helper waits, ends the straggler after its grace period, swaps by rename, updates
+#                   the uninstall entry, starts the new copy, and the log holds a time per step. The
+#                   replaced folder is then swept by "--gc". The same installer then runs as the
+#                   installer fallback and the two times are written side by side (a ratio on this
+#                   machine, never an absolute claim); the helper must finish within 30 s.
+#   helper-reopen   while the helper waits, the new app is started again (a copy of the staged
+#                   folder, which has the new start-up code): it must show its waiting window, log
+#                   update_wait and start nothing else; once the update ends exactly one app is left.
+#   helper-killed   the helper is killed between its two renames (a held file in the staged folder
+#                   keeps it there): the next start's recovery ("--recover") puts the old copy back, the
+#                   update lock is gone with the dead helper, and the one line is left for the app.
+#   helper-locked   a file in the staged folder is held for the whole swap: the helper rolls back, the
+#                   old copy is whole and started again, the line says the previous version was restored,
+#                   and the update lock is released.
+#   helper-missing  the staged copy carries the helper (its self test answers) and then loses it: the
+#                   installer fallback still updates, which is what the app does without a helper.
+#
 # Run it only in a throwaway Windows user or Sandbox, never on a person's own desktop: it installs,
 # starts and kills Namzu and the installer. It never reaches a network on purpose (NAMZU_NETWORK=off
 # for what it starts itself; the copy the installer starts with --force-run has the account's own
@@ -48,7 +72,7 @@ param(
 	[Parameter(Mandatory = $true)][string]$OldInstaller,
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
-	[ValidateSet('success', 'locked', 'killed', 'stage-restart', 'later-quit', 'swap-locked', 'swap-missing', 'swap-killed', 'stage-failure')][string]$Scenario = 'success',
+	[ValidateSet('success', 'locked', 'killed', 'stage-restart', 'later-quit', 'swap-locked', 'swap-missing', 'swap-killed', 'stage-failure', 'helper-update', 'helper-reopen', 'helper-killed', 'helper-locked', 'helper-missing')][string]$Scenario = 'success',
 	[string]$Work = '',
 	[int]$InstallTimeoutSec = 600,
 	[int]$UpdateTimeoutSec = 300,
@@ -236,6 +260,73 @@ function Check-Untouched([string]$When) {
 	Check (-not (Test-Path -LiteralPath $oldDir)) ($oldDir + ' is there ' + $When)
 }
 
+
+# ---- the swap helper -----------------------------------------------------------------------------
+function Read-Shared([string]$Path) {
+	if (-not (Test-Path -LiteralPath $Path)) { return '' }
+	$stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+	try { return (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
+}
+function Packed-Updater() { return Join-Path (Staged-Dir) 'resources\updater\namzu-updater.exe' }
+$updaterExe = ''
+$updaterLog = ''
+# The helper as the app starts it: a copy in the temp folder, the shared command line, and a wait for
+# the "ready" line that says it holds the update lock.
+function Start-Updater([int]$AppPid, [string]$Name) {
+	$packed = Packed-Updater
+	Check (Test-Path -LiteralPath $packed) 'the staged copy does not carry resources\updater\namzu-updater.exe'
+	$dir = Join-Path $env:TEMP ('namzu-updater-' + [Guid]::NewGuid().ToString('N'))
+	New-Item -ItemType Directory -Force -Path $dir | Out-Null
+	$script:updaterExe = Join-Path $dir 'namzu-updater.exe'
+	Copy-Item -LiteralPath $packed -Destination $script:updaterExe
+	$script:updaterLog = Join-Path $Out ($Name + '.log')
+	$stdout = Join-Path $Out ($Name + '.stdout')
+	$list = @('--install', $installDir, '--staged', (Staged-Dir), '--version', $newVersion, '--pid', [string]$AppPid, '--log', $script:updaterLog, '--user-data', $userData)
+	$line = ($list | ForEach-Object { '"' + $_ + '"' }) -join ' '
+	$proc = Start-Process -FilePath $script:updaterExe -ArgumentList $line -PassThru -RedirectStandardOutput $stdout
+	$until = [DateTime]::UtcNow.AddSeconds(30)
+	$ready = $false
+	while ([DateTime]::UtcNow -lt $until -and -not $proc.HasExited) {
+		if ((Read-Shared $stdout) -match 'ready') { $ready = $true; break }
+		Start-Sleep -Milliseconds 100
+	}
+	Check $ready 'the helper did not say ready'
+	return $proc
+}
+function Wait-Updater($Process, [int]$Seconds) {
+	if (-not $Process.WaitForExit($Seconds * 1000)) { try { $Process.Kill() } catch { }; Fail ('the helper did not finish within ' + $Seconds + ' seconds'); return $null }
+	return $Process.ExitCode
+}
+# The update lock the app looks at: held while the helper has the file open with no sharing.
+function Lock-Held() {
+	$path = Join-Path $localAppData 'Namzu\updating.lock'
+	try { $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'); $stream.Dispose(); return $false } catch { return (Test-Path -LiteralPath $path) }
+}
+function Log-Ms([string]$Step) {
+	$m = [regex]::Match((Read-Shared $script:updaterLog), ('step=' + $Step + ' t=(\d+)ms'))
+	if ($m.Success) { return [int]$m.Groups[1].Value }
+	return -1
+}
+function Total-Ms() {
+	$m = [regex]::Match((Read-Shared $script:updaterLog), 'done total=(\d+)ms')
+	if ($m.Success) { return [int]$m.Groups[1].Value }
+	return -1
+}
+function Check-UpdaterLog([string]$When) {
+	foreach ($step in @('wait', 'swap', 'verify', 'launch')) { Check ((Log-Ms $step) -ge 0) ('the helper log has no time for the ' + $step + ' step ' + $When) }
+	Check ((Total-Ms) -ge 0) ('the helper log has no total ' + $When)
+}
+function Note-Path() { return $installDir + '.swap-state.json' }
+function Result-Path() { return Join-Path $userData 'update-result.json' }
+function Summary([string]$Text) {
+	Log $Text
+	if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ('- ' + $Text) }
+}
+# The app's own processes: the main one has no --type= on its command line.
+function Get-MainApps() {
+	@(Get-CimInstance Win32_Process -Filter "Name = 'Namzu.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' })
+}
+
 $app = $null
 $helperProc = $null
 $held = $null
@@ -377,6 +468,164 @@ try {
 			$code = Wait-Installer $update $UpdateTimeoutSec
 			Check ($code -eq 0) ('the installer exited with ' + $code + ' on the run after the kill')
 			Check-Updated 'after the recovery run'
+		}
+		'helper-update' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			$packed = Packed-Updater
+			if (Test-Path -LiteralPath $packed) {
+				$said = (& $packed '--selftest' | Out-String).Trim()
+				Check ($said -eq 'namzu-updater/1') ('the packed helper says "' + $said + '"')
+			}
+			$readyBefore = Count-Event 'engine_ready'
+			$updater = Start-Updater $app.Id 'updater-update'
+			Check (Lock-Held) 'the update lock is not held while the helper runs'
+			# The app quits; the straggler of the old folder is left for the helper to end.
+			$watch = [Diagnostics.Stopwatch]::StartNew()
+			Stop-Process -Id $app.Id -Force
+			$code = Wait-Updater $updater 180
+			$watch.Stop()
+			$helperMs = [int]$watch.Elapsed.TotalMilliseconds
+			Log ('helper exited with ' + $code + ' after ' + $helperMs + ' ms')
+			Check ($code -eq 0) ('the helper exited with ' + $code)
+			Check (-not (Get-Process -Id $helperProc.Id -ErrorAction SilentlyContinue)) 'the straggler under the old folder is still running'
+			Check-UpdaterLog 'after the update'
+			Check ((Total-Ms) -le 30000) ('the helper took ' + (Total-Ms) + ' ms, over the 30 s bound')
+			Check-Updated 'after the helper update'
+			Check (Test-Path -LiteralPath (Join-Path ($installDir + '.old-' + $newVersion) 'Namzu.exe')) 'the replaced copy is not beside the install folder'
+			Check (-not (Lock-Held)) 'the update lock is still held after the helper ended'
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the new copy did not log engine_ready'
+			Check (-not (Test-Path -LiteralPath (Result-Path))) 'a result line was left after a good update'
+			# The sweep the new app runs a minute after its start.
+			Stop-InstallProcesses
+			& $script:updaterExe '--gc' $installDir '--version' $newVersion | Out-Null
+			Check (-not (Test-Path -LiteralPath ($installDir + '.old-' + $newVersion))) 'the sweep left the replaced copy behind'
+			Check (Test-Path -LiteralPath $exe) 'the sweep removed the install folder'
+			Summary ('helper-update: wait {0} ms, swap {1} ms, verify {2} ms, launch {3} ms, total {4} ms' -f (Log-Ms 'wait'), (Log-Ms 'swap'), (Log-Ms 'verify'), (Log-Ms 'launch'), (Total-Ms))
+			# The installer fallback on the same machine, for a ratio and not an absolute claim.
+			$watch = [Diagnostics.Stopwatch]::StartNew()
+			$restart = Start-Restart
+			$null = Wait-Installer $restart $UpdateTimeoutSec
+			$watch.Stop()
+			$nsisMs = [int]$watch.Elapsed.TotalMilliseconds
+			$ratio = if ($nsisMs -gt 0) { [math]::Round($helperMs / $nsisMs, 2) } else { 0 }
+			Summary ('helper-update: helper {0} ms (stop to started, with the 15 s grace for a straggler), installer fallback {1} ms (full install), ratio {2}' -f $helperMs, $nsisMs, $ratio)
+		}
+		'helper-reopen' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			# The staged folder is what the new app is made of; a copy of it is the new app a person
+			# opens again (the staged folder itself must stay whole for the swap).
+			$newCopy = Join-Path $Work 'new-copy'
+			Copy-Item -LiteralPath (Staged-Dir) -Destination $newCopy -Recurse
+			$readyBefore = Count-Event 'engine_ready'
+			$waitBefore = Count-Event 'update_wait'
+			$updater = Start-Updater $app.Id 'updater-reopen'
+			Stop-Process -Id $app.Id -Force
+			# The straggler keeps the helper in its wait phase for its grace period: the window in which
+			# a second start must not run.
+			$env:NAMZU_HOME = $namzuHome; $env:NAMZU_NETWORK = 'off'
+			$second = Start-Process -FilePath (Join-Path $newCopy 'Namzu.exe') -WorkingDirectory $newCopy -PassThru
+			$until = [DateTime]::UtcNow.AddSeconds(14)
+			$title = ''
+			while ([DateTime]::UtcNow -lt $until -and -not $updater.HasExited) {
+				$live = Get-Process -Id $second.Id -ErrorAction SilentlyContinue
+				if ($live) { $live.Refresh(); $title = [string]$live.MainWindowTitle }
+				if ($title -like '*updating*' -or $title -like '*g?ncelleniyor*') { break }
+				Start-Sleep -Milliseconds 250
+			}
+			Check ($title -match 'pdating|ncelleniyor') ('no waiting window was shown; the window title was "' + $title + '"')
+			Check ((Count-Event 'update_wait') -gt $waitBefore) 'the second start did not log update_wait'
+			Check ((Count-Event 'engine_ready') -eq $readyBefore) 'a second app came up while the update ran'
+			Check (Lock-Held) 'the update lock was not held while the second start waited'
+			$code = Wait-Updater $updater 180
+			Check ($code -eq 0) ('the helper exited with ' + $code)
+			Check-Updated 'after the helper update'
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'no app came up after the update'
+			# Both the app the helper started and the second start compete for the single instance.
+			$until = [DateTime]::UtcNow.AddSeconds(60)
+			while ([DateTime]::UtcNow -lt $until -and @(Get-MainApps).Count -gt 1) { Start-Sleep -Milliseconds 500 }
+			Check (@(Get-MainApps).Count -eq 1) ('there are ' + @(Get-MainApps).Count + ' Namzu main processes after the update, expected exactly one')
+			Check (-not (Lock-Held)) 'the update lock is still held after the update'
+			try { Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue } catch { }
+		}
+		'helper-killed' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			Stop-InstallProcesses
+			# A held file in the staged folder keeps the second rename failing and retrying for about
+			# five seconds: the window in which the install folder is gone and the note says swapping.
+			$held = [IO.File]::Open((Join-Path (Staged-Dir) 'resources\app.asar'), 'Open', 'Read', 'None')
+			$updater = Start-Updater $app.Id 'updater-killed'
+			$oldAside = $installDir + '.old-' + $newVersion
+			$until = [DateTime]::UtcNow.AddSeconds(90)
+			$seen = $false
+			while ([DateTime]::UtcNow -lt $until -and -not $updater.HasExited) {
+				$note = Read-Shared (Note-Path)
+				if (($note -match '"phase":"swapping"') -and (Test-Path -LiteralPath (Join-Path $oldAside 'Namzu.exe')) -and -not (Test-Path -LiteralPath $installDir)) { $seen = $true; break }
+				Start-Sleep -Milliseconds 50
+			}
+			if (-not $seen) { throw 'the helper never reached the point between its two renames' }
+			Check (Lock-Held) 'the update lock is not held between the two renames'
+			try { $updater.Kill() } catch { }
+			[void]$updater.WaitForExit(30000)
+			$held.Dispose(); $held = $null
+			Start-Sleep -Seconds 1
+			Check (-not (Lock-Held)) 'the update lock outlived the killed helper'
+			Check (-not (Test-Path -LiteralPath $exe)) 'the install folder is not gone, the smoke did not stop where it meant to'
+			# What the next start does first.
+			$recover = Start-Process -FilePath $script:updaterExe -ArgumentList ('--recover "' + $installDir + '" --user-data "' + $userData + '"') -PassThru -Wait
+			Check ($recover.ExitCode -eq 0) ('--recover exited with ' + $recover.ExitCode)
+			Check (Test-Path -LiteralPath $exe) 'the old copy was not put back'
+			Check ((Get-ExeVersion) -like ($oldVersion + '*')) ('the restored copy is version "' + (Get-ExeVersion) + '", expected ' + $oldVersion)
+			Check (-not (Test-Path -LiteralPath $oldAside)) 'the replaced folder is still aside after the recovery'
+			Check ((Read-Shared (Note-Path)) -notmatch '"phase":"swapping"') 'the note still says swapping after the recovery'
+			Check ((Read-Shared (Result-Path)) -match 'restored') 'no line about the restored copy was left'
+			Check-Data $data 'after the helper was killed'
+			$readyBefore = Count-Event 'engine_ready'
+			$env:NAMZU_HOME = $namzuHome; $env:NAMZU_NETWORK = 'off'
+			$script:app = Start-Process -FilePath $exe -WorkingDirectory $installDir -PassThru
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the restored copy did not start'
+		}
+		'helper-locked' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			Stop-InstallProcesses
+			$held = [IO.File]::Open((Join-Path (Staged-Dir) 'resources\app.asar'), 'Open', 'Read', 'None')
+			$startedBefore = Count-Event 'started'
+			$updater = Start-Updater $app.Id 'updater-locked'
+			$code = Wait-Updater $updater 180
+			Log ('helper exited with ' + $code + ' while a staged file was held')
+			Check ($code -eq 1) ('the helper exited with ' + $code + ', expected 1 (rolled back)')
+			$held.Dispose(); $held = $null
+			Check (Test-Path -LiteralPath $exe) 'the old Namzu.exe is gone after the rolled back swap'
+			Check ((Get-ExeVersion) -like ($oldVersion + '*')) ('the old copy is version "' + (Get-ExeVersion) + '", expected ' + $oldVersion)
+			Check ((Get-DisplayVersion) -eq $oldVersion) 'the uninstall entry changed although the swap was undone'
+			Check (-not (Test-Path -LiteralPath ($installDir + '.old-' + $newVersion))) 'the replaced folder is still aside'
+			Check (Test-Path -LiteralPath (Join-Path (Staged-Dir) 'Namzu.exe')) 'the staged copy was lost'
+			Check ((Read-Shared (Result-Path)) -match 'previous version was restored') 'the line for the next start does not say the previous version was restored'
+			Check (-not (Lock-Held)) 'the update lock is still held after the rollback'
+			Check (Wait-Event 'started' $startedBefore 60) 'the old app was not started again'
+			Check-Data $data 'after the rolled back swap'
+		}
+		'helper-missing' {
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			$packed = Packed-Updater
+			Check (Test-Path -LiteralPath $packed) 'the staged copy does not carry the helper'
+			if (Test-Path -LiteralPath $packed) {
+				$said = (& $packed '--selftest' | Out-String).Trim()
+				Check ($said -eq 'namzu-updater/1') ('the packed helper says "' + $said + '"')
+				Remove-Item -LiteralPath $packed -Force
+			}
+			# Without the helper the app asks the installer, as before.
+			$readyBefore = Count-Event 'engine_ready'
+			Stop-InstallProcesses
+			$restart = Start-Restart
+			$code = Wait-Installer $restart $UpdateTimeoutSec
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' without the helper')
+			Check-Updated 'after the installer fallback'
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the new copy did not log engine_ready'
 		}
 		'stage-failure' {
 			# A file where the staging folder must go: the stage run cannot create it.

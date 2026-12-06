@@ -25,7 +25,11 @@
 # the old folder aside (killed). Six more scenarios do the same with the new copy staged first, as
 # the app does after a download: stage then Restart now (stage-restart), stage then quit
 # (later-quit), a failure during the swap (swap-locked, swap-missing, swap-killed) and a failed
-# stage run (stage-failure). The script is packages/desktop/scripts/install-smoke-update.ps1.
+# stage run (stage-failure). Five more run the swap helper (namzu-updater.exe) from the staged copy's
+# own resources: helper-update (with a time per step, and the installer fallback beside it as a ratio),
+# helper-reopen (a second start during the swap shows the waiting window and starts nothing),
+# helper-killed (killed between its two renames, recovered), helper-locked (rolled back) and
+# helper-missing (the installer fallback). The script is packages/desktop/scripts/install-smoke-update.ps1.
 # Not part of the ci.yml/release.yml gate parity. Actions are pinned to the same commit SHAs as
 # desktop-release.yml.
 name: Desktop install smoke
@@ -60,8 +64,43 @@ env:
   ELECTRON_BUILDER_VERSION: 26.17.0
 
 jobs:
+  # The swap helper the installer packs (resources\updater\namzu-updater.exe). Windows only: the
+  # stage job below runs on Linux and takes the built file from this artifact. A copy of the build
+  # in ci.yml's windows-helper job, for the x64 target the installer is built for.
+  updater:
+    name: Build the swap helper
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+
+      - name: Build and test the swap helper
+        shell: pwsh
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          cargo test --locked --target x86_64-pc-windows-msvc -p namzu-updater-core -p namzu-updater
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+          $exe = 'target\x86_64-pc-windows-msvc\release\namzu-updater.exe'
+          $said = (& $exe --selftest | Out-String).Trim()
+          if ($said -ne 'namzu-updater/1') { throw "the helper says '$said'" }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: namzu-updater
+          path: target/x86_64-pc-windows-msvc/release/namzu-updater.exe
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
   stage:
     name: Stage the installer project
+    needs: updater
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -90,8 +129,13 @@ jobs:
 
       - run: pnpm -r build
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: namzu-updater
+          path: ${{ runner.temp }}/updater
+
       - name: Stage the installer project
-        run: node packages/desktop/scripts/stage-installer.mjs "$RUNNER_TEMP/stage"
+        run: node packages/desktop/scripts/stage-installer.mjs "$RUNNER_TEMP/stage" --updater "$RUNNER_TEMP/updater/namzu-updater.exe"
 
       - name: Pack the staged project
         run: tar -czf "$RUNNER_TEMP/stage.tgz" -C "$RUNNER_TEMP/stage" .
@@ -224,6 +268,11 @@ jobs:
           - swap-missing
           - swap-killed
           - stage-failure
+          - helper-update
+          - helper-reopen
+          - helper-killed
+          - helper-locked
+          - helper-missing
     env:
       VERSION: ${{ needs.stage.outputs.version }}
       OLD_URL: ${{ inputs.old_installer_url }}
