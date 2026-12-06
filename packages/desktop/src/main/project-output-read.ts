@@ -21,7 +21,8 @@ export interface ProjectOutputReader {
 
 function insideRoot(root: string, real: string): string | undefined {
 	const path = relative(root, real)
-	if (path === '' || path.startsWith('..') || isAbsolute(path)) return undefined
+	if (path === '' || path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path))
+		return undefined
 	return path.split(sep).join('/')
 }
 
@@ -34,6 +35,9 @@ export async function readProjectOrOutput(
 	if (typeof path !== 'string' || path.length > 1_024) return reader.read(root, path)
 	const tidy = tidyOutputPath(path, platform())
 	if (!isAbsoluteOutputPath(tidy)) return reader.read(root, tidy === '' ? path : tidy)
+	// A drive-letter path names nothing on a machine without drives; never let it resolve against the cwd.
+	if (platform() === 'posix' && !tidy.startsWith('/'))
+		throw new ProjectPathError('That path is not inside this project.')
 	const native = process.platform === 'win32' ? tidy.replace(/\//g, '\\') : tidy
 	let real: string
 	let realRoot: string

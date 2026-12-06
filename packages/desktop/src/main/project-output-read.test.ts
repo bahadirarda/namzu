@@ -69,4 +69,26 @@ describe('reading an output through the Files pane', () => {
 			readProjectOrOutput(root, join(root, 'out', 'no.json'), files, none),
 		).rejects.toThrow('not found')
 	})
+	it('reads a file whose name merely starts with two dots, and refuses .git', async () => {
+		const { root } = await setup()
+		await mkdir(join(root, '..odd'))
+		await writeFile(join(root, '..odd', 'a.txt'), 'odd')
+		await mkdir(join(root, '.git'))
+		await writeFile(join(root, '.git', 'config'), 'x')
+		expect(text(await readProjectOrOutput(root, join(root, '..odd', 'a.txt'), files, none))).toBe(
+			'odd',
+		)
+		await expect(
+			readProjectOrOutput(root, join(root, '.git', 'config'), files, none),
+		).rejects.toThrow()
+	})
+	it.skipIf(process.platform === 'win32')(
+		'refuses a drive-letter path on a machine without drives',
+		async () => {
+			const { root } = await setup()
+			await expect(readProjectOrOutput(root, 'C:\\x\\a.json', files, none)).rejects.toThrow(
+				'not inside this project',
+			)
+		},
+	)
 })
