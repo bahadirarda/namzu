@@ -82,6 +82,14 @@ export interface MacActResult {
 	readonly verified?: boolean
 }
 
+/** What the helper reads of the person: see {@link MacA11yHost.presence}. */
+export interface MacPresence {
+	readonly idleMs: number
+	readonly escapes: number
+	readonly front: { readonly windowId: number; readonly pid: number; readonly app: string } | null
+	readonly cursor?: { readonly x: number; readonly y: number }
+}
+
 export interface MacCapture {
 	readonly data: Buffer
 	readonly width: number
@@ -245,6 +253,28 @@ export class MacA11yHost extends WindowsA11yHost {
 			...(typeof reply.after === 'string' ? { after: reply.after } : {}),
 			...(typeof reply.expected === 'string' ? { expected: reply.expected } : {}),
 			...(typeof reply.verified === 'boolean' ? { verified: reply.verified } : {}),
+		}
+	}
+
+	/**
+	 * How long the person has been still, how many Escape presses there were
+	 * since the helper started, the window in front and the pointer. Nothing
+	 * here is sent to any window; it is read from the system's own counters.
+	 */
+	async presence(signal?: AbortSignal): Promise<MacPresence> {
+		const reply = await this.request('presence', {}, 3_000, signal)
+		const front = reply.front as Record<string, unknown> | null | undefined
+		const cursor = reply.cursor as Record<string, unknown> | null | undefined
+		return {
+			idleMs: num(reply.idleMs, Number.MAX_SAFE_INTEGER),
+			escapes: num(reply.escapes),
+			front:
+				front && typeof front === 'object' && num(front.windowId) > 0
+					? { windowId: num(front.windowId), pid: num(front.pid), app: str(front.app) }
+					: null,
+			...(cursor && typeof cursor === 'object'
+				? { cursor: { x: num(cursor.x), y: num(cursor.y) } }
+				: {}),
 		}
 	}
 

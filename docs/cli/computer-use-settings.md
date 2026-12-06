@@ -48,9 +48,40 @@ only takes real focus) needs your actual keyboard or mouse. `computerUse.foregro
 
 `never` is checked before the helper starts, the screen lease is taken or a window is raised, so a refusal is
 free; a display click, typing or key, and bringing a window to the front, are refused the same way. On Linux
-the only input is the real one, so `never` refuses every action there (looking still works) until a
-background route exists. The setting is read at every action, so a change applies from the next one. The
-result is `not_delivered` and safe to retry once you switch it back.
+a display click, typing or key is real input, so `never` refuses it (looking still works); a control pressed
+by ref goes through the accessibility service and is not refused, because it uses neither (see
+[Linux and macOS beside you](#linux-and-macos-beside-you)). The setting is read at every action, so a change
+applies from the next one. The result is `not_delivered` and safe to retry once you switch it back.
+
+### Linux and macOS beside you
+
+On Linux and macOS Namzu reads and presses controls without your pointer or keyboard, and waits for you when
+you are working in the same place.
+
+| | Linux (X11 and Wayland) | macOS |
+| --- | --- | --- |
+| Windows and controls | The accessibility service (AT-SPI), read through `python3` with PyGObject and `gir1.2-atspi-2.0`, which GNOME and KDE desktops already carry. `list_windows`, `ui_snapshot` and `ui_act` work with it. | The helper app (Accessibility permission) and its window input, as before. |
+| A press, a value, a toggle | A message to the application over the session bus: no pointer, no keyboard, no window brought forward. | An accessibility action, or input posted to that one window's process. |
+| Bringing a window to the front | X11: `xdotool windowactivate`, keyboard focus only, refused under `never`. Wayland: refused, because no compositor lets a program do it; the answer says the controls do not need it. | As before. |
+| Window pictures and window clicks | Not offered. A click at a point in a window would need your real pointer (`XSendEvent` is ignored by most toolkits and Wayland has no equivalent), so it is not sent; use a control by ref, or a display click that the setting above governs. | As before. |
+| Seeing that you are working | X11: idle time from the XScreenSaver extension (`xprintidle`, or `xssstate`) and the active window. Wayland: GNOME's idle monitor over D-Bus; the application in front comes from the accessibility tree. | The system's own keyboard and mouse counters, read by the helper (`presence`), and the window in front. |
+| Escape | Not observable without a global key grab, which Namzu does not take. The run says so; you stop it from the terminal or Desktop. | Seen: a press of Escape while Namzu waits for you stops the run. The helper reads the keyboard state every 20 ms and installs no event tap, so it needs no Input Monitoring permission. |
+
+When you are working in the application a press is meant for (idle for under about 1.5 seconds and that
+application in front), Namzu waits for you to stop, up to the usual wait, and otherwise holds the action and
+pauses with the same words as on Windows: *Paused: you are using Text Editor. Going on when you stop.*; the
+model reads *Not sent: the user is using Text Editor, so nothing was done there.* and the action is `not_delivered`,
+safe to repeat after looking again. An action in another application goes at once. On a Linux application the check is
+per application (any window of it), because the accessibility tree names windows by process.
+
+Where your input cannot be seen (an X11 desktop with neither `xprintidle` nor `xssstate`, or a Wayland desktop that
+does not offer idle time), Namzu says once *Cannot see your keyboard and mouse here, so Namzu cannot tell when you
+are working in a window.* with what to install, and then acts without waiting. A display click or typing on Linux
+still moves your real pointer or keyboard and is not watched; that is what `computerUse.foreground` is for.
+
+The macOS side is built and tried on a Mac: this lane proves it with unit tests and a scripted helper, and the
+Swift `presence` command is compiled when the helper is first built. Check on a Mac: type in TextEdit while a
+`ui_act` press is pending (it should wait), then press Escape while it waits (it should stop).
 
 ## What I did: the step trail
 

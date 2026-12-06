@@ -25,6 +25,9 @@ import {
 	createMacA11yHost,
 	createWindowsA11yHost,
 } from './a11y/index.js'
+import { a11yDisabledByEnv } from './a11y/windows.js'
+import { raiseX11Window } from './adapters/linux-atspi/raise.js'
+import { AtspiSurface, atspiAvailable } from './adapters/linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './adapters/types.js'
 import type { Win32AdapterOptions } from './adapters/win32.js'
 import { detectDisplayServer } from './detect/index.js'
@@ -41,6 +44,9 @@ import {
 	type ForegroundPolicy,
 	type LadderTiming,
 	type PauseState,
+	createLinuxForegroundLadder,
+	createMacProbe,
+	createUnixForegroundLadder,
 	createWindowsForegroundLadder,
 } from './foreground/index.js'
 import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
@@ -154,6 +160,12 @@ export interface SubprocessComputerUseHostOptions {
 	 * false` or `NAMZU_COMPUTER_USE_A11Y=off` turns it off. A ready handle replaces the real one (for tests).
 	 */
 	readonly macHelper?: MacA11yHandle
+	/**
+	 * Linux windows and controls through AT-SPI: on by default where python3 can bind it and the
+	 * accessibility bus answers. `false` turns it off, as does `NAMZU_COMPUTER_USE_A11Y=off`. A ready
+	 * surface replaces the one built for this machine (for tests).
+	 */
+	readonly atspi?: false | AtspiSurface
 	/**
 	 * How long the host may sit unused before it lets go of what its adapter keeps running (on Windows
 	 * the cua-driver process and the cursor overlay it draws). The next call starts it again. Without
@@ -397,6 +409,41 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					...(this.options.windows?.onNotice ? { onNotice: this.options.windows.onNotice } : {}),
 				})
 		}
+		const watch = {
+			...(this.options.env !== undefined ? { env: this.options.env } : {}),
+			...(this.options.foreground?.approve ? { approve: this.options.foreground.approve } : {}),
+			...(this.options.foreground?.session ? { session: this.options.foreground.session } : {}),
+			...(this.options.foreground?.timing ? { timing: this.options.foreground.timing } : {}),
+			...(this.options.foreground?.onPause ? { onPause: this.options.foreground.onPause } : {}),
+			...(this.options.foreground?.resumeOnNewTurn ? { resumeOnNewTurn: true } : {}),
+			...(this.options.foreground?.policy ? { policy: this.options.foreground.policy } : {}),
+		}
+		// The ladder on a Mac watches the person through the helper app; no helper, no watching.
+		if (!this.ladder && displayServer === 'darwin' && this.macHelper) {
+			const helper = this.macHelper
+			this.ladder = createUnixForegroundLadder(() => createMacProbe(helper.host), watch)
+		}
+		let atspi: AtspiSurface | undefined
+		if (displayServer === 'x11' || displayServer === 'wayland') {
+			// The surface needs the ladder to wait for the person, and the ladder asks the surface which
+			// application is in front where the display server will not say.
+			const env = this.options.env ?? process.env
+			if (!this.ladder)
+				this.ladder = createLinuxForegroundLadder({
+					...watch,
+					displayServer,
+					activePid: () => atspi?.activePid() ?? Promise.resolve(undefined),
+				})
+			if (this.options.atspi !== false && this.options.a11y !== false && !a11yDisabledByEnv(env)) {
+				const surface =
+					this.options.atspi ??
+					new AtspiSurface({
+						ladder: this.ladder,
+						...(displayServer === 'x11' ? { raise: raiseX11Window } : {}),
+					})
+				if (this.options.atspi || (await atspiAvailable())) atspi = surface
+			}
+		}
 		const adapter = await loadAdapter(
 			displayServer,
 			this.options,
@@ -404,6 +451,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			this.presence,
 			this.a11y,
 			this.macHelper,
+			atspi,
 		)
 		// Loading an adapter proves its tools exist on PATH, not that a desktop
 		// answers. A WSL process finds PowerShell and still may have no
@@ -429,6 +477,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		await this.prepareOcr(adapter)
 		this.armIdleRelease()
 		this.announceBackend(adapter)
+		this.sayWhenPersonIsUnseen()
+	}
+
+	/**
+	 * Where Namzu acts in the background beside the person (Linux, macOS) but cannot read their idle
+	 * time, it cannot wait for them: the person is told once, in the plain sentence, and the reason
+	 * follows for whoever has to fix it.
+	 */
+	private sayWhenPersonIsUnseen(): void {
+		const server = this._capabilities.displayServer
+		const ladder = this.ladder
+		if (!ladder || (server !== 'x11' && server !== 'wayland' && server !== 'darwin')) return
+		void ladder
+			.canSeePerson()
+			.then((seen) => {
+				if (!seen.ok) this.options.windows?.onNotice?.(seen.reason)
+			})
+			.catch(() => undefined)
 	}
 
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
@@ -984,19 +1050,23 @@ async function loadAdapter(
 	presence: Presence | undefined,
 	a11y: AccessibilityBackend | undefined,
 	macHelper: MacA11yHandle | undefined,
+	atspi: AtspiSurface | undefined,
 ): Promise<Adapter> {
 	switch (displayServer) {
 		case 'darwin': {
 			const { DarwinAdapter } = await import('./adapters/darwin.js')
-			return DarwinAdapter.create(macHelper ? { ax: macHelper } : {})
+			return DarwinAdapter.create({
+				...(macHelper ? { ax: macHelper } : {}),
+				...(ladder ? { foreground: ladder } : {}),
+			})
 		}
 		case 'x11': {
 			const { LinuxX11Adapter } = await import('./adapters/linux-x11.js')
-			return LinuxX11Adapter.create()
+			return LinuxX11Adapter.create(atspi ? { atspi } : {})
 		}
 		case 'wayland': {
 			const { LinuxWaylandAdapter } = await import('./adapters/linux-wayland.js')
-			return LinuxWaylandAdapter.create()
+			return LinuxWaylandAdapter.create(atspi ? { atspi } : {})
 		}
 		case 'win32': {
 			const { Win32Adapter } = await import('./adapters/win32.js')
