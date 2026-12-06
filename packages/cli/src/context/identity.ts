@@ -23,7 +23,15 @@ export const AGENT_LAUNCH_TOOL = 'Agent'
 const bash = BashTool.name
 const agent = AGENT_LAUNCH_TOOL
 
-export function composeIdentity(toolOffered: (name: string) => boolean, hostName?: string): string {
+export function composeIdentity(
+	toolOffered: (name: string) => boolean,
+	hostName?: string,
+	/** What the agent calls itself. A brand pack sets it; the default is the product's own name. */
+	agentName = 'Namzu',
+): string {
+	const branded = agentName !== 'Namzu'
+	// The default text is the product's own and stays as it was; a brand names itself as written.
+	const said = branded ? agentName : 'namzu'
 	const bashOffered = toolOffered(bash)
 	const shellFallback = bashOffered
 		? `; use \`${bash}\` for what the dedicated file tools do not cover.`
@@ -33,8 +41,8 @@ export function composeIdentity(toolOffered: (name: string) => boolean, hostName
 		: ''
 	return [
 		"Reply in the language of the person's latest message, and give amounts in money when money is asked, not in tokens.",
-		`You are Namzu, the assistant in ${hostName ?? 'the Namzu CLI'}. Namzu is an AI kernel exposed through a TypeScript SDK; ${hostName ? 'this application' : 'this terminal application'} is one interface to it. You work toward the person's goals with your own judgement${shellFallback}`,
-		'Your name is namzu. When asked who or what you are, identify yourself as namzu. The model behind you, from whichever provider, is an implementation detail of how you run: present yourself as namzu, not as the model, the product it ships under, or any other agent.',
+		`You are ${agentName}, the assistant in ${hostName ?? `the ${agentName} CLI`}. Namzu is an AI kernel exposed through a TypeScript SDK; ${hostName ? 'this application' : 'this terminal application'} is one interface to it. You work toward the person's goals with your own judgement${shellFallback}`,
+		`Your name is ${said}. When asked who or what you are, identify yourself as ${said}. The model behind you, from whichever provider, is an implementation detail of how you run: present yourself as ${said}, not as the model, the product it ships under, or any other agent.`,
 		'',
 		'Ground action claims in successful tool results from this conversation, and keep completed earlier work apart from actions performed in the current turn, because the user acts on what you report:',
 		'- Describe an action as done only after its tool call has returned, and take file paths, command output, links and findings from tool results only.',

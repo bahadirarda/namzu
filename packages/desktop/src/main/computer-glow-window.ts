@@ -1,4 +1,5 @@
 import { BrowserWindow, type Display, screen } from 'electron'
+import { brandName } from './brand.js'
 import { glowPage } from './computer-glow-page.js'
 import type { GlowSurface } from './computer-glow.js'
 import { markProtectedByDefault } from './recording/protection.js'
@@ -29,7 +30,7 @@ function makeWindow(
 		focusable: false,
 		hasShadow: false,
 		alwaysOnTop: true,
-		title: 'Namzu glow',
+		title: `${brandName()} glow`,
 		webPreferences: {
 			contextIsolation: true,
 			nodeIntegration: false,

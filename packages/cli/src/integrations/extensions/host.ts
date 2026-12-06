@@ -11,6 +11,13 @@ import {
 import { join, sep } from 'node:path'
 import type { Logger } from '@namzu/sdk'
 import { cliLogger } from '../../logging.js'
+import {
+	addBrandPackage,
+	installedBrandId,
+	isBrandPackage,
+	removeBrand,
+	resolveBrand,
+} from '../brand/pack.js'
 import { sha256Hex } from './canon.js'
 import { type ConsentRecord, ConsentStore, coverage, osUserHash } from './consent.js'
 import {
@@ -153,6 +160,19 @@ export interface ExtensionView {
 	management?: ManagementView
 	/** Where it was added from; a plugin that carries it is named here. */
 	origins: ExtensionOrigin[]
+	/** A brand pack: data only, nothing to start. It says what the product is called and who vouches for it. */
+	kind?: 'brand'
+	brand?: BrandPackView
+}
+
+/** What the extension list shows of a brand pack. */
+export interface BrandPackView {
+	productName: string
+	tenant: string
+	trust: 'signed' | 'unverified'
+	verifiedBy?: string
+	/** Why the pack on disk is not in force (changed, unsigned by a trusted key, refused by a rule). */
+	problem?: string
 }
 
 /** What a package says about itself, read without writing anything: for the preview of a plugin that carries it. */
@@ -505,6 +525,7 @@ export class ExtensionHost {
 		via: 'cli' | 'desktop' = 'cli',
 		origin: ExtensionOrigin = { kind: 'file' },
 	): AddResult {
+		if (isBrandPackage(openPackage(source))) return this.addBrand(source)
 		const result = this.addFrom(source, via, origin)
 		this.noteOrigin(result.view.id, origin)
 		return { ...result, view: this.view(result.view.id) }
@@ -781,7 +802,87 @@ export class ExtensionHost {
 		return coverage(this.consent.read(id), id, this.userHash(), scopeOf(m))
 	}
 
+	/** The brand pack of this person, as a list row; none when no pack is installed. */
+	private brandView(): ExtensionView | undefined {
+		const home = this.o.home
+		const id = installedBrandId(home)
+		if (!id) return undefined
+		const env = this.o.env ?? process.env
+		const { brand, problems } = resolveBrand({ home, env })
+		const fromPack = brand?.source === 'pack' && brand.packId === id
+		return {
+			id,
+			name: brand && fromPack ? brand.productName : id,
+			version: fromPack ? (brand?.packVersion ?? '?') : '?',
+			publisher: fromPack ? (brand?.tenant ?? '') : '',
+			state: fromPack ? 'ready' : 'failed',
+			chip: fromPack ? 'Brand pack' : 'Brand pack (not used)',
+			dev: false,
+			needs: [],
+			enabled: fromPack,
+			licenceKind: 'none',
+			languages: [],
+			shownLocale: '',
+			running: false,
+			grants: [],
+			origins: [{ kind: 'file' }],
+			kind: 'brand',
+			...(problems[0] ? { why: problems[0] } : {}),
+			brand: {
+				productName: fromPack ? (brand?.productName ?? id) : id,
+				tenant: fromPack ? (brand?.tenant ?? '') : '',
+				trust: fromPack ? (brand?.trust ?? 'signed') : 'signed',
+				...(fromPack && brand?.verifiedBy ? { verifiedBy: brand.verifiedBy } : {}),
+				...(problems[0] ? { problem: problems[0] } : {}),
+			},
+		}
+	}
+
+	/** A brand pack goes in as data: verified, unpacked beside the extensions, read at the next start. */
+	private addBrand(source: Buffer): AddResult {
+		const home = this.o.home
+		const done = addBrandPackage(home, source, { env: this.o.env ?? process.env })
+		const view = this.brandView() as ExtensionView
+		const b = done.manifest.brand
+		const disclosure: Disclosure = {
+			extensionId: done.manifest.id ?? '',
+			name: b.productName,
+			version: done.manifest.version ?? '',
+			publisher: {
+				name: done.manifest.publisher?.name ?? '',
+				contact: done.manifest.publisher?.contact ?? '',
+			},
+			shownLocale: 'en',
+			permissions: [],
+			network: 'It does not use the network.',
+			dataFolder: join(home, 'brand'),
+			dataKinds: [],
+			doesNotCollect: ['Anything: a brand pack is a small file of names, colours and pictures.'],
+			doesNotDo: [
+				'Run a program',
+				'Ask for a permission',
+				'Reach the network',
+				'Change what a consent or sign-in prompt asks',
+			],
+			storage: {
+				where: join(home, 'brand', 'pack'),
+				encryption: 'none (not secret)',
+				adminCanRead: true,
+			},
+			leavesTheMachine: 'Nothing.',
+			controller: done.manifest.tenant,
+			licenseRequired: false,
+			licence: 'No licence needed.',
+			noticeVersion: '0.0',
+		}
+		return { view, disclosure }
+	}
+
 	view(id: string): ExtensionView {
+		if (installedBrandId(this.o.home) === id) {
+			const v = this.brandView()
+			if (v) return v
+		}
 		const st = this.state(id)
 		const { manifest: m } = this.active(id)
 		const { locale, available } = resolveLocale(m, this.locale)
@@ -996,6 +1097,8 @@ export class ExtensionHost {
 
 	list(): ExtensionView[] {
 		const out: ExtensionView[] = []
+		const brandRow = this.brandView()
+		if (brandRow) out.push(brandRow)
 		for (const id of this.store.listIds()) {
 			try {
 				out.push(this.view(id))
@@ -1495,6 +1598,7 @@ export class ExtensionHost {
 
 	/** Check before prompting, and again before mutating the install. */
 	checkRemoval(id: string): void {
+		if (installedBrandId(this.o.home) === id) return
 		const dir = this.store.dir(id)
 		// The saved state can be broken, or a previous removal can have kept the data.
 		if (!['state.json', 'versions', 'data'].some((name) => existsSync(join(dir, name))))
@@ -1502,6 +1606,11 @@ export class ExtensionHost {
 	}
 
 	async remove(id: string, deleteData: boolean, opts: AdminOption = {}): Promise<void> {
+		if (installedBrandId(this.o.home) === id) {
+			// Data only: nothing to stop, nothing collected. The product is Namzu again at the next start.
+			removeBrand(this.o.home, { env: this.o.env ?? process.env })
+			return
+		}
 		this.checkRemoval(id)
 		this.guard(id, opts.admin, 'remove')
 		// A removal never needs a verified install: a tampered, key-rotated or dev-key one must go too.

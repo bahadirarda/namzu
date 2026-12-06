@@ -1,5 +1,12 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+	BrandPackError,
+	loadBrandImages,
+	parseBrandManifest,
+	verifyBrandFiles,
+} from '@namzu/sdk/brand'
+import { isBrandPackage } from '../brand/pack.js'
 import { ExtensionError } from './errors.js'
 import type { TrustedKey } from './keys.js'
 import { parseManifest } from './manifest.js'
@@ -60,7 +67,10 @@ export function validateFolder(dir: string): ValidationReport {
 			issues: [{ rule: 'V', path: '', message: 'there is no namzu-extension.json in this folder' }],
 			signature: 'not checked (a folder is not signed)',
 		}
-	const parsed = parseManifest(readFileSync(file))
+	const manifestBytes = readFileSync(file)
+	if (isBrandPackage(new Map([['namzu-extension.json', { bytes: manifestBytes }]])))
+		return validateBrandFolder(dir, manifestBytes)
+	const parsed = parseManifest(manifestBytes)
 	if (!parsed.ok)
 		return {
 			kind: 'folder',
@@ -122,6 +132,73 @@ export function validatePackage(
 	return all.length ? { ...r, warnings: all } : r
 }
 
+/** A brand pack folder: the manifest's rules, then that each image it names exists and is safe. */
+function validateBrandFolder(dir: string, manifestBytes: Buffer): ValidationReport {
+	const signature = 'not checked (a folder is not signed)'
+	const parsed = parseBrandManifest(manifestBytes, { unsigned: true })
+	if (!parsed.ok)
+		return {
+			kind: 'folder',
+			ok: false,
+			issues: parsed.issues.map((i) => ({ rule: 'KB', path: i.path, message: i.message })),
+			signature,
+		}
+	const files = new Map<string, PackageFile>()
+	for (const key of ['wordmark', 'logo'] as const) {
+		const rel = parsed.manifest.brand[key]
+		const abs = rel ? join(dir, ...rel.split('/')) : undefined
+		if (rel && abs && existsSync(abs) && statSync(abs).isFile())
+			files.set(rel, { bytes: readFileSync(abs), executable: false })
+	}
+	const issues: ManifestIssue[] = []
+	try {
+		for (const key of ['wordmark', 'logo'] as const) {
+			const rel = parsed.manifest.brand[key]
+			if (rel && !files.has(rel))
+				throw new BrandPackError(
+					'bad-package',
+					`${rel} is named in the manifest but not in the folder.`,
+				)
+		}
+		loadBrandImages(parsed.manifest, files)
+	} catch (e) {
+		issues.push({ rule: 'KB', path: '', message: (e as Error).message })
+	}
+	return {
+		kind: 'folder',
+		ok: issues.length === 0,
+		issues,
+		signature,
+		...(parsed.manifest.id ? { id: parsed.manifest.id } : {}),
+		...(parsed.manifest.version ? { version: parsed.manifest.version } : {}),
+	}
+}
+
+function validateBrandPackage(
+	files: Map<string, PackageFile>,
+	trusted: readonly TrustedKey[],
+): ValidationReport {
+	try {
+		const v = verifyBrandFiles(files, trusted)
+		loadBrandImages(v.manifest, files)
+		return {
+			kind: 'package',
+			ok: true,
+			issues: [],
+			signature: v.dev ? 'verified with a DEV key' : 'verified',
+			...(v.manifest.id ? { id: v.manifest.id } : {}),
+			...(v.manifest.version ? { version: v.manifest.version } : {}),
+		}
+	} catch (e) {
+		return {
+			kind: 'package',
+			ok: false,
+			issues: [{ rule: 'KB', path: '', message: (e as Error).message }],
+			signature: 'failed',
+		}
+	}
+}
+
 function validatePackageBytes(bytes: Buffer, trusted: readonly TrustedKey[]): ValidationReport {
 	let files: Map<string, PackageFile>
 	try {
@@ -129,6 +206,7 @@ function validatePackageBytes(bytes: Buffer, trusted: readonly TrustedKey[]): Va
 	} catch (e) {
 		return { kind: 'package', ok: false, issues: [fromError(e)], signature: 'not checked' }
 	}
+	if (isBrandPackage(files)) return validateBrandPackage(files, trusted)
 	try {
 		const v = verifyPackage(files, trusted)
 		return {

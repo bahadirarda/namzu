@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BrowserWindow, type Display, ipcMain, screen } from 'electron'
+import { brandName } from './brand.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { PILL_COLLAPSED_HEIGHT, PILL_WIDTH, pillPage } from './working-pill-page.js'
 import type { PillAction, PillSurface, PillView } from './working-pill.js'
@@ -53,7 +54,7 @@ export function createPillSurface(act: (action: PillAction) => void): PillSurfac
 		focusable: false,
 		hasShadow: false,
 		alwaysOnTop: true,
-		title: 'Namzu working',
+		title: `${brandName()} working`,
 		webPreferences: {
 			preload: join(dirname(fileURLToPath(import.meta.url)), '../pill-preload.cjs'),
 			contextIsolation: true,

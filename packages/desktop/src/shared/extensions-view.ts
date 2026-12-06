@@ -109,6 +109,24 @@ export interface ExtensionRow {
 	management?: ExtensionManagement
 	/** Where it came from: a file, or the plugin that carries it. Absent from an older engine, which reads as a file. */
 	origins?: ({ kind: 'file' } | { kind: 'plugin'; plugin: string })[]
+	/** A brand pack: data only, it names and colours the app and runs nothing. */
+	kind?: 'brand'
+	brand?: ExtensionBrand
+}
+
+/** Who a brand pack belongs to and who vouches for it, in the words About uses. */
+export function brandLine(brand: ExtensionBrand): string {
+	return brand.trust === 'signed'
+		? `Branded by ${brand.tenant} · verified by ${brand.verifiedBy ?? 'the publisher'}`
+		: 'Custom brand (not verified)'
+}
+
+export interface ExtensionBrand {
+	productName: string
+	tenant: string
+	trust: 'signed' | 'unverified'
+	verifiedBy?: string
+	problem?: string
 }
 
 export interface ExtensionDisclosure {
@@ -252,6 +270,17 @@ export function readExtensionRow(value: unknown): ExtensionRow | undefined {
 				origins.push({ kind: 'plugin', plugin: str(o.plugin, 200) as string })
 		}
 		if (origins.length > 0) row.origins = origins
+	}
+	const brand = rec(r.brand)
+	if (r.kind === 'brand' && brand && str(brand.productName, 80)) {
+		row.kind = 'brand'
+		row.brand = {
+			productName: str(brand.productName, 80) as string,
+			tenant: str(brand.tenant, 80) ?? '',
+			trust: brand.trust === 'unverified' ? 'unverified' : 'signed',
+			...(str(brand.verifiedBy, 80) ? { verifiedBy: str(brand.verifiedBy, 80) as string } : {}),
+			...(str(brand.problem, 400) ? { problem: str(brand.problem, 400) as string } : {}),
+		}
 	}
 	const host = str(r.licenceHost, 253)
 	if (host) row.licenceHost = host

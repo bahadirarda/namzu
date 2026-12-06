@@ -1,5 +1,14 @@
 # @namzu/desktop
 
+## 0.8.50
+
+### Patch Changes
+
+- 691421f: The app can wear a brand pack: wherever Namzu writes its own name (sidebar, start screen, window titles, tray, dialogs, notifications, Settings, About, the Plugins list) the pack's product name is written instead, in the same typography, size and colour, and a pack's small logo takes the place of the small mark. Nothing else changes: no colours, no badge, no new layout. Without a pack nothing changes.
+- 73fc103: The spreadsheet preview now shows the charts in a workbook. A chart sits over the cells it is anchored to, follows the grid when you scroll, and keeps its title, legend, axis titles and series colours; column, bar, line, area, pie, doughnut and scatter charts are drawn, and a kind that is not drawn (such as radar) shows a box with its title and a plain line saying to open the file in a spreadsheet app. Before, a workbook that opened with charts in a spreadsheet app showed only the cells. Nothing to change on your side.
+- Updated dependencies [691421f]
+  - @namzu/sdk@79.5.0
+
 ## 0.8.49
 
 ### Patch Changes

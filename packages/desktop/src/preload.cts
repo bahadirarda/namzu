@@ -26,6 +26,16 @@ const expectedMessage = (value: unknown): string | undefined => {
 		? record.message
 		: undefined
 }
+/** One synchronous read of the brand, so the first paint already wears it. Without a pack: null. */
+function readBrand(): DesktopApi['brand'] {
+	if (location.protocol === 'data:') return null
+	try {
+		const value = ipcRenderer.sendSync('namzu:brand') as { brand?: DesktopApi['brand'] } | null
+		return value?.brand ?? null
+	} catch {
+		return null
+	}
+}
 const invoke = (name: string, ...args: unknown[]) =>
 	ipcRenderer.invoke(`namzu:${name}`, ...args).then(
 		(value) => {
@@ -63,6 +73,7 @@ function readViewState(): Record<string, string> | undefined {
 }
 const api: DesktopApi = {
 	boot: readBoot(),
+	brand: readBrand(),
 	viewState: {
 		snapshot: readViewState(),
 		importLegacy: (entries) => {

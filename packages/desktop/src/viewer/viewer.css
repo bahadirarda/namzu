@@ -151,6 +151,22 @@ body {
 	min-height: 0;
 	position: relative;
 }
+.chart-layer {
+	position: absolute;
+	overflow: hidden;
+	pointer-events: none;
+	z-index: 50;
+}
+.chart-box {
+	position: absolute;
+	left: 0;
+	top: 0;
+	transform-origin: 0 0;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+.chart-box svg {
+	display: block;
+}
 .empty {
 	padding: 24px;
 	color: var(--muted);

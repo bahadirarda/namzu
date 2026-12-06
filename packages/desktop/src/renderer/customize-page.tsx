@@ -62,7 +62,6 @@ import {
 	offerSource,
 } from './plugins-list.js'
 import {
-	KIND_LABEL,
 	PAGE_SECTION_TITLES,
 	type PageSectionId,
 	type PluginBadge,
@@ -71,6 +70,7 @@ import {
 	YOURS_TITLE,
 	emptyWords,
 	filterRows,
+	kindWord,
 	limited,
 	offerCards,
 	pageSections,
@@ -644,7 +644,7 @@ export function CustomizePage({
 			key={row.key}
 			name={row.name}
 			description={row.description}
-			source={`${row.origin === 'Built in' ? 'Built in · ' : ''}${KIND_LABEL[row.kind]}${row.origin !== 'Built in' ? ` · ${row.origin}` : ''}`}
+			source={`${row.origin === 'Built in' ? 'Built in · ' : ''}${kindWord(row)}${row.origin !== 'Built in' ? ` · ${row.origin}` : ''}`}
 			icon={iconOfRow(row)}
 			onClick={() => openRow(row)}
 		/>
