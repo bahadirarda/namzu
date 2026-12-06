@@ -47,6 +47,26 @@ pub trait Fs {
     fn list_dir(&self, path: &str) -> Vec<String>;
     /// A folder and everything in it.
     fn remove_tree(&mut self, path: &str) -> Result<(), FsError>;
+    /// Whether the path is a folder.
+    fn is_dir(&self, path: &str) -> bool;
+    /// A folder and its parents; nothing happens when it is there.
+    fn create_dir_all(&mut self, path: &str) -> Result<(), FsError>;
+    /// The SHA-256 of a file, lower-case hex.
+    fn sha256_file(&self, path: &str) -> Result<String, FsError>;
+}
+
+/// Lower-case hex of a SHA-256 over bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(bytes))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 pub trait Sleeper {
@@ -113,6 +133,27 @@ impl Fs for RealFs {
     fn remove_tree(&mut self, path: &str) -> Result<(), FsError> {
         std::fs::remove_dir_all(path).map_err(io_error)
     }
+    fn is_dir(&self, path: &str) -> bool {
+        std::path::Path::new(path).is_dir()
+    }
+    fn create_dir_all(&mut self, path: &str) -> Result<(), FsError> {
+        std::fs::create_dir_all(path).map_err(io_error)
+    }
+    fn sha256_file(&self, path: &str) -> Result<String, FsError> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).map_err(io_error)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = file.read(&mut buf).map_err(io_error)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex(&hasher.finalize()))
+    }
 }
 
 /// An in-memory tree for tests. Paths use `/`. A folder exists when it was
@@ -169,6 +210,10 @@ impl MemFs {
         path == root || path.starts_with(&format!("{root}/"))
     }
 
+    fn is_file(&self, path: &str) -> bool {
+        self.files.contains_key(path) || self.sizes.contains_key(path)
+    }
+
     fn all_paths(&self) -> Vec<String> {
         let mut all: BTreeSet<String> = BTreeSet::new();
         all.extend(self.files.keys().cloned());
@@ -207,8 +252,14 @@ impl Fs for MemFs {
         if !self.exists(from) {
             return Err(FsError::new(FsErrorKind::NotFound, "no such folder"));
         }
-        if self.exists(to) {
+        // A file replaces a file, as a rename does on Windows; a folder never replaces anything.
+        let both_files = self.is_file(from) && self.is_file(to);
+        if self.exists(to) && !both_files {
             return Err(FsError::new(FsErrorKind::Other, "target exists"));
+        }
+        if both_files {
+            self.files.remove(to);
+            self.sizes.remove(to);
         }
         let moved: Vec<String> = self
             .all_paths()
@@ -273,6 +324,19 @@ impl Fs for MemFs {
             }
         }
         names.into_iter().collect()
+    }
+    fn is_dir(&self, path: &str) -> bool {
+        !self.is_file(path) && self.exists(path)
+    }
+    fn create_dir_all(&mut self, path: &str) -> Result<(), FsError> {
+        self.dirs.insert(path.to_string());
+        Ok(())
+    }
+    fn sha256_file(&self, path: &str) -> Result<String, FsError> {
+        match self.files.get(path) {
+            Some(text) => Ok(sha256_hex(text.as_bytes())),
+            None => Err(FsError::new(FsErrorKind::NotFound, "no such file")),
+        }
     }
     fn remove_tree(&mut self, path: &str) -> Result<(), FsError> {
         let gone: Vec<String> = self

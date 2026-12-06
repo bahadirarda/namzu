@@ -10,7 +10,7 @@ This folder is not a workspace package. It holds data and this page; the generat
 |---|---|---|
 | `glob-segment/` | `packages/sdk/src/sandbox/glob-segment.ts`, the compiler for one path segment of a glob | `scripts/generate-conformance-vectors.mjs` |
 | `namzu-native/` | the `namzu-native/1` protocol of the native Windows helper: `crates/namzu-native-core` (Rust) and `packages/computer-use/src/native/protocol.ts` | none: written by hand, see below |
-| `namzu-updater/` | the swap helper of Desktop: `crates/namzu-updater-core` (Rust) and `packages/desktop/src/main/update-handover.ts`, `update-result.ts` | none: written by hand |
+| `namzu-updater/` | the swap helper of Desktop: `crates/namzu-updater-core` (Rust) and `packages/desktop/src/main/update-handover.ts`, `update-result.ts`; and the versioned layout it also serves (`layout.json`, `manifest.json`, `cleanup.json`, `health.json`: read by the Rust tests, for the Desktop updater module to read as well) | none: written by hand |
 
 ## Shape of `glob-segment/vectors.json`
 

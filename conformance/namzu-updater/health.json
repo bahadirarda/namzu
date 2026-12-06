@@ -1,0 +1,154 @@
+{
+  "about": "The new app's --self-check answer and the decision over a run. answers: health::parse_answer. judge: health::judge over a run (exited <code> with stdout, timedOut, spawnFailed); accepted is the engine protocol range [min, max] or null.",
+  "answers": [
+    {
+      "name": "the answer",
+      "text": "namzu-app/0.9.2\nengine-protocol 3\n",
+      "version": "0.9.2",
+      "engineProtocol": 3,
+      "error": null
+    },
+    {
+      "name": "blank lines and spaces around",
+      "text": "\n  namzu-app/0.9.2  \n\n engine-protocol 12 \n",
+      "version": "0.9.2",
+      "engineProtocol": 12,
+      "error": null
+    },
+    {
+      "name": "windows line ends",
+      "text": "namzu-app/0.9.2\r\nengine-protocol 3\r\n",
+      "version": "0.9.2",
+      "engineProtocol": 3,
+      "error": null
+    },
+    {
+      "name": "another version",
+      "text": "namzu-app/0.9.1\nengine-protocol 3\n",
+      "version": "0.9.2",
+      "engineProtocol": null,
+      "error": "wrong-version"
+    },
+    {
+      "name": "no answer",
+      "text": "",
+      "version": "0.9.2",
+      "engineProtocol": null,
+      "error": "unreadable"
+    },
+    {
+      "name": "not the first line",
+      "text": "starting...\nnamzu-app/0.9.2\nengine-protocol 3\n",
+      "version": "0.9.2",
+      "engineProtocol": null,
+      "error": "unreadable"
+    },
+    {
+      "name": "no protocol line",
+      "text": "namzu-app/0.9.2\n",
+      "version": "0.9.2",
+      "engineProtocol": null,
+      "error": "unreadable"
+    },
+    {
+      "name": "a protocol with a sign",
+      "text": "namzu-app/0.9.2\nengine-protocol +3\n",
+      "version": "0.9.2",
+      "engineProtocol": null,
+      "error": "unreadable"
+    },
+    {
+      "name": "a protocol that is not a number",
+      "text": "namzu-app/0.9.2\nengine-protocol x\n",
+      "version": "0.9.2",
+      "engineProtocol": null,
+      "error": "unreadable"
+    }
+  ],
+  "judge": [
+    {
+      "name": "it answers",
+      "run": {
+        "exited": 0,
+        "stdout": "namzu-app/0.9.2\nengine-protocol 3\n"
+      },
+      "version": "0.9.2",
+      "accepted": null,
+      "error": null,
+      "engineProtocol": 3
+    },
+    {
+      "name": "it answers inside the range",
+      "run": {
+        "exited": 0,
+        "stdout": "namzu-app/0.9.2\nengine-protocol 3\n"
+      },
+      "version": "0.9.2",
+      "accepted": [
+        2,
+        4
+      ],
+      "error": null,
+      "engineProtocol": 3
+    },
+    {
+      "name": "the engine is older than the app accepts",
+      "run": {
+        "exited": 0,
+        "stdout": "namzu-app/0.9.2\nengine-protocol 3\n"
+      },
+      "version": "0.9.2",
+      "accepted": [
+        4,
+        5
+      ],
+      "error": "engine-protocol",
+      "engineProtocol": null
+    },
+    {
+      "name": "the engine is newer than the app accepts",
+      "run": {
+        "exited": 0,
+        "stdout": "namzu-app/0.9.2\nengine-protocol 3\n"
+      },
+      "version": "0.9.2",
+      "accepted": [
+        1,
+        2
+      ],
+      "error": "engine-protocol",
+      "engineProtocol": null
+    },
+    {
+      "name": "a non-zero exit wins over good text",
+      "run": {
+        "exited": 1,
+        "stdout": "namzu-app/0.9.2\nengine-protocol 3\n"
+      },
+      "version": "0.9.2",
+      "accepted": null,
+      "error": "exit-code",
+      "engineProtocol": null
+    },
+    {
+      "name": "it does not answer in time",
+      "run": {
+        "timedOut": true
+      },
+      "version": "0.9.2",
+      "accepted": null,
+      "error": "timed-out",
+      "engineProtocol": null
+    },
+    {
+      "name": "it cannot start",
+      "run": {
+        "spawnFailed": "access denied"
+      },
+      "version": "0.9.2",
+      "accepted": null,
+      "error": "spawn-failed",
+      "engineProtocol": null
+    }
+  ]
+}

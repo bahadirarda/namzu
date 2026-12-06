@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Creation** [The updater helper's versioned-layout commands](cli/desktop-updater-layout.md): `namzu-updater` gains `--stage` (unpack a zip or tar.zst into `staging\<ver>.partial`, verify it against its per-file manifest, rename to `app-<ver>` with a `.ready` marker), `--health` (`--self-check` with a timeout on scratch user data, a failing version goes to `failed\`), `--cleanup`, `--update-launcher` and `--capabilities`; the shared `current.json` model sits in `namzu-updater-core`; the swap commands and `namzu-updater/1` are unchanged for the bridge period. `.changeset/updater-helper-layout.md`.
 - **Update** The collapsed navigation rail lists Scheduled and Plugins under New conversation and Search, in the open sidebar's order, and keeps only the Settings gear at the bottom.
 - **Update** [Computer use settings](cli/computer-use-settings.md#the-glow-while-namzu-works): a project file can only keep `computerUse.screenSignal` on; its `false` is ignored, like the other settings a repository may only tighten. `.changeset/cu-screen-signal-project-tighten.md`.
 - **Update** The Plugins page uses the shared Customize page column again (960 px at most, centred, 32 px side padding) instead of a left-pinned one; the Plugins page test checks equal side gaps with the sidebar open and collapsed.
