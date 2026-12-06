@@ -1078,6 +1078,8 @@ function runsUnreadText(
 function writtenNames(commands: readonly ShellCommand[]): Set<string> {
 	const names = new Set<string>()
 	const add = (word: ShellWord | undefined) => {
+		// A redirection to the null device or a standard stream (`2>/dev/null`) writes no file a later command could run.
+		if (word && /^\/dev\/(?:null|stdout|stderr|tty|fd\/\d+)$/.test(word.value)) return
 		if (word && word.value !== '' && !word.value.startsWith('-')) {
 			names.add(commandName(word.value))
 			// The path kept whole, for the hook and startup-file reading in `runsUnreadText`.
@@ -1246,6 +1248,24 @@ function bracesOf(text: string): string[] {
 	return results
 }
 
+/** Whether any reading of the line (quotes, escapes, joined pieces, set variables) holds the CLI's name or install path. */
+function mentionsCli(line: string): boolean {
+	return textVariants(line).some((value) => /namzu|(?:^|[^a-z0-9_.-])bin\.[cm]?js/.test(value))
+}
+
+/** Whether a decoder's output reaches a shell, an interpreter or `eval`: text that no reading of the line can name. */
+function feedsDecodedShell(readings: readonly ShellLexResult[]): boolean {
+	return readings.some((reading) => {
+		const heads = reading.commands.map((c) => commandName(c.words[c.assignments]?.value ?? ''))
+		const decodes = heads.some((h) => DECODER_HEADS.has(h) || TRANSFORM_HEADS.has(h))
+		return (
+			decodes &&
+			(reading.commands.some(readsProgramFromStdin) ||
+				heads.some((h) => h === 'eval' || SHELLS.test(h)))
+		)
+	})
+}
+
 function unreadOperation(line: string, decoded?: string): string | null {
 	const variants = [...textVariants(line), ...(decoded === undefined ? [] : [decoded])]
 	if (variants.some((value) => CLI_THEN_OPERATOR.test(value)))
@@ -1394,9 +1414,11 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 	const readings: ShellLexResult[] = dialects.map((d) => lexShellCommandLine(line, { dialect: d }))
 	let unaccounted = false
 	let obscured: string | null | undefined
+	let wroteFiles = false
 	for (const [index, reading] of readings.entries()) {
 		const shell = dialects[index] ?? 'sh'
 		const written = writtenNames(reading.commands)
+		if (written.size > 0) wroteFiles = true
 		// A link or copy of the CLI under another name, with something else run on the same line.
 		const aliasing = reading.commands.some((command) => {
 			const own = command.words.slice(command.assignments)
@@ -1457,7 +1479,11 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 		if (building !== null) return building
 	}
 	if (ENCODED_SHELL.test(line)) return 'it hands a shell encoded text'
-	if (unaccounted && obscured) return obscured
+	// Text a program builds is only a way to reach the CLI when the line also names it (or its install
+	// path) in some reading, or feeds a decoder's output to a shell. A line that never mentions the CLI and
+	// only searches, lists or reads (`ls "$(npm prefix)/bin" 2>/dev/null | grep x`) has nothing to build.
+	if (unaccounted && obscured && (wroteFiles || mentionsCli(line) || feedsDecodedShell(readings)))
+		return obscured
 	if (!unaccounted) return null
 	const decoded = readings
 		.flatMap((r) => r.commands.flatMap((c) => c.words.map((w) => lower(w.value))))

@@ -517,3 +517,32 @@ describe('round six: text built by a pipe, a variable, a brace list or an interp
 		expect(findSendInLine(line, 'bash'), line).toBeNull()
 	})
 })
+
+describe('precision: the CLI named only as an argument is not a run of it', () => {
+	const OWNER_COMMANDS: readonly string[] = [
+		'ls -la ~/.npm-global 2>/dev/null | head; npm config get prefix 2>&1; ls -la "$(npm config get prefix 2>/dev/null)/bin" 2>&1 | grep -i namzu; echo "---installs"; ls -la ~/.namzu/dev 2>&1 | head',
+		'D=/home/arda/.namzu/dev/main; ls -la $D 2>&1 | head -20; grep \'"version"\' $D/node_modules/@namzu/cli/package.json 2>&1; echo "---update script"; S=$(find /home/arda/.namzu -name update.sh 2>/dev/null | head -1); echo "$S"; sed -n 1,30p "$S" 2>/dev/null',
+		'npm ls -g 2>/dev/null | grep namzu; command -v namzu 2>/dev/null; which -a namzu 2>/dev/null; file "$(command -v namzu)" 2>/dev/null',
+		'cat "$(npm root -g 2>/dev/null)/@namzu/cli/package.json" 2>/dev/null | head -5; echo "$HOME" | head -1',
+	]
+	it.each(OWNER_COMMANDS)('allows %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).toBeNull()
+		expect(findSendInLine(line, 'sh'), line).toBeNull()
+	})
+
+	const STILL_REFUSED: readonly string[] = [
+		'eval "namzu se""nd x"',
+		'N=namzu; $N send x',
+		'$(echo namzu) send x',
+		"sh -c 'namzu send x'",
+		'node /home/a/node_modules/@namzu/cli/dist/bin.js send x',
+		'alias n=namzu; n send x',
+		'printf %s bmFtenUgc2VuZA== | base64 -d | sh',
+		'find . -exec namzu send x ;',
+		'echo x | xargs namzu send',
+		'ls 2>/dev/null; N=namzu; $N send x',
+	]
+	it.each(STILL_REFUSED)('still refuses %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+})
