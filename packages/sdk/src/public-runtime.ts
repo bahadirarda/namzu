@@ -2209,6 +2209,15 @@ export {
 } from './types/session/checkpoint.js'
 export { NamzuHomeError, resolveNamzuHome } from './session/home.js'
 export {
+	ProjectRehomeError,
+	rehomeProject,
+} from './session/project-rehome.js'
+export type {
+	ProjectRehomeFailure,
+	RehomeProjectOptions,
+	RehomeProjectResult,
+} from './session/project-rehome.js'
+export {
 	ProjectDocumentError,
 	SessionPathError,
 	SessionPaths,
