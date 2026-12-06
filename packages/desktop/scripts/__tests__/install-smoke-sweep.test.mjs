@@ -19,3 +19,21 @@ test('the smoke default sweep delay is the app sweep delay', () => {
 	const sec = Number(/\[int\]\$SweepDelaySec = (\d+)/.exec(smoke)?.[1])
 	assert.equal(sec * 1000, ms)
 })
+
+test('the install smoke runs every program the installer carries, with a stripped PATH', async () => {
+	const { BUNDLED_PROGRAMS } = await import('../bundled-programs.mjs')
+	const text = read('../install-smoke.ps1')
+	// One named check per program of scripts/bundled-programs.mjs.
+	const named = {
+		node: "'bundled node:",
+		git: "'bundled git:",
+		shell: "'bundled shell",
+		'cua-driver': "bundled['cua-driver']",
+		'native-helper': 'namzu-native.exe',
+	}
+	for (const program of BUNDLED_PROGRAMS) assert.ok(text.includes(named[program.id]), `the smoke does not check ${program.id}`)
+	// The environment is empty but for SystemRoot, ComSpec and a PATH of System32 alone.
+	assert.match(text, /EnvironmentVariables\.Clear\(\)[\s\S]*\['PATH'\] = Join-Path \$env:SystemRoot 'System32'/)
+	// A missing Visual C++ runtime is told apart from an ordinary non-zero exit.
+	assert.match(text, /-1073741515/)
+})

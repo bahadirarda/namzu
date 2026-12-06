@@ -72,11 +72,50 @@ Node's ABI may not find one. Choosing the computer's own Node avoids it, which i
 Measured for Git for Windows 2.56.1 (x64): 52.7 MB zip, 128 MB unpacked, added to the installer's own
 compression. npm 11.21.3: 3.0 MB tarball, 9.6 MB unpacked once its manuals and docs are removed.
 
+## The command shell on Windows
+
+The `bash` tool runs lines in Git Bash where Git for Windows is installed. MinGit, the portable Git above, has
+no `bash.exe`: its `usr\bin\sh.exe` is dash, a POSIX shell. When the first `git` on `PATH` is MinGit's, the
+tool runs lines in that `sh.exe` (permission rules read them as `sh`, not `bash`), so a PC with nothing
+installed still runs commands without an approval for every cmd.exe line. A real `bash.exe` always wins; a
+`git.exe` inside the working directory is never trusted (`findGitBash` and `findGitSh` in
+`packages/sdk/src/tools/command-shell.ts`). A shell script that needs bash-only syntax (arrays, `[[ ]]`,
+process substitution) fails there with the shell's own message; the tool's text already says it is POSIX sh.
+`stage-toolchain.mjs` refuses a MinGit archive that has no `usr/bin/sh.exe`.
+
+## The computer use driver
+
+On Windows `resources/computer-use/cua-driver/cua-driver.exe` is the pinned cua-driver (MIT; version, URL and
+both SHA-256 values in `scripts/cua-driver-pin.json`, which a test holds to the pin in
+`packages/computer-use/src/adapters/cua-driver/provision.ts`). `stage-cua-driver.mjs` checks the archive and
+the executable inside it before it stages them, and writes `NAMZU-CUA-DRIVER.txt` (version, source, hashes,
+licence). The app tells the engine where it is in `NAMZU_CUA_DRIVER_BUNDLED`; the engine uses it only when it
+is the pinned build (size and SHA-256) and otherwise falls back to its own download, so a damaged copy never
+runs. About 34 MB unpacked.
+
+## What the app carries, in one list
+
+`scripts/bundled-programs.mjs` lists every program the installer carries and the files each needs: Node.js and
+npm, Git, the command shell, the Windows helper, the computer use driver. The staging scripts, `check-packed.mjs`
+and the Settings rows read it (the app's copy, `src/main/bundled-programs.ts`, is held to it by a test). Settings
+▸ Desktop app ▸ Programs Namzu works with shows one row per program: **Ready**, **Preparing…** while the app is
+fetching or checking one, or **Not working** with a plain reason ("Reinstall Namzu to bring it back"). The
+Python for documents has its own row. A development run, which carries none of them, lists none.
+
 ## Build and checks
 
 - `scripts/stage-installer.mjs` calls `stageToolchain` (`scripts/stage-toolchain.mjs`), which writes
   `extra/toolchain`; `electron-builder.yml` packs it as `resources/toolchain`.
 - `scripts/check-packed.mjs` (run by the after-pack hook) fails the packaging when the shims, the npm entry
-  files or, on Windows, `git/cmd/git.exe` are not packed.
+  files or, on Windows, `git/cmd/git.exe`, `git/usr/bin/sh.exe` or the computer use driver (and, with the
+  after-pack hook, its hash against the note beside it) are not packed. A build that lost a program fails there,
+  not on a person's first run.
 - `scripts/packed-smoke.mjs` runs `node --version`, `npm --version`, `npx --version` and `git --version`
-  through the packed shims on the target platform, and the npm answers must equal the pinned version.
+  through the packed shims on the target platform, and the npm answers must equal the pinned version; it also
+  has the shell run `echo ok`.
+- `.github/scripts/check-toolchain-pins.mjs` (a step of `ci.yml` and of `release.yml`) fails when a pin has lost
+  its SHA-256, names a host that is not the publisher's, or when Desktop and the CLI pin different builds of
+  the same program (MinGit, the computer use driver). Nothing is downloaded.
+- `scripts/install-smoke.ps1` (CI, Windows only) starts node, npm, git, the shell and the computer use driver
+  from the installed app with an empty environment whose only `PATH` entry is System32, and fails when the
+  driver cannot load on a PC without the Visual C++ runtime.

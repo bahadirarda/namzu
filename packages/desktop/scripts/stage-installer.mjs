@@ -9,7 +9,8 @@
 // extra/cli (the CLI and its dependencies as a flat, real-file node_modules: no links, no absolute
 // paths), extra/runtime/python (the document runtime: CPython 3.12 with the document libraries, which
 // local speech's venv also builds on; scripts/runtime/build-python-runtime.mjs makes it) and
-// extra/toolchain (node, npm and npx shims, a pinned npm and, on Windows, a portable Git; see stage-toolchain.mjs) and
+// extra/toolchain (node, npm and npx shims, a pinned npm and, on Windows, a portable Git; see stage-toolchain.mjs),
+// extra/computer-use (Windows: the pinned cua-driver; see stage-cua-driver.mjs) and
 // extra/pal-computer (the Pal computer image's manifest only, from
 // packages/sandbox/local-computer/build-image.mjs; the archive is checked against it here but is not
 // staged: it is a release asset of its own that the app downloads the first time a Pal's computer is
@@ -32,6 +33,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { palImageAssetName } from './check-pal-image.mjs'
 import { STAGED_CLI_FILES } from './check-staged-cli.mjs'
+import { stageCuaDriver } from './stage-cua-driver.mjs'
 import { stageToolchain } from './stage-toolchain.mjs'
 import { kernelJsonText, readKernelFacts } from './kernel/facts.mjs'
 import { isDeadWeight, prune, pruneDeadWeight, stageCliFolder } from './kernel/stage-cli.mjs'
@@ -381,6 +383,8 @@ async function main() {
 	cpSync(join(pkgRoot, 'scripts/patch-installer-template.mjs'), join(out, 'patch-installer-template.mjs'))
 	cpSync(join(pkgRoot, 'dist/main/kernel/native-probe.mjs'), join(out, 'native-probe.mjs'))
 	cpSync(join(pkgRoot, 'scripts/check-packed.mjs'), join(out, 'check-packed.mjs'))
+	// check-packed.mjs reads the list of bundled programs, so the staged project carries it too.
+	cpSync(join(pkgRoot, 'scripts/bundled-programs.mjs'), join(out, 'bundled-programs.mjs'))
 	// The installer is for --target (Windows x64 by default) whatever machine stages it, so the
 	// platform-specific optional packages (the speech engine's native addon) are chosen for it, not
 	// for this host.
@@ -435,10 +439,13 @@ async function main() {
 	// 5. The toolchain: node, npm and npx for tool servers, and a portable Git on Windows.
 	const toolchain = await stageToolchain(out, target)
 
+	// 6. The computer use driver (Windows): bundled so the first computer-use task needs no download.
+	const cuaDriverBytes = await stageCuaDriver(out, target)
+
 	const imageMb = palComputer
 		? `; pal computer image ${(palComputer.compressedBytes / 1e6).toFixed(1)} MB (downloaded on first use, not in the installer)`
 		: ''
-	console.log(`Staged ${out} (version ${desktop.version}); document runtime ${(runtime.rawBytes / 1e6).toFixed(0)} MB; swap helper ${hasUpdater ? 'packed' : 'not packed'}; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${imageMb}`)
+	console.log(`Staged ${out} (version ${desktop.version}); document runtime ${(runtime.rawBytes / 1e6).toFixed(0)} MB; swap helper ${hasUpdater ? 'packed' : 'not packed'}; toolchain npm ${toolchain.npmMb} MB${toolchain.gitMb ? `, git ${toolchain.gitMb} MB` : ''}${cuaDriverBytes ? `; computer use driver ${(cuaDriverBytes / 1e6).toFixed(1)} MB` : ''}${imageMb}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

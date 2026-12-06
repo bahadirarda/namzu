@@ -334,6 +334,63 @@ try {
 	$receipt.documentRuntime = 'imports ok with an empty environment; pip install refused'
 	Log 'document runtime: every library imports with an empty environment, pip install is refused'
 
+	# Every program the installer carries runs on a machine that has nothing else: started with an empty
+	# environment whose only PATH entry is System32 (no Git, no Node, no Python of the machine's own). One
+	# named line each; the list is scripts/bundled-programs.mjs, which a test holds this block to.
+	function Invoke-Bundled([string]$File, [string]$Arguments, [string]$Folder) {
+		$psi = New-Object Diagnostics.ProcessStartInfo
+		$psi.FileName = $File
+		$psi.Arguments = $Arguments
+		$psi.UseShellExecute = $false
+		$psi.RedirectStandardOutput = $true
+		$psi.RedirectStandardError = $true
+		$psi.CreateNoWindow = $true
+		$psi.WorkingDirectory = $env:SystemRoot
+		$psi.EnvironmentVariables.Clear()
+		$psi.EnvironmentVariables['SystemRoot'] = $env:SystemRoot
+		$psi.EnvironmentVariables['ComSpec'] = Join-Path $env:SystemRoot 'System32\cmd.exe'
+		$psi.EnvironmentVariables['PATH'] = Join-Path $env:SystemRoot 'System32'
+		$proc = [Diagnostics.Process]::Start($psi)
+		$outTask = $proc.StandardOutput.ReadToEndAsync()
+		$errTask = $proc.StandardError.ReadToEndAsync()
+		if (-not $proc.WaitForExit(60000)) { try { $proc.Kill() } catch {}; throw ('{0} did not finish within 60 seconds' -f $File) }
+		[pscustomobject]@{ Exit = $proc.ExitCode; Out = $outTask.Result.Trim(); Err = $errTask.Result.Trim() }
+	}
+	# A program that cannot load a DLL on a clean PC exits with these (STATUS_DLL_NOT_FOUND, STATUS_INVALID_IMAGE_FORMAT).
+	$LoadFailures = @(-1073741515, -1073741701)
+	$resourcesDir = Join-Path $installDir 'resources'
+	$cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
+	$bundled = [ordered]@{}
+	$node = Invoke-Bundled $cmdExe ('/d /s /c ""{0}" --version"' -f (Join-Path $resourcesDir 'toolchain\bin\node.cmd')) $resourcesDir
+	if ($node.Exit -ne 0 -or $node.Out -notmatch '^v\d+\.\d+\.\d+') { throw ('bundled node: exit {0}: {1} {2}' -f $node.Exit, $node.Out, $node.Err) }
+	$bundled['node'] = $node.Out
+	$npm = Invoke-Bundled $cmdExe ('/d /s /c ""{0}" --version"' -f (Join-Path $resourcesDir 'toolchain\bin\npm.cmd')) $resourcesDir
+	if ($npm.Exit -ne 0 -or $npm.Out -notmatch '^\d+\.\d+\.\d+') { throw ('bundled npm: exit {0}: {1} {2}' -f $npm.Exit, $npm.Out, $npm.Err) }
+	$bundled['npm'] = $npm.Out
+	$git = Invoke-Bundled (Join-Path $resourcesDir 'toolchain\git\cmd\git.exe') '--version' $resourcesDir
+	if ($git.Exit -ne 0 -or $git.Out -notmatch '^git version \d+\.\d+') { throw ('bundled git: exit {0}: {1} {2}' -f $git.Exit, $git.Out, $git.Err) }
+	$bundled['git'] = $git.Out
+	# MinGit has no bash.exe: its sh.exe is the shell the command tool runs lines in, so it must run a line.
+	$shell = Invoke-Bundled (Join-Path $resourcesDir 'toolchain\git\usr\bin\sh.exe') '-c "echo ok"' $resourcesDir
+	if ($shell.Exit -ne 0 -or $shell.Out -ne 'ok') { throw ('bundled shell (git usr\bin\sh.exe): exit {0}: {1} {2}' -f $shell.Exit, $shell.Out, $shell.Err) }
+	$bundled['shell'] = 'ok'
+	$cuaDir = Join-Path $resourcesDir 'computer-use\cua-driver'
+	$cua = Join-Path $cuaDir 'cua-driver.exe'
+	foreach ($need in @($cua, (Join-Path $cuaDir 'NAMZU-CUA-DRIVER.txt'))) {
+		if (-not (Test-Path -LiteralPath $need)) { throw ('the install is missing the computer use driver file {0}' -f $need) }
+	}
+	$cuaNote = [IO.File]::ReadAllText((Join-Path $cuaDir 'NAMZU-CUA-DRIVER.txt'))
+	if ($cuaNote -notmatch '(?m)^sha256 ([0-9a-f]{64})\s*$') { throw 'NAMZU-CUA-DRIVER.txt records no sha256' }
+	$cuaWant = $Matches[1]
+	$cuaHave = (Get-FileHash -LiteralPath $cua -Algorithm SHA256).Hash.ToLowerInvariant()
+	if ($cuaHave -ne $cuaWant) { throw ('the installed cua-driver.exe is not the pinned build ({0}, expected {1})' -f $cuaHave, $cuaWant) }
+	# It must start on a PC without the Visual C++ runtime installed: only a load failure is a failure here.
+	$cuaRun = Invoke-Bundled $cua '--version' $cuaDir
+	if ($LoadFailures -contains $cuaRun.Exit) { throw ('the computer use driver cannot load on a clean PC (exit {0}): {1}' -f $cuaRun.Exit, $cuaRun.Err) }
+	$bundled['cua-driver'] = ('starts (exit {0}) {1}' -f $cuaRun.Exit, $cuaRun.Out)
+	$receipt.bundledPrograms = $bundled
+	foreach ($name in $bundled.Keys) { Log ('bundled program {0}: {1}' -f $name, $bundled[$name]) }
+
 	# The native helper the installer packs answers its handshake. It is asked two things that touch
 	# nothing: hello (its protocol and version) and quit. It is never asked to read or drive the desktop.
 	try {

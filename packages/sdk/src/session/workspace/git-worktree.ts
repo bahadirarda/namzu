@@ -22,6 +22,7 @@ import type { GitWorktreeBackendMeta, WorkspaceRef } from '../../types/workspace
 import { generateWorkspaceId } from '../../utils/id.js'
 import { SCOPE_ATTRIBUTE } from '../../utils/log/types.js'
 import type { Logger } from '../../utils/logger.js'
+import { ensureGit } from '../../utils/toolchain-provision.js'
 import { WorkspaceBackendError } from '../errors.js'
 import { resolveNamzuHome } from '../home.js'
 import { hashedSlugForCwd, slugForCwd } from '../paths.js'
@@ -56,8 +57,11 @@ export interface ExecFileResult {
  */
 export type ExecFile = (file: string, args: readonly string[]) => Promise<ExecFileResult>
 
-const defaultExecFile: ExecFile = async (file, args) =>
-	execFileAsync(file, [...args], file === 'git' ? { env: hostGitEnv() } : {})
+const defaultExecFile: ExecFile = async (file, args) => {
+	// A Windows PC with no git gets the pinned MinGit under Namzu's home the first time one is needed.
+	if (file === 'git') await ensureGit().catch(() => undefined)
+	return execFileAsync(file, [...args], file === 'git' ? { env: hostGitEnv() } : {})
+}
 
 /**
  * Configuration for {@link GitWorktreeDriver}.

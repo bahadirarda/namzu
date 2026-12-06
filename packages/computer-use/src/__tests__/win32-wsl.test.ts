@@ -253,6 +253,26 @@ describe('choosing the Windows backend', () => {
 		expect(onNotice).toHaveBeenCalledExactlyOnceWith('downloading')
 	})
 
+	it("hands the resolver the app's own copy of the driver when the app names one", async () => {
+		const resolve = vi.fn(async (_options?: { bundledPath?: string }) => ({
+			path: 'C:\\Namzu\\resources\\computer-use\\cua-driver\\cua-driver.exe',
+			source: 'bundled' as const,
+		}))
+		await Win32Adapter.create({
+			...common,
+			env: {
+				...WSL_ENV,
+				NAMZU_CUA_DRIVER_BUNDLED:
+					' C:\\Namzu\\resources\\computer-use\\cua-driver\\cua-driver.exe ',
+			},
+			resolve,
+			createCuaDriverAdapter: () => fakeCua(),
+		})
+		expect(resolve.mock.calls[0]?.[0]?.bundledPath).toBe(
+			'C:\\Namzu\\resources\\computer-use\\cua-driver\\cua-driver.exe',
+		)
+	})
+
 	it('refuses instead of falling back when cua-driver was required', async () => {
 		await expect(
 			Win32Adapter.create({

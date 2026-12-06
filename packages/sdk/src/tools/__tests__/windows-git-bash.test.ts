@@ -8,6 +8,7 @@ import {
 	WINDOWS_CMD_FALLBACK_NOTICE,
 	findCommandShell,
 	findGitBash,
+	findGitSh,
 	hostShellSpawn,
 	rewriteWindowsNullRedirect,
 	setHostCommandShellForTesting,
@@ -164,6 +165,49 @@ describe('finding Git Bash on Windows', () => {
 				source: 'override',
 			})
 		}
+	})
+})
+
+describe('the Git the Desktop app carries (MinGit)', () => {
+	const MINGIT = 'C:\\Program Files\\Namzu\\resources\\toolchain\\git'
+
+	it('finds bash under usr\\bin when a Git has it there', () => {
+		const probe = windows({
+			files: [`${MINGIT}\\usr\\bin\\bash.exe`],
+			where: [`${MINGIT}\\cmd\\git.exe`],
+		})
+		expect(findGitBash(probe)).toBe(`${MINGIT}\\usr\\bin\\bash.exe`)
+	})
+
+	it('runs lines in its sh.exe when it has no bash.exe, so a machine without Git needs no approval per line', () => {
+		const probe = windows({
+			files: [`${MINGIT}\\usr\\bin\\sh.exe`],
+			where: [`${MINGIT}\\cmd\\git.exe`],
+		})
+		expect(findGitBash(probe)).toBeUndefined()
+		expect(findGitSh(probe)).toBe(`${MINGIT}\\usr\\bin\\sh.exe`)
+		expect(findCommandShell(probe)).toEqual({
+			path: `${MINGIT}\\usr\\bin\\sh.exe`,
+			dialect: 'sh',
+			source: 'sh',
+			windows: true,
+		})
+		expect(windowsShellNotice(findCommandShell(probe))).toBeUndefined()
+	})
+
+	it('prefers a real bash over the sh of MinGit, and never trusts a planted sh.exe in the working directory', () => {
+		const both = windows({
+			files: [PF_BASH, `${MINGIT}\\usr\\bin\\sh.exe`],
+			where: [`${MINGIT}\\cmd\\git.exe`],
+		})
+		expect(findCommandShell(both).path).toBe(PF_BASH)
+		const planted = windows({
+			files: ['C:\\work\\repo\\Git\\usr\\bin\\sh.exe'],
+			where: ['C:\\work\\repo\\Git\\cmd\\git.exe'],
+		})
+		expect(findGitSh(planted)).toBeUndefined()
+		expect(findCommandShell(planted).source).toBe('platform')
+		expect(findGitSh(windows({ files: [], where: new Error('none') }))).toBeUndefined()
 	})
 })
 

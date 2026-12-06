@@ -239,6 +239,13 @@ jobs:
       - name: Project references match workspace dependencies
         run: node .github/scripts/check-project-references.mjs
 
+      # Every program Namzu downloads or bundles is pinned by version and SHA-256 from its publisher's own
+      # host, and Desktop and the CLI pin the same builds. Reads source files only; nothing is downloaded.
+      - name: Toolchain pins are complete and agree
+        run: |
+          node --test scripts/__tests__/check-toolchain-pins.test.mjs
+          node .github/scripts/check-toolchain-pins.mjs
+
       # The incremental state `tsc --build` left behind on main (every
       # project's tsconfig.tsbuildinfo plus its dist/), restored so Type check
       # re-checks what changed instead of the whole workspace. It is written by

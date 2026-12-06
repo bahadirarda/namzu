@@ -18,6 +18,12 @@
 	],
 	"streamWriteAllowlist": [
 		{
+			"file": "packages/cli/src/integrations/plugins/fetch/git.ts",
+			"symbol": "process.stderr.write",
+			"count": 1,
+			"reason": "the one-line notice that a portable Git is being fetched once on a Windows PC with no git, printed while `namzu plugins add` waits on it; it is what the person is told, not a log, and the fetch has no formatter to hand it to."
+		},
+		{
 			"file": "packages/cli/src/office/common.ts",
 			"symbol": "process.stdout.write",
 			"count": 1,

@@ -152,9 +152,43 @@ export function findGitBash(probe: CommandShellProbe): string | undefined {
 		if (!win32.isAbsolute(git) || insideDirectory(git, cwd)) continue
 		const directory = win32.dirname(git)
 		// <Git>\cmd\git.exe and <Git>\bin\git.exe, then <Git>\mingw64\bin\git.exe.
+		for (const candidate of gitBashCandidates(directory)) {
+			if (probe.isExecutable(candidate)) return candidate
+		}
+	}
+	return undefined
+}
+
+/** Where a `bash.exe` sits relative to the folder that holds a `git.exe` (`cmd`, `bin` or `mingw64\bin`). */
+function gitBashCandidates(gitDirectory: string): string[] {
+	return [
+		win32.join(gitDirectory, '..', 'bin', 'bash.exe'),
+		win32.join(gitDirectory, '..', '..', 'bin', 'bash.exe'),
+		win32.join(gitDirectory, '..', 'usr', 'bin', 'bash.exe'),
+		win32.join(gitDirectory, '..', '..', 'usr', 'bin', 'bash.exe'),
+	]
+}
+
+/**
+ * The POSIX shell of a Git that has no bash: MinGit, the portable Git the Desktop app carries, ships
+ * `usr\bin\sh.exe` (dash) and no `bash.exe`. Looked for next to the first `git` that `where.exe git`
+ * lists, with the same working-directory guard as {@link findGitBash}. Runs lines as `sh`, not bash.
+ */
+export function findGitSh(probe: CommandShellProbe): string | undefined {
+	let listed: readonly string[] = []
+	try {
+		listed = probe.whereGit?.() ?? []
+	} catch {
+		return undefined
+	}
+	const cwd = probe.cwd ?? process.cwd()
+	for (const line of listed) {
+		const git = line.trim()
+		if (!win32.isAbsolute(git) || insideDirectory(git, cwd)) continue
+		const directory = win32.dirname(git)
 		for (const candidate of [
-			win32.join(directory, '..', 'bin', 'bash.exe'),
-			win32.join(directory, '..', '..', 'bin', 'bash.exe'),
+			win32.join(directory, '..', 'usr', 'bin', 'sh.exe'),
+			win32.join(directory, '..', '..', 'usr', 'bin', 'sh.exe'),
 		]) {
 			if (probe.isExecutable(candidate)) return candidate
 		}
@@ -192,9 +226,13 @@ export function findCommandShell(probe: CommandShellProbe): CommandShell {
 	// install is used. Without it Node's platform shell (cmd) runs the line.
 	if (probe.platform === 'win32') {
 		const gitBash = findGitBash(probe)
-		return gitBash === undefined
+		if (gitBash !== undefined)
+			return { path: gitBash, dialect: 'bash', source: 'bash', windows: true }
+		// MinGit (what Desktop carries) has sh but no bash: still POSIX, still no approval per line.
+		const gitSh = findGitSh(probe)
+		return gitSh === undefined
 			? { path: undefined, dialect: 'cmd', source: 'platform' }
-			: { path: gitBash, dialect: 'bash', source: 'bash', windows: true }
+			: { path: gitSh, dialect: 'sh', source: 'sh', windows: true }
 	}
 	for (const directory of (probe.env.PATH ?? '').split(delimiter)) {
 		if (directory === '' || !directory.startsWith('/')) continue
