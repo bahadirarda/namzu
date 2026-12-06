@@ -10,15 +10,14 @@ const base = {
 	projectId: 'app',
 	conversations: [{ id: 'draft-1', projectId: 'app' }],
 	thread: { messages: [], running: false },
-	draftText: '',
 }
 
-it('reuses the untouched draft last opened for the project', () => {
+it('reuses the draft last opened for the project, also when text was typed into it', () => {
 	expect(reusableProjectDraft(base)).toBe('draft-1')
 	expect(reusableProjectDraft({ ...base, thread: undefined })).toBe('draft-1')
 })
 
-it('creates a new draft when there is none, or it was used, typed into or removed', () => {
+it('creates a new draft when there is none, or it was used or removed', () => {
 	expect(reusableProjectDraft({ ...base, candidate: undefined })).toBeUndefined()
 	expect(
 		reusableProjectDraft({
@@ -27,8 +26,15 @@ it('creates a new draft when there is none, or it was used, typed into or remove
 		}),
 	).toBeUndefined()
 	expect(reusableProjectDraft({ ...base, thread: { messages: [], running: true } })).toBeUndefined()
-	expect(reusableProjectDraft({ ...base, draftText: 'hello' })).toBeUndefined()
 	expect(reusableProjectDraft({ ...base, conversations: [] })).toBeUndefined()
+	// A conversation main knows holds a reply is never taken for a draft, whether or not its thread is loaded.
+	expect(
+		reusableProjectDraft({
+			...base,
+			thread: undefined,
+			conversations: [{ id: 'draft-1', projectId: 'app', replied: true }],
+		}),
+	).toBeUndefined()
 	expect(
 		reusableProjectDraft({
 			...base,

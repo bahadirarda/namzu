@@ -3602,6 +3602,10 @@ export function App({
 		},
 		[retireTabs],
 	)
+	const draftHoldsRef = useRef<(id: string) => boolean>(() => false)
+	draftHoldsRef.current = (id) =>
+		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
+	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
 	const newConversation = useCallback(async () => {
 		abandonTabRestore()
 		const generation = ++navigation.current
@@ -3622,14 +3626,41 @@ export function App({
 			previousNormalProject.current = destination.id
 			setProjectId(destination.id)
 			if (destination.trusted && destination.status === 'ready') {
-				const view = await api.newConversation(destination.id)
-				setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
-				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
-				setOpenTabIds((all) => [...all, view.id])
+				// New goes back to the project's draft while it has not been sent, so text typed there waits
+				// through a visit to a past conversation; only a used draft is followed by another one.
+				await catalogueWait.current.whenReady()
+				if (generation !== navigation.current) return
+				const candidate =
+					projectDrafts.current.get(destination.id) ??
+					emptyProjectConversation(catalogueRows.current.conversations, destination.id)
+				// An empty draft already in front is not left for another empty one; a draft the person
+				// went away from, or one that holds words or files, is the one New returns to.
+				const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
+				const reusable = left
+					? reusableProjectDraft({
+							candidate,
+							projectId: destination.id,
+							conversations: catalogueRows.current.conversations,
+							thread: threadsRef.current[candidate ?? ''],
+						})
+					: undefined
+				const kept = reusable
+					? catalogueRows.current.conversations.find((item) => item.id === reusable)
+					: undefined
+				const view = kept ?? (await api.newConversation(destination.id))
+				projectDrafts.current.set(destination.id, view.id)
+				if (!kept) {
+					setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
+					setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+				}
+				// A kept draft may be no tab of this pane (another conversation took its place, or the app
+				// restarted): it comes to the front as a tab, which also reads its saved text.
+				if (kept) await bringDraftToFrontRef.current(kept.id)
+				else setOpenTabIds((all) => [...all, view.id])
 				if (generation !== navigation.current) return
 				// With the strip hidden a new conversation takes the place of the one before, as a
 				// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
-				if (!showTabsRef.current && !destination.palId) {
+				if (!kept && !showTabsRef.current && !destination.palId) {
 					const groupId = context.current.group.id
 					const stale = tabsReplacedOnOpen(
 						view,
@@ -3812,6 +3843,7 @@ export function App({
 		},
 		[retireTabsHeld, onAction],
 	)
+	bringDraftToFrontRef.current = bringDraftToFront
 	const draftFlights = useRef(new Map<string, Promise<string>>())
 	const createProjectDraft = useCallback(
 		async (item: ProjectView) => {
@@ -3829,7 +3861,6 @@ export function App({
 				projectId: item.id,
 				conversations: catalogueRows.current.conversations,
 				thread: threadsRef.current[candidate ?? ''],
-				draftText: draftsRef.current[candidate ?? ''],
 			})
 			if (reused) {
 				projectDrafts.current.set(item.id, reused)
