@@ -170,7 +170,7 @@ machine per scenario. The installer scenarios are `success`, `locked`, `killed`,
   30 s; the installer fallback is then timed on the same machine and the ratio is written to the job
   summary.
 - `helper-reopen`: a start during the swap shows the waiting window and logs `update_wait`, no second app
-  comes up, and exactly one Namzu main process is left afterwards.
+  comes up, and exactly one Namzu main process is left afterwards. The scenario writes `processes-after-helper.log` (the Namzu processes and their start times every half second for 20 s after the helper) and, on a failure, `crash-events.log`; the app's own `process_exit` event in `desktop.ndjson` says when a copy ended by itself.
 - `helper-killed`: the helper is killed between its two renames; the lock goes with it, `--recover`
   puts the old copy back, and the line about it is left.
 - `helper-locked`: a held file makes the swap roll back; the old copy is whole and started again and

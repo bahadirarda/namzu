@@ -342,6 +342,14 @@ diagnostics.record('started', {
 			: 'other',
 })
 process.on('uncaughtExceptionMonitor', (error) => diagnostics.record('unhandled_error', { error }))
+// A copy that ends without a word (a kill from outside, an exit that skips the quit path) leaves
+// no trace otherwise; this line says that the process was still running its own code and which
+// process it was, so the update smoke can tell an own exit from an outside kill.
+process.on('exit', (code) =>
+	diagnostics.record('process_exit', {
+		detail: `pid ${process.pid} ppid ${process.ppid} code ${code} up ${Math.round(process.uptime() * 1000)}ms`,
+	}),
+)
 let page = (() => {
 	try {
 		return selectRendererPage({

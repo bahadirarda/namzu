@@ -381,6 +381,27 @@ function Get-MainApps() {
 	@(Get-CimInstance Win32_Process -Filter "Name = 'Namzu.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' })
 }
 
+# What was running, and since when, written next to the other evidence: a copy that ends on its own
+# and one that is ended from outside look the same in the app's log, and these lines tell them apart.
+function Sample-Namzu([string]$Name, [int]$Seconds) {
+	$file = Join-Path $Out ($Name + '.log')
+	$until = [DateTime]::UtcNow.AddSeconds($Seconds)
+	while ([DateTime]::UtcNow -lt $until) {
+		$rows = @(Get-Process -Name 'Namzu' -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Id + '@' + $_.StartTime.ToUniversalTime().ToString('HH:mm:ss.fff') })
+		Add-Content -LiteralPath $file -Value ((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff') + ' count=' + $rows.Count + ' ' + ($rows -join ' '))
+		Start-Sleep -Milliseconds 500
+	}
+}
+# The system's own account of a process that crashed or was ended, for the minutes just before now.
+function Save-CrashEvents([string]$Name) {
+	try {
+		$found = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
+			Where-Object { $_.ProviderName -in @('Application Error', 'Windows Error Reporting', '.NET Runtime', 'Application Hang') } |
+			ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.ProviderName + ' ' + (($_.Message -split "`n")[0]) }
+		Set-Content -LiteralPath (Join-Path $Out ($Name + '.log')) -Value @($found)
+	} catch { }
+}
+
 $app = $null
 $helperProc = $null
 $held = $null
@@ -599,6 +620,7 @@ try {
 			Check ($code -eq 0) ('the helper exited with ' + $code)
 			Check-Updated 'after the helper update'
 			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'no app came up after the update'
+			Sample-Namzu 'processes-after-helper' 20
 			# The second start ended on its own after its notice (the helper starts the app); only the
 			# app the helper started is left.
 			$until = [DateTime]::UtcNow.AddSeconds(60)
@@ -807,6 +829,7 @@ try {
 } catch {
 	Fail $_.Exception.Message
 } finally {
+	if ($failures.Count -gt 0) { Save-CrashEvents 'crash-events' }
 	if ($held) { $held.Dispose() }
 	try { Stop-InstallProcesses } catch { }
 	foreach ($copy in @(@($installerLog, 'installer.log'), @($appLog, 'desktop.ndjson'))) {
