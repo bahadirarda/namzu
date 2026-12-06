@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md): the chat engine picker's "How to install" now shows the same **Install** button as Settings (background install, "Installing…", result or **Try again**) instead of printing commands; the command is only behind **Install another way**. `.changeset/desktop-install-programs-in-app.md`.
 - **Update** [Desktop](cli/desktop.md): a program that is not installed (the two outside engines) gets an **Install** button in Settings ▸ Desktop app that installs it in the background with no terminal, shows "Installing…", the installed version or a plain reason, and **Try again**; the command is only behind **Install another way** ▸ **Show the command**. `.changeset/desktop-install-programs-in-app.md`.
 - **Update** [Asking the user a question](sdk/user-questions.md): `ask_user_question` is no longer marked strict, and the strict tools of one request are trimmed to the wire budget (20 tools, 24 optional parameters, 16 union-typed parameters), so a request no longer fails with "Schema is too complex". `.changeset/strict-tools-fit-budget.md`.
 - **Update** [Desktop](cli/desktop.md#usage-limits): the usage ring follows the provider of the model selected for the conversation, so another provider's full window no longer turns it red; the red sentence under the composer is gone and the ring's tooltip carries the window and reset time. `.changeset/footer-usage-line.md`.
