@@ -355,3 +355,32 @@ export {
 	withNodeOnPath,
 	type NodeOnPathOptions,
 } from './utils/node-on-path.js'
+
+// The document runtime (Python and its libraries) shipped with Desktop or
+// installed under ~/.namzu/runtimes/python: found, checked, put on a shell
+// command's PATH.
+export {
+	clearPythonRuntimeCache,
+	compareRuntimeVersions,
+	findPythonRuntime,
+	type FindPythonRuntimeOptions,
+	type PythonRuntime,
+} from './runtime/python-runtime.js'
+export {
+	PYTHON_HEALTH_SCRIPT,
+	checkPythonRuntime,
+	clearPythonHealthCache,
+	type CheckPythonRuntimeOptions,
+	type PythonHealth,
+} from './runtime/python-health.js'
+export {
+	foundPythonRuntime,
+	healthyPythonRuntime,
+	resetPythonRuntimeState,
+	startPythonRuntimeCheck,
+} from './runtime/python-state.js'
+export {
+	PYTHON_RUNTIME_ENV,
+	withPythonRuntime,
+	type PythonRuntimeLocation,
+} from './utils/python-on-path.js'

@@ -7,12 +7,14 @@ import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { killTree } from '../../process/kill-tree.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
+import { foundPythonRuntime, startPythonRuntimeCheck } from '../../runtime/python-state.js'
 import { cancelCauseOf } from '../../types/session/cancel-cause.js'
 import type { ToolProgressDetails } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
 import { subscribeToAbort } from '../../utils/abort.js'
 import { readPositiveIntEnv } from '../../utils/env.js'
 import { withNodeOnPath } from '../../utils/node-on-path.js'
+import { withPythonRuntime } from '../../utils/python-on-path.js'
 import {
 	type CommandShell,
 	WINDOWS_BASH_GUIDANCE,
@@ -981,6 +983,11 @@ const BashToolBase = defineTool({
 			return recordDirectory(context.sessionId, cwdFile, context, context.workingDirectoryChanged)
 		}
 
+		// Found once per process, in the background: the command never waits on the
+		// disk for it, and a machine without the runtime changes nothing.
+		void startPythonRuntimeCheck()
+		const pythonRuntime = foundPythonRuntime()
+
 		try {
 			const { stdout, stderr, stdoutBytes, stderrBytes, backgroundedJobId, backgroundedBy } =
 				await execHostShell(
@@ -992,7 +999,10 @@ const BashToolBase = defineTool({
 						// get git to run the program its config names (see git-config-env.ts).
 						env: withSafeGitConfig(
 							appendDirsToPath(
-								withNodeOnPath({ ...inherited.env, ...context.env }),
+								withPythonRuntime(
+									withNodeOnPath({ ...inherited.env, ...context.env }),
+									pythonRuntime,
+								),
 								context.pluginBinDirs?.() ?? [],
 							),
 						),

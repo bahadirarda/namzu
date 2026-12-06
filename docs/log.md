@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Creation** [The document runtime](sdk/document-runtime.md): the engine finds the Python runtime (`NAMZU_PYTHON_RUNTIME`, `~/.namzu/runtimes/python`, a Desktop install), checks it with a cached import test, puts it first on a host shell command's PATH with fixed Python settings, and says one line about it when it is healthy. `.changeset/sdk-document-runtime.md`.
 - **Update** [Asking the user a question](sdk/user-questions.md): `ask_user_question` is no longer marked strict, and the strict tools of one request are trimmed to the wire budget (20 tools, 24 optional parameters, 16 union-typed parameters), so a request no longer fails with "Schema is too complex". `.changeset/strict-tools-fit-budget.md`.
 - **Update** [Desktop](cli/desktop.md#usage-limits): the usage ring follows the provider of the model selected for the conversation, so another provider's full window no longer turns it red; the red sentence under the composer is gone and the ring's tooltip carries the window and reset time. `.changeset/footer-usage-line.md`.
 - **Update** [Desktop](cli/desktop.md#right-click-menu): right-clicking the composer or any selected text opens the standard native menu (edit actions, spelling, links, images); in-app menus and the browser pane keep their own handling.

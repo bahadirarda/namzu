@@ -46,9 +46,11 @@ import { promisify } from 'node:util'
 import { hostGitEnv } from '@namzu/sdk'
 import {
 	type CommandShell,
+	healthyPythonRuntime,
 	hostCommandShell,
 	isWindowsBash,
 	nodeDirectoryToAppend,
+	startPythonRuntimeCheck,
 } from '@namzu/sdk'
 
 import type { PermissionMode } from '../permissions/mode.js'
@@ -260,6 +262,8 @@ export interface EnvironmentFacts {
 	 * binary, which shell commands get at the end of their PATH.
 	 */
 	readonly nodeDirectory?: string
+	/** The document runtime (Python and its libraries) is installed and passed its health check. */
+	readonly documentRuntime?: boolean
 	/**
 	 * This surface offers computer use as a switch the person controls. Said whether the switch is
 	 * on or off, so turning it on never rewrites the cached prompt prefix.
@@ -319,6 +323,8 @@ export interface EnvironmentProbe {
 	readonly osVersion?: () => string
 	readonly executionShell?: () => CommandShell
 	readonly nodeDirectory?: () => string | undefined
+	/** Whether the document runtime has passed its health check. */
+	readonly documentRuntime?: () => boolean
 	readonly temporaryFolder?: (cwd: string) => boolean
 }
 
@@ -367,8 +373,19 @@ export async function readEnvironmentFacts(
 		osVersion: (probe.osVersion ?? (() => `${osType()} ${release()}`))(),
 		executionShell: (probe.executionShell ?? hostCommandShell)(),
 		...nodeDirectoryFact((probe.nodeDirectory ?? ownNodeDirectory)()),
+		...((probe.documentRuntime ?? documentRuntimeIsHealthy)() ? { documentRuntime: true } : {}),
 		...((probe.temporaryFolder ?? hasTemporaryFolderMarker)(cwd) ? { temporaryFolder: true } : {}),
 	}
+}
+
+/**
+ * The document runtime counts only once its check has passed. The check starts
+ * here, in the background, and never holds a turn: until it finishes the line
+ * is simply not said.
+ */
+function documentRuntimeIsHealthy(): boolean {
+	void startPythonRuntimeCheck()
+	return healthyPythonRuntime() !== undefined
 }
 
 function ownNodeDirectory(): string | undefined {
@@ -441,6 +458,10 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 	}
 	return lines
 }
+
+/** Said when the document runtime is healthy and a shell tool is offered; the same every turn. */
+export const DOCUMENT_RUNTIME_FACT =
+	'Python 3.12 with the document libraries (openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, numpy, lxml, Pillow) is installed and on PATH as python; the libraries are fixed, so do not pip install.'
 
 /** What the desktop application does with a file a turn writes: one line, the same every turn. */
 export const DESKTOP_PREVIEW_FACT =
@@ -528,6 +549,8 @@ export function composeEnvironmentPrompt(
 			`No \`node\` is on the user's PATH. Shell commands still find the runtime's own \`node\` because its directory, \`${facts.nodeDirectory}\`, is added at the end of their PATH; so are the tools beside it. Use that one rather than searching the machine for another.`,
 		)
 	}
+	if (shellOffered && facts.documentRuntime && !facts.boundary?.sandbox)
+		lines.push(DOCUMENT_RUNTIME_FACT)
 	if (facts.boundary && (shellOffered || filesOffered))
 		lines.push(...boundaryLines(facts.boundary, stable, shellOffered, filesOffered))
 	if (facts.wsl && shellOffered) lines.push(...wslLines(facts.wsl, facts.boundary, filesOffered))
