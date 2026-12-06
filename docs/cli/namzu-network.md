@@ -48,7 +48,7 @@ You may run several Namzu homes on one computer: the terminal, a scheduled servi
 - **Refused, then asked.** A secret that is a symbolic link, owned by another user, readable by group or others, in a folder others can write, or the wrong size is never used and is never repaired or replaced (a new one would split your homes); the audit log says `same_computer_unavailable` and the home asks. A wrong proof is the ordinary request, logged as `same_computer_mismatch`.
 - **Removal wins.** A machine you removed is refused even with a valid proof. `namzu peers same computer reset` deletes the secret; the next home that needs one makes a new one for all of them. Machines already in the network stay in it, and the "this computer" mark of old members goes away with the old secret. Removal does not stop a silent re-join: a removed home that resets its identity and still holds the secret is admitted again. To stop that, reset the secret or turn `network.sameComputer` off.
 - **Turn it off.** `network.sameComputer: false`, or `network.autoAdmit: never`, asks for every home.
-- **The list.** `/peers` and `namzu peers list` put these homes right after this machine, marked "this computer" (`sameComputer` in `--json`). The mark is a live fact: it needs the secret to still read, and is not part of the signed network records. A service home is called `<host name> (<service name>)` unless `network.machineName` is set.
+- **The list.** `/peers` and `namzu peers list` put these homes right after this machine, marked "this computer" (`sameComputer` in `--json`). The mark is a live fact: it needs the secret to still read, and is not part of the signed network records. A service home is called `<made-up name> (<service name>)` unless `network.machineName` is set.
 
 ## What the list shows
 
@@ -77,7 +77,7 @@ The first line of a session is `[state]  ·  name  ·  where or when`, fields ap
 
 The screen shows what waits for you: **Join requests** first, then **Held** messages under the list, each with an Allow and a Deny row (Enter applies it). Under 60 columns a session keeps its state and name on one line, with where or when, the folder and mode, then the role, on lines of their own. A machine that stops answering stays in the list, `offline`, for a day, then shows with no sessions.
 
-A machine is called by its host name until you rename it with `namzu peers rename <new name>` (or the `network.machineName` setting).
+A machine is called by a made-up two-word name such as `quiet-harbor` until you rename it with `namzu peers rename <new name>` (or the `network.machineName` setting). The name is made once, the first time the machine needs one, and kept in `~/.namzu/network/machine-name.json`; it is never the host name, which often carries a person's name and would otherwise go to every machine on the network. Leaving the setting empty goes back to the made-up name. Desktop shows it in the box under Settings, with **Generate another** beside it. Machines are told apart by their id (the first 12 characters of the key's hash, see the SDK page), not by name, so renaming a machine, or two machines that share a name, does not confuse the list. A machine that saved its host name as its name before this changed gets a made-up one at its next start; a name you set yourself is kept.
 
 ## Roles
 
@@ -121,7 +121,7 @@ Any member can remove any other; a lost laptop is removed from a machine you sti
 |---|---|---|
 | `network.enabled` | `auto`, `true`, `false` | `auto` |
 | `network.acceptMail` | `members`, `hold`, `off` | `members` |
-| `network.machineName` | text, at most 40 characters | the host name |
+| `network.machineName` | text, at most 40 characters | a made-up name kept for this machine |
 | `network.autoAdmit` | `trusted-networks`, `always`, `never` | `trusted-networks` |
 | `network.sameComputer` | `true`, `false` | `true` |
 

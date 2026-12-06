@@ -20,6 +20,7 @@ import {
 	checkSetting,
 	describeChange,
 	readSettings,
+	withMadeUpDefault,
 	writeSetting,
 } from './desktop-settings.js'
 import {
@@ -262,7 +263,7 @@ export function listSettings(
 	const rows = SETTING_DESCRIPTORS.filter((entry) => !section || entry.section === section)
 		.map((entry, index) => ({ entry, index }))
 		.sort((a, b) => rank(a.entry.section) - rank(b.entry.section) || a.index - b.index)
-		.map(({ entry }) => toRow(entry, byPath.get(entry.path), saved))
+		.map(({ entry }) => toRow(withMadeUpDefault(entry, opts), byPath.get(entry.path), saved))
 	return { file: snapshot.file, rows }
 }
 
@@ -271,7 +272,11 @@ export function readSettingRow(key: string, opts: ReadSettingsOptions = {}): Set
 	if (!entry) throw new Error(unknownSettingMessage(key))
 	const snapshot = readSettings(opts)
 	const byPath = new Map(snapshot.settings.map((state) => [state.path, state]))
-	return toRow(entry, byPath.get(key), (path) => byPath.get(path) ?? { set: false })
+	return toRow(
+		withMadeUpDefault(entry, opts),
+		byPath.get(key),
+		(path) => byPath.get(path) ?? { set: false },
+	)
 }
 
 /** The data `namzu config list --json` and `get --json` print for one row. */

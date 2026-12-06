@@ -1224,3 +1224,41 @@ describe('the workflow rows, drawn from the real engine list', () => {
 		SLOW_IMPORT_MS,
 	)
 })
+
+describe('the machine name row', () => {
+	const named: ConfigSettingsView = {
+		file: '/x/config.yaml',
+		descriptors: [
+			{
+				path: 'network.machineName',
+				label: 'This machine’s name',
+				description: 'What your other machines call this one in the session list.',
+				section: 'terminal',
+				control: { kind: 'text', placeholder: 'Made-up name', generate: 'machine-name' },
+				default: 'quiet-harbor',
+			},
+		],
+		settings: [{ path: 'network.machineName', set: false }],
+	}
+	const out = (view: ConfigSettingsView) => {
+		const section = configPlacement(view.descriptors[0] as ConfigSettingDescriptor).section
+		return renderToStaticMarkup(
+			createElement(ConfigSettingsGroup, { section, config: controls({ view }) }),
+		)
+	}
+
+	it('shows the made-up name in the box while nothing is saved, with a Generate another action', () => {
+		const markup = out(named)
+		expect(markup).toContain('value="quiet-harbor"')
+		expect(markup).toContain('Generate another')
+	})
+
+	it('shows the saved name instead once the person has set one', () => {
+		const markup = out({
+			...named,
+			settings: [{ path: 'network.machineName', set: true, value: 'studio' }],
+		})
+		expect(markup).toContain('value="studio"')
+		expect(markup).not.toContain('value="quiet-harbor"')
+	})
+})

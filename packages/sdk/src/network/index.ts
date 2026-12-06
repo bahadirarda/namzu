@@ -9,6 +9,9 @@
  * @experimental
  */
 
+export { generateAnotherMachineName, generateMachineName } from '../machine-name.js'
+export type { MachineNameRandom } from '../machine-name.js'
+
 export { createManualClock, systemClock } from './clock.js'
 export type { ManualClock, NetworkClock } from './clock.js'
 
