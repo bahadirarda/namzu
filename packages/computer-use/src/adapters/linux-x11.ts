@@ -4,11 +4,18 @@ import type {
 	ComputerUseResult,
 	DisplayGeometry,
 	DisplayInfo,
+	FocusWindowResult,
 	MouseButton,
 	Point,
 	ScrollDirection,
+	UiActResult,
+	UiElementAction,
+	UiSnapshot,
+	UiSnapshotOptions,
+	WindowInfo,
 } from '@namzu/sdk'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
+import type { AtspiSurface } from './linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './types.js'
 
 const MOUSE_BUTTON_CODE: Readonly<Record<MouseButton, string>> = {
@@ -42,11 +49,25 @@ async function probe(): Promise<ProbeResult> {
 	return { hasXdotool, hasMaim, hasXrandr, hasXclip }
 }
 
+export interface LinuxX11AdapterOptions {
+	/**
+	 * Windows and controls through AT-SPI. Present, the adapter lists windows
+	 * and offers the accessibility tree and acting on a control by ref, which
+	 * reach the application without the person's pointer or keyboard.
+	 */
+	readonly atspi?: AtspiSurface
+}
+
 export class LinuxX11Adapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
+	private readonly atspi: AtspiSurface | undefined
+	readonly backend: string
 
-	private constructor(probeResult: ProbeResult) {
+	private constructor(probeResult: ProbeResult, atspi?: AtspiSurface) {
+		this.atspi = atspi
+		this.backend = atspi ? 'xdotool + at-spi' : 'xdotool'
 		this.capabilities = Object.freeze({
+			...(atspi ? { windows: true, uiTree: true } : {}),
 			displayServer: 'x11',
 			screenshot: probeResult.hasMaim,
 			mouse: probeResult.hasXdotool,
@@ -70,7 +91,7 @@ export class LinuxX11Adapter implements Adapter {
 		})
 	}
 
-	static async create(): Promise<LinuxX11Adapter> {
+	static async create(options: LinuxX11AdapterOptions = {}): Promise<LinuxX11Adapter> {
 		const probeResult = await probe()
 		const missing: string[] = []
 		if (!probeResult.hasXdotool) missing.push('xdotool')
@@ -81,7 +102,7 @@ export class LinuxX11Adapter implements Adapter {
 				missing,
 			)
 		}
-		return new LinuxX11Adapter(probeResult)
+		return new LinuxX11Adapter(probeResult, options.atspi)
 	}
 
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
@@ -129,6 +150,30 @@ export class LinuxX11Adapter implements Adapter {
 				await runCommandOrThrow('xdotool', ['key', '--', translateKeyCombo(action.keys)])
 				return { type: 'ok' }
 		}
+	}
+
+	async listWindows(): Promise<readonly WindowInfo[]> {
+		return this.requireAtspi().listWindows()
+	}
+
+	async focusWindow(id: string): Promise<FocusWindowResult> {
+		return this.requireAtspi().focusWindow(id)
+	}
+
+	async uiSnapshot(windowId?: string, options?: UiSnapshotOptions): Promise<UiSnapshot> {
+		return this.requireAtspi().uiSnapshot(windowId, options)
+	}
+
+	async uiAct(ref: string, action: UiElementAction, value?: string): Promise<UiActResult> {
+		return this.requireAtspi().uiAct(ref, action, value)
+	}
+
+	private requireAtspi(): AtspiSurface {
+		if (!this.atspi)
+			throw new Error(
+				'LinuxX11Adapter: the accessibility service (AT-SPI) is not in use on this machine',
+			)
+		return this.atspi
 	}
 
 	private async screenshot() {

@@ -1,5 +1,8 @@
 # Documentation update log
 
+## 2026-12-07
+- **Update** [Computer use settings](cli/computer-use-settings.md#linux-and-macos-beside-you): on Linux, windows, `ui_snapshot` and `ui_act` go through AT-SPI (a message over the session bus, never your pointer or keyboard), a window is brought forward only on X11 (never on Wayland, which says so), and window pictures and window clicks are not offered because they would need your real pointer; on Linux and macOS a press waits while you work in the same application, with the Windows pause words, and where idle time cannot be read Namzu says so once. The macOS helper answers `presence` (idle counters, window in front, Escape polled without an event tap). `.changeset/computer-linux-macos-background.md`.
+
 ## 2026-12-06
 - **Update** [Plugins in Desktop](cli/desktop-customize.md#settings-plugins): Settings, Plugins shows only the plugin settings, **Manage plugins** and **Add a program from a file**; the list, chips, filter, Add and Browse plugins live on the Plugins page alone, and a link or search result for Extensions opens the page on the Extensions chip. `.changeset/desktop-settings-plugins-only-settings.md`.
 - **Update** [Desktop](cli/desktop.md): the spreadsheet viewer draws a workbook's charts over the grid, read-only and anchored to their cells (column, bar, line, area, pie, doughnut, scatter; titles, legends, axis titles, series colours), following the grid's scroll; a chart kind it does not draw shows a plain box with its title instead of vanishing. `.changeset/desktop-viewer-charts.md`.

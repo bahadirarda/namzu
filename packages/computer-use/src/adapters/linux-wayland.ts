@@ -4,10 +4,17 @@ import type {
 	ComputerUseResult,
 	DisplayGeometry,
 	DisplayInfo,
+	FocusWindowResult,
 	MouseButton,
 	ScrollDirection,
+	UiActResult,
+	UiElementAction,
+	UiSnapshot,
+	UiSnapshotOptions,
+	WindowInfo,
 } from '@namzu/sdk'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
+import type { AtspiSurface } from './linux-atspi/surface.js'
 import { ActionCapabilityError, type Adapter, AdapterUnavailableError } from './types.js'
 
 // Wayland mouse buttons via ydotool's input-event-codes.h numeric range
@@ -43,6 +50,17 @@ async function probe(): Promise<ProbeResult> {
 	return { hasGrim, hasWtype, hasYdotool, hasWlCopy }
 }
 
+export interface LinuxWaylandAdapterOptions {
+	/**
+	 * Windows and controls through AT-SPI, which a Wayland compositor does not
+	 * hide from a program the way it hides the pointer and other windows.
+	 * Present, the adapter offers the tree and acting on a control by ref; it
+	 * does not offer to bring a window to the front (no compositor lets a
+	 * program do that).
+	 */
+	readonly atspi?: AtspiSurface
+}
+
 /**
  * Wayland is the honest-degradation adapter: every capability is probed and
  * reported truthfully, because Wayland's security model makes "mostly working"
@@ -57,11 +75,16 @@ export class LinuxWaylandAdapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
 	private readonly hasYdotool: boolean
 	private readonly hasWtype: boolean
+	private readonly atspi: AtspiSurface | undefined
+	readonly backend: string
 
-	private constructor(probeResult: ProbeResult) {
+	private constructor(probeResult: ProbeResult, atspi?: AtspiSurface) {
 		this.hasYdotool = probeResult.hasYdotool
 		this.hasWtype = probeResult.hasWtype
+		this.atspi = atspi
+		this.backend = atspi ? 'wayland + at-spi' : 'wayland'
 		this.capabilities = Object.freeze({
+			...(atspi ? { windows: true, uiTree: true } : {}),
 			displayServer: 'wayland',
 			screenshot: probeResult.hasGrim,
 			mouse: probeResult.hasYdotool,
@@ -85,7 +108,7 @@ export class LinuxWaylandAdapter implements Adapter {
 		})
 	}
 
-	static async create(): Promise<LinuxWaylandAdapter> {
+	static async create(options: LinuxWaylandAdapterOptions = {}): Promise<LinuxWaylandAdapter> {
 		const probeResult = await probe()
 		// At minimum we need grim for screenshots; input is best-effort and
 		// may come online via either wtype or ydotool.
@@ -95,7 +118,7 @@ export class LinuxWaylandAdapter implements Adapter {
 				['grim', 'wtype', 'ydotool'],
 			)
 		}
-		return new LinuxWaylandAdapter(probeResult)
+		return new LinuxWaylandAdapter(probeResult, options.atspi)
 	}
 
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
@@ -109,6 +132,30 @@ export class LinuxWaylandAdapter implements Adapter {
 		throw new Error(
 			'LinuxWaylandAdapter: could not determine display geometry (install wlr-randr or use a wlroots compositor)',
 		)
+	}
+
+	async listWindows(): Promise<readonly WindowInfo[]> {
+		return this.requireAtspi().listWindows()
+	}
+
+	async focusWindow(id: string): Promise<FocusWindowResult> {
+		return this.requireAtspi().focusWindow(id)
+	}
+
+	async uiSnapshot(windowId?: string, options?: UiSnapshotOptions): Promise<UiSnapshot> {
+		return this.requireAtspi().uiSnapshot(windowId, options)
+	}
+
+	async uiAct(ref: string, action: UiElementAction, value?: string): Promise<UiActResult> {
+		return this.requireAtspi().uiAct(ref, action, value)
+	}
+
+	private requireAtspi(): AtspiSurface {
+		if (!this.atspi)
+			throw new Error(
+				'LinuxWaylandAdapter: the accessibility service (AT-SPI) is not in use on this machine',
+			)
+		return this.atspi
 	}
 
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {

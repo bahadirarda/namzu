@@ -1,0 +1,6 @@
+export { ATSPI_SCRIPT } from './helper-script.js'
+export { raiseX11Window } from './raise.js'
+export { AtspiSurface, atspiAvailable, runAtspiHelper } from './surface.js'
+export type { AtspiRunner, AtspiSurfaceOptions } from './surface.js'
+export { actionsOf, buildTree, refFor, roleName, windowInfo } from './parse.js'
+export type { AtspiNodeRecord, AtspiRefEntry, AtspiWindowRecord } from './parse.js'
