@@ -128,9 +128,7 @@ pub fn record_version(install: &str, version: &str) -> bool {
 
 /// The DisplayVersion of the entry whose uninstaller lives in `install`.
 pub fn installed_version(install: &str) -> Option<String> {
-    let Some(root) = open(HKEY_CURRENT_USER, UNINSTALL, KEY_READ) else {
-        return None;
-    };
+    let root = open(HKEY_CURRENT_USER, UNINSTALL, KEY_READ)?;
     let mut found = None;
     let mut index = 0u32;
     loop {

@@ -221,3 +221,24 @@ pub fn be_quiet() {
     #[cfg(windows)]
     crate::win::below_normal();
 }
+
+/// Sets `DisplayVersion` of the uninstall entry whose uninstaller lives in `install`.
+#[cfg(windows)]
+pub fn record_version(install: &str, version: &str) -> Done {
+    if !paths::valid_version(version) {
+        return Err(fail("bad-version", "the version cannot name a folder"));
+    }
+    if crate::win::record_version(install, version) {
+        Ok(json!({"ok": true, "command": "record-version"}))
+    } else {
+        Err(fail("no-entry", "no uninstall entry names this install"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn record_version(_install: &str, _version: &str) -> Done {
+    Err(fail(
+        "windows-only",
+        "the uninstall entry exists on Windows only",
+    ))
+}

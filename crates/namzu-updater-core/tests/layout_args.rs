@@ -205,6 +205,7 @@ fn the_capabilities_text_names_the_layout_protocol_and_every_command() {
         "--prepare",
         "--cleanup",
         "--update-launcher",
+        "--record-version",
     ] {
         assert!(text.contains(flag), "{flag}");
     }
@@ -218,4 +219,35 @@ fn the_capabilities_text_names_the_layout_protocol_and_every_command() {
 fn the_swap_line_is_unchanged() {
     // `--selftest` still answers the swap protocol, and the layout text is a different command.
     assert!(!namzu_updater_core::protocol::selftest_text().contains("layout"));
+}
+
+#[test]
+fn record_version_takes_an_install_and_a_version_and_nothing_else() {
+    assert_eq!(
+        args::parse(&line(&[
+            "--record-version",
+            "--install",
+            "/p/Namzu",
+            "--version",
+            "1.2.3"
+        ]))
+        .unwrap(),
+        Command::RecordVersion {
+            install: "/p/Namzu".into(),
+            version: "1.2.3".into()
+        }
+    );
+    assert!(args::parse(&line(&["--record-version", "--install", "/p/Namzu"])).is_err());
+    assert!(
+        args::parse(&line(&[
+            "--record-version",
+            "--install",
+            "/p/Namzu",
+            "--version",
+            "1.2.3",
+            "--archive",
+            "x"
+        ]))
+        .is_err()
+    );
 }

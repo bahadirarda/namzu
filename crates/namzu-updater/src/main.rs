@@ -54,6 +54,9 @@ fn main() -> ExitCode {
             layout_cmd::be_quiet();
             layout_cmd::report(layout_cmd::cleanup(&install))
         }
+        Ok(Command::RecordVersion { install, version }) => {
+            layout_cmd::report(layout_cmd::record_version(&install, &version))
+        }
         Ok(Command::UpdateLauncher {
             install,
             version,

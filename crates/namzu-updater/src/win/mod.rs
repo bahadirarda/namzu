@@ -120,7 +120,16 @@ impl Host for WinHost {
 }
 
 /// Exit codes: see the crate's `main.rs`.
+/// Writes `DisplayVersion` into the uninstall entry of `install`. Best effort, answers whether it did.
+pub fn record_version(install: &str, version: &str) -> bool {
+    registry::record_version(install, version)
+}
+
 pub fn run_update(args: UpdateArgs) -> ExitCode {
+    // The helper is a copy in the temp folder, but it inherits the app's working folder, which on a
+    // start from a shortcut is the install folder: a process whose working folder is a folder
+    // cannot have that folder renamed. Move off it before anything is renamed.
+    let _ = std::env::set_current_dir(std::env::temp_dir());
     let mut log = Log::open(&args.log);
     let lang = locale();
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();

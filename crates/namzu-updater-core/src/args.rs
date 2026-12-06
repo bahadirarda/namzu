@@ -58,6 +58,12 @@ pub enum Command {
     Cleanup {
         install: String,
     },
+    /// Writes the running version into the uninstall entry (`DisplayVersion`) once it was marked good.
+    #[serde(rename_all = "camelCase")]
+    RecordVersion {
+        install: String,
+        version: String,
+    },
     /// Puts the package's `Namzu.exe.new` in place of the launcher.
     #[serde(rename_all = "camelCase")]
     UpdateLauncher {
@@ -70,12 +76,13 @@ pub enum Command {
 /// The layout commands' own protocol number, separate from the swap's `namzu-updater/1`: the
 /// swap protocol stays what the apps of the bridge period expect.
 pub const LAYOUT: &str = "layout/1";
-pub const LAYOUT_COMMANDS: [&str; 5] = [
+pub const LAYOUT_COMMANDS: [&str; 6] = [
     "--stage",
     "--health",
     "--prepare",
     "--cleanup",
     "--update-launcher",
+    "--record-version",
 ];
 
 pub fn capabilities_text() -> String {
@@ -142,9 +149,8 @@ pub fn parse(args: &[String]) -> Result<Command, ArgsError> {
     match first.as_str() {
         "--selftest" => Ok(Command::Selftest),
         "--capabilities" => Ok(Command::Capabilities),
-        "--stage" | "--health" | "--prepare" | "--cleanup" | "--update-launcher" => {
-            parse_layout(first, &args[1..])
-        }
+        "--stage" | "--health" | "--prepare" | "--cleanup" | "--update-launcher"
+        | "--record-version" => parse_layout(first, &args[1..]),
         "--gc" | "--recover" => {
             let recover = first == "--recover";
             let mut it = args[1..].iter();
@@ -309,6 +315,9 @@ fn parse_layout(command: &str, rest: &[String]) -> Result<Command, ArgsError> {
         return Ok(Command::Cleanup { install });
     }
     let version = version.ok_or(ArgsError::Missing("--version"))?;
+    if command == "--record-version" {
+        return Ok(Command::RecordVersion { install, version });
+    }
     if command == "--update-launcher" {
         return Ok(Command::UpdateLauncher {
             install,
