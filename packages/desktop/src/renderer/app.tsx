@@ -139,7 +139,6 @@ import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import type { CustomizeTab } from './customize-model.js'
 import { CustomizePage } from './customize-page.js'
-import { DelegationPane, useBackgroundAgents } from './delegation-pane.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
@@ -362,6 +361,10 @@ import {
 } from './startup-restore.js'
 import { useStatusMarksSetting } from './status-marks.js'
 import { type StopRequests, clearStop, isStopping, requestStop } from './stop-request.js'
+import { SubagentChip } from './subagent-chip.js'
+import { useBackgroundAgents } from './subagent-live.js'
+import { workingAgents } from './subagent-pane-model.js'
+import { SubagentPane } from './subagent-pane.js'
 import { createSubmitGuard } from './submit-guard.js'
 import { type TabChord, movedTabIndex, selectedTabIndex, tabChord } from './tab-keys.js'
 import { chooseTerminalForPane } from './terminal-pane-choice.js'
@@ -816,6 +819,23 @@ export function App({
 			},
 			() => {
 				if (current) setAgentEngine('')
+			},
+		)
+		return () => {
+			current = false
+		}
+	}, [api, sessionId])
+	const [agentPaneWide, setAgentPaneWide] = useState(false)
+	const [agentMessaging, setAgentMessaging] = useState('')
+	useEffect(() => {
+		if (!sessionId || !api.agentMessageSupport) return
+		let current = true
+		void api.agentMessageSupport(sessionId).then(
+			(supported) => {
+				if (current) setAgentMessaging(supported ? sessionId : '')
+			},
+			() => {
+				if (current) setAgentMessaging('')
 			},
 		)
 		return () => {
@@ -1310,10 +1330,15 @@ export function App({
 				(tool.facts.childStatus === 'running' || tool.facts.childStatus === 'pending'),
 		)
 		.at(-1)
+	// The newest call that started or wrote to an agent: a new one asks the engine again, so a
+	// finished agent the conversation wakes up shows as working.
+	const lastAgentTool = Object.values(thread.tools)
+		.filter((tool) => tool.facts?.kind === 'delegate' || tool.title === 'send_message')
+		.at(-1)
 	const backgroundAgents = useBackgroundAgents(
 		api,
 		sessionId,
-		agentEngine === sessionId ? backgroundDelegation?.toolCallId : undefined,
+		agentEngine === sessionId ? (backgroundDelegation ?? lastAgentTool)?.toolCallId : undefined,
 	)
 	const delegationActions = useMemo<DelegationActions | undefined>(
 		() =>
@@ -1332,6 +1357,36 @@ export function App({
 					}
 				: undefined,
 		[agentEngine, sessionId, backgroundAgents, api, showError],
+	)
+	const agentChoices = useMemo(() => {
+		const seen = new Set<string>()
+		const rows: { child: string; title: string; running: boolean }[] = []
+		for (const row of backgroundAgents?.values() ?? []) {
+			if (!row.sessionId || seen.has(row.sessionId)) continue
+			seen.add(row.sessionId)
+			rows.push({ child: row.sessionId, title: row.title ?? 'Subagent', running: row.running })
+		}
+		return rows
+	}, [backgroundAgents])
+	const workingNow = agentEngine === sessionId ? workingAgents(backgroundAgents) : []
+	const subagentChip =
+		workingNow.length > 0 ? (
+			<SubagentChip
+				agents={workingNow}
+				open={(child, label) => setAgentPane({ owner: sessionId, child, label })}
+			/>
+		) : undefined
+	const sendToAgent = useMemo(
+		() =>
+			agentPane && agentMessaging === sessionId && agentPane.owner === sessionId && api.sendAgent
+				? (message: string) => {
+						const send = api.sendAgent
+						return send
+							? send(agentPane.owner, agentPane.child, message)
+							: Promise.reject(new Error('Messaging an agent is unavailable.'))
+					}
+				: undefined,
+		[agentPane, agentMessaging, sessionId, api],
 	)
 	const listening = useLocalListening(api)
 	// Conversations whose running reply was started by voice: its answer is read aloud when it ends.
@@ -10076,21 +10131,26 @@ export function App({
 										: undefined
 								}
 								topSlot={
-									recording.review ? (
-										<RecordingReview
-											view={recording.review}
-											onEdit={(change) => void act(() => recording.edit(change))}
-											onDiscard={() => void act(recording.discard)}
-											onSend={async (note) => {
-												const sent = await recording.send(draftOwner, note)
-												const { text, references } = readReferenceDraft(
-													draftsRef.current[draftOwner] ?? '',
-												)
-												const next = text.trim() ? `${text}\n\n${sent.text}` : sent.text
-												changeDraft(draftOwner, formatReferenceDraft(next, references))
-												await attached.reload(draftOwner)
-											}}
-										/>
+									subagentChip || recording.review ? (
+										<>
+											{subagentChip}
+											{recording.review ? (
+												<RecordingReview
+													view={recording.review}
+													onEdit={(change) => void act(() => recording.edit(change))}
+													onDiscard={() => void act(recording.discard)}
+													onSend={async (note) => {
+														const sent = await recording.send(draftOwner, note)
+														const { text, references } = readReferenceDraft(
+															draftsRef.current[draftOwner] ?? '',
+														)
+														const next = text.trim() ? `${text}\n\n${sent.text}` : sent.text
+														changeDraft(draftOwner, formatReferenceDraft(next, references))
+														await attached.reload(draftOwner)
+													}}
+												/>
+											) : undefined}
+										</>
 									) : undefined
 								}
 								attachments={attached.files}
@@ -10206,11 +10266,21 @@ export function App({
 						}
 						session={
 							openedAgent ? (
-								<DelegationPane
+								<SubagentPane
 									key={openedAgent.child}
-									label={openedAgent.label}
+									title={openedAgent.label}
 									read={readDelegation}
+									send={sendToAgent}
 									close={() => setAgentPane(undefined)}
+									back={() => setAgentPane(undefined)}
+									expanded={agentPaneWide}
+									onToggleExpanded={() => setAgentPaneWide((wide) => !wide)}
+									choices={agentChoices}
+									activeChild={openedAgent.child}
+									onChoose={(child) => {
+										const row = agentChoices.find((choice) => choice.child === child)
+										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Subagent' })
+									}}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel

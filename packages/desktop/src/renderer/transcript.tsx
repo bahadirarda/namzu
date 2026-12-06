@@ -35,8 +35,9 @@ import { isTaskEntry, isToolLoadEntry, latestPlanTurn } from './plan-row.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { renderedEqual } from './rendered-equal.js'
 import { useSavedToolOutput } from './saved-tool-output.js'
+import { reportRowsBefore } from './subagent-pane-model.js'
 import { toolTranscriptPresentation } from './tool-transcript-presentation.js'
-import { ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
+import { SubagentReportRow, ToolTranscriptRow, actionIcon } from './tool-transcript-row.js'
 import {
 	actionRunKind,
 	actionRunLabel,
@@ -889,6 +890,7 @@ const TurnGroupView = memo(function TurnGroupView({
 	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them.
 	const footerBelow = !live && outputs.cards.length > 0 && clock !== undefined
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
+	const reports = reportRowsBefore(thread, group, delegation?.live)
 	const clockMessage =
 		clockEntry?.kind === 'message' ? thread.messages[clockEntry.index] : undefined
 	return (
@@ -968,6 +970,17 @@ const TurnGroupView = memo(function TurnGroupView({
 									{entryKey(entry) in separators && (
 										<DateSeparator at={separators[entryKey(entry)] as number} />
 									)}
+									{entry.kind === 'message' &&
+										delegation &&
+										reports
+											.get(entry.index)
+											?.map((report) => (
+												<SubagentReportRow
+													key={`report:${report.child}`}
+													title={report.title}
+													open={() => delegation.open(report.child, report.title)}
+												/>
+											))}
 									<Entry
 										entry={entry}
 										thread={thread}

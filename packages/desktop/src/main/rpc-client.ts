@@ -98,6 +98,8 @@ export class RuntimeClient extends EventEmitter {
 	turnRedo = false
 	turnRewind = false
 	private agents = false
+	/** The engine takes a message the person writes to one of its agents. */
+	agentMessage = false
 	supportsAgents(): boolean {
 		return this.agents
 	}
@@ -586,6 +588,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnRedo = offers('turnRedo')
 		this.turnRewind = offers('turnRewind')
 		this.agents = offers('agents')
+		this.agentMessage = offers('agentMessage')
 		this.toolOutput = offers('toolOutput')
 		this.toolImage = offers('toolImage')
 		this.attachmentImage = offers('attachmentImage')

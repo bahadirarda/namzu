@@ -3,7 +3,11 @@ import type { ChatMessage } from '../shared/protocol.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
 import { daySeparatorLabel } from './time-format.js'
-import type { ActionKind, ToolTranscriptState } from './tool-transcript-presentation.js'
+import {
+	type ActionKind,
+	type ToolTranscriptState,
+	isDelegateTool,
+} from './tool-transcript-presentation.js'
 
 export interface TranscriptSegment {
 	user: TimelineEntry[]
@@ -316,7 +320,8 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 				const tool = thread.tools[entry.id]
 				if (!tool) continue
 				// A saved skill or a created task is a card the person should see, so it stays out of the folded work.
-				if (savedSkillOfTool(tool) || scheduleCreatedOfTool(tool)) {
+				// A subagent the reply started is a row of its own in the reply, as the person reads it, not a fold.
+				if (savedSkillOfTool(tool) || scheduleCreatedOfTool(tool) || isDelegateTool(tool)) {
 					if (work.length || user.length) append()
 					segments.push({ user: [], activity: [], answer: [entry] })
 					continue
