@@ -1,5 +1,14 @@
 # @namzu/desktop
 
+## 0.8.43
+
+### Patch Changes
+
+- 5fc054e: Right-clicking the message box (or selected text, a link, an image) now opens the standard menu with Cut, Copy, Paste and Select All, greyed when they do not apply.
+- cc41324: The usage ring beside the model now follows the provider of the selected model: another provider's full usage window no longer paints it red. The red sentence under the composer is removed; when the selected provider is at its limit the ring turns red and its tooltip names the window and the reset time.
+- Updated dependencies [88f3a34]
+  - @namzu/sdk@78.4.1
+
 ## 0.8.42
 
 ### Patch Changes
