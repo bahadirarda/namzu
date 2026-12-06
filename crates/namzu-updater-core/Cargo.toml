@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+sha2 = { version = "0.10", default-features = false, features = ["std"] }
 
 [features]
 # A helper that claims the next protocol number, for the update smoke only (see protocol.rs).

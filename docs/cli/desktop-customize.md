@@ -12,10 +12,10 @@ generated: { by: process:agent, at: 2026-11-27T00:00:00Z }
 
 **Plugins** is one full page for what Namzu can do beyond its defaults: its plugins, your own
 skills, its connectors (tool servers) and the programs you added from a file. The page used to be
-called Customize and to have three tabs (Skills, Connectors, Plugins); it is one list now. The same
-list, in a compact form, is **Settings, Plugins**, so the page and Settings cannot disagree: both
-are drawn by `customize-page.tsx` from one row model (`plugins-view-model.ts`), with `mode` set to
-`page` or `settings`. The normal sidebar stays; choosing a conversation leaves the page.
+called Customize and to have three tabs (Skills, Connectors, Plugins); it is one list now. The list lives
+only here: **Settings, Plugins** holds just the plugin settings (it does not repeat the list, chips,
+filter or Add), so the two cannot disagree. The page is drawn by `customize-page.tsx` from one row
+model (`plugins-view-model.ts`). The normal sidebar stays; choosing a conversation leaves the page.
 
 ## Ways in
 
@@ -24,7 +24,7 @@ are drawn by `customize-page.tsx` from one row model (`plugins-view-model.ts`), 
 - `/plugins` in the message box opens the page on **All**; `/mcp` and the composer's tool-server
   "manage" link open it on **Connectors**; the link on the saved-skill card, **Open in Plugins**,
   opens it on **Skills**.
-- **Browse plugins** under the list in Settings, Plugins.
+- **Manage plugins** at the top of Settings, Plugins. A link or a search result for Extensions (the old section id, *extensions*, *eklenti*) closes Settings and opens the page on the **Extensions** chip.
 - The chip left last is kept for as long as the window lives.
 
 The id of the page in the shell state stays `customize`, so saved layouts keep working. Settings
@@ -41,7 +41,7 @@ Every kind is a row, once:
 | plugin | `namzu/plugins/list` | what it ships (*Connectors & skills*) and *By author*, or where it came from |
 | skill | `namzu/skills/catalog`; a skill a plugin brought is in that plugin's row, not a row of its own | *Skill · Your own skills · description* |
 | connector | `namzu/mcp/servers` and the user's own servers; a server a plugin brought is in its plugin's row | *Connector · where it is set · type* |
-| program | the extensions list (Settings, Plugins keeps its screens, consent, licence and notice) | *Extension · publisher* |
+| program | the extensions list (its own screen, with consent, licence and notice, opens in Settings, Plugins) | *Extension · publisher* |
 
 A row has a badge (one, the most important: **Off**, **Failed**, **Needs setup**, **Needs your
 approval**, **Update available**, **Built in**, **Installed locally**; a connector's reason is the
@@ -71,10 +71,12 @@ limited to six items with **Show all →** (it opens that section alone, with **
 
 ## Settings, Plugins
 
-The compact form: a search field (*Filter your plugins*), the chips, the filter, **Add**, then
-**Active**, **Not active** and a folded **Built in · N**, and **Browse plugins**. A connector's row
-opens the tool servers (add, edit, sign in, remove) with **← Back to plugins**; a program's row opens
-its own screen, which is then the whole page. The Hooks rows stay under the list.
+Only settings: the section's one header line, **Manage plugins** (opens the page) and, where the
+engine supports programs from a file, **Add a program from a file**, then the plugin settings rows
+(the *Plugins* switch, *Find plugins automatically*, *Plugin hook time limit*, *Where plugins may
+come from* and the others, with every search word they had) and Hooks. The tool servers (add, edit,
+sign in, remove) open here with **← Back to plugin settings** from a connector's row on the page; a
+program's own screen opens here too.
 
 ## The rows the old page had
 

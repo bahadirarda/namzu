@@ -771,12 +771,20 @@ jobs:
       - name: Build the Windows updater
         run: cargo build --release --locked --target ${{ matrix.target }} -p namzu-updater
 
+      # The stable launcher of the versioned-folder updater (crates/namzu-launcher): it becomes
+      # Namzu.exe in the install folder and starts app-<version>\Namzu-app.exe. Its logic is the
+      # portable crate namzu-launcher-core (tested by the Rust job and, with the real exe, by the
+      # workspace test step above); the packing is a later lane, so it is only built and kept here.
+      - name: Build the Windows launcher
+        run: cargo build --release --locked --target ${{ matrix.target }} -p namzu-launcher
+
       - name: Record the helper checksum
         shell: bash
         run: |
           cd target/${{ matrix.target }}/release
           sha256sum namzu-native.exe | tee namzu-native.exe.sha256
           sha256sum namzu-updater.exe | tee namzu-updater.exe.sha256
+          sha256sum namzu-launcher.exe | tee namzu-launcher.exe.sha256
 
       - name: Upload the helper
         uses: actions/upload-artifact@v4
@@ -795,6 +803,16 @@ jobs:
           path: |
             target/${{ matrix.target }}/release/namzu-updater.exe
             target/${{ matrix.target }}/release/namzu-updater.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the launcher
+        uses: actions/upload-artifact@v4
+        with:
+          name: namzu-launcher-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/namzu-launcher.exe
+            target/${{ matrix.target }}/release/namzu-launcher.exe.sha256
           if-no-files-found: error
           retention-days: 14
 

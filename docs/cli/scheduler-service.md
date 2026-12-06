@@ -169,7 +169,12 @@ encoded PowerShell started by a task, and Windows answered such a task with `0x8
 runs the app's own executable with a launcher switch, `Namzu.exe --schedule-daemon --cli <bin.js> --home <folder>`:
 the app handles it before its single-instance lock, a window, the tray or the updater, starts itself as a plain
 Node on the bundled command line hidden, waits for it and exits with its code (Namzu.exe is a GUI-subsystem
-program, so no console appears). A command-line install, whose Node is a console program, runs
+program, so no console appears). In the versioned Desktop layout the task names the stable launcher instead,
+`Namzu.exe --schedule-daemon --home <folder>`, with no path inside an `app-<version>` folder: the launcher runs the
+current version's app attached with the same arguments and returns its exit code, and that app finds its own bundled
+command line when it starts, so an update and the cleanup of an old version never leave the task pointing at a folder
+that is gone. A task registered earlier with a version folder's program (or its `--cli`) is registered again in this
+form when Namzu starts, under the same name and with the same triggers. A command-line install, whose Node is a console program, runs
 `conhost.exe --headless <node> <bin.js> schedule service daemon --home <folder>`: a Windows component, no window,
 no shell. When Namzu starts (Desktop or the terminal) on Windows and finds a task still in the old PowerShell
 form, it registers the new action under the same name with the same triggers (`/Create /F`, so a refused

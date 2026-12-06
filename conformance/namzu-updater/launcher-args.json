@@ -1,0 +1,28 @@
+{
+"about": "The command line of namzu-launcher. Flags that start --launcher- are the launcher's; every other argument is the app's and is passed through in order. selftest wins over mark-good, which wins over quit-clean, which wins over a schedule daemon launch (the app's `--schedule-daemon` switch among the passed arguments: the launcher runs the current app attached with them), which wins over run. error cases exit 64.",
+"cases": [
+  {"argv":[],"command":{"run":{"waitPid":null,"pass":[]}}},
+  {"argv":["namzu://open?x=1","--flag","value"],"command":{"run":{"waitPid":null,"pass":["namzu://open?x=1","--flag","value"]}}},
+  {"argv":["--launcher-wait-pid=4242","a"],"command":{"run":{"waitPid":4242,"pass":["a"]}}},
+  {"argv":["a","--launcher-wait-pid=7","b"],"command":{"run":{"waitPid":7,"pass":["a","b"]}}},
+  {"argv":["--launcher-mark-good=0.8.47"],"command":{"markGood":"0.8.47"}},
+  {"argv":["--launcher-quit-clean=0.8.47"],"command":{"quitClean":"0.8.47"}},
+  {"argv":["--launcher-quit-clean=../x"],"error":true},
+  {"argv":["--launcher-quit-clean="],"error":true},
+  {"argv":["--launcher-mark-good=0.8.47","--launcher-quit-clean=0.8.47"],"command":{"markGood":"0.8.47"}},
+  {"argv":["--schedule-daemon","--home","C:\\Users\\a\\.namzu"],"command":{"daemon":{"pass":["--schedule-daemon","--home","C:\\Users\\a\\.namzu"]}}},
+  {"argv":["--schedule-daemon","--cli","C:\\x\\bin.js","--home","h"],"command":{"daemon":{"pass":["--schedule-daemon","--cli","C:\\x\\bin.js","--home","h"]}}},
+  {"argv":["--launcher-wait-pid=9","--schedule-daemon","--home","h"],"command":{"daemon":{"pass":["--schedule-daemon","--home","h"]}}},
+  {"argv":["--schedule-daemonx"],"command":{"run":{"waitPid":null,"pass":["--schedule-daemonx"]}}},
+  {"argv":["--launcher-selftest"],"command":"selftest"},
+  {"argv":["--launcher-selftest","--launcher-mark-good=1.0.0"],"command":"selftest"},
+  {"argv":["--launcher-wait-pid=0"],"error":true},
+  {"argv":["--launcher-wait-pid=-3"],"error":true},
+  {"argv":["--launcher-wait-pid=x"],"error":true},
+  {"argv":["--launcher-wait-pid"],"error":true},
+  {"argv":["--launcher-mark-good=../x"],"error":true},
+  {"argv":["--launcher-mark-good="],"error":true},
+  {"argv":["--launcher-unknown"],"error":true},
+  {"argv":["--launcherx"],"command":{"run":{"waitPid":null,"pass":["--launcherx"]}}}
+]
+}

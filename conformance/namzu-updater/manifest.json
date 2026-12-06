@@ -1,0 +1,515 @@
+{
+  "about": "The per-file manifest of a package and the check of an unpacked tree. digest = SHA-256 of the lines `path NUL size NUL sha256 LF` sorted by path (bytewise). safeRelative: what an archive entry or manifest path may be (ok is the normalised path, null is a refusal). parse: Manifest::parse then digest. trees: check_dir over a tree of text files with the manifest written beside them; expectedDigest is none, right (the manifest's own digest) or wrong. error is the ManifestError code or null.",
+  "safeRelative": [
+    {
+      "path": "resources/app.asar",
+      "ok": "resources/app.asar"
+    },
+    {
+      "path": "a\\b\\c",
+      "ok": "a/b/c"
+    },
+    {
+      "path": "",
+      "ok": null
+    },
+    {
+      "path": "../x",
+      "ok": null
+    },
+    {
+      "path": "a/../x",
+      "ok": null
+    },
+    {
+      "path": "/abs",
+      "ok": null
+    },
+    {
+      "path": "\\abs",
+      "ok": null
+    },
+    {
+      "path": "C:/x",
+      "ok": null
+    },
+    {
+      "path": "C:\\x",
+      "ok": null
+    },
+    {
+      "path": "a//b",
+      "ok": null
+    },
+    {
+      "path": "a/./b",
+      "ok": null
+    },
+    {
+      "path": "a:b",
+      "ok": null
+    },
+    {
+      "path": "locales/tr-ŞÖ.pak",
+      "ok": "locales/tr-ŞÖ.pak"
+    },
+    {
+      "path": ".ready",
+      "ok": ".ready"
+    }
+  ],
+  "parse": [
+    {
+      "name": "a plain manifest",
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "error": null,
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "a path that leaves the folder",
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "../evil.dll",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "error": "bad-path"
+    },
+    {
+      "name": "a hash that is not 64 hex digits",
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "XYZ"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "error": "bad-hash"
+    },
+    {
+      "name": "upper-case hex is not the written form",
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "2D711642B726B04401627CA9FBAC32F5C8530FB1903CC4DB02258717921A4881"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "error": "bad-hash"
+    },
+    {
+      "name": "the same file twice, spelled with another case",
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          },
+          {
+            "path": "NAMZU-APP.EXE",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          }
+        ]
+      },
+      "error": "duplicate"
+    },
+    {
+      "name": "not a manifest",
+      "text": "{\"version\": 3}",
+      "error": "unreadable"
+    },
+    {
+      "name": "not JSON",
+      "text": "<html>",
+      "error": "unreadable"
+    },
+    {
+      "name": "the digest does not depend on the order of the files",
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          }
+        ]
+      },
+      "error": null,
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    }
+  ],
+  "trees": [
+    {
+      "name": "a whole tree",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes",
+        "locales/en-US.pak": "pak"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "none",
+      "error": null,
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "a whole tree and the feed's digest",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes",
+        "locales/en-US.pak": "pak"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "right",
+      "error": null,
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "the feed's digest is another one",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes",
+        "locales/en-US.pak": "pak"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "wrong",
+      "error": "digest-differs",
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "the manifest is for another version",
+      "version": "1.0.1",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes",
+        "locales/en-US.pak": "pak"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "none",
+      "error": "wrong-version",
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "a file is missing",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "none",
+      "error": "missing",
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "a file with the same size and other bytes",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytez",
+        "locales/en-US.pak": "pak"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "none",
+      "error": "hash-differs",
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "a file with another size",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes-longer",
+        "locales/en-US.pak": "pak"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "none",
+      "error": "size-differs",
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "a file the manifest does not list",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes",
+        "locales/en-US.pak": "pak",
+        "resources/extra.dll": "planted"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "none",
+      "error": "unlisted",
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    },
+    {
+      "name": "the marker is allowed beside the listed files",
+      "version": "1.0.0",
+      "tree": {
+        "Namzu-app.exe": "exe-bytes",
+        "resources/app.asar": "asar-bytes",
+        "locales/en-US.pak": "pak",
+        ".ready": "x"
+      },
+      "manifest": {
+        "version": "1.0.0",
+        "files": [
+          {
+            "path": "Namzu-app.exe",
+            "size": 9,
+            "sha256": "e71c9742438f181bc4ae373d380b6d0e052edae60482ad89a04a2c5c9f0471f0"
+          },
+          {
+            "path": "resources/app.asar",
+            "size": 10,
+            "sha256": "50cabde119d62d8064d31083d407a5c87bd2d1f3af05c42207e9ffc814afa37d"
+          },
+          {
+            "path": "locales/en-US.pak",
+            "size": 3,
+            "sha256": "43729710aeaf3be1874292ea05bfa12ecc622373ed9fc2cdc08c93119faeca23"
+          }
+        ]
+      },
+      "expectedDigest": "none",
+      "error": null,
+      "digest": "2d6179c91840b84af7e1ad94ae050f4bbfbf4148635fc5660c37a4bdcee4ee01"
+    }
+  ]
+}

@@ -39,13 +39,12 @@ import {
 	pluginEntries,
 } from './customize-plugins.js'
 import { SkillContents, SkillDetail, type SkillDetailTab, menuFor } from './customize-skills.js'
-import { ADD_EXTENSION_EVENT, selectExtension, useExtensionsSnapshot } from './extensions-store.js'
+import { selectExtension, useExtensionsSnapshot } from './extensions-store.js'
 import {
 	FolderPlusIcon,
 	MonitorIcon,
 	PencilIcon,
 	PlusIcon,
-	PuzzleIcon,
 	RefreshIcon,
 	UploadIcon,
 } from './icons.js'
@@ -74,7 +73,6 @@ import {
 	limited,
 	offerCards,
 	pageSections,
-	splitActive,
 	toRows,
 } from './plugins-view-model.js'
 import { SKILLS_CHANGED_EVENT } from './skill-create.js'
@@ -91,11 +89,6 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	api: DesktopApi
 	/** The open project, when it is trusted and ready; skills and servers are read for it. */
 	projectId?: string
-	/**
-	 * `page` is the full Plugins page: what you have, what your marketplaces offer, and what is
-	 * built in. `settings` is the compact list inside Settings, Plugins: what is on and what is off.
-	 */
-	mode?: 'page' | 'settings'
 	filter: PluginFilter
 	onFilterChange: (filter: PluginFilter) => void
 	onLoadPlugins: () => void
@@ -107,8 +100,6 @@ export interface CustomizePageProps extends PluginInventoryProps {
 	onAddConnector: () => void
 	/** Opens the screen of a program added from a file; where the list is the page, Settings shows it. */
 	onOpenExtension?: () => void
-	/** Settings only: the link under the list that shows the full page. */
-	onBrowse?: () => void
 	/** Given only where Record your screen is offered; the Add menu then lists it. */
 	onRecordScreen?: () => void
 }
@@ -117,13 +108,12 @@ const DAY_TICK = 60_000
 
 /**
  * The one Plugins page: plugins, your own skills, connectors and programs added from a file as one
- * list with chips, a menu on each row and a detail for each. The same component draws Settings,
- * Plugins in its compact mode, so the two cannot disagree.
+ * list with chips, a menu on each row and a detail for each. Settings, Plugins holds only the
+ * plugin settings and a button that opens this page.
  */
 export function CustomizePage({
 	api,
 	projectId,
-	mode = 'page',
 	filter,
 	onFilterChange,
 	onLoadPlugins,
@@ -133,11 +123,9 @@ export function CustomizePage({
 	onOpenConnector,
 	onAddConnector,
 	onOpenExtension,
-	onBrowse,
 	onRecordScreen,
 	...plugins
 }: CustomizePageProps) {
-	const settingsMode = mode === 'settings'
 	const [query, setQuery] = useState('')
 	const [badge, setBadge] = useState<PluginBadge>()
 	const [expanded, setExpanded] = useState<PageSectionId>()
@@ -227,7 +215,7 @@ export function CustomizePage({
 		}
 	}, [scope, disabled, onLoadPlugins])
 	// The marketplaces and what an installed plugin can be asked to do come from the engine; an older one has neither.
-	const markets = useMarketplaces(api, projectId, true, !settingsMode)
+	const markets = useMarketplaces(api, projectId, true, true)
 	const pluginActions = usePluginActions(api, projectId, {
 		view,
 		change: inventory.change,
@@ -405,17 +393,8 @@ export function CustomizePage({
 		{
 			label: 'Add custom connector',
 			icon: PlusIcon,
-			onSelect: () => (own && !settingsMode ? openDialog('connector') : onAddConnector()),
+			onSelect: () => (own ? openDialog('connector') : onAddConnector()),
 		},
-		...(settingsMode && api.extensionsAddFromFile
-			? [
-					{
-						label: 'Add an extension from a file',
-						icon: PuzzleIcon,
-						onSelect: () => window.dispatchEvent(new Event(ADD_EXTENSION_EVENT)),
-					},
-				]
-			: []),
 	]
 	// The ⋯ at the end of the title line: reading the list again, and the marketplaces' own way in.
 	const headEntries: MenuEntry[] = [
@@ -702,37 +681,6 @@ export function CustomizePage({
 		</EmptyState>
 	)
 
-	const settingsBody = (() => {
-		const { active, inactive } = splitActive(shown.filter((row) => row.badge !== 'built-in'))
-		const builtIn = shown.filter((row) => row.badge === 'built-in')
-		return (
-			<>
-				{active.length > 0 && (
-					<PluginsSection id="active" title="Active" count={active.length}>
-						<ul className="plugins-list">{active.map(item)}</ul>
-					</PluginsSection>
-				)}
-				{inactive.length > 0 && (
-					<PluginsSection id="inactive" title="Not active" count={inactive.length}>
-						<ul className="plugins-list">{inactive.map(item)}</ul>
-					</PluginsSection>
-				)}
-				{builtIn.length > 0 && (
-					<details className="plugins-built-in">
-						<summary>Built in · {builtIn.length}</summary>
-						<ul className="plugins-list">{builtIn.map(item)}</ul>
-					</details>
-				)}
-				{active.length + inactive.length + builtIn.length === 0 && empty}
-				{onBrowse && (
-					<button type="button" className="plugins-browse" onClick={onBrowse}>
-						Browse plugins
-					</button>
-				)}
-			</>
-		)
-	})()
-
 	const pageBody = (() => {
 		const sections = pageSections(shown)
 		const offers = offerCards(markets.available, query, filter)
@@ -866,7 +814,6 @@ export function CustomizePage({
 			ref={root}
 			id="customize-content"
 			className="customize-page plugins-page"
-			data-mode={mode}
 			aria-label="Plugins"
 			tabIndex={-1}
 		>
@@ -891,7 +838,7 @@ export function CustomizePage({
 				) : (
 					(detail ?? (
 						<>
-							{!settingsMode && <PluginsPageHead title="Plugins" menu={headEntries} />}
+							<PluginsPageHead title="Plugins" menu={headEntries} />
 							<PluginsToolbar
 								query={query}
 								onQuery={setQuery}
@@ -900,12 +847,12 @@ export function CustomizePage({
 								badge={badge}
 								onBadge={setBadge}
 								add={{ items: addEntries }}
-								placeholder={settingsMode ? 'Filter your plugins' : 'Search'}
+								placeholder="Search"
 								searchLabel="Search plugins"
 							/>
 							{notes}
 							{!rows && !skills.error && <p className="customize-muted">Reading the plugins…</p>}
-							{(rows || skills.error) && (settingsMode ? settingsBody : pageBody)}
+							{(rows || skills.error) && pageBody}
 						</>
 					))
 				)}

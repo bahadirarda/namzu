@@ -184,14 +184,21 @@ flow("Plugins and extensions are one list: the Extensions chip, the kind tag, th
 	await expect(settings(w).getByRole("heading", { name: /Filed Recorder/ }).first()).toBeVisible({ timeout: T });
 	await shoot(w, "3-extension-screen", ".settings-dialog");
 	await settings(w).getByRole("button", { name: "Back to Plugins" }).click();
-	await expect(settings(w).getByRole("button", { name: "Extensions", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: T }).catch(() => undefined);
+	// Settings, Plugins holds only the plugin settings: no list, no chips, a button to the page.
+	await expect(settings(w).getByRole("button", { name: "Manage plugins" })).toBeVisible({ timeout: T });
+	await expect(settings(w).getByRole("searchbox", { name: "Search plugins" })).toHaveCount(0);
+	await expect(settings(w).getByRole("button", { name: "Open Filed Recorder", exact: true })).toHaveCount(0);
+	await shoot(w, "4-settings-plugins", ".settings-dialog");
 
-	// An extension that a plugin carries says so where it is removed.
-	await settings(w).getByRole("button", { name: /what suite-pack includes/ }).click();
-	await settings(w).getByRole("button", { name: "Open the extension Carried Recorder", exact: true }).click();
+	// An extension that a plugin carries says so where it is removed; its screen still opens in Settings.
+	await settings(w).getByRole("button", { name: "Manage plugins" }).click();
+	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
+	// The Included list may still be open from earlier on this page; open it only when it is not.
+	const included = rowOf(w, "suite-pack").getByRole("list", { name: "Included in suite-pack" });
+	if (!(await included.isVisible())) await rowOf(w, "suite-pack").getByRole("button", { name: /what suite-pack includes/ }).click();
+	await page(w).getByRole("button", { name: "Open the extension Carried Recorder", exact: true }).click();
 	await expect(settings(w).getByText("Part of the plugin suite-pack@local-uploads").or(settings(w).getByText(/Part of the plugin suite-pack/))).toBeVisible({ timeout: T });
 	await settings(w).getByRole("button", { name: "Back to Plugins" }).click();
-	await shoot(w, "4-settings-plugins", ".settings-dialog");
 
 	// Search words people use for it, in Turkish too.
 	await w.page.keyboard.press("Escape");
@@ -203,6 +210,8 @@ flow("The old Extensions link and the search words open Plugins on the Extension
 	await expect(settings(w)).toBeVisible({ timeout: T });
 	await settings(w).getByRole("searchbox").fill("eklenti");
 	await settings(w).getByRole("button", { name: /Extensions/ }).first().click();
-	await expect(settings(w).getByRole("button", { name: "Extensions", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: T });
-	await expect(settings(w).getByRole("button", { name: "Open Filed Recorder", exact: true })).toBeVisible({ timeout: T });
+	// Settings closes and the Plugins page opens on the Extensions chip.
+	await expect(settings(w)).toHaveCount(0, { timeout: T });
+	await expect(page(w).getByRole("group", { name: "Show" }).getByRole("button", { name: "Extensions" })).toHaveAttribute("aria-pressed", "true", { timeout: T });
+	await expect(page(w).getByRole("button", { name: "Open Filed Recorder", exact: true })).toBeVisible({ timeout: T });
 });

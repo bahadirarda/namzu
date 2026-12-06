@@ -27,6 +27,8 @@ struct Script {
     phases: Vec<Phase>,
     log: Vec<String>,
     versions: Vec<String>,
+    /// What the uninstall entry says the old copy is.
+    installed: Option<String>,
 }
 
 impl Sleeper for Script {
@@ -82,6 +84,9 @@ impl Host for Script {
     }
     fn record_version(&mut self, _install: &str, version: &str) {
         self.versions.push(version.to_string());
+    }
+    fn installed_version(&mut self, _install: &str) -> Option<String> {
+        self.installed.clone()
     }
 }
 
@@ -343,4 +348,107 @@ fn a_new_app_that_steps_aside_for_a_copy_already_running_keeps_the_update() {
     assert_eq!(h.launches.len(), 1, "no rollback, no old app started");
     assert!(!fs.exists("/p/Namzu.failed-2.0.0"));
     assert!(result_of(&fs).is_none());
+}
+
+fn layout_tree() -> MemFs {
+    MemFs::new()
+        .app(INSTALL)
+        .dir(STAGED)
+        .file(&format!("{STAGED}/Namzu.exe"), 200_000)
+        .text(
+            &format!("{STAGED}/current.json"),
+            r#"{"current":"2.0.0","state":"ok"}"#,
+        )
+        .file(&format!("{STAGED}/app-2.0.0/Namzu-app.exe"), 150_000_000)
+        .file(
+            &format!("{STAGED}/app-2.0.0/resources/app.asar"),
+            90_000_000,
+        )
+        .file(&format!("{STAGED}/app-2.0.0/.ready"), 64)
+}
+
+fn layout_host() -> Script {
+    let mut h = host();
+    // The launcher ends at once; the app it started is what stays up.
+    h.new_app_lives_ms = Some(0);
+    h.second_copy = Some(Proc {
+        pid: 9001,
+        name: "Namzu-app.exe".into(),
+    });
+    h.installed = Some("1.9.0".into());
+    h
+}
+
+#[test]
+fn a_staged_layout_is_swapped_in_and_the_old_copy_becomes_the_previous_version() {
+    let (mut fs, mut h) = (layout_tree(), layout_host());
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated, "{:?}", h.log);
+    assert_eq!(
+        h.launches,
+        ["/p/Namzu/Namzu.exe"],
+        "the launcher is started"
+    );
+    assert!(fs.exists("/p/Namzu/app-1.9.0/Namzu-app.exe"), "{:?}", h.log);
+    assert!(!fs.exists("/p/Namzu/app-1.9.0/Namzu.exe"));
+    assert!(!fs.exists("/p/Namzu.old-2.0.0"));
+    let current = fs.read_to_string("/p/Namzu/current.json").unwrap();
+    assert!(current.contains("\"previous\": \"1.9.0\""), "{current}");
+    assert!(current.contains("\"current\": \"2.0.0\""), "{current}");
+}
+
+#[test]
+fn the_first_start_after_the_bridge_is_a_trial_that_rolls_back_to_the_converted_copy() {
+    let (mut fs, mut h) = (layout_tree(), layout_host());
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated, "{:?}", h.log);
+    let current = fs.read_to_string("/p/Namzu/current.json").unwrap();
+    assert!(current.contains("\"state\": \"trial\""), "{current}");
+    // No start time yet: the launcher's first start begins the trial.
+    assert!(!current.contains("\"trialSince\""), "{current}");
+    assert!(current.contains("\"previous\": \"1.9.0\""), "{current}");
+}
+
+#[test]
+fn a_layout_whose_app_does_not_stay_up_is_rolled_back() {
+    let (mut fs, mut h) = (layout_tree(), layout_host());
+    h.second_copy = None;
+    let out = run(&mut fs, &mut h, &args());
+    assert!(matches!(out, RunOutcome::RolledBack(_)), "{out:?}");
+    assert!(fs.exists("/p/Namzu/Namzu.exe"));
+    assert!(
+        fs.exists("/p/Namzu/resources/app.asar"),
+        "the old copy is back"
+    );
+}
+
+#[test]
+fn a_layout_with_no_known_old_version_leaves_the_old_copy_beside_the_install() {
+    let (mut fs, mut h) = (layout_tree(), layout_host());
+    h.installed = None;
+    let out = run(&mut fs, &mut h, &args());
+    assert_eq!(out, RunOutcome::Updated);
+    assert!(fs.exists("/p/Namzu.old-2.0.0/Namzu.exe"));
+    let current = fs.read_to_string("/p/Namzu/current.json").unwrap();
+    assert!(!current.contains("previous"), "{current}");
+}
+
+#[test]
+fn a_layout_without_its_ready_marker_is_not_applied() {
+    let mut fs = MemFs::new()
+        .app(INSTALL)
+        .dir(STAGED)
+        .file(&format!("{STAGED}/Namzu.exe"), 200_000)
+        .text(
+            &format!("{STAGED}/current.json"),
+            r#"{"current":"2.0.0","state":"ok"}"#,
+        )
+        .file(&format!("{STAGED}/app-2.0.0/Namzu-app.exe"), 1)
+        .file(&format!("{STAGED}/app-2.0.0/resources/app.asar"), 1);
+    let mut h = layout_host();
+    let out = run(&mut fs, &mut h, &args());
+    assert!(
+        matches!(out, RunOutcome::NotApplied(Failure::StagedIncomplete(_))),
+        "{out:?}"
+    );
 }

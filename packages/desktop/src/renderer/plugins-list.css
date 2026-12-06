@@ -182,35 +182,18 @@
 .plugins-inactive-heading {
 	margin-top: 24px;
 }
-.plugins-browse {
-	display: inline-block;
-	margin-top: 12px;
-	padding: 0;
-	border: 0;
-	background: transparent;
-	color: var(--link, var(--foreground));
-	font: inherit;
-	font-size: var(--text-small);
-	text-decoration: underline;
-	cursor: pointer;
-}
-.plugins-page[data-mode="settings"] .customize-content {
-	max-width: none;
-	padding: 0;
-	animation: none;
-}
-.plugins-built-in > summary {
-	cursor: pointer;
-	font-size: var(--text-small);
-	color: var(--muted-foreground);
-	padding: 8px 0;
+.plugins-settings-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
 }
 
 /*
  * The Plugins page, laid out as one rhythm: a title line with its ⋯ at the far end; one toolbar row
  * (a search that takes the free width, a segmented control, the filter, Add); a section head with
  * Show all; rows with a 32 px tile, the name, and "badge · source" under it. The page sits in the shared
- * Customize column (960 px at most, centred, 32 px side padding). Settings, Plugins keeps its own compact frame below.
+ * Customize column (960 px at most, centred, 32 px side padding).
  */
 .plugins-page-head {
 	display: flex;
@@ -319,10 +302,7 @@
 	width: 14px;
 	height: 14px;
 }
-.plugins-page:not([data-mode="settings"])
-	.plugins-section
-	+ .plugins-section
-	.customize-group-heading {
+.plugins-page .plugins-section + .plugins-section .customize-group-heading {
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 	font-weight: var(--weight-control);

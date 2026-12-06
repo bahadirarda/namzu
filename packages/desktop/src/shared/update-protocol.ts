@@ -74,4 +74,6 @@ export interface UpdateInfo {
 	currentVersion: string
 	/** When a check last finished, in milliseconds since the epoch. */
 	lastCheckedAt?: number
+	/** What the last switch to a new version did, in one plain sentence (told once). */
+	notice?: string
 }

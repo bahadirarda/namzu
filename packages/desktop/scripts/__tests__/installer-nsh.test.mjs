@@ -46,10 +46,16 @@ test('the new copy is verified before the old one is deleted', () => {
 	const remove = install.indexOf('RMDir /r "$INSTDIR.old"')
 	assert.ok(verify !== -1 && rollback !== -1 && remove !== -1)
 	assert.ok(verify < remove && rollback < remove)
+	// The layout check: the launcher, the pointer and the version folder with its program, archive,
+	// feed file and ready marker; the uninstaller is checked by NamzuVerify itself.
+	const root = fn('NamzuVerifyRoot')
+	for (const file of ['${APP_EXECUTABLE_FILENAME}', 'current.json', 'Namzu-app.exe', 'resources\\app.asar', 'resources\\app-update.yml', '.ready'])
+		assert.ok(root.includes(file), `verify must check ${file}`)
+	assert.match(root, /NAMZU_MIN_EXE_BYTES/)
+	assert.match(root, /NAMZU_MIN_LAUNCHER_BYTES/)
 	const verifier = fn('NamzuVerify')
-	for (const file of ['${APP_EXECUTABLE_FILENAME}', 'resources\\app.asar', 'resources\\app-update.yml', '${UNINSTALL_FILENAME}'])
-		assert.ok(verifier.includes(file), `verify must check ${file}`)
-	assert.match(verifier, /NAMZU_MIN_EXE_BYTES/)
+	assert.match(verifier, /Call NamzuVerifyRoot/)
+	assert.ok(verifier.includes('${UNINSTALL_FILENAME}'))
 })
 
 test('the install folder is deleted only to put the old copy back or to replace a broken one', () => {
@@ -126,8 +132,7 @@ test('the staged copy is swapped in only after the old copy was moved aside, and
 	const init = macro('customInit')
 	assert.ok(init.indexOf('Call NamzuMoveAside') !== -1)
 	const verifier = fn('NamzuVerifyStaged')
-	for (const file of ['${APP_EXECUTABLE_FILENAME}', 'resources\\app.asar', 'resources\\app-update.yml'])
-		assert.ok(verifier.includes(file), `staged verify must check ${file}`)
+	assert.match(verifier, /Call NamzuVerifyRoot/)
 	assert.doesNotMatch(verifier, /UNINSTALL_FILENAME/)
 })
 
@@ -218,4 +223,27 @@ test('a stage run is logged first and never ends a running program', () => {
 	const stage = block(/^    Function NamzuStage\b/, /^    FunctionEnd/)
 	assert.doesNotMatch(stage, /namzuEndLeftovers|taskkill|NamzuMoveAside/)
 	assert.match(source, /!insertmacro GetParameters/)
+})
+
+test('a layout install is never moved aside, and a flat one becomes the previous version', () => {
+	const move = fn('NamzuMoveAside')
+	// The layout check comes before the rename of the install folder.
+	assert.ok(move.indexOf('current.json') < move.indexOf('Rename "$INSTDIR" "$INSTDIR.old"'))
+	assert.ok(move.indexOf('Call NamzuReadOldVersion') < move.indexOf('Rename "$INSTDIR" "$INSTDIR.old"'))
+	const install = macro('customInstall')
+	// Verified first, then the flat copy is moved into the layout, then .old is removed if still there.
+	const verify = install.indexOf('Call NamzuVerify')
+	const migrate = install.indexOf('Rename "$INSTDIR.old" "$INSTDIR\\app-$namzuOldVersion"')
+	const remove = install.indexOf('RMDir /r "$INSTDIR.old"')
+	assert.ok(verify !== -1 && migrate !== -1 && remove !== -1)
+	assert.ok(verify < migrate && migrate < remove)
+	assert.match(install, /Namzu-app\.exe/)
+	assert.match(install, /"previous":"\$namzuOldVersion"/)
+})
+
+test('the old version that becomes a folder name is plain text only', () => {
+	const read = fn('NamzuReadOldVersion')
+	for (const bad of ['"\\"', '"/"', '":"', '"*"', '"?"', '"<"', '">"', '"|"', '" "'])
+		assert.ok(read.includes(`$2 == ${bad}`), `${bad} must be refused`)
+	assert.match(read, /Two dots in a row/)
 })
