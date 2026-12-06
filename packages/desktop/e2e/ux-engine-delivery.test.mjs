@@ -198,10 +198,11 @@ test("the app finds a newer engine by itself, checks it, and says it is ready", 
 		await launch(world);
 		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
-		await expect(page.getByText("A newer engine (52.0.0) is ready.")).toBeVisible({ timeout: T });
-		await expect(page.getByText("It takes effect the next time a project opens.")).toBeVisible();
+		await expect(page.getByText("Update ready: version 52.0.0 starts the next time a project opens.")).toBeVisible({ timeout: T });
 		await expect(page.getByRole("switch", { name: "Keep the engine up to date" })).toBeChecked();
 		await shot(world, "updates-ready");
+		await page.getByText("Keep the engine up to date", { exact: true }).first().scrollIntoViewIfNeeded();
+		await shot(world, "row-update-ready");
 
 		// The three requests, in order, each with the one fixed header and nothing about the person.
 		assert.deepEqual(
@@ -287,7 +288,7 @@ test("a description signed with another key changes nothing and says nothing ala
 		// The stand-in engine has no provider methods, so the page may carry its own "Update Namzu" line
 		// (class settings-error); what must stay silent is anything the engine delivery says.
 		await expect(page.locator('[role="alert"]:not(.settings-error)')).toHaveCount(0);
-		await expect(page.getByText(/ready|Could not|went back/)).toHaveCount(0);
+		await expect(page.getByText(/Update ready|Could not check for a newer engine|so Namzu kept/)).toHaveCount(0);
 		await shot(world, "updates-foreign-key");
 		const state = JSON.parse(readFileSync(join(kernelDir(world), "state.json"), "utf8"));
 		assert.equal(state.pending, undefined);
@@ -318,7 +319,7 @@ test("with the setting off nothing is asked, and turning it on asks", { timeout:
 		await shot(world, "updates-off");
 		assert.equal(feed.requests.length, 0, "the feed was asked nothing with the setting off");
 		await toggle.click();
-		await expect(page.getByText("A newer engine (52.0.0) is ready.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Update ready: version 52.0.0 starts the next time a project opens.")).toBeVisible({ timeout: T });
 		assert.ok(feed.requests.length >= 3, "turning the setting on made the check");
 		// Off again: the screen says so, and no further request follows.
 		const seen = feed.requests.length;
@@ -344,7 +345,7 @@ test("a feed that redirects its answers is followed and ends ready, without a co
 		await launch(world);
 		await openSettings(world, "Desktop app");
 		const page = world.page.locator("#settings-content");
-		await expect(page.getByText("A newer engine (52.0.0) is ready.")).toBeVisible({ timeout: T });
+		await expect(page.getByText("Update ready: version 52.0.0 starts the next time a project opens.")).toBeVisible({ timeout: T });
 		assert.ok(feed.requests.some((request) => request.url?.startsWith("/moved/")));
 		for (const request of feed.requests) assert.equal(request.headers.cookie, undefined);
 		failed = false;
@@ -353,3 +354,58 @@ test("a feed that redirects its answers is followed and ends ready, without a co
 		await feed.close();
 	}
 });
+
+// Pictures of the Namzu engine row in four states (ENGINE_SHOTS): current, an update waiting is the
+// first test above, a newer version that failed its checks, and an older stored engine given up
+// long ago by an app that outgrew it (which must say nothing).
+for (const [name, bad, expectText, forbid] of [
+	["row-current", {}, "Namzu uses its own engine and keeps it up to date.", /so Namzu kept|Couldn’t use/],
+	[
+		"row-failed-newer",
+		{ "53.0.0": { reason: "files.json changed", at: Date.now() - 3_600_000 } },
+		"Version 53.0.0 didn’t pass this app’s checks, so Namzu kept 51.1.0.",
+		undefined,
+	],
+	[
+		"row-stale-older",
+		{ "50.0.0": { reason: "not newer than the bundled engine", at: Date.now() - 3_600_000 } },
+		"Namzu uses its own engine and keeps it up to date.",
+		/so Namzu kept|Couldn’t use|newer version/,
+	],
+]) {
+	test(`the engine row reads right: ${name}`, { timeout: 240000 }, async () => {
+		const feed = await startFeed(new Map());
+		const world = await engineWorld(feed);
+		let failed = true;
+		try {
+			const dir = kernelDir(world);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(
+				join(dir, "state.json"),
+				JSON.stringify({
+					schema: 1,
+					bad,
+					lastSequence: 0,
+					highestIssuedAt: 0,
+					starts: {},
+					earlyExits: {},
+					updatedAt: Date.now() - 86_400_000,
+					lastFreshCheckAt: Date.now() - 600_000,
+				}),
+			);
+			await launch(world);
+			await openSettings(world, "Desktop app");
+			const page = world.page.locator("#settings-content");
+			await expect(page.getByText(expectText)).toBeVisible({ timeout: T });
+			await expect(page.getByText("Version 51.1.0.")).toBeVisible();
+			if (forbid) await expect(page.getByText(forbid)).toHaveCount(0);
+			await page.getByText("Keep the engine up to date", { exact: true }).first().scrollIntoViewIfNeeded();
+			await page.evaluate(() => document.querySelector("#settings-content")?.scrollBy(0, 160));
+			await shot(world, name);
+			failed = false;
+		} finally {
+			await feed.close();
+			await dispose(world, { failed });
+		}
+	});
+}

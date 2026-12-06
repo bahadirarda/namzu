@@ -1384,7 +1384,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'engine-delivery',
 		owner: 'view',
 		label: 'Namzu engine',
-		description: 'Which engine is running, where it came from and what the last check found.',
+		description: 'The engine Namzu runs, its version and whether an update is waiting.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: ['engine', 'kernel', 'command line', 'version', 'feed'],

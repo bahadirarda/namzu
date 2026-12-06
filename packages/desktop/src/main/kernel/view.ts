@@ -6,7 +6,7 @@ import type {
 	EngineVersions,
 } from '../../shared/engine-delivery-protocol.js'
 import { type KernelState, leftEngineUnfetched } from './state.js'
-import { isKernelVersion } from './version.js'
+import { compareKernelVersions, isKernelVersion } from './version.js'
 
 /**
  * The screen's view of the engine (section 5.5), derived from the stored state, the last
@@ -27,9 +27,21 @@ export interface ViewInput {
 	now: number
 }
 
+/** How long a give-up is still worth a line on the screen. */
+const GIVE_UP_NOTE_MS = 7 * 24 * 60 * 60 * 1000
+
 /** A stored reason in one of a few fixed kinds; undefined for a reason that is not a failure. */
 export function problemOf(reason: string): EngineProblem | undefined {
 	if (reason === 'withdrawn' || reason.includes('chose this app')) return undefined
+	// Housekeeping verdicts, not failures: the stored engine simply is not one this app would use
+	// (the installed app outgrew it, or the app is too old for it). Nothing broke, so nothing is said.
+	if (
+		reason.includes('not newer than') ||
+		reason.includes('lowest allowed') ||
+		reason.includes('needs another version') ||
+		reason.includes('data format differs')
+	)
+		return undefined
 	if (reason.startsWith('host failed')) return 'did-not-start'
 	if (reason.includes('ended early')) return 'ended-early'
 	return 'failed-checks'
@@ -48,6 +60,8 @@ export function exitDetail(reason: string): string | undefined {
 /** The newest give-up that is later than the engine now in use, if it was a failure. */
 function lastGiveUp(
 	state: KernelState,
+	runningCommandLine: string | undefined,
+	now: number,
 ): { version: string; problem: EngineProblem; detail?: string } | undefined {
 	let found: { version: string; problem: EngineProblem; at: number; detail?: string } | undefined
 	for (const [version, entry] of Object.entries(state.bad)) {
@@ -55,6 +69,14 @@ function lastGiveUp(
 		const problem = problemOf(entry.reason)
 		if (!problem) continue
 		if (entry.at <= (state.updatedAt ?? 0)) continue
+		// A failure is worth saying only while it is recent and the version is newer than the app's own engine.
+		if (now - entry.at > GIVE_UP_NOTE_MS) continue
+		if (
+			runningCommandLine &&
+			isKernelVersion(runningCommandLine) &&
+			compareKernelVersions(version, runningCommandLine) <= 0
+		)
+			continue
 		if (!found || entry.at > found.at) {
 			const detail = exitDetail(entry.reason)
 			found = { version, problem, at: entry.at, ...(detail ? { detail } : {}) }
@@ -76,9 +98,10 @@ export function engineStatus(input: ViewInput): EngineStatus {
 	const { state } = input
 	if (state.pending && isKernelVersion(state.pending))
 		return { kind: 'ready', version: state.pending }
-	const gave = lastGiveUp(state)
+	const to = input.running.commandLine ?? input.bundled.commandLine
+	// Compared with the app's own engine, not the last host: that host may be the very engine given up.
+	const gave = lastGiveUp(state, input.bundled.commandLine, input.now)
 	if (gave) {
-		const to = input.running.commandLine ?? input.bundled.commandLine
 		return { kind: 'went-back', ...gave, ...(to ? { to } : {}) }
 	}
 	if (state.lastCheck?.kind === 'needs-newer-app') return { kind: 'needs-newer-app' }

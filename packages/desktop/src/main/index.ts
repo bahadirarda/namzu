@@ -2652,10 +2652,14 @@ function register(): void {
 		return engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
 	})
 	handle('engineUpdates', () => engineUpdates.state())
-	handle('checkEngineUpdates', () => engineUpdates.check())
 	handle('documentRuntimeStatus', (request?: DocumentRuntimeRequest) =>
 		request?.recheck === true ? documentRuntime.recheck() : documentRuntime.status(),
 	)
+	handle('checkEngineUpdates', () => {
+		// "Check for updates" on the page reads the engine feed too, not only the long interval.
+		void engineDelivery?.check().catch(() => undefined)
+		return engineUpdates.check()
+	})
 	handle('claimEngineUpdateAnnouncements', () => engineUpdates.claimAnnouncements())
 	handleWindow('updateEngine', ({ id: windowId }, value: unknown) => {
 		const request = readEngineUpdateRequest(value)
