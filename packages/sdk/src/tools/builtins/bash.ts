@@ -384,6 +384,12 @@ export function execHostShell(
 	/** Bytes captured on each stream, before decoding; absent from a runner that does not count them. */
 	stdoutBytes?: number
 	stderrBytes?: number
+	/**
+	 * The shell exited but a program it started still holds its output pipes
+	 * (a window opened with `start`, a server forked with `&`). The call
+	 * settled at the exit; that program was not stopped.
+	 */
+	leftRunning?: boolean
 }> {
 	options.signal?.throwIfAborted()
 	return new Promise((resolve, reject) => {
@@ -414,6 +420,9 @@ export function execHostShell(
 		let escalation: ReturnType<typeof setTimeout> | undefined
 		let disposeAbort: (() => void) | undefined
 		let closed = false
+		let drainTimer: ReturnType<typeof setTimeout> | undefined
+		let exited = false
+		let leftRunning = false
 		const cancel = (origin: NonNullable<typeof cause>) => {
 			if (closed || cause !== undefined) return
 			cause = origin
@@ -432,6 +441,8 @@ export function execHostShell(
 		}
 		const capture = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
 			const state = captures[stream]
+			// Output still arriving after the exit is the shell's own: keep waiting for it.
+			if (drainTimer !== undefined) armDrain()
 			const kept = Math.min(chunk.length, options.maxBuffer - state.bytes)
 			if (kept > 0) {
 				state.chunks.push(Buffer.from(chunk.subarray(0, kept)))
@@ -481,7 +492,9 @@ export function execHostShell(
 			return state.truncated ? text : text + decoder.end()
 		}
 		const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+			if (closed) return
 			closed = true
+			if (drainTimer !== undefined) clearTimeout(drainTimer)
 			disposeAbort?.()
 			clearTimeout(deadline)
 			if (escalation !== undefined) {
@@ -504,6 +517,7 @@ export function execHostShell(
 					stderr,
 					stdoutBytes: captures.stdout.bytes,
 					stderrBytes: captures.stderr.bytes,
+					...(leftRunning ? { leftRunning: true } : {}),
 				})
 				return
 			}
@@ -532,16 +546,48 @@ export function execHostShell(
 					killed: cause !== undefined,
 					signal,
 					timedOut: cause === 'timeout',
+					leftRunning,
 				}),
 			)
 		}
 		child.once('close', onClose)
+		// `close` waits for every holder of the output pipes, so a program the
+		// command launched and left open (`start notepad`, `code .`, `cmd &`)
+		// would hold the call until it closed. The call is the shell's: once it
+		// has exited and stopped writing, settle with what it printed and let the
+		// program run on. Our ends keep draining so the program is never blocked.
+		const armDrain = () => {
+			if (drainTimer !== undefined) clearTimeout(drainTimer)
+			drainTimer = setTimeout(() => {
+				drainTimer = undefined
+				if (closed) return
+				leftRunning = true
+				const code = child.exitCode
+				const signal = child.signalCode
+				for (const pipe of [child.stdout, child.stderr]) {
+					pipe?.off('data', onStdout)
+					pipe?.off('data', onStderr)
+					pipe?.resume()
+					;(pipe as { unref?: () => void } | null | undefined)?.unref?.()
+				}
+				child.unref()
+				child.off('close', onClose)
+				onClose(code, signal)
+			}, HELD_OUTPUT_GRACE_MS)
+			drainTimer.unref?.()
+		}
+		const onExit = () => {
+			exited = true
+			// A cancelled call has its own escalation; only a normal end drains here.
+			if (!closed && cause === undefined) armDrain()
+		}
+		child.once('exit', onExit)
 		// Hands the live process to the host's job registry, once. `onTimeout`
 		// answers for the deadline; every other reason goes to `adopt`.
 		const takeOver = (reason: 'timeout' | 'user' | 'message' | 'interrupt'): boolean => {
 			const adopter =
 				reason === 'timeout' ? options.onTimeout : (options.adopt ?? options.onTimeout)
-			if (!adopter || closed || cause !== undefined) return false
+			if (!adopter || closed || exited || cause !== undefined) return false
 			let jobId: string | undefined
 			try {
 				jobId = adopter({
@@ -562,6 +608,7 @@ export function execHostShell(
 			child.stdout?.off('data', onStdout)
 			child.stderr?.off('data', onStderr)
 			child.off('close', onClose)
+			child.off('exit', onExit)
 			child.off('error', onError)
 			child.off('spawn', onSpawn)
 			resolve({
@@ -623,6 +670,12 @@ export const SANDBOX_CANNOT_DETACH =
  */
 export const SANDBOX_ESCAPE_NOT_APPROVED =
 	'dangerously_disable_sandbox was not approved for this call, so the command did not run. Leaving the sandbox needs the user to confirm it each time, and this turn either cannot ask or does not allow it. Run the command inside the sandbox, or tell the user what it needs and let them run it.'
+
+/**
+ * How long the output may stay quiet after the shell has exited before a
+ * program that still holds the pipes stops holding the call.
+ */
+export const HELD_OUTPUT_GRACE_MS = 1500
 
 const BASH_DESCRIPTION = `Executes a command line using the execution shell disclosed in the system context and returns stdout/stderr output. The working directory persists between calls, but shell state does not. Command timeout is configurable. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops: a file read through the shell earns no read credit, so its next edit is refused once. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. ${COMMAND_HAS_NO_INPUT}`
 
@@ -1000,52 +1053,59 @@ const BashToolBase = defineTool({
 		const pythonLayer = mentionsPip ? await settledPythonLayer() : readyPythonLayer()
 
 		try {
-			const { stdout, stderr, stdoutBytes, stderrBytes, backgroundedJobId, backgroundedBy } =
-				await execHostShell(
-					cwdFile === undefined ? input.command : withCwdCapture(input.command, cwdFile),
-					{
-						cwd: startDirectory,
-						timeout: input.timeout,
-						// Last: a folder the model wrote that looks like a repository must not
-						// get git to run the program its config names (see git-config-env.ts).
-						env: withSafeGitConfig(
-							appendDirsToPath(
-								withPythonRuntime(
-									withNodeOnPath({ ...inherited.env, ...context.env }),
-									pythonRuntime,
-									process.platform,
-									pythonLayer,
-								),
-								context.pluginBinDirs?.() ?? [],
+			const {
+				stdout,
+				stderr,
+				stdoutBytes,
+				stderrBytes,
+				backgroundedJobId,
+				backgroundedBy,
+				leftRunning,
+			} = await execHostShell(
+				cwdFile === undefined ? input.command : withCwdCapture(input.command, cwdFile),
+				{
+					cwd: startDirectory,
+					timeout: input.timeout,
+					// Last: a folder the model wrote that looks like a repository must not
+					// get git to run the program its config names (see git-config-env.ts).
+					env: withSafeGitConfig(
+						appendDirsToPath(
+							withPythonRuntime(
+								withNodeOnPath({ ...inherited.env, ...context.env }),
+								pythonRuntime,
+								process.platform,
+								pythonLayer,
 							),
+							context.pluginBinDirs?.() ?? [],
 						),
-						maxBuffer: DEFAULT_BASH_MAX_BUFFER_BYTES,
-						signal: context.abortSignal,
-						onOutput,
-						...(canMoveOnTimeout ? { onTimeout: adoptRunning } : {}),
-						...(canHandOff
-							? {
-									adopt: adoptRunning,
-									adoptOnInterrupt: true,
-									...(offer
-										? {
-												onRunning: (control: {
-													background(reason: 'user' | 'message'): boolean
-												}) => {
-													offerTimer = setTimeout(() => {
-														withdrawOffer = offer({
-															command: input.command,
-															background: (reason) => control.background(reason),
-														})
-													}, FOREGROUND_HANDOFF_AFTER_MS)
-													offerTimer.unref?.()
-												},
-											}
-										: {}),
-								}
-							: {}),
-					},
-				)
+					),
+					maxBuffer: DEFAULT_BASH_MAX_BUFFER_BYTES,
+					signal: context.abortSignal,
+					onOutput,
+					...(canMoveOnTimeout ? { onTimeout: adoptRunning } : {}),
+					...(canHandOff
+						? {
+								adopt: adoptRunning,
+								adoptOnInterrupt: true,
+								...(offer
+									? {
+											onRunning: (control: {
+												background(reason: 'user' | 'message'): boolean
+											}) => {
+												offerTimer = setTimeout(() => {
+													withdrawOffer = offer({
+														command: input.command,
+														background: (reason) => control.background(reason),
+													})
+												}, FOREGROUND_HANDOFF_AFTER_MS)
+												offerTimer.unref?.()
+											},
+										}
+									: {}),
+							}
+						: {}),
+				},
+			)
 			if (backgroundedJobId !== undefined) {
 				const timedOut = backgroundedBy === 'timeout'
 				return {
@@ -1079,9 +1139,13 @@ const BashToolBase = defineTool({
 			await creditShellReads(input.command, context, startDirectory)
 			return {
 				success: true,
-				output: withResetNotice(formatShellOutput(stdout, stderr) || '(no output)', reset),
+				output: withResetNotice(
+					withLeftRunningNotice(formatShellOutput(stdout, stderr) || '(no output)', leftRunning),
+					reset,
+				),
 				data: {
 					exitCode: 0,
+					...(leftRunning === true ? { leftRunning: true } : {}),
 					...(leaveSandbox ? { sandboxed: false, sandboxEscape: true } : {}),
 				},
 				facts: commandFacts({
@@ -1105,6 +1169,7 @@ const BashToolBase = defineTool({
 				killed?: boolean
 				signal?: string
 				timedOut?: boolean
+				leftRunning?: boolean
 			}
 
 			// A caller-owned Stop is the caller's, not a command failure.
@@ -1133,6 +1198,7 @@ const BashToolBase = defineTool({
 				clipped.length > 0
 					? `[${clipped.join(' and ')} ${clipped.length === 1 ? 'was' : 'were'} truncated by the host output cap. The omitted output is unavailable in this result.]`
 					: '',
+				failure.leftRunning === true ? LEFT_RUNNING_NOTICE : '',
 				commandNotFoundHint(exitCode, failure.stderr ?? '') ?? '',
 				bareRepositoryHint(failure.stderr ?? '') ?? '',
 			]
@@ -1232,6 +1298,13 @@ function formatShellOutput(stdout: string | undefined, stderr: string | undefine
 	return [stdout ? `STDOUT:\n${stdout}` : '', stderr ? `STDERR:\n${stderr}` : '']
 		.filter(Boolean)
 		.join('\n\n')
+}
+
+/** Said when the shell is done and a program it started is still running. */
+const LEFT_RUNNING_NOTICE = 'Started; a program it launched is still running.'
+
+function withLeftRunningNotice(output: string, leftRunning: boolean | undefined): string {
+	return leftRunning === true ? `${output}\n\n${LEFT_RUNNING_NOTICE}` : output
 }
 
 /** The result text with the directory-reset line, when there is one, on its own last line. */

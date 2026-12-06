@@ -73,6 +73,21 @@ export function runsLines(surface: PluginSurface): string[] {
 	return lines
 }
 
+/** The lines that say which extensions a plugin carries and what each asks for; empty when it carries none. */
+export function extensionLines(plan: InstallPlan): string[] {
+	const lines: string[] = []
+	for (const item of plan.extensions) {
+		if (item.status === 'ok') {
+			lines.push(
+				`  Adds the extension ${one(item.name ?? item.file)} by ${one(item.publisher ?? '')}${item.dev ? ' (DEV KEY)' : ' (signed)'}.`,
+				'    It stays off until you read its notice and turn it on.',
+			)
+			if (item.asks.length > 0) lines.push(`    It asks for: ${list(item.asks)}`)
+		} else lines.push(`  Not added: ${one(item.file)}  (${one(item.reason ?? 'refused')})`)
+	}
+	return lines
+}
+
 export interface PreviewOptions {
 	/** `scope: user (every folder on this computer)`. */
 	readonly scopeLine: string
@@ -120,6 +135,7 @@ export function renderInstallPreview(plan: InstallPlan, options: PreviewOptions)
 	for (const finding of plan.findings.filter((f) => f.level === 'refused'))
 		lines.push(`  Left out: ${one(finding.message)}`)
 	for (const warning of plan.warnings) lines.push(`  Note: ${one(warning)}`)
+	lines.push(...extensionLines(plan))
 	lines.push(
 		'',
 		'This plugin runs programs on your computer with your permissions. Namzu cannot',

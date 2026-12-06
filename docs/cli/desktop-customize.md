@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Plugins in Desktop
-description: The Plugins page and Settings, Plugins in the Desktop app (one list of plugins, skills, connectors and programs added from a file, the All, Connectors and Skills chips, Your plugins, From your marketplaces, Built in, a skill's and a plugin's detail, the ways in, and the host methods behind them).
+description: The Plugins page and Settings, Plugins in the Desktop app (one list of plugins, skills, connectors and programs added from a file, the All, Connectors, Skills and Extensions chips, Your plugins, From your marketplaces, Built in, a skill's and a plugin's detail, the ways in, and the host methods behind them).
 resource: packages/desktop/src/renderer/customize-page.tsx
 tags: [desktop, skills, plugins, connectors, jsonrpc]
 status: stable
@@ -53,7 +53,7 @@ is *Turn on or off*, *Edit*, *Copy* and *Remove*; a connector's is *Approve* (wh
 *Details*; a built-in skill has none.
 
 The toolbar has a search field (it matches the name, the description, where it is from, the
-author, the names of what a plugin includes, why a connector failed, and the words used before the page was one list: *MCP*, *tool servers*, *extension*, *program*, *customize*), the chips **All | Connectors | Skills** (a plugin
+author, the names of what a plugin includes, why a connector failed, and the words used before the page was one list: *MCP*, *tool servers*, *extension*, *program*, *customize*), the chips **All | Connectors | Skills | Extensions** (a kind tag on each row under All; see [Extensions in Desktop](desktop-extensions.md#one-place-to-manage)) (a plugin
 that ships skills and servers is under both), a **Filter** menu for one badge, and **Add**. **Add**
 holds **Add marketplace**, **Upload plugin**, **Create plugin with Namzu**, **Upload skill**,
 **Create a skill**, **Create skill with Namzu**, **Record your screen** (where offered), **Add custom
@@ -61,7 +61,7 @@ connector** and, in Settings, **Add a program from a file**; entries the engine 
 
 ## The page
 
-The title is set in the document face at 28 px; the column is 960 px at most. Sections, each
+The title is set in the document face at 28 px with a **⋯** menu (*Refresh*, *Add marketplace*) at the far end of the same line; the column is 960 px at most, left-aligned with 14 px at the sides. The toolbar is one row: the search takes the free width, then the chips as one rounded segmented control (the selected one filled), the filter button and **Add ▾** (no plus sign). A row is a 32 px tile, the name, and under it the badge, a dot and the source line; a section after the first has a muted heading. Sections, each
 limited to six items with **Show all →** (it opens that section alone, with **← Back to plugins**):
 
 - **Your plugins**: plugins and programs first, then skills, then connectors, each by name. With none, *Add your first plugins.* with **Add marketplace** and **Upload plugin** (or **Choose a space** when no trusted project is open).

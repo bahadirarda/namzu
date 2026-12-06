@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync, watch } from 'node:fs'
+import { existsSync, realpathSync, statSync, watch } from 'node:fs'
 import {
 	copyFile,
 	lstat,
@@ -158,6 +158,10 @@ import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.
 import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
 import { engineFailureText, notSentText, wasNotSent } from '../shared/plain-error.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
+import type {
+	ArchiveProjectChatsOptions,
+	ArchiveProjectChatsResult,
+} from '../shared/project-archive-chats-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import type {
 	AttachmentInput,
@@ -304,6 +308,8 @@ import { PalCommunicationManager } from './pal-communication.js'
 import { palFolderToReveal } from './pal-folder.js'
 import type { PalStreamProxy } from './pal-stream-proxy.js'
 import { withPlainProgress } from './plain-progress.js'
+import type { ProjectEnvironmentHooks } from './project-access.js'
+import { archiveProjectChats } from './project-archive-chats.js'
 import { createProjectCompare } from './project-compare.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import {
@@ -320,6 +326,7 @@ import {
 	runUndoable,
 } from './project-folder-rename.js'
 import { type ProjectNameStore, projectNameProblem } from './project-names.js'
+import { readProjectOrOutput } from './project-output-read.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
 import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
 import { createScratchWorkspace, isScratchWorkspace } from './scratch-workspace.js'
@@ -872,14 +879,18 @@ export class Operator {
 		private readonly openIn?: Pick<OpenIn, 'editors' | 'open'>,
 		private readonly folderGuard?: FolderTrustGuard,
 		private readonly options: {
+			/** The Project settings pages Environment, Usage and Advanced: pause, computer, folders, tokens. */
+			environment?: ProjectEnvironmentHooks
 			autoReconnect?: boolean
-			newConversationModel?: () => DesktopSettings['newConversationModel']
+			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
 			projectNames?: ProjectNameStore
 			/**
 			 * Lets renaming a project rename its folder too, for a folder Namzu made. Absent: a
 			 * rename changes the shown name only.
 			 */
 			projectFolders?: ProjectFolderMover
+			/** The folders a project carries besides its own; the engine is told them for new conversations. */
+			extraFolders?: (path: string) => string[]
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
 			openConversationTabs?: () => ReadonlySet<string>
@@ -2138,14 +2149,15 @@ export class Operator {
 			'namzu/plugins/uninstall',
 			change,
 			{
-				allowed: ['id', 'scope', 'deleteData', 'confirm'],
+				allowed: ['id', 'scope', 'deleteData', 'deleteExtensionData', 'confirm'],
 				required: ['id', 'scope', 'confirm'],
 				what: 'plugin removal',
 				check: (r) =>
 					typeof r.id === 'string' &&
 					r.id.length <= 200 &&
 					r.confirm === true &&
-					(r.deleteData === undefined || typeof r.deleteData === 'boolean'),
+					(r.deleteData === undefined || typeof r.deleteData === 'boolean') &&
+					(r.deleteExtensionData === undefined || typeof r.deleteExtensionData === 'boolean'),
 			},
 			readPluginUninstall,
 			projectId,
@@ -3126,6 +3138,7 @@ export class Operator {
 			event.kind !== 'connection' &&
 			event.kind !== 'project-request-timeout' &&
 			event.kind !== 'home-notice' &&
+			event.kind !== 'project-settings' &&
 			event.kind !== 'workspace' &&
 			event.kind !== 'terminals' &&
 			event.kind !== 'pal-deleted' &&
@@ -3598,7 +3611,31 @@ export class Operator {
 			trusted: created !== undefined,
 			status: 'connecting',
 		}
-		const client = new RuntimeClient(cwd, this.command, this.diagnostics)
+		// The folders keep to the project folder (not its id, which is not registered yet while it
+		// connects); one that is gone is left out of the start, not dropped from the list.
+		const folders = [
+			...new Set([
+				...(this.options.extraFolders?.(cwd) ?? []),
+				...(this.options.environment?.directories(view.id) ?? []),
+			]),
+		].filter((folder) => {
+			try {
+				return statSync(folder).isDirectory()
+			} catch {
+				return false
+			}
+		})
+		this.options.environment?.engineStarted(view.id)
+		const client = new RuntimeClient(
+			cwd,
+			folders.length > 0
+				? {
+						...this.command,
+						args: [...this.command.args, ...folders.flatMap((f) => ['--add-dir', f])],
+					}
+				: this.command,
+			this.diagnostics,
+		)
 		this.ownedClients.add(client)
 		const project = { view, client }
 		for (const saved of this.savedDesktop?.conversations ?? []) {
@@ -3721,6 +3758,8 @@ export class Operator {
 					view.settingsChanged = changed
 				}
 			}
+			if (view.trusted && !status.pal)
+				await this.sendProjectFolders(client, cwd).catch(() => undefined)
 			if (status.pal) {
 				view.palId = status.pal.id
 				view.name = status.pal.name
@@ -3826,6 +3865,39 @@ export class Operator {
 		if (this.archivingConversations.has(id) || this.pendingConversationRemovals.has(id))
 			throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
 	}
+	/**
+	 * Tells the engine which folders the project carries besides its own. An engine that does not
+	 * know the call keeps working in the project folder alone; a refusal is recorded, never shown,
+	 * because the project itself is fine.
+	 */
+	private async sendProjectFolders(client: RuntimeClient, path: string): Promise<void> {
+		const folders = this.options.extraFolders?.(path) ?? []
+		if (folders.length === 0 && !this.foldersSent.has(path)) return
+		if (!client.supportsProjectFolders()) return
+		try {
+			await client.request('namzu/project/folders', { cwd: path, folders })
+			if (folders.length === 0) this.foldersSent.delete(path)
+			else this.foldersSent.add(path)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/folders', error })
+			throw new ExpectedHostAnswer(
+				'The project saved its folders, but the engine did not take them. Restart Namzu in this project to try again.',
+			)
+		}
+	}
+	private readonly foldersSent = new Set<string>()
+	/** Hands the engine the project's current folders: conversations opened from now on reach them. */
+	async applyProjectFolders(projectId: unknown): Promise<void> {
+		const project = this.project(projectId)
+		if (!project.view.trusted || project.view.palId) return
+		await this.sendProjectFolders(project.client, project.view.path)
+	}
+	/** The folder the project lives in, for the folders list; absent when the project is unknown. */
+	projectRoot(projectId: unknown): string | undefined {
+		if (typeof projectId !== 'string') return undefined
+		const known = this.projects.get(projectId)?.view ?? this.missingProjects.get(projectId)
+		return known && !known.palId && !known.isChat ? known.path : undefined
+	}
 	async trust(id: string): Promise<ProjectView> {
 		const project = this.project(id)
 		await project.client.request('namzu/project/trust', {
@@ -3835,6 +3907,7 @@ export class Operator {
 		project.view.trusted = true
 		project.view.settingsChanged = undefined
 		await this.recordTrustedSettings(project.view.path)
+		await this.sendProjectFolders(project.client, project.view.path).catch(() => undefined)
 		// Every window hears it, the asking one included: a window's last word on a project is its
 		// latest event, and an answer may reach the window before the event that preceded it.
 		this.emit({ kind: 'connection', project: { ...project.view } })
@@ -4026,6 +4099,34 @@ export class Operator {
 			if (session && view.harness && view.harness !== 'namzu') session.view.title = view.title
 		}
 		return views.map((view) => this.displayConversation(view))
+	}
+	/** Archives the project's conversations one by one through `removeConversation`; Pal conversations stay. */
+	async archiveProjectChats(
+		projectId: string,
+		options: ArchiveProjectChatsOptions,
+	): Promise<ArchiveProjectChatsResult> {
+		if (typeof projectId !== 'string' || !projectId.trim() || projectId.length > 400)
+			throw new Error('Invalid project.')
+		const project = this.project(projectId)
+		if (project.view.palId)
+			throw new ExpectedHostAnswer('Pal conversations are archived one by one.')
+		return archiveProjectChats(
+			{
+				chats: async () =>
+					(await this.listConversations(projectId))
+						.filter((row) => !row.palId)
+						.map((row) => ({
+							id: row.id,
+							running: Boolean(this.conversations.get(row.id)?.running),
+						})),
+				stop: async (id) => {
+					await this.cancel(id)
+					await this.conversations.get(id)?.runSettled
+				},
+				archive: async (id) => ({ archived: (await this.removeConversation(id)).archived }),
+			},
+			options,
+		)
 	}
 	async removeConversation(
 		sessionId: string,
@@ -5562,7 +5663,23 @@ export class Operator {
 		return this.projectFiles.index((await this.projectRoots(projectId))[0] as string)
 	}
 	async readProjectFile(projectId: string, path: string): Promise<ProjectFileContent> {
-		return this.projectFiles.read((await this.projectRoots(projectId))[0] as string, path)
+		return readProjectOrOutput(
+			(await this.projectRoots(projectId))[0] as string,
+			path,
+			this.projectFiles,
+			() => {
+				const found: OutputAccess[] = []
+				for (const [id, item] of this.conversations) {
+					if (item.view.projectId !== projectId || item.view.palId) continue
+					try {
+						found.push(this.outputAccess(id))
+					} catch {
+						// A conversation that cannot say what it made adds nothing.
+					}
+				}
+				return found
+			},
+		)
 	}
 	/** One document of the project as bytes, for the page that draws it; nothing outside the folder. */
 	async readProjectDocument(projectId: string, path: string): Promise<ProjectDocument> {
@@ -5916,6 +6033,7 @@ export class Operator {
 		return { ...view }
 	}
 	async newConversation(projectId: string): Promise<ConversationView> {
+		this.assertNotPaused(projectId)
 		const project = this.project(projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		await this.assertSettingsUnchanged(project)
@@ -6554,6 +6672,7 @@ export class Operator {
 	private async reconnectAfterLoss(projectId: string): Promise<void> {
 		const lost = this.projects.get(projectId)
 		if (!lost || this.closing) return
+		if (this.options.environment?.paused(projectId)) return
 		lost.view.reconnecting = true
 		this.emit({ kind: 'connection', project: { ...lost.view } })
 		let next: ProjectView | undefined
@@ -6602,6 +6721,61 @@ export class Operator {
 	}
 	private readonly restartingProjects = new Map<string, Promise<ProjectView>>()
 
+	// Project settings, Advanced: pause and resume. A paused project has no engine and takes no work.
+	private assertNotPaused(projectId: string): void {
+		if (this.options.environment?.paused(projectId))
+			throw new ExpectedHostAnswer(
+				'This project is paused. Resume it in Project settings, Advanced.',
+			)
+	}
+	private static readonly PAUSED_TEXT =
+		'This project is paused. Resume it in Project settings, Advanced.'
+	/** Stops the project's engine. Refused while a reply or a question is open: nothing is cut off. */
+	async stopForPause(id: string): Promise<void> {
+		// A restart still under way finishes first; a project that is not connected has nothing to stop.
+		await this.restartingProjects.get(id)?.catch(() => undefined)
+		const project = this.projects.get(id)
+		if (!project) return
+		const busy = [...this.conversations.values()].some(
+			(s) => s.view.projectId === id && (s.running || !!s.admitting || s.permissions.size > 0),
+		)
+		if (busy)
+			throw new ExpectedHostAnswer(
+				'Wait for the reply in progress to finish, or stop it, then pause.',
+			)
+		project.view.status = 'error'
+		project.view.error = Operator.PAUSED_TEXT
+		this.emit({ kind: 'connection', project: { ...project.view } })
+		await this.closeClient(project.client)
+	}
+	/** Brings a resumed project's engine back; a paused project is not "ready", so it is looked up as it is. */
+	async startAfterPause(id: string): Promise<ProjectView> {
+		const project = this.projects.get(id)
+		if (!project) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		return this.restartConnection(project)
+	}
+	/** A project that was paused when Namzu last closed stays stopped once it has been opened again. */
+	async stopIfPaused(path: string): Promise<void> {
+		for (const [id, project] of [...this.projects])
+			if (project.view.path === path && this.options.environment?.paused(id)) {
+				try {
+					await this.stopForPause(id)
+				} catch {
+					// A reply in progress at start-up cannot be; the pause then waits for the next start.
+				}
+			}
+	}
+	/** The conversations of a project as the Usage page lists them. */
+	usageConversations(id: string): { id: string; title: string; replied: boolean }[] {
+		return [...this.conversations.values()]
+			.filter((s) => s.view.projectId === id && !s.view.palId)
+			.map((s) => ({ id: s.view.id, title: s.view.title, replied: s.view.replied === true }))
+	}
+	/** The folder a project lives in; the Environment page never asks the page for it. */
+	projectFolderOf(id: string): string {
+		return this.project(id).view.path
+	}
+
 	async restart(id: string): Promise<
 		| { project: ProjectView }
 		| {
@@ -6611,6 +6785,7 @@ export class Operator {
 				confirm: () => Promise<ProjectView>
 		  }
 	> {
+		this.assertNotPaused(id)
 		const pending = this.restartingProjects.get(id)
 		if (pending) return { project: await pending }
 		const project = this.projects.get(id)
@@ -6637,6 +6812,7 @@ export class Operator {
 		let busy = 0
 		for (const [id, project] of [...this.projects]) {
 			if (project.view.status === 'connecting') continue
+			if (this.options.environment?.paused(id)) continue
 			const sessions = [...this.conversations.values()].filter(
 				(session) => session.view.projectId === id,
 			)
@@ -6691,6 +6867,7 @@ export class Operator {
 	}
 
 	async reconnect(id: string): Promise<ProjectView> {
+		this.assertNotPaused(id)
 		const pending = this.restartingProjects.get(id)
 		if (pending) return pending
 		const project = this.projects.get(id)
@@ -7402,6 +7579,7 @@ export class Operator {
 		fixedInputId?: string,
 	): Promise<'accepted' | 'queued'> {
 		const session = this.session(sessionId)
+		this.assertNotPaused(session.view.projectId)
 		this.assertFolderPresent(session.view.projectId)
 		if (session.admitting)
 			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
@@ -8603,7 +8781,7 @@ export class Operator {
 		if (!context) return undefined
 		const { project, session, engine } = context
 		const status = session ? session.providers : project.providers
-		const fixed = this.options.newConversationModel?.()
+		const fixed = this.options.newConversationModel?.(project.view.id)
 		const fixedSession = engine === 'namzu' && !status ? undefined : session
 		const fixedStatus = fixedSession ? status : project.providers
 		if (
@@ -8652,8 +8830,9 @@ export class Operator {
 	/** A fixed choice can target a provider the new draft has never read before. */
 	async readDraftSettings(ownerId: string): Promise<DraftSettings> {
 		if (this.releasedWhileClosing(ownerId)) return {}
-		const fixed = this.options.newConversationModel?.()
-		const context = fixed && this.startingDraftContext(ownerId)
+		const starting = this.startingDraftContext(ownerId)
+		const fixed = this.options.newConversationModel?.(starting?.project.view.id)
+		const context = fixed && starting
 		if (
 			!fixed ||
 			!context ||
@@ -9745,8 +9924,13 @@ export class Operator {
 				session &&
 				!session.view.palId &&
 				(!session.view.harness || session.view.harness === 'namzu')
-			)
-				this.emit({ ...notice, kind: 'usage', sessionId: session.view.id })
+			) {
+				// What a finished turn used goes to the project's usage record, not to the ring.
+				const { turnTokens, ...shown } = notice
+				if (turnTokens)
+					this.options.environment?.turnTokens(project.view.id, session.view.id, turnTokens)
+				this.emit({ ...shown, kind: 'usage', sessionId: session.view.id })
+			}
 		} else if (frame.method === ACTIVITY_NOTIFICATION) {
 			const params = frame.params as { sessionId?: unknown; phase?: unknown } | undefined
 			const phase = params?.phase
@@ -9918,6 +10102,23 @@ export class Operator {
 			// application nobody allowed yet is asked about once, in place of its first action.
 			// The engine's browser question, for a browser the person already said yes to on the card
 			// that asked for it, is answered by that yes. Any other browser question is asked.
+			// A project whose computer is turned off refuses every action on it, with a reason the model can read.
+			if (
+				this.options.environment?.computerAllowed(project.view.id) === false &&
+				calls.some(
+					(call) =>
+						call.name === 'computer_use' ||
+						call.name === 'screen_moment' ||
+						call.name === 'browser_window',
+				)
+			) {
+				project.client.answer(frame.id, {
+					outcome: 'reject',
+					feedback:
+						'Access to the computer is turned off for this project. Ask the person to turn it on in Project settings, Environment.',
+				})
+				return
+			}
 			const browserApp =
 				calls.length === 1 && calls[0]?.name === 'browser_window' ? calls[0] : undefined
 			if (browserApp) {

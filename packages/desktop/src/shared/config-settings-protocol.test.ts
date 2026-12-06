@@ -144,6 +144,11 @@ describe('the list and map controls', () => {
 			multiline: true,
 		})
 		expect(view({ kind: 'text', multiline: 'yes' })?.control).toEqual({ kind: 'text' })
+		expect(view({ kind: 'text', generate: 'machine-name' })?.control).toEqual({
+			kind: 'text',
+			generate: 'machine-name',
+		})
+		expect(view({ kind: 'text', generate: 'other' })?.control).toEqual({ kind: 'text' })
 		expect(view({ kind: 'list', itemLabel: 'folder', picker: 'folder' })?.control).toEqual({
 			kind: 'list',
 			itemLabel: 'folder',

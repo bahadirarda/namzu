@@ -97,6 +97,9 @@ function row(v: ExtensionView): string {
 	if (v.indicator && v.state === 'running') parts.push(`(${oneLine(v.indicator.label)})`)
 	if (v.dev) parts.push('DEV KEY')
 	if (v.management?.locked) parts.push('LOCKED BY ADMINISTRATOR')
+	// Where it was added from, when a plugin carries it; a file is the plain case and says nothing.
+	for (const origin of v.origins)
+		if (origin.kind === 'plugin') parts.push(`FROM PLUGIN ${oneLine(origin.plugin)}`)
 	return parts.join('  ')
 }
 

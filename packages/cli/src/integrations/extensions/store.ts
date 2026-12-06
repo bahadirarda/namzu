@@ -25,6 +25,16 @@ import type { PackageFile } from './package.js'
  * rename). The host never reads inside an extension's `data/` folder.
  */
 
+/** Where an added extension came from: a file a person added, or a plugin that carries it. */
+export type ExtensionOrigin = { kind: 'file' } | { kind: 'plugin'; plugin: string }
+
+/** The origins of a state; a state written before they were recorded reads as a file. */
+export const originsOf = (state: { origins?: readonly ExtensionOrigin[] }): ExtensionOrigin[] =>
+	state.origins && state.origins.length > 0 ? [...state.origins] : [{ kind: 'file' }]
+
+export const sameOrigin = (a: ExtensionOrigin, b: ExtensionOrigin): boolean =>
+	a.kind === b.kind && (a.kind === 'file' || a.plugin === (b as { plugin: string }).plugin)
+
 export interface ExtensionState {
 	schema: 1
 	id: string
@@ -40,6 +50,8 @@ export interface ExtensionState {
 	failed?: string
 	/** The person's "Start when I sign in" switch, per extension (a declared `background` block is needed). */
 	background?: { enabled: boolean; since: number }
+	/** Every place it was added from. Absent in a state written before: that reads as one file. */
+	origins?: ExtensionOrigin[]
 }
 
 export interface AuditLine {

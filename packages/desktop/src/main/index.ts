@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { basename, delimiter, dirname, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
@@ -48,6 +48,16 @@ import type {
 	PalSubscriptionCreate,
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
+import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
+import {
+	PROJECT_FOLDERS_LIMIT,
+	foldersProblem,
+	orderedFolders,
+	readPickFolderOptions,
+	readSaveProjectInput,
+} from '../shared/project-folders-protocol.js'
+import { parseProjectPinRequest } from '../shared/project-pins-protocol.js'
+import { readProjectId } from '../shared/project-usage-protocol.js'
 import type {
 	AttachmentInput,
 	DesktopBoot,
@@ -125,7 +135,12 @@ import { isQuitRefusal } from './expected-close.js'
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
 import { externalSourceUrl } from './external-url.js'
-import { FolderAccessTokens, canonicalFolder, canonicalFolderAsync } from './folder-access.js'
+import {
+	FolderAccessTokens,
+	canonicalFolder,
+	canonicalFolderAsync,
+	classifyBroadFolder,
+} from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { type FolderPickerKind, createFolderPicker } from './folder-picker.js'
@@ -172,12 +187,19 @@ import { IdleStopper } from './pal-computer-idle.js'
 import { PalComputerSetupService } from './pal-computer-setup.js'
 import { PalStreamProxy } from './pal-stream-proxy.js'
 import { PendingQueue } from './pending-entries.js'
+import { ProjectAccess } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
+import { ProjectFolderStore, checkFolders } from './project-folders.js'
+import { readProjectInstructions, saveProjectInstructions } from './project-instructions-file.js'
 import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
+import { ProjectPauseStore } from './project-pause.js'
+import { ProjectPins } from './project-pins.js'
 import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
+import { ProjectSettingsStore } from './project-settings-store.js'
+import { ProjectUsageStore } from './project-usage.js'
 import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
@@ -1017,8 +1039,51 @@ const storageLayout = (): StorageLayout => ({
 /** The folders Namzu made for new projects; only these are renamed with their project. */
 const projectOrigins = new ProjectOriginStore(join(app.getPath('userData'), 'project-origins.json'))
 const projectNameStore = new ProjectNameStore(join(app.getPath('userData'), 'project-names.json'))
+/** Folders the person chose in the native dialog this run; only these can join a project. */
+const pickedFolders = new Set<string>()
+const projectFolderStore = new ProjectFolderStore(
+	join(app.getPath('userData'), 'project-folders.json'),
+)
 const projectRenameJournal = new ProjectRenameJournal(
 	join(app.getPath('userData'), 'project-rename-pending.json'),
+)
+// Project settings, Environment / Usage / Advanced: what each project may do, used and whether it is paused.
+const projectUsage = new ProjectUsageStore(join(app.getPath('userData'), 'project-usage.json'), {
+	onError: (error, operation) =>
+		diagnostics.record('ipc_failed', { operation: `projectUsage.${operation}`, error }),
+})
+const projectAccess: ProjectAccess = new ProjectAccess(
+	join(app.getPath('userData'), 'project-access.json'),
+	{
+		// One list of extra folders: the Edit project dialog's store, shown here too.
+		folders: {
+			list: (id): string[] => {
+				const root: string | undefined = operator.projectRoot(id)
+				return root ? projectFolderStore.extra(root) : []
+			},
+			set: (id, folders) => {
+				const root = operator.projectRoot(id)
+				if (!root) return
+				const before = projectFolderStore.view(root)
+				const ordered = orderedFolders({ ...before, extra: folders })
+				// The same rules as the Edit dialog: no repeat, none inside another.
+				const problem = foldersProblem(
+					root,
+					ordered,
+					process.platform === 'win32' || process.platform === 'darwin',
+				)
+				if (problem) throw new ExpectedHostAnswer(problem)
+				projectFolderStore.set(root, ordered)
+			},
+		},
+		onError: (error, operation) =>
+			diagnostics.record('ipc_failed', { operation: `projectAccess.${operation}`, error }),
+	},
+)
+const projectPause = new ProjectPauseStore(
+	join(app.getPath('userData'), 'project-paused.json'),
+	(error, operation) =>
+		diagnostics.record('ipc_failed', { operation: `projectPause.${operation}`, error }),
 )
 const operator = new Operator(
 	command,
@@ -1106,9 +1171,26 @@ const operator = new Operator(
 	folderTrustGuard,
 	// A host that drops under an open conversation is reopened once, without a click.
 	{
+		environment: {
+			paused: (id) => projectPause.isPaused(id),
+			computerAllowed: (id) => projectAccess.computerAllowed(id),
+			directories: (id) => projectAccess.directoriesFor(id),
+			engineStarted: (id) => projectAccess.engineStarted(id),
+			turnTokens: (projectId, conversationId, tokens) => {
+				projectUsage.record(projectId, conversationId, tokens)
+			},
+		},
 		autoReconnect: true,
-		newConversationModel: () => settingsStore.get().newConversationModel,
+		newConversationModel: (projectId) => {
+			// The project's own main model first (new conversations only), then the app-wide choice.
+			const own = projectId ? projectSettingsStore.get(projectId).models?.main : undefined
+			const cut = own ? own.indexOf('/') : -1
+			if (own && cut > 0 && cut < own.length - 1)
+				return { engine: 'namzu', provider: own.slice(0, cut), model: own.slice(cut + 1) }
+			return settingsStore.get().newConversationModel
+		},
 		projectNames: projectNameStore,
+		extraFolders: (path) => projectFolderStore.extra(path),
 		// A folder Namzu made is renamed with its project; one the person chose never is.
 		projectFolders: {
 			owns: (path) =>
@@ -1120,7 +1202,10 @@ const operator = new Operator(
 				),
 			home: () => namzuHome(),
 			journal: projectRenameJournal,
-			moved: (from, to) => projectOrigins.move(from, to),
+			moved: (from, to) => {
+				projectOrigins.move(from, to)
+				projectFolderStore.move(from, to)
+			},
 			saveList: () => saveProjects(),
 			// A test copy can make the folder look held (as it is on Windows by an open file).
 			...(testProfile !== undefined && process.env.NAMZU_E2E_FOLDER_HELD === '1'
@@ -1205,6 +1290,10 @@ function documentsFolder(): string {
 		return join(app.getPath('home'), 'Documents')
 	}
 }
+const projectPins = new ProjectPins({
+	file: join(app.getPath('userData'), 'project-pins.json'),
+	onProblem: (error) => diagnostics.record('ipc_failed', { operation: 'setProjectPinned', error }),
+})
 function saveProjects(): void {
 	const file = join(app.getPath('userData'), 'projects.json')
 	const temporary = temporaryPathFor(file)
@@ -1325,6 +1414,19 @@ const settingsStore = new DesktopSettingsStore({
 			error,
 		}),
 	onDamaged: (movedAside) => noteDamagedFile('settings', movedAside),
+})
+const projectSettingsStore = new ProjectSettingsStore({
+	file: join(app.getPath('userData'), 'project-settings.json'),
+	onChange: (projectId, settings) =>
+		windows.fanout({ kind: 'project-settings', projectId, settings }, (error) =>
+			diagnostics.record('renderer_failed', { error }),
+		),
+	onError: (error, operation) =>
+		diagnostics.record('ipc_failed', {
+			operation: operation === 'read' ? 'projectSettings' : 'updateProjectSettings',
+			error,
+		}),
+	onDamaged: (movedAside) => noteDamagedFile('projects', movedAside),
 })
 // Read before the app is ready, the only time Electron lets the graphics card be turned off.
 if (!settingsStore.get().hardwareAcceleration) app.disableHardwareAcceleration()
@@ -1856,7 +1958,15 @@ function register(): void {
 		'scheduleCreate',
 		'scheduleConfirm',
 		'removeProject',
+		'archiveProjectChats',
+		'setProjectPinned',
+		'setProjectComputer',
+		'addProjectFolder',
+		'removeProjectFolder',
+		'pauseProject',
+		'resumeProject',
 		'renameProject',
+		'saveProject',
 		'locateProject',
 		'restoreProject',
 		'localSpeechUninstall',
@@ -2209,9 +2319,169 @@ function register(): void {
 		save: (change, dryRun) => operator.saveUserMcpServer(change, dryRun),
 		remove: (name) => operator.removeUserMcpServer(name),
 	})
-	handleWindow('pickFolder', async ({ window }) => {
+	handleWindow('pickFolder', async ({ window }, options?: unknown) => {
+		const asked = readPickFolderOptions(options)
+		if (!window) return asked.multiple ? [] : null
+		if (!asked.multiple) {
+			const one = await folderPicker.choose(window, { title: asked.title, kind: 'other' })
+			if (!one) return null
+			pickedFolders.add(one)
+			return one
+		}
+		const picked = await dialog.showOpenDialog(window, {
+			title: asked.title,
+			properties: ['openDirectory', 'createDirectory', 'multiSelections'],
+		})
+		if (picked.canceled) return []
+		// Only folders go back: a path that is not one is dropped.
+		const folders = (
+			await existingFolders(picked.filePaths.slice(0, PROJECT_FOLDERS_LIMIT))
+		).filter((path) => isAbsolute(path))
+		for (const folder of folders) pickedFolders.add(folder)
+		return folders
+	})
+	// The folders of a project (Edit project dialog): its own, the one listed first, and the others.
+	handle('projectFolders', (projectId: unknown) => {
+		const root = operator.projectRoot(projectId)
+		if (!root) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		return projectFolderStore.view(root)
+	})
+	handleWindow('saveProject', async (_context, projectId: unknown, input: unknown) => {
+		const root = operator.projectRoot(projectId)
+		if (!root || typeof projectId !== 'string')
+			throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		const asked = readSaveProjectInput(input)
+		const insensitive = process.platform === 'win32' || process.platform === 'darwin'
+		const before = projectFolderStore.view(root)
+		const changed = JSON.stringify(asked.folders) !== JSON.stringify(orderedFolders(before))
+		// A folder the project did not have yet must have come from the native dialog: the person's
+		// choice there is the consent for the engine to read and edit it, so a request that names
+		// a folder nobody picked is refused.
+		const known = new Set([root, ...before.extra])
+		const unpicked = asked.folders.find(
+			(folder) => !known.has(folder) && !pickedFolders.has(folder),
+		)
+		if (unpicked) throw new ExpectedHostAnswer('Add folders with the Add folder button.')
+		// A drive, the home folder or a system folder is refused as an extra folder, as on the
+		// Environment page: nothing here widens the engine's reach to them.
+		const broad = asked.folders.find(
+			(folder) =>
+				!known.has(folder) &&
+				classifyBroadFolder(
+					canonicalFolder(folder),
+					{
+						platform: process.platform,
+						home: process.env.HOME ?? process.env.USERPROFILE ?? '',
+						env: process.env,
+					},
+					canonicalFolder,
+				),
+		)
+		if (broad)
+			throw new ExpectedHostAnswer(
+				'That folder is too broad to use without asking. Choose a folder for this work.',
+			)
+		// Folders first: a name is a smaller thing to lose than a list the person built.
+		let note: string | undefined
+		if (changed) {
+			await checkFolders(root, asked.folders, insensitive)
+			projectFolderStore.set(root, asked.folders)
+			try {
+				await operator.applyProjectFolders(projectId)
+			} catch (error) {
+				note = error instanceof Error ? error.message : 'The engine did not take the folders.'
+			}
+		}
+		let project: ProjectView
+		try {
+			const current = operator.listProjects().find((item) => item.id === projectId)
+			project =
+				current && current.name === asked.name.trim()
+					? current
+					: await operator.renameProjectAndFolder(projectId, asked.name)
+		} catch (error) {
+			if (changed)
+				throw new ExpectedHostAnswer(
+					`Folder changes saved; the name was not: ${error instanceof Error ? error.message : 'try again.'}`,
+				)
+			throw error
+		}
+		try {
+			saveProjects()
+		} catch (error) {
+			diagnostics.record('ipc_failed', { operation: 'saveProject', error })
+		}
+		return { project, folders: projectFolderStore.view(project.path), ...(note ? { note } : {}) }
+	})
+	// Project settings (shell, General, Memory). Each lane writes only its own keys.
+	const projectFolder = (id: unknown): string => {
+		const project =
+			typeof id === 'string' ? operator.listProjects().find((p) => p.id === id) : undefined
+		if (!project || project.palId) throw new ExpectedHostAnswer('This project is not open.')
+		return project.path
+	}
+	handle('projectSettings', (id: unknown) => {
+		projectFolder(id)
+		return projectSettingsStore.get(id as string)
+	})
+	handle('updateProjectSettings', (id: unknown, change: unknown) => {
+		projectFolder(id)
+		return projectSettingsStore.patch(id as string, change)
+	})
+	handle('archivedProjects', () => projectSettingsStore.idsWith('archived'))
+	handle('projectInstructions', (id: unknown) => readProjectInstructions(projectFolder(id)))
+	handle('saveProjectInstructions', (id: unknown, text: unknown, revision: unknown) => {
+		if (typeof text !== 'string' || typeof revision !== 'string')
+			throw new ExpectedHostAnswer('The instructions are not text.')
+		return saveProjectInstructions(projectFolder(id), text, revision)
+	})
+	// Project settings, Environment / Usage / Advanced.
+	handle('projectUsage', (id: unknown) =>
+		projectUsage.view(readProjectId(id), operator.usageConversations(readProjectId(id))),
+	)
+	handle('projectAccess', (id: unknown) => projectAccess.view(id))
+	handle('setProjectComputer', (id: unknown, on: unknown) => projectAccess.setComputer(id, on))
+	handleWindow('addProjectFolder', async ({ window }, id: unknown) => {
+		const projectId = readProjectId(id)
+		const projectPath = operator.projectFolderOf(projectId)
 		if (!window) return null
-		return (await folderPicker.choose(window, { title: 'Add a folder', kind: 'other' })) ?? null
+		// An end-to-end run (never a packaged app) names the folder the dialog would have returned.
+		const e2eFolder = !app.isPackaged ? process.env.NAMZU_E2E_PROJECT_FOLDER_PICK : undefined
+		let picked: string | undefined = e2eFolder
+		if (picked === undefined) {
+			const answer = await dialog.showOpenDialog(window, {
+				title: 'Add a folder',
+				properties: ['openDirectory'],
+			})
+			picked = answer.canceled ? undefined : answer.filePaths[0]
+		}
+		if (!picked) return null
+		const view = projectAccess.add(projectId, picked, projectPath)
+		await operator.applyProjectFolders(projectId).catch(() => undefined)
+		return view
+	})
+	handle('removeProjectFolder', async (id: unknown, path: unknown) => {
+		const view = projectAccess.remove(id, path)
+		await operator.applyProjectFolders(id).catch(() => undefined)
+		return view
+	})
+	handle('projectPaused', (id: unknown) => ({ paused: projectPause.isPaused(readProjectId(id)) }))
+	handle('pauseProject', async (id: unknown) => {
+		const projectId = readProjectId(id)
+		projectPause.set(projectId, true)
+		try {
+			await operator.stopForPause(projectId)
+		} catch (error) {
+			projectPause.set(projectId, false)
+			throw error
+		}
+		return { paused: true }
+	})
+	handle('resumeProject', async (id: unknown) => {
+		const projectId = readProjectId(id)
+		projectPause.set(projectId, false)
+		await operator.startAfterPause(projectId)
+		return { paused: false }
 	})
 	handle('existingFolders', (paths: unknown) => existingFolders(paths))
 	handle('installedSkills', (projectId?: string) => operator.installedSkills(projectId))
@@ -2598,6 +2868,18 @@ function register(): void {
 			viewState.forgetConversation(id)
 		}
 		return result
+	})
+	// Project row: archive every chat of a project, and keep a project at the top of the list.
+	handle('archiveProjectChats', (projectId: string, options: unknown) =>
+		operator.archiveProjectChats(projectId, parseArchiveProjectChatsOptions(options)),
+	)
+	handle('projectPins', () => projectPins.list())
+	handle('setProjectPinned', (projectId: string, pinned: boolean) => {
+		const asked = parseProjectPinRequest(projectId, pinned)
+		const project = operator.listProjects().find((item) => item.id === asked.projectId)
+		if (!project || project.palId || project.isChat)
+			throw new Error('This project can’t be pinned.')
+		return projectPins.set(project.path, asked.pinned)
 	})
 	// A removal can be taken back for a few minutes. The proof is main's own, bound to this
 	// window and the exact folder, and it goes through the same pick checks as a new folder.
@@ -4393,6 +4675,7 @@ void app
 				projectNameStore.set(from, undefined)
 				projectNameStore.set(to, name)
 				projectOrigins.move(from, to)
+				projectFolderStore.move(from, to)
 				const file = join(app.getPath('userData'), 'projects.json')
 				try {
 					const list: unknown = JSON.parse(readFileSync(file, 'utf8'))
@@ -4440,6 +4723,7 @@ void app
 			stopped: () => quitting,
 			open: async (path) => {
 				await operator.openProject(path)
+				await operator.stopIfPaused(path)
 				recordOnce('engine_ready')
 				removeInstallLeftoversOnce()
 			},

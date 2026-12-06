@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DesktopApi, ProjectFileEntry } from '../../shared/protocol.js'
 import { ChevronRightIcon, SearchIcon } from '../icons.js'
 import { plainErrorText } from '../plain-error.js'
-import { FileIcon } from './file-icons.js'
+import { FileTypeIcon } from './file-icons.js'
 import { type FileHit, directoryOf, prepareIndex, searchFiles } from './file-search.js'
 import { baseNameOf, isMarkdownPath, parentOf } from './project-refs.js'
 
@@ -26,7 +26,7 @@ function FileBadge({ path }: { path: string }) {
 			M↓
 		</span>
 	) : (
-		<FileIcon className="file-tree-file-icon" />
+		<FileTypeIcon path={path} className="file-tree-file-icon" />
 	)
 }
 

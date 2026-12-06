@@ -20,6 +20,7 @@ import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
+import { outputToProjectPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
 	BROWSER_PANE_FOCUS_EVENT,
@@ -28,6 +29,10 @@ import {
 	paneChord,
 	paneFocusChord,
 } from '../shared/pane-keys.js'
+import {
+	archiveProjectChatsCopy,
+	archiveProjectChatsNotice,
+} from '../shared/project-archive-chats-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
 	ChatMessage,
@@ -139,6 +144,8 @@ import { useConversationUnread } from './conversation-unread-store.js'
 import { CopyButton, copyPlainText } from './copy-button.js'
 import { CustomizePage } from './customize-page.js'
 import { holdsDiscardableDraft } from './discard-draft.js'
+import { EditProjectDialog } from './edit-project-dialog.js'
+import { onOpenEditProject, openEditProject } from './edit-project-open.js'
 import { type ExternalEngine, signInHelpForConversation } from './engine-setup.js'
 import { setEngineSignedOut } from './engine-sign-in.js'
 import { ExtensionsLayer } from './extensions-layer.js'
@@ -323,6 +330,7 @@ import {
 	projectHomeHeadingParts,
 } from './project-home.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
+import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { projectStage } from './project-stage.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { wslStoppedHint } from './provider-connections-model.js'
@@ -402,6 +410,7 @@ import {
 import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { useAppearancePrefs } from './use-appearance-prefs.js'
 import { useArchivedConversations } from './use-archived-conversations.js'
+import { useArchivedProjects } from './use-archived-projects.js'
 import { useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
 import { useConversationSearch } from './use-conversation-search.js'
@@ -567,6 +576,7 @@ export function App({
 		})
 	const api = facade.current.api
 	useStatusMarksSetting(api)
+	const hiddenProjects = useArchivedProjects()
 	const [projectsLoaded, setProjectsLoaded] = useState(false)
 	// A clicked notification's conversation, until the window can open it.
 	const [noticeConversation, setNoticeConversation] = useState<string | null>(null)
@@ -689,6 +699,13 @@ export function App({
 	const [stopRequests, setStopRequests] = useState<StopRequests>({})
 	const [removingProject, setRemovingProject] = useState<ProjectView>()
 	const [renamingProject, setRenamingProject] = useState<ProjectView>()
+	// The project row's pins (by folder) and the "Archive chats" question that is open.
+	const [pinnedFolders, setPinnedFolders] = useState<ReadonlySet<string>>(() => new Set())
+	const [archivingChats, setArchivingChats] = useState<{
+		project: ProjectView
+		total: number
+		running: number
+	}>()
 	const projectRemovalTrigger = useRef<HTMLElement | null>(null)
 	const projectRenameTrigger = useRef<HTMLElement | null>(null)
 	const removalTrigger = useRef<HTMLElement | null>(null)
@@ -1681,13 +1698,13 @@ export function App({
 	// A document a card or a link names opens in the Files pane, which reads Markdown as a page.
 	const openOutputBeside = useCallback(
 		(path: string) => {
-			// The Files pane names files from the project folder; a handed-over file arrives absolute.
-			const root = project?.path.replace(/\\/g, '/').replace(/\/+$/, '')
-			const unified = path.replace(/\\/g, '/')
-			const inside =
-				root && unified.toLowerCase().startsWith(`${root.toLowerCase()}/`)
-					? unified.slice(root.length + 1)
-					: path
+			// The Files pane names files from the project folder; a handed-over file arrives absolute,
+			// and the host decides whether it may be read.
+			const inside = outputToProjectPath(
+				path,
+				project?.path ? [project.path] : [],
+				/^[A-Za-z]:|^[\\/]{2}/.test(project?.path ?? '') ? 'win32' : 'posix',
+			)
 			const open = () => {
 				updatePanelTabs((state) => openFileTab(state, inside))
 				openPaneRef.current('files')
@@ -3245,6 +3262,7 @@ export function App({
 			if (event.kind === 'extensions-state') return
 			// A page of an extension speaks to its own host, not to a conversation.
 			if (event.kind === 'extension-page') return
+			if (event.kind === 'project-settings') return
 			if (event.kind === 'providers-changed') {
 				// A key was saved or removed. Forget what each pane remembered about providers
 				// and read them again; the send button follows the new answer.
@@ -4903,11 +4921,63 @@ export function App({
 		projectRemovalTrigger.current = trigger
 		setRemovingProject(value)
 	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the pins are read once, when the window opens
+	useEffect(() => {
+		let current = true
+		void api
+			.projectPins?.()
+			.then((folders) => {
+				if (current) setPinnedFolders(new Set(folders))
+			})
+			.catch(() => undefined)
+		return () => {
+			current = false
+		}
+	}, [])
+	/** Edit opens the Edit project dialog; until that dialog exists it is the rename dialog. */
+	const requestProjectEdit = (value: ProjectView, trigger: HTMLElement | null) => {
+		if (context.current.frozen || value.palId || value.isChat) return
+		if (!openEditProject(value.id)) requestProjectRename(value, trigger)
+	}
+	const requestProjectPin = (value: ProjectView, pinned: boolean) => {
+		if (context.current.frozen || value.palId || value.isChat || !api.setProjectPinned) return
+		void act(async () => {
+			setPinnedFolders(new Set(await api.setProjectPinned?.(value.id, pinned)))
+		})
+	}
+	const requestArchiveChats = (
+		value: ProjectView,
+		trigger: HTMLElement | null,
+		chats: { total: number; running: number },
+	) => {
+		if (context.current.frozen || value.palId || value.isChat || !api.archiveProjectChats) return
+		if (chats.total === 0) return
+		projectRemovalTrigger.current = trigger
+		setArchivingChats({ project: value, ...chats })
+	}
+	const archiveProjectChats = async (value: ProjectView, running: number) => {
+		if (!api.archiveProjectChats) throw new Error('Archiving chats is unavailable.')
+		const result = await api.archiveProjectChats(value.id, { stopRunning: running > 0 })
+		archived.refresh()
+		notify(archiveProjectChatsNotice(value.name, result), {
+			tone: result.skipped > 0 ? 'warning' : 'success',
+		})
+	}
 	const requestProjectRename = (value: ProjectView, trigger: HTMLElement | null) => {
-		if (context.current.frozen || value.palId || value.isChat || !api.renameProject) return
+		if (context.current.frozen || value.palId || value.isChat || !api.saveProject) return
 		projectRenameTrigger.current = trigger
 		setRenamingProject(value)
 	}
+	// Any part of the window (a row's menu, a hover card) opens Edit project by project id.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the listener only needs the project list as it is now
+	useEffect(
+		() =>
+			onOpenEditProject((projectId) => {
+				const value = projects.find((item) => item.id === projectId)
+				if (value) requestProjectRename(value, null)
+			}),
+		[projects],
+	)
 	const removeProject = async (value: ProjectView) => {
 		if (!api.removeProject) throw new Error('Removing a project is unavailable.')
 		const result = await api.removeProject(value.id)
@@ -8752,6 +8822,11 @@ export function App({
 									/>
 								)
 							})()}
+						<ProjectSettingsHost
+							openConversation={(tabId) =>
+								void onAction({ kind: 'open', tabId, groupId: context.current.group.id })
+							}
+						/>
 						{deletingPal && (
 							<ConfirmRemovalDialog
 								key={`delete-pal:${deletingPal.id}:${deletingPal.revision}`}
@@ -8871,33 +8946,25 @@ export function App({
 							/>
 						)}
 						{renamingProject && (
-							<RenameConversationDialog
-								key={`rename-project:${renamingProject.id}`}
-								heading="Rename project"
-								description={
-									renamingProject.folderIsNamzus
-										? 'The folder is renamed too. Leave the name empty to show the folder name.'
-										: 'This folder is yours, so it keeps its name. Only the name in Namzu changes. Leave the name empty to show the folder name.'
-								}
-								fieldLabel="Project name"
-								maxLength={80}
-								initialTitle={renamingProject.name}
+							<EditProjectDialog
+								key={`edit-project:${renamingProject.id}`}
+								project={renamingProject}
+								api={api}
 								onClose={() => setRenamingProject(undefined)}
 								returnFocus={() =>
 									projectRenameTrigger.current?.isConnected
 										? projectRenameTrigger.current
 										: document.querySelector<HTMLElement>('.sidebar-new-conversation')
 								}
-								onSave={async (name) => {
-									if (context.current.frozen)
-										throw new Error('Wait for this conversation to finish moving.')
-									if (!api.renameProject) throw new Error('Renaming a project is unavailable.')
-									const renamed = await api.renameProject(renamingProject.id, name)
-									setProjects((items) =>
-										items.map((row) => (row.id === renamed.id ? renamed : row)),
-									)
-									if (renamed.folderNote)
-										notify(`${renamed.folderNote} Only the name in Namzu changed.`)
+								onSaved={(saved, note) => {
+									setProjects((items) => items.map((row) => (row.id === saved.id ? saved : row)))
+									if (saved.folderNote)
+										notify(`${saved.folderNote} Only the name in Namzu changed.`)
+									if (note) notify(note)
+								}}
+								onRemove={(value) => {
+									setRenamingProject(undefined)
+									requestProjectRemoval(value, projectRenameTrigger.current)
 								}}
 							/>
 						)}
@@ -8916,6 +8983,25 @@ export function App({
 									if (!api.renameConversation) throw new Error('Renaming is unavailable.')
 									upsertConversation(await api.renameConversation(renamingConversation.id, title))
 								}}
+							/>
+						)}
+						{archivingChats && (
+							<ConfirmRemovalDialog
+								key={`archive-chats:${archivingChats.project.id}`}
+								{...archiveProjectChatsCopy(
+									archivingChats.project.name,
+									archivingChats.total,
+									archivingChats.running,
+								)}
+								failureAction="archive these chats"
+								tone={archivingChats.running > 0 ? 'destructive' : 'default'}
+								onClose={() => setArchivingChats(undefined)}
+								returnFocus={projectRemovalReturnFocus}
+								onConfirm={() =>
+									confirmedRemoval(() =>
+										archiveProjectChats(archivingChats.project, archivingChats.running),
+									)
+								}
 							/>
 						)}
 						{removingConversation && (
@@ -9101,7 +9187,9 @@ export function App({
 							onExpandedProjectsChange={reportExpanded}
 							quietMotion={() => quietSidebarMotion.current}
 							startSettled={sidebarSettled.current}
-							projects={projects.filter((item) => !item.palId)}
+							projects={projects.filter(
+								(item) => !item.palId && (!hiddenProjects.has(item.id) || item.id === project?.id),
+							)}
 							pals={
 								<PalSidebarSection
 									pals={sidebarPals}
@@ -9132,7 +9220,11 @@ export function App({
 							unread={unreadConversations}
 							open={sideOpen}
 							onRemoveProject={api.removeProject ? requestProjectRemoval : undefined}
-							onRenameProject={api.renameProject ? requestProjectRename : undefined}
+							onRenameProject={api.saveProject ? requestProjectRename : undefined}
+							onEditProject={requestProjectEdit}
+							onPinProject={api.setProjectPinned ? requestProjectPin : undefined}
+							pinnedFolders={pinnedFolders}
+							onArchiveProjectChats={api.archiveProjectChats ? requestArchiveChats : undefined}
 							onRestartProject={restartProject}
 							onLocateProject={
 								api.locateProject ? (value) => void act(() => locateProject(value)) : undefined
@@ -9449,6 +9541,7 @@ export function App({
 						info={desktopInfo.info}
 						infoError={desktopInfo.error}
 						onOpenPlugins={() => openCustomize('all')}
+						setPluginFilter={setSettingsPluginFilter}
 						renderPlugins={(handlers) => (
 							<CustomizePage
 								mode="settings"
@@ -9524,7 +9617,11 @@ export function App({
 							requestAddConnector()
 							openSettings('plugins', 'mcpServers')
 						}}
-						onOpenExtension={() => openSettings('plugins')}
+						onOpenExtension={() => {
+							// The extension's screen opens in Settings; the chip you left is the one back returns to.
+							setSettingsPluginFilter(pluginFilter)
+							openSettings('plugins')
+						}}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}
 					/>
 				)}

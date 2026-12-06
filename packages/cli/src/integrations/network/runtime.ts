@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { hostname, networkInterfaces } from 'node:os'
-import { join } from 'node:path'
+import { networkInterfaces } from 'node:os'
+import { dirname, join } from 'node:path'
 import {
 	type AuditEntry,
 	type NetworkClock,
@@ -39,6 +39,7 @@ import { type NetworkController, createNetworkController } from './controller.js
 import { modeWord } from './format.js'
 import { type NetBridge, createNetworkHost, openNetBridge } from './host.js'
 import { createLeadership, processExists } from './leader.js'
+import { ensureMachineName } from './machine-name.js'
 import { type NetworkDecision, decideNetwork } from './policy.js'
 import { createRoleStore } from './role-store.js'
 import type { NetworkControl, NetworkSettings, NetworkSummary } from './types.js'
@@ -239,11 +240,16 @@ export function createNetworkRuntime(options: NetworkRuntimeOptions): NetworkRun
 					clock,
 				})
 			const own = await secretForHome(options.home, env, hardenDirectory, options.osHome)
-			const hostName = (options.hostname ?? hostname()).split('.')[0] || 'this-machine'
-			// A service home is a machine of its own: say which one, so a roster of one computer reads.
+			// The name is the person's own, or a made-up one kept in the home: never the host name, which
+			// often carries a person's name and would go to every machine on the network. A service home
+			// is a machine of its own: it carries the name of the computer's default home with its own
+			// service name added, so a roster of one computer reads as one.
+			const nameHome =
+				own.serviceName && own.source ? dirname(dirname(own.source.path)) : options.home
+			const generated = ensureMachineName(nameHome)
 			const machineName =
 				options.settings.machineName ??
-				(own.serviceName ? `${hostName} (${own.serviceName})` : undefined)
+				(own.serviceName ? `${generated} (${own.serviceName})` : generated)
 			service = createNamzuNetwork({
 				home: options.home,
 				...(own.source ? { machineSecret: own.source } : {}),

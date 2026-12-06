@@ -24,6 +24,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { networkInterfaces, hostname as osHostname, platform as osPlatform } from 'node:os'
 import { z } from 'zod'
+import { generateMachineName } from '../machine-name.js'
 import { type AuditEntry, type AuditSink, createFileAuditSink, textHash } from './audit.js'
 import { type NetworkClock, systemClock } from './clock.js'
 import {
@@ -800,9 +801,11 @@ export function createNamzuNetwork(options: NetworkServiceOptions): NetworkServi
 		await store.writeCertificate(certPem)
 		tls = { key, certificatePem: certPem }
 		const m = await store.readMachine()
-		const name = sanitizeName(
-			options.machineName ?? (m.status === 'ok' ? m.value.name : undefined) ?? defaultName(),
-		)
+		// A name saved from the host name (the way a machine was named before) is replaced by a made-up
+		// one: the host name often carries a person's name and should not go out on the network.
+		const stored = m.status === 'ok' ? m.value.name : undefined
+		const keptName = stored !== undefined && !isHostNameDerived(stored) ? stored : undefined
+		const name = sanitizeName(options.machineName ?? keptName ?? generateMachineName())
 		if (m.status === 'ok' && m.value.machineId === key.machineId) {
 			machine = { ...m.value, name }
 		} else {
@@ -918,9 +921,11 @@ export function createNamzuNetwork(options: NetworkServiceOptions): NetworkServi
 		return ok
 	}
 
-	function defaultName(): string {
+	/** Whether a saved name is the host name, or the host name with a service's name added. */
+	function isHostNameDerived(saved: string): boolean {
 		const raw = (options.hostname ?? osHostname()).split('.')[0] ?? ''
-		return raw.trim().length > 0 ? raw : 'this-machine'
+		const host = raw.trim().length > 0 ? raw : 'this-machine'
+		return saved === host || saved === 'this-machine' || saved.startsWith(`${host} (`)
 	}
 
 	async function loadNetwork(): Promise<void> {

@@ -96,6 +96,21 @@ import type {
 } from './pal-communication-protocol.js'
 import type { PalComputerSetupState } from './pal-computer-setup.js'
 import type {
+	ArchiveProjectChatsOptions,
+	ArchiveProjectChatsResult,
+} from './project-archive-chats-protocol.js'
+import type {
+	PickFolderOptions,
+	ProjectFoldersView,
+	SaveProjectInput,
+	SaveProjectResult,
+} from './project-folders-protocol.js'
+import type {
+	ProjectInstructionsOutcome,
+	ProjectInstructionsView,
+	ProjectSettings,
+} from './project-settings-protocol.js'
+import type {
 	PlanApprovalCard,
 	QuestionItem,
 	QuestionResponse,
@@ -1057,6 +1072,8 @@ export type DesktopEvent = (
 	| { kind: 'terminals'; terminals: TerminalTabView[] }
 	/** The saved preferences changed; every window follows. */
 	| { kind: 'settings'; settings: DesktopSettings }
+	/** One project's settings changed; the sidebar and the project dialogs follow. */
+	| { kind: 'project-settings'; projectId: string; settings: ProjectSettings }
 	/** The native menu or a shortcut asked for Settings; only the focused window gets it. */
 	| { kind: 'open-settings'; section?: SettingsSection }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
@@ -1423,9 +1440,29 @@ export interface DesktopApi {
 		projectId?: string,
 	): Promise<ConfigSettingResult>
 	/** The system folder picker; the chosen folder's path, or null when the person cancels. */
-	pickFolder?(): Promise<string | null>
+	pickFolder?: {
+		/** Several folders at once (the Edit project dialog): the chosen folders, none when the person cancels. */
+		(options: PickFolderOptions & { multiple: true }): Promise<string[]>
+		(options?: PickFolderOptions & { multiple?: false }): Promise<string | null>
+	}
 	/** Which of these folders exist (a folder, not a file), asked with absolute paths only. */
 	existingFolders?(paths: string[]): Promise<string[]>
+	/** What Namzu keeps for one project beyond its folder (icon, brief, models, pinned, paused ...). */
+	projectSettings?(projectId: string): Promise<ProjectSettings>
+	/** Changes some keys; a key set to null is cleared. Answers the new value. */
+	updateProjectSettings?(
+		projectId: string,
+		change: { [K in keyof ProjectSettings]?: ProjectSettings[K] | null },
+	): Promise<ProjectSettings>
+	/** Ids of archived projects (hidden from the sidebar). */
+	archivedProjects?(): Promise<string[]>
+	/** The project's AGENTS.md as the Memory section edits it. */
+	projectInstructions?(projectId: string): Promise<ProjectInstructionsView>
+	saveProjectInstructions?(
+		projectId: string,
+		text: string,
+		revision: string,
+	): Promise<ProjectInstructionsOutcome>
 	/** The installed skills (names and where they live), for a project or the person's own; null where the engine cannot say. */
 	installedSkills?(projectId?: string): Promise<InstalledSkillsView | null>
 	/** Every skill with its state, place, time and use, for the Customize page; null where the engine cannot say. */
@@ -1539,7 +1576,14 @@ export interface DesktopApi {
 		projectId?: string,
 	): Promise<PluginUpdateView | null>
 	uninstallPlugin?(
-		change: { id: string; scope: PluginScope; deleteData?: boolean; confirm: true },
+		change: {
+			id: string
+			scope: PluginScope
+			deleteData?: boolean
+			/** Also delete what an extension the plugin carried collected. */
+			deleteExtensionData?: boolean
+			confirm: true
+		},
 		projectId?: string,
 	): Promise<PluginUninstallView | null>
 	/** Stops a long step by the id the app named it with. */
@@ -1687,6 +1731,13 @@ export interface DesktopApi {
 	 * a Namzu folder could not move. An empty name clears the choice.
 	 */
 	renameProject?(projectId: string, name: string): Promise<ProjectView & { folderRenamed?: true }>
+	/** The folders a project carries: its own, the one listed first, and the others Namzu can read and edit. */
+	projectFolders?(projectId: string): Promise<ProjectFoldersView>
+	/**
+	 * Saves the Edit project dialog in one step: the folders (checked on disk) and the name. A
+	 * part that could not be saved is told in the error or in `note`; nothing is deleted from disk.
+	 */
+	saveProject?(projectId: string, input: SaveProjectInput): Promise<SaveProjectResult>
 	/**
 	 * Asks for the folder a missing project moved to, in the native picker, and keeps the
 	 * project's conversations with it. Resolves null when the picker is cancelled.
@@ -1714,6 +1765,18 @@ export interface DesktopApi {
 	cancelFolderCheck?(token: string): Promise<void>
 	reconnectProject(projectId: string): Promise<ProjectView>
 	restartProject(projectId: string): Promise<ProjectView>
+	/**
+	 * Archive every conversation of the project (Pal conversations stay). A working one is stopped
+	 * first only when `stopRunning` is true; otherwise it stays and is counted as skipped.
+	 */
+	archiveProjectChats?(
+		projectId: string,
+		options: ArchiveProjectChatsOptions,
+	): Promise<ArchiveProjectChatsResult>
+	/** The folders pinned to the top of the project list. */
+	projectPins?(): Promise<string[]>
+	/** Pin or unpin a project; answers with the pinned folders afterwards. */
+	setProjectPinned?(projectId: string, pinned: boolean): Promise<string[]>
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
 	newConversation(projectId: string): Promise<ConversationView>
@@ -2009,6 +2072,28 @@ export interface DesktopApi {
 	clearStorage?(
 		id: import('./storage-protocol.js').StoragePartId,
 	): Promise<import('./storage-protocol.js').StorageReport>
+	/** Project settings, Usage: what a project's conversations used, from the figures turns report when they end. */
+	projectUsage?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectUsageView>
+	/** Project settings, Environment: the computer switch and the folders listed for a project. */
+	projectAccess?(
+		projectId: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	setProjectComputer?(
+		projectId: string,
+		on: boolean,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	/** Opens the folder dialog in main and lists what was chosen; null when cancelled. */
+	addProjectFolder?(
+		projectId: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView | null>
+	removeProjectFolder?(
+		projectId: string,
+		path: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	/** Project settings, Advanced: whether a project is paused; pausing stops its engine. */
+	projectPaused?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
+	pauseProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
+	resumeProject?(projectId: string): Promise<import('./project-usage-protocol.js').ProjectPauseView>
 	/** The folders the engine trusts: the list that decides trust. */
 	trustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** Takes one folder off that list (and forgets Desktop's fingerprint of it); it asks again next time. */

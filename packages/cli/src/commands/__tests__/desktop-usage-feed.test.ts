@@ -209,6 +209,109 @@ describe('the desktop usage feed', () => {
 		h.advance(1000)
 		expect(h.sent.map((body) => body.contextTokens)).toEqual([1, 2])
 	})
+
+	describe('what a finished turn used', () => {
+		const end = (type: 'turn_completed' | 'turn_failed' | 'turn_paused' = 'turn_completed') =>
+			({ type, sessionId: 'a' }) as unknown as SessionEvent
+		const counted = (turnId: string, tokens: Record<string, unknown>) =>
+			usage(1, { turnId, usage: tokens })
+
+		it('sends the four figures once, when the turn ends, from the last running figure', () => {
+			const h = harness()
+			h.feed.observe(
+				'a',
+				counted('t1', {
+					promptTokens: 2,
+					completionTokens: 5,
+					cachedTokens: 10,
+					cacheWriteTokens: 3,
+				}),
+			)
+			h.feed.observe(
+				'a',
+				counted('t1', {
+					promptTokens: 6,
+					completionTokens: 417,
+					cachedTokens: 175_100,
+					cacheWriteTokens: 28_400,
+					fullPromptTokens: 203_506,
+				}),
+			)
+			expect(h.sent.some((body) => 'turnTokens' in body)).toBe(false)
+			h.feed.observe('a', end())
+			expect(h.sent.at(-1)?.turnTokens).toEqual({
+				turnId: 't1',
+				input: 6,
+				output: 417,
+				cacheWrite: 28_400,
+				cacheRead: 175_100,
+			})
+			h.feed.observe('a', end())
+			expect(h.sent.filter((body) => 'turnTokens' in body)).toHaveLength(1)
+		})
+
+		it('takes the cache share out of a prompt that includes it', () => {
+			const h = harness()
+			h.feed.observe(
+				'a',
+				counted('t1', {
+					promptTokens: 1000,
+					completionTokens: 20,
+					cachedTokens: 800,
+					cacheWriteTokens: 0,
+				}),
+			)
+			h.feed.observe('a', end('turn_failed'))
+			expect(h.sent.at(-1)?.turnTokens).toMatchObject({ input: 200, cacheRead: 800, output: 20 })
+		})
+
+		it('uses the measured cache-in-prompt share when the driver gives one', () => {
+			const h = harness()
+			h.feed.observe(
+				'a',
+				counted('t1', {
+					promptTokens: 1000,
+					completionTokens: 1,
+					cachedTokens: 300,
+					cacheWriteTokens: 200,
+					cacheTokensInPrompt: 500,
+				}),
+			)
+			h.feed.observe('a', end('turn_paused'))
+			expect(h.sent.at(-1)?.turnTokens).toMatchObject({
+				input: 500,
+				cacheRead: 300,
+				cacheWrite: 200,
+			})
+		})
+
+		it('says nothing for a turn the engine counted no tokens for, and never goes negative', () => {
+			const h = harness()
+			h.feed.observe('a', counted('t1', { promptTokens: 0, completionTokens: 0 }))
+			h.feed.observe('a', end())
+			expect(h.sent.some((body) => 'turnTokens' in body)).toBe(false)
+			h.feed.observe(
+				'a',
+				counted('t2', { promptTokens: 10, cachedTokens: 50, completionTokens: 1 }),
+			)
+			h.feed.observe('a', end())
+			expect(h.sent.at(-1)?.turnTokens).toMatchObject({ input: 0, cacheRead: 50 })
+		})
+
+		it('keeps two conversations apart and starts each turn from nothing', () => {
+			const h = harness()
+			h.feed.observe('a', counted('t1', { promptTokens: 4, completionTokens: 1 }))
+			h.feed.observe('b', counted('u1', { promptTokens: 9, completionTokens: 2 }))
+			h.feed.observe('a', end())
+			h.feed.observe('a', counted('t2', { promptTokens: 3, completionTokens: 7 }))
+			h.feed.observe('a', end())
+			const turns = h.sent.filter((body) => 'turnTokens' in body)
+			expect(turns.map((body) => body.turnTokens)).toEqual([
+				{ turnId: 't1', input: 4, output: 1, cacheWrite: 0, cacheRead: 0 },
+				{ turnId: 't2', input: 3, output: 7, cacheWrite: 0, cacheRead: 0 },
+			])
+		})
+	})
 })
 
 it('publishes the saved conversation cost including a delegated call', async () => {

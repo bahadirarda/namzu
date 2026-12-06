@@ -1,5 +1,35 @@
 # @namzu/cli
 
+## 66.9.0
+
+### Minor Changes
+
+- 1115191: Desktop gains an Edit project dialog: a project can carry several source folders, and the engine can read and edit the extra ones in new conversations. The desktop host now answers `namzu/project/folders` (new, optional; an older Desktop never calls it and an older engine that lacks it is simply not told about the extra folders) and passes the folders it is given to each new conversation as additional directories, after checking each is an absolute path to an existing folder; nothing changes for the terminal or `exec`, and no existing method, flag or default changed.
+- 52b02ec: The `namzu/session/usage` notification the desktop host sends gains an optional `turnTokens` field: when a turn ends, `{ turnId, input, output, cacheWrite, cacheRead }` for that turn, only when the engine counted tokens. A client that does not read the field is unaffected, and no existing field changes. `input` is the prompt without its cache share.
+
+  `namzu acp` also accepts `--add-dir <path>` (repeatable): every conversation the host opens lets the file tools reach those folders, checked and made canonical when the conversation opens. Before, `acp` refused any argument but `--desktop`; a caller that relied on that refusal now gets the folders.
+
+- de7fc94: A machine on your Namzu network now goes by a made-up two-word name such as `quiet-harbor` instead of its host name, which often carries a person's name and was sent to every machine on the network. The name is made once and kept; a name you set with `network.machineName` or `namzu peers rename` is kept, and clearing the setting goes back to the made-up one. A machine that had saved its host name as its name gets a made-up one at its next start. Machines are still told apart by their key-derived id, so peers keep matching after both update. SDK: new `generateMachineName` and `generateAnotherMachineName` (also at `@namzu/sdk/machine-name`); `createNamzuNetwork` no longer falls back to the host name when no `machineName` is given, so a host that relied on that must pass the name it wants. To keep the old behaviour, pass `machineName: os.hostname()` (the old default was the host name up to its first dot). A saved name that equals the host name is also replaced by a made-up one at the next start, unless `machineName` is given. Desktop shows the name in Settings with a **Generate another** button.
+- 0ad2b39: A plugin can now carry extensions. Put signed `.nzx` packages (at most four) in an `extensions/` folder at the plugin's root; `namzu plugin install` checks each the way `namzu extension add` does, lists what it asks for in the install preview, and adds it off, so turning it on still shows its notice. A package that fails the checks is left out and the plugin installs without it. `namzu plugin uninstall` removes an extension only when no file and no other plugin still added it, and keeps what it collected unless `--delete-data` is given. Nothing breaks for plugins without the folder; the `namzu/plugins` results gain optional `extensions` fields and `namzu/plugins/uninstall` takes the optional `deleteExtensionData`, and `namzu/extensions/list` rows gain `origins`.
+
+  Desktop manages plugins and extensions in one place: an Extensions chip, a kind tag on each row, real state words for an extension, and the old Extensions link opens Plugins on that chip.
+
+### Patch Changes
+
+- 91701c5: With computer use switched on, the agent no longer says it is off. The Environment line used to treat "no computer_use in my tool list" as off, but the tool is deferred and not in the list; it now says a deferred `computer_use` means the switch is on and to load it with `search_tools`. No action needed.
+- e0364d0: A `bash` call that opens a program (`xdg-open`, `code .`, a command ending in `&`) now returns when the shell exits instead of waiting until the program closes or the time limit. The result says "Started; a program it launched is still running." and `data.leftRunning` is true; the program is not stopped. Nothing to change in callers. On WSL, `cmd.exe /c start` still holds the call, because the interop process does not exit until the program does, so the prompt now tells the model to open Windows programs with `powershell.exe -NoProfile -Command Start-Process <path>`.
+- Updated dependencies [de7fc94]
+- Updated dependencies [e0364d0]
+  - @namzu/sdk@79.0.0
+  - @namzu/browser@3.4.1
+  - @namzu/computer-use@4.10.0
+  - @namzu/anthropic@7.3.2
+  - @namzu/http@6.1.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@54.0.0
+
 ## 66.8.2
 
 ### Patch Changes

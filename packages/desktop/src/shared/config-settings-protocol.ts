@@ -82,7 +82,14 @@ export type ConfigSettingControl =
 			source?: 'skills'
 	  }
 	| { kind: 'number'; min?: number; max?: number; unit?: string }
-	| { kind: 'text'; placeholder?: string; picker?: 'folder'; multiline?: true }
+	| {
+			kind: 'text'
+			placeholder?: string
+			picker?: 'folder'
+			multiline?: true
+			/** A button beside the box fills it with a new made-up name. */
+			generate?: 'machine-name'
+	  }
 	| { kind: 'model'; placeholder?: string }
 	| { kind: 'routing'; example: string }
 	| { kind: 'auto-mode'; lists: ConfigSettingOption[]; example: string }
@@ -292,6 +299,7 @@ function control(value: unknown): ConfigSettingControl | undefined {
 				...(typeof c.placeholder === 'string' ? { placeholder: c.placeholder } : {}),
 				...(c.picker === 'folder' ? { picker: 'folder' as const } : {}),
 				...(c.multiline === true ? { multiline: true as const } : {}),
+				...(c.generate === 'machine-name' ? { generate: 'machine-name' as const } : {}),
 			}
 		case 'model':
 			return {

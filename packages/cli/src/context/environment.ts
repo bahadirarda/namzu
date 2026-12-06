@@ -479,7 +479,13 @@ const FACTS_FRAMING =
  * offered and while it is not, so a flip never changes the prompt.
  */
 export const COMPUTER_USE_OFFER_FACT =
-	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls. When no computer_use tool is in your tool list it is off, or it is on and could not start (a reason is given to you when that is so). You never turn it on yourself. If you need it and you have request_computer_use, call it: the person sees one question and only their yes turns it on, and computer_use appears from their next message. Without that tool, say in one line that you need it and that they turn it on with /config computerUse.enabled on (or Settings, Tools).'
+	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls. It is on when a computer_use tool is in your tool list or named under deferred_tools: a deferred one has no schema yet, so load it with search_tools by exact name, then call it, and never tell the person it is off or to turn it on. Look there before you say anything about it. It is off only when computer_use is in neither place (when it is on but could not start, a reason is given to you). You never turn it on yourself. If it is off and you need it and you have request_computer_use, call it: the person sees one question and only their yes turns it on, and computer_use appears from their next message. Without that tool, say in one line that you need it and that they turn it on in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal).'
+
+/** The same line for the desktop application: its person has no /config, so the advice names Settings only. */
+export const COMPUTER_USE_OFFER_FACT_DESKTOP = COMPUTER_USE_OFFER_FACT.replace(
+	'in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal)',
+	'in Settings, Tools',
+)
 
 /** Said to a run that ends with its turn: no event can start another one. */
 export const MONITOR_OFF_FACT =
@@ -562,10 +568,12 @@ export function composeEnvironmentPrompt(
 		else if (facts.singleShot) lines.push(SINGLE_SHOT_WAIT_FACT)
 	}
 	const computerUseOffer = facts.computerUseOffer && facts.tools?.length !== 0
-	if (computerUseOffer) lines.push(COMPUTER_USE_OFFER_FACT)
+	const desktopHost = facts.host === 'desktop'
+	if (computerUseOffer)
+		lines.push(desktopHost ? COMPUTER_USE_OFFER_FACT_DESKTOP : COMPUTER_USE_OFFER_FACT)
 	if (computerUseOffer && facts.computerUseFailure)
 		lines.push(
-			`Computer use is on, but it could not start: ${facts.computerUseFailure} Tell the person; it is tried again after they turn it off and on in /config.`,
+			`Computer use is switched on, so it is not off, but it could not start: ${facts.computerUseFailure} Tell the person that, not that it is off; it is tried again after they turn it off and on in ${desktopHost ? 'Settings, Tools' : '/config'}.`,
 		)
 	return `## Environment\n\n${lines.join('\n')}`
 }
@@ -694,7 +702,7 @@ function wslLines(
 			? `They are outside the working directory, so ${fileTools}.`
 			: 'They are outside the working directory.'
 	const interop = wsl.interop
-		? `Windows programs start from the shell through WSL interop, by their \`.exe\` name: \`powershell.exe -NoProfile -Command ...\`, \`cmd.exe /c ...\`, \`explorer.exe .\` (it exits 1 even when it succeeds). A Windows program with a window does not return until it is closed, so open one detached, as \`cmd.exe /c start "" <path>\`, or run it in the background. After opening a program or file for the person, do not check or focus its window with the screen tools unless asked. \`cmd.exe\` started from a Linux directory warns that UNC paths are unsupported and falls back to C:\\Windows, so \`cd\` under \`${root}c\` first or use \`powershell.exe\`. If a name is not found, the Windows side of \`PATH\` was not appended; \`cmd.exe\` is under \`${wslSystem32(root)}\` and \`powershell.exe\` under its \`WindowsPowerShell/v1.0\`.${sandboxed ? ' The sandbox does not mount the Windows drives those programs live on, so running one needs the sandbox escape.' : ''}`
+		? `Windows programs start from the shell through WSL interop, by their \`.exe\` name: \`powershell.exe -NoProfile -Command ...\`, \`cmd.exe /c ...\`, \`explorer.exe .\` (it exits 1 even when it succeeds). Open a Windows program or file with \`powershell.exe -NoProfile -Command Start-Process <path>\`; \`cmd.exe /c start\` holds the call. After opening a program or file for the person, do not check or focus its window with the screen tools unless asked. \`cmd.exe\` started from a Linux directory warns that UNC paths are unsupported and falls back to C:\\Windows, so \`cd\` under \`${root}c\` first or use \`powershell.exe\`. If a name is not found, the Windows side of \`PATH\` was not appended; \`cmd.exe\` is under \`${wslSystem32(root)}\` and \`powershell.exe\` under its \`WindowsPowerShell/v1.0\`.${sandboxed ? ' The sandbox does not mount the Windows drives those programs live on, so running one needs the sandbox escape.' : ''}`
 		: 'WSL interop is off here, so Windows `.exe` programs cannot be started from the shell.'
 	return [
 		`This machine is Windows Subsystem for Linux${wsl.distro ? ` (distro \`${wsl.distro}\`)` : ''}. ${drives} ${reach}`,
