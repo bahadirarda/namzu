@@ -356,6 +356,7 @@ type AcpLiveSession = Pick<
 	| 'readJob'
 	| 'stopJob'
 	| 'stopSubagent'
+	| 'messageSubagent'
 	| 'subagents'
 	| 'monitors'
 	| 'plugins'
@@ -739,10 +740,25 @@ export interface CliAcpRuntime {
 		sessionId?: string
 		status: string
 		completedAt?: number
+		startedAt?: number
 		latestActivity?: string
 		toolUseId?: string
+		description?: string
+		model?: string
+		tokens?: number
+		toolCalls?: number
+		stoppedBy?: 'user' | 'parent'
 	}[]
 	stopAgent?(sessionId: string, childSessionId: string): boolean
+	/**
+	 * The person writes to one of this conversation's agents: queued into a running one, or a
+	 * finished one starts again. Refuses an agent the person stopped and a saved one.
+	 */
+	messageAgent?(
+		sessionId: string,
+		childSessionId: string,
+		message: string,
+	): Promise<{ kind: 'queued' | 'started' }>
 	jobs(sessionId: string): readonly import('@namzu/sdk').BackgroundJob[]
 	readJob(sessionId: string, jobId: string): unknown
 	stopJob(sessionId: string, jobId: string): Promise<unknown>
@@ -3127,6 +3143,32 @@ export function createCliAcpRuntime(
 				?.getSnapshot()
 				.find((child) => !child.replayed && child.sessionId === childSessionId)
 			return child ? (session?.stopSubagent?.(child.viewId) ?? false) : false
+		},
+		messageAgent: async (sessionId, childSessionId, message) => {
+			const record = records.get(sessionId)
+			const session = record?.session
+			const child = session?.subagents
+				?.getSnapshot()
+				.find((row) => row.sessionId === childSessionId)
+			if (!record || !session?.messageSubagent || !child)
+				throw new Error('This agent is not part of the open conversation.')
+			if (child.replayed)
+				throw new Error('This agent is a saved record and cannot receive messages.')
+			const signal = new AbortController().signal
+			const receipt = await session.messageSubagent(child.viewId, message, {
+				signal,
+				permissionMode: record.liveMode?.mode ?? 'prompt',
+				currentPermissionMode: () => record.liveMode?.mode ?? 'prompt',
+				// A message to a working agent joins what it already does under the approvals it has. An
+				// agent that would start again for this message has no open conversation turn to ask the
+				// person in, so a call that needs a yes is declined and the agent is told why.
+				onPermission: async () => ({
+					kind: 'reject' as const,
+					feedback:
+						'This message came from the person directly and no approval can be asked for it; continue with what needs no approval.',
+				}),
+			})
+			return { kind: receipt.kind }
 		},
 		jobs: (sessionId) => records.get(sessionId)?.session.jobs?.() ?? [],
 		readJob: (sessionId, jobId) => {

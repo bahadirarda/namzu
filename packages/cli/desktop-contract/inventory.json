@@ -219,6 +219,9 @@
       "namzu/agents/read",
       "namzu/agents/stop"
     ],
+    "agentMessage": [
+      "namzu/agents/send"
+    ],
     "toolImage": [
       "namzu/tools/image"
     ],

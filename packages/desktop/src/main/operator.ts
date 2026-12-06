@@ -9579,6 +9579,18 @@ export class Operator {
 			childSessionId,
 		})
 	}
+	agentMessageSupport(sessionId: string): boolean {
+		return this.agentSupport(sessionId) && this.session(sessionId).client.agentMessage
+	}
+	async sendAgent(sessionId: string, childSessionId: string, message: string) {
+		if (!this.agentMessageSupport(sessionId)) throw new Error('Messaging an agent is unavailable.')
+		const session = this.session(sessionId)
+		return (await session.client.request('namzu/agents/send', {
+			sessionId: session.runtimeSessionId,
+			childSessionId,
+			message,
+		})) as { accepted: boolean; kind: 'queued' | 'started' }
+	}
 	async readJob(sessionId: string, jobId: string): Promise<unknown> {
 		const session = this.session(sessionId)
 		if (typeof jobId !== 'string' || jobId.length > 400) throw new Error('Invalid job.')

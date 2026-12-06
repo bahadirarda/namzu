@@ -1588,6 +1588,8 @@ function register(): void {
 		['listAgents', 0],
 		['readAgent', 0],
 		['stopAgent', 0],
+		['agentMessageSupport', 0],
+		['sendAgent', 0],
 		['contextUsage', 0],
 		['harnesses', 1],
 		['providers', 1],
@@ -3005,6 +3007,10 @@ function register(): void {
 		operator.readAgent(id, child, cursor),
 	)
 	handle('stopAgent', (id: string, child: string) => operator.stopAgent(id, child))
+	handle('agentMessageSupport', (id: string) => operator.agentMessageSupport(id))
+	handle('sendAgent', (id: string, child: string, message: string) =>
+		operator.sendAgent(id, child, message),
+	)
 	handle('readJob', (id: string, job: string) => operator.readJob(id, job))
 	handle('contextUsage', (id: string, detail?: 'summary' | 'full') =>
 		operator.contextUsage(id, detail),

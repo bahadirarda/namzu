@@ -439,6 +439,15 @@ export function createWorkspacePaneApi(
 			),
 		stopAgent: (owner, child) =>
 			invoke(() => base.stopAgent?.(owner, child) ?? Promise.resolve({ stopped: false }), [owner]),
+		agentMessageSupport: (owner) =>
+			invoke(() => base.agentMessageSupport?.(owner) ?? Promise.resolve(false), [owner]),
+		sendAgent: (owner, child, message) =>
+			invoke(
+				() =>
+					base.sendAgent?.(owner, child, message) ??
+					Promise.reject(new Error('Messaging an agent is unavailable.')),
+				[owner],
+			),
 		stopJob: (owner, jobId) => invoke(() => base.stopJob(owner, jobId), [owner]),
 		createPal: (input) => invoke(() => base.createPal(input), [], { global: true }),
 		updatePal: (id, revision, changes) =>
