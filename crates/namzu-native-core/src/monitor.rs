@@ -6,6 +6,11 @@
 //! it, and whether the system synthesised it) and never reads a key, a
 //! character or a scan code, so nothing here can say what a person typed.
 //!
+//! One key is the exception, and it is asked for by name: Escape, through a
+//! single registered system hotkey (see [`EscapeWatch`]). The system says the
+//! hotkey was pressed and nothing else: no other key is seen, and no key is
+//! read from the hotkey's message either.
+//!
 //! The log is a ring: counts are exact and never reset, events are kept for a
 //! poller that asks "what happened since sequence number N", and a run of
 //! mouse movement is one event, not hundreds.
@@ -24,6 +29,8 @@ pub const COALESCE_MS: u64 = 50;
 pub enum Hook {
     Foreground,
     Input,
+    /// One system hotkey for Escape, so a person can stop a burst by pressing it.
+    Escape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +38,8 @@ pub enum Hook {
 pub enum Kind {
     Input,
     Foreground,
+    /// The Escape hotkey was pressed. The event carries a time and nothing else.
+    Escape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,11 +63,17 @@ impl MonitorStartRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MonitorStartReply {
     /// Raw Input is registered: a person's use of keyboard and mouse is seen.
     pub input: bool,
     /// Foreground changes are hooked.
     pub foreground: bool,
+    /// The Escape hotkey is registered: a press of Escape is reported. False
+    /// when another program owns that hotkey (or `hooks` left it out); the
+    /// monitor runs either way.
+    #[serde(default)]
+    pub escape_available: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -99,11 +114,69 @@ pub struct MonitorPollReply {
     pub injected_inputs: u64,
     /// Foreground changes seen since the monitor started.
     pub foreground_changes: u64,
+    /// Presses of the Escape hotkey since the monitor started. Only goes up.
+    #[serde(default)]
+    pub escapes: u64,
     /// ms since a person's last input, when there was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_input_ago_ms: Option<u64>,
     /// `since` was older than the oldest event kept: some events are not in the list.
     pub dropped: bool,
+}
+
+/// Where an Escape hotkey comes from. The helper's is `RegisterHotKey` on the
+/// monitor's message-only window; a test's is a fake.
+pub trait HotkeySource {
+    /// Asks the system for the hotkey. False when it is not granted (another
+    /// program owns it).
+    fn register(&mut self) -> bool;
+    /// Gives the hotkey back. Called only after a `register` that returned true.
+    fn unregister(&mut self);
+}
+
+/// The Escape stop: one hotkey, held while the monitor runs. It is registered
+/// once, unregistered once (on `stop` or when dropped), and a press counts only
+/// while it is held.
+#[derive(Debug)]
+pub struct EscapeWatch<S: HotkeySource> {
+    source: S,
+    held: bool,
+}
+
+impl<S: HotkeySource> EscapeWatch<S> {
+    /// `wanted` false leaves the hotkey alone. Otherwise it is asked for once;
+    /// whether it was granted is [`EscapeWatch::available`].
+    pub fn start(mut source: S, wanted: bool) -> EscapeWatch<S> {
+        let held = wanted && source.register();
+        EscapeWatch { source, held }
+    }
+
+    pub fn available(&self) -> bool {
+        self.held
+    }
+
+    /// The hotkey was pressed. Counts it, and says whether it did: a press that
+    /// arrives after `stop` (a message already queued) is not one.
+    pub fn pressed(&self, t_ms: u64, log: &mut MonitorLog) -> bool {
+        if self.held {
+            log.record_escape(t_ms);
+        }
+        self.held
+    }
+
+    /// Gives the hotkey back; a second call does nothing.
+    pub fn stop(&mut self) {
+        if self.held {
+            self.held = false;
+            self.source.unregister();
+        }
+    }
+}
+
+impl<S: HotkeySource> Drop for EscapeWatch<S> {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 #[derive(Debug, Default)]
@@ -113,6 +186,7 @@ pub struct MonitorLog {
     inputs: u64,
     injected: u64,
     foreground: u64,
+    escapes: u64,
     last_person_ms: Option<u64>,
     /// Device, origin and time of the last input event that was kept.
     last_kept_input: Option<(Device, bool, u64)>,
@@ -168,6 +242,24 @@ impl MonitorLog {
         });
     }
 
+    /// Records one press of the Escape hotkey. Never merged with another.
+    pub fn record_escape(&mut self, t_ms: u64) {
+        self.escapes += 1;
+        self.push(MonitorEvent {
+            seq: 0,
+            kind: Kind::Escape,
+            t_ms,
+            device: None,
+            injected: None,
+            window_id: None,
+        });
+    }
+
+    /// Escape presses so far.
+    pub fn escapes(&self) -> u64 {
+        self.escapes
+    }
+
     /// A person's input events so far.
     pub fn inputs(&self) -> u64 {
         self.inputs
@@ -187,6 +279,7 @@ impl MonitorLog {
             inputs: self.inputs,
             injected_inputs: self.injected,
             foreground_changes: self.foreground,
+            escapes: self.escapes,
             last_input_ago_ms: self.last_person_ms.map(|t| now_ms.saturating_sub(t)),
             dropped: since.is_some() && floor.saturating_add(1) < oldest,
         }
@@ -282,12 +375,115 @@ mod tests {
     }
 
     #[test]
-    fn start_wants_both_by_default() {
+    fn start_wants_everything_by_default() {
         let r = MonitorStartRequest::default();
-        assert!(r.wants(Hook::Input) && r.wants(Hook::Foreground));
+        assert!(r.wants(Hook::Input) && r.wants(Hook::Foreground) && r.wants(Hook::Escape));
         let r = MonitorStartRequest {
             hooks: Some(vec![Hook::Foreground]),
         };
         assert!(r.wants(Hook::Foreground) && !r.wants(Hook::Input));
+    }
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A hotkey source that records what it was asked, and grants or refuses.
+    #[derive(Clone)]
+    struct Fake {
+        grant: bool,
+        calls: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Fake {
+        fn new(grant: bool) -> (Fake, Rc<RefCell<Vec<&'static str>>>) {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            (
+                Fake {
+                    grant,
+                    calls: calls.clone(),
+                },
+                calls,
+            )
+        }
+    }
+
+    impl HotkeySource for Fake {
+        fn register(&mut self) -> bool {
+            self.calls.borrow_mut().push("register");
+            self.grant
+        }
+        fn unregister(&mut self) {
+            self.calls.borrow_mut().push("unregister");
+        }
+    }
+
+    #[test]
+    fn a_granted_hotkey_reports_each_press_and_is_given_back_once() {
+        let (fake, calls) = Fake::new(true);
+        let mut log = MonitorLog::new();
+        let mut watch = EscapeWatch::start(fake, true);
+        assert!(watch.available());
+        assert!(watch.pressed(10, &mut log));
+        assert!(watch.pressed(11, &mut log));
+        let r = log.poll(None, 20);
+        assert_eq!(r.escapes, 2);
+        // Presses are never merged, even a millisecond apart.
+        assert_eq!(r.events.len(), 2);
+        assert!(r.events.iter().all(|e| e.kind == Kind::Escape));
+        watch.stop();
+        watch.stop();
+        drop(watch);
+        assert_eq!(*calls.borrow(), ["register", "unregister"]);
+    }
+
+    #[test]
+    fn a_refused_hotkey_is_reported_and_nothing_is_given_back() {
+        let (fake, calls) = Fake::new(false);
+        let mut log = MonitorLog::new();
+        let watch = EscapeWatch::start(fake, true);
+        assert!(!watch.available());
+        // A stray message is not a press when the hotkey is not ours.
+        assert!(!watch.pressed(1, &mut log));
+        assert_eq!(log.escapes(), 0);
+        drop(watch);
+        assert_eq!(*calls.borrow(), ["register"]);
+    }
+
+    #[test]
+    fn an_unwanted_hotkey_is_never_asked_for() {
+        let (fake, calls) = Fake::new(true);
+        let watch = EscapeWatch::start(fake, false);
+        assert!(!watch.available());
+        drop(watch);
+        assert!(calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_press_after_stop_is_not_counted() {
+        let (fake, _) = Fake::new(true);
+        let mut log = MonitorLog::new();
+        let mut watch = EscapeWatch::start(fake, true);
+        watch.stop();
+        assert!(!watch.pressed(5, &mut log));
+        assert_eq!(log.poll(None, 6).escapes, 0);
+    }
+
+    #[test]
+    fn dropping_a_running_watch_gives_the_hotkey_back() {
+        let (fake, calls) = Fake::new(true);
+        drop(EscapeWatch::start(fake, true));
+        assert_eq!(*calls.borrow(), ["register", "unregister"]);
+    }
+
+    #[test]
+    fn an_escape_is_counted_apart_from_a_persons_input() {
+        let mut log = MonitorLog::new();
+        log.record_input(0, Device::Keyboard, false);
+        log.record_escape(1);
+        let r = log.poll(None, 2);
+        assert_eq!((r.inputs, r.escapes), (1, 1));
+        assert_eq!(r.events[1].device, None);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("\"kind\":\"escape\""));
     }
 }

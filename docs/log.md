@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Native helper](sdk/native-helper.md#the-monitor): the monitor registers one system hotkey for Escape (no keyboard hook, no key read), reports each press as an event and in `monitor.poll` and `lease.end` (`escapes`, `escapesDuring`), says `escapeAvailable: false` when another program owns it, and `lease.end` adds `personInputDuringBurst`; `NativeForegroundMonitor` stops the turn on Escape as the PowerShell monitor did. `.changeset/native-helper-escape-stop.md`.
 - **Update** [Desktop](cli/desktop.md#the-native-helper-in-the-installed-app): the Windows installer packs `namzu-native.exe` at `resources\native`, Desktop gives the engine `NAMZU_NATIVE_HELPER` pointing at it, the packaging check requires it, and the install smoke asks it for `hello`. `.changeset/desktop-ship-native-helper.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 

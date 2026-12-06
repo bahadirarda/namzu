@@ -209,6 +209,14 @@ pub struct LeaseEndReply {
     /// running for the whole burst.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs_during: Option<u64>,
+    /// A person's input was seen between `begin` and `end` (`inputs_during > 0`).
+    /// Absent when `inputs_during` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_input_during_burst: Option<bool>,
+    /// Presses of the Escape hotkey between `begin` and `end`. Absent when the
+    /// monitor was not running for the whole burst.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escapes_during: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +246,8 @@ pub struct Lease {
     pub file: Option<(String, String)>,
     /// The monitor's count of a person's input at `begin`, when it was running.
     pub person_inputs: Option<u64>,
+    /// The monitor's count of Escape presses at `begin`, when it was running.
+    pub escapes: Option<u64>,
 }
 
 impl Lease {
@@ -366,6 +376,7 @@ mod tests {
             tick: 0,
             file: None,
             person_inputs: None,
+            escapes: None,
         }
     }
 

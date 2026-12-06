@@ -315,6 +315,23 @@ fn the_monitor_sees_input_without_its_content_and_the_overlay_is_plain_to_captur
         !line.contains("\"key\"") && !line.contains("vkey") && !line.contains("scan"),
         "{line}"
     );
+    // The Escape hotkey: its press is reported as an event and a count, with no
+    // key in them. A runner could in principle have another program holding
+    // Escape; then the monitor says so and the press is not waited for.
+    if started.escape_available {
+        h.call(Request::Input(InputRequest::Key {
+            keys: "escape".into(),
+        }))
+        .expect("escape");
+        let esc = poll_until(&mut h, "an Escape press", Some(base), |p| p.escapes >= 1);
+        assert!(esc.events.iter().any(|e| e.kind == Kind::Escape), "{esc:?}");
+        assert!(
+            !serde_json::to_string(&esc).unwrap().contains("vkey"),
+            "{esc:?}"
+        );
+    } else {
+        eprintln!("the Escape hotkey is not ours on this machine: not waiting for a press");
+    }
     // The burst counts a person's input only: the helper's own is left out.
     let ReplyBody::LeaseEnd(end) = h
         .call(Request::LeaseEnd(LeaseEndRequest {
@@ -327,6 +344,12 @@ fn the_monitor_sees_input_without_its_content_and_the_overlay_is_plain_to_captur
         panic!("lease.end")
     };
     assert_eq!(end.inputs_during, Some(0));
+    assert_eq!(end.person_input_during_burst, Some(false));
+    assert_eq!(
+        end.escapes_during,
+        Some(u64::from(started.escape_available)),
+        "{end:?}"
+    );
 
     eprintln!("section: foreground (a = {}, b = {})", a.id(), b.id());
     // --- foreground changes arrive --------------------------------------------------

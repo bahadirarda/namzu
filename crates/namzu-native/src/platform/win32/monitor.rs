@@ -9,14 +9,26 @@
 //! nothing here can know what a person typed. There is no `SetWindowsHookEx`,
 //! and no code of this helper runs inside another program.
 //!
+//! The one key the monitor knows is Escape, and only as a registered system
+//! hotkey (`RegisterHotKey` with `VK_ESCAPE` on the same message-only window):
+//! the system sends `WM_HOTKEY` when it is pressed and says nothing about any
+//! other key, and no key is read from it. The hotkey is given back on
+//! `monitor.stop` and when the thread ends. When another program owns it the
+//! registration fails, the monitor runs without it and says so
+//! (`escapeAvailable: false`). While it is registered the system keeps an
+//! Escape press from the program in front.
+//!
 //! The foreground is followed with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`,
 //! delivered to this thread's message loop.
 //!
 //! One thread does all of it and nothing else. Events go into a
 //! [`MonitorLog`], which the `monitor.poll` op and the lease read.
 
-use namzu_native_core::monitor::{Device, Hook, MonitorLog, MonitorPollReply, MonitorStartRequest};
+use namzu_native_core::monitor::{
+    Device, EscapeWatch, Hook, HotkeySource, MonitorLog, MonitorPollReply, MonitorStartRequest,
+};
 use namzu_native_core::window_id;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
@@ -26,6 +38,9 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
+};
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_HEADER, RIDEV_INPUTSINK,
     RIDEV_REMOVE, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
@@ -33,8 +48,8 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     GetMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    RegisterClassExW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT,
-    WM_QUIT, WNDCLASSEXW,
+    RegisterClassExW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_HOTKEY,
+    WM_INPUT, WM_QUIT, WNDCLASSEXW,
 };
 use windows::core::w;
 
@@ -46,6 +61,38 @@ const WINEVENT_OUTOFCONTEXT: u32 = 0;
 const USAGE_PAGE_GENERIC: u16 = 0x01;
 const USAGE_MOUSE: u16 = 0x02;
 const USAGE_KEYBOARD: u16 = 0x06;
+/// The id of the one hotkey, on the monitor's own window.
+const ESCAPE_HOTKEY: i32 = 1;
+
+/// `RegisterHotKey` for Escape on the monitor's window.
+struct EscapeHotkey {
+    window: HWND,
+}
+
+impl HotkeySource for EscapeHotkey {
+    fn register(&mut self) -> bool {
+        // SAFETY: the window belongs to this thread, which also unregisters.
+        unsafe {
+            RegisterHotKey(
+                Some(self.window),
+                ESCAPE_HOTKEY,
+                MOD_NOREPEAT,
+                u32::from(VK_ESCAPE.0),
+            )
+        }
+        .is_ok()
+    }
+
+    fn unregister(&mut self) {
+        // SAFETY: as above.
+        let _ = unsafe { UnregisterHotKey(Some(self.window), ESCAPE_HOTKEY) };
+    }
+}
+
+thread_local! {
+    /// The Escape hotkey, held by the monitor's thread (the only one that gets `WM_HOTKEY`).
+    static ESCAPE: RefCell<Option<EscapeWatch<EscapeHotkey>>> = const { RefCell::new(None) };
+}
 
 fn log() -> MutexGuard<'static, MonitorLog> {
     static LOG: OnceLock<Mutex<MonitorLog>> = OnceLock::new();
@@ -88,6 +135,11 @@ fn record_front(root: HWND) {
     log().record_foreground(now_ms(), id);
 }
 
+/// Escape presses counted so far.
+pub fn escapes() -> u64 {
+    log().escapes()
+}
+
 /// A person's input events counted so far (all of them, from the start of the helper's monitor).
 pub fn person_inputs() -> u64 {
     log().inputs()
@@ -111,6 +163,8 @@ pub struct Monitor {
     join: Option<JoinHandle<()>>,
     pub input: bool,
     pub foreground: bool,
+    /// The Escape hotkey is registered.
+    pub escape: bool,
 }
 
 unsafe extern "system" fn on_foreground(
@@ -134,6 +188,14 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == WM_HOTKEY && wparam.0 == ESCAPE_HOTKEY as usize {
+        ESCAPE.with(|w| {
+            if let Some(watch) = w.borrow().as_ref() {
+                watch.pressed(now_ms(), &mut log());
+            }
+        });
+        return LRESULT(0);
+    }
     if message == WM_INPUT {
         // The header alone: which device class, and whether the system made it up.
         let mut header = RAWINPUTHEADER::default();
@@ -171,19 +233,21 @@ impl Monitor {
     pub fn start(request: &MonitorStartRequest) -> Option<Monitor> {
         let want_input = request.wants(Hook::Input);
         let want_foreground = request.wants(Hook::Foreground);
+        let want_escape = request.wants(Hook::Escape);
         let _ = epoch();
-        let (ready_tx, ready_rx) = channel::<(u32, bool, bool)>();
+        let (ready_tx, ready_rx) = channel::<(u32, bool, bool, bool)>();
         let join = std::thread::Builder::new()
             .name("namzu-native-monitor".to_owned())
-            .spawn(move || run(want_input, want_foreground, ready_tx))
+            .spawn(move || run(want_input, want_foreground, want_escape, ready_tx))
             .ok()?;
-        let (thread_id, input, foreground) = ready_rx.recv().ok()?;
+        let (thread_id, input, foreground, escape) = ready_rx.recv().ok()?;
         WATCHING_FOREGROUND.store(foreground, Ordering::SeqCst);
         Some(Monitor {
             thread_id,
             join: Some(join),
             input,
             foreground,
+            escape,
         })
     }
 
@@ -200,7 +264,12 @@ impl Monitor {
     }
 }
 
-fn run(want_input: bool, want_foreground: bool, ready: std::sync::mpsc::Sender<(u32, bool, bool)>) {
+fn run(
+    want_input: bool,
+    want_foreground: bool,
+    want_escape: bool,
+    ready: std::sync::mpsc::Sender<(u32, bool, bool, bool)>,
+) {
     // SAFETY: the calls below follow their documented contracts; handles made
     // here are released here before the thread ends.
     unsafe {
@@ -243,6 +312,17 @@ fn run(want_input: bool, want_foreground: bool, ready: std::sync::mpsc::Sender<(
                         .is_ok();
             }
         }
+        // A hotkey that is refused (another program owns it) leaves the monitor
+        // running; `escape` says so.
+        let escape = match window {
+            Some(w) => {
+                let watch = EscapeWatch::start(EscapeHotkey { window: w }, want_escape);
+                let granted = watch.available();
+                ESCAPE.with(|slot| *slot.borrow_mut() = Some(watch));
+                granted
+            }
+            None => false,
+        };
         let mut hook = HWINEVENTHOOK::default();
         if want_foreground {
             // What is in front at the start is not a change, so it is not recorded.
@@ -260,7 +340,7 @@ fn run(want_input: bool, want_foreground: bool, ready: std::sync::mpsc::Sender<(
                 WINEVENT_OUTOFCONTEXT,
             );
         }
-        let _ = ready.send((GetCurrentThreadId(), input, !hook.0.is_null()));
+        let _ = ready.send((GetCurrentThreadId(), input, !hook.0.is_null(), escape));
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -274,6 +354,8 @@ fn run(want_input: bool, want_foreground: bool, ready: std::sync::mpsc::Sender<(
             });
             let _ = RegisterRawInputDevices(&list, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
         }
+        // Giving the hotkey back is the watch's drop; the window is still there to name it.
+        ESCAPE.with(|slot| slot.borrow_mut().take());
         if !hook.0.is_null() {
             let _ = UnhookWinEvent(hook);
         }

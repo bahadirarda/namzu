@@ -867,6 +867,7 @@ impl Inner {
             tick,
             file,
             person_inputs: locked(&self.monitor).is_some().then(monitor::person_inputs),
+            escapes: locked(&self.monitor).is_some().then(monitor::escapes),
         });
         let own = *locked(&self.own);
         Ok(ReplyBody::LeaseBegin(LeaseBeginReply {
@@ -883,6 +884,7 @@ impl Inner {
             return Ok(ReplyBody::MonitorStart(MonitorStartReply {
                 input: running.input,
                 foreground: running.foreground,
+                escape_available: running.escape,
             }));
         }
         let started = monitor::Monitor::start(r)
@@ -890,6 +892,7 @@ impl Inner {
         let reply = MonitorStartReply {
             input: started.input,
             foreground: started.foreground,
+            escape_available: started.escape,
         };
         *slot = Some(started);
         Ok(ReplyBody::MonitorStart(reply))
@@ -1049,6 +1052,11 @@ impl Inner {
                 .is_some()
                 .then(|| monitor::person_inputs().saturating_sub(before))
         });
+        let escapes_during = lease.escapes.and_then(|before| {
+            locked(&self.monitor)
+                .is_some()
+                .then(|| monitor::escapes().saturating_sub(before))
+        });
         let mut released = false;
         if release {
             if let Some((path, token)) = &lease.file {
@@ -1067,6 +1075,8 @@ impl Inner {
             front_elevated,
             released,
             inputs_during,
+            person_input_during_burst: inputs_during.map(|n| n > 0),
+            escapes_during,
         })
     }
 }
