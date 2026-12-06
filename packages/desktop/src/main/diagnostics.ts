@@ -228,6 +228,7 @@ const OPERATIONS = new Set([
 	'useOwnEngine',
 	'engineUpdates',
 	'checkEngineUpdates',
+	'documentRuntimeStatus',
 	'updateEngine',
 	'installEngine',
 	'claimEngineUpdateAnnouncements',
