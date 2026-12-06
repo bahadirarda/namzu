@@ -269,6 +269,8 @@ When the Windows account has no usable Claude Code sign-in (the file is missing,
 
 The file is read, and a refreshed token is written back, at that same path with the same atomic write and the same refusal of a blank access token as the Windows path. A WSL credential is never copied into a Windows file or into Namzu's own store. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are environment of the process that owns the files and cannot be seen across the boundary, so only the default `.claude` and `.codex` folders are read, and naming either variable on Windows turns the WSL lookup off for that family. Settings, under Models, then reads "Using Claude Code's sign-in from WSL (Ubuntu)". A stopped distribution is only a hint on a provider with no sign-in: "Claude Code in WSL (Ubuntu) may be signed in; start it and press Retry."
 
+Reaching a file under `\\wsl.localhost` starts a stopped distribution, so the running list is asked again, without the shared 30-second answer, before a WSL sign-in file is read for a refresh and again before a rotating refresh grant is spent. A distribution that stopped since the last look is neither read nor refreshed: the held sign-in is used as it is and the grant stays unspent. Off Windows none of this runs. The scheduled-run record names such a sign-in by its distribution ("in WSL Ubuntu"), not by the home folder.
+
 ## Sign in from Desktop
 
 In **Settings ▸ Models**, choose **Sign in** on a supported provider and follow the

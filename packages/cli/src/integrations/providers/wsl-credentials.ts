@@ -63,6 +63,12 @@ export interface WslDeps {
 
 const NONE: WslLookup = { homes: [], stopped: [] }
 
+/**
+ * What the last look said about each distribution (lower-cased name). Touching a distribution's
+ * files from Windows starts it, so a file read for a distribution known to be stopped is refused.
+ */
+const knownRunning = new Map<string, boolean>()
+
 /** The Windows helpers by absolute path: a bare name is searched in the working folder first. */
 function system32(name: string): string {
 	return `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\${name}`
@@ -205,6 +211,8 @@ export async function findWslHomes(deps: WslDeps = {}): Promise<WslLookup> {
 		// Unknown is not "running": a distribution is only read when it was named as running.
 		if (running === null) return NONE
 		const live = new Set(running.map((name) => name.toLowerCase()))
+		for (const distro of distros)
+			knownRunning.set(distro.name.toLowerCase(), live.has(distro.name.toLowerCase()))
 		const rootOf = deps.rootOf ?? defaultRootOf
 		const readText = deps.readText ?? defaultReadText
 		const homes: WslHome[] = []
@@ -251,7 +259,34 @@ export function wslDistroOfPath(path: string): string | undefined {
 	return match?.[1]
 }
 
+/** True when the last look found this distribution stopped: its files must not be touched. */
+export function wslDistroKnownStopped(distro: string): boolean {
+	return knownRunning.get(distro.toLowerCase()) === false
+}
+
+/**
+ * Ask again, without the shared answer, whether a distribution is still running. Used before a
+ * file inside it is read or a rotating grant is spent. When the list cannot be asked, the answer
+ * is no: unknown is not running.
+ */
+export async function wslDistroStillRunning(
+	distro: string,
+	deps: Pick<WslDeps, 'platform' | 'listRunning'> = {},
+): Promise<boolean> {
+	if ((deps.platform ?? process.platform) !== 'win32') return true
+	let running: readonly string[] | null = null
+	try {
+		running = await (deps.listRunning ?? runningDistros)()
+	} catch {
+		running = null
+	}
+	const alive = running?.some((name) => name.toLowerCase() === distro.toLowerCase()) ?? false
+	knownRunning.set(distro.toLowerCase(), alive)
+	return alive
+}
+
 /** Test seam: forget the shared answer. */
 export function resetSharedWslHomes(): void {
 	cached = undefined
+	knownRunning.clear()
 }

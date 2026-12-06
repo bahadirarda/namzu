@@ -14,8 +14,11 @@ import {
 	findWslHomes,
 	parseLxssRegistry,
 	passwdHome,
+	resetSharedWslHomes,
 	safeDistroName,
+	wslDistroKnownStopped,
 	wslDistroOfPath,
+	wslDistroStillRunning,
 } from './wsl-credentials.js'
 
 // Fixture roots live under a scratch folder, never a real home.
@@ -370,5 +373,38 @@ describe('the distribution a path belongs to', () => {
 			wslDistroOfPath('\\\\wsl.localhost\\Ubuntu\\home\\ana\\.claude\\.credentials.json'),
 		).toBe('Ubuntu')
 		expect(wslDistroOfPath('C:\\Users\\ana\\.claude\\.credentials.json')).toBeUndefined()
+	})
+})
+
+describe('asking again whether a distribution still runs', () => {
+	it('answers from a fresh list, remembers a stopped one, and treats an unknown list as stopped', async () => {
+		resetSharedWslHomes()
+		const win = { platform: 'win32' as const }
+		expect(
+			await wslDistroStillRunning('Ubuntu', { ...win, listRunning: async () => ['ubuntu'] }),
+		).toBe(true)
+		expect(wslDistroKnownStopped('Ubuntu')).toBe(false)
+		expect(await wslDistroStillRunning('Ubuntu', { ...win, listRunning: async () => [] })).toBe(
+			false,
+		)
+		expect(wslDistroKnownStopped('Ubuntu')).toBe(true)
+		expect(await wslDistroStillRunning('Ubuntu', { ...win, listRunning: async () => null })).toBe(
+			false,
+		)
+	})
+
+	it('is inert off Windows: nothing is asked and nothing is marked stopped', async () => {
+		resetSharedWslHomes()
+		let asked = false
+		const answer = await wslDistroStillRunning('Ubuntu', {
+			platform: 'linux',
+			listRunning: async () => {
+				asked = true
+				return []
+			},
+		})
+		expect(answer).toBe(true)
+		expect(asked).toBe(false)
+		expect(wslDistroKnownStopped('Ubuntu')).toBe(false)
 	})
 })
