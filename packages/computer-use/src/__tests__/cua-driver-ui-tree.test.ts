@@ -438,6 +438,7 @@ describe('the cua-driver adapter’s UI tree', () => {
 		const sent: unknown[] = []
 		const reading = { found: true, reason: '', done: true, len: 7, text: '', seen: 'Merhaba' }
 		const foreground = {
+			quietFor: async () => ({ kind: 'go' }),
 			editText: async (request: unknown) => {
 				sent.push(request)
 				return reading

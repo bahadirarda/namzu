@@ -12,6 +12,9 @@ export {
 	ComputerUseStoppedError,
 } from './errors.js'
 export type { SubprocessComputerUseHostForegroundOptions } from './SubprocessComputerUseHost.js'
+export type { PauseState } from './foreground/index.js'
+export { RESUMED_LINE, pausedLine } from './presence/index.js'
+export type { PauseReason } from './presence/index.js'
 export { DEFAULT_TIMING as FOREGROUND_DEFAULT_TIMING } from './foreground/index.js'
 export type {
 	ForegroundAnswer,

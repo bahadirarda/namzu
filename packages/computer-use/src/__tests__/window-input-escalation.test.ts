@@ -200,7 +200,7 @@ describe('an input that must not be sent twice', () => {
 		const shot = await adapter.captureWindow('0x111')
 		const result = await adapter.executeWindow(shot.captureId, { type: 'type_text', text: 'hi' })
 		expect(sent()).toHaveLength(1)
-		expect(monitor.calls).toEqual([])
+		expect(monitor.calls).toEqual(['state'])
 		expect(result).toMatchObject({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
 		expect(result?.detail).toMatch(/could do it twice/)
 		await adapter.dispose()

@@ -194,6 +194,18 @@ detail }`.
 `@namzu/computer-use` implements this on Windows; see
 [the foreground ladder](foreground-ladder.md).
 
+A host also yields to the person's own use of the computer: a background action
+is not sent into the window the person is working in, and answers `delivery:
+'not_delivered'`, `retrySafety: 'safe'` with a `Not sent: the user is using
+<app>` detail. The tool tells the model what that means; see
+[the person's own use during a run](foreground-ladder.md#the-persons-own-use-during-a-run).
+`SubprocessComputerUseHost` takes `foreground.onPause` (the notice hook) and
+`foreground.resumeOnNewTurn`, and has `resume()` and `paused`.
+
+The tool also sends no text or key into a remote-desktop or screen-sharing
+window (the keys would go to another computer) and none into a focused
+password field of any application (Tab and Escape may leave it).
+
 ## Showing that an agent is at work: the presence overlay
 
 While the Windows adapter operates a window, a person must be able to see that

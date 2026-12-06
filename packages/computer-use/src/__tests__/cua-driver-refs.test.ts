@@ -955,6 +955,7 @@ describe('choosing an option in a list the driver does not change', () => {
 	}
 	const ladder = (outcome: (value: unknown) => unknown): CuaDriverAdapterOptions['foreground'] =>
 		({
+			quietFor: async () => ({ kind: 'go' }),
 			run: async (_request: unknown, burst: (context: unknown) => Promise<unknown>) =>
 				outcome(await burst({ checkpoint: async () => undefined })),
 		}) as unknown as CuaDriverAdapterOptions['foreground']
@@ -1043,6 +1044,7 @@ describe('when the keyboard-and-mouse helper is down', () => {
 	}
 	const down = (): CuaDriverAdapterOptions['foreground'] =>
 		({
+			quietFor: async () => ({ kind: 'go' }),
 			run: async () => ({ kind: 'blocked', block: blocked }),
 		}) as unknown as CuaDriverAdapterOptions['foreground']
 

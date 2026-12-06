@@ -3,6 +3,7 @@ export {
 	ForegroundLadder,
 	STOPPED_TEXT,
 	realClock,
+	sameWindow,
 } from './ladder.js'
 export type {
 	ForegroundLadderOptions,
@@ -31,6 +32,9 @@ export type {
 	ForegroundSubject,
 	MonitorBurstEnd,
 	MonitorState,
+	PauseState,
+	QuietOutcome,
+	QuietTarget,
 	MenuCommandRequest,
 	MenuCommandResult,
 	SelectItemRequest,

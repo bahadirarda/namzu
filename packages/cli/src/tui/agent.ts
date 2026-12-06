@@ -256,7 +256,11 @@ import {
 	type ResolvedAccountCredential,
 } from '@namzu/sdk'
 
-import { type ComputerUseBackendNotice, SubprocessComputerUseHost } from '@namzu/computer-use'
+import {
+	type ComputerUseBackendNotice,
+	SubprocessComputerUseHost,
+	pausedLine,
+} from '@namzu/computer-use'
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
 import { appendFile, mkdir, realpath, stat } from 'node:fs/promises'
@@ -3388,6 +3392,11 @@ export interface AgentSessionOptions {
 	readonly onComputerBackend?: (sessionId: string, notice: ComputerUseBackendNotice) => void
 	readonly onComputerObservation?: (observation: ComputerUseObservation) => void
 	/**
+	 * Told, in plain words, when computer use pauses because the person is working in the
+	 * window it was about to act in (and with `undefined` when it goes on). Where the line is shown.
+	 */
+	readonly onComputerPause?: (line: string | undefined) => void
+	/**
 	 * See `NamzuCliConfig.decision`. When set, the optional, advisory
 	 * fail-open `decide` tool is mounted. Absent mounts nothing.
 	 */
@@ -4574,6 +4583,15 @@ export async function createAgentSession(
 						() => elicitationHost.ask,
 						() => options.computerUseUnattended === true,
 					),
+					// A message from the person ends a pause; an exec or scheduled run has none and waits for idle.
+					resumeOnNewTurn: options.computerUseUnattended !== true,
+					onPause: (state) => {
+						cliLogger().info('Computer use paused for the person', {
+							'namzu.computer_use.paused': state !== undefined,
+							'namzu.computer_use.pause_reason': state?.reason ?? '',
+						})
+						options.onComputerPause?.(state ? pausedLine(state.app) : undefined)
+					},
 				},
 				windows: { onNotice: (notice) => computerUseNotices.push(notice) },
 			})

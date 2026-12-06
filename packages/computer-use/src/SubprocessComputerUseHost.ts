@@ -37,6 +37,7 @@ import {
 	type ForegroundApprover,
 	type ForegroundLadder,
 	type LadderTiming,
+	type PauseState,
 	createWindowsForegroundLadder,
 } from './foreground/index.js'
 import { type Presence, createWindowsPresence } from './presence/index.js'
@@ -138,6 +139,18 @@ export interface SubprocessComputerUseHostForegroundOptions {
 	readonly session?: string
 	/** Overrides for the thresholds and bounds; see `DEFAULT_TIMING`. */
 	readonly timing?: Partial<LadderTiming>
+	/**
+	 * Told when Namzu pauses because the person is working (the state, whose
+	 * words come from `pausedLine`) and when it goes on (undefined). Where the
+	 * notice is shown: Desktop's working pill, the terminal's status row, a log line.
+	 */
+	readonly onPause?: (state: PauseState | undefined) => void
+	/**
+	 * A new turn is a message from the person and ends a pause. Set by hosts a
+	 * person talks to (Desktop, the terminal); exec and scheduled runs leave it
+	 * off and resume only when the person has been idle.
+	 */
+	readonly resumeOnNewTurn?: boolean
 	/** A ready ladder, instead of the one built for this machine. For tests. */
 	readonly ladder?: ForegroundLadder
 }
@@ -238,6 +251,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				...(this.options.foreground?.approve ? { approve: this.options.foreground.approve } : {}),
 				...(this.options.foreground?.session ? { session: this.options.foreground.session } : {}),
 				...(this.options.foreground?.timing ? { timing: this.options.foreground.timing } : {}),
+				...(this.options.foreground?.onPause ? { onPause: this.options.foreground.onPause } : {}),
+				...(this.options.foreground?.resumeOnNewTurn ? { resumeOnNewTurn: true } : {}),
 			})
 		}
 		if (!this.presence && displayServer === 'win32') {
@@ -551,6 +566,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 */
 	beginTurn(turnId: string): void {
 		this.ladder?.beginTurn(turnId)
+	}
+
+	/** The person said to go on: a pause for their own use of the computer ends. True when there was one. */
+	resume(): boolean {
+		return this.ladder?.resume() ?? false
+	}
+
+	/** Why Namzu is waiting for the person, while it is. */
+	get paused(): PauseState | undefined {
+		return this.ladder?.paused
 	}
 
 	/** The turn ended or was interrupted: the input monitor and any lease are released. */
