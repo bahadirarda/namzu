@@ -236,6 +236,7 @@ import {
 } from './schedule-launcher.js'
 import { sweepScratchFolders } from './scratch-cleanup.js'
 import { createSessionEndFlush } from './session-end.js'
+import { keepExtension, saveDialogFilters } from './session-output.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
@@ -3108,6 +3109,7 @@ function register(): void {
 		else if (!on) releaseAwake((held) => held === sessionId)
 		return awakeHolds.has(sessionId)
 	})
+	let lastSaveFolder: string | undefined
 	handle(
 		'openSessionOutput',
 		(id: string, path: string, target: 'browser' | 'file-manager' | 'system') =>
@@ -3123,9 +3125,14 @@ function register(): void {
 			if (!window) return undefined
 			const picked = await dialog.showSaveDialog(window, {
 				title: 'Save a copy',
-				defaultPath: join(app.getPath('downloads'), defaultName),
+				defaultPath: join(lastSaveFolder ?? app.getPath('downloads'), defaultName),
+				// The file's own type first, so it is saved as what it is; "All files" stays last.
+				filters: saveDialogFilters(defaultName),
 			})
-			return picked.canceled ? undefined : picked.filePath
+			if (picked.canceled || !picked.filePath) return undefined
+			const target = keepExtension(picked.filePath, defaultName)
+			lastSaveFolder = dirname(target)
+			return target
 		}),
 	)
 	handle('resolveProjectLinks', (id: string, refs: string[]) =>

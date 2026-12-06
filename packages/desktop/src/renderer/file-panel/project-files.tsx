@@ -9,7 +9,8 @@ import { type ResolvedRefs, pathCandidates } from './project-refs.js'
 /** What a reply's file links need: one batched lookup, and a way to show a file in the panel. */
 export interface ProjectFiles {
 	resolve(refs: readonly string[]): Promise<ResolvedRefs>
-	open(path: string, line?: number): void
+	/** `system` is set by Ctrl or Cmd with the press: open the file in its default app. */
+	open(path: string, line?: number, system?: boolean): void
 	openInBrowser?: (path: string) => void
 }
 
@@ -61,7 +62,7 @@ export function ProjectFileLink({
 			type="button"
 			className="message-file-link"
 			title={hit.line ? `${hit.path}:${hit.line}` : hit.path}
-			onClick={() => files?.open(hit.path, hit.line)}
+			onClick={(event) => files?.open(hit.path, hit.line, event.ctrlKey || event.metaKey)}
 		>
 			<FileTypeIcon path={hit.path} />
 			<span>

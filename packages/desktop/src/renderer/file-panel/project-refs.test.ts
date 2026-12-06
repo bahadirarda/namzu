@@ -3,7 +3,9 @@ import {
 	MAX_REFS,
 	codeRef,
 	createLinkCache,
+	keepsLocalLinkTarget,
 	linkRef,
+	outputLinkPath,
 	pathCandidates,
 	relativeProjectPath,
 } from './project-refs.js'
@@ -130,5 +132,29 @@ describe('link cache', () => {
 		fail = false
 		expect((await cache.resolve('p', ['a.ts'])).size).toBe(1)
 		expect((await cache.resolve('q', ['a.ts'])).size).toBe(1)
+	})
+})
+
+describe('links to files outside the project', () => {
+	it('reads a target written in angle brackets, with spaces and Turkish letters', () => {
+		expect(pathCandidates('[a](<Satış alıştırması.xlsx>) and [b](rapor.xlsx "title")')).toEqual([
+			'Satış alıştırması.xlsx',
+			'rapor.xlsx',
+		])
+	})
+	it('keeps a file URL and a drive path through the Markdown clean-up, and nothing else new', () => {
+		expect(keepsLocalLinkTarget('file:///tmp/a.xlsx')).toBe(true)
+		expect(keepsLocalLinkTarget('C:\\Users\\a\\b.xlsx')).toBe(true)
+		expect(keepsLocalLinkTarget('c:/x/y.xlsx')).toBe(true)
+		expect(keepsLocalLinkTarget('javascript:alert(1)')).toBe(false)
+		expect(keepsLocalLinkTarget('data:text/html,x')).toBe(false)
+	})
+	it('names the absolute path a link points at', () => {
+		expect(outputLinkPath('/tmp/x/a.xlsx')).toBe('/tmp/x/a.xlsx')
+		expect(outputLinkPath('C:\\Temp\\a.xlsx')).toBe('C:\\Temp\\a.xlsx')
+		expect(outputLinkPath('file:///C:/Temp/Sat%C4%B1%C5%9F.xlsx')).toBe('C:/Temp/Satış.xlsx')
+		expect(outputLinkPath('file:///tmp/a%20b.xlsx')).toBe('/tmp/a b.xlsx')
+		expect(outputLinkPath('file://server/share/a.xlsx')).toBeUndefined()
+		expect(outputLinkPath('docs/a.xlsx')).toBeUndefined()
 	})
 })

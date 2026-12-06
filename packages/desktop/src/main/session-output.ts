@@ -145,3 +145,49 @@ export async function saveOutputCopy(
 	await deps.copy(found.absolute, target)
 	return { saved: true }
 }
+
+const KNOWN_TYPES: Readonly<Record<string, string>> = {
+	xlsx: 'Excel workbook',
+	xls: 'Excel workbook',
+	docx: 'Word document',
+	doc: 'Word document',
+	pptx: 'PowerPoint presentation',
+	ppt: 'PowerPoint presentation',
+	pdf: 'PDF document',
+	csv: 'CSV file',
+	tsv: 'TSV file',
+	png: 'PNG image',
+	jpg: 'JPEG image',
+	jpeg: 'JPEG image',
+	gif: 'GIF image',
+	webp: 'WebP image',
+	svg: 'SVG image',
+	html: 'Web page',
+	htm: 'Web page',
+	md: 'Markdown document',
+	txt: 'Text file',
+	json: 'JSON file',
+	zip: 'ZIP archive',
+}
+
+/** The file's own extension without the dot, lower case; empty when it has none. */
+export function fileExtension(name: string): string {
+	const dot = name.lastIndexOf('.')
+	return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : ''
+}
+
+/** The Save dialog's type list: the file's own type first, "All files" last. */
+export function saveDialogFilters(name: string): { name: string; extensions: string[] }[] {
+	const ext = fileExtension(name)
+	const all = { name: 'All files', extensions: ['*'] }
+	if (!ext || !/^[a-z0-9]{1,10}$/.test(ext)) return [all]
+	const label = KNOWN_TYPES[ext] ?? `${ext.toUpperCase()} file`
+	return [{ name: label, extensions: [ext] }, all]
+}
+
+/** The chosen path, with the original extension put back when the person removed it. */
+export function keepExtension(picked: string, name: string): string {
+	const ext = fileExtension(name)
+	if (!ext || fileExtension(basename(picked)) !== '') return picked
+	return `${picked.replace(/\.$/, '')}.${ext}`
+}
