@@ -77,6 +77,7 @@ export class PreludeSessionLease {
 					// A file the machine would not let us replace just now says nothing
 					// about who owns the session: keep the holding and ask again.
 					if (error instanceof StaleSessionLeaseError) throw error
+					this.#assertNotExpired()
 					return
 				}
 				if (renewed === null || renewed.fence !== this.#current.fence) {
@@ -92,6 +93,16 @@ export class PreludeSessionLease {
 			.catch((error: unknown) => {
 				this.#renewalError ??= error
 			})
+	}
+
+	/** A failed renewal is transient only while the last renewed lease is inside its life. */
+	#assertNotExpired(): void {
+		if (Date.now() < this.#current.expiresAt) return
+		throw new NamzuError({
+			code: 'invalid_config',
+			message: `The writer lease on session ${this.#log.sessionId} expired while renewals kept failing.`,
+			details: { sessionId: this.#log.sessionId },
+		})
 	}
 
 	/** Confirm the holding before the next prelude side effect. */
@@ -127,6 +138,12 @@ export class PreludeSessionLease {
 		this.#queueRenewal()
 		await this.#renewal
 		if (this.#renewalError !== undefined) throw this.#renewalError
+		try {
+			this.#assertNotExpired()
+		} catch (error) {
+			this.#renewalError ??= error
+			throw error
+		}
 	}
 
 	/** Hand the freshest token to TurnRecorder while this heartbeat covers open(). */
