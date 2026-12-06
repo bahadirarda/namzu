@@ -2138,9 +2138,9 @@ export function createComputerUseTool(
 					settleAfterActions(host, window, settings.settleMs, signal, (wait) => wait()),
 				)
 
-	/** Capture the display or one explicitly named window, fit it, and number it. */
 	/** Windows the model asked to see numbered text for: later pictures of them carry it too. */
 	const markedWindows = new Set<string>()
+	/** Capture the display or one explicitly named window, fit it, and number it. */
 	const capture = async (windowId?: string, wantMarks?: boolean): Promise<Capture> => {
 		if (windowId !== undefined) {
 			if (!windowCaptureAvailable(host, caps))
