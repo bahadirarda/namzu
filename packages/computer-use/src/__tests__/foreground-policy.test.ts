@@ -165,8 +165,8 @@ describe('computerUse.foreground in the host', () => {
 		expect(adapter.calls).toEqual(['window:mouse_click'])
 	})
 
-	it('never: an explicit foreground request for a window is refused before the adapter, on any platform', async () => {
-		const adapter = adapterFor('darwin')
+	it('never: an explicit foreground request for a window is refused before the adapter, with no ladder built', async () => {
+		const adapter = adapterFor('win32')
 		const host = new SubprocessComputerUseHost({ adapter, foreground: { policy: () => 'never' } })
 		const result = await host.executeWindow('c1', {
 			type: 'type_text',
