@@ -83,6 +83,39 @@ function VerbAndObject({ text }: { text: string }) {
 	)
 }
 
+/** A subagent row's words: what happened in the muted verb, the task's short name in the normal text colour. */
+function SubagentWords({ verb, title }: { verb: string; title?: string }) {
+	return (
+		<span className="tool-label">
+			<span className="tool-verb">{verb}</span>
+			{title ? (
+				<>
+					{' '}
+					<span className="tool-delegate-title">{title}</span>
+				</>
+			) : null}
+		</span>
+	)
+}
+
+/** The row in the reply where a subagent's result came back to the conversation; it opens that agent's panel. */
+export function SubagentReportRow({
+	title,
+	open,
+}: {
+	title: string
+	open: () => void
+}) {
+	return (
+		<div className="tool tool-kind-delegate tool-subagent-report completed">
+			<button type="button" className="tool-trigger" onClick={open}>
+				<SubagentWords verb="Report from subagent" title={title} />
+				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+			</button>
+		</div>
+	)
+}
+
 /** The duration rides the tooltip a row already has, so a sighted reader sees it too. */
 function withTook(text: string, took: string | undefined): string {
 	return took ? `${text} · ${took}` : text
@@ -281,8 +314,24 @@ export function ToolTranscriptRow({
 	if (kind === 'delegate') {
 		const summary = (
 			<>
-				<Icon className="tool-icon" aria-hidden="true" />
-				{liveAgent?.status === 'cancelled' ? <span className="tool-label">Stopped</span> : text}
+				{liveAgent?.status === 'cancelled' ? (
+					<span className="tool-label">Stopped</span>
+				) : presentation.subagent ? (
+					<SubagentWords
+						{...(liveAgent &&
+						!liveAgent.running &&
+						presentation.subagent.verb === 'Running subagent'
+							? { ...presentation.subagent, verb: 'Ran subagent' }
+							: liveAgent?.running && presentation.subagent.verb === 'Ran subagent'
+								? { ...presentation.subagent, verb: 'Running subagent' }
+								: presentation.subagent)}
+					/>
+				) : (
+					text
+				)}
+				{child && delegation && (
+					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+				)}
 				{trailing}
 			</>
 		)

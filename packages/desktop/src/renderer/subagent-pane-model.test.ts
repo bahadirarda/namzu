@@ -1,12 +1,16 @@
 import { expect, it } from 'vitest'
+import { restoreHistoryWork } from '../shared/history-work.js'
+import { emptyThread } from '../shared/projection.js'
 import type { AgentTranscriptPage, LiveAgentActivity } from '../shared/protocol.js'
 import {
+	asWorking,
 	chipText,
 	composerState,
 	footerText,
 	formatDuration,
 	formatTokens,
 	linesHolding,
+	reportRowsBefore,
 	steady,
 	stoppedLabel,
 	workingAgents,
@@ -18,6 +22,8 @@ it('writes tokens and time the short way', () => {
 	expect(formatTokens(2_000)).toBe('2K')
 	expect(formatTokens(1_250_000)).toBe('1.3M')
 	expect(formatDuration(11_400)).toBe('11s')
+	expect(formatDuration(400)).toBe('1s')
+	expect(formatDuration(0)).toBe('0s')
 	expect(formatDuration(65_000)).toBe('1m 5s')
 	expect(formatDuration(3_900_000)).toBe('1h 5m')
 })
@@ -92,4 +98,107 @@ it('keeps the held messages when a read brings only new totals', () => {
 		messages: [...same.messages, { role: 'assistant' as const, text: 'b', messageId: 'm2' }],
 	}
 	expect(steady(old, more).messages).toBe(more.messages)
+})
+
+const interrupted = (extra = {}) => ({
+	v: 1 as const,
+	partial: false,
+	messages: [{ index: 0, messageId: 'u', turnId: 't', order: 2 }],
+	turns: [
+		{
+			turnId: 't',
+			userMessageId: 'u',
+			order: 1,
+			status: 'interrupted' as const,
+			reason: 'interrupted',
+			...extra,
+		},
+	],
+	tools: [],
+})
+
+it('reads the unfinished turn of a working agent as a reply in progress, not a failure', () => {
+	const saved = restoreHistoryWork(
+		emptyThread(),
+		[{ role: 'user', text: 'Count', messageId: 'u' }],
+		interrupted(),
+	)
+	expect(saved.running).toBe(false)
+	expect(saved.stopReason).toBe('interrupted')
+	const working = asWorking(saved)
+	expect(working.running).toBe(true)
+	expect(working.stopReason).toBeUndefined()
+	expect(working.reason).toBeUndefined()
+	expect(working.error).toBeUndefined()
+	expect(working.turns[working.turn]?.stopReason).toBeUndefined()
+})
+
+const delegateThread = (at: number) => {
+	const thread = emptyThread()
+	thread.messages = [
+		{ role: 'user', text: 'Go', messageId: 'u1' },
+		{ role: 'assistant', text: 'Counting.', messageId: 'a1', time: { at: 100, source: 'journal' } },
+		{
+			role: 'assistant',
+			text: 'It found a file.',
+			messageId: 'a2',
+			time: { at, source: 'journal' },
+		},
+	]
+	thread.tools = {
+		'1:call': {
+			kind: 'tool_call',
+			toolCallId: 'call',
+			title: 'Agent',
+			status: 'completed',
+			view: { kind: 'generic', label: 'Agent' },
+			facts: { kind: 'delegate', description: 'Count files', childSessionId: 'child' },
+		} as never,
+	}
+	thread.timeline = [
+		{ kind: 'message', index: 0, turn: 1 },
+		{ kind: 'tool', id: '1:call', turn: 1 },
+		{ kind: 'message', index: 1, turn: 1 },
+		{ kind: 'message', index: 2, turn: 1 },
+	]
+	return thread
+}
+const group = {
+	segments: [
+		{
+			user: [{ kind: 'message' as const, index: 0, turn: 1 }],
+			activity: [],
+			answer: [
+				{ kind: 'tool' as const, id: '1:call', turn: 1 },
+				{ kind: 'message' as const, index: 1, turn: 1 },
+				{ kind: 'message' as const, index: 2, turn: 1 },
+			],
+		},
+	],
+}
+const ended = new Map<string, LiveAgentActivity>([
+	[
+		'session:child',
+		{
+			sessionId: 'child',
+			status: 'completed',
+			running: false,
+			completedAt: 200,
+			title: 'Count files',
+		},
+	],
+])
+
+it('puts the report row above the first reply written after the agent ended', () => {
+	const rows = reportRowsBefore(delegateThread(250), group, ended)
+	expect([...rows.keys()]).toEqual([2])
+	expect(rows.get(2)).toEqual([{ child: 'child', title: 'Count files' }])
+})
+
+it('has no report row while the agent works, before its end, or with no live record', () => {
+	expect(reportRowsBefore(delegateThread(150), group, ended).size).toBe(0)
+	const working = new Map(ended)
+	working.set('session:child', { sessionId: 'child', status: 'working', running: true })
+	expect(reportRowsBefore(delegateThread(250), group, working).size).toBe(0)
+	expect(reportRowsBefore(delegateThread(250), group, undefined).size).toBe(0)
 })

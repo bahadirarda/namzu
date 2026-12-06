@@ -1980,6 +1980,9 @@ export interface AgentTranscriptPage {
 	model?: string
 	status?: string
 	startedAt?: number
+	/** A continued agent: when its present run began and how long the earlier runs worked. */
+	runStartedAt?: number
+	activeBeforeMs?: number
 	completedAt?: number
 	stoppedBy?: 'user' | 'parent'
 	stats?: { toolCalls: number; tokens: number; durationMs: number }
@@ -1998,6 +2001,7 @@ export interface LiveAgentActivity {
 	tokens?: number
 	toolCalls?: number
 	startedAt?: number
+	completedAt?: number
 	stoppedBy?: 'user' | 'parent'
 }
 

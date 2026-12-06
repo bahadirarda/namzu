@@ -327,3 +327,44 @@ describe('date separators', () => {
 		expect(dateSeparatorLabel(t(6, 10, 6), 'en-GB')).not.toContain('2026')
 	})
 })
+
+it('keeps a subagent call out of the work fold, as a row of its own in the reply', () => {
+	const thread = emptyThread()
+	thread.messages = [
+		{ role: 'user', text: 'Go', messageId: 'u' },
+		{ role: 'assistant', text: 'Done.', messageId: 'a' },
+	]
+	thread.tools = {
+		'1:run': {
+			kind: 'tool_call',
+			toolCallId: 'run',
+			title: 'bash',
+			status: 'completed',
+			view: { kind: 'generic', label: 'Ran a command' },
+		} as never,
+		'1:agent': {
+			kind: 'tool_call',
+			toolCallId: 'agent',
+			title: 'Agent',
+			status: 'completed',
+			view: { kind: 'generic', label: 'Agent' },
+			facts: { kind: 'delegate', description: 'Scan', childSessionId: 'c' },
+		} as never,
+	}
+	thread.timeline = [
+		{ kind: 'message', index: 0, turn: 1 },
+		{ kind: 'tool', id: '1:run', turn: 1 },
+		{ kind: 'tool', id: '1:agent', turn: 1 },
+		{ kind: 'message', index: 1, turn: 1 },
+	]
+	const [turn] = transcriptTurns(thread)
+	const agent = turn?.segments.find((segment) =>
+		segment.answer.some((entry) => entry.kind === 'tool' && entry.id === '1:agent'),
+	)
+	expect(agent?.activity).toEqual([])
+	expect(
+		turn?.segments.some((segment) =>
+			segment.activity.some((entry) => entry.kind === 'tool' && entry.id === '1:run'),
+		),
+	).toBe(true)
+})

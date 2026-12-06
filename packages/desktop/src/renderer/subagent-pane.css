@@ -109,10 +109,7 @@
 	font-size: 0.75rem;
 }
 .subagent-pane-footer {
-	margin: 0 0.75rem 0.5rem;
-	padding: 0.5rem 0.75rem;
-	border: 1px solid var(--border);
-	border-radius: 0.5rem;
+	margin: 0.25rem 0 0.5rem;
 	color: var(--muted-foreground);
 	font-size: 0.8125rem;
 }

@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md#delegated-work): a working subagent's panel shows its steps and the working line instead of a failure; the subagent row is the muted verb with the task's name in normal text, stands in the reply without a group header, and a "Report from subagent" row marks where the result came back; the totals are plain text under the last reply and a continued agent counts only the time it worked.
 - **Update** [Desktop](cli/desktop.md#delegated-work): a subagent has rows (Running, Ran, Failed to run subagent; Messaging and Messaged agent), a "N subagents working" chip above the message box and a right panel with its task, model, steps, totals and a message box while it works; `namzu/agents/send` is new and the list and read answers carry more fields. `.changeset/subagent-panel.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 

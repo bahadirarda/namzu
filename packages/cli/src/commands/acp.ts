@@ -741,6 +741,8 @@ export interface CliAcpRuntime {
 		status: string
 		completedAt?: number
 		startedAt?: number
+		runStartedAt?: number
+		activeBeforeMs?: number
 		latestActivity?: string
 		toolUseId?: string
 		description?: string

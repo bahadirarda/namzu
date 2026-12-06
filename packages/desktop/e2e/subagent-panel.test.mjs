@@ -66,6 +66,8 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 					{ hold: 'child-reply', text: 'The folder holds one file.' },
 				],
 			},
+			// What the conversation says once the agent's result comes back to it.
+			{ match: /^A task you launched has finished/, steps: [{ text: 'The subagent found one file.' }] },
 			{ match: /also check the subfolders/, steps: [{ text: 'Checked the subfolders too: none.' }] },
 		],
 	})
@@ -82,6 +84,9 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 		await expect(pane.getByText('Model', { exact: true })).toBeVisible()
 		const box = pane.getByRole('textbox', { name: 'Message this agent' })
 		await expect(box).toBeVisible()
+		// A running agent shows its steps and the working line, never a failure.
+		await expect(pane.getByText('This reply could not finish.')).toHaveCount(0)
+		await expect(pane.getByText(/Work incomplete/)).toHaveCount(0)
 		await audit(world, 'working')
 		await shot(world, '2-panel-working')
 		await box.fill('Please also check the subfolders')
@@ -94,16 +99,28 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 		await expect(pane.getByText(/tool calls? · .* tokens · \d+s/)).toBeVisible()
 		await expect(pane.getByRole('textbox', { name: 'Message this agent' })).toHaveCount(0)
 		await expect(world.page.getByRole('button', { name: /subagents? working/ })).toHaveCount(0)
-		await expect(world.page.getByText('A subagent is counting the files.').first()).toBeVisible()
-		// The row sits inside the turn's step group, which opens with a click.
-		const steps = world.page.locator('.activity-trigger').first()
-		if ((await steps.getAttribute('aria-expanded')) === 'false') await steps.click()
+		// The conversation says it once; the result's own reply is another line, with the report row between.
+		await expect(world.page.getByText('A subagent is counting the files.')).toHaveCount(1)
+		await expect(world.page.getByText('The subagent found one file.')).toHaveCount(1)
+		await expect(world.page.getByText('Delegated work')).toHaveCount(0)
 		await expect(world.page.getByRole('button', { name: /Ran subagent Summarise the working folder/ })).toBeVisible()
+		await expect(world.page.getByRole('button', { name: /Report from subagent Summarise the working folder/ })).toBeVisible()
 		// The agent's own steps are in the panel, grouped as in the conversation.
 		const childSteps = pane.locator('.activity-trigger').first()
 		await expect(childSteps).toBeVisible()
 		if ((await childSteps.getAttribute('aria-expanded')) === 'false') await childSteps.click()
 		await expect(pane.getByText('Listed *.txt · 1 file', { exact: true })).toBeVisible()
+		// The steps fade in as they open, in the panel as in the conversation: the picture waits until they are drawn in full.
+		await world.page.waitForFunction(
+			() => document.querySelector('.subagent-pane')?.getAnimations({ subtree: true }).length === 0,
+		)
+		// The totals are plain text under the reply, not a box.
+		const footer = await pane.locator('.subagent-pane-footer').evaluate((node) => ({
+			text: node.textContent,
+			border: getComputedStyle(node).borderTopWidth,
+		}))
+		assert.equal(footer.border, '0px')
+		assert.match(footer.text ?? '', /^\d+ tool calls? · [\d.]+K? tokens · \d+[smh]/)
 		await audit(world, 'finished')
 		await shot(world, '4-panel-finished')
 		await pane.getByRole('button', { name: 'Make wider' }).click()

@@ -6,6 +6,7 @@ import { CompactComposer } from './compact-composer.js'
 import { ChevronDownIcon, ChevronLeftIcon, Maximize2Icon, XIcon } from './icons.js'
 import { Message, MessageContent } from './message.js'
 import {
+	asWorking,
 	composerState,
 	footerText,
 	linesHolding,
@@ -150,11 +151,12 @@ export function SubagentPane({
 
 /** The page's reading: two pages with the same held messages and work are drawn once. */
 function samePageReading(
-	a: { page: AgentTranscriptPage; offset: number },
-	b: { page: AgentTranscriptPage; offset: number },
+	a: { page: AgentTranscriptPage; offset: number; working: boolean },
+	b: { page: AgentTranscriptPage; offset: number; working: boolean },
 ) {
 	return (
 		a.offset === b.offset &&
+		a.working === b.working &&
 		a.page.messages === b.page.messages &&
 		a.page.work === b.page.work &&
 		a.page.task === b.page.task
@@ -164,16 +166,15 @@ function samePageReading(
 const PageTranscript = memo(function PageTranscript({
 	page,
 	offset,
+	working,
 }: {
 	page: AgentTranscriptPage
 	offset: number
+	/** The agent is still writing this page: its last turn has not ended, so it is not read as a stopped one. */
+	working: boolean
 }) {
-	return (
-		<Transcript
-			thread={restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)}
-			dateSeparators={false}
-		/>
-	)
+	const saved = restoreHistoryWork(emptyThread(), withoutTaskText(page, offset), page.work)
+	return <Transcript thread={working ? asWorking(saved) : saved} dateSeparators={false} />
 }, samePageReading)
 
 /**
@@ -232,12 +233,15 @@ export function SubagentPaneView({
 	const running = first?.running === true || last?.running === true
 	const state = composerState(first, { supported: canSend })
 	const stats = first?.stats
+	// While it works the time ticks: the runs it finished before plus the one in progress, so a
+	// continued agent does not count the time it sat idle.
+	const runStart = first?.runStartedAt ?? first?.startedAt
 	const shownStats = stats
 		? {
 				...stats,
 				durationMs:
-					running && first?.startedAt !== undefined
-						? Math.max(0, clock - first.startedAt)
+					running && runStart !== undefined
+						? (first?.activeBeforeMs ?? 0) + Math.max(0, clock - runStart)
 						: stats.durationMs,
 			}
 		: undefined
@@ -323,7 +327,12 @@ export function SubagentPaneView({
 					</p>
 				)}
 				{[...pages].map(([offset, page]) => (
-					<PageTranscript key={offset} page={page} offset={offset} />
+					<PageTranscript
+						key={offset}
+						page={page}
+						offset={offset}
+						working={running && offset === Math.max(...pages.keys())}
+					/>
 				))}
 				{last?.nextCursor !== undefined && last.nextCursor !== cursor && (
 					<button type="button" onClick={() => setCursor(last.nextCursor ?? cursor)}>
@@ -336,13 +345,13 @@ export function SubagentPaneView({
 						<span className="subagent-pane-queued-mark">Queued</span>
 					</Message>
 				))}
+				{shownStats && (
+					<p className="subagent-pane-footer">
+						{stopped && <strong>{stopped} · </strong>}
+						{footerText(shownStats)}
+					</p>
+				)}
 			</div>
-			{shownStats && (
-				<footer className="subagent-pane-footer">
-					{stopped && <strong>{stopped} · </strong>}
-					{footerText(shownStats)}
-				</footer>
-			)}
 			{state !== 'hidden' && (
 				<CompactComposer
 					label="Message this agent"

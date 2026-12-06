@@ -1009,6 +1009,26 @@ pre {
 .tool-summary:hover {
 	background: none;
 }
+/* A subagent row: the verb muted, the task's name in the text colour, a chevron on hover when it opens the panel. */
+.tool-kind-delegate {
+	margin-block: 1rem;
+}
+.tool-kind-delegate .tool-delegate-title {
+	color: var(--foreground);
+}
+.tool-kind-delegate button.tool-trigger {
+	cursor: pointer;
+}
+.tool-kind-delegate .tool-trigger:hover {
+	background: none;
+}
+.tool-kind-delegate .tool-trigger .disclosure-chevron {
+	opacity: 0;
+	transition: opacity var(--dur-quick);
+}
+.tool-kind-delegate .tool-trigger:is(:hover, :focus-visible) .disclosure-chevron {
+	opacity: 1;
+}
 .tool-label {
 	min-width: 0;
 	overflow: hidden;

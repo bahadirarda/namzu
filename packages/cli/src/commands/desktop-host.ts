@@ -2785,6 +2785,7 @@ export function createDesktopHostExtensions(
 										...(child.tokens !== undefined ? { tokens: child.tokens } : {}),
 										...(child.toolCalls !== undefined ? { toolCalls: child.toolCalls } : {}),
 										...(child.startedAt !== undefined ? { startedAt: child.startedAt } : {}),
+										...(child.completedAt !== undefined ? { completedAt: child.completedAt } : {}),
 										...(child.stoppedBy ? { stoppedBy: child.stoppedBy } : {}),
 									},
 								]
@@ -2846,15 +2847,22 @@ export function createDesktopHostExtensions(
 								...(live.description ? { title: live.description.slice(0, 200) } : {}),
 								...(live.model ? { model: live.model } : {}),
 								...(live.startedAt !== undefined ? { startedAt: live.startedAt } : {}),
+								...(live.runStartedAt !== undefined
+									? { runStartedAt: live.runStartedAt, activeBeforeMs: live.activeBeforeMs ?? 0 }
+									: {}),
 								...(live.completedAt !== undefined ? { completedAt: live.completedAt } : {}),
 								...(live.stoppedBy ? { stoppedBy: live.stoppedBy } : {}),
 								stats: {
 									toolCalls: live.toolCalls ?? 0,
 									tokens: live.tokens ?? 0,
-									durationMs: Math.max(
-										0,
-										(live.completedAt ?? Date.now()) - (live.startedAt ?? Date.now()),
-									),
+									// Active time: a continued agent counts the runs it worked, not the wait between them.
+									durationMs:
+										(live.activeBeforeMs ?? 0) +
+										Math.max(
+											0,
+											(live.completedAt ?? Date.now()) -
+												(live.runStartedAt ?? live.startedAt ?? Date.now()),
+										),
 								},
 							}
 						: { replayed: true }),
