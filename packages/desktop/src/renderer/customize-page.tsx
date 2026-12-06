@@ -46,6 +46,7 @@ import {
 	PencilIcon,
 	PlusIcon,
 	PuzzleIcon,
+	RefreshIcon,
 	UploadIcon,
 } from './icons.js'
 import { notify } from './notify.js'
@@ -54,6 +55,7 @@ import { NEW_PLUGIN_EVENT, PLUGINS_CHANGED_EVENT } from './plugin-create.js'
 import {
 	PluginCard,
 	PluginItem,
+	PluginsPageHead,
 	PluginsSection,
 	PluginsToolbar,
 	iconOfRow,
@@ -397,6 +399,19 @@ export function CustomizePage({
 						label: 'Add a program from a file',
 						icon: PuzzleIcon,
 						onSelect: () => window.dispatchEvent(new Event(ADD_EXTENSION_EVENT)),
+					},
+				]
+			: []),
+	]
+	// The ⋯ at the end of the title line: reading the list again, and the marketplaces' own way in.
+	const headEntries: MenuEntry[] = [
+		{ label: 'Refresh', icon: RefreshIcon, onSelect: onLoadPlugins },
+		...(canManagePlugins
+			? [
+					{
+						label: 'Add marketplace',
+						icon: FolderPlusIcon,
+						onSelect: () => openDialog('marketplace'),
 					},
 				]
 			: []),
@@ -851,7 +866,7 @@ export function CustomizePage({
 				) : (
 					(detail ?? (
 						<>
-							{!settingsMode && <h1 className="customize-title">Plugins</h1>}
+							{!settingsMode && <PluginsPageHead title="Plugins" menu={headEntries} />}
 							<PluginsToolbar
 								query={query}
 								onQuery={setQuery}

@@ -205,3 +205,130 @@
 	color: var(--muted-foreground);
 	padding: 8px 0;
 }
+
+/*
+ * The Plugins page, laid out as one rhythm: a title line with its ⋯ at the far end; one toolbar row
+ * (a search that takes the free width, a segmented control, the filter, Add); a section head with
+ * Show all; rows with a 32 px tile, the name, and "badge · source" under it. The page is left-aligned
+ * in a column of at most 960 px. Settings, Plugins keeps its own compact frame below.
+ */
+.plugins-page:not([data-mode="settings"]) .customize-content {
+	margin-left: 0;
+	padding-left: 14px;
+	padding-right: 14px;
+}
+.plugins-page-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 24px;
+}
+.plugins-page-head .customize-title {
+	margin: 0;
+}
+.plugins-toolbar {
+	flex-wrap: wrap;
+	row-gap: 8px;
+	column-gap: 10px;
+	margin-bottom: 28px;
+}
+.plugins-toolbar .plugins-search {
+	flex: 1 1 200px;
+	min-width: 160px;
+	max-width: none;
+	border-color: transparent;
+	border-radius: var(--radius-control);
+	background: var(--surface-raised);
+}
+.plugins-toolbar .plugins-search:focus-within {
+	border-color: var(--muted-foreground);
+}
+.plugins-toolbar .plugins-chips {
+	display: flex;
+	gap: 0;
+	padding: 2px;
+	border-radius: var(--radius-control);
+	background: var(--surface-raised);
+}
+.plugins-toolbar .plugins-chips .customize-tab {
+	height: 24px;
+	padding: 0 10px;
+	border: 1px solid transparent;
+	border-radius: var(--radius-chip);
+	color: var(--foreground);
+	line-height: 22px;
+}
+.plugins-toolbar .plugins-chips .customize-tab:hover {
+	background: var(--sidebar-row-hover);
+}
+.plugins-toolbar .plugins-chips .customize-tab[data-active] {
+	border-color: var(--border);
+	background: var(--sidebar-row-active);
+}
+.plugins-toolbar .customize-sort {
+	flex: none;
+	margin-inline: 2px;
+}
+.plugins-toolbar .customize-add {
+	flex: none;
+	gap: 4px;
+	padding: 0 8px 0 12px;
+}
+.plugins-item {
+	padding: 11px 0;
+}
+.plugins-item-main {
+	grid-template-columns: 32px minmax(0, 1fr);
+}
+.plugins-item-main .customize-tile {
+	width: 32px;
+	height: 32px;
+}
+.plugins-item-main .customize-row-copy {
+	gap: 1px;
+}
+.plugins-item-main .customize-name {
+	font-weight: var(--weight-control);
+}
+.plugins-item .customize-row-sub {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+.plugins-item-badge {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+}
+.plugins-item-badge::after {
+	content: "·";
+	margin: 0 6px;
+	color: var(--muted-foreground);
+}
+.plugins-item-source {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.plugins-included {
+	margin-left: 44px;
+}
+.plugins-show-all {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.plugins-show-all svg {
+	width: 14px;
+	height: 14px;
+}
+.plugins-page:not([data-mode="settings"])
+	.plugins-section
+	+ .plugins-section
+	.customize-group-heading {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	font-weight: var(--weight-control);
+}
