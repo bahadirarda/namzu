@@ -88,6 +88,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
+# Every app this script starts, and every app the helper starts from it, inherits this: the update check
+# the app runs 30 s after it starts would otherwise reach the real release feed on the internet, and what
+# it finds there is not what this smoke is about. A dead loopback address makes that check fail quietly.
+$env:NAMZU_UPDATE_FEED_URL = 'http://127.0.0.1:9/'
 $LogFile = Join-Path $Out 'smoke.log'
 $OldInstaller = (Resolve-Path -LiteralPath $OldInstaller).Path
 $NewInstaller = (Resolve-Path -LiteralPath $NewInstaller).Path
@@ -138,8 +142,14 @@ function Get-ExeVersion() {
 function Get-InstallProcesses() {
 	@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installDir + '\', [StringComparison]::OrdinalIgnoreCase) })
 }
+# Every process this script ends on purpose, with its pid, so that an app that vanishes for another
+# reason can be told apart from one this script ended.
+function Trace-Kill([string]$How, $Id, [string]$Name = '') {
+	Add-Content -LiteralPath (Join-Path $Out 'kills.log') -Value ((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff') + ' ' + $How + ' pid=' + $Id + ' ' + $Name)
+}
 function Stop-InstallProcesses() {
 	foreach ($p in @(Get-InstallProcesses)) {
+		Trace-Kill 'taskkill /T /F' $p.ProcessId $p.Name
 		$previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
 		try { & taskkill.exe /PID $p.ProcessId /T /F 2>&1 | Out-Null } finally { $ErrorActionPreference = $previous }
 	}
@@ -376,9 +386,12 @@ function Summary([string]$Text) {
 	Log $Text
 	if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ('- ' + $Text) }
 }
-# The app's own processes: the main one has no --type= on its command line.
+# The app's own processes: the main one has no --type= on its command line and no Namzu.exe as its parent
+# (the engine runs from the same program as a node child of the main one and has no --type= either).
 function Get-MainApps() {
-	@(Get-CimInstance Win32_Process -Filter "Name = 'Namzu.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' })
+	$all = @(Get-CimInstance Win32_Process -Filter "Name = 'Namzu.exe'")
+	$ids = @($all | ForEach-Object { $_.ProcessId })
+	@($all | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and ($ids -notcontains $_.ParentProcessId) })
 }
 
 # What was running, and since when, written next to the other evidence: a copy that ends on its own
@@ -387,10 +400,30 @@ function Sample-Namzu([string]$Name, [int]$Seconds) {
 	$file = Join-Path $Out ($Name + '.log')
 	$until = [DateTime]::UtcNow.AddSeconds($Seconds)
 	while ([DateTime]::UtcNow -lt $until) {
-		$rows = @(Get-Process -Name 'Namzu' -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Id + '@' + $_.StartTime.ToUniversalTime().ToString('HH:mm:ss.fff') })
+		# Id, parent and kind (the --type= of a child, or main-or-node) of each process.
+		$rows = @(Get-CimInstance Win32_Process -Filter "Name = 'Namzu.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+			$kind = if ($_.CommandLine -match '--type=([\w-]+)') { $Matches[1] } elseif ($_.CommandLine) { 'main-or-node' } else { '?' }
+			[string]$_.ProcessId + '<' + $_.ParentProcessId + ':' + $kind
+		})
 		Add-Content -LiteralPath $file -Value ((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff') + ' count=' + $rows.Count + ' ' + ($rows -join ' '))
 		Start-Sleep -Milliseconds 500
 	}
+}
+# What a vanished app may have left: crash reports, the updater's and the lock's folders, the system's events.
+function Save-DeathEvidence() {
+	try {
+		$lines = New-Object System.Collections.ArrayList
+		foreach ($dir in @((Join-Path $userData 'Crashpad'), (Join-Path $userData 'Crashpad\reports'), $updaterDir, (Join-Path $localAppData 'Namzu'), $env:TEMP)) {
+			if (-not (Test-Path -LiteralPath $dir)) { continue }
+			[void]$lines.Add('== ' + $dir)
+			Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $dir -ne $env:TEMP -or $_.Name -like 'namzu*' } |
+				ForEach-Object { [void]$lines.Add($_.LastWriteTimeUtc.ToString('HH:mm:ss') + ' ' + $_.Length + ' ' + $_.Name) }
+		}
+		Set-Content -LiteralPath (Join-Path $Out 'death-evidence.log') -Value @($lines)
+		Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
+			ForEach-Object { $_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss') + ' ' + $_.ProviderName + ' ' + (($_.Message -split "`n")[0]) } |
+			Set-Content -LiteralPath (Join-Path $Out 'application-events.log')
+	} catch { }
 }
 # The system's own account of a process that crashed or was ended, for the minutes just before now.
 function Save-CrashEvents([string]$Name) {
@@ -560,6 +593,7 @@ try {
 			Check (Lock-Held) 'the update lock is not held while the helper runs'
 			# The app quits; the straggler of the old folder is left for the helper to end.
 			$watch = [Diagnostics.Stopwatch]::StartNew()
+			Trace-Kill 'Stop-Process' $app.Id 'old app'
 			Stop-Process -Id $app.Id -Force
 			$code = Wait-Updater $updater 180
 			$watch.Stop()
@@ -599,6 +633,7 @@ try {
 			$readyBefore = Count-Event 'engine_ready'
 			$waitBefore = Count-Event 'update_wait'
 			$updater = Start-Updater $app.Id 'updater-reopen'
+			Trace-Kill 'Stop-Process' $app.Id 'old app'
 			Stop-Process -Id $app.Id -Force
 			# The straggler keeps the helper in its wait phase for its grace period: the window in which
 			# a second start must not run.
@@ -620,14 +655,15 @@ try {
 			Check ($code -eq 0) ('the helper exited with ' + $code)
 			Check-Updated 'after the helper update'
 			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'no app came up after the update'
-			Sample-Namzu 'processes-after-helper' 20
 			# The second start ended on its own after its notice (the helper starts the app); only the
-			# app the helper started is left.
-			$until = [DateTime]::UtcNow.AddSeconds(60)
-			while ([DateTime]::UtcNow -lt $until -and @(Get-MainApps).Count -gt 1) { Start-Sleep -Milliseconds 500 }
+			# app the helper started is left. It is sampled through the whole window in which it must
+			# stay up, past the 30 s after which the app runs its first update check, so that if it
+			# goes, the line says when and which process went first.
+			Sample-Namzu 'processes-after-helper' 50
 			$mains = @(Get-MainApps)
 			Check ($mains.Count -eq 1) ('there are ' + $mains.Count + ' Namzu main processes after the update, expected exactly one: ' + (($mains | ForEach-Object { [string]$_.ProcessId + ' ' + $_.CommandLine }) -join ' | ') + '; all Namzu.exe: ' + ((@(Get-Process -Name Namzu -ErrorAction SilentlyContinue) | ForEach-Object { [string]$_.Id }) -join ','))
 			Check (-not (Lock-Held)) 'the update lock is still held after the update'
+			Trace-Kill 'Stop-Process' $second.Id 'second start'
 			try { Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue } catch { }
 		}
 		'helper-killed' {
@@ -722,6 +758,7 @@ try {
 			Check ($choice.path -eq 'staged-helper') ('the app chose "' + $choice.path + '", expected the staged helper')
 			$readyBefore = Count-Event 'engine_ready'
 			$updater = Start-Updater $app.Id 'updater-changed' $choice.file $choice.path
+			Trace-Kill 'Stop-Process' $app.Id 'old app'
 			Stop-Process -Id $app.Id -Force
 			$code = Wait-Updater $updater 180
 			Log ('helper exited with ' + $code)
@@ -829,7 +866,7 @@ try {
 } catch {
 	Fail $_.Exception.Message
 } finally {
-	if ($failures.Count -gt 0) { Save-CrashEvents 'crash-events' }
+	if ($failures.Count -gt 0) { Save-CrashEvents 'crash-events'; Save-DeathEvidence }
 	if ($held) { $held.Dispose() }
 	try { Stop-InstallProcesses } catch { }
 	foreach ($copy in @(@($installerLog, 'installer.log'), @($appLog, 'desktop.ndjson'))) {
