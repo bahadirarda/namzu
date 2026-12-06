@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { ProjectView } from '../shared/protocol.js'
 import {
@@ -346,5 +346,32 @@ describe('FolderAccess resolves paths without blocking', () => {
 		expect(asked).toContain('C:\\Work\\New')
 		expect(asked).toContain('C:\\Work\\Known')
 		expect(asked.length).toBeGreaterThan(3)
+	})
+})
+
+describe('a trusted project whose folder never answers', () => {
+	it('does not hold up the pick', async () => {
+		const never = new Promise<string>(() => undefined)
+		const access = new FolderAccess({
+			env: windows,
+			canonicalAsync: (path) => (path.endsWith('Offline') ? never : Promise.resolve(path)),
+			listProjects: () => [
+				{ id: 'k', path: 'Z:\\Offline', name: 'Offline', trusted: true, status: 'ready' },
+			],
+			openProject: async (path) => ({ id: 'p', path, name: path, trusted: true, status: 'ready' }),
+			findProject: () => undefined,
+			trust: async () => {
+				throw new Error('not needed')
+			},
+			findSettings: async () => [],
+		})
+		vi.useFakeTimers()
+		try {
+			const pick = access.picked('w', 'C:\\Work\\New')
+			await vi.advanceTimersByTimeAsync(2000)
+			expect((await pick).path).toBe('C:\\Work\\New')
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 })

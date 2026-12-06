@@ -255,6 +255,9 @@ function risky(
 	}
 }
 
+/** How long a trusted project's folder may take to resolve before the pick stops waiting for it. */
+const KNOWN_PROJECT_RESOLVE_MS = 1500
+
 export class FolderAccess {
 	private readonly resolve: (path: string) => Promise<string>
 	private readonly env: BroadFolderEnv
@@ -270,6 +273,22 @@ export class FolderAccess {
 		this.tokens =
 			deps.tokens ??
 			new FolderAccessTokens(undefined, undefined, undefined, (a, b) => same(a, b, windows))
+	}
+
+	private resolveWithin(path: string, limitMs: number): Promise<string> {
+		return new Promise((done) => {
+			const timer = setTimeout(() => done(path), limitMs)
+			this.resolve(path).then(
+				(value) => {
+					clearTimeout(timer)
+					done(value)
+				},
+				() => {
+					clearTimeout(timer)
+					done(path)
+				},
+			)
+		})
 	}
 
 	/** classifyBroadFolder with the listed folders resolved in parallel instead of one blocking call each. */
@@ -292,7 +311,8 @@ export class FolderAccess {
 		)
 		const [canonical, ...others] = await Promise.all([
 			this.resolve(path),
-			...trusted.map((item) => this.resolve(item.path)),
+			// An offline project folder must not hold the pick: past the limit its own path stands in.
+			...trusted.map((item) => this.resolveWithin(item.path, KNOWN_PROJECT_RESOLVE_MS)),
 		])
 		// A folder that is already a trusted project opens as it is: nothing new to consent to.
 		const index = others.findIndex((other) => same(other, canonical as string, windows))
