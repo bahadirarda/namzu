@@ -83,6 +83,24 @@ describe('todo_write state transitions', () => {
 		expect(first?.status).toBe('completed')
 	})
 
+	it('treats a closed step repeated as open in a later turn as a new step', async () => {
+		const store = new InMemoryTaskStore()
+		await setup(store).write(three('completed', 'completed', 'completed'))
+		const later = buildTaskTools(store, {
+			sessionId: SESSION,
+			turnId: '0199a3c2-7c1e-7b4a-9d2f-5e6a7b8c9d0f' as TurnId,
+			turnStartedAt: 0,
+		}).find((tool) => tool.name === 'todo_write') as ToolDefinition
+		await later.execute(
+			later.inputSchema.parse({ todos: [{ content: 'Run the tests', status: 'in_progress' }] }),
+			{} as never,
+		)
+		const tasks = await store.list()
+		expect(tasks.map((task) => [task.subject, task.status])).toEqual([
+			['Run the tests', 'in_progress'],
+		])
+	})
+
 	it('drops a step that is left out and adds a new one', async () => {
 		const { store, write } = setup()
 		await write(three('in_progress', 'pending', 'pending'))

@@ -69,7 +69,15 @@ export function buildTodoWriteTool(
 			let changed = 0
 			const kept: Task[] = []
 			for (const item of todos) {
-				const match = existing.find((task) => !taken.has(task.id) && task.subject === item.content)
+				// A closed step never reopens within its turn; a later turn that repeats its words as an open step is a new step.
+				const match = existing.find(
+					(task) =>
+						!taken.has(task.id) &&
+						task.subject === item.content &&
+						(item.status === 'completed' ||
+							task.status !== 'completed' ||
+							task.turnId === scope.turnId),
+				)
 				if (!match) {
 					const task = await taskStore.create({
 						sessionId: scope.sessionId,
