@@ -1059,6 +1059,10 @@ Add `?connect=slow` to hold the first sample project in connecting for 3 s,
 `?connect=error` to fail it (Try again fails again) or `?connect=untrusted` to open
 it ready but not yet trusted, so each project state can be reviewed.
 
+### A new project opens at once
+
+**New project** creates the folder (`Documents/Namzu/New project`, numbered when taken) and registers its row before anything slow runs: the sidebar row and the project's home appear straight away, trusted (Desktop made the folder, so creating it is the consent) and connecting. `git init` (given up after 5 seconds, a failure is ignored) and the start of the project's engine run behind the row, in that order, and a connection event tells every window when the project is ready; the first conversation is then made and the screen moves onto it, unless you went elsewhere meanwhile. If the engine cannot start, the row shows the usual error with **Try again**, and the folder is left as it is.
+
 ### Opening a folder
 
 A project starts as not trusted and connecting; the CLI reports its real trust
@@ -1483,6 +1487,12 @@ because `desktop-conversations.json` rejects unknown keys, so a new key there wo
 older app refuse the file. A missing, damaged or hand-edited file never blocks startup: each
 bad entry reads as its default and the next change rewrites the file whole. The typed
 renderer API is `settings()`, `setSettings(patch)`, `desktopInfo()` and `openDataFolder(kind)`.
+
+### How a change is saved
+
+A switch, select or text setting shows the value you chose in the same frame; the save runs behind it. If the engine refuses it, the value goes back and the row says why; a setting that asks first (a confirmation) shows its question and keeps the saved value until you answer. Clicks on one setting while a save is running are collapsed: the last value wins, one write at a time. The reply to a save carries the open project's own layers, so the page does not read again. Main keeps the engine's list of settings after the page reads it and applies an ordinary setting without reading the whole list first; a setting that asks is always checked against the file as it is now.
+
+The engine stays the single writer of `config.yaml` (validation, comment-keeping edits, backups and the lock live there). On Windows it proves the settings folder private once per process, while the folder stays the same folder (device, file id, creation time), and proves each new file once the first time it saves into that folder; later saves start no helper process. A folder Windows refuses is still saved to, and still warned about when the file holds a key.
 
 ### Buttons and dialogs in Settings
 

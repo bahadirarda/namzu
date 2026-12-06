@@ -998,6 +998,15 @@ export function restrictToOwnerBounded(path: string, processTimeoutMs: number): 
 	restrictToOwnerWith(path, false, processTimeoutMs)
 }
 
+/**
+ * `restrictToOwnerBounded` for a folder the caller opens again and again (the settings folder): a
+ * folder this process already proved private, and that is still the same directory, is not proved
+ * again. Never used for a credential file or the folder that holds one.
+ */
+export function restrictToOwnerOnceBounded(path: string, processTimeoutMs: number): void {
+	restrictToOwnerWith(path, true, processTimeoutMs)
+}
+
 function restrictToOwnerWith(
 	path: string,
 	once: boolean,

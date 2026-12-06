@@ -1387,7 +1387,12 @@ export interface DesktopApi {
 	setSettings?(patch: Partial<DesktopSettings>, token?: string): Promise<SettingsChangeResult>
 	/** Settings the engine owns (limits, tools, sandbox, ...); the engine describes and validates them. */
 	configSettings?(projectId?: string): Promise<ConfigSettingsView>
-	setConfigSetting?(change: ConfigSettingChange, token?: string): Promise<ConfigSettingResult>
+	setConfigSetting?(
+		change: ConfigSettingChange,
+		token?: string,
+		/** The open project: the reply then carries that project's layers. */
+		projectId?: string,
+	): Promise<ConfigSettingResult>
 	/** The system folder picker; the chosen folder's path, or null when the person cancels. */
 	pickFolder?(): Promise<string | null>
 	/** Which of these folders exist (a folder, not a file), asked with absolute paths only. */

@@ -132,7 +132,7 @@ import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
 import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
-import { createNewProject, discardNewProject } from './new-project.js'
+import { createNewProject, discardNewProject, initNewProjectGit } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -2050,8 +2050,8 @@ function register(): void {
 		validate: (path, value) => operator.validateConfigSetting(path, value),
 	})
 	handle('configSettings', (projectId?: string) => configSettings.read(projectId))
-	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown) =>
-		configSettings.change(id, change, token),
+	handleWindow('setConfigSetting', ({ id }, change: unknown, token: unknown, projectId: unknown) =>
+		configSettings.change(id, change, token, projectId),
 	)
 	const userMcpServers = new UserMcpServers({
 		read: () => operator.userMcpServers(),
@@ -2830,14 +2830,27 @@ function register(): void {
 				await saveInstructions(project.path)
 				return nameNewProject(project)
 			}
-			const path = await createNewProject({ documents: documentsFolder(), name: form.name })
+			// The row comes back as soon as the folder exists and is registered. `git init` and the
+			// project's engine start behind it; an `updated` connection event says when it is ready.
+			const path = await createNewProject({
+				documents: documentsFolder(),
+				name: form.name,
+				deferGit: true,
+			})
 			let project: ProjectView
 			// Recorded before the project connects, so its view already says Namzu made the folder.
 			const origin = canonicalFolder(path)
 			try {
 				projectOrigins.add(origin)
-				project = await folderAccess.created(path)
+				const git = initNewProjectGit(path)
+				const opened = await operator.openCreatedProject(path, git)
+				project = opened.row
 				saveProjects()
+				void opened.ready.then(
+					() => saveProjects(),
+					// The row stays, in its error state with Try again; the folder is the person's now.
+					() => undefined,
+				)
 			} catch (failure) {
 				// The project never got registered (the host is away, say): do not leave its folder behind.
 				try {

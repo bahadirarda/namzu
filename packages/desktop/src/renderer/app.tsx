@@ -3834,11 +3834,37 @@ export function App({
 			return
 		}
 	}, [projects, folderAccess])
+	const landedConnecting = useRef<{ id: string; generation: number } | undefined>(undefined)
+	// A new project opens at once, while its engine starts; when it is ready its first conversation
+	// is made and the screen moves onto it, unless the person went somewhere else meanwhile.
+	useEffect(() => {
+		const landed = landedConnecting.current
+		if (!landed) return
+		const item = projects.find((candidate) => candidate.id === landed.id)
+		if (!item) {
+			landedConnecting.current = undefined
+			return
+		}
+		if (item.status === 'connecting') return
+		landedConnecting.current = undefined
+		if (item.status !== 'ready' || !item.trusted) return
+		// The navigation at landing: if the person went elsewhere meanwhile, nothing moves them back.
+		const generation = landed.generation
+		if (generation !== navigation.current) return
+		void (async () => {
+			const target = await createProjectDraft(item)
+			if (!target || generation !== navigation.current) return
+			carryPendingDraft(item.id, target)
+			setSessionId(target)
+		})().catch((failure) => showError(failure, 'open the new project'))
+	}, [projects, createProjectDraft, carryPendingDraft, showError])
 	// A project that was just added lands on its home with the composer focused; there is no
 	// step in between for a trusted one.
 	const landOnProject = useCallback(
 		async (item: ProjectView, generation: number) => {
 			updateProject(item)
+			// A project whose engine is still starting (a new one) gets its draft when it is ready.
+			if (item.status === 'connecting') landedConnecting.current = { id: item.id, generation }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
