@@ -58,10 +58,13 @@ import { readRunnerState } from './signin/reconcile.js'
 import { type ChildLike, type SpawnSpec, cleanEnv, spawnChild } from './spawn.js'
 import {
 	type AuditLine,
+	type ExtensionOrigin,
 	type ExtensionState,
 	ExtensionStore,
 	atomicWrite,
+	originsOf,
 	removeTree,
+	sameOrigin,
 } from './store.js'
 import { type Snapshot, Supervisor } from './supervisor.js'
 import type { Manifest } from './types.js'
@@ -148,6 +151,26 @@ export interface ExtensionView {
 	grants: string[]
 	/** Present when the extension declares the administrator lock: whether it is on, and why it exists. */
 	management?: ManagementView
+	/** Where it was added from; a plugin that carries it is named here. */
+	origins: ExtensionOrigin[]
+}
+
+/** What a package says about itself, read without writing anything: for the preview of a plugin that carries it. */
+export interface PackageInspection {
+	id: string
+	name: string
+	version: string
+	publisher: string
+	dev: boolean
+	keyId: string
+	/** What it asks for, in the words `namzu extension add` prints. */
+	asks: string[]
+	/** The added extension of this id, when there is one. */
+	installed?: {
+		version: string
+		/** `same`: the same package; `newer`: this one is newer; `older`; `conflict`: the same version with other contents. */
+		compared: 'same' | 'newer' | 'older' | 'conflict'
+	}
 }
 
 export interface ManagementView {
@@ -394,11 +417,51 @@ export class ExtensionHost {
 
 	// --- add and update ------------------------------------------------------------------------
 
-	add(source: Buffer, via: 'cli' | 'desktop' = 'cli'): AddResult {
-		// Nothing is written anywhere until the package has been opened and verified.
+	/**
+	 * Read a package the way `add` does (open, verify the signature against the trusted keys, the
+	 * Namzu range and the platform) and say what it is and how it compares with what is added, and
+	 * write nothing. A plugin that carries a package is shown this before it is installed.
+	 */
+	inspect(source: Buffer): PackageInspection {
 		const files = openPackage(source)
 		const verified = verifyPackage(files, this.keys())
 		const m = verified.manifest
+		this.checkFits(m)
+		const dataDir = this.store.dataDir(m.id)
+		const d = disclose(m, this.locale, dataDir)
+		const existing = this.store.readState(m.id)
+		let installed: PackageInspection['installed']
+		if (existing?.activeVersion) {
+			let compared: NonNullable<PackageInspection['installed']>['compared'] = 'conflict'
+			try {
+				const current = this.active(m.id)
+				const cmp = cmpVersion(m.version, current.manifest.version)
+				compared =
+					cmp > 0
+						? 'newer'
+						: cmp < 0
+							? 'older'
+							: sha256Hex(verified.manifestBytes) === sha256Hex(current.verified.manifestBytes)
+								? 'same'
+								: 'conflict'
+			} catch {
+				// An installed copy that cannot be read is replaced by a newer package only.
+			}
+			installed = { version: existing.activeVersion, compared }
+		}
+		return {
+			id: m.id,
+			name: d.name,
+			version: m.version,
+			publisher: m.publisher.name,
+			dev: verified.dev,
+			keyId: verified.keyId,
+			asks: d.permissions.map((p) => `${p.summary}${p.optional ? ' (optional)' : ''}`),
+			...(installed ? { installed } : {}),
+		}
+	}
+
+	private checkFits(m: Manifest): void {
 		if (!satisfiesRange(this.o.hostVersion, m.engines.namzu))
 			throw new ExtensionError(
 				'engine',
@@ -411,6 +474,48 @@ export class ExtensionHost {
 				'platforms',
 				`This extension has no build for ${this.platformKey} (it has ${m.platforms.join(', ')}).`,
 			)
+	}
+
+	/** Record that a plugin carries an extension that is already added. */
+	private noteOrigin(id: string, origin: ExtensionOrigin): void {
+		const st = this.store.readState(id)
+		if (!st) return
+		const origins = originsOf(st)
+		if (origins.some((o) => sameOrigin(o, origin))) return
+		this.store.writeState({ ...st, origins: [...origins, origin] })
+	}
+
+	/**
+	 * A plugin no longer carries this extension: forget that origin. `last` when nothing else added
+	 * it (the caller then removes it), `kept` when a file or another plugin still did.
+	 */
+	dropOrigin(id: string, plugin: string): 'last' | 'kept' | 'absent' {
+		const st = this.store.readState(id)
+		if (!st) return 'absent'
+		const origins = originsOf(st)
+		const rest = origins.filter((o) => !(o.kind === 'plugin' && o.plugin === plugin))
+		if (rest.length === origins.length) return 'kept'
+		if (rest.length === 0) return 'last'
+		this.store.writeState({ ...st, origins: rest })
+		return 'kept'
+	}
+
+	add(
+		source: Buffer,
+		via: 'cli' | 'desktop' = 'cli',
+		origin: ExtensionOrigin = { kind: 'file' },
+	): AddResult {
+		const result = this.addFrom(source, via, origin)
+		this.noteOrigin(result.view.id, origin)
+		return { ...result, view: this.view(result.view.id) }
+	}
+
+	private addFrom(source: Buffer, via: 'cli' | 'desktop', origin: ExtensionOrigin): AddResult {
+		// Nothing is written anywhere until the package has been opened and verified.
+		const files = openPackage(source)
+		const verified = verifyPackage(files, this.keys())
+		const m = verified.manifest
+		this.checkFits(m)
 		const id = m.id
 		this.store.ensureRoot()
 		const existing = this.store.readState(id)
@@ -428,6 +533,7 @@ export class ExtensionHost {
 				lastSeenAt: this.now(),
 				dev: verified.dev,
 				keyId: verified.keyId,
+				...(origin.kind === 'plugin' ? { origins: [origin] } : {}),
 			})
 			this.store.audit(id, 'added', m.version, verified.dev ? 'dev key' : undefined)
 			// A record kept after an earlier remove still covers the same scope: no second question.
@@ -784,6 +890,7 @@ export class ExtensionHost {
 			running: snap?.state === 'collecting' || snap?.state === 'degraded',
 			...(why ? { why } : {}),
 			grants: Object.keys(record?.grants ?? {}),
+			origins: originsOf(st),
 			...(m.management
 				? {
 						management: {
@@ -912,6 +1019,7 @@ export class ExtensionHost {
 						running: false,
 						why: e instanceof ExtensionError ? `${e.code}: ${e.message}` : (e as Error).message,
 						grants: [],
+						origins: originsOf(st),
 					})
 			}
 		}

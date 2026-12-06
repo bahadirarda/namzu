@@ -28,6 +28,11 @@ import { dirname, join } from 'node:path'
 import { temporaryNameFor } from '../../temp-name.js'
 import { unreadableStateFile, withStateFileLock } from '../state/state-file.js'
 import {
+	type BundledAddOutcome,
+	type ExtensionSink,
+	addBundledExtensions,
+} from './bundled-extensions.js'
+import {
 	type RecordLayer,
 	readRecordLayer,
 	recordLayerPath,
@@ -137,11 +142,22 @@ export interface InstallWhere extends WriteOptions {
 	/** The folder a project or local install is for (a real path). */
 	readonly cwd: string
 	readonly consent: { readonly by: string; readonly nonInteractive: boolean }
+	/** The extension host, asked for only when the plugin carries an extension. */
+	readonly extensions?: () => ExtensionSink
 }
 
 export type InstallOutcome =
-	| { readonly outcome: 'installed'; readonly installPath: string }
-	| { readonly outcome: 'already-installed'; readonly installPath: string }
+	| {
+			readonly outcome: 'installed'
+			readonly installPath: string
+			/** What became of each extension the plugin carries; absent when it carries none. */
+			readonly extensions?: readonly BundledAddOutcome[]
+	  }
+	| {
+			readonly outcome: 'already-installed'
+			readonly installPath: string
+			readonly extensions?: readonly BundledAddOutcome[]
+	  }
 
 function manifestFile(plan: InstallPlan, where: InstallWhere): Record<string, unknown> {
 	return {
@@ -153,6 +169,15 @@ function manifestFile(plan: InstallPlan, where: InstallWhere): Record<string, un
 		surface: plan.surface,
 		surfaceSha256: plan.digest,
 		manifestSha256: manifestDigest(plan.manifest),
+		...(plan.extensions.some((item) => item.status === 'ok')
+			? {
+					bundledExtensions: plan.extensions.flatMap((item) =>
+						item.status === 'ok' && item.id !== undefined && item.version !== undefined
+							? [{ id: item.id, version: item.version, sha256: item.sha256 }]
+							: [],
+					),
+				}
+			: {}),
 		consent: {
 			at: where.now.toISOString(),
 			scope: where.scope,
@@ -171,6 +196,19 @@ const SAME_VERSION_OTHER_CONTENTS =
  * in a way that is cleaned up).
  */
 export function commitInstall(plan: InstallPlan, where: InstallWhere): InstallOutcome {
+	const outcome = commitPlugin(plan, where)
+	if (plan.extensions.length === 0) return outcome
+	// The plugin is installed now; its extension is added after, off, and a failure leaves the plugin as it is.
+	const added = addBundledExtensions(
+		outcome.installPath,
+		plan.extensions,
+		plan.id,
+		plan.extensions.some((item) => item.status === 'ok') ? where.extensions?.() : undefined,
+	)
+	return { ...outcome, extensions: added }
+}
+
+function commitPlugin(plan: InstallPlan, where: InstallWhere): InstallOutcome {
 	const { home } = where
 	const dest = cacheFolderOf(home, plan)
 	const projectPath = where.scope === 'user' ? undefined : where.cwd
@@ -256,6 +294,7 @@ export interface UpdateOutcome {
 	readonly outcome: 'updated' | 'up-to-date'
 	readonly from?: string
 	readonly to: string
+	readonly extensions?: readonly BundledAddOutcome[]
 }
 
 /**
@@ -264,6 +303,25 @@ export interface UpdateOutcome {
  * files until `namzu plugin prune` takes it a day later.
  */
 export function commitUpdate(
+	plan: InstallPlan,
+	where: WriteOptions & {
+		consent: { by: string; nonInteractive: boolean }
+		extensions?: () => ExtensionSink
+	},
+): UpdateOutcome {
+	const outcome = commitUpdatedPlugin(plan, where)
+	if (outcome.outcome !== 'updated' || plan.extensions.length === 0) return outcome
+	// The same path as an install: an extension of the same id updates through the existing staged logic.
+	const added = addBundledExtensions(
+		cacheFolderOf(where.home, plan),
+		plan.extensions,
+		plan.id,
+		plan.extensions.some((item) => item.status === 'ok') ? where.extensions?.() : undefined,
+	)
+	return { ...outcome, extensions: added }
+}
+
+function commitUpdatedPlugin(
 	plan: InstallPlan,
 	where: WriteOptions & { consent: { by: string; nonInteractive: boolean } },
 ): UpdateOutcome {
@@ -352,6 +410,8 @@ export interface RemoveOutcome {
 	readonly dataDeleted: boolean
 	/** Records of the id that remain at other scopes. */
 	readonly remaining: number
+	/** The extensions the plugin carried, when this removed its last record; the caller lets go of them. */
+	readonly bundledExtensions?: readonly string[]
 }
 
 /**
@@ -439,6 +499,8 @@ export function removeInstall(
 				}
 			}
 		}
+		const carried =
+			left.length === 0 && prior.state === 'ok' ? (prior.manifest.bundledExtensions ?? []) : []
 		return {
 			removedRecord: true,
 			folderRemoved,
@@ -446,6 +508,7 @@ export function removeInstall(
 			dataKept,
 			dataDeleted,
 			remaining: left.length,
+			...(carried.length > 0 ? { bundledExtensions: carried.map((item) => item.id) } : {}),
 		}
 	})
 }

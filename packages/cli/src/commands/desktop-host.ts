@@ -34,6 +34,7 @@ import {
 	removeUserMcpServer,
 	saveUserMcpServer,
 } from '../integrations/mcp/user-config.js'
+import { sinkOf } from '../integrations/plugins/bundled-extensions.js'
 import {
 	archiveAfterMs,
 	archiveIdleConversations,
@@ -128,6 +129,7 @@ import {
 	createProjectCommit,
 } from './desktop-commit.js'
 import { readContextRequest } from './desktop-context.js'
+import { sharedExtensionHost } from './desktop-extensions.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-host-header.js'
@@ -1057,6 +1059,16 @@ export function createDesktopHostExtensions(
 			if (!plan.ok) throw new Error(plan.error)
 			return plan.apply().replace(/^Plugins is now/, 'Plugin loading is now')
 		},
+		extensions: () => sinkOf(sharedExtensionHost('desktop')),
+		extensionViews: () =>
+			sharedExtensionHost('desktop')
+				.list()
+				.map((view) => ({
+					id: view.id,
+					name: view.name,
+					version: view.version,
+					state: view.state,
+				})),
 	})
 	const skillActions = createDesktopSkillActions({
 		cwd,

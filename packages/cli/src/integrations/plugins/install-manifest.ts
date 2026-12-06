@@ -37,6 +37,12 @@ export interface InstallManifest {
 	 */
 	readonly manifestSha256?: string
 	readonly consent?: Readonly<Record<string, unknown>>
+	/** The extensions the plugin carried when it was installed; absent in an install made before, and for a plugin that carries none. */
+	readonly bundledExtensions?: readonly {
+		readonly id: string
+		readonly version: string
+		readonly sha256: string
+	}[]
 }
 
 export function installManifestPath(home: string, id: string): string {
@@ -122,6 +128,18 @@ export function readInstallManifest(home: string, id: string): InstallManifestRe
 			...(typeof raw.manifestSha256 === 'string' ? { manifestSha256: raw.manifestSha256 } : {}),
 			...(isRecord(raw.installedFrom) ? { installedFrom: raw.installedFrom } : {}),
 			...(isRecord(raw.consent) ? { consent: raw.consent } : {}),
+			...(Array.isArray(raw.bundledExtensions)
+				? {
+						bundledExtensions: raw.bundledExtensions.flatMap((item: unknown) =>
+							isRecord(item) &&
+							typeof item.id === 'string' &&
+							typeof item.version === 'string' &&
+							typeof item.sha256 === 'string'
+								? [{ id: item.id, version: item.version, sha256: item.sha256 }]
+								: [],
+						),
+					}
+				: {}),
 		},
 	}
 }

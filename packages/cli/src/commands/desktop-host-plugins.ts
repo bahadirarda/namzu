@@ -20,6 +20,10 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 
 import {
+	type ExtensionSink,
+	releaseBundledExtensions,
+} from '../integrations/plugins/bundled-extensions.js'
+import {
 	type RecordLayer,
 	readRecordLayer,
 	recordLayerPath,
@@ -150,6 +154,15 @@ export interface PluginActionDeps {
 	readonly allowedMarketplaces?: () => readonly PolicyEntry[] | undefined
 	/** How downloads are made. Tests replace parts of it; the app never sets it. */
 	readonly fetch?: FetchOptions
+	/** The extension host, asked for only when a plugin carries an extension or one is removed. */
+	readonly extensions?: () => ExtensionSink
+	/** The added extensions as the list draws them, for the plugins that carry one. */
+	readonly extensionViews?: () => readonly {
+		id: string
+		name: string
+		version: string
+		state: string
+	}[]
 }
 
 interface Held {
@@ -582,6 +595,7 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				home,
 				cwd: effectiveCwd(),
 				fetch: fetchOf(context),
+				...(deps.extensions ? { extensions: deps.extensions } : {}),
 			})
 		} catch (error) {
 			rethrow(error)
@@ -1018,7 +1032,17 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 							},
 							{ home, now: new Date(now()), deleteData: false },
 						)
-						if (result.removedRecord) removedPlugins.push(`${id} (${record.scope})`)
+						if (result.removedRecord) {
+							removedPlugins.push(`${id} (${record.scope})`)
+							// Letting go of the extensions it carried is best effort here: what an extension
+							// collected is kept, and one that is still wanted elsewhere stays.
+							void releaseBundledExtensions(
+								result.bundledExtensions ?? [],
+								id,
+								deps.extensions?.(),
+								{ deleteData: false },
+							).catch(() => undefined)
+						}
 					}
 					knownUpdates.delete(id)
 				}
@@ -1195,6 +1219,7 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 					surface: surfaceView(plan.surface),
 					findings: findingsView(plan),
 					warnings: plan.warnings.slice(0, FINDINGS_MAX).map(line),
+					extensions: extensionsView(plan),
 					preview: renderInstallPreview(plan, { scopeLine: scopeSentence(scope) }).slice(0, 20_000),
 					...(have !== undefined ? { installed: { version: have.version ?? null } } : {}),
 					loadingOn: deps.loadingOn(),
@@ -1280,6 +1305,7 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 						scope,
 						cwd: projectCwd(),
 						consent: { by: 'desktop', nonInteractive: false },
+						...(deps.extensions ? { extensions: deps.extensions } : {}),
 					})
 				} finally {
 					// Left in place after a failed move, the copy is still there for `prune`; after a
@@ -1308,6 +1334,15 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 					id,
 					outcome: outcome.outcome,
 					loading,
+					...(outcome.extensions
+						? {
+								extensions: outcome.extensions.map((item) => ({
+									...item,
+									id: line(item.id),
+									...(item.reason ? { reason: line(item.reason) } : {}),
+								})),
+							}
+						: {}),
 					message:
 						outcome.outcome === 'already-installed'
 							? `${id} ${entry.plan.version} is already installed (scope: ${scope}); nothing changed.`
@@ -1477,9 +1512,19 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 					home,
 					now: new Date(now()),
 					consent: { by: 'desktop', nonInteractive: false },
+					...(deps.extensions ? { extensions: deps.extensions } : {}),
 				})
 				knownUpdates.delete(id)
 				return {
+					...(result.extensions
+						? {
+								extensions: result.extensions.map((item) => ({
+									...item,
+									id: line(item.id),
+									...(item.reason ? { reason: line(item.reason) } : {}),
+								})),
+							}
+						: {}),
 					outcome: result.outcome,
 					id,
 					from: result.from ?? null,
@@ -1500,7 +1545,7 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 			guard()
 			const record = exactKeys(
 				params,
-				['id', 'scope', 'deleteData', 'confirm'],
+				['id', 'scope', 'deleteData', 'deleteExtensionData', 'confirm'],
 				['id', 'scope', 'confirm'],
 				'plugin uninstall',
 			)
@@ -1508,6 +1553,8 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 			const scope = scopeOf(record)
 			if (record.confirm !== true) throw new Error('Confirm the removal first.')
 			const deleteData = flag(record, 'deleteData') === true
+			// What an extension collected is deleted only when asked for by name; a plugin's own data choice does not decide it.
+			const deleteExtensionData = flag(record, 'deleteExtensionData') === true
 			guard(scope)
 			const chosen = recordsOf(id, scope)
 			if (chosen === undefined) throw new Error(`${id} is not installed at scope ${scope} here.`)
@@ -1522,14 +1569,28 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				)
 				if (!result.removedRecord) throw new Error(`${id} is not installed at scope ${scope}.`)
 				if (result.remaining === 0) knownUpdates.delete(id)
-				return {
+				const done = (released: readonly { id: string; status: string; reason?: string }[]) => ({
+					...(released.length > 0
+						? {
+								extensions: released.map((item) => ({
+									...item,
+									id: line(item.id),
+									...(item.reason ? { reason: line(item.reason) } : {}),
+								})),
+							}
+						: {}),
 					outcome: 'uninstalled' as const,
 					id,
 					scope,
 					dataKept: result.dataKept,
 					dataDeleted: result.dataDeleted,
 					remaining: result.remaining,
-				}
+				})
+				// A plugin that carried no extension answers at once, as it always did.
+				if ((result.bundledExtensions ?? []).length === 0) return done([])
+				return releaseBundledExtensions(result.bundledExtensions ?? [], id, deps.extensions?.(), {
+					deleteData: deleteExtensionData,
+				}).then(done)
 			} catch (error) {
 				rethrow(error)
 			}
@@ -1545,10 +1606,25 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 		},
 	}
 
+	/** The extension a plugin carries, as the page draws them: what is checked, what it asks for, and why one is refused. */
+	const extensionsView = (plan: InstallPlan) =>
+		plan.extensions.slice(0, 8).map((item) => ({
+			file: line(item.file),
+			...(item.id !== undefined ? { id: line(item.id) } : {}),
+			...(item.name !== undefined ? { name: line(item.name) } : {}),
+			...(item.version !== undefined ? { version: line(item.version) } : {}),
+			...(item.publisher !== undefined ? { publisher: line(item.publisher) } : {}),
+			dev: item.dev === true,
+			status: item.status,
+			...(item.reason !== undefined ? { reason: line(item.reason) } : {}),
+			asks: item.asks.slice(0, 20).map(line),
+		}))
+
 	/** What `namzu/plugins/list` adds to each row: its id, where it came from, and what it is. */
 	const enrichList = <T extends { plugins: readonly { name: string }[] }>(view: T): T => {
 		const read = readInstalledPlugins(home)
 		if (read.state === 'unreadable') return view
+		const states = new Map((deps.extensionViews?.() ?? []).map((item) => [item.id, item]))
 		const byName = new Map<string, { id: string; records: readonly InstallRecord[] }>()
 		for (const [id, records] of read.plugins) byName.set(splitPluginId(id).name, { id, records })
 		return {
@@ -1560,8 +1636,26 @@ export function createDesktopPluginActions(deps: PluginActionDeps) {
 				const counts: Record<string, number> = {}
 				for (const finding of first?.findings ?? [])
 					counts[finding.level] = (counts[finding.level] ?? 0) + 1
+				const carriedIds = readInstallManifest(home, found.id)
+				const carried =
+					carriedIds.state === 'ok'
+						? (carriedIds.manifest.bundledExtensions ?? []).flatMap((item) => {
+								const view = states.get(item.id)
+								return view
+									? [
+											{
+												id: view.id,
+												name: line(view.name),
+												version: line(view.version),
+												state: view.state,
+											},
+										]
+									: []
+							})
+						: []
 				return {
 					...plugin,
+					...(carried.length > 0 ? { extensions: carried } : {}),
 					id: found.id,
 					marketplace: splitPluginId(found.id).marketplace,
 					...(first?.layout ? { layout: first.layout } : {}),
