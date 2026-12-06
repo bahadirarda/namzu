@@ -12,10 +12,14 @@ export {
 	ComputerUseStoppedError,
 } from './errors.js'
 export type { SubprocessComputerUseHostForegroundOptions } from './SubprocessComputerUseHost.js'
-export { DEFAULT_TIMING as FOREGROUND_DEFAULT_TIMING } from './foreground/index.js'
+export {
+	DEFAULT_TIMING as FOREGROUND_DEFAULT_TIMING,
+	FOREGROUND_NEVER_TEXT,
+} from './foreground/index.js'
 export type {
 	ForegroundAnswer,
 	ForegroundApprover,
+	ForegroundPolicy,
 	ForegroundSubject,
 	LadderTiming,
 } from './foreground/index.js'

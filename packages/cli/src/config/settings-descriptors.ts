@@ -2404,6 +2404,47 @@ const DECLARED: readonly SettingDescriptor[] = [
 		},
 	),
 	d(
+		'computerUse.foreground',
+		'tools',
+		'Use my keyboard and mouse',
+		'What Namzu does when a step can only be done with your real keyboard or mouse.',
+		pick(
+			[
+				'ask',
+				'Ask me',
+				'Namzu waits until you stop typing, then asks you once if you keep going. It puts your window and pointer back afterwards.',
+			],
+			[
+				'never',
+				'Never',
+				'Namzu does not take your keyboard or mouse. A step that needs them is not sent and nothing moves; Namzu tells you what it could not do.',
+			],
+			[
+				'allow',
+				'Whenever you are still',
+				'Namzu uses your keyboard and mouse as soon as you have been still for a moment, without asking.',
+			],
+		),
+		{
+			group: 'computer-use',
+			keywords: [
+				'keyboard',
+				'mouse',
+				'take over',
+				'foreground',
+				'real input',
+				'steal focus',
+				'computer use',
+			],
+			default: 'ask',
+			requires: {
+				path: 'computerUse.enabled',
+				is: 'true',
+				note: 'Computer use is off, so this does nothing yet.',
+			},
+		},
+	),
+	d(
 		'computerUse.deniedApps',
 		'tools',
 		'Denied apps',

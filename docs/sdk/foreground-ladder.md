@@ -303,6 +303,16 @@ its whole length (`exec`, a scheduled run, `drain`) answers `{ kind: 'refused', 
 stops at once with a `declined` block carrying that reason, and does not park. Text inside the
 target application never answers the question.
 
+## The setting: never, ask, allow
+
+`ForegroundLadderOptions.policy` (a function read at every burst; `SubprocessComputerUseHost`'s
+`foreground.policy` feeds it) is `computerUse.foreground`. `ask` is everything above. `never` returns a
+`refused_by_setting` block as the first step of a burst, before the helper starts, the lease is taken or
+anything is raised, with the fixed text `FOREGROUND_NEVER_TEXT`; nothing is sent and a retry is safe. `allow`
+waits for the same still moment but does not ask the question. The host also refuses, under `never`, a display
+action that is real input and `focusWindow`, and on Linux (real input only) every window action. See
+[Computer use settings](../cli/computer-use-settings.md#your-keyboard-and-mouse).
+
 ## Escape and the end of the turn
 
 A real Escape press during a burst stops the turn. The stop is enforced in the

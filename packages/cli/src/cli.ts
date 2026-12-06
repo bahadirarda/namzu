@@ -1461,6 +1461,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					readBrowserWindows: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.browserWindows ??
 						'ask',
+					readForegroundPolicy: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.foreground ?? 'ask',
 					...(resolvedCtx.config.progressNudge
 						? { progressNudge: resolvedCtx.config.progressNudge }
 						: {}),

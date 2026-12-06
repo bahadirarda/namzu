@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { CuaDriverAdapter } from '../adapters/cua-driver/adapter.js'
+import { FOREGROUND_NEVER_TEXT } from '../foreground/types.js'
 import {
 	type FakeServerScript,
 	type ToolCall,
@@ -182,6 +183,38 @@ describe('foreground fallback for window input', () => {
 		})
 		expect(result?.detail).toMatch(/higher rights/)
 		expect(calls().filter((call) => call.name === 'click')).toHaveLength(1)
+		expect(monitor.calls).toEqual([])
+		await adapter.dispose()
+	})
+
+	it('under never, a background refusal is not retried on the screen: one driver call, nothing raised, the setting named', async () => {
+		const { adapter, calls, monitor, fs } = driver(
+			() => refusal('background_unavailable', 'needs real focus'),
+			{ policy: () => 'never' },
+		)
+		const shot = await adapter.captureWindow('0x111')
+		const result = await adapter.executeWindow(shot.captureId, CLICK)
+		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(result?.detail).toContain(FOREGROUND_NEVER_TEXT)
+		expect(calls().filter((call) => call.name === 'click')).toHaveLength(1)
+		expect(monitor.calls).toEqual([])
+		expect(fs.files.size).toBe(0)
+		await adapter.dispose()
+	})
+
+	it('under never, a model-requested foreground typing is refused before the driver is called', async () => {
+		const { adapter, calls, monitor } = driver(() => toolResult({ effect: 'unverifiable' }), {
+			policy: () => 'never',
+		})
+		const shot = await adapter.captureWindow('0x111')
+		const result = await adapter.executeWindow(shot.captureId, {
+			type: 'type_text',
+			text: 'hi',
+			delivery_mode: 'foreground',
+		})
+		expect(result).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(result?.detail).toContain(FOREGROUND_NEVER_TEXT)
+		expect(calls().filter((call) => call.name === 'type_text')).toHaveLength(0)
 		expect(monitor.calls).toEqual([])
 		await adapter.dispose()
 	})

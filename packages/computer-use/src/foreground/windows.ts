@@ -10,7 +10,7 @@ import {
 import { resolveNativeHelper } from '../native/env.js'
 import { NativeForegroundMonitor } from '../native/foreground-monitor.js'
 import { ForegroundLadder, type LadderTiming } from './ladder.js'
-import type { ForegroundApprover } from './types.js'
+import type { ForegroundApprover, ForegroundPolicy } from './types.js'
 import { WindowsInputMonitor } from './windows-monitor.js'
 
 /** Variable names never handed to a helper process. */
@@ -23,6 +23,8 @@ export interface WindowsLadderOptions {
 	readonly approve?: ForegroundApprover
 	readonly session?: string
 	readonly timing?: Partial<LadderTiming>
+	/** `computerUse.foreground`, read at every burst. */
+	readonly policy?: () => ForegroundPolicy
 	/** The native helper (`namzu-native.exe`); default `NAMZU_NATIVE_HELPER`. Named, the monitor is the helper and no PowerShell runs. */
 	readonly helper?: string
 }
@@ -83,5 +85,6 @@ export function createWindowsForegroundLadder(
 		...(options.approve ? { approve: options.approve } : {}),
 		...(options.session ? { session: options.session } : {}),
 		...(options.timing ? { timing: options.timing } : {}),
+		...(options.policy ? { policy: options.policy } : {}),
 	})
 }

@@ -165,6 +165,60 @@ describe('computerUse.browserWindows', () => {
 	})
 })
 
+describe('computerUse.foreground', () => {
+	it('is absent unless a file says it, and reads ask, never and allow', () => {
+		expect(
+			load(layout({ user: { computerUse: { enabled: true } } })).computerUse,
+		).not.toHaveProperty('foreground')
+		for (const value of ['ask', 'never', 'allow'] as const)
+			expect(
+				load(layout({ user: { computerUse: { foreground: value } } })).computerUse?.foreground,
+			).toBe(value)
+	})
+
+	it('refuses any other value', () => {
+		expect(() => load(layout({ user: { computerUse: { foreground: 'sometimes' } } }))).toThrow(
+			/ask, never or allow/,
+		)
+	})
+
+	it('cannot be loosened by a project file, only tightened', () => {
+		expect(
+			load(
+				layout({
+					user: { computerUse: { foreground: 'never' } },
+					project: { computerUse: { foreground: 'allow' } },
+				}),
+			).computerUse?.foreground,
+		).toBe('never')
+		expect(
+			load(layout({ project: { computerUse: { foreground: 'allow' } } })).computerUse?.foreground,
+		).toBeUndefined()
+		expect(
+			load(
+				layout({
+					user: { computerUse: { foreground: 'allow' } },
+					project: { computerUse: { foreground: 'never' } },
+				}),
+			).computerUse?.foreground,
+		).toBe('never')
+		expect(
+			load(layout({ project: { computerUse: { foreground: 'never' } } })).computerUse?.foreground,
+		).toBe('never')
+	})
+
+	it('lets the administrator set it over the user value, either way', () => {
+		expect(
+			load(
+				layout({
+					user: { computerUse: { foreground: 'allow' } },
+					managed: { computerUse: { foreground: 'never' } },
+				}),
+			).computerUse?.foreground,
+		).toBe('never')
+	})
+})
+
 it('loads a boolean timing display preference through the config layers', () => {
 	expect(load(layout({ user: { computerUse: { timings: false } } })).computerUse?.timings).toBe(
 		false,

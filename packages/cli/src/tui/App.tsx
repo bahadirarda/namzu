@@ -7807,6 +7807,9 @@ function AppBody({
 										...(activeCtx.readBrowserWindows
 											? { browserWindows: activeCtx.readBrowserWindows() }
 											: {}),
+										...(activeCtx.readForegroundPolicy
+											? { foreground: activeCtx.readForegroundPolicy() }
+											: {}),
 									},
 									...(activeCtx.readImageGenerationEnabled
 										? {

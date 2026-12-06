@@ -264,6 +264,20 @@ export type ForegroundBlockCode =
 	| 'secure_desktop'
 	| 'uac_prompt'
 	| 'elevated_target'
+	| 'refused_by_setting'
+
+/**
+ * `computerUse.foreground`: what happens when an action can only be delivered
+ * with the person's real keyboard or mouse. `ask` (the default) is the ladder
+ * as it is: wait for a still moment, ask once if they stay busy. `never`
+ * refuses before anything is raised, leased or sent. `allow` takes the still
+ * moment without asking.
+ */
+export type ForegroundPolicy = 'ask' | 'never' | 'allow'
+
+/** What the model reads when `never` refuses an action. Fixed on purpose; no step of it varies. */
+export const FOREGROUND_NEVER_TEXT =
+	'Not sent: the setting "Use my keyboard and mouse" is on Never, and this step needs the real keyboard or mouse. Nothing moved. Use a control by ref (ui_act) or a background action if the window offers one; otherwise tell the person in one sentence that it needs their keyboard, and that they can do the step themselves or change that setting to Ask me.'
 
 export interface ForegroundBlock {
 	readonly code: ForegroundBlockCode
