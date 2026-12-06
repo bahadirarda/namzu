@@ -31,6 +31,9 @@ session's scratch folder (the path is `$NAMZU_SCRATCH`; the `write` tool needs i
 spelled out, so print it once with `echo "$NAMZU_SCRATCH"`) and run it with
 `python /scratch/make.py`. Keep scripts out of the project; the Office file
 itself goes in the project folder.
+Paths with spaces or Turkish letters work as they are: keep them in quotes on
+the command line and in the script (a raw string or `pathlib.Path`), and do not
+rewrite the folder the person named.
 
 If `import openpyxl` fails, the document runtime is missing: say so in one
 plain sentence (Desktop: it comes with the app, so reinstalling Namzu restores
@@ -59,12 +62,14 @@ Spreadsheet rules:
    shows empty cells. Make the numbers visible: write the formula with
    `xlsxwriter` and pass the computed value as its `value` argument
    (`ws.write_formula("B10", "=SUM(B2:B9)", fmt, 123.4)`), or recalculate the
-   file when the machine has a spreadsheet engine. Compute that value in Python
-   from the same data so the two agree. Then read the file back with
+   file. Compute that value in Python from the same data so the two agree. A
+   file you edited with openpyxl has formulas without values until it is opened
+   in Excel: say so. Then read the file back with
    `openpyxl.load_workbook(path, data_only=True)` and check the cells hold
    numbers.
 3. **No formula errors.** Read back and scan every cell for `#DIV/0!`, `#REF!`,
-   `#NAME?`, `#VALUE!`, `#N/A`. Quote sheet names that contain spaces
+   `#NAME?`, `#VALUE!`, `#N/A`, and read the formulas back too (without
+   `data_only`): a stored value cannot show a wrong reference. Quote sheet names that contain spaces
    (`='Sales Data'!B2`). Use functions old Excel has (`SUMIFS`, `INDEX`,
    `MATCH`, `IFERROR`); `TEXTJOIN`, `CONCAT`, `IFS`, `SWITCH` need the `_xlfn.`
    prefix; leave out `XLOOKUP`, `FILTER`, `SORT`, `UNIQUE`, `LET`.
@@ -192,5 +197,6 @@ Update the date line only if the person asks.
 - Replace an existing file the person did not ask to change.
 - Claim a PDF, Word, slide or spreadsheet file exists when you wrote Markdown or CSV,
   or when you did not open the finished file again to check it.
-- Tell the person to download or convert anything: the file is already in
-  their folder; say its full path and that it opens in Word, Excel or PowerPoint.
+- Tell the person to download, convert or install anything (the one line about
+  a missing document runtime is the exception): the file is already in their
+  folder; say its full path and that it opens in Word, Excel or PowerPoint.

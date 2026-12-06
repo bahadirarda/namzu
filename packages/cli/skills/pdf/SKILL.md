@@ -54,7 +54,7 @@ scratch, so paths in the person's folder stay as given.
   first: `pdfmetrics.registerFont(TTFont("Body", path))` using `Vera.ttf` from
   reportlab's own `fonts` folder
   (`os.path.join(os.path.dirname(reportlab.__file__), "fonts", "Vera.ttf")`),
-  and use that name in every style. After writing, extract the text and check
+  and use that name in every style; for bold or italic also register `VeraBd.ttf`, `VeraIt.ttf`, `VeraBI.ttf` and `registerFontFamily`, or `<b>` falls back to a font without the letters. After writing, extract the text and check
   the accented letters are there. For scripts that font lacks (Arabic, CJK),
   say plainly the PDF cannot show them and offer Markdown. A table with long
   cells needs `Paragraph` cells so text wraps.
