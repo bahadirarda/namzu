@@ -458,7 +458,13 @@ const FACTS_FRAMING =
  * offered and while it is not, so a flip never changes the prompt.
  */
 export const COMPUTER_USE_OFFER_FACT =
-	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls. When no computer_use tool is in your tool list it is off, or it is on and could not start (a reason is given to you when that is so). You never turn it on yourself. If you need it and you have request_computer_use, call it: the person sees one question and only their yes turns it on, and computer_use appears from their next message. Without that tool, say in one line that you need it and that they turn it on with /config computerUse.enabled on (or Settings, Tools).'
+	'Computer use (seeing the screen, the mouse and the keyboard) is a switch the person controls. It is on when a computer_use tool is in your tool list or named under deferred_tools: a deferred one has no schema yet, so load it with search_tools by exact name, then call it, and never tell the person it is off or to turn it on. Look there before you say anything about it. It is off only when computer_use is in neither place (when it is on but could not start, a reason is given to you). You never turn it on yourself. If it is off and you need it and you have request_computer_use, call it: the person sees one question and only their yes turns it on, and computer_use appears from their next message. Without that tool, say in one line that you need it and that they turn it on in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal).'
+
+/** The same line for the desktop application: its person has no /config, so the advice names Settings only. */
+export const COMPUTER_USE_OFFER_FACT_DESKTOP = COMPUTER_USE_OFFER_FACT.replace(
+	'in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal)',
+	'in Settings, Tools',
+)
 
 /** Said to a run that ends with its turn: no event can start another one. */
 export const MONITOR_OFF_FACT =
@@ -539,10 +545,12 @@ export function composeEnvironmentPrompt(
 		else if (facts.singleShot) lines.push(SINGLE_SHOT_WAIT_FACT)
 	}
 	const computerUseOffer = facts.computerUseOffer && facts.tools?.length !== 0
-	if (computerUseOffer) lines.push(COMPUTER_USE_OFFER_FACT)
+	const desktopHost = facts.host === 'desktop'
+	if (computerUseOffer)
+		lines.push(desktopHost ? COMPUTER_USE_OFFER_FACT_DESKTOP : COMPUTER_USE_OFFER_FACT)
 	if (computerUseOffer && facts.computerUseFailure)
 		lines.push(
-			`Computer use is on, but it could not start: ${facts.computerUseFailure} Tell the person; it is tried again after they turn it off and on in /config.`,
+			`Computer use is switched on, so it is not off, but it could not start: ${facts.computerUseFailure} Tell the person that, not that it is off; it is tried again after they turn it off and on in ${desktopHost ? 'Settings, Tools' : '/config'}.`,
 		)
 	return `## Environment\n\n${lines.join('\n')}`
 }

@@ -7049,6 +7049,7 @@ export async function createAgentSession(
 				...scratchpadFact(paths, entry.sessionId),
 				boundary: boundaryFor(false),
 				...(wsl ? { wsl } : {}),
+				...(options.desktop ? { host: 'desktop' as const } : {}),
 				...skillEnvironmentFacts(skillOffered),
 				monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
 				singleShot:
