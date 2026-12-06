@@ -385,6 +385,21 @@ const WSLC_SETUP_REASONS: Record<string, string | undefined> = {
 }
 
 /** Arbitrary errors can contain prompts, headers and paths. Only fixed reasons survive. */
+/**
+ * Where an error came from, for a log line that never carries a message: up to four frames as
+ * `function file:line`, with the folder part of the file dropped (it can hold a person's name).
+ */
+export function errorWhere(error: unknown): string | undefined {
+	if (!(error instanceof Error) || typeof error.stack !== 'string') return undefined
+	const frames: string[] = []
+	for (const line of error.stack.split('\n').slice(1)) {
+		const match = /^\s*at (?:(.+?) \()?(?:.*[\\/])?([\w.-]+:\d+):\d+\)?\s*$/.exec(line)
+		if (match?.[2]) frames.push(`${match[1] ?? '-'} ${match[2]}`.replace(/[^\w .:<>$-]/g, '?'))
+		if (frames.length === 4) break
+	}
+	return frames.length > 0 ? frames.join(' < ') : undefined
+}
+
 export function desktopFailure(
 	error: unknown,
 	operation?: string,
@@ -667,6 +682,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				(event === 'cli_closed' ||
 					event === 'update_installer_log' ||
 					event === 'update_failed' ||
+					event === 'update_swap_started' ||
+					event === 'unhandled_error' ||
 					event === 'update_staged') &&
 				typeof context.detail === 'string' &&
 				context.detail

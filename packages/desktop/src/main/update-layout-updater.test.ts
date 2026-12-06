@@ -15,7 +15,13 @@ const feedText = (version: string) =>
 	})
 
 function make(
-	over: { feed?: string; status?: number; files?: Record<string, string>; running?: string } = {},
+	over: {
+		feed?: string
+		status?: number
+		files?: Record<string, string>
+		running?: string
+		tools?: LayoutUpdaterDeps['tools']
+	} = {},
 ) {
 	const files = new Map(Object.entries(over.files ?? {}))
 	const removed: string[] = []
@@ -47,6 +53,7 @@ function make(
 		readFile: (p) => files.get(p),
 		exists: (p) => files.has(p),
 		cwd: 'C:\\Temp',
+		tools: over.tools,
 	} satisfies LayoutUpdaterDeps)
 	updater.autoDownload = false
 	for (const e of [
@@ -107,6 +114,22 @@ describe('the layout updater', () => {
 		await updater.downloadUpdate()
 		expect(events.at(-1)).toBe('update-downloaded:0.8.48')
 		await expect(updater.stage()).resolves.toMatchObject({ ok: true })
+	})
+	it('hands the helper the archive under the file name the feed gives it (the helper reads the format from the extension)', async () => {
+		const calls: string[][] = []
+		const { updater } = make({
+			tools: {
+				execFile: (_file, args, _options, done) => {
+					calls.push(args)
+					done(null, '{"ok":true}')
+					return undefined
+				},
+			},
+		})
+		await updater.checkForUpdates()
+		await expect(updater.stage()).resolves.toMatchObject({ ok: true })
+		const archive = calls[0]?.[calls[0].indexOf('--archive') + 1]
+		expect(archive).toBe(`${root}\\staging\\download\\Namzu-app-0.8.48.zip`)
 	})
 	it('cannot install from inside the app', () => {
 		expect(() => make().updater.quitAndInstall()).toThrow()

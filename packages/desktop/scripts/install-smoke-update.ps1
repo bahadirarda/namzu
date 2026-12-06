@@ -179,9 +179,11 @@ function Seed-Data() {
 	$session = Join-Path $namzuHome 'projects\smoke\session-1'
 	New-Item -ItemType Directory -Force -Path $session, $project, $userData | Out-Null
 	[IO.File]::WriteAllText((Join-Path $session 'messages.jsonl'), ('{"role":"user","text":"update smoke"}' + "`n"), (New-Object Text.UTF8Encoding($false)))
+	# terminal-tabs.json is written by the app itself at its first start (its own format), so it is
+	# seeded for the app to find but is not one of the files that must stay byte-identical.
 	[IO.File]::WriteAllText((Join-Path $userData 'terminal-tabs.json'), '[]', (New-Object Text.UTF8Encoding($false)))
 	[IO.File]::WriteAllText((Join-Path $userData 'projects.json'), (ConvertTo-Json -InputObject @($project) -Compress), (New-Object Text.UTF8Encoding($false)))
-	$script:seeded = @((Join-Path $session 'messages.jsonl'), (Join-Path $userData 'terminal-tabs.json'))
+	$script:seeded = @((Join-Path $session 'messages.jsonl'))
 }
 function Get-DataHashes() {
 	$map = @{}
@@ -394,8 +396,11 @@ try {
 			$helperProc = Start-Process -FilePath $helper -ArgumentList (($list | ForEach-Object { '"' + $_ + '"' }) -join ' ') -WorkingDirectory $installDir -PassThru -RedirectStandardOutput $stdout
 			$null = $helperProc.Handle
 			Check (Wait-Until { (Read-Shared $stdout) -match 'ready' } 30) 'the helper did not say ready'
+			# The old app quits itself right after it hands over; the script plays that quit. The helper never
+			# ends the old app's own process (it may be saving), so a main process that stays would hold it
+			# until its 30 s bound: the window is closed, and a main process that is still there after 5 s goes.
 			[void]$oldApp.CloseMainWindow()
-			if (-not $oldApp.WaitForExit(60000)) { try { Stop-Process -Id $oldApp.Id -Force } catch { } }
+			if (-not $oldApp.WaitForExit(5000)) { try { Stop-Process -Id $oldApp.Id -Force } catch { }; [void]$oldApp.WaitForExit(10000) }
 			if (-not $helperProc.WaitForExit(120000)) { try { $helperProc.Kill() } catch { }; Fail 'the helper did not finish within 120 s' }
 			Log ('the helper exited with ' + $helperProc.ExitCode)
 			if ($Scenario -eq 'migrate-swap') {
@@ -426,7 +431,8 @@ try {
 		Check-NoInstaller 'during the migration'
 		# The old version is the way back: the pointer is turned round by hand and the launcher must start it.
 		Kill-Main $newVersion
-		$back = @{ current = $oldVersion; previous = $newVersion; state = 'ok' } | ConvertTo-Json
+		# A rollback records the version it gave up on (the launcher would start the newer one again otherwise).
+		$back = @{ current = $oldVersion; previous = $newVersion; state = 'ok'; failed = @(@{ version = $newVersion; reason = 'smoke'; at = 0 }); failures = 1 } | ConvertTo-Json -Depth 5
 		[IO.File]::WriteAllText($pointerFile, $back, (New-Object Text.UTF8Encoding($false)))
 		[void](Start-Launcher $installDir)
 		Check (Wait-Until { [bool](Get-Main $oldVersion) } 60) ('the previous version ' + $oldVersion + ' does not start from the layout')

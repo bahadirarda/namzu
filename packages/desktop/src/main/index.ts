@@ -116,6 +116,7 @@ import {
 import { DesktopSettingsStore } from './desktop-settings.js'
 import {
 	DesktopDiagnostics,
+	errorWhere,
 	observeDesktopIpc,
 	observeRendererConsole,
 	watchEventLoop,
@@ -490,7 +491,13 @@ diagnostics.record('started', {
 			? process.platform
 			: 'other',
 })
-process.on('uncaughtExceptionMonitor', (error) => diagnostics.record('unhandled_error', { error }))
+process.on('uncaughtExceptionMonitor', (error) =>
+	diagnostics.record('unhandled_error', { error, detail: errorWhere(error) }),
+)
+// With no handler of its own Electron opens a modal "A JavaScript error occurred in the main
+// process" box and stops the main thread until someone closes it (a background update that throws
+// would freeze every window, and on an unattended machine for good). The line above records it.
+process.on('uncaughtException', () => {})
 // A copy that ends without a word (a kill from outside, an exit that skips the quit path) leaves
 // no trace otherwise; this line says that the process was still running its own code and which
 // process it was, so the update smoke can tell an own exit from an outside kill.

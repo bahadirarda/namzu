@@ -81,12 +81,9 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		for (const listener of this.listeners.get(event) ?? []) listener(...args)
 	}
 
-	private archivePath(version: string): string {
-		return win32.join(
-			stagingDirOf(this.deps.layout.root),
-			'download',
-			`Namzu-app-${version}.archive`,
-		)
+	/** The archive keeps the feed's own file name: the helper tells a zip from a tar.zst by its extension. */
+	private archivePath(feed: LatestFeed): string {
+		return win32.join(stagingDirOf(this.deps.layout.root), 'download', feed.archive.name)
 	}
 
 	/** The feed this process last read, for the stage step. */
@@ -152,7 +149,7 @@ export class LayoutUpdater implements AutoUpdaterLike {
 				this.emit('update-downloaded', { version: feed.version, downloadedFile: undefined })
 				return
 			}
-			const dest = this.archivePath(feed.version)
+			const dest = this.archivePath(feed)
 			try {
 				await downloadFile(
 					{
@@ -192,7 +189,7 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		if (!feed) return { ok: false, reason: 'spawn' }
 		const { layout } = this.deps
 		if (this.deps.exists(readyPathOf(layout.root, feed.version))) return { ok: true, code: 0 }
-		const archive = this.archivePath(feed.version)
+		const archive = this.archivePath(feed)
 		const answer = await runHelper(
 			helperInApp(this.deps.resourcesPath),
 			prepareArgs({
