@@ -113,7 +113,7 @@ def window_list():
                         'active': 'active' in states, 'iconified': 'iconified' in states})
     return out
 
-def resolve_window(window_id):
+def resolve_window(window_id, title=None):
     parts = window_id.split(':')
     if len(parts) != 3:
         return None
@@ -123,6 +123,8 @@ def resolve_window(window_id):
         return None
     win = child_at(app, int(parts[1]))
     if win is None or safe(win.get_role) not in WINDOW_ROLES:
+        return None
+    if title is not None and (safe(win.get_name, '') or '') != title:
         return None
     return win
 
@@ -157,7 +159,7 @@ def describe(node, path, depth, budget, max_depth, only_showing):
     return d
 
 def do_tree(req):
-    win = resolve_window(req['window'])
+    win = resolve_window(req['window'], req.get('title'))
     if win is None:
         return {'ok': False, 'error': 'gone'}
     start = win
@@ -195,7 +197,7 @@ def first_action(names, wanted):
     return None
 
 def do_act(req):
-    win = resolve_window(req['window'])
+    win = resolve_window(req['window'], req.get('title'))
     if win is None:
         return {'ok': False, 'error': 'gone'}
     node = walk_to(win, req['path'])

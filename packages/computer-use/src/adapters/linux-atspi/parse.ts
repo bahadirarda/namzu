@@ -37,6 +37,11 @@ export interface AtspiRefEntry {
 	readonly name: string
 	readonly app: string
 	readonly pid: number
+	/**
+	 * The window's title when the control was read. AT-SPI numbers windows by position, so two windows of one
+	 * application can swap places; the helper refuses a window whose title is no longer this one.
+	 */
+	readonly windowTitle?: string
 	/** A region of children left unexpanded: a root for a drill-down, never a target. */
 	readonly region: boolean
 }

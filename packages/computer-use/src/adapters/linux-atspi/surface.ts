@@ -141,6 +141,7 @@ export class AtspiSurface {
 					: 'no window to read',
 			)
 		let root: readonly number[] | undefined
+		let rootTitle: string | undefined
 		if (options.root !== undefined) {
 			const entry = this.refs.get(options.root)
 			if (!entry || entry.windowId !== target.id)
@@ -148,10 +149,12 @@ export class AtspiSurface {
 					`${options.root} is not a control of this window; take a ui_snapshot of it first.`,
 				)
 			root = entry.path
+			rootTitle = entry.windowTitle
 		}
 		const reply = await this.run({
 			op: 'tree',
 			window: target.id,
+			...(root && rootTitle !== undefined ? { title: rootTitle } : {}),
 			maxNodes: 800,
 			maxDepth: 16,
 			...(root ? { root } : {}),
@@ -168,7 +171,8 @@ export class AtspiSurface {
 		// Refs of this window are replaced by the ones this reading names; the other windows keep theirs.
 		if (root === undefined)
 			for (const [ref, entry] of this.refs) if (entry.windowId === target.id) this.refs.delete(ref)
-		for (const [ref, entry] of built.refs) this.refs.set(ref, entry)
+		for (const [ref, entry] of built.refs)
+			this.refs.set(ref, { ...entry, windowTitle: target.title })
 		return {
 			windowId: target.id,
 			title: target.title,
@@ -200,6 +204,7 @@ export class AtspiSurface {
 		const reply = await this.run({
 			op: 'act',
 			window: entry.windowId,
+			...(entry.windowTitle !== undefined ? { title: entry.windowTitle } : {}),
 			path: entry.path,
 			role: entry.role,
 			name: entry.name,

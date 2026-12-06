@@ -182,6 +182,8 @@ describe('the AT-SPI surface', () => {
 		})
 		expect(asked.find((r) => r.op === 'act')).toMatchObject({
 			window: '0:0:4242',
+			// The window is named by its title too: windows are numbered by position and can swap places.
+			title: 'notes.txt - Text Editor',
 			path: [0, 2],
 			role: 'text',
 			name: 'Document',
