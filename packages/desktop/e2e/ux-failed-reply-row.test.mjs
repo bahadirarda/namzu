@@ -141,7 +141,7 @@ flow(
 		const names = (await rowItems(row)).map((item) => item.name);
 		assert.deepEqual(
 			names.map((name) => (/^\d|^[A-Z][a-z]+ at/.test(name) ? "time" : name)).slice(0, 3),
-			["time", "Retry", "Copy"],
+			["time", "Copy", "Retry"],
 		);
 		const items = await rowItems(row);
 		assertOneLine(items, "failed 502 row");
@@ -155,9 +155,9 @@ flow(
 		await shots(w, "502");
 
 		// Keyboard: Tab reaches the controls with a ring; Enter and Space open and close Details.
-		await region.getByRole("button", { name: "Retry", exact: true }).focus();
+		await region.getByRole("button", { name: "Copy", exact: true }).focus();
 		await w.page.keyboard.press("Tab");
-		await expect(region.getByRole("button", { name: "Copy", exact: true })).toBeFocused();
+		await expect(region.getByRole("button", { name: "Retry", exact: true })).toBeFocused();
 		await w.page.keyboard.press("Tab");
 		await expect(details).toBeFocused();
 		const ring = await details.evaluate((node) => getComputedStyle(node).boxShadow);
