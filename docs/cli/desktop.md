@@ -526,6 +526,10 @@ The installer is **unsigned** (no `publisherName`). Windows SmartScreen shows "W
 protected your PC / Unknown publisher" on the first run; choose *More info*, then *Run
 anyway*. Updates are then checked by sha512 only, not by signature.
 
+### Right-click menu
+
+Right-clicking in the app's own page opens the standard native menu, built in the main process (`packages/desktop/src/main/context-menu.ts`, a pure function of the click, wired in `createWindow`). In a text field it shows Undo, Redo, Cut, Copy, Paste, Paste and match style and Select All, each enabled by what the field can do right now; a misspelled word adds suggestions and Add to dictionary when the spell checker is on; selected text outside a field shows Copy; a link shows Open link and Copy link address (web links only); an image shows Copy image. Places that handle the right-click themselves (chips, rows, tabs) keep their own menu, and the browser pane's pages are not touched.
+
 ### Buttons under a message
 
 Hovering a message, or focusing it with the keyboard, shows one quiet row of icon buttons under it. Each button has a two-line hover tooltip: its name in bold, then one plain sentence on what it does (a button that cannot be used says why in that second line). A tooltip opens when the pointer is moved onto its button, or when the button takes keyboard focus; it does not open because a row appeared under a pointer that is resting (a reply's row arrives under it when the reply ends) or because code moved focus there.
