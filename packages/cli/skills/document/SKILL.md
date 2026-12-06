@@ -66,7 +66,8 @@ def sheet_name(wanted, used):
     s = "History_" if s.lower() == "history" else s
     n = 2
     while s.lower() in {u.lower() for u in used}:
-        s = f"{s[:28]} {n}"; n += 1
+        tail = f" {n}"
+        s = f"{s[:31 - len(tail)].rstrip()}{tail}"; n += 1
     used.add(s)
     return s
 ```
@@ -190,8 +191,8 @@ Spreadsheet rules:
     parts, say so, or change only the cells and tell the person. Never save over
     the original; work on a copy (see the naming rule).
 
-A chart is in the file even where a preview does not draw it (the Desktop
-preview may show a card instead of the picture): say it opens in Excel.
+A chart is stored in the file whether or not a preview draws it (a preview may
+leave out a kind it cannot draw): say the file opens in Excel.
 
 Steps for an Office file:
 
