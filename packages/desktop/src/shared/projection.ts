@@ -391,10 +391,6 @@ function withoutUnsent(thread: ThreadState, text: string): ThreadState {
 	)
 	return removeMessages(thread, removed)
 }
-/** The messages the engine holds: everything except what was never sent. */
-export function sentMessages(messages: readonly ChatMessage[]): ChatMessage[] {
-	return messages.filter((message) => !message.unsent)
-}
 function replaceMessage(thread: ThreadState, index: number, message: ChatMessage): ThreadState {
 	const messages = [...thread.messages]
 	messages[index] = {

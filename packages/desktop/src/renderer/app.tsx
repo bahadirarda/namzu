@@ -6482,13 +6482,14 @@ export function App({
 			}
 			onClick={() =>
 				void act(async () => {
-					await retryReply(message.text)
-					// The text came back into the box when the message failed; it is sent now, so the box is clear.
+					// The text came back into the box when the message failed. It is being sent now, so the
+					// box is cleared first: if this attempt fails too, the host puts the text back again.
 					if (sessionId && draftsRef.current[sessionId] === message.text) {
 						draftsRef.current[sessionId] = ''
 						setDrafts((all) => ({ ...all, [sessionId]: '' }))
 						await api.saveDraft(sessionId, '')
 					}
+					await retryReply(message.text)
 				})
 			}
 		>
