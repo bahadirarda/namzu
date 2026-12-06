@@ -20,6 +20,7 @@ import type {
 	WindowInputResult,
 	WindowScreenshotResult,
 } from '@namzu/sdk'
+import { A11yError } from '../../a11y/interface.js'
 import type { A11ySeq, A11yWindow, AccessibilityBackend } from '../../a11y/interface.js'
 import { droppedInputNote, foregroundNote, interferenceNote } from '../../foreground/guard.js'
 import {
@@ -29,6 +30,10 @@ import {
 	uiActBlockDetail,
 } from '../../foreground/ladder.js'
 import { BurstInterrupted, type ForegroundSubject } from '../../foreground/types.js'
+import { nativeActorOf } from '../../native/a11y.js'
+import { helperRouteFor, judgeHelperAct } from '../../native/act-route.js'
+import { joinHelperNode } from '../../native/join.js'
+import type { NativeNode } from '../../native/protocol.js'
 import type { Presence } from '../../presence/presence.js'
 import { CallAbortedError, currentCallSignal, markSent } from '../../util/call-scope.js'
 import { timeStage } from '../../util/stage-timing.js'
@@ -175,6 +180,17 @@ const WINDOW_LIST_FRESH_MS = 1_000
 const A11Y_BACKOFF_MS = 30_000
 /** The accessibility host is given up on for the session after this many failures. */
 const A11Y_MAX_FAILURES = 3
+/** Controls the helper reads of a window to find the one the driver named. */
+const HELPER_JOIN_NODES = 1_500
+/** The helper's refusals that come before anything is sent: the driver may then do the press itself. */
+const HELPER_REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
+	'background_unavailable',
+	'not_found',
+	'stale_snapshot',
+	'ambiguous',
+	'bad_request',
+	'chromium_not_activated',
+])
 /** How long (ms) a window must stay quiet after its last change before an action counts as settled. */
 const SETTLE_QUIET_MS = 120
 
@@ -1932,6 +1948,11 @@ export class CuaDriverAdapter implements Adapter {
 			}),
 		)
 		try {
+			// Toggle, expand and select go through the control's own pattern when the native helper is
+			// there and names this control; the helper reads the state before and after, which the driver
+			// cannot. Anything it cannot place or does not offer falls through to the driver's route.
+			const byHelper = await this.actByHelper(facts, ref, action)
+			if (byHelper) return byHelper
 			switch (action) {
 				case 'expand':
 				case 'collapse':
@@ -2259,6 +2280,60 @@ export class CuaDriverAdapter implements Adapter {
 			retrySafety: seen.retrySafety,
 			detail: seen.detail,
 			...(seen.observed !== undefined ? { readBack: { observed: seen.observed } } : {}),
+		}
+	}
+
+	/**
+	 * The helper's pattern route for toggle, expand, collapse and select, or undefined when the driver
+	 * should do it: no helper that can act, a window it cannot read, a control it cannot place with
+	 * certainty (see `joinHelperNode`), or one that offers no such pattern. Each of those is decided
+	 * before anything is sent, so falling through never doubles a press. Once the pattern call itself
+	 * was made and did not answer, nothing falls through: the press may have landed.
+	 */
+	private async actByHelper(
+		facts: UiRefEntry,
+		ref: string,
+		action: UiElementAction,
+	): Promise<UiActResult | undefined> {
+		const route = helperRouteFor(action)
+		const helper = nativeActorOf(this.a11y)
+		if (!route || !helper) return undefined
+		const windowId = windowIdOf(facts.hwnd)
+		const signal = currentCallSignal()
+		let node: NativeNode
+		try {
+			const read = await helper.snapshot({ windowId, maxNodes: HELPER_JOIN_NODES }, signal)
+			// A cut-short read cannot prove a control is the only one of its kind: a twin may sit past the cut.
+			if (read.truncated) return undefined
+			const joined = joinHelperNode(facts, read.nodes as readonly NativeNode[])
+			if (joined.kind !== 'found' || !joined.node.actions.includes(route.needs)) return undefined
+			node = joined.node
+		} catch {
+			return undefined
+		}
+		const what = describeEvidence(facts)
+		try {
+			const reply = await helper.act({ windowId, ref: node.ref, action: route.kind }, signal)
+			markSent()
+			return judgeHelperAct(action, what, reply)
+		} catch (error) {
+			if (error instanceof A11yError) {
+				if (error.code === 'disabled')
+					return {
+						ok: false,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: `${ref} (${what}) is turned off, so nothing was sent.`,
+					}
+				if (HELPER_REFUSED_BEFORE_SENDING.has(error.code)) return undefined
+			}
+			markSent()
+			return {
+				ok: true,
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail: `the helper did not answer after ${what} was pressed through its own pattern, so it may or may not have taken effect. Look at the window before repeating it.`,
+			}
 		}
 	}
 

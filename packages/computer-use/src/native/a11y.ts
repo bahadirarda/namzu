@@ -98,6 +98,14 @@ export class NativeA11yBackend implements AccessibilityBackend {
 		return this.process.isUp
 	}
 
+	/**
+	 * Whether this helper can act on a control by its pattern: it is up and said
+	 * `act` in its greeting. An older helper that did not is never half-used.
+	 */
+	get canAct(): boolean {
+		return this.process.isUp && (this.process.hello?.caps.includes('act') ?? false)
+	}
+
 	warm(): void {
 		this.process.warm()
 	}
@@ -264,4 +272,20 @@ export class NativeA11yBackend implements AccessibilityBackend {
 		if (pid !== undefined) this.processes.set(handle, Number.parseInt(pid, 10))
 		return handle
 	}
+}
+
+/** What a backend that can act on a control by its pattern offers beside {@link AccessibilityBackend}. */
+export interface NativeActor {
+	readonly canAct: boolean
+	act(request: NativeActInput, signal?: AbortSignal): Promise<NativeActReply>
+}
+
+/** The backend as an actor when it is the native helper and can act; otherwise undefined. */
+export function nativeActorOf(
+	backend: AccessibilityBackend | undefined,
+): (AccessibilityBackend & NativeActor) | undefined {
+	const candidate = backend as (AccessibilityBackend & Partial<NativeActor>) | undefined
+	if (!candidate || typeof candidate.act !== 'function' || candidate.canAct !== true)
+		return undefined
+	return candidate as AccessibilityBackend & NativeActor
 }

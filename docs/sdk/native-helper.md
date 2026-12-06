@@ -229,6 +229,31 @@ read that found it; after a fingerprint, refs of that revision name the window.
 Which pattern an action needs, what a refusal is and what a read-back must show
 are `namzu-native-core`'s `act` module, tested on every platform.
 
+## One UIA stack, one ref space
+
+Two programs read one Windows window: cua-driver (the tree the model's refs come
+from, and the background click) and this helper (UI Automation patterns with a
+live read-back). Decision (option A): cua-driver stays the tree and the invoke
+route; the helper acts on `toggle`, `expand`, `collapse` and `select`, because
+only it reads the state before and after. Option B (the helper as the whole UIA
+path) was not taken: the driver's tree carries no RuntimeId, so a join cannot
+rest on it, and the driver is still the only route for window-message input.
+
+The model sees one ref format, the adapter's. `joinHelperNode`
+(`native/join.ts`) maps a driver control to a helper control for the length of
+one call: by automation id when it names one control of the same role, otherwise
+by role, name and bounds within 3 px, with exactly one fit. None or several is no
+join, and the driver presses. The helper's own `r<revision>.<index>` ref comes
+from a read taken just before the act, and is used in that call only. The route
+is used only when the helper's `hello` lists `act`, so an older helper is never
+half used. A refusal that came before anything was sent (`background_unavailable`,
+`not_found`, `stale_snapshot`, `ambiguous`, `bad_request`, `chromium_not_activated`)
+falls through to the driver; `disabled` is reported as not delivered; a timeout
+or a closed helper after the call is `delivered_unverified` and unsafe to
+repeat, never a second press. The wire protocol is unchanged, so no new
+conformance vector is needed; `uia-one-stack.test.ts` holds the join and the
+route.
+
 ## Input
 
 `input` sends pointer and keyboard input with `SendInput`, in the foreground
