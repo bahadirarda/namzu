@@ -84,7 +84,9 @@ test("a shell-made file and a scratch file reach Outputs, and a press opens the 
 		await w.page.locator('[data-output-chip$="sample.xlsx"] .output-chip-main').click();
 		await expect(w.page.locator('.document-preview[data-state="shown"]')).toBeVisible({ timeout: T });
 		const viewer = w.page.frames().find((frame) => frame.url().startsWith("namzu-viewer://"));
-		await expect(viewer.getByRole("cell", { name: "North" })).toBeVisible();
+		// A spreadsheet is a grid drawn on a canvas, so the check is the grid and the sheet tab, not a cell role.
+		await expect(viewer.locator("#univer-sheet-main-canvas_workbook")).toBeVisible({ timeout: T });
+		await expect(viewer.getByText("Sales", { exact: true }).first()).toBeVisible({ timeout: T });
 		await w.page.waitForTimeout(800);
 		await picture(w.page, { path: join(SHOTS, "preview.png") });
 		failed = false;
