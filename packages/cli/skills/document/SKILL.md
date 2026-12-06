@@ -50,7 +50,8 @@ and look at the real content before changing anything.
 - **PowerPoint:** `python-pptx`. `Presentation()`, layouts 0 (title), 1 (title and
   content), 5 (title only); keep a slide to a title and about five short lines;
   put speaker notes in `slide.notes_slide.notes_text_frame.text`.
-- **Excel:** `openpyxl` for new files and for editing; `pandas` to shape data
+- **Excel:** the `read` tool opens any workbook (also `.xls`, `.ods`) and shows
+  computed values with a footnote. `openpyxl` for new files and for editing; `pandas` to shape data
   first; `xlsxwriter` only for a new file that needs charts.
 
 Spreadsheet rules:
