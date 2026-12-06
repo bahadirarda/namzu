@@ -38,8 +38,15 @@ export {
 } from './adapters/types.js'
 export { SpawnError } from './util/spawn.js'
 export type { SpawnOptions, SpawnResult } from './util/spawn.js'
-export { PRESENCE_ENV } from './presence/index.js'
-export type { Presence, PresenceKind, PresenceMark } from './presence/index.js'
+export { PRESENCE_ENV, SCREEN_SIGNAL_ENV, RunScope } from './presence/index.js'
+export type {
+	Presence,
+	PresenceKind,
+	PresenceMark,
+	RunEndReason,
+	RunState,
+	ScreenSignal,
+} from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
 export type {
 	A11yAction,

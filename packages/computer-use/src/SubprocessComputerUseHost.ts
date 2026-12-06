@@ -39,7 +39,14 @@ import {
 	type LadderTiming,
 	createWindowsForegroundLadder,
 } from './foreground/index.js'
-import { type Presence, createWindowsPresence } from './presence/index.js'
+import {
+	type Presence,
+	type RunEndReason,
+	RunScope,
+	type RunState,
+	createWindowsPresence,
+	screenSignalDisabledByEnv,
+} from './presence/index.js'
 import { CallAbortedError, inCallScope } from './util/call-scope.js'
 import { SpawnError } from './util/spawn.js'
 import { timeStage, withTiming } from './util/stage-timing.js'
@@ -103,6 +110,19 @@ export interface SubprocessComputerUseHostOptions {
 	 * one built for this machine (for tests).
 	 */
 	readonly presence?: boolean | Presence
+	/**
+	 * The glow along the edge of every monitor for the whole run, drawn where the presence can (the
+	 * native helper on Windows). On by default; `false` turns it off, as does the environment variable
+	 * `NAMZU_COMPUTER_USE_SCREEN_SIGNAL=off`. It is kept out of screenshots, but a screen recorder that
+	 * cannot leave it out is the reason to switch it off. The cursor, the frame and the pill are not
+	 * affected.
+	 */
+	readonly screenSignal?: boolean
+	/**
+	 * Told when a run begins (the first computer call of a turn), when it waits for the model between
+	 * steps, and when it ends. The one source the pill, the terminal row and the Escape hint read.
+	 */
+	readonly onRunState?: (state: RunState, reason?: RunEndReason) => void
 	/**
 	 * The resident accessibility host (Windows, with the driver backend): the
 	 * window list and the wait for a window to settle after an input come from
@@ -168,6 +188,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	readonly withTiming: NonNullable<ComputerUseHost['withTiming']> = withTiming
 	private ladder: ForegroundLadder | undefined
 	private presence: Presence | undefined
+	/** Whether a computer-use run is going on; the glow and the pill follow it. */
+	readonly run = new RunScope()
 	private a11y: AccessibilityBackend | undefined
 	private macHelper: MacA11yHandle | undefined
 	private idleTimer: NodeJS.Timeout | undefined
@@ -182,6 +204,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			displayServer,
 		})
 		this.ladder = options.foreground?.ladder
+		this.run.subscribe((state, reason) => this.followRun(state, reason))
 		if (options.adapter) {
 			this.adapter = options.adapter
 			this._capabilities = options.adapter.capabilities
@@ -204,6 +227,27 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	/** Why the preferred backend is not the one in use, when the adapter fell back. */
 	get fallbackReason(): string | undefined {
 		return this.adapter?.fallbackReason
+	}
+
+	/** The run's state to the glow and to whoever listens (the pill, the terminal row). */
+	private followRun(state: RunState, reason?: RunEndReason): void {
+		const signal =
+			this.options.screenSignal === false ||
+			screenSignalDisabledByEnv(this.options.env ?? process.env)
+				? undefined
+				: (typeof this.options.presence === 'object' ? this.options.presence : this.presence)
+						?.screenSignal
+		try {
+			if (state === 'idle') signal?.off()
+			else signal?.on(state === 'waiting')
+		} catch {
+			// A signal that cannot be shown never fails the work.
+		}
+		try {
+			this.options.onRunState?.(state, reason)
+		} catch {
+			// A listener's failure is not the run's.
+		}
 	}
 
 	private announceBackend(adapter: Adapter): void {
@@ -538,6 +582,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async dispose(): Promise<void> {
 		if (this.idleTimer) clearTimeout(this.idleTimer)
 		this.idleTimer = undefined
+		this.run.end('dispose')
 		const adapter = this.adapter
 		this.adapter = null
 		await adapter?.dispose?.()
@@ -555,6 +600,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	/** The turn ended or was interrupted: the input monitor and any lease are released. */
 	async endTurn(): Promise<void> {
+		this.run.end('turn')
 		await this.ladder?.endTurn()
 		this.presence?.hide()
 	}
@@ -571,6 +617,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		onAbort?: (sent: boolean) => T,
 	): Promise<T> {
 		this.busy += 1
+		this.run.callStarted()
 		try {
 			return await inCallScope(signal, async (scope) => {
 				try {
@@ -583,6 +630,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			})
 		} finally {
 			this.busy -= 1
+			this.run.callFinished()
 			this.armIdleRelease()
 		}
 	}
@@ -600,6 +648,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				return
 			}
 			const epoch = this.useEpoch
+			// The helper is about to be let go, and its glow with it.
+			this.run.end('idle')
 			void this.adapter
 				?.release?.(() => this.busy === 0 && this.useEpoch === epoch)
 				.catch(() => undefined)
@@ -627,7 +677,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	private requireAdapter(): Adapter {
-		if (this.ladder?.stopped) throw new ComputerUseStoppedError()
+		if (this.ladder?.stopped) {
+			this.run.end('stop')
+			throw new ComputerUseStoppedError()
+		}
 		// A call is starting: the idle stretch starts over.
 		this.useEpoch += 1
 		this.armIdleRelease()
