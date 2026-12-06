@@ -74,7 +74,7 @@ flow("hovering the project row shows its card, with the chat count, folder and E
 	await expect(card(w)).toBeVisible();
 });
 
-flow("the menu lists Pin, Edit, Open, Archive chats and Remove, each key picks its item", async (w) => {
+flow("the menu lists Pin, Edit, Project settings, Open, Archive chats and Remove, each key picks its item", async (w) => {
 	await twoChats(w);
 	await openMenu(w);
 	const items = await menu(w).getByRole("menuitem").allInnerTexts();
@@ -83,6 +83,7 @@ flow("the menu lists Pin, Edit, Open, Archive chats and Remove, each key picks i
 		[
 			"Pin",
 			"Edit",
+			"Project settings",
 			"Open in File Manager",
 			"Archive chats",
 			"Archived conversations",

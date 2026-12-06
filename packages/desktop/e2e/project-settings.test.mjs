@@ -22,7 +22,7 @@ test("Project settings: General saves, Memory writes the instructions and asks N
 		const { page } = world;
 		await page.setViewportSize({ width: 1180, height: 760 });
 		await page.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Project settings…" }).click();
+		await page.getByRole("menuitem", { name: "Project settings" }).click();
 		const dialog = page.getByRole("dialog", { name: "Project settings" });
 		await expect(dialog).toBeVisible();
 		const nav = dialog.getByRole("navigation", { name: "Project settings sections" });
@@ -49,7 +49,7 @@ test("Project settings: General saves, Memory writes the instructions and asks N
 		await page.getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await expect(page.getByRole("button", { name: /^Model:/ })).toHaveAccessibleName(new RegExp(second));
 		await page.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Project settings…" }).click();
+		await page.getByRole("menuitem", { name: "Project settings" }).click();
 
 		// Memory: instructions go to the project's AGENTS.md.
 		await nav.getByRole("button", { name: "Memory" }).click();
@@ -70,7 +70,7 @@ test("Project settings: General saves, Memory writes the instructions and asks N
 
 		// Closing with Escape while a field is focused still saves it.
 		await page.getByRole("button", { name: /^Open / }).first().click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Project settings…" }).click();
+		await page.getByRole("menuitem", { name: "Project settings" }).click();
 		const again = page.getByRole("dialog", { name: "Project settings" });
 		await again.getByRole("button", { name: "Memory" }).click();
 		await again.getByRole("textbox", { name: "Project instructions" }).fill("Kept after Escape.");

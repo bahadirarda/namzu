@@ -47,6 +47,7 @@ import type {
 import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
 import {
 	PROJECT_FOLDERS_LIMIT,
+	foldersProblem,
 	orderedFolders,
 	readPickFolderOptions,
 	readSaveProjectInput,
@@ -124,7 +125,7 @@ import { isQuitRefusal } from './expected-close.js'
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
 import { externalSourceUrl } from './external-url.js'
-import { FolderAccessTokens, canonicalFolder } from './folder-access.js'
+import { FolderAccessTokens, canonicalFolder, classifyBroadFolder } from './folder-access.js'
 import { FolderAccess } from './folder-access.js'
 import { createFolderHooksReader, inspectFolderWithHooks } from './folder-hooks.js'
 import { humanComputer } from './host-computer.js'
@@ -1039,7 +1040,15 @@ const projectAccess: ProjectAccess = new ProjectAccess(
 				const root = operator.projectRoot(id)
 				if (!root) return
 				const before = projectFolderStore.view(root)
-				projectFolderStore.set(root, orderedFolders({ ...before, extra: folders }))
+				const ordered = orderedFolders({ ...before, extra: folders })
+				// The same rules as the Edit dialog: no repeat, none inside another.
+				const problem = foldersProblem(
+					root,
+					ordered,
+					process.platform === 'win32' || process.platform === 'darwin',
+				)
+				if (problem) throw new ExpectedHostAnswer(problem)
+				projectFolderStore.set(root, ordered)
 			},
 		},
 		onError: (error, operation) =>
@@ -2303,6 +2312,25 @@ function register(): void {
 			(folder) => !known.has(folder) && !pickedFolders.has(folder),
 		)
 		if (unpicked) throw new ExpectedHostAnswer('Add folders with the Add folder button.')
+		// A drive, the home folder or a system folder is refused as an extra folder, as on the
+		// Environment page: nothing here widens the engine's reach to them.
+		const broad = asked.folders.find(
+			(folder) =>
+				!known.has(folder) &&
+				classifyBroadFolder(
+					canonicalFolder(folder),
+					{
+						platform: process.platform,
+						home: process.env.HOME ?? process.env.USERPROFILE ?? '',
+						env: process.env,
+					},
+					canonicalFolder,
+				),
+		)
+		if (broad)
+			throw new ExpectedHostAnswer(
+				'That folder is too broad to use without asking. Choose a folder for this work.',
+			)
 		// Folders first: a name is a smaller thing to lose than a list the person built.
 		let note: string | undefined
 		if (changed) {

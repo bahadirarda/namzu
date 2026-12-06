@@ -84,6 +84,30 @@ describe('what a project may use without asking', () => {
 		access.engineStarted('p')
 		expect(access.view('p').restartNeeded).toBeUndefined()
 	})
+	it('with a shared folder backend, reads and writes only there and keeps the list when it refuses', () => {
+		const { root, folder, home } = setup()
+		const data = folder('data')
+		let shared: string[] = []
+		let refuse = false
+		const access = new ProjectAccess(join(root, 'shared.json'), {
+			env: { platform: 'linux', home, env: {} },
+			folders: {
+				list: () => [...shared],
+				set: (_id, folders) => {
+					if (refuse) throw new Error('inside another folder')
+					shared = folders
+				},
+			},
+		})
+		access.add('p', data)
+		expect(shared).toEqual([data])
+		refuse = true
+		expect(() => access.add('p', folder('more'))).toThrow('inside another folder')
+		expect(access.view('p').folders.map((item) => item.path)).toEqual([data])
+		refuse = false
+		access.remove('p', data)
+		expect(shared).toEqual([])
+	})
 	it('forgets a project that left', () => {
 		const { access, folder, file } = setup()
 		access.add('p', folder('a'))
