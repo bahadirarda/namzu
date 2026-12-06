@@ -103,18 +103,17 @@
 .conversation-actions-chevron {
 	color: var(--muted-foreground);
 }
-/* A chosen row: the check sits on the title's line, the set distance from the row's right edge,
-   and the row keeps clear of it. */
+/* A chosen row: the check sits at the row's right edge, the set distance in, vertically centred on
+   the whole row (one line or two), and the row keeps clear of it. */
 .menu-check,
 .conversation-actions-item[role="menuitemradio"] > span:last-child,
 .conversation-actions-item[role="menuitemcheckbox"] > span:last-child {
 	position: absolute;
-	inset-block-start: var(--menu-row-padding-block);
+	inset-block: 0;
 	inset-inline-end: var(--menu-check-inset);
 	display: grid;
 	place-items: center;
 	width: var(--menu-check-size);
-	height: var(--leading-interface);
 	color: var(--foreground);
 }
 .menu-check > svg,

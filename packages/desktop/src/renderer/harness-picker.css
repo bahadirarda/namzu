@@ -137,12 +137,11 @@
 }
 .harness-picker-selection {
 	position: absolute;
-	inset-block-start: var(--menu-row-padding-block);
+	inset-block: 0;
 	inset-inline-end: var(--menu-check-inset);
 	display: grid;
 	place-items: center;
 	width: var(--menu-check-size);
-	height: var(--leading-interface);
 }
 .harness-picker-selection svg {
 	width: var(--menu-icon-size);
