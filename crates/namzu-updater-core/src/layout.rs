@@ -72,6 +72,9 @@ pub struct FailedVersion {
     pub version: String,
     #[serde(default)]
     pub reason: String,
+    /// Milliseconds since the Unix epoch; the launcher writes it, the helper keeps it.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// `current.json`.

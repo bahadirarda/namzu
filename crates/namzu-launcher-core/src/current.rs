@@ -37,7 +37,8 @@ pub struct Failure {
     pub version: String,
     /// A short fixed word: `exited-early`, `missing`, `self-check`.
     pub reason: String,
-    /// Milliseconds since the Unix epoch.
+    /// Milliseconds since the Unix epoch. Absent when the helper wrote the entry.
+    #[serde(default)]
     pub at: u64,
 }
 

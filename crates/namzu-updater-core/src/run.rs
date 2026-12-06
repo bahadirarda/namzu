@@ -4,11 +4,12 @@
 
 use crate::args::UpdateArgs;
 use crate::fs::{Fs, Sleeper};
+use crate::layout;
 use crate::message::{Failure, Phase, ResultFile, result_path};
 use crate::paths::join;
 use crate::plan::SwapPlan;
 use crate::swap::{self, SwapOutcome};
-use crate::verify::verify;
+use crate::verify::{is_layout, verify};
 use crate::wait::{self, POLL_MS, WaitAction};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,11 @@ pub trait Host: Sleeper {
     fn launched_alive(&mut self, pid: u32) -> bool;
     /// Writes the new version into the uninstall entry. Best effort.
     fn record_version(&mut self, install: &str, version: &str);
+    /// The version the uninstall entry of `install` names, when it can be read. The swap into a
+    /// versioned layout needs it to name the folder the old copy moves to.
+    fn installed_version(&mut self, _install: &str) -> Option<String> {
+        None
+    }
 }
 
 /// After the new app starts it must stay up this long, or it is rolled back.
@@ -158,6 +164,14 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
     }
 
     carry_uninstaller(fs, host, &plan);
+    // A staged folder that is already the new layout: the old copy it replaces is read before the
+    // swap, because afterwards the entry is rewritten and the old copy sits under another name.
+    let layout = is_layout(fs, &plan.staged);
+    let legacy_version = if layout {
+        host.installed_version(&args.install)
+    } else {
+        None
+    };
 
     host.progress(Phase::Swapping);
     let began = host.now_ms();
@@ -197,6 +211,18 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
     while waited < LAUNCH_GRACE_MS {
         host.sleep_ms(POLL_MS);
         waited += POLL_MS;
+        if layout {
+            // The launcher starts the app and ends at once; what has to stay up is the app.
+            let app_up = host
+                .processes_in(&args.install)
+                .into_iter()
+                .any(|p| p.name.eq_ignore_ascii_case(crate::layout::APP_EXE));
+            if !app_up && !host.launched_alive(pid) {
+                host.log("the new app is not running after the launcher ended");
+                return finish_rollback(fs, host, args, &plan, start);
+            }
+            continue;
+        }
         if !host.launched_alive(pid) {
             // The app this helper started may have stepped aside for a copy that a person
             // opened a moment earlier (one running app per user). That copy is the new
@@ -213,6 +239,9 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
             host.log("the new app exited within the grace period");
             return finish_rollback(fs, host, args, &plan, start);
         }
+    }
+    if layout {
+        keep_legacy_as_previous(fs, host, &plan, legacy_version.as_deref());
     }
     step_log(host, start, "launch");
     let total = host.now_ms().saturating_sub(start);
@@ -240,6 +269,50 @@ fn carry_uninstaller<F: Fs, H: Host>(fs: &mut F, host: &mut H, plan: &SwapPlan) 
             Err(e) => host.log(&format!("could not carry {name}: {e}")),
         }
     }
+}
+
+/// After a swap into a versioned layout the old copy sits beside the install folder as
+/// `<install>.old-<new version>`. It moves into the new folder as `app-<old version>` with its
+/// program renamed to what the launcher starts, and `current.json` names it as the previous
+/// version, so a start that fails goes back to the app the person had. Best effort: when it cannot
+/// be done the old copy stays where it is and the update stands without a previous version.
+fn keep_legacy_as_previous<F: Fs, H: Host>(
+    fs: &mut F,
+    host: &mut H,
+    plan: &SwapPlan,
+    old_version: Option<&str>,
+) {
+    let Some(old_version) = old_version.filter(|v| crate::paths::valid_version(v)) else {
+        host.log("legacy copy stays as it is: its version is not known");
+        return;
+    };
+    if old_version == plan.version {
+        return;
+    }
+    let target = layout::app_dir(&plan.install, old_version);
+    if fs.exists(&target) || !fs.exists(&plan.old) {
+        return;
+    }
+    if let Err(e) = layout::rename_patiently(fs, host, &plan.old, &target) {
+        host.log(&format!("legacy copy not moved into the layout: {e}"));
+        return;
+    }
+    let old_exe = join(&target, layout::LAUNCHER_EXE);
+    let new_exe = join(&target, layout::APP_EXE);
+    if fs.exists(&old_exe) && !fs.exists(&new_exe) {
+        if let Err(e) = fs.rename(&old_exe, &new_exe) {
+            host.log(&format!("legacy program not renamed: {e}"));
+            return;
+        }
+    }
+    if let Some(mut current) = layout::read_current(fs, &plan.install) {
+        current.previous = Some(old_version.to_string());
+        if let Err(e) = layout::write_current(fs, &plan.install, &current) {
+            host.log(&format!("current.json not updated: {e}"));
+            return;
+        }
+    }
+    host.log(&format!("legacy copy kept as app-{old_version}"));
 }
 
 fn finish_rollback<F: Fs, H: Host>(

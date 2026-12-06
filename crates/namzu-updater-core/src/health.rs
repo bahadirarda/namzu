@@ -224,6 +224,7 @@ fn put_aside<F: Fs, H: HealthHost>(
             c.failed.push(FailedVersion {
                 version: version.to_string(),
                 reason: format!("health-check:{}", error.code()),
+                at: 0,
             });
             if let Err(e) = write_current(fs, root, &c) {
                 host.log(&format!("could not record the failure: {e}"));

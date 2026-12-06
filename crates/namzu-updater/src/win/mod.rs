@@ -113,6 +113,10 @@ impl Host for WinHost {
         let done = registry::record_version(install, version);
         self.log.line(&format!("uninstall-entry updated={done}"));
     }
+
+    fn installed_version(&mut self, install: &str) -> Option<String> {
+        registry::installed_version(install)
+    }
 }
 
 /// Exit codes: see the crate's `main.rs`.
