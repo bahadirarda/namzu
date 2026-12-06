@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -285,8 +285,12 @@ import {
 	windowsSurvivorList,
 	writeUpdateAttempt,
 } from './update-attempt.js'
+import { feedBaseFromAppUpdate } from './update-feed.js'
 import { recoverCutShortSwap, scheduleLeftoverSweep } from './update-gc.js'
 import { startUpdater } from './update-handover.js'
+import { realLayoutDeps } from './update-layout-real.js'
+import { LayoutRuntime, isSelfCheck, selfCheckText } from './update-layout-runtime.js'
+import { detectLayout } from './update-layout.js'
 import { probeLock, updateLockPath, waitWhileUpdating } from './update-lock.js'
 import { showUpdateNotice } from './update-notice-window.js'
 import { consumeUpdateResult } from './update-result.js'
@@ -339,6 +343,17 @@ if (scheduleLaunch.kind !== 'none') {
 		)
 	}
 	// app.exit ends the process; nothing below may run meanwhile.
+	await new Promise<never>(() => {})
+}
+
+// The updater's health check of a freshly unpacked version (`--self-check`): print the version and
+// the engine protocol, then leave before the lock, a window or the engine. It never touches data.
+if (isSelfCheck(process.argv)) {
+	try {
+		writeSync(1, selfCheckText(app.getVersion()))
+	} finally {
+		app.exit(0)
+	}
 	await new Promise<never>(() => {})
 }
 
@@ -430,6 +445,8 @@ function recordOnce(
 	if (timeline.has(event)) return
 	timeline.add(event)
 	diagnostics.record(event, { elapsedMs: Math.round(process.uptime() * 1000) })
+	// A version started by the launcher is on trial until its window shows and its engine is ready.
+	layoutRuntime?.onTimeline(event)
 	if (event === 'conversations_listed') releaseFirstScreenWork()
 }
 /**
@@ -3981,6 +3998,11 @@ if (lastSwapResult)
 	})
 /** The folder `Namzu.exe` runs from: what the swap helper renames. */
 const installDir = dirname(process.execPath)
+/** Set when this process runs from an app-<version> folder of a versioned install (update-layout.ts): updates go through the launcher. */
+const versionedInstall =
+	app.isPackaged && process.platform === 'win32'
+		? detectLayout(process.execPath, process.platform, { exists: existsSync })
+		: undefined
 // The installer's own log is the only record of what a silent update did; keep its end in the diagnostic log.
 if (process.platform === 'win32' && process.env.LOCALAPPDATA && app.isPackaged) {
 	const tail = readInstallerLogTail(join(process.env.LOCALAPPDATA, 'namzu-updater'), 6)
@@ -3993,6 +4015,8 @@ if (process.platform === 'win32' && process.env.LOCALAPPDATA && app.isPackaged) 
 /** The old install folder an update leaves aside is removed once, after the first project is connected. */
 let installLeftoversChecked = false
 function removeInstallLeftoversOnce(): void {
+	// The versioned layout's launcher cleans its own folders after a good start.
+	if (versionedInstall) return
 	if (installLeftoversChecked) return
 	installLeftoversChecked = true
 	const result = removeInstallLeftovers({
@@ -4006,13 +4030,48 @@ function removeInstallLeftoversOnce(): void {
 	if (result.failed.length > 0)
 		diagnostics.record('install_leftover_removed', { count: 0, severity: 'warn' })
 }
+const layoutSeenFile = join(app.getPath('userData'), 'update-notes-seen.json')
+const layoutDeps = versionedInstall
+	? realLayoutDeps({
+			layout: versionedInstall,
+			feedBase: () => feedBaseFromAppUpdate(bakedUpdateConfig()),
+			resourcesPath: process.resourcesPath,
+			record: (line) => diagnostics.record('update_swap_started', { detail: line }),
+		})
+	: undefined
+/** Hands the restart to the launcher, ends the trial once the app is up, and tells what the last switch did. */
+const layoutRuntime =
+	versionedInstall && layoutDeps
+		? new LayoutRuntime({
+				...layoutDeps,
+				pid: process.pid,
+				relaunchArgs: () => (safeStart ? normalLaunchArgs : []),
+				readSeen: () => layoutDeps.readSeen(layoutSeenFile),
+				writeSeen: (keys) => layoutDeps.writeSeen(layoutSeenFile, keys),
+				setTimer: (run, ms) => {
+					setTimeout(run, ms).unref()
+				},
+			})
+		: undefined
+let layoutNotice: string | undefined
+for (const note of layoutRuntime?.takeNotes() ?? []) {
+	diagnostics.record('update_result', {
+		detail: `${note.kind} ${note.version}: ${note.text}`,
+		severity: note.kind === 'rolled-back' ? 'warn' : 'info',
+	})
+	layoutNotice = note.text
+}
 const appCanUpdate =
 	updateFeed !== undefined || (app.isPackaged && bakedFeedDeclared(bakedUpdateConfig()))
 const updates = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
-		(createRequire(import.meta.url)('electron-updater') as { autoUpdater: AutoUpdaterLike })
-			.autoUpdater,
+		layoutRuntime
+			? layoutRuntime.updater
+			: (createRequire(import.meta.url)('electron-updater') as { autoUpdater: AutoUpdaterLike })
+					.autoUpdater,
+	layout: layoutRuntime !== undefined,
+	notice: () => layoutNotice,
 	// Nothing is checked unless a feed was named (environment) or the build itself declares one.
 	enabled: appCanUpdate,
 	feed: updateFeed,
@@ -4023,7 +4082,7 @@ const updates = new UpdateController({
 	currentVersion: app.getVersion(),
 	// electron-updater leaves each installed update's installer (about 500 MB) in its cache.
 	onUpToDate: () => {
-		if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return
+		if (layoutRuntime || process.platform !== 'win32' || !process.env.LOCALAPPDATA) return
 		const removed = clearInstalledPending(
 			join(process.env.LOCALAPPDATA, 'namzu-updater'),
 			app.getVersion(),
@@ -4037,11 +4096,16 @@ const updates = new UpdateController({
 	},
 	shutdown,
 	// Unpacks the downloaded update beside the install while the app runs; only an installed Windows copy.
-	stage: process.platform === 'win32' && app.isPackaged ? (file) => runStage(file) : undefined,
+	stage: layoutRuntime
+		? () => layoutRuntime.updater.stage()
+		: process.platform === 'win32' && app.isPackaged
+			? (file) => runStage(file)
+			: undefined,
 	// With the staged copy in place, namzu-updater swaps it in and shows its own progress window;
 	// without the helper the installer does it, as before.
-	swap:
-		process.platform === 'win32' && app.isPackaged && process.env.LOCALAPPDATA
+	swap: layoutRuntime
+		? (version) => layoutRuntime.swap(version)
+		: process.platform === 'win32' && app.isPackaged && process.env.LOCALAPPDATA
 			? async (version) => {
 					const outcome = await startUpdater(
 						{
@@ -4450,11 +4514,12 @@ void app
 				diagnostics.record('update_wait', { detail: 'ended', durationMs: Date.now() - began })
 			// A helper cut short in the middle of its renames leaves a note: finish or undo it now.
 			if (
-				await recoverCutShortSwap({
+				!versionedInstall &&
+				(await recoverCutShortSwap({
 					installDir,
 					resourcesPath: process.resourcesPath,
 					userData: app.getPath('userData'),
-				})
+				}))
 			) {
 				const recovered = consumeUpdateResult(app.getPath('userData'))
 				if (recovered)
@@ -4464,14 +4529,15 @@ void app
 					})
 			}
 			// The copy that was replaced goes a minute after start, off the critical path.
-			scheduleLeftoverSweep(
-				{
-					installDir,
-					resourcesPath: process.resourcesPath,
-					version: app.getVersion(),
-				},
-				{ hold: () => updates.holdsUpdateFiles() },
-			)
+			if (!versionedInstall)
+				scheduleLeftoverSweep(
+					{
+						installDir,
+						resourcesPath: process.resourcesPath,
+						version: app.getVersion(),
+					},
+					{ hold: () => updates.holdsUpdateFiles() },
+				)
 		}
 		// Choose and check the engine now: its files are read while the windows are made.
 		engineDelivery?.warm()

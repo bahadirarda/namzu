@@ -160,6 +160,13 @@ export function uiBlockers(reports: Iterable<UpdateUiBusy>): UpdateBlocker[] {
 	return [...found]
 }
 
+/**
+ * Shown when the versioned layout could not switch to the new version at Restart: nothing ran an
+ * installer, the old version is back, and the start after this one tries again.
+ */
+export const layoutApplyFailed =
+	'The update is ready but could not be applied. Namzu will try again the next time it starts.'
+
 /** Shown when the installer ran after the app quit and the old version is still the one running. */
 export const installerLeftOldFiles =
 	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Close other Namzu windows and try again.'
@@ -198,6 +205,12 @@ export interface UpdateControllerOptions {
 	swap?: (version: string) => Promise<HandoverResult>
 	/** Quits the app after a hand-over to the helper. */
 	quit?: () => void
+	/**
+	 * The app runs from the versioned layout (see update-layout.ts): a new version is unpacked by
+	 * `stage` and started by the launcher the next time it runs, so nothing installs on quit and an
+	 * unusable hand-over never turns into a visible installer (Restart then only starts the app again).
+	 */
+	layout?: boolean
 	/** Read lazily so a test can move the guard; the real value is `handoverGuardMs`. */
 	handoverGuardMs?: number
 	/**
@@ -212,6 +225,8 @@ export interface UpdateControllerOptions {
 	onUpToDate?: () => void
 	/** The running version, for the Settings page. */
 	currentVersion?: string
+	/** One quiet sentence about the last switch (updated, rolled back), shown beside the version. */
+	notice?: () => string | undefined
 	now?: () => number
 	record: (event: string, details?: Record<string, unknown>) => void
 }
@@ -280,6 +295,7 @@ export class UpdateController {
 	info(): UpdateInfo {
 		return {
 			currentVersion: this.options.currentVersion ?? 'unknown',
+			...(this.options.notice?.() ? { notice: this.options.notice() } : {}),
 			...(this.lastCheckedAt === undefined ? {} : { lastCheckedAt: this.lastCheckedAt }),
 		}
 	}
@@ -505,7 +521,8 @@ export class UpdateController {
 	 */
 	private async stageDownloaded(version: string): Promise<void> {
 		const file = this.downloadedFile
-		if (!this.options.stage || !file || this.staging) return
+		// The layout may find the version already unpacked (no download this run): no file, still staged.
+		if (!this.options.stage || (!file && !this.options.layout) || this.staging) return
 		// An installer that cannot stage would install over the running app: never start it here.
 		if (!installerCanStage(version, this.options.currentVersion)) {
 			this.options.record('update_staged', {
@@ -516,7 +533,7 @@ export class UpdateController {
 		this.staging = true
 		let outcome: StageOutcome
 		try {
-			outcome = await this.options.stage(file)
+			outcome = await this.options.stage(file ?? '')
 		} catch (error) {
 			outcome = { ok: false, reason: 'spawn' }
 			this.options.record('update_failed', { stage: 'stage', error })
@@ -560,6 +577,8 @@ export class UpdateController {
 	 * (the attempt marker, a copy of the small state files, helpers ended).
 	 */
 	async beforeQuit(): Promise<void> {
+		// The layout's launcher applies a staged version at the next start, never at quit.
+		if (this.options.layout) return
 		if (!this.quitInstallArmed() || this.quitPrepared) return
 		const state = this.current
 		if (state.status !== 'ready') return
@@ -655,6 +674,18 @@ export class UpdateController {
 			// it after a grace period, swaps and starts the new copy. No hand-over guard applies.
 			;(this.options.quit ?? (() => undefined))()
 			return { ok: true }
+		}
+		if (this.options.layout) {
+			// No installer exists for this layout. The runtime is already stopped, so the app starts
+			// again and says why; the launcher switches on a later start.
+			this.installing = false
+			this.options.record('update_failed', {
+				stage: 'install',
+				error: new Error(`the launcher could not be started (${handed})`),
+			})
+			this.set({ status: 'ready', version, staged: this.staged, error: layoutApplyFailed })
+			this.options.relaunch()
+			return { ok: false, error: layoutApplyFailed }
 		}
 		try {
 			// Not silent: the installer shows its small window while it swaps the copy in, and

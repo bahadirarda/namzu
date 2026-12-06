@@ -2007,7 +2007,9 @@ function UpdatesRows({
 				// A copy that cannot update itself made no check of its own, so it claims none.
 				description={
 					hasAppUpdater
-						? `Last checked: ${lastCheckedText(checkedAt || undefined, now)}`
+						? `Last checked: ${lastCheckedText(checkedAt || undefined, now)}${
+								update?.info?.notice ? ` · ${update.info.notice}` : ''
+							}`
 						: undefined
 				}
 			>

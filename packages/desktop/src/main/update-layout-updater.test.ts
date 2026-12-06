@@ -1,0 +1,114 @@
+import { createHash } from 'node:crypto'
+import { describe, expect, it } from 'vitest'
+import type { DownloadFs } from './update-download.js'
+import { LayoutUpdater, type LayoutUpdaterDeps } from './update-layout-updater.js'
+
+const body = Buffer.from('app archive '.repeat(100))
+const sha512 = createHash('sha512').update(body).digest('hex')
+const root = 'C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu'
+const feedText = (version: string) =>
+	JSON.stringify({
+		schema: 1,
+		version,
+		archive: { name: `Namzu-app-${version}.zip`, size: body.length, sha512 },
+		manifestDigest: 'c'.repeat(64),
+	})
+
+function make(
+	over: { feed?: string; status?: number; files?: Record<string, string>; running?: string } = {},
+) {
+	const files = new Map(Object.entries(over.files ?? {}))
+	const removed: string[] = []
+	const fs: DownloadFs = {
+		size: async (p) => (files.has(p) ? files.get(p)?.length : undefined),
+		open: async () => {
+			throw new Error('not used')
+		},
+		rename: async () => undefined,
+		remove: async (p) => {
+			removed.push(p)
+		},
+		mkdir: async () => undefined,
+		sha512: async () => sha512,
+		freeBytes: async () => undefined,
+	}
+	const events: string[] = []
+	const updater = new LayoutUpdater({
+		layout: { root, version: over.running ?? '0.8.47' },
+		feedBase: () => 'https://example.test/desktop-latest/',
+		resourcesPath: `${root}\\app-0.8.47\\resources`,
+		fetchText: async () => ({ status: over.status ?? 200, text: over.feed ?? feedText('0.8.48') }),
+		download: {
+			fetch: async () => new Response(new Uint8Array(body)),
+			fs,
+			now: () => 0,
+			dirname: (p) => p,
+		},
+		readFile: (p) => files.get(p),
+		exists: (p) => files.has(p),
+		cwd: 'C:\\Temp',
+	} satisfies LayoutUpdaterDeps)
+	updater.autoDownload = false
+	for (const e of [
+		'checking-for-update',
+		'update-available',
+		'update-not-available',
+		'update-downloaded',
+		'error',
+	])
+		updater.on(e, (info) =>
+			events.push(
+				`${e}${info && typeof info === 'object' && 'version' in info ? `:${(info as { version: string }).version}` : ''}`,
+			),
+		)
+	return { updater, events, files, removed }
+}
+
+describe('the layout updater', () => {
+	it('offers a newer version', async () => {
+		const { updater, events } = make()
+		await updater.checkForUpdates()
+		expect(events).toEqual(['checking-for-update', 'update-available:0.8.48'])
+		expect(updater.pending?.version).toBe('0.8.48')
+	})
+	it('says not available for the running or an older version', async () => {
+		const { updater, events } = make({ running: '0.8.48' })
+		await updater.checkForUpdates()
+		expect(events.at(-1)).toBe('update-not-available:0.8.48')
+	})
+	it('does not offer a version that failed here, or one under a pause', async () => {
+		const failed = JSON.stringify({
+			current: '0.8.47',
+			state: 'ok',
+			failed: [{ version: '0.8.48', reason: 'exited-early', at: 1 }],
+		})
+		const a = make({ files: { [`${root}\\current.json`]: failed } })
+		await a.updater.checkForUpdates()
+		expect(a.events.at(-1)).toBe('update-not-available:0.8.48')
+		const paused = JSON.stringify({ current: '0.8.47', state: 'ok', paused: '0.8.48' })
+		const b = make({ files: { [`${root}\\current.json`]: paused } })
+		await b.updater.checkForUpdates()
+		expect(b.events.at(-1)).toBe('update-not-available:0.8.48')
+	})
+	it('maps a missing feed file to the code the controller knows', async () => {
+		const { updater, events } = make({ status: 404 })
+		await expect(updater.checkForUpdates()).rejects.toMatchObject({
+			code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND',
+		})
+		expect(events.at(-1)).toBe('error')
+	})
+	it('refuses an unreadable feed', async () => {
+		const { updater } = make({ feed: '{}' })
+		await expect(updater.checkForUpdates()).rejects.toMatchObject({ code: 'ERR_UPDATER_FEED' })
+	})
+	it('treats a version already unpacked and marked whole as downloaded', async () => {
+		const { updater, events } = make({ files: { [`${root}\\app-0.8.48\\.ready`]: 'x' } })
+		await updater.checkForUpdates()
+		await updater.downloadUpdate()
+		expect(events.at(-1)).toBe('update-downloaded:0.8.48')
+		await expect(updater.stage()).resolves.toMatchObject({ ok: true })
+	})
+	it('cannot install from inside the app', () => {
+		expect(() => make().updater.quitAndInstall()).toThrow()
+	})
+})
