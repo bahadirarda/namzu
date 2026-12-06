@@ -260,9 +260,9 @@ import {
 import {
 	type ComputerUseBackendNotice,
 	SubprocessComputerUseHost,
-	pausedLine,
 	type TrailRow,
 	createTrailStore,
+	pausedLine,
 } from '@namzu/computer-use'
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
