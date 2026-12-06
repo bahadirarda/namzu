@@ -11,6 +11,7 @@ import {
 	OutputChips,
 	OutputGroup,
 	chipBadge,
+	chipPressTarget,
 } from './output-card.js'
 
 const ctx: OutputCardsContextValue = {
@@ -205,5 +206,37 @@ describe('a group', () => {
 		expect(out).toContain('aria-label="5 outputs"')
 		expect(out).toContain('Show 2 more')
 		expect(out.match(/data-output-card=/g)).toHaveLength(3)
+	})
+})
+
+describe('pressing a chip or a card', () => {
+	it('opens the preview beside the conversation, never the app for the kind of file', () => {
+		expect(chipPressTarget({ ctrlKey: false, metaKey: false })).toBe('beside')
+		expect(chipPressTarget({ ctrlKey: true, metaKey: false })).toBe('system')
+		expect(chipPressTarget({ ctrlKey: false, metaKey: true })).toBe('system')
+	})
+	it('treats a handed-over file in a temporary folder like any other: the label says preview, the menu has the app', () => {
+		const temp = card({
+			path: 'C:\\Users\\a\\AppData\\Local\\Temp\\namzu-b43feccee9a1\\scratchpad\\sample.xlsx',
+			name: 'sample.xlsx',
+			shared: true,
+		})
+		const out = html(
+			createElement(OutputChip, { card: temp, ctx: { ...ctx, projectPath: 'C:\\work' } }),
+		)
+		expect(out).toContain('Open the preview.')
+		expect(out).not.toContain('Open with the app for this kind of file.')
+		const view = html(
+			createElement(OutputCardView, {
+				card: { ...temp, generated: { prompt: 'p' } },
+				ctx: { ...ctx, projectPath: 'C:\\work' },
+			}),
+		)
+		expect(view).not.toContain('Open with the app for this kind of file.')
+	})
+	it('keeps the app for the kind of file as an explicit menu action', () => {
+		expect(readFileSync(new URL('./output-card.tsx', import.meta.url), 'utf8')).toContain(
+			"label: 'Open in default app'",
+		)
 	})
 })

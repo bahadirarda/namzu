@@ -1,6 +1,11 @@
 import { Menu } from '@base-ui/react/menu'
 import { type ReactNode, useState } from 'react'
-import type { ComputerAppsView, ComputerBackendView } from '../shared/computer-protocol.js'
+import {
+	type ComputerAppsView,
+	type ComputerBackendView,
+	type ComputerStepView,
+	stepVerdictWords,
+} from '../shared/computer-protocol.js'
 import type { ThreadUsage } from '../shared/projection.js'
 import type { JobView } from '../shared/protocol.js'
 import { finishedLinkText, runningText } from './background-tasks-model.js'
@@ -67,6 +72,8 @@ export interface SessionPanelProps {
 	/** The applications this conversation has allowed and used; absent until the agent has worked in one. */
 	apps?: ComputerAppsView | undefined
 	computerBackend?: ComputerBackendView | undefined
+	/** What the agent did on the screen, newest last; absent until it has done something. */
+	computerSteps?: readonly ComputerStepView[] | undefined
 	/** Takes an application back; absent when the host cannot. */
 	onRevokeApp?: (app: string) => void
 	/** A detached head has no branch name; the row then shows a commit mark. */
@@ -78,6 +85,8 @@ export interface SessionPanelProps {
 	outputs?: readonly OutputFile[]
 	/** Opens one output where its kind belongs: a page in the browser, a document or code in Files. */
 	onOpenOutput?: (file: OutputFile) => void
+	/** Saves a copy of one output where the person chooses; absent when the host cannot. */
+	onSaveOutput?: (file: OutputFile) => void
 }
 
 const COLLAPSED_SOURCES = 3
@@ -222,11 +231,13 @@ export function SessionPanel({
 	onOpenArchived,
 	apps,
 	computerBackend,
+	computerSteps,
 	onRevokeApp,
 	contextPanel,
 	usage,
 	outputs,
 	onOpenOutput,
+	onSaveOutput,
 }: SessionPanelProps) {
 	const [serversOpen, setServersOpen] = useState(false)
 	const [showAllSources, setShowAllSources] = useState(false)
@@ -352,12 +363,31 @@ export function SessionPanel({
 										type="button"
 										className="session-output"
 										data-output-row={file.path}
-										title={file.path}
+										title={
+											file.temporary
+												? `${file.path}\nThis file is in a temporary folder and goes with the conversation.`
+												: file.path
+										}
 										onClick={() => onOpenOutput?.(file)}
 									>
 										<FileTypeIcon path={file.name} />
 										<span className="session-label">{file.name}</span>
+										{file.temporary && (
+											<span className="session-output-hint" data-testid="output-temporary">
+												Temporary folder
+											</span>
+										)}
 									</button>
+									{file.temporary && onSaveOutput && (
+										<button
+											type="button"
+											className="session-output-save"
+											aria-label={`Save a copy of ${file.name}`}
+											onClick={() => onSaveOutput(file)}
+										>
+											Save a copy
+										</button>
+									)}
 								</li>
 							))}
 						</ul>
@@ -373,6 +403,25 @@ export function SessionPanel({
 							<li>Window input {computerBackend.capabilities.windowInput ? 'yes' : 'no'}</li>
 							<li>Controls {computerBackend.capabilities.uiTree ? 'yes' : 'no'}</li>
 							<li>Region capture {computerBackend.capabilities.regionCapture ? 'yes' : 'no'}</li>
+						</ul>
+					</Section>
+				)}
+				{computerSteps && computerSteps.length > 0 && (
+					<Section title="What I did">
+						<ul className="session-list" data-testid="computer-steps">
+							{computerSteps.slice(-30).map((step, index) => (
+								<li key={`${step.at}-${index}`}>
+									{[
+										step.action,
+										step.control ? `"${step.control}"` : undefined,
+										step.app ? `in ${step.app}` : undefined,
+									]
+										.filter(Boolean)
+										.join(' ')}
+									: {stepVerdictWords(step.verdict)}
+									{step.note ? ` - ${step.note}` : ''}
+								</li>
+							))}
 						</ul>
 					</Section>
 				)}

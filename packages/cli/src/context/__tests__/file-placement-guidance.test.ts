@@ -7,7 +7,7 @@ describe('the "Where files go" guidance', () => {
 	it('is three short paragraphs under the heading, the same on every platform', () => {
 		const text = composeFilePlacementGuidance()
 		expect(text.split('\n')).toHaveLength(4)
-		expect(text.length).toBeLessThan(1150)
+		expect(text.length).toBeLessThan(1210)
 	})
 
 	it('sends everything that is not the work to the scratch folder, and keeps it out of the project and the home folder', () => {
@@ -26,7 +26,7 @@ describe('the "Where files go" guidance', () => {
 	it('puts a requested file where the person said and asks for no backup copy beside an edit', () => {
 		const text = composeFilePlacementGuidance()
 		for (const phrase of [
-			'A file they asked for goes where they said, or where the project keeps such files',
+			'A file they asked for goes where they said, or where the project keeps such files, or in the working directory, never in the scratch folder',
 			'A backup copy goes in the scratch folder, not beside the file',
 			'Give a full path only when the person needs it',
 		]) {

@@ -101,6 +101,21 @@ describe('the collapsed rail keeps search', () => {
 		expect(labels(markup).slice(0, 2)).toEqual(['New conversation', 'Search'])
 		expect(labels(markup).at(-1)).toBe('Settings')
 	})
+	it('stacks Plugins under Search in the top, as the open sidebar orders them, with only Settings at the bottom', () => {
+		const markup = renderToStaticMarkup(
+			createElement(NavigationRail, {
+				section: 'home',
+				onHome: () => {},
+				onSearch: () => {},
+				onCustomize: () => {},
+				onSettings: () => {},
+			}),
+		)
+		expect(labels(markup)).toEqual(['New conversation', 'Search', 'Plugins', 'Settings'])
+		const foot = markup.slice(markup.indexOf('class="rail-foot"'))
+		expect(foot).not.toContain('Plugins')
+		expect(foot).not.toContain('Scheduled')
+	})
 	it('has no Search button in a window that cannot search', () => {
 		expect(labels(rail())).not.toContain('Search')
 	})

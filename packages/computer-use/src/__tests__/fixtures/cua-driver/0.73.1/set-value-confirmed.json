@@ -1,0 +1,1 @@
+{"effect":"confirmed","route":"synthetic_events","delivery":{"mode":"background"},"evidence":[{"kind":"value_readback","detail":"combo box reads back 'B' (index 1)"}]}

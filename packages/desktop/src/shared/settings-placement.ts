@@ -122,7 +122,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			paths: [
 				'computerUse.enabled',
 				'computerUse.timings',
+				'computerUse.screenSignal',
 				'computerUse.browserWindows',
+				'computerUse.foreground',
+				'computerUse.trail',
 				'computerUse.deniedApps',
 			],
 		},

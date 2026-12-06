@@ -2,8 +2,9 @@ import type { AccessibilityBackend } from '../a11y/interface.js'
 import { guardForeground } from '../foreground/guard.js'
 import type { ForegroundLadder } from '../foreground/ladder.js'
 import { windowsPathFor } from '../foreground/windows.js'
-import { resolveNativeHelper } from '../native/env.js'
+import { nativeHelperDisabled, resolveNativeHelper } from '../native/env.js'
 import type { NativeWinProcessOptions } from '../native/process.js'
+import { type ResolveNativeHelperOptions, resolveManagedNativeHelper } from '../native/provision.js'
 import type { Presence } from '../presence/presence.js'
 import { CuaDriverAdapter } from './cua-driver/adapter.js'
 import {
@@ -29,6 +30,11 @@ import { type WslProbes, isWsl, realWslProbes, wslChildEnv } from './wsl.js'
  * configured (`NAMZU_NATIVE_HELPER`, or the `helper` option) and PowerShell
  * otherwise. With a helper configured there is no PowerShell fallback: a
  * helper that does not start is an error, not a reason to run scripts.
+ *
+ * On Windows itself, with no helper configured and none turned off
+ * (`NAMZU_NATIVE_HELPER=off`), the helper is the signed build pinned in
+ * `native/provision.ts`, downloaded once and checked; when none is published,
+ * or the download or a check fails, PowerShell is the fallback with the reason.
  */
 export type Win32Backend = 'auto' | 'cua-driver' | 'powershell'
 
@@ -66,6 +72,8 @@ export interface Win32AdapterOptions {
 	readonly wslProbes?: WslProbes
 	/** For tests. */
 	readonly resolve?: typeof resolveCuaDriver
+	/** For tests: the managed helper's resolver (the pinned download on a Windows CLI). */
+	readonly resolveManagedHelper?: typeof resolveManagedNativeHelper
 	/** For tests: starts the native helper's process. */
 	readonly spawnHelper?: NativeWinProcessOptions['spawnHelper']
 	/** For tests. */
@@ -138,29 +146,55 @@ export class Win32Adapter {
 		const ladder = options.foreground
 		const guard = (adapter: Adapter): Adapter =>
 			ladder ? guardForeground(adapter, ladder) : adapter
-		const helper = resolveNativeHelper(options.helper, env)
-		// The per-action path: the native helper when one is named, else PowerShell.
-		// A helper that does not start throws; it never turns into PowerShell.
+		const named = resolveNativeHelper(options.helper, env)
+		// Nothing named, on Windows itself (not WSL, whose helper needs the Windows side): the
+		// signed pinned helper, downloaded once. Without one the path stays PowerShell.
+		let helper = named
+		let managed = false
+		let managedReason: string | undefined
 		const perAction = async (fallbackReason?: string) => {
+			if (!helper && options.helper === undefined && !nativeHelperDisabled(env)) {
+				if (platform === 'win32' && !isWsl(env, platform, probes)) {
+					const managedOptions: ResolveNativeHelperOptions = {
+						env,
+						...(options.onNotice ? { onDownload: options.onNotice } : {}),
+						...(options.download === false ? { download: false } : {}),
+					}
+					const found = await (options.resolveManagedHelper ?? resolveManagedNativeHelper)(
+						managedOptions,
+					)
+					if (found.kind === 'ready') {
+						helper = found.path
+						managed = true
+					} else managedReason = found.reason
+				}
+			}
 			if (helper) {
 				const wsl = isWsl(env, platform, probes)
-				return guard(
-					await NativeWin32Adapter.create({
-						executable: helper,
-						fallbackReason,
-						env: nativeHelperEnvironment(env, wsl, probes),
-						...(options.captureDir ? { captureDir: options.captureDir } : {}),
-						...(wsl ? { toHelperPath: (path: string) => windowsPathFor(path, env) } : {}),
-						...(options.spawnHelper ? { spawnHelper: options.spawnHelper } : {}),
-					}),
-				)
+				try {
+					return guard(
+						await NativeWin32Adapter.create({
+							executable: helper,
+							fallbackReason,
+							env: nativeHelperEnvironment(env, wsl, probes),
+							...(options.captureDir ? { captureDir: options.captureDir } : {}),
+							...(wsl ? { toHelperPath: (path: string) => windowsPathFor(path, env) } : {}),
+							...(options.spawnHelper ? { spawnHelper: options.spawnHelper } : {}),
+						}),
+					)
+				} catch (error) {
+					// A helper a person named that does not start is an error. The one Namzu fetched
+					// itself is not worth a failed run: PowerShell is the fallback, with the reason.
+					if (!managed) throw error
+					managedReason = error instanceof Error ? error.message : String(error)
+				}
 			}
 			return guard(
 				await Win32PowerShellAdapter.create({
 					env,
 					platform,
 					wslProbes: probes,
-					fallbackReason,
+					fallbackReason: [fallbackReason, managedReason].filter(Boolean).join('; ') || undefined,
 				}),
 			)
 		}

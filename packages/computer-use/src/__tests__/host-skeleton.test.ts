@@ -55,7 +55,7 @@ function spawnFailure(options: { timedOut?: boolean; exitCode?: number } = {}): 
 describe('SubprocessComputerUseHost', () => {
 	it.each([
 		{ backend: 'powershell 5.1', fallbackReason: 'Pinned build unavailable' },
-		{ backend: 'cua-driver 0.38.0' },
+		{ backend: 'cua-driver 0.73.1' },
 	])('announces the effective backend once ($backend)', async ({ backend, ...fallback }) => {
 		const onBackend = vi.fn()
 		const host = new SubprocessComputerUseHost({
@@ -317,5 +317,152 @@ describe('SubprocessComputerUseHost', () => {
 		await expect(
 			host.execute({ type: 'mouse_click', at: { x: 1, y: 2 }, button: 'left' }),
 		).rejects.toBe(failure)
+	})
+})
+
+describe('the run signal', () => {
+	function signalled() {
+		const calls: string[] = []
+		const presence = {
+			mark() {},
+			warm() {},
+			hide() {},
+			async dispose() {},
+			screenSignal: {
+				on: (waiting: boolean) => calls.push(waiting ? 'on:waiting' : 'on'),
+				off: () => calls.push('off'),
+			},
+		}
+		return { presence, calls }
+	}
+
+	it('runs from the first computer call to the end of the turn, on the glow and to the listener', async () => {
+		const { presence, calls } = signalled()
+		const states: string[] = []
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			presence,
+			onRunState: (state, reason) => states.push(reason ? `${state}:${reason}` : state),
+		})
+		try {
+			await host.initialize()
+			await host.getDisplayGeometry()
+			expect(calls).toEqual([])
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on'])
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on'])
+			await host.endTurn()
+			expect(calls).toEqual(['on', 'off'])
+			expect(states).toEqual(['active', 'idle:turn'])
+		} finally {
+			await host.dispose()
+		}
+	})
+
+	it('leaves the glow alone when it is switched off, and still tells the listener', async () => {
+		const { presence, calls } = signalled()
+		const states: string[] = []
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			presence,
+			screenSignal: false,
+			onRunState: (state) => states.push(state),
+		})
+		try {
+			await host.initialize()
+			await host.execute({ type: 'screenshot' })
+			await host.endTurn()
+			// Never turned on; the end of the run only makes sure nothing is left up.
+			expect(calls).toEqual(['off'])
+			expect(states).toEqual(['active', 'idle'])
+		} finally {
+			await host.dispose()
+		}
+	})
+
+	it('leaves the glow alone when the environment switches it off', async () => {
+		const { presence, calls } = signalled()
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			presence,
+			env: { NAMZU_COMPUTER_USE_SCREEN_SIGNAL: 'off' },
+		})
+		try {
+			await host.initialize()
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual([])
+			await host.endTurn()
+			expect(calls).toEqual(['off'])
+		} finally {
+			await host.dispose()
+		}
+	})
+
+	it('follows the setting live, and takes a glow down that was up when it went off', async () => {
+		const { presence, calls } = signalled()
+		let on = true
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			presence,
+			screenSignal: () => on,
+		})
+		try {
+			await host.initialize()
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on'])
+			on = false
+			await host.endTurn()
+			expect(calls).toEqual(['on', 'off'])
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on', 'off'])
+		} finally {
+			await host.dispose()
+		}
+	})
+
+	it('ends the run, and takes the glow down, when a physical Escape stopped the turn', async () => {
+		const { presence, calls } = signalled()
+		const states: string[] = []
+		const ladder = {
+			stopped: false,
+			endTurn: async () => {},
+			dispose: async () => {},
+			lockState: async () => null,
+		}
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			presence,
+			foreground: { ladder: ladder as never },
+			onRunState: (state, reason) => states.push(reason ? `${state}:${reason}` : state),
+		})
+		try {
+			await host.initialize()
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on'])
+			ladder.stopped = true
+			await host.execute({ type: 'screenshot' }).catch(() => undefined)
+			expect(calls).toEqual(['on', 'off'])
+			expect(states).toEqual(['active', 'idle:stop'])
+		} finally {
+			await host.dispose()
+		}
+	})
+
+	it('does not let a listener that throws fail the call', async () => {
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			onRunState: () => {
+				throw new Error('boom')
+			},
+		})
+		try {
+			await host.initialize()
+			await expect(host.execute({ type: 'screenshot' })).resolves.toMatchObject({
+				type: 'screenshot',
+			})
+		} finally {
+			await host.dispose()
+		}
 	})
 })

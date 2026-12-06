@@ -1,5 +1,18 @@
 # Changelog
 
+## 79.2.0
+
+### Minor Changes
+
+- 28fecf8: `computer_use` works from a window's controls and takes a picture last. A plain `screenshot` taken after the model has read a window with `ui_snapshot` now returns that window, not the person's whole screen, and says so; to keep the old behaviour (the whole display) pass `display_reason` with a short why. The tool description no longer tells the model to look at the screen before saying what state an application is in when the host can read controls. `WindowInfo` gains optional `controls` (`usable`, `few`, `none`) and `delivery` (`background`, `needs-foreground`, `read-only`), shown on each `list_windows` line, and the tool gains `usage()` with the counts of whole-screen pictures, window pictures, pointer actions and windows brought forward.
+
+### Patch Changes
+
+- 557f84b: The computer_use tool text now says what a result starting "Not sent: the setting" means (the person turned off use of their real keyboard and mouse): do not repeat it or add delivery_mode "foreground", use a control by ref or a background action, or say what needs their hands. No API change.
+- 92009a4: Computer use: pressing a control that only offers toggle, select or expand now runs that action in one step instead of failing with "offers toggle, not invoke", and a toggle is confirmed from the control's own reported state, a changed name or the window's change, so "sent, not confirmed" shows only when nothing can be judged. Nothing for a caller to change; a `select` on a button is still refused.
+- e0a10b4: Computer use no longer acts in the window the person is working in: a press, value or posted click for a window where they typed in the last 1.5 s waits up to 15 s, then is not sent and answers "Not sent: the user is using <app>", and the run pauses until they have been still for 2 s (or, in Desktop and the terminal, until their next message). Added `foreground.onPause`, `foreground.resumeOnNewTurn`, `SubprocessComputerUseHost.resume()` and `.paused`, the `FOREGROUND_DEFAULT_TIMING.focusQuietMs` key, and the `PauseState`, `pausedLine` and `RESUMED_LINE` exports. The tool also refuses text and keys for a remote-desktop window and for a password field in any program. Nothing for a caller to change; set `onPause` to show the line.
+- 831217a: Computer use: a control name or read-back value quoted in a batch step line can no longer carry the untrusted-frame closing tag, and the result now says such quoted text is application content, not instructions. No input or output field changed; callers parsing step lines see one extra sentence when a step names a control.
+
 ## 79.1.0
 
 ### Minor Changes

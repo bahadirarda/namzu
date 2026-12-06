@@ -495,13 +495,20 @@ const fileOnly: SettingControl = { kind: 'file-only' }
  * so those keys reach the next conversation and never one that is already open. Every key not
  * traced to one of those readers defaults to `next-start`, the later and therefore safe claim.
  *
- * Two keys are read sooner than their prefix. `computerUse.timings` is read by the tool when it runs.
+ * Three keys are read sooner than their prefix. `computerUse.timings` and `computerUse.trail` are read by the tool when it runs, and
+ * `computerUse.screenSignal` by the host when a run begins or waits.
  * `computerUse.enabled` is read at the top of every turn
  * (`tui/computer-use-live.ts`), so it applies from the next message. `computerUse.deniedApps` stays
  * with the conversation, which builds the tool.
  */
 export function appliesWhenFor(path: string): AppliesWhen {
-	if (path === 'computerUse.enabled' || path === 'computerUse.timings') return 'next-turn'
+	if (
+		path === 'computerUse.enabled' ||
+		path === 'computerUse.timings' ||
+		path === 'computerUse.screenSignal' ||
+		path === 'computerUse.trail'
+	)
+		return 'next-turn'
 	const startOnly = [
 		'tui.',
 		'updates.',
@@ -2375,6 +2382,14 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{ group: 'computer-use', default: true },
 	),
 	d(
+		'computerUse.screenSignal',
+		'tools',
+		'Glow while Namzu uses your computer',
+		'Draw a soft glow along the edge of every screen while Namzu works on your computer, so you can tell it is running. It is kept out of screenshots. Turn it off if a screen recorder cannot leave it out.',
+		on,
+		{ group: 'computer-use', default: true },
+	),
+	d(
 		'computerUse.browserWindows',
 		'tools',
 		'Browser windows',
@@ -2400,6 +2415,76 @@ const DECLARED: readonly SettingDescriptor[] = [
 				path: 'computerUse.enabled',
 				is: 'true',
 				note: 'Computer use is off, so this does nothing yet.',
+			},
+		},
+	),
+	d(
+		'computerUse.foreground',
+		'tools',
+		'Use my keyboard and mouse',
+		'What Namzu does when a step can only be done with your real keyboard or mouse.',
+		pick(
+			[
+				'ask',
+				'Ask me',
+				'Namzu waits until you stop typing, then asks you once if you keep going. It puts your window and pointer back afterwards.',
+			],
+			[
+				'never',
+				'Never',
+				'Namzu does not take your keyboard or mouse. A step that needs them is not sent and nothing moves; Namzu tells you what it could not do.',
+			],
+			[
+				'allow',
+				'Whenever you are still',
+				'Namzu uses your keyboard and mouse as soon as you have been still for a moment, without asking.',
+			],
+		),
+		{
+			group: 'computer-use',
+			keywords: [
+				'keyboard',
+				'mouse',
+				'take over',
+				'foreground',
+				'real input',
+				'steal focus',
+				'computer use',
+			],
+			default: 'ask',
+			requires: {
+				path: 'computerUse.enabled',
+				is: 'true',
+				note: 'Computer use is off, so this does nothing yet.',
+			},
+		},
+	),
+	d(
+		'computerUse.trail',
+		'tools',
+		'Step trail',
+		'What Namzu keeps so you can read afterwards what it did on your screen.',
+		pick(
+			['off', 'Keep nothing', 'Namzu does not keep a list of its steps.'],
+			[
+				'text',
+				'Steps only',
+				'One line per step: what it did, in which app, and whether it worked. What it typed is kept only as a count of characters.',
+			],
+			[
+				'pictures',
+				'Steps and small pictures',
+				'The same lines, with a small picture of the screen kept for some steps. Pictures can show what was on your screen.',
+			],
+		),
+		{
+			group: 'computer-use',
+			keywords: ['step trail', 'what I did', 'history', 'steps', 'pictures', 'computer use'],
+			default: 'text',
+			requires: {
+				path: 'computerUse.enabled',
+				is: 'true',
+				note: 'Computer use is off, so there is nothing to keep yet.',
 			},
 		},
 	),

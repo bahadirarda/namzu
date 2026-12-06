@@ -1617,9 +1617,13 @@ export function App({
 	const outputs = useMemo(
 		() =>
 			outputsEnabled
-				? outputFiles(thread, madeFiles?.sessionId === sessionId ? madeFiles.files : [])
+				? outputFiles(
+						thread,
+						madeFiles?.sessionId === sessionId ? madeFiles.files : [],
+						project?.path,
+					)
 				: [],
-		[outputsEnabled, thread, madeFiles, sessionId],
+		[outputsEnabled, thread, madeFiles, sessionId, project?.path],
 	)
 	// The conversation's browser pages; a page a turn writes is opened in them by the effect below.
 	const browserPane = useBrowserPane(api, sessionId)
@@ -10552,6 +10556,9 @@ export function App({
 									usage={thread.usage}
 									outputs={outputs}
 									onOpenOutput={openOutput}
+									onSaveOutput={
+										api.saveSessionOutput ? (file) => saveFileCopy(file.path) : undefined
+									}
 									onOpenChanges={() => {
 										openPane('changes')
 									}}
@@ -10594,6 +10601,7 @@ export function App({
 									}
 									apps={thread.computerApps}
 									computerBackend={thread.computerBackend}
+									computerSteps={thread.computerSteps}
 									onRevokeApp={
 										api.revokeComputerApp && sessionId
 											? (app) =>

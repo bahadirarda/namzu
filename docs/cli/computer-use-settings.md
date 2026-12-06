@@ -18,16 +18,57 @@ computerUse:
     - Password Manager
   timings: true            # show stage timings in the tool report
   browserWindows: ask      # look | ask (default) | act: what happens in a browser window you have open
+  foreground: ask          # ask (default) | never | allow: whether a step may use your real keyboard and mouse
+  trail: text              # off | text (default) | pictures: what is kept so you can read what it did
 ```
 
 | Key | Default | Who may set it |
 | --- | --- | --- |
 | `enabled` | `false` | **Only the user file and the managed file** can turn it on. A project file or local file can only say `false`; its `true` is dropped. The managed file wins over the user file, so an administrator can lock it off. |
 | `browserWindows` | `ask` | The user file and the managed file set it (the managed one wins). A project or local file can only **tighten** it (`act` to `ask` to `look`); a looser value is dropped, so a repository cannot make a clone of itself click in your browser. |
+| `foreground` | `ask` | The user file and the managed file set it (the managed one wins). A project or local file can only **tighten** it (`allow` to `ask` to `never`); a looser value is dropped, so a repository cannot make a clone of itself take your keyboard. |
 | `deniedApps` | empty | Any file. The lists add up across files and no file removes another's entry (a name matches without regard to case, spaces or a trailing `.exe`). |
+| `trail` | `text` | The user file and the managed file set it (the managed one wins). A project or local file can only keep **less** (`pictures` to `text` to `off`); a larger value is dropped, so a repository cannot make a clone of itself keep pictures of your screen. |
 | `timings` | `true` | Any file. The highest-priority value wins. |
 
 These keys are read from settings files.
+
+## Your keyboard and mouse
+
+Most steps run in the background: Namzu presses a control by its reference or sends the input to the window
+without touching your pointer. A step that cannot (a key chord, typing into a plain edit control, a window that
+only takes real focus) needs your actual keyboard or mouse. `computerUse.foreground` says what then happens
+(Settings, Computer use, *Use my keyboard and mouse*).
+
+| Value | What happens |
+| --- | --- |
+| `ask` (default) | Namzu waits until you have been still for about two seconds, asks you once if you keep going, uses the screen for a moment and puts your window and pointer back. |
+| `never` | The step is not sent. Nothing moves, nothing comes to the front, no question is asked. The model reads *Not sent: the setting "Use my keyboard and mouse" is on Never, and this step needs the real keyboard or mouse. Nothing moved.* and is told to use a control by ref or a background action, or to say in one sentence what needs your hands. Looking (screenshots, windows, controls) still works. |
+| `allow` | Namzu waits for the same still moment but does not ask. A run with nobody to ask (`exec`, a scheduled task) stays on `ask`. |
+
+`never` is checked before the helper starts, the screen lease is taken or a window is raised, so a refusal is
+free; a display click, typing or key, and bringing a window to the front, are refused the same way. On Linux
+the only input is the real one, so `never` refuses every action there (looking still works) until a
+background route exists. The setting is read at every action, so a change applies from the next one. The
+result is `not_delivered` and safe to retry once you switch it back.
+
+## What I did: the step trail
+
+Every step the agent takes on your screen is kept as one line, so you can read afterwards what happened. A line
+holds the time, what was done (`clicked`, `pressed ctrl+s`, `typed 12 characters`), the application and window,
+the control's name when it acted on one, and the verdict: `done, checked`, `sent`, `not sent`, `failed` or
+`looked`. Nothing you or the agent typed is kept, only how many characters; a field's value is never read into a
+line; an address in a window title is cut to its host; a key that is a single character is kept as a count too.
+
+`trail: text` (the default) keeps these lines. `trail: pictures` also keeps a small picture for each screenshot
+step, at most 40 pictures of at most 200 KB each (the oldest is deleted first); pictures can show what was on
+your screen, so they stay off until you choose them. `trail: off` keeps nothing. The setting is read at every
+step, so a change applies to the next one. A conversation that is not saved (`--ephemeral`) keeps no trail.
+
+The lines live beside the conversation, in `computer-trail/trail.jsonl` (rolled over to `trail.1.jsonl` at 500
+lines or 256 KB, so a long run keeps its newest steps). List them with
+[`namzu computer trail`](computer.md#what-the-agent-did); Namzu Desktop shows them live in the Session pane under
+**What I did**.
 
 ## Browser windows
 
@@ -217,6 +258,17 @@ cursor and border overlay. After a burst of work that needed the foreground it p
 pointer you had back, which always happens and has no switch. So there is nothing for an *Unhide apps
 when it finishes* row to switch, and it is not offered.
 
+## The glow while Namzu works
+
+`computerUse.screenSignal` (default `true`) draws a soft glow along the edge of every screen from the
+first computer step of a turn until the turn ends, dimmed while the model is thinking between steps.
+It is kept out of screenshots, so Namzu itself never sees it. Where it is drawn: the Windows native
+helper (the terminal and Desktop alike) and Desktop on macOS and Linux. Turn it off if a screen
+recorder cannot leave it out; the pill and the terminal's "Using your computer · Esc to stop" row stay.
+The environment variable `NAMZU_COMPUTER_USE_SCREEN_SIGNAL=off` does the same for one run. A project
+file can only keep the glow on, like `browserWindows` it can only tighten: its `false` is ignored, so a
+repository cannot hide the sign that Namzu is driving the screen. The change applies from the next message.
+
 ## Backend diagnostics and timings
 
 On Windows, `namzu doctor` probes the available computer-use backend and reports
@@ -234,3 +286,33 @@ one timing record per executed call. The log also records the backend and
 whether it was a fallback when known. Timing collection continues when the
 summary is hidden. [Backend and stage timings](../sdk/computer-use-host.md#backend-and-stage-timings)
 describes the fields.
+
+## The signal when there is no Desktop app
+
+A terminal run has no pill or glow of its own on macOS and Linux, and on Windows
+has the glow only through the native helper. Three things say that Namzu is
+using the computer there:
+
+- **A desktop notification at the start** of a run, "Namzu is using your
+  computer", with "Press Esc in the terminal to stop." It goes through the same
+  system notifier as the scheduled-run notices (a toast, `osascript`, or
+  `notify-send`); a machine with none stays silent. Its words are fixed and never
+  come from the model.
+- **The terminal title** ends with "using your computer" while the run lasts, and
+  goes back when it ends.
+- **A bell and one notification when the run is held** because you are using the
+  computer, at most once every 30 seconds. The notice says Namzu goes on when you
+  stop.
+
+The working row in the terminal ("Using your computer · Esc to stop") is part of
+the run signal and is described with it. A host that already draws its own signal
+on the screen gets the title and the bell only, no second notice.
+
+On Windows, the CLI uses the native helper by default: a signed build pinned by
+version, SHA-256 and publisher, downloaded once into
+`<NAMZU_HOME>/computer-use/native-helper/<version>` and checked again from the
+cache. PowerShell is only the fallback, with the reason shown, when no signed
+build is published for the machine yet, the download fails, or a check fails.
+`NAMZU_NATIVE_HELPER=off` keeps the helper out; a path in that variable still
+names a helper of your own. See [the native helper](../sdk/native-helper.md).
+

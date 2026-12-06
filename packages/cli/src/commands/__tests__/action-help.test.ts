@@ -51,7 +51,7 @@ const AREAS: ReadonlyArray<{ def: CommandDef; sources: readonly string[] }> = [
 		sources: ['commands/auth.ts', 'commands/login.ts'],
 	},
 	{ def: configCommand, sources: ['commands/config.ts'] },
-	{ def: computerCommand, sources: ['computer/run.ts'] },
+	{ def: computerCommand, sources: ['computer/run.ts', 'computer/trail.ts'] },
 	{ def: stateCommand, sources: ['commands/state.ts'] },
 	{ def: skillsCommand, sources: ['commands/skills.ts', 'commands/skills-manage.ts'] },
 	{ def: providersCommand, sources: ['commands/providers.ts'] },

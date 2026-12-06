@@ -102,6 +102,8 @@ import { AGENT_PERSISTENT_PARTITION, BrowserPaneHost, partitionOf } from './brow
 import { bundledCliEntry } from './bundled-runtime.js'
 import { createToolchain } from './bundled-toolchain.js'
 import { ClipboardTextWriter } from './clipboard-text.js'
+import { createGlowSurface } from './computer-glow-window.js'
+import { ComputerGlow } from './computer-glow.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
 import {
@@ -1244,7 +1246,19 @@ const operator = new Operator(
 		},
 	},
 )
+// The glow along the screen edge while Namzu works here. On Windows the native helper draws it
+// (CLI and Desktop engine alike); the app draws it elsewhere, unless the setting is off.
+const computerGlow = new ComputerGlow({
+	available: process.platform !== 'win32',
+	create: () => createGlowSurface(),
+	enabled: async () => {
+		const view = await operator.configSettings()
+		const state = view.settings.find((s) => s.path === 'computerUse.screenSignal')
+		return state?.set ? state.value !== false : true
+	},
+})
 working.pill = new WorkingPill({
+	run: (state) => computerGlow.run(state),
 	create: (act) => createPillSurface(act),
 	stop: (sessionId) => operator.cancel(sessionId),
 	answer: (sessionId, requestId, response) =>
@@ -4321,6 +4335,7 @@ function shutdown(): Promise<void> {
 	closeQuickEntry()
 	shortcuts.dispose()
 	working.pill?.close()
+	computerGlow.close()
 	sidebarSnapshot.flush()
 	viewState.flush()
 	// A check that runs is stopped and the engine log reaches its file; a stuck one is not waited for.

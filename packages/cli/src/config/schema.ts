@@ -571,6 +571,12 @@ export interface ComputerUseConfig {
 	/** Show stage timings in the operator report. Defaults to true. */
 	readonly timings?: boolean
 	/**
+	 * The glow along the edge of every monitor while computer use runs. Default `true`. It is kept
+	 * out of screenshots; turn it off for a screen recorder that cannot leave it out. The pill, the
+	 * terminal row and the stop hint stay.
+	 */
+	readonly screenSignal?: boolean
+	/**
 	 * Offer the computer tools (screen, mouse, keyboard on this computer) in the
 	 * terminal app and in Desktop conversations that use this computer. Default
 	 * `false`: nothing in a conversation can reach the screen until a person
@@ -589,6 +595,19 @@ export interface ComputerUseConfig {
 	 * `act` clicks and types there like in any other application. A project file can only tighten it.
 	 */
 	readonly browserWindows?: 'look' | 'ask' | 'act'
+	/**
+	 * What happens when a step can only be done with the person's real keyboard or mouse. `ask` (the
+	 * default) waits for a still moment and asks once if they stay busy; `never` refuses the step,
+	 * sends nothing and moves nothing; `allow` waits for the still moment without asking. A project
+	 * file can only tighten it (`allow` to `ask` to `never`).
+	 */
+	readonly foreground?: 'ask' | 'never' | 'allow'
+	/**
+	 * What the step trail keeps of a computer use run, for the person to read afterwards: `text`
+	 * (the default; one line per step, never typed text or field values), `pictures` (the same
+	 * with small pictures, off until chosen) or `off`. A project file can only tighten it.
+	 */
+	readonly trail?: 'off' | 'text' | 'pictures'
 }
 
 /** See `NamzuCliConfig.browser`. */

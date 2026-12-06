@@ -41,7 +41,7 @@ export interface OutputCardsContextValue {
 		'readSessionOutput' | 'openSessionOutput' | 'describeSessionOutputs' | 'saveSessionOutput'
 	>
 	sessionId: string
-	/** The conversation's folder: a handed-over file outside it opens in its own program, not beside the conversation. */
+	/** The conversation's folder. */
 	projectPath?: string
 	/** Result files found by the host that no receipt names. */
 	made: readonly OutputFile[]
@@ -137,7 +137,7 @@ function useCardActions(
 	if (card.canOpenWithSystem)
 		actions.push({
 			id: 'open-system',
-			label: 'Open',
+			label: 'Open in default app',
 			description: 'Opens the file with the app for this kind of file.',
 			aria: `Open ${card.name} with the app for this kind of file`,
 			extra: false,
@@ -299,30 +299,16 @@ function useCardPicture(card: OutputCard, ctx: OutputCardsContextValue): string 
 	return picture
 }
 
-const slashes = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-
-/** A handed-over file that sits outside the conversation's folder, which the Files pane cannot show. */
-function outsideFolder(card: OutputCard, projectPath: string | undefined): boolean {
-	if (!card.shared || !projectPath) return false
-	const root = slashes(projectPath)
-	return !slashes(card.path).startsWith(`${root}/`)
-}
-
 /** The card of a picture the agent made: its icon, name, the picture itself and its prompt. Every other file shows as a chip. */
 export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextValue }) {
 	const [opened, setOpened] = useState(false)
-	const outside = outsideFolder(card, ctx.projectPath)
 	const picture = useCardPicture(card, ctx)
-	const beside = card.canOpen && !outside
+	const beside = card.canOpen
+	// A press opens Namzu's own preview beside the conversation, whether the file is in the folder
+	// or was handed over from a temporary one; the app for the file's kind is the menu's "Open".
 	const press = () => {
 		setOpened(true)
-		if (!outside) return ctx.onOpen(card.path)
-		const target = card.canOpenWithSystem ? 'system' : 'file-manager'
-		void (
-			ctx.api.openSessionOutput
-				? ctx.api.openSessionOutput(ctx.sessionId, card.path, target)
-				: Promise.reject(new Error('Opening is not available.'))
-		).catch((failure: unknown) => ctx.onNotice(plainErrorText(failure, 'open the file')))
+		ctx.onOpen(card.path)
 	}
 	const word = opened && card.state === 'done' ? 'Opened' : card.stateWord
 	const body = (
@@ -348,11 +334,7 @@ export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCar
 				<button
 					type="button"
 					className="output-card-main"
-					aria-label={
-						outside
-							? `${card.name}, ${card.kindLine}. ${card.canOpenWithSystem ? 'Open with the app for this kind of file.' : 'Show in its folder.'}`
-							: cardAccessibleName(card)
-					}
+					aria-label={cardAccessibleName(card)}
 					onClick={press}
 				>
 					{body}
@@ -374,6 +356,17 @@ export function OutputCardView({ card, ctx }: { card: OutputCard; ctx: OutputCar
 			<CardActions card={card} ctx={ctx} />
 		</div>
 	)
+}
+
+/**
+ * Where a press on a chip goes: Namzu's own preview beside the conversation, for a file in the
+ * folder and for one handed over from a temporary folder alike. Only Ctrl or Cmd with the press
+ * starts the app for the file's kind; the menu's "Open in default app" is the plain way to it.
+ */
+export function chipPressTarget(event: { ctrlKey: boolean; metaKey: boolean }):
+	| 'beside'
+	| 'system' {
+	return event.ctrlKey || event.metaKey ? 'system' : 'beside'
 }
 
 /** The badge text of a chip: the file's extension in capitals. */
@@ -399,11 +392,10 @@ function chipTitle(card: OutputCard): string {
  */
 export function OutputChip({ card, ctx }: { card: OutputCard; ctx: OutputCardsContextValue }) {
 	const { actions, open } = useCardActions(card, ctx)
-	const outside = outsideFolder(card, ctx.projectPath)
 	const live = card.state === 'done' && card.canOpen
 	const toSystem = () => open(card.canOpenWithSystem ? 'system' : 'file-manager')
 	const press = (event: MouseEvent) => {
-		if (event.ctrlKey || event.metaKey || outside) return toSystem()
+		if (chipPressTarget(event) === 'system') return toSystem()
 		ctx.onOpen(card.path)
 	}
 	const meta =
@@ -424,7 +416,7 @@ export function OutputChip({ card, ctx }: { card: OutputCard; ctx: OutputCardsCo
 		</>
 	)
 	const label = live
-		? `${card.name}, ${card.kindLine}. ${outside ? 'Open with the app for this kind of file.' : 'Open the preview.'}`
+		? `${card.name}, ${card.kindLine}. Open the preview.`
 		: `${card.name}, ${chipTitle(card)}`
 	const row = (
 		<span

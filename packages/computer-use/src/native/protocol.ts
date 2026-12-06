@@ -56,6 +56,9 @@ export type NativeOp =
 	| 'watch.poll'
 	| 'presence.act'
 	| 'presence.hide'
+	| 'presence.glow_on'
+	| 'presence.glow_off'
+	| 'presence.heartbeat'
 	| 'cancel'
 	| 'quit'
 
@@ -110,6 +113,9 @@ export type NativeRequest =
 	| { readonly op: 'watch.poll' }
 	| NativePresenceActRequest
 	| { readonly op: 'presence.hide' }
+	| NativePresenceGlowOnRequest
+	| { readonly op: 'presence.glow_off' }
+	| { readonly op: 'presence.heartbeat' }
 	| { readonly op: 'cancel'; readonly target: number }
 	| { readonly op: 'quit' }
 
@@ -238,6 +244,17 @@ export interface NativePresenceActRequest {
 	readonly kind: NativePresenceKind
 	/** Where the action lands, in virtual-desktop pixels; absent for typing. */
 	readonly at?: { readonly x: number; readonly y: number }
+}
+
+/**
+ * Shows the screen-edge glow on every monitor, or, when it is already on,
+ * changes whether it waits. Counts as a heartbeat: a glow nothing has refreshed
+ * for 5 s turns itself off in the helper.
+ */
+export interface NativePresenceGlowOnRequest {
+	readonly op: 'presence.glow_on'
+	/** True while the run waits for the model: a low steady glow, not off. */
+	readonly dim?: boolean
 }
 
 export interface NativeLeaseBeginRequest {
@@ -495,6 +512,13 @@ export interface NativePresenceActReply {
 	readonly frameWindow: number
 }
 
+export interface NativePresenceGlowReply {
+	/** How many monitors got a glow window. */
+	readonly monitors: number
+	/** True when the windows are kept out of screen capture; false when only a thin ring is drawn. */
+	readonly excluded: boolean
+}
+
 export interface NativeReplyBodies {
 	readonly hello: NativeHello
 	readonly windows: { readonly windows: readonly A11yWindow[] }
@@ -519,6 +543,9 @@ export interface NativeReplyBodies {
 	readonly 'watch.poll': NativeWatchPollReply
 	readonly 'presence.act': NativePresenceActReply
 	readonly 'presence.hide': Record<string, never>
+	readonly 'presence.glow_on': NativePresenceGlowReply
+	readonly 'presence.glow_off': Record<string, never>
+	readonly 'presence.heartbeat': Record<string, never>
 	readonly cancel: Record<string, never>
 	readonly quit: Record<string, never>
 }
@@ -1069,9 +1096,16 @@ function body(op: NativeOp, o: Obj): NativeReplyBodies[NativeOp] {
 				cursorWindow: int(o, 'cursorWindow', 'presence.act'),
 				frameWindow: int(o, 'frameWindow', 'presence.act'),
 			}
+		case 'presence.glow_on':
+			return {
+				monitors: int(o, 'monitors', 'presence.glow_on'),
+				excluded: bool(o, 'excluded', 'presence.glow_on'),
+			}
 		case 'monitor.stop':
 		case 'watch.stop':
 		case 'presence.hide':
+		case 'presence.glow_off':
+		case 'presence.heartbeat':
 		case 'cancel':
 		case 'quit':
 			return {}

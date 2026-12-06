@@ -37,6 +37,8 @@ const desktop = vi.hoisted(() => ({
 }))
 
 vi.mock('@namzu/computer-use', () => ({
+	// The step trail keeps nothing in these tests.
+	createTrailStore: () => ({ record: async () => undefined }),
 	SubprocessComputerUseHost: class {
 		readonly id = 'test-desktop'
 		get capabilities() {

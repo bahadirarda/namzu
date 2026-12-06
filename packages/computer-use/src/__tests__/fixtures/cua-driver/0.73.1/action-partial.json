@@ -1,0 +1,1 @@
+{"effect":"partial","route":"global_input","delivery":{"mode":"foreground","delivered_count":1},"escalation":{"target":"foreground","reason":"effect_unconfirmed"},"hint":"Look at the window."}

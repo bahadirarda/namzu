@@ -116,4 +116,13 @@ describe('the animated busy glyph', () => {
 		}
 		expect(underMultiplexer({ TMUX: '' })).toBe(false)
 	})
+
+	it('says a computer-use run is going on', () => {
+		expect(terminalTitleText({ busy: true, computer: true })).toBe(
+			`${BUSY_TITLE_GLYPH} ${DEFAULT_TERMINAL_TITLE} · using your computer`,
+		)
+		expect(terminalTitleText({ busy: false, computer: false })).toBe(
+			`${IDLE_TITLE_GLYPH} ${DEFAULT_TERMINAL_TITLE}`,
+		)
+	})
 })

@@ -247,6 +247,29 @@ no usable controls. The first `mouse_click` in a captured window gets a
 reminder appended to its result (once per window, never a refusal): that the
 window has controls with refs, or that it has not been read yet.
 
+### Controls first, a picture last
+
+The description gives the model one order: `list_windows`, `ui_snapshot`,
+`ui_act`; a picture only when the controls cannot answer (a window with no usable
+controls, something to judge by sight, a controls step that failed twice in a way
+the controls do not explain). The "look at the screen before you say what state
+an application is in" line is kept only for a host with no controls tree.
+
+- A plain `screenshot` (no `window_id`) after a window has been read returns that
+  window, not the person's whole screen, and the result says so. `display_reason`
+  (a short why: a dialog outside the window, the desktop itself) asks for the
+  display. If the window cannot be captured any more, the display is what comes.
+- Each `list_windows` line carries `controls: usable|few|none` and
+  `input: background|needs-foreground|read-only` when the host sets
+  `WindowInfo.controls` and `WindowInfo.delivery`; without them, `controls` shows
+  `usable` or `none` for a window the model has already read.
+- `tool.usage()` returns what the tool cost the person's screen so far:
+  `displayScreenshots`, `windowScreenshots`, `pointerActions` (pointer actions
+  through the display) and `windowsBroughtForward`. A task on a window with a tree
+  is expected to report zero display screenshots, zero pointer actions and zero
+  windows brought forward; `computer-use-background-first.test.ts` holds that on a
+  fake host.
+
 `ui_snapshot { window_id }` reads one window's accessibility tree and shows
 it as indented text, one control per line:
 
@@ -279,6 +302,7 @@ Window "Hesap Makinesi"
 - Everything the application wrote sits inside an untrusted-content frame;
   the header, refs and positions are the tool's. A name cannot close the
   frame early.
+- Control names and read-back values quoted in a step line (`Button "Save" (e12)`, `(reads "...")`) are one line, cut to 64 characters, with the frame delimiter defanged; a batch result that carries any says once that they are application text, not instructions.
 - A large window comes back as an outline: the top levels, with each region
   that was left out marked `(+N more inside)` and given a ref.
   `ui_snapshot { root: "e12" }` reads just that region (a long one in pages:
@@ -309,9 +333,14 @@ Window "Hesap Makinesi"
 
 `ui_act { ref, action, value }` acts on one control: `invoke` (press a
 button, open a menu item), `set_value` (replace a field's text with `value`),
-`toggle`, `select`, `expand`, `collapse`, `focus`, `scroll_into_view`. An
-action the control does not list, or `set_value` without `value`, is refused
-before anything runs; in a batch that refuses the whole batch. The host's
+`toggle`, `select`, `expand`, `collapse`, `focus`, `scroll_into_view`. Pressing
+is forgiving: `invoke` on a control that lists no `invoke` but a pattern of its
+own runs that pattern (`toggle` first, then `select`, then `expand`), and
+`toggle` on a control that only lists `invoke` runs `invoke`; the result says
+`pressed as toggle:` so the picture stays right. Any other action the control
+does not list (a `select` on a button), or `set_value` without `value`, is
+refused before anything runs, with the actions it does offer and the way
+out (click at its centre from a window screenshot); in a batch that refuses the whole batch. The host's
 refusal comes back in its own words (`that control is from an older UI
 snapshot; take a new one`). It normally returns a screenshot afterwards.
 
@@ -696,8 +725,25 @@ said ok is first tried with the keyboard in the foreground (the control is
 focused, the option typed and confirmed, through the ladder, then read back),
 and is `not_delivered` only when that does not change it either, with the
 advice to use the browser tool (a web page's drop-down list is the known case); a
-toggle whose state flipped is verified, and one that did not is
-`delivered_unverified`. A `select` on a list or tree row that is also
+toggle is judged by the control's own toggle state when the driver reports one
+(`toggle_state`, `toggled`, `checked` or `pressed`: on, off or mixed): flipped is
+verified, and unchanged after a short settle is `delivered_unverified` with
+`retrySafety: safe` and `pressed, nothing changed (state: off).` A control that
+reports no toggle state is judged by its `selected` flag, a changed name, then
+what the window shows afterwards (a navigation toggle whose panel appears is
+verified); only when none of these gives anything is it `delivered_unverified`
+(`sent, not confirmed`). `expand` and `collapse` use the control's own expand
+state (`expanded`) in the same way when it is reported. Whether the native
+helper's UI Automation pattern calls could carry `toggle`, `expand` and
+`select` on Windows is not decided: the driver's tokens and the helper's
+`r<revision>.<index>` refs name controls in different spaces, so the adapter
+keeps one route (the driver) and relies on the read-backs above. The driver's own verdict is read as well: where the
+control cannot be read back, an `effect` of `confirmed` makes a toggle or select
+verified when its evidence is a read-back (a window change alone does not count); where it reads the same, the answer stays unconfirmed, and says that
+the driver saw an effect, that only part of the input was delivered (`partial`),
+or what the driver recommends next (an `escalation` to the foreground or to the
+pixels). Both spellings of the escalation are read: `{ target, reason }` on a
+finished action and `{ recommended, reason }` on a refusal. A `select` on a list or tree row that is also
 invokable (a file row) is made through the row's selection pattern, never by a
 click, because the driver's click on such a row invokes it and opens the item:
 the row is found again in the window by role, name, automation id and place, selected,
@@ -707,8 +753,8 @@ row is gone, two rows match, the row has no selection pattern) nothing is sent
 and the result is `not_delivered`, `retrySafety: safe`, saying that a click would
 open the row. The read-back gives every other ref of that window the new token of its
 control, so refs stay valid; a ref whose control is gone fails as
-`not_delivered` with `STALE_REF`. `invoke`, `expand` and `collapse` are
-`delivered_unverified`: the model looks.
+`not_delivered` with `STALE_REF`. `invoke` is `delivered_unverified` unless the window shows its effect, and
+`expand` and `collapse` are judged as above: the model looks.
 
 Every cua-driver input goes to its desktop scope — real input at screen
 coordinates. A click there first brings the window under the point to the
@@ -721,6 +767,29 @@ nor failed, so the model looks before it clicks again. Window-scoped type and
 key calls whose answer carries a `delivery_failed` escalation are reported the
 same way, and a `background_unavailable`, occluded or blocked-by-higher-rights
 refusal is `not_delivered` with what to do next.
+
+### The pinned build and the oldest one driven
+
+The pin is cua-driver 0.73.1 (MIT at that tag, as at 0.38.0). The result shapes
+Namzu reads (`effect`, `escalation`, `evidence`, the display capture's
+`display`, `screen_width`, `screen_height` and `scale_factor`, the window list) are the same in
+0.38.0 and 0.73.1; 0.73 adds fields the adapter ignores (`committed`,
+`fast_path`, `capture_id`, a decimal-string window id above 2^53, which
+`parseWindowId` already reads). Recorded shapes for both versions are under
+`packages/computer-use/src/__tests__/fixtures/cua-driver/`. They are written from each
+tag's source and tests, not captured from a live run.
+
+The adapter refuses to start a driver older than 0.71.0, the first build that
+measures Windows pointer injection from the virtual-desktop origin: an older one
+sends a click to the wrong monitor when a monitor sits left of or above the
+primary one. The refusal is one sentence naming both versions; a driver that
+reports no readable version is let through. The refusal can only meet a driver
+named by a configured path, since the downloaded one is the pin.
+
+The driver captures and addresses the primary display only. After a display
+screenshot, a pointer action (click, drag, scroll, move) whose point lies outside
+that display is not sent: it is `not_delivered`, safe to repeat, and says that
+another monitor is not in the picture.
 
 ### Verifying a new cua-driver build
 

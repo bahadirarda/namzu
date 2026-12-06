@@ -34,12 +34,23 @@ import {
 	LOCKED_TEXT,
 } from './errors.js'
 import {
+	FOREGROUND_NEVER_TEXT,
 	type ForegroundApprover,
 	type ForegroundLadder,
+	type ForegroundPolicy,
 	type LadderTiming,
+	type PauseState,
 	createWindowsForegroundLadder,
 } from './foreground/index.js'
-import { type Presence, createWindowsPresence } from './presence/index.js'
+import {
+	type Presence,
+	type RunEndReason,
+	RunScope,
+	type RunState,
+	createWindowsPresence,
+	screenSignalDisabledByEnv,
+} from './presence/index.js'
+import { TrailRecorder, type TrailRecorderOptions } from './trail/index.js'
 import { CallAbortedError, inCallScope } from './util/call-scope.js'
 import { SpawnError } from './util/spawn.js'
 import { timeStage, withTiming } from './util/stage-timing.js'
@@ -104,6 +115,19 @@ export interface SubprocessComputerUseHostOptions {
 	 */
 	readonly presence?: boolean | Presence
 	/**
+	 * The glow along the edge of every monitor for the whole run, drawn where the presence can (the
+	 * native helper on Windows). On by default; `false` turns it off, as does the environment variable
+	 * `NAMZU_COMPUTER_USE_SCREEN_SIGNAL=off`. It is kept out of screenshots, but a screen recorder that
+	 * cannot leave it out is the reason to switch it off. The cursor, the frame and the pill are not
+	 * affected.
+	 */
+	readonly screenSignal?: boolean | (() => boolean)
+	/**
+	 * Told when a run begins (the first computer call of a turn), when it waits for the model between
+	 * steps, and when it ends. The one source the pill, the terminal row and the Escape hint read.
+	 */
+	readonly onRunState?: (state: RunState, reason?: RunEndReason) => void
+	/**
 	 * The resident accessibility host (Windows, with the driver backend): the
 	 * window list and the wait for a window to settle after an input come from
 	 * it, and the driver answers whenever it cannot. On by default; `false`
@@ -125,6 +149,13 @@ export interface SubprocessComputerUseHostOptions {
 	 * seconds; 0 keeps it for the life of the host.
 	 */
 	readonly idleReleaseMs?: number
+	/**
+	 * The step trail: where a row goes for every action the host takes and
+	 * which parts are kept (`off`, `text`, `pictures`; read at each step, so
+	 * a setting changed mid-conversation applies to the next one). Absent, no
+	 * trail is kept. Typed text and field values are never in a row.
+	 */
+	readonly trail?: TrailRecorderOptions
 }
 
 export interface SubprocessComputerUseHostForegroundOptions {
@@ -138,8 +169,26 @@ export interface SubprocessComputerUseHostForegroundOptions {
 	readonly session?: string
 	/** Overrides for the thresholds and bounds; see `DEFAULT_TIMING`. */
 	readonly timing?: Partial<LadderTiming>
+	/**
+	 * Told when Namzu pauses because the person is working (the state, whose
+	 * words come from `pausedLine`) and when it goes on (undefined). Where the
+	 * notice is shown: Desktop's working pill, the terminal's status row, a log line.
+	 */
+	readonly onPause?: (state: PauseState | undefined) => void
+	/**
+	 * A new turn is a message from the person and ends a pause. Set by hosts a
+	 * person talks to (Desktop, the terminal); exec and scheduled runs leave it
+	 * off and resume only when the person has been idle.
+	 */
+	readonly resumeOnNewTurn?: boolean
 	/** A ready ladder, instead of the one built for this machine. For tests. */
 	readonly ladder?: ForegroundLadder
+	/**
+	 * `computerUse.foreground`, read at every action. `never` refuses what needs the
+	 * person's real keyboard or mouse (on this host as well as in the ladder); `allow`
+	 * skips the question. Absent means `ask`.
+	 */
+	readonly policy?: () => ForegroundPolicy
 }
 
 export type SubprocessComputerUseHostWindowsOptions = Pick<
@@ -168,8 +217,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	readonly withTiming: NonNullable<ComputerUseHost['withTiming']> = withTiming
 	private ladder: ForegroundLadder | undefined
 	private presence: Presence | undefined
+	/** Whether a computer-use run is going on; the glow and the pill follow it. */
+	readonly run = new RunScope()
 	private a11y: AccessibilityBackend | undefined
 	private macHelper: MacA11yHandle | undefined
+	private readonly trailRecorder: TrailRecorder | undefined
 	private idleTimer: NodeJS.Timeout | undefined
 	private busy = 0
 	/** Counts every call start, so a release can tell that one began while it was winding down. */
@@ -182,6 +234,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			displayServer,
 		})
 		this.ladder = options.foreground?.ladder
+		this.run.subscribe((state, reason) => this.followRun(state, reason))
+		this.trailRecorder = options.trail ? new TrailRecorder(options.trail) : undefined
 		if (options.adapter) {
 			this.adapter = options.adapter
 			this._capabilities = options.adapter.capabilities
@@ -193,7 +247,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/**
-	 * What drives the desktop once initialised — `cua-driver 0.38.0`,
+	 * What drives the desktop once initialised — `cua-driver 0.73.1`,
 	 * `powershell`, … — for logs and diagnosis. Undefined before
 	 * `initialize()` and for adapters that do not say.
 	 */
@@ -204,6 +258,36 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	/** Why the preferred backend is not the one in use, when the adapter fell back. */
 	get fallbackReason(): string | undefined {
 		return this.adapter?.fallbackReason
+	}
+
+	private screenSignalOff(): boolean {
+		const option = this.options.screenSignal
+		try {
+			return (typeof option === 'function' ? option() : option) === false
+		} catch {
+			return false
+		}
+	}
+
+	/** The run's state to the glow and to whoever listens (the pill, the terminal row). */
+	private followRun(state: RunState, reason?: RunEndReason): void {
+		const signal = (
+			typeof this.options.presence === 'object' ? this.options.presence : this.presence
+		)?.screenSignal
+		const wanted =
+			!this.screenSignalOff() && !screenSignalDisabledByEnv(this.options.env ?? process.env)
+		try {
+			// A glow that is up comes down with the run even when the setting went off meanwhile.
+			if (state === 'idle') signal?.off()
+			else if (wanted) signal?.on(state === 'waiting')
+		} catch {
+			// A signal that cannot be shown never fails the work.
+		}
+		try {
+			this.options.onRunState?.(state, reason)
+		} catch {
+			// A listener's failure is not the run's.
+		}
 	}
 
 	private announceBackend(adapter: Adapter): void {
@@ -238,6 +322,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				...(this.options.foreground?.approve ? { approve: this.options.foreground.approve } : {}),
 				...(this.options.foreground?.session ? { session: this.options.foreground.session } : {}),
 				...(this.options.foreground?.timing ? { timing: this.options.foreground.timing } : {}),
+				...(this.options.foreground?.onPause ? { onPause: this.options.foreground.onPause } : {}),
+				...(this.options.foreground?.resumeOnNewTurn ? { resumeOnNewTurn: true } : {}),
+				...(this.options.foreground?.policy ? { policy: this.options.foreground.policy } : {}),
 			})
 		}
 		if (!this.presence && displayServer === 'win32') {
@@ -313,9 +400,35 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async execute(action: ComputerUseAction, signal?: AbortSignal): Promise<ComputerUseResult> {
 		const adapter = this.requireAdapter()
 		const read = action.type === 'screenshot' || action.type === 'cursor_position'
+		return this.trailed(
+			(result, failed) =>
+				this.trailRecorder?.screen(
+					action,
+					failed ? undefined : result,
+					result?.type === 'screenshot' ? result.result.data : undefined,
+				),
+			() => this.executeUntrailed(adapter, action, read, signal),
+		)
+	}
+
+	private executeUntrailed(
+		adapter: Adapter,
+		action: ComputerUseAction,
+		read: boolean,
+		signal: AbortSignal | undefined,
+	): Promise<ComputerUseResult> {
 		return this.scoped(
 			signal,
 			async () => {
+				// A display action is real input on every platform: under `never` nothing is sent, moved or raised.
+				if (!read && this.neverTakeInput()) {
+					return {
+						type: 'ok',
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: FOREGROUND_NEVER_TEXT,
+					}
+				}
 				if (await this.locked()) {
 					if (read) throw new ComputerUseLockedError()
 					return {
@@ -376,6 +489,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return this.scoped(
 			signal,
 			async () => {
+				// Bringing a window to the front takes the screen.
+				if (this.neverTakeInput())
+					return {
+						ok: false,
+						focusedId: null,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: FOREGROUND_NEVER_TEXT,
+					}
 				if (await this.locked())
 					return {
 						ok: false,
@@ -400,14 +522,17 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async captureWindow(id: string, signal?: AbortSignal): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureWindow) throw unsupported('captureWindow', this._capabilities.displayServer)
-		return this.scoped(signal, async () => {
+		const shot = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
-			const shot = await timeStage('capture_encode', () =>
+			const taken = await timeStage('capture_encode', () =>
 				(adapter.captureWindow as NonNullable<Adapter['captureWindow']>)(id),
 			)
 			await this.notCapturedLocked()
-			return shot
+			return taken
 		})
+		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
+		this.trailRecorder?.capture(shot.window, shot.data)
+		return shot
 	}
 
 	async executeWindow(
@@ -417,9 +542,35 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<WindowInputResult | undefined> {
 		const adapter = this.requireAdapter()
 		if (!adapter.executeWindow) throw unsupported('executeWindow', this._capabilities.displayServer)
+		return this.trailed(
+			(result, failed) => this.trailRecorder?.window(captureId, action, result, failed),
+			() => this.executeWindowUntrailed(adapter, captureId, action, signal),
+		)
+	}
+
+	private executeWindowUntrailed(
+		adapter: Adapter,
+		captureId: string,
+		action: WindowInputAction,
+		signal: AbortSignal | undefined,
+	): Promise<WindowInputResult | undefined> {
 		return this.scoped(
 			signal,
 			async () => {
+				// Linux has only real input, so there `never` refuses every window action; elsewhere the
+				// background route runs and the ladder refuses the step that would need the screen.
+				// An explicit foreground request raises the window (macOS) or asks the driver for the screen
+				// directly where no ladder is built, so under `never` it is refused on every platform.
+				if (
+					this.neverTakeInput() &&
+					(this.realInputOnly() ||
+						('delivery_mode' in action && action.delivery_mode === 'foreground'))
+				)
+					return {
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: FOREGROUND_NEVER_TEXT,
+					}
 				if (await this.locked())
 					return {
 						delivery: 'not_delivered',
@@ -482,12 +633,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<UiSnapshot> {
 		const adapter = this.requireAdapter()
 		if (!adapter.uiSnapshot) throw unsupported('uiSnapshot', this._capabilities.displayServer)
-		return this.scoped(signal, async () => {
+		const snapshot = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
 			return timeStage('ui_snapshot', () =>
 				(adapter.uiSnapshot as NonNullable<Adapter['uiSnapshot']>)(windowId, options),
 			)
 		})
+		this.trailRecorder?.noteSnapshot(snapshot)
+		return snapshot
 	}
 
 	/**
@@ -505,6 +658,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<UiActResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.uiAct) throw unsupported('uiAct', this._capabilities.displayServer)
+		return this.trailed(
+			(result, failed) =>
+				this.trailRecorder?.control(ref, action, value, failed ? undefined : result),
+			() => this.uiActUntrailed(adapter, ref, action, value, signal),
+		)
+	}
+
+	private uiActUntrailed(
+		adapter: Adapter,
+		ref: string,
+		action: UiElementAction,
+		value: string | undefined,
+		signal: AbortSignal | undefined,
+	): Promise<UiActResult> {
 		return this.scoped(
 			signal,
 			async () => {
@@ -538,6 +705,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	async dispose(): Promise<void> {
 		if (this.idleTimer) clearTimeout(this.idleTimer)
 		this.idleTimer = undefined
+		this.run.end('dispose')
 		const adapter = this.adapter
 		this.adapter = null
 		await adapter?.dispose?.()
@@ -553,8 +721,19 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		this.ladder?.beginTurn(turnId)
 	}
 
+	/** The person said to go on: a pause for their own use of the computer ends. True when there was one. */
+	resume(): boolean {
+		return this.ladder?.resume() ?? false
+	}
+
+	/** Why Namzu is waiting for the person, while it is. */
+	get paused(): PauseState | undefined {
+		return this.ladder?.paused
+	}
+
 	/** The turn ended or was interrupted: the input monitor and any lease are released. */
 	async endTurn(): Promise<void> {
+		this.run.end('turn')
 		await this.ladder?.endTurn()
 		this.presence?.hide()
 	}
@@ -565,12 +744,29 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * at once with what is known (`onAbort`, told whether anything may have been
 	 * sent); a read has no answer to give and throws.
 	 */
+	/** Runs a step and tells the trail how it ended, whether it returned or threw. */
+	private async trailed<T>(
+		note: (result: T | undefined, failed: boolean) => void,
+		run: () => Promise<T>,
+	): Promise<T> {
+		if (!this.trailRecorder?.enabled) return run()
+		try {
+			const result = await run()
+			note(result, false)
+			return result
+		} catch (error) {
+			note(undefined, true)
+			throw error
+		}
+	}
+
 	private async scoped<T>(
 		signal: AbortSignal | undefined,
 		run: () => Promise<T>,
 		onAbort?: (sent: boolean) => T,
 	): Promise<T> {
 		this.busy += 1
+		this.run.callStarted()
 		try {
 			return await inCallScope(signal, async (scope) => {
 				try {
@@ -583,6 +779,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			})
 		} finally {
 			this.busy -= 1
+			// An Escape stop ends the run where it stands; the model is told to stop, so no glow stays on.
+			if (this.ladder?.stopped) this.run.end('stop')
+			this.run.callFinished()
 			this.armIdleRelease()
 		}
 	}
@@ -600,11 +799,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				return
 			}
 			const epoch = this.useEpoch
+			// The helper is about to be let go, and its glow with it.
+			this.run.end('idle')
 			void this.adapter
 				?.release?.(() => this.busy === 0 && this.useEpoch === epoch)
 				.catch(() => undefined)
 		}, wait)
 		this.idleTimer.unref?.()
+	}
+
+	/** `computerUse.foreground` is `never` now. */
+	private neverTakeInput(): boolean {
+		return this.options.foreground?.policy?.() === 'never'
+	}
+
+	/** The desktop here has no background input route: every action is the real keyboard or mouse. */
+	private realInputOnly(): boolean {
+		const server = this._capabilities.displayServer
+		return server === 'x11' || server === 'wayland'
 	}
 
 	/** True when the computer is known to be locked; false when it is not or cannot be told. */
@@ -627,7 +839,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	private requireAdapter(): Adapter {
-		if (this.ladder?.stopped) throw new ComputerUseStoppedError()
+		if (this.ladder?.stopped) {
+			this.run.end('stop')
+			throw new ComputerUseStoppedError()
+		}
 		// A call is starting: the idle stretch starts over.
 		this.useEpoch += 1
 		this.armIdleRelease()

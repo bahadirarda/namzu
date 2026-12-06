@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ProjectFiles } from './project-files.js'
-import { readProjectOrOutput } from './project-output-read.js'
+import { outputDocumentPath, readProjectOrOutput } from './project-output-read.js'
 
 async function setup() {
 	const base = await mkdtemp(join(tmpdir(), 'outpath-'))
@@ -91,4 +91,21 @@ describe('reading an output through the Files pane', () => {
 			)
 		},
 	)
+})
+
+describe('a document read outside the folder', () => {
+	it('names the real file only when a conversation of the project handed it over', async () => {
+		const { root, elsewhere } = await setup()
+		const handed = join(elsewhere, 'made.json')
+		const access = [{ root, written: [handed] }]
+		expect(await outputDocumentPath(root, handed, () => access)).toBe(handed)
+		await expect(
+			outputDocumentPath(root, join(elsewhere, 'secret.json'), () => access),
+		).rejects.toThrow('not inside this project')
+	})
+	it('leaves a relative path or one inside the folder to the project reader', async () => {
+		const { root } = await setup()
+		expect(await outputDocumentPath(root, 'out/a.json', none)).toBeUndefined()
+		expect(await outputDocumentPath(root, join(root, 'out', 'a.json'), none)).toBeUndefined()
+	})
 })
