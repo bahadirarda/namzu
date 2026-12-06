@@ -44,6 +44,8 @@ import type {
 import { DICTATION_CHOICES } from '../shared/shortcuts.js'
 import type { UpdateInfo, UpdateState } from '../shared/update-protocol.js'
 import { AppSwitch } from './app-switch.js'
+import { BrandAbout } from './brand-about.js'
+import { readBrand } from './brand.js'
 import { CodePreview } from './code-preview.js'
 import {
 	CONFIG_GROUP_SECTIONS,
@@ -2211,6 +2213,8 @@ function CopyDetails({ text }: { text: string }) {
 }
 
 function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPageProps) {
+	// The brand's name beside the app's own facts: the components below keep the names a support person asks for.
+	const brandName = readBrand()?.productName
 	// What the registry knows to be newer than what is bundled: live, since a check may finish after About opens.
 	const newer = useEngineUpdates()?.state.kernel ?? {}
 	// Which engine runs and where it came from; absent in a build that cannot fetch engines.
@@ -2231,9 +2235,10 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 	return (
 		<>
 			<div id="setting-about" className="settings-row" data-stacked>
-				<dl className="settings-facts">
+				<BrandAbout />
+				<dl className="settings-facts" data-brand-skip>
 					<div>
-						<dt>Namzu Desktop</dt>
+						<dt>{brandName ? `${brandName} Desktop` : 'Namzu Desktop'}</dt>
 						<dd>{info.version}</dd>
 					</div>
 					<div>

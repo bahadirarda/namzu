@@ -1,4 +1,5 @@
 import { BrowserWindow } from 'electron'
+import { brandWords } from './brand.js'
 import type { UpdateNotice } from './update-lock.js'
 
 const words = {
@@ -12,7 +13,8 @@ const words = {
 	},
 } as const
 
-function page(text: (typeof words)[keyof typeof words]): string {
+function page(raw: (typeof words)[keyof typeof words]): string {
+	const text = { title: brandWords(raw.title), body: brandWords(raw.body) }
 	const html = `<!doctype html><meta charset="utf-8"><title>${text.title}</title>
 <style>
 html,body{margin:0;height:100%;font:14px "Segoe UI",system-ui,sans-serif;background:#fff;color:#1b1b1f;overflow:hidden}

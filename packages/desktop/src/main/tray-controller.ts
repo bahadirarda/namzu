@@ -1,3 +1,5 @@
+import { brandName } from './brand.js'
+
 /** The part of Electron's tray the controller drives. */
 export interface TrayLike {
 	setToolTip(text: string): void
@@ -95,11 +97,11 @@ export class TrayController {
 				return
 			}
 			const tray = this.host.makeTray(icon)
-			tray.setToolTip(this.host.title ?? 'Namzu')
+			tray.setToolTip(this.host.title ?? brandName())
 			const menu = this.host.menu([
-				{ label: 'Open Namzu', click: () => this.host.open() },
+				{ label: `Open ${brandName()}`, click: () => this.host.open() },
 				{ type: 'separator' },
-				{ label: 'Quit Namzu', click: () => this.host.quit() },
+				{ label: `Quit ${brandName()}`, click: () => this.host.quit() },
 			])
 			// A context menu set on the macOS icon consumes its click events.
 			if (this.host.platform === 'darwin') tray.on('right-click', () => tray.popUpContextMenu(menu))

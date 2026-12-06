@@ -62,6 +62,7 @@ import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { useLocalDay } from './use-local-day.js'
+import { SidebarWordmark } from './wordmark.js'
 import './sidebar-navigation.css'
 
 export type Appearance = 'system' | 'light' | 'dark'
@@ -434,9 +435,7 @@ export function Sidebar({
 				}}
 			>
 				<div className="sidebar-chrome relative flex shrink-0 items-center gap-2 px-3 md:px-0">
-					<span className="sidebar-wordmark" data-sidebar-wordmark>
-						Namzu
-					</span>
+					<SidebarWordmark />
 					<Button
 						variant="ghost-muted"
 						size="icon-xs"

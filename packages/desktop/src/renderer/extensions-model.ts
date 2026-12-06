@@ -42,6 +42,8 @@ export const offersNoticeLink = (action: CardAction): boolean => action.kind !==
 
 /** The one main action a card offers for its state. */
 export function mainAction(row: ExtensionRow): CardAction {
+	// A brand pack has nothing to turn on: it is in force when it is added and ends when it is removed.
+	if (row.kind === 'brand') return { kind: 'none', label: '' }
 	if (row.updateWaiting && row.state !== 'failed')
 		return { kind: 'review-update', label: 'Review and accept' }
 	switch (row.state) {
@@ -319,6 +321,10 @@ export type StateTone = 'on' | 'off' | 'warn' | 'bad'
  * "Recording"; every other state is Namzu's own word.
  */
 export function stateWord(row: ExtensionRow): { text: string; tone: StateTone } {
+	if (row.kind === 'brand')
+		return row.enabled
+			? { text: 'Brand pack', tone: 'on' }
+			: { text: 'Brand pack not used', tone: 'bad' }
 	if (row.updateWaiting && row.state !== 'failed') return { text: 'Update to review', tone: 'warn' }
 	switch (row.state) {
 		case 'running': {
@@ -352,7 +358,10 @@ export function stateWord(row: ExtensionRow): { text: string; tone: StateTone } 
 }
 
 /** The line under an extension's name in a row: who published it and which version. */
-export const publisherLine = (row: ExtensionRow): string => `${row.publisher} · ${row.version}`
+export const publisherLine = (row: ExtensionRow): string =>
+	row.kind === 'brand' && row.brand
+		? `${row.brand.trust === 'signed' ? `Branded by ${row.brand.tenant} · verified by ${row.brand.verifiedBy ?? 'the publisher'}` : 'Custom brand (not verified)'} · ${row.version}`
+		: `${row.publisher} · ${row.version}`
 
 /** The line Namzu draws above every extension page: who drew it, and that Namzu never asks for secrets in it. */
 export function stripWords(publisher: string): { drawnBy: string; warning: string } {
