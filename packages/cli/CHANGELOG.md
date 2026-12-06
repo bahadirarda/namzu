@@ -1,5 +1,34 @@
 # @namzu/cli
 
+## 66.11.0
+
+### Minor Changes
+
+- 0b4c188: On Windows the computer-use adapter looks for a signed, pinned native helper when no `NAMZU_NATIVE_HELPER` is set, downloads it once with SHA-256 and publisher checks, and falls back to PowerShell with the reason when none can be had (none is published yet, so nothing changes today). `NAMZU_NATIVE_HELPER=off` keeps the helper out. New exports: `resolveManagedNativeHelper`, `nativeHelperAsset`, `NATIVE_HELPER_RELEASE`. The terminal gains the run-signal controller (start notification, pause bell and notice) and a title suffix; nothing you configured changes.
+- a36d234: Computer use keeps a step trail you can read afterwards. Nothing breaks and no default narrows: the new setting `computerUse.trail` is `text` unless you change it, which keeps one line per step the agent took on your screen (what it did, in which app, whether it worked; typed text only as a character count, never field values, addresses cut to their host). Set it to `off` to keep nothing, or to `pictures` to also keep small pictures of the screen (off until you choose them). Read the lines with `namzu computer trail`; Namzu Desktop lists them under "What I did" in the Session pane. `@namzu/computer-use` exports `createTrailStore`, `readTrail`, `formatTrailRow` and the `trail` option of `SubprocessComputerUseHost`.
+- 557f84b: New setting `computerUse.foreground` (`ask`, `never`, `allow`; default `ask`, so nothing that works today stops working). Set `never` to keep Namzu off your real keyboard and mouse: a step that can only be done with them is not sent, nothing moves or comes to the front, and Namzu tells you what it could not do. `allow` skips the question and uses them once you have been still for a moment (a run with nobody to ask stays on `ask`). A project file can only tighten it (`allow` to `ask` to `never`); the user file and the managed file set it, and a change applies from the next action. It has a row in Settings under Computer use, "Use my keyboard and mouse".
+
+### Patch Changes
+
+- 16598ce: New setting `computerUse.screenSignal` (default `true`): the glow along the screen edge while Namzu uses your computer. Set it to `false` if a screen recorder cannot leave the glow out. The working row now reads "Using your computer · Esc to stop" for the whole run, not only while one call is running. Computer use needs the new `@namzu/computer-use` for the glow.
+- d165c8f: A project file can no longer switch off the computer-use glow: `computerUse.screenSignal: false` in `namzu.config.json` (or a repository profile) is ignored, so a repository cannot hide the sign that Namzu is driving the screen. Set it to `false` in your own user settings (or the managed file) to turn the glow off; a project file may still set it to `true`.
+- e0a10b4: Computer use no longer acts in the window the person is working in: a press, value or posted click for a window where they typed in the last 1.5 s waits up to 15 s, then is not sent and answers "Not sent: the user is using <app>", and the run pauses until they have been still for 2 s (or, in Desktop and the terminal, until their next message). Added `foreground.onPause`, `foreground.resumeOnNewTurn`, `SubprocessComputerUseHost.resume()` and `.paused`, the `FOREGROUND_DEFAULT_TIMING.focusQuietMs` key, and the `PauseState`, `pausedLine` and `RESUMED_LINE` exports. The tool also refuses text and keys for a remote-desktop window and for a password field in any program. Nothing for a caller to change; set `onPause` to show the line.
+- 0b17f4d: A file the person asks for is now saved in the folder the conversation works in instead of the hidden scratch folder, and Desktop's Outputs lists files a shell command made or named, plus every file the agent hands over (a file in a temporary folder shows a hint and Save a copy). Pressing a file chip or card opens the in-app preview beside the conversation, also for a handed-over file outside the folder; the system app is the menu's Open in default app. Nothing to change in your setup.
+- Updated dependencies [0b4c188]
+- Updated dependencies [a36d234]
+- Updated dependencies [28fecf8]
+- Updated dependencies [f605fcf]
+- Updated dependencies [4fdd8ef]
+- Updated dependencies [557f84b]
+- Updated dependencies [557f84b]
+- Updated dependencies [92009a4]
+- Updated dependencies [9220fd7]
+- Updated dependencies [16598ce]
+- Updated dependencies [e0a10b4]
+- Updated dependencies [831217a]
+  - @namzu/computer-use@4.11.0
+  - @namzu/sdk@79.2.0
+
 ## 66.10.0
 
 ### Minor Changes

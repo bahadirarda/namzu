@@ -1,5 +1,30 @@
 # @namzu/desktop
 
+## 0.8.47
+
+### Patch Changes
+
+- a36d234: Computer use keeps a step trail you can read afterwards. Nothing breaks and no default narrows: the new setting `computerUse.trail` is `text` unless you change it, which keeps one line per step the agent took on your screen (what it did, in which app, whether it worked; typed text only as a character count, never field values, addresses cut to their host). Set it to `off` to keep nothing, or to `pictures` to also keep small pictures of the screen (off until you choose them). Read the lines with `namzu computer trail`; Namzu Desktop lists them under "What I did" in the Session pane. `@namzu/computer-use` exports `createTrailStore`, `readTrail`, `formatTrailRow` and the `trail` option of `SubprocessComputerUseHost`.
+- 557f84b: Settings, Computer use: a row "Use my keyboard and mouse" (Ask me, Never, Whenever you are still) for what Namzu does when a step can only be done with your real keyboard or mouse.
+- 16598ce: While Namzu works on your computer, Desktop draws a soft glow along the edge of every screen on macOS and Linux (Windows uses the native helper). It dims while the model thinks and goes when the turn ends. The setting is `computerUse.screenSignal` under Settings, Computer use.
+- 0b17f4d: A file the person asks for is now saved in the folder the conversation works in instead of the hidden scratch folder, and Desktop's Outputs lists files a shell command made or named, plus every file the agent hands over (a file in a temporary folder shows a hint and Save a copy). Pressing a file chip or card opens the in-app preview beside the conversation, also for a handed-over file outside the folder; the system app is the menu's Open in default app. Nothing to change in your setup.
+- cc76d49: The Plugins page sits in the middle of the window again, in the same column as the other full pages, with the sidebar open or collapsed.
+- a53d4b1: The collapsed navigation rail now lists Scheduled and Plugins under New conversation and Search, in the same order as the open sidebar, and keeps only the Settings gear at the bottom.
+- Updated dependencies [0b4c188]
+- Updated dependencies [a36d234]
+- Updated dependencies [28fecf8]
+- Updated dependencies [f605fcf]
+- Updated dependencies [4fdd8ef]
+- Updated dependencies [557f84b]
+- Updated dependencies [557f84b]
+- Updated dependencies [92009a4]
+- Updated dependencies [9220fd7]
+- Updated dependencies [16598ce]
+- Updated dependencies [e0a10b4]
+- Updated dependencies [831217a]
+  - @namzu/computer-use@4.11.0
+  - @namzu/sdk@79.2.0
+
 ## 0.8.46
 
 ### Patch Changes
