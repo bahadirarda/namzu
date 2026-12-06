@@ -4,6 +4,11 @@ import { join } from 'node:path'
 import { createTempDir } from '../../utils/temp.js'
 import { readBoundedFile } from './bounded-file-read.js'
 import { screenshotTargetSize } from './computer-use-image.js'
+import {
+	type PdfRenderDeps,
+	renderPdfPageFittedWithPython,
+	renderPdfPagesWithPython,
+} from './pdf-render-python.js'
 import { pdfText } from './pdf-text.js'
 import { describeRaster } from './view-image.js'
 
@@ -30,6 +35,12 @@ const PAGE_MAX_BYTES = 16 * 1024 * 1024
 const PDF_TOOL_TIMEOUT_MS = 120_000
 const PDF_INFO_TIMEOUT_MS = 10_000
 const RENDER_DPI = '100'
+
+/** The document Python that renders pages when no `pdftoppm` is on PATH. Tests replace it. */
+let pythonRenderer: PdfRenderDeps = {}
+export function setPdfPythonRendererForTesting(deps: PdfRenderDeps | undefined): void {
+	pythonRenderer = deps ?? {}
+}
 
 export interface MediaImage {
 	readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
@@ -133,7 +144,7 @@ function run(
 }
 
 const PDF_TOOLS_MISSING =
-	'Page rendering needs pdftoppm, which is not installed. Install poppler (macOS: `brew install poppler`; Debian and Ubuntu: `apt-get install poppler-utils`; Windows: `scoop install poppler` or `winget install oschwartz10612.Poppler`), or extract the text with another tool.'
+	'Page rendering needs pdftoppm, which is not installed. Install poppler (macOS: `brew install poppler`; Debian and Ubuntu: `apt-get install poppler-utils`; Windows: `scoop install poppler` or `winget install oschwartz10612.Poppler`), or run `namzu runtime setup` so Namzu renders pages with its own document runtime, or extract the text with another tool.'
 
 /** Characters of PDF text one read returns, about 25,000 tokens. */
 const PDF_TEXT_MAX_CHARS = 100_000
@@ -273,7 +284,45 @@ async function renderPages(
 	if (last !== undefined && Number.isFinite(last)) args.push('-l', String(last))
 	args.push('-', join(directory, 'page'))
 	const result = await run('pdftoppm', args, bytes, signal, PDF_TOOL_TIMEOUT_MS)
-	if (result.missing) return { ok: false, message: PDF_TOOLS_MISSING, missing: true }
+	if (result.missing) {
+		// No poppler: the document runtime the app carries renders the pages (pypdfium2).
+		const rendered = await renderPdfPagesWithPython(
+			bytes,
+			first,
+			last,
+			directory,
+			Number(RENDER_DPI),
+			signal,
+			pythonRenderer,
+		)
+		if (rendered.ok) return { ok: true, names: rendered.names }
+		switch (rendered.reason) {
+			case 'password':
+				return { ok: false, message: PDF_PASSWORD }
+			case 'damaged':
+				return { ok: false, message: PDF_DAMAGED }
+			case 'empty':
+				return {
+					ok: false,
+					message: 'PDF reports 0 pages (empty page tree). The PDF may be invalid.',
+				}
+			case 'range':
+				return rendered.pageCount === undefined
+					? { ok: false, message: PDF_DAMAGED }
+					: {
+							ok: false,
+							pageCount: rendered.pageCount,
+							message: outsideDocument(rendered.pageCount),
+						}
+			case 'failed':
+				return {
+					ok: false,
+					message: `Could not render PDF${rendered.detail ? `: ${rendered.detail}` : '.'}`,
+				}
+			default:
+				return { ok: false, message: PDF_TOOLS_MISSING, missing: true }
+		}
+	}
 	if (result.timedOut)
 		return { ok: false, message: 'Rendering the PDF took too long and was stopped.' }
 	if (result.code !== 0) {
@@ -325,6 +374,20 @@ async function renderPageFitted(
 		signal,
 		PDF_TOOL_TIMEOUT_MS,
 	)
+	if (result.missing) {
+		const name = await renderPdfPageFittedWithPython(
+			bytes,
+			page,
+			width,
+			height,
+			directory,
+			signal,
+			pythonRenderer,
+		)
+		return name
+			? readBoundedFile(join(directory, name), PAGE_MAX_BYTES, signal).catch(() => null)
+			: null
+	}
 	if (result.code !== 0) return null
 	return readBoundedFile(`${base}.jpg`, PAGE_MAX_BYTES, signal).catch(() => null)
 }
