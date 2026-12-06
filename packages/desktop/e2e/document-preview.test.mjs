@@ -37,7 +37,7 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 			const put = (name, bytes) => writeFileSync(join(w.project, name), bytes);
 			put("sample.docx", await make.makeDocx());
 			put("styled.xlsx", sheetFixture("f3-styled.xlsx"));
-			put("prefixed.xlsx", sheetFixture("f1-osdk.xlsx"));
+			put("prefixed.xlsx", sheetFixture("f1-prefixed.xlsx"));
 			put("nocache.xlsx", sheetFixture("f4b-formulas-nocache.xlsx"));
 			put("sample.pptx", await make.makePptx());
 			put("sample.pdf", make.makePdf(2));

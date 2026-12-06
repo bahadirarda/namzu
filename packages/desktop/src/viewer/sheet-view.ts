@@ -32,7 +32,14 @@ export async function showGrid(host: HTMLElement, book: Book, dark: boolean): Pr
 				toolbar: false,
 				contextMenu: false,
 				formulaBar: true,
-				footer: { sheetBar: true, statisticBar: false, menus: false, zoomSlider: false },
+				// The grid is read-only: no button to add a sheet.
+				footer: {
+					sheetBar: true,
+					statisticBar: false,
+					menus: false,
+					zoomSlider: false,
+					addSheetButtonConfig: { show: false },
+				} as { sheetBar: boolean },
 				disableAutoFocus: true,
 				sheets: { disableForceStringMark: true, enableFillHandle: false },
 			}),

@@ -76,8 +76,8 @@ describe('the spreadsheet reader', () => {
 		)
 	})
 
-	it('reads a workbook that puts a prefix on every element, as the Open XML SDK does', async () => {
-		const { workbook } = await readXlsx(sheetFile('f1-osdk.xlsx'), parse)
+	it('reads a workbook that puts a prefix on every element', async () => {
+		const { workbook } = await readXlsx(sheetFile('f1-prefixed.xlsx'), parse)
 		const sheet = workbook.sheets[workbook.sheetOrder[0] as string]
 		expect(sheet?.name).toBe('Satışlar')
 		expect(sheet?.cellData[0]?.[0]?.v).toBe('Ürün')

@@ -70,9 +70,9 @@ const stylesXml = (p='', ns=NS_T) => {
 }
 async function save(name, z) { fs.writeFileSync(out + name, await z.generateAsync({type:'nodebuffer', compression:'DEFLATE'})) }
 
-// 1 Open XML SDK style
+// 1 prefixed-element style
 const tr = ['Ürün','Adet','Fiyat','Toplam']
-await save('f1-osdk.xlsx', build({ p:'x:', sheets:[{name:'Satışlar', cols:[20,10,12,14], rows:[[...tr],['Çay',3,{v:12.5,s:2},{v:37.5,f:'B2*C2',s:2}],['Şeker',2,{v:8,s:2},{v:16,f:'B3*C3',s:2}],[null,null,{v:'Toplam'},{v:53.5,f:'SUM(D2:D3)',s:2}]]}], styles:stylesXml('x:'), sst:[...tr,'Çay','Şeker','Toplam'] }))
+await save('f1-prefixed.xlsx', build({ p:'x:', sheets:[{name:'Satışlar', cols:[20,10,12,14], rows:[[...tr],['Çay',3,{v:12.5,s:2},{v:37.5,f:'B2*C2',s:2}],['Şeker',2,{v:8,s:2},{v:16,f:'B3*C3',s:2}],[null,null,{v:'Toplam'},{v:53.5,f:'SUM(D2:D3)',s:2}]]}], styles:stylesXml('x:'), sst:[...tr,'Çay','Şeker','Toplam'] }))
 // 2 Strict
 await save('f2-strict.xlsx', build({ strict:true, sheets:[{name:'Strict', rows:[['İsim','Tarih','Değer'],['Ali',{d:'2024-03-05',s:3},{v:42.25,s:5}],['Zeynep',{d:'2024-12-31',s:3},{v:7,s:5}]]}], styles:stylesXml('',NS_S), sst:['İsim','Tarih','Değer','Ali','Zeynep'] }))
 // 3 styled
