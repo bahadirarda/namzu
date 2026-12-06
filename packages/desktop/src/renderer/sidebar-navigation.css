@@ -82,8 +82,13 @@
 .sidebar-project-heading .sidebar-project-more,
 .sidebar-thread-item .sidebar-thread-action,
 .sidebar-section-head .sidebar-add-project,
-.sidebar-section-head .sidebar-open-project,
 .sidebar-recents-head .sidebar-archive-toggle {
+	width: var(--frame-row-action);
+	height: var(--frame-row-action);
+	min-width: var(--frame-row-action);
+	min-height: var(--frame-row-action);
+}
+.sidebar-section-head .sidebar-open-project {
 	width: var(--frame-row-action);
 	height: var(--frame-row-action);
 	min-width: var(--frame-row-action);
