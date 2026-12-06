@@ -209,6 +209,7 @@ const api: DesktopApi = {
 	windowChrome: () => invoke('windowChrome'),
 	setComputerKeyboardCapture: (enabled) => invoke('setComputerKeyboardCapture', enabled),
 	setWindowAppearance: (appearance) => invoke('setWindowAppearance', appearance),
+	setWindowScrim: (strength) => invoke('setWindowScrim', strength),
 	windowMenuModel: () => invoke('windowMenuModel'),
 	runWindowMenuItem: (id) => invoke('runWindowMenuItem', id),
 	projects: () => invoke('projects'),

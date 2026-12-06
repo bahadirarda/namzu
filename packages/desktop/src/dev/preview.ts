@@ -1008,6 +1008,7 @@ const api: DesktopApi = {
 		}
 	},
 	setWindowAppearance: async () => {},
+	setWindowScrim: async () => {},
 	windowMenuModel: async () => ({ edit: [], view: [], window: [] }),
 	runWindowMenuItem: async () => nativeOnly('Native window menus'),
 	projects: async () => {

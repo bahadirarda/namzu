@@ -6,19 +6,36 @@
 	transition: opacity 160ms ease;
 }
 .image-lightbox {
+	/* The room the picture keeps clear: below the header band (where the window's own buttons are), above
+	   the pager, and a margin at the sides. The picture is sized from the window, not from a grid track,
+	   so a tall picture always ends above the pager and a wide one inside the sides. */
+	--image-lightbox-top: calc(var(--frame-header-height) + 12px);
+	--image-lightbox-bottom: 72px;
+	--image-lightbox-side: 72px;
 	position: fixed;
 	inset: 0;
 	z-index: var(--z-overlay);
 	display: grid;
 	place-items: center;
-	padding: 56px 72px 72px;
+	box-sizing: border-box;
+	padding: var(--image-lightbox-top) var(--image-lightbox-side) var(--image-lightbox-bottom);
 	outline: none;
 	transition: opacity 160ms ease;
 }
+@media (max-width: 640px), (max-height: 560px) {
+	.image-lightbox {
+		--image-lightbox-bottom: 60px;
+		--image-lightbox-side: 16px;
+	}
+}
 .image-lightbox-picture {
 	display: block;
-	max-width: min(100%, 960px);
-	max-height: 100%;
+	width: auto;
+	height: auto;
+	max-width: calc(100vw - 2 * var(--image-lightbox-side));
+	max-height: calc(100vh - var(--image-lightbox-top) - var(--image-lightbox-bottom));
+	min-width: 0;
+	min-height: 0;
 	object-fit: contain;
 	border-radius: var(--radius-panel);
 }
@@ -28,8 +45,9 @@
 }
 .image-lightbox-close {
 	position: absolute;
-	top: 16px;
-	right: 16px;
+	/* Inside the header band and left of the window's own buttons (the inset is 0 where there are none). */
+	top: calc((var(--frame-header-height) - 36px) / 2);
+	right: calc(var(--frame-controls-inset) + 12px);
 	display: grid;
 	place-items: center;
 	width: 36px;

@@ -160,6 +160,7 @@ const OPERATIONS = new Set([
 	'windowChrome',
 	'setComputerKeyboardCapture',
 	'setWindowAppearance',
+	'setWindowScrim',
 	'windowMenuModel',
 	'runWindowMenuItem',
 	'diagnostics',
