@@ -5129,6 +5129,9 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
  * - `foreground`: the user's file and the managed file set it, the later one winning. A project file
  *   (or a repository's profile) can only tighten it (`allow` to `ask` to `never`), so a repository
  *   cannot make a clone of itself take the person's keyboard.
+ * - `screenSignal`: the user's file and the managed file set it, the later one winning. A project
+ *   file (or a repository's profile) can only keep the glow on: its `false` is dropped, so a
+ *   repository cannot hide the sign that Namzu is driving the screen.
  * - `trail`: set like `browserWindows`; a project file can only keep less (`pictures` to `text` to `off`).
  */
 export function mergeComputerUseConfig(
@@ -5144,7 +5147,10 @@ export function mergeComputerUseConfig(
 	for (const app of layer.deniedApps ?? [])
 		if (!denied.some((held) => held.toLowerCase() === app.toLowerCase())) denied.push(app)
 	const timings = layer.timings ?? below?.timings
-	const screenSignal = layer.screenSignal ?? below?.screenSignal
+	const screenSignal =
+		layer.screenSignal === false && isProjectSource(source)
+			? below?.screenSignal
+			: (layer.screenSignal ?? below?.screenSignal)
 	let browserWindows = below?.browserWindows
 	if (layer.browserWindows !== undefined) {
 		const held = below?.browserWindows ?? 'ask'

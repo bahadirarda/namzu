@@ -254,6 +254,36 @@ it('loads the glow switch through the config layers', () => {
 	)
 })
 
+it('lets a project file keep the glow on but never hide it', () => {
+	expect(
+		load(layout({ project: { computerUse: { screenSignal: false } } })).computerUse?.screenSignal,
+	).toBeUndefined()
+	expect(
+		load(
+			layout({
+				user: { computerUse: { screenSignal: true } },
+				project: { computerUse: { screenSignal: false } },
+			}),
+		).computerUse?.screenSignal,
+	).toBe(true)
+	expect(
+		load(
+			layout({
+				user: { computerUse: { screenSignal: false } },
+				project: { computerUse: { screenSignal: true } },
+			}),
+		).computerUse?.screenSignal,
+	).toBe(true)
+	expect(
+		load(
+			layout({
+				user: { computerUse: { screenSignal: false } },
+				project: { computerUse: { screenSignal: false } },
+			}),
+		).computerUse?.screenSignal,
+	).toBe(false)
+})
+
 describe('computerUse.trail', () => {
 	it('is absent unless a file says it, and reads off, text and pictures', () => {
 		expect(
