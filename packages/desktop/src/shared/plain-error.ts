@@ -74,9 +74,15 @@ export function wasNotSent(error: unknown): boolean {
 	return !!error && typeof error === 'object' && (error as { notSent?: unknown }).notSent === true
 }
 
+const CONNECTED_TOOL_FAILURE = /^The connected tool “[^”]+” isn’t available:/
+
 /** What a person reads when the prompt failed before it started: the engine's own plain sentence, else this one. */
 export function notSentText(error: unknown): string {
 	const raw = error instanceof Error ? error.message : String(error)
+	// A connected tool that needs sign-in fails the prompt before its turn. Its sentence carries the
+	// server's name and reason, which the error card keeps behind Details and reads for the sign-in
+	// path; the generic sentence would hide both.
+	if (CONNECTED_TOOL_FAILURE.test(raw)) return raw
 	return (
 		engineCodeSentence(engineErrorCode(error) ?? engineCodeFromText(raw)) ??
 		(isPlainMessage(raw) ? raw : (ENGINE_CODE_SENTENCES['message-not-sent'] as string))
