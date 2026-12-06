@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import type { SignInStart, SignInStatus } from '../shared/sign-in-protocol.js'
 import { CopyButton } from './copy-button.js'
@@ -43,7 +43,19 @@ export function ProviderSignIn({
 	reload,
 	disabled,
 	connected,
+	autoStart = false,
+	openUrl,
+	onConnected,
+	onEnded,
 }: {
+	/** Called once with the reason when an attempt ends without signing in (cancelled, failed, expired). */
+	onEnded?: (reason: string) => void
+	/** Start the sign-in as soon as this shows, instead of waiting for the button. */
+	autoStart?: boolean
+	/** Called with the sign-in address when an attempt starts, so the browser can open at once. */
+	openUrl?: (url: string) => void
+	/** Called once when the sign-in finishes. */
+	onConnected?: () => void
 	api: Bridge
 	provider: string
 	label: string
@@ -92,7 +104,9 @@ export function ProviderSignIn({
 		setError(undefined)
 		setSubmitted(false)
 		try {
-			setAttempt(await api.startProviderSignIn(provider))
+			const started = await api.startProviderSignIn(provider)
+			setAttempt(started)
+			if (started.kind === 'url') openUrl?.(started.url)
 			setNow(Date.now())
 			setStatus({ state: 'pending' })
 		} catch {
@@ -126,6 +140,33 @@ export function ProviderSignIn({
 			setBusy(false)
 		}
 	}
+
+	const began = useRef(false)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only the first show starts an attempt.
+	useEffect(() => {
+		if (!autoStart || began.current) return
+		began.current = true
+		void start()
+	}, [autoStart])
+	const reported = useRef(false)
+	useEffect(() => {
+		if (status?.state !== 'connected' || reported.current) return
+		reported.current = true
+		onConnected?.()
+	}, [status?.state, onConnected])
+
+	const ended = useRef(false)
+	useEffect(() => {
+		if (ended.current || !onEnded) return
+		if (
+			status?.state === 'failed' ||
+			status?.state === 'expired' ||
+			status?.state === 'cancelled'
+		) {
+			ended.current = true
+			onEnded(status.reason)
+		}
+	}, [status, onEnded])
 
 	if (row.action === 'done' || (row.action === 'start' && connected)) return null
 	return (

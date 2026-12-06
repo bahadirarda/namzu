@@ -20,7 +20,7 @@ A file the model wrote inside the person's own folder is already there: it says 
 
 | Field | Meaning |
 | --- | --- |
-| `paths` | One to ten paths of regular files. Relative paths resolve against the work folder. |
+| `paths` | One to ten paths of regular files. Relative paths resolve against the work folder. A single `path`, a bare string, or a JSON list written as text (`"[\"a.md\"]"`) is read as the list it means. |
 | `caption` | Optional, up to 300 characters: one line saying what the files are. |
 
 ## What it checks

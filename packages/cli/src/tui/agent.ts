@@ -668,7 +668,7 @@ import { admitToolView, createCliToolPresenter, hasOwnedView } from './tool-pres
  * at the given availability, each `disabled` when `--tools` leaves it out. The
  * tool search stays when a listed tool needs discovery.
  */
-function runtimeToolOverridesFor(
+export function runtimeToolOverridesFor(
 	only: readonly string[] | undefined,
 	availability: 'active' | 'deferred',
 	toolsets: readonly Toolset[],
@@ -679,11 +679,16 @@ function runtimeToolOverridesFor(
 		task_create: pick('task_create'),
 		task_update: pick('task_update'),
 		task_list: pick('task_list'),
+		// One small schema, and the whole point is that the model reaches for it unprompted at the
+		// start of a longer job: behind a search it is a tool the model never loads.
+		todo_write: toolOnOffer(only, 'todo_write') ? ('active' as const) : ('disabled' as const),
 	}
 	// The SDK counts empty live toolsets so unrestricted turns can discover tools
 	// that arrive later. With an explicit list, use the filtered turn roster.
 	const needsDiscovery =
-		only === undefined || Object.values(tasks).includes('deferred') || anyDeferred(toolsets)
+		only === undefined ||
+		[tasks.task_create, tasks.task_update, tasks.task_list].includes('deferred') ||
+		anyDeferred(toolsets)
 	return {
 		...tasks,
 		...(only === undefined ? {} : { hand_back_task: pick('hand_back_task') }),

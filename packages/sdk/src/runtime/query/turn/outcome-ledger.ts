@@ -364,6 +364,7 @@ function runsRecognisedCheck(line: string, hostIsCheck?: (command: string) => bo
 const COORDINATION_TOOLS: ReadonlySet<string> = new Set([
 	'task_create',
 	'task_update',
+	'todo_write',
 	'send_message',
 	'stop_task',
 ])

@@ -522,6 +522,11 @@ export interface ChatMessage {
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
 	attachments?: AttachmentView[]
+	/**
+	 * A message the engine never received (the prompt failed before its turn started). It is shown,
+	 * muted, with Send again; the model has not seen it and no saved record of it exists.
+	 */
+	unsent?: true
 	/** A saved user message's pictures as the engine lists them (type and size, never the bytes). */
 	attachmentRefs?: { index: number; mediaType: string; bytes: number }[]
 }
@@ -579,6 +584,10 @@ export interface ProviderConnectionView {
 	/** A pasted key Namzu holds, which Remove deletes. */
 	hasSavedKey: boolean
 	help?: string
+	/** The WSL distribution whose sign-in is in use (Windows only). */
+	fromWsl?: string
+	/** Stopped WSL distributions that may hold a sign-in (Windows only); not started or read. */
+	wslStopped?: string[]
 }
 /**
  * `unchecked` means the provider offers no cheap check; `quota`, `busy`, `down` and `no-answer`
@@ -968,6 +977,8 @@ export type DesktopEvent = (
 	| ({ kind: 'computer-apps'; sessionId: string } & ComputerAppsView)
 	| { kind: 'tasks'; sessionId: string; tasks?: AcpTask[]; notice?: string }
 	| { kind: 'permission-cleared'; sessionId: string; requestId?: string }
+	/** The prompt with this id failed before its turn started: the engine holds no record of it. */
+	| { kind: 'prompt-unsent'; sessionId: string; messageId: string }
 	/** Display-only retirement; admitted, queued and retry file bytes are unchanged. */
 	| {
 			kind: 'attachment-previews-evicted'
@@ -1069,7 +1080,7 @@ export interface ProjectChangeFile {
 	removed: number
 	/** Previous path when `status` is 'renamed'. */
 	oldPath?: string
-	/** Set on a renamed file whose content is not text. */
+	/** Set on a renamed or untracked file whose content is not text. */
 	binary?: true
 	/** With whitespace hidden, a file whose only changes were whitespace. */
 	whitespaceOnly?: true
@@ -1380,7 +1391,12 @@ export interface DesktopApi {
 	setSettings?(patch: Partial<DesktopSettings>, token?: string): Promise<SettingsChangeResult>
 	/** Settings the engine owns (limits, tools, sandbox, ...); the engine describes and validates them. */
 	configSettings?(projectId?: string): Promise<ConfigSettingsView>
-	setConfigSetting?(change: ConfigSettingChange, token?: string): Promise<ConfigSettingResult>
+	setConfigSetting?(
+		change: ConfigSettingChange,
+		token?: string,
+		/** The open project: the reply then carries that project's layers. */
+		projectId?: string,
+	): Promise<ConfigSettingResult>
 	/** The system folder picker; the chosen folder's path, or null when the person cancels. */
 	pickFolder?(): Promise<string | null>
 	/** Which of these folders exist (a folder, not a file), asked with absolute paths only. */

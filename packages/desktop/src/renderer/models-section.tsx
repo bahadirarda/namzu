@@ -12,6 +12,7 @@ import {
 	savedKeyIgnoredNote,
 	testOutcome,
 	unconnectedHint,
+	wslStoppedHint,
 } from './provider-connections-model.js'
 import { ProviderSignIn } from './provider-sign-in.js'
 import { DialogField, SettingsDialog, SettingsSectionHeader } from './settings-dialog.js'
@@ -145,11 +146,11 @@ function ProviderRow({
 					>
 						{rejected
 							? REJECTED_KEY_STATUS
-							: signedIn
+							: signedIn && !row.fromWsl
 								? 'Connected via sign-in'
 								: connectionStatus(row)}
 					</p>
-					{!row.canSignIn && unconnectedHint(row) && (
+					{(!row.canSignIn || wslStoppedHint(row)) && unconnectedHint(row) && (
 						<p className="models-row-help">{unconnectedHint(row)}</p>
 					)}
 					{savedKeyIgnoredNote(row) && (

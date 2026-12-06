@@ -198,6 +198,7 @@ function isFileWrite(name: string): boolean {
 export const REVIEW_EXEMPT_WRITES: ReadonlySet<string> = new Set([
 	'task_create',
 	'task_update',
+	'todo_write',
 	'update_goal',
 ])
 
@@ -369,6 +370,7 @@ export const CLASSIFIER_SAFE_TOOLS: ReadonlySet<string> = new Set([
 	'task_create',
 	'task_update',
 	'task_list',
+	'todo_write',
 	'agent_task_list',
 	'get_goal',
 	'update_goal',

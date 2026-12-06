@@ -22,7 +22,12 @@ import { type ChecklistItem, type ChecklistStatus, checklistProgress } from './C
 import type { TranscriptMessage } from './types.js'
 
 /** The kernel's planning tools, whose rows this module owns. */
-const TASK_TOOLS: ReadonlySet<string> = new Set(['task_create', 'task_update', 'task_list'])
+const TASK_TOOLS: ReadonlySet<string> = new Set([
+	'task_create',
+	'task_update',
+	'task_list',
+	'todo_write',
+])
 
 export function isTaskTool(toolName: string): boolean {
 	return TASK_TOOLS.has(toolName)
@@ -34,6 +39,7 @@ export function taskCallLabel(toolName: string): string {
 		case 'task_create':
 			return 'Adding to the plan'
 		case 'task_update':
+		case 'todo_write':
 			return 'Updating the plan'
 		default:
 			return 'Reading the plan'

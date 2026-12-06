@@ -285,8 +285,8 @@ describe('changes', () => {
 		})
 		const result = await createProjectChanges({ run: git.run }).changes(cwd)
 		expect(result?.files).toEqual([
-			{ path: 'blob.bin', status: 'binary', added: 0, removed: 0 },
-			{ path: 'latin.txt', status: 'binary', added: 0, removed: 0 },
+			{ path: 'blob.bin', status: 'untracked', binary: true, added: 0, removed: 0 },
+			{ path: 'latin.txt', status: 'untracked', binary: true, added: 0, removed: 0 },
 			{ path: 'link.txt', status: 'untracked', added: 0, removed: 0 },
 			{ path: 'missing.txt', status: 'untracked', added: 0, removed: 0 },
 			{ path: 'notes.txt', status: 'untracked', added: 3, removed: 0 },
@@ -506,6 +506,14 @@ describe('against real git', () => {
 		})
 		expect(byPath['gone.txt']).toMatchObject({ status: 'deleted', removed: 2 })
 		expect(byPath['pic.bin']).toMatchObject({ status: 'binary' })
+		writeFileSync(join(cwd, 'doc.pdf'), Buffer.from([0x25, 0x50, 0, 1, 2]))
+		expect((await reader.changes(cwd))?.files.find((file) => file.path === 'doc.pdf')).toEqual({
+			path: 'doc.pdf',
+			status: 'untracked',
+			added: 0,
+			removed: 0,
+			binary: true,
+		})
 		expect(byPath['fresh.txt']).toEqual({
 			path: 'fresh.txt',
 			status: 'untracked',

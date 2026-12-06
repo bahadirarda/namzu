@@ -20,7 +20,7 @@ export const TASK_NUDGE_AFTER_TURNS = 25
 export const TASK_NUDGE_EVERY_TURNS = 25
 export const TASK_NUDGE_MIN_STEPS = 3
 
-const TASK_TOOLS = new Set(['task_create', 'task_update'])
+const TASK_TOOLS = new Set(['task_create', 'task_update', 'todo_write'])
 
 export function taskNudgeCounts(messages: readonly Message[]): {
 	readonly sinceTaskTool: number

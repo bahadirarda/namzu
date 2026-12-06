@@ -12,9 +12,13 @@ export function connectionStatus(row: ProviderConnectionView): string {
 		case 'saved-key':
 			return 'Connected with the key you saved'
 		case 'claude-sign-in':
-			return 'Connected with your Claude sign-in'
+			return row.fromWsl
+				? `Using Claude Code’s sign-in from WSL (${row.fromWsl})`
+				: 'Connected with your Claude sign-in'
 		case 'codex-sign-in':
-			return 'Connected with your ChatGPT or Codex sign-in'
+			return row.fromWsl
+				? `Using Codex’s sign-in from WSL (${row.fromWsl})`
+				: 'Connected with your ChatGPT or Codex sign-in'
 		case 'gemini-sign-in':
 			return 'Connected with your Google sign-in'
 		case 'namzu-sign-in':
@@ -49,6 +53,8 @@ export function savedKeyIgnoredNote(row: ProviderConnectionView): string | undef
 /** What an unconnected row tells the person to do. */
 export function unconnectedHint(row: ProviderConnectionView): string | undefined {
 	if (row.state !== 'not-connected') return undefined
+	const stopped = wslStoppedHint(row)
+	if (stopped) return stopped
 	if (row.help) return row.help
 	if (row.canSaveKey) return `Add an API key to use ${row.label}.`
 	return `Start ${row.label} on this computer and Namzu will find it.`
@@ -129,4 +135,17 @@ export const customEndpointOutcome: Record<CustomEndpointCheck, string> = {
 	'endpoint-unreachable': 'The endpoint could not be reached.',
 	'key-rejected': 'The endpoint rejected the credential.',
 	'model-unavailable': 'The configured model is unavailable.',
+}
+
+/**
+ * Said for a provider with no sign-in when a stopped WSL distribution might hold one. Namzu does
+ * not start a distribution to look, so this only points at it.
+ */
+export function wslStoppedHint(row: ProviderConnectionView): string | undefined {
+	const names = row.wslStopped
+	if (!names || names.length === 0 || (row.id !== 'anthropic' && row.id !== 'codex'))
+		return undefined
+	const tool = row.id === 'anthropic' ? 'Claude Code' : 'Codex'
+	const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`
+	return `${tool} in WSL (${list}) may be signed in; start it and press Retry.`
 }

@@ -141,7 +141,8 @@ const api: DesktopApi = {
 	settings: () => invoke('settings'),
 	setSettings: (patch, token) => invoke('setSettings', patch, token),
 	configSettings: (projectId) => invoke('configSettings', projectId),
-	setConfigSetting: (change, token) => invoke('setConfigSetting', change, token),
+	setConfigSetting: (change, token, projectId) =>
+		invoke('setConfigSetting', change, token, projectId),
 	pickFolder: () => invoke('pickFolder'),
 	existingFolders: (paths) => invoke('existingFolders', paths),
 	installedSkills: (projectId) => invoke('installedSkills', projectId),

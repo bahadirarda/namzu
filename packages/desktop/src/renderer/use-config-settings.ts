@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { InstalledSkillsView } from '../shared/config-lists-protocol.js'
-import type { ConfigSettingsView } from '../shared/config-settings-protocol.js'
+import type { ConfigSettingState, ConfigSettingsView } from '../shared/config-settings-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import { cleanErrorMessage, plainErrorText } from './plain-error.js'
 import { desktopSettingsFileError, isSettingsFileError } from './settings-file-error.js'
@@ -116,6 +116,35 @@ export async function readModelChoices(
 	return groups.filter((group) => group.models.length > 0)
 }
 
+/**
+ * The saved view with the values being saved shown as if saved: what a click just chose reads the
+ * same frame, and goes back to the saved value when the save is refused.
+ */
+export function withPendingValues(
+	view: ConfigSettingsView | undefined,
+	pending: Record<string, { value: unknown }>,
+): ConfigSettingsView | undefined {
+	if (!view) return view
+	const paths = Object.keys(pending)
+	if (paths.length === 0) return view
+	const settings = view.settings.map((state): ConfigSettingState => {
+		const held = pending[state.path]
+		if (!held) return state
+		// A cleared value puts the default back; a layer that decides the value in force still does.
+		return held.value === undefined
+			? { ...state, set: false, value: undefined }
+			: { ...state, set: true, value: held.value }
+	})
+	for (const path of paths) {
+		const held = pending[path]
+		if (held && !settings.some((state) => state.path === path))
+			settings.push(
+				held.value === undefined ? { path, set: false } : { path, set: true, value: held.value },
+			)
+	}
+	return { ...view, settings }
+}
+
 export function useConfigSettings(
 	api: Api | undefined,
 	active: boolean,
@@ -128,6 +157,10 @@ export function useConfigSettings(
 	const [resets, setResets] = useState<Record<string, number>>({})
 	const [errors, setErrors] = useState<Record<string, string>>({})
 	const [confirmation, setConfirmation] = useState<ConfigSettingConfirmation>()
+	// Values chosen and not yet answered by the engine, shown at once; see `withPendingValues`.
+	const [pending, setPending] = useState<Record<string, { value: unknown }>>({})
+	const intents = useRef(new Map<string, number>())
+	const chains = useRef(new Map<string, Promise<boolean>>())
 	const live = useRef(true)
 	useEffect(() => {
 		live.current = true
@@ -184,36 +217,64 @@ export function useConfigSettings(
 		// A dropped draft takes its refusal with it.
 		setErrors((current) => (current[path] ? { ...current, [path]: '' } : current))
 	}, [])
-	const change = useCallback(
-		async (path: string, value?: unknown) => {
+	const settle = useCallback((path: string, mine: number) => {
+		// A later click on the same setting keeps its own value on screen.
+		if (intents.current.get(path) !== mine) return
+		setPending((current) => {
+			if (!(path in current)) return current
+			const { [path]: _dropped, ...rest } = current
+			return rest
+		})
+	}, [])
+	const write = useCallback(
+		async (path: string, value: unknown, mine: number) => {
 			if (!api?.setConfigSetting) return false
-			setErrors((current) => ({ ...current, [path]: '' }))
 			try {
-				const result = await api.setConfigSetting({
-					path,
-					...(value === undefined ? {} : { value }),
-				})
+				const result = await api.setConfigSetting(
+					{ path, ...(value === undefined ? {} : { value }) },
+					undefined,
+					projectId,
+				)
 				if (!live.current) return false
 				if (result.status === 'confirm') {
+					settle(path, mine)
 					setConfirmation({ path, value, token: result.token, message: result.message })
 					return false
 				}
+				// The reply already carries this project's layers: no second read.
 				setView(result.view)
 				setLoadError('')
 				if (value === undefined) reset(path)
-				// The saved view comes from the user's engine; read again for the layers of this project.
-				if (projectId) reload()
+				settle(path, mine)
 				return true
 			} catch (failure) {
-				if (live.current)
+				if (live.current) {
+					settle(path, mine)
 					setErrors((current) => ({
 						...current,
 						[path]: saveRefusalText(failure),
 					}))
+				}
 				return false
 			}
 		},
-		[api, reset, projectId, reload],
+		[api, reset, projectId, settle],
+	)
+	const change = useCallback(
+		(path: string, value?: unknown): Promise<boolean> => {
+			if (!api?.setConfigSetting) return Promise.resolve(false)
+			setErrors((current) => ({ ...current, [path]: '' }))
+			const mine = (intents.current.get(path) ?? 0) + 1
+			intents.current.set(path, mine)
+			setPending((current) => ({ ...current, [path]: { value } }))
+			// One write at a time for a setting; clicks that arrive meanwhile leave only the last one.
+			const run = (chains.current.get(path) ?? Promise.resolve(true)).then(() =>
+				intents.current.get(path) === mine ? write(path, value, mine) : true,
+			)
+			chains.current.set(path, run)
+			return run
+		},
+		[api, write],
 	)
 	const confirm = useCallback(async () => {
 		if (!confirmation || !api?.setConfigSetting) return
@@ -225,12 +286,12 @@ export function useConfigSettings(
 					...(confirmation.value === undefined ? {} : { value: confirmation.value }),
 				},
 				confirmation.token,
+				projectId,
 			)
 			if (live.current && result.status === 'saved') {
 				setView(result.view)
 				setLoadError('')
 				reset(path)
-				if (projectId) reload()
 			}
 		} catch (failure) {
 			// An expired confirmation or a refused value lands under the setting, not as a crash.
@@ -241,7 +302,7 @@ export function useConfigSettings(
 				}))
 		}
 		if (live.current) setConfirmation(undefined)
-	}, [api, confirmation, reset, projectId, reload])
+	}, [api, confirmation, reset, projectId])
 	const dismiss = useCallback(() => {
 		// A cancelled question puts the typed value back to the saved one.
 		if (confirmation) reset(confirmation.path)
@@ -276,9 +337,10 @@ export function useConfigSettings(
 		}),
 		[readChoices, pick, exist, skills, projectId],
 	)
+	const shown = useMemo(() => withPendingValues(view, pending), [view, pending])
 	return {
 		tools,
-		view,
+		view: shown,
 		loadError,
 		loading: loading && !view,
 		reload,
