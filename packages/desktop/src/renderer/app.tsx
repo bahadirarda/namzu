@@ -20,6 +20,7 @@ import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
+import { outputToProjectPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
 	BROWSER_PANE_FOCUS_EVENT,
@@ -1681,13 +1682,13 @@ export function App({
 	// A document a card or a link names opens in the Files pane, which reads Markdown as a page.
 	const openOutputBeside = useCallback(
 		(path: string) => {
-			// The Files pane names files from the project folder; a handed-over file arrives absolute.
-			const root = project?.path.replace(/\\/g, '/').replace(/\/+$/, '')
-			const unified = path.replace(/\\/g, '/')
-			const inside =
-				root && unified.toLowerCase().startsWith(`${root.toLowerCase()}/`)
-					? unified.slice(root.length + 1)
-					: path
+			// The Files pane names files from the project folder; a handed-over file arrives absolute,
+			// and the host decides whether it may be read.
+			const inside = outputToProjectPath(
+				path,
+				project?.path ? [project.path] : [],
+				/^[A-Za-z]:|^[\\/]{2}/.test(project?.path ?? '') ? 'win32' : 'posix',
+			)
 			const open = () => {
 				updatePanelTabs((state) => openFileTab(state, inside))
 				openPaneRef.current('files')
