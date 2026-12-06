@@ -543,7 +543,7 @@
         "mirroredBy": "packages/desktop/src/shared/usage-protocol.ts",
         "digests": {
           "USAGE_NOTIFICATION": "c1e4e536e59f9e2e",
-          "UsageNotification": "a78471a555997e96"
+          "UsageNotification": "a418a247c2191256"
         },
         "names": [
           "USAGE_NOTIFICATION",
