@@ -12,6 +12,8 @@ export interface UpdateResult {
 	kind: UpdateResultKind
 	version: string
 	message: string
+	/** Which helper ran the update (`staged-helper` or `installed-helper`), when the app said. */
+	via?: string
 }
 
 export const updateResultFile = 'update-result.json'
@@ -27,10 +29,15 @@ export function parseUpdateResult(text: string): UpdateResult | undefined {
 		return undefined
 	}
 	if (typeof value !== 'object' || value === null) return undefined
-	const { kind, version, message } = value as Record<string, unknown>
+	const { kind, version, message, via } = value as Record<string, unknown>
 	if (typeof kind !== 'string' || !kinds.includes(kind)) return undefined
 	if (typeof version !== 'string' || typeof message !== 'string' || message === '') return undefined
-	return { kind: kind as UpdateResultKind, version, message }
+	return {
+		kind: kind as UpdateResultKind,
+		version,
+		message,
+		...(typeof via === 'string' && via !== '' ? { via } : {}),
+	}
 }
 
 export interface ResultDeps {

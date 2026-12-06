@@ -32,6 +32,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[features]
+# Builds the helper with the next protocol number, for the update smoke only.
+protocol-next = ["namzu-updater-core/protocol-next"]
+
 [[bin]]
 name = "namzu-updater"
 path = "src/main.rs"

@@ -13,6 +13,13 @@ pub struct UpdateArgs {
     pub pid: u32,
     pub log: String,
     pub user_data: String,
+    /// The protocol the app speaks; a line without it is protocol 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
+    /// Which helper the app chose to run: `staged-helper` or `installed-helper`. Only logged
+    /// and copied into the line left for the next start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// What the new app is started with; the rest of the line.
     pub relaunch_args: Vec<String>,
 }
@@ -40,6 +47,8 @@ pub enum ArgsError {
     Unknown(String),
     Missing(&'static str),
     NotANumber(String),
+    /// The line carries a protocol this helper does not speak.
+    UnsupportedProtocol(u32),
 }
 
 impl std::fmt::Display for ArgsError {
@@ -49,6 +58,7 @@ impl std::fmt::Display for ArgsError {
             ArgsError::Unknown(a) => write!(f, "unknown argument {a}"),
             ArgsError::Missing(n) => write!(f, "{n} is required"),
             ArgsError::NotANumber(v) => write!(f, "{v} is not a number"),
+            ArgsError::UnsupportedProtocol(n) => write!(f, "protocol {n} is not supported"),
         }
     }
 }
@@ -92,6 +102,7 @@ pub fn parse(args: &[String]) -> Result<Command, ArgsError> {
         _ => {
             let (mut install, mut staged, mut version, mut pid, mut log, mut user_data) =
                 (None, None, None, None, None, None);
+            let (mut protocol, mut via) = (None, None);
             let mut relaunch_args = Vec::new();
             let mut it = args.iter();
             while let Some(flag) = it.next() {
@@ -105,10 +116,20 @@ pub fn parse(args: &[String]) -> Result<Command, ArgsError> {
                     }
                     "--log" => log = Some(take(&mut it, "--log")?.clone()),
                     "--user-data" => user_data = Some(take(&mut it, "--user-data")?.clone()),
+                    "--protocol" => {
+                        let v = take(&mut it, "--protocol")?;
+                        protocol = Some(v.parse().map_err(|_| ArgsError::NotANumber(v.clone()))?);
+                    }
+                    "--via" => via = Some(take(&mut it, "--via")?.clone()),
                     "--relaunch-args" => {
                         relaunch_args = it.by_ref().cloned().collect();
                     }
                     other => return Err(ArgsError::Unknown(other.to_string())),
+                }
+            }
+            if let Some(p) = protocol {
+                if !crate::protocol::accepts(p) {
+                    return Err(ArgsError::UnsupportedProtocol(p));
                 }
             }
             Ok(Command::Update(UpdateArgs {
@@ -118,6 +139,8 @@ pub fn parse(args: &[String]) -> Result<Command, ArgsError> {
                 pid: pid.ok_or(ArgsError::Missing("--pid"))?,
                 log: log.ok_or(ArgsError::Missing("--log"))?,
                 user_data: user_data.ok_or(ArgsError::Missing("--user-data"))?,
+                protocol,
+                via,
                 relaunch_args,
             }))
         }
@@ -143,6 +166,14 @@ pub fn build_update(a: &UpdateArgs) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(p) = a.protocol {
+        v.push("--protocol".to_string());
+        v.push(p.to_string());
+    }
+    if let Some(via) = &a.via {
+        v.push("--via".to_string());
+        v.push(via.clone());
+    }
     if !a.relaunch_args.is_empty() {
         v.push("--relaunch-args".to_string());
         v.extend(a.relaunch_args.iter().cloned());

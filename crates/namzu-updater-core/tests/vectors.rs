@@ -88,8 +88,31 @@ fn args_vectors() {
             ArgsError::Missing(_) => "missing",
             ArgsError::Unknown(_) => "unknown",
             ArgsError::NotANumber(_) => "not-a-number",
+            ArgsError::UnsupportedProtocol(_) => "unsupported-protocol",
         };
         assert_eq!(kind, s(&case["error"]), "{:?}", case["argv"]);
+    }
+}
+
+#[test]
+fn protocol_vectors() {
+    use namzu_updater_core::protocol::{Helper, parse_selftest, speaks};
+    let v = load("protocol");
+    for case in v["cases"].as_array().unwrap() {
+        let name = s(&case["name"]);
+        let got = parse_selftest(s(&case["output"]));
+        let want = case["helper"].as_object().map(|h| Helper {
+            current: h["current"].as_u64().unwrap() as u32,
+            min: h["min"].as_u64().unwrap() as u32,
+            max: h["max"].as_u64().unwrap() as u32,
+        });
+        assert_eq!(got, want, "{name}");
+        let app = case["app"].as_u64().unwrap() as u32;
+        assert_eq!(
+            got.is_some_and(|h| speaks(&h, app)),
+            case["speaks"] == true,
+            "{name}"
+        );
     }
 }
 

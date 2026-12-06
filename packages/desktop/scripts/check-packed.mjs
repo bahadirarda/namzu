@@ -514,7 +514,8 @@ export function checkUpdater(resources, run) {
 	if (!run) return []
 	let said
 	try {
-		said = String(run(file, ['--selftest'])).trim()
+		// The first line names the protocol; a second line, `accepts <min>-<max>`, says what it still reads.
+		said = String(run(file, ['--selftest'])).split(/\r?\n/)[0].trim()
 	} catch (error) {
 		return [`updater/namzu-updater.exe did not run its self test: ${error instanceof Error ? error.message : String(error)}`]
 	}

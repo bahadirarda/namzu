@@ -1,7 +1,7 @@
 //! `namzu-updater`: swaps a staged Namzu Desktop copy into place after the app
 //! has quit. Exit codes: 0 done (or not applied and said so in
 //! `update-result.json`), 1 rolled back, 2 left for the installer, 3 another
-//! updater is running, 64 bad command line.
+//! updater is running, 64 bad command line, 65 a protocol this helper does not speak.
 
 // Only the Windows run writes a log; the pruning rule is tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use namzu_updater_core::args::{self, Command};
 use namzu_updater_core::fs::{RealFs, Sleeper};
 use namzu_updater_core::message::result_path;
-use namzu_updater_core::{PROTOCOL, fs::Fs, gc, swap};
+use namzu_updater_core::{fs::Fs, gc, protocol, swap};
 
 /// Sleeps for real; the core only ever asks through [`Sleeper`].
 pub struct RealSleeper;
@@ -29,7 +29,7 @@ fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match args::parse(&argv) {
         Ok(Command::Selftest) => {
-            println!("{PROTOCOL}");
+            println!("{}", protocol::selftest_text());
             ExitCode::SUCCESS
         }
         Ok(Command::Gc { install, version }) => {
@@ -43,6 +43,11 @@ fn main() -> ExitCode {
         }
         Ok(Command::Recover { install, user_data }) => recover(&install, user_data.as_deref()),
         Ok(Command::Update(update)) => run_update(update),
+        Err(args::ArgsError::UnsupportedProtocol(n)) => {
+            // Refused before the lock and before `ready`: the app tries its next choice.
+            eprintln!("namzu-updater: protocol {n} is not supported");
+            ExitCode::from(65)
+        }
         Err(e) => {
             eprintln!("namzu-updater: {e}");
             ExitCode::from(64)

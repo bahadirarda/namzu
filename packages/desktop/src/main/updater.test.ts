@@ -854,6 +854,17 @@ describe('handing the swap to namzu-updater', () => {
 		},
 	)
 
+	it('does not start the installer or quit when an earlier helper still runs', async () => {
+		const quit = vi.fn()
+		const { controller, log, updater } = await staged({ swap: async () => 'busy', quit })
+		await expect(controller.install()).resolves.toMatchObject({ ok: false })
+		expect(log.some((line) => line.startsWith('quitAndInstall'))).toBe(false)
+		expect(quit).not.toHaveBeenCalled()
+		// The library's own install on quit stays off beside the helper that is already working.
+		expect(updater.autoInstallOnAppQuit).toBe(false)
+		expect(controller.state).toMatchObject({ status: 'ready' })
+	})
+
 	it('falls back to the installer when asking the helper throws', async () => {
 		const { controller, log, records } = await staged({
 			swap: async () => {

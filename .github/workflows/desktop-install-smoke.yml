@@ -25,11 +25,12 @@
 # the old folder aside (killed). Six more scenarios do the same with the new copy staged first, as
 # the app does after a download: stage then Restart now (stage-restart), stage then quit
 # (later-quit), a failure during the swap (swap-locked, swap-missing, swap-killed) and a failed
-# stage run (stage-failure). Five more run the swap helper (namzu-updater.exe) from the staged copy's
+# stage run (stage-failure). Seven more run the swap helper (namzu-updater.exe) from the staged copy's
 # own resources: helper-update (with a time per step, and the installer fallback beside it as a ratio),
 # helper-reopen (a second start during the swap shows the waiting window and starts nothing),
 # helper-killed (killed between its two renames, recovered), helper-locked (rolled back) and
-# helper-missing (the installer fallback). The script is packages/desktop/scripts/install-smoke-update.ps1.
+# helper-missing (the installer fallback), helper-changed (a staged helper with a newer protocol still
+# updates through itself) and helper-broken (a staged helper that fails its self test falls to the installer). The script is packages/desktop/scripts/install-smoke-update.ps1.
 # Not part of the ci.yml/release.yml gate parity. Actions are pinned to the same commit SHAs as
 # desktop-release.yml.
 name: Desktop install smoke
@@ -87,13 +88,27 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-msvc -p namzu-updater-core -p namzu-updater
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
           $exe = 'target\x86_64-pc-windows-msvc\release\namzu-updater.exe'
-          $said = (& $exe --selftest | Out-String).Trim()
+          $said = ((& $exe --selftest | Out-String) -split "`n")[0].Trim()
           if ($said -ne 'namzu-updater/1') { throw "the helper says '$said'" }
+          # A second build that claims the next protocol number, for the helper-changed scenario only.
+          # It never goes into the installer.
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater --features protocol-next --target-dir target-next
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build (protocol-next) failed' }
+          $next = ((& 'target-next\x86_64-pc-windows-msvc\release\namzu-updater.exe' --selftest | Out-String) -split "`n")[0].Trim()
+          if ($next -ne 'namzu-updater/2') { throw "the next-protocol helper says '$next'" }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: namzu-updater
           path: target/x86_64-pc-windows-msvc/release/namzu-updater.exe
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: namzu-updater-next
+          path: target-next/x86_64-pc-windows-msvc/release/namzu-updater.exe
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -273,6 +288,8 @@ jobs:
           - helper-killed
           - helper-locked
           - helper-missing
+          - helper-changed
+          - helper-broken
     env:
       VERSION: ${{ needs.stage.outputs.version }}
       OLD_URL: ${{ inputs.old_installer_url }}
@@ -289,6 +306,12 @@ jobs:
         with:
           name: smoke-installer
           path: ${{ runner.temp }}/installer
+
+      # The helper built with the next protocol number, for helper-changed.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: namzu-updater-next
+          path: ${{ runner.temp }}/updater-next
 
       # The installer the update starts from: the newest one on the update feed, checked against the
       # sha512 in latest.yml, or the one named in the dispatch input.
@@ -331,6 +354,7 @@ jobs:
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File packages\desktop\scripts\install-smoke-update.ps1 `
             -OldInstaller "${{ steps.previous.outputs.installer }}" `
             -NewInstaller "$env:RUNNER_TEMP\installer\Namzu-Setup-$env:VERSION.exe" `
+            -NextHelper "$env:RUNNER_TEMP\updater-next\namzu-updater.exe" `
             -Scenario ${{ matrix.scenario }} -Out C:\smoke\update
           if ($LASTEXITCODE -ne 0) { throw "the update smoke (${{ matrix.scenario }}) failed ($LASTEXITCODE)" }
 

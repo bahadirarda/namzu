@@ -113,7 +113,8 @@ fn relaunch_old<H: Host>(host: &mut H, args: &UpdateArgs) {
 }
 
 fn leave_note(fs: &mut dyn Fs, args: &UpdateArgs, failure: &Failure) {
-    let file: ResultFile = failure.result(&args.version);
+    let mut file: ResultFile = failure.result(&args.version);
+    file.via = args.via.clone();
     if let Ok(json) = serde_json::to_string(&file) {
         let _ = fs.write(&result_path(&args.user_data), &json);
     }
@@ -123,8 +124,12 @@ pub fn run<F: Fs, H: Host>(fs: &mut F, host: &mut H, args: &UpdateArgs) -> RunOu
     let start = host.now_ms();
     host.progress(Phase::Starting);
     host.log(&format!(
-        "update version={} install={} staged={}",
-        args.version, args.install, args.staged
+        "update version={} install={} staged={} protocol={} via={}",
+        args.version,
+        args.install,
+        args.staged,
+        args.protocol.unwrap_or(1),
+        args.via.as_deref().unwrap_or("unknown")
     ));
 
     let plan = match SwapPlan::new(&args.install, &args.staged, &args.version) {

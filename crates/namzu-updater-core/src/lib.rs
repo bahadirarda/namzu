@@ -13,11 +13,13 @@ pub mod gc;
 pub mod message;
 pub mod paths;
 pub mod plan;
+pub mod protocol;
 pub mod run;
 pub mod state;
 pub mod swap;
 pub mod verify;
 pub mod wait;
 
-/// The name the helper prints for `--selftest`; the packing check compares it.
+/// The first line the helper prints for `--selftest` in a release build; the packing check
+/// compares it. The full text, with the range it accepts, is [`protocol::selftest_text`].
 pub const PROTOCOL: &str = "namzu-updater/1";

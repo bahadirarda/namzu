@@ -31,6 +31,8 @@ test('a packed helper passes without being run, and with the right self test ans
 	packed(resources)
 	assert.deepEqual(checkUpdater(resources), [])
 	assert.deepEqual(checkUpdater(resources, () => `${UPDATER_PROTOCOL}\r\n`), [])
+	// The range line a helper adds after its name does not change what the packing check compares.
+	assert.deepEqual(checkUpdater(resources, () => `${UPDATER_PROTOCOL}\r\naccepts 1-1\r\n`), [])
 })
 
 test('a helper with another protocol, or one that does not run, is refused', () => {

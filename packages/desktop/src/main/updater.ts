@@ -499,7 +499,9 @@ export class UpdateController {
 			this.options.record('update_failed', { stage: 'handover', error })
 			return 'failed'
 		}
-		if (result === 'started') {
+		// A helper from an earlier attempt still runs: the library's install on quit must not
+		// start a second swap beside it either.
+		if (result === 'started' || result === 'busy') {
 			this.helperStarted = true
 			try {
 				this.options.updater().autoInstallOnAppQuit = false
@@ -549,7 +551,19 @@ export class UpdateController {
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'handover', error })
 		}
-		if ((await this.swapStaged(version)) === 'started') {
+		const handed = await this.swapStaged(version)
+		if (handed === 'busy') {
+			// An earlier helper is still swapping or waiting: nothing else may run beside it.
+			this.installing = false
+			this.set({
+				status: 'ready',
+				version,
+				staged: this.staged,
+				error: 'Another update is still finishing. Try again in a moment.',
+			})
+			return { ok: false, error: 'Another update is still finishing.' }
+		}
+		if (handed === 'started') {
 			// The helper supervises from here: it waits for this app to exit, ends what is left of
 			// it after a grace period, swaps and starts the new copy. No hand-over guard applies.
 			;(this.options.quit ?? (() => undefined))()

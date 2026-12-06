@@ -3315,7 +3315,7 @@ const lastSwapResult =
 		: undefined
 if (lastSwapResult)
 	diagnostics.record('update_result', {
-		detail: `${lastSwapResult.kind} ${lastSwapResult.version}: ${lastSwapResult.message}`,
+		detail: `${lastSwapResult.kind} ${lastSwapResult.version}${lastSwapResult.via ? ` (via ${lastSwapResult.via})` : ''}: ${lastSwapResult.message}`,
 		severity: lastSwapResult.kind === 'finished' ? 'info' : 'warn',
 	})
 /** The folder `Namzu.exe` runs from: what the swap helper renames. */
@@ -3379,7 +3379,7 @@ const updates = new UpdateController({
 	swap:
 		process.platform === 'win32' && app.isPackaged && process.env.LOCALAPPDATA
 			? async (version) => {
-					const result = await startUpdater(
+					const outcome = await startUpdater(
 						{
 							installDir,
 							version,
@@ -3391,8 +3391,11 @@ const updates = new UpdateController({
 						},
 						{ record: (line) => diagnostics.record('update_swap_started', { detail: line }) },
 					)
-					diagnostics.record('update_swap_started', { detail: `hand-over: ${result}` })
-					return result
+					// The path that ran: the staged copy's helper, the installed one, or the installer.
+					diagnostics.record('update_swap_started', {
+						detail: `hand-over: ${outcome.result} via ${outcome.path}`,
+					})
+					return outcome.result
 				}
 			: undefined,
 	quit: () => app.quit(),

@@ -26,11 +26,11 @@ The helper is two crates in the Rust workspace:
 
 ## The run
 
-1. The app (`src/main/update-handover.ts`) copies `resources\updater\namzu-updater.exe` to a folder under
-   `%TEMP%` (never run from the folder that is about to be renamed), starts the copy detached with the
-   command line below, and waits at most three seconds for the `ready` line on its standard output.
-   It then quits. A missing helper, a missing staged copy, or a helper that ends before `ready` means
-   the installer does the update as before.
+1. The app (`src/main/update-handover.ts`) picks a helper (see "Which helper runs"), copies it to a
+   folder under `%TEMP%` (never run from a folder that is about to be renamed), asks it `--selftest`,
+   starts the copy detached with the command line below, and waits at most three seconds for the
+   `ready` line on its standard output. It then quits. When no helper can be used the installer does
+   the update as before.
 2. The helper takes the named mutex `Local\NamzuUpdating-<user SID>` and the file
    `%LOCALAPPDATA%\Namzu\updating.lock`, opened with no sharing and delete-on-close, then says `ready`.
 3. It opens a small window ("Updating Namzu...", a bar, no buttons, no close box) and asks Windows not to
@@ -51,6 +51,46 @@ The helper is two crates in the Rust workspace:
 The new app removes `<install>.old-*`, `<install>.failed-*`, `<install>.staging` and staged folders that
 are not newer than itself 60 seconds after it starts (`namzu-updater --gc`). A folder something still
 holds is left for the next start.
+
+## Which helper runs
+
+The helper that does an update is the one that came with the version being installed, because a fix
+to the helper has to reach the update that needs it. The app tries, in order:
+
+1. the helper of the **staged copy** (`<install>.update-<version>\resources\updater\namzu-updater.exe`);
+2. the helper of the **installed copy** (the running app's own `resources\updater`), when the staged one
+   is missing, does not answer `--selftest`, speaks a protocol this app does not, or ends before it
+   says `ready`;
+3. the **installer** (`quitAndInstall`), when neither can be used. The update is never left without a way.
+
+Each choice that is passed over is written to the app's diagnostic log with the reason. A helper that
+exits with 3 (another helper is already running) stops the order: no other choice would do better. The
+app also looks at `updating.lock` before it starts anything: while a helper of an earlier attempt holds
+it, the update answers "Another update is still finishing" and nothing else starts or quits.
+
+Which way ran is recorded three times: the app's `update_swap_started` event (`hand-over: started via
+staged-helper`), the helper's log (`update ... protocol=1 via=staged-helper`), and, when the update did
+not end in the new version, the `via` field of `update-result.json`. The installer path is `via installer`
+in the app's event only, since the installer writes `installer.log`.
+
+### The protocol
+
+The command line has a version, so a helper and an app of different releases can still agree.
+
+- The app passes `--protocol <n>` (this app speaks 1). A line without it is protocol 1, so an earlier app
+  still works with a newer helper.
+- `namzu-updater --selftest` prints `namzu-updater/<current>` and then `accepts <min>-<max>`. A newer
+  helper keeps accepting every older protocol it knows. A first line alone is an older helper that
+  accepts 1 up to its own number.
+- The app runs a helper only when its own number is inside that range; a helper refuses a line outside its
+  range with exit code 65, before it takes the lock or says `ready`.
+- `conformance/namzu-updater/protocol.json` holds the `--selftest` readings and the order above as cases;
+  the crate (`protocol.rs`) and the app (`update-handover.ts`) both run every one.
+
+The cargo feature `protocol-next` builds a helper that claims the next number (2, accepting 1-2). It exists
+only so the update smoke can prove a newer staged helper still updates an older app; no release build uses it.
+
+Files a helper leaves under `%TEMP%\namzu-updater-*` are removed by a later start (`update-gc.ts`).
 
 ## The reopen guard
 
@@ -90,18 +130,18 @@ copy back. Directory renames cannot close this window completely.
 ## Command line and exit codes
 
 ```text
-namzu-updater --install <dir> --staged <dir> --version <v> --pid <n> --log <file> --user-data <dir> [--relaunch-args <arg>...]
-namzu-updater --selftest                      prints namzu-updater/1
+namzu-updater --install <dir> --staged <dir> --version <v> --pid <n> --log <file> --user-data <dir> [--protocol <n>] [--via <staged-helper|installed-helper>] [--relaunch-args <arg>...]
+namzu-updater --selftest                      prints namzu-updater/<n> and accepts <min>-<max>
 namzu-updater --gc <install> --version <v>    removes the leftovers
 namzu-updater --recover <install> [--user-data <dir>]
 ```
 
 Exit codes: 0 done, or not applied with its line left; 1 rolled back; 2 left for the installer; 3 another
-updater is running; 64 bad command line.
+updater is running; 64 bad command line; 65 a protocol this helper does not speak.
 
-`conformance/namzu-updater/` holds four vector files read by both sides: `plan.json` (names and refused
+`conformance/namzu-updater/` holds five vector files read by both sides: `plan.json` (names and refused
 paths), `recover.json` (the recovery table against folder snapshots), `result.json` (the lines and the file
-shape) and `args.json` (the exact command line the app builds and the crate parses).
+shape) `args.json` (the exact command line the app builds and the crate parses) and `protocol.json` (the self test readings and the order of choices).
 
 ## Packing and CI
 
@@ -110,7 +150,7 @@ shape) and `args.json` (the exact command line the app builds and the crate pars
   an error, and without one a note is written and the app updates through the installer alone. A manual
   release (`pnpm release desktop`) sets `NAMZU_UPDATER_EXE` to a build of
   `cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-updater`.
-- `scripts/check-packed.mjs` asserts the helper is packed and, on Windows, that `--selftest` answers
+- `scripts/check-packed.mjs` asserts the helper is packed and, on Windows, that the first line of `--selftest` is
   `namzu-updater/1`; `installer-after-pack.cjs` runs it.
 - `ci.yml` builds the crate for both Windows targets in the `windows-helper` job and uploads it; the
   Rust format, lint and test steps cover the core crate on both paths. `desktop-release.yml` and
@@ -119,8 +159,9 @@ shape) and `args.json` (the exact command line the app builds and the crate pars
 
 ## What the update smoke proves
 
-The `update-smoke` job (`desktop-install-smoke.yml`, `scripts/install-smoke-update.ps1`) runs five
-scenarios with the helper taken from the staged copy's own resources:
+The `update-smoke` job (`desktop-install-smoke.yml`, `scripts/install-smoke-update.ps1`) runs one fresh Windows
+machine per scenario. The installer scenarios are `success`, `locked`, `killed`, `stage-restart`, `later-quit`,
+`swap-locked`, `swap-missing`, `swap-killed` and `stage-failure`; the helper takes the staged copy's own resources:
 
 - `helper-update`: the helper ends a straggler, swaps, updates the uninstall entry, starts the new copy
   (`engine_ready`), leaves `.old-<version>` that `--gc` removes, logs a time per step and finishes within
@@ -134,6 +175,23 @@ scenarios with the helper taken from the staged copy's own resources:
   the lock is released.
 - `helper-missing`: the packed helper answers its self test, then is removed; the installer fallback
   still updates.
+- `helper-changed`: the staged copy carries a helper built with `protocol-next` (it says `namzu-updater/2`,
+  accepts 1-2). The staged helper is chosen, runs with `--protocol 1 --via staged-helper`, the update
+  succeeds through it, its log names both, and no staged folder or lock is left.
+- `helper-broken`: the staged helper fails `--selftest`; the order falls past it (the previous release has
+  no helper) to the installer, which updates, with no lock left behind.
+
+The previous release has no hand-over code, so the script plays the app's part in choosing the helper
+(`Choose-Helper`); the order itself is held by `update-handover.test.ts` and `protocol.json`.
+
+What the first run of the installer scenarios found, and the fixes. `stage-restart` found that the staged
+copy was never renamed into place: the installer template writes `uninstallerIcon.ico` into the install
+folder before the swap, so the folder was not empty and the rename onto it always failed; the installer
+then unpacked the copy a second time and left the staged folder behind. The swap now clears loose files
+first, retries a busy folder, and a finished install removes any staged copy of its own version.
+`locked` and `swap-locked` held `resources\app.asar` exclusively, the one file the old app needs to start,
+so "the old app starts again" could not be true; they now hold a file the app does not read, and
+`installer.log` says `starting the previous copy again`.
 
 The timings in this page are targets until a runner has measured them. Antivirus work moves into the
 background staging; it does not go away, and an unsigned helper started from `%TEMP%` may meet SmartScreen

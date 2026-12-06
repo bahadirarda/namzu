@@ -45,6 +45,9 @@ pub struct ResultFile {
     pub kind: ResultKind,
     pub version: String,
     pub message: String,
+    /// Which helper ran the update (`staged-helper` or `installed-helper`), when the app said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 pub const RESULT_FILE: &str = "update-result.json";
@@ -117,6 +120,7 @@ impl Failure {
             kind: self.kind(),
             version: version.to_string(),
             message: self.text(),
+            via: None,
         }
     }
 }
@@ -126,6 +130,7 @@ pub fn restored(version: &str) -> ResultFile {
         kind: ResultKind::Restored,
         version: version.to_string(),
         message: "The update was interrupted. Your previous version was restored.".to_string(),
+        via: None,
     }
 }
 
@@ -134,6 +139,7 @@ pub fn finished(version: &str) -> ResultFile {
         kind: ResultKind::Finished,
         version: version.to_string(),
         message: "The update was interrupted and has been finished.".to_string(),
+        via: None,
     }
 }
 

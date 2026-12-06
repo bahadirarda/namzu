@@ -96,6 +96,8 @@ fn args() -> UpdateArgs {
         pid: 100,
         log: "/l/updater.log".into(),
         user_data: "/u".into(),
+        protocol: Some(1),
+        via: Some("staged-helper".into()),
         relaunch_args: vec![],
     }
 }
@@ -233,6 +235,26 @@ fn a_locked_folder_rolls_back_and_the_old_app_starts() {
     let shown = result_of(&fs).unwrap();
     assert_eq!(shown.kind, ResultKind::RolledBack);
     assert!(shown.message.contains("previous version was restored"));
+    assert_eq!(
+        shown.via.as_deref(),
+        Some("staged-helper"),
+        "the line says which helper ran"
+    );
+}
+
+#[test]
+fn the_log_names_the_protocol_and_the_helper_that_ran() {
+    let (mut fs, mut h) = (tree(), host());
+    let mut a = args();
+    a.via = Some("installed-helper".into());
+    assert_eq!(run(&mut fs, &mut h, &a), RunOutcome::Updated);
+    assert!(
+        h.log
+            .iter()
+            .any(|l| l.contains("protocol=1") && l.contains("via=installed-helper")),
+        "{:?}",
+        h.log
+    );
 }
 
 #[test]

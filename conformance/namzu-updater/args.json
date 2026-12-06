@@ -3,34 +3,211 @@
   "cases": [
     {
       "name": "an update",
-      "argv": ["--install", "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu", "--staged", "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.update-0.9.1", "--version", "0.9.1", "--pid", "4242", "--log", "C:\\Users\\ada\\AppData\\Local\\Namzu\\logs\\updater-20261206T101500Z.log", "--user-data", "C:\\Users\\ada\\AppData\\Roaming\\Namzu"],
-      "command": {"command": "update", "install": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu", "staged": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.update-0.9.1", "version": "0.9.1", "pid": 4242, "log": "C:\\Users\\ada\\AppData\\Local\\Namzu\\logs\\updater-20261206T101500Z.log", "userData": "C:\\Users\\ada\\AppData\\Roaming\\Namzu", "relaunchArgs": []}
+      "argv": [
+        "--install",
+        "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu",
+        "--staged",
+        "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.update-0.9.1",
+        "--version",
+        "0.9.1",
+        "--pid",
+        "4242",
+        "--log",
+        "C:\\Users\\ada\\AppData\\Local\\Namzu\\logs\\updater-20261206T101500Z.log",
+        "--user-data",
+        "C:\\Users\\ada\\AppData\\Roaming\\Namzu"
+      ],
+      "command": {
+        "command": "update",
+        "install": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu",
+        "staged": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.update-0.9.1",
+        "version": "0.9.1",
+        "pid": 4242,
+        "log": "C:\\Users\\ada\\AppData\\Local\\Namzu\\logs\\updater-20261206T101500Z.log",
+        "userData": "C:\\Users\\ada\\AppData\\Roaming\\Namzu",
+        "relaunchArgs": []
+      }
     },
     {
       "name": "an update that restarts the app with arguments, in a folder with a space",
-      "argv": ["--install", "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu", "--staged", "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.update-1.0.0", "--version", "1.0.0", "--pid", "7", "--log", "C:\\Users\\Şule Öz\\AppData\\Local\\Namzu\\logs\\updater-1.log", "--user-data", "C:\\Users\\Şule Öz\\AppData\\Roaming\\Namzu", "--relaunch-args", "--safe-start", "--inspect"],
-      "command": {"command": "update", "install": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu", "staged": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.update-1.0.0", "version": "1.0.0", "pid": 7, "log": "C:\\Users\\Şule Öz\\AppData\\Local\\Namzu\\logs\\updater-1.log", "userData": "C:\\Users\\Şule Öz\\AppData\\Roaming\\Namzu", "relaunchArgs": ["--safe-start", "--inspect"]}
+      "argv": [
+        "--install",
+        "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu",
+        "--staged",
+        "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.update-1.0.0",
+        "--version",
+        "1.0.0",
+        "--pid",
+        "7",
+        "--log",
+        "C:\\Users\\Şule Öz\\AppData\\Local\\Namzu\\logs\\updater-1.log",
+        "--user-data",
+        "C:\\Users\\Şule Öz\\AppData\\Roaming\\Namzu",
+        "--relaunch-args",
+        "--safe-start",
+        "--inspect"
+      ],
+      "command": {
+        "command": "update",
+        "install": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu",
+        "staged": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.update-1.0.0",
+        "version": "1.0.0",
+        "pid": 7,
+        "log": "C:\\Users\\Şule Öz\\AppData\\Local\\Namzu\\logs\\updater-1.log",
+        "userData": "C:\\Users\\Şule Öz\\AppData\\Roaming\\Namzu",
+        "relaunchArgs": [
+          "--safe-start",
+          "--inspect"
+        ]
+      }
+    },
+    {
+      "name": "an update that says its protocol and which helper runs it",
+      "argv": [
+        "--install",
+        "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu",
+        "--staged",
+        "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.update-0.9.2",
+        "--version",
+        "0.9.2",
+        "--pid",
+        "99",
+        "--log",
+        "C:\\l.log",
+        "--user-data",
+        "C:\\u",
+        "--protocol",
+        "1",
+        "--via",
+        "installed-helper",
+        "--relaunch-args",
+        "--safe-start"
+      ],
+      "command": {
+        "command": "update",
+        "install": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu",
+        "staged": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.update-0.9.2",
+        "version": "0.9.2",
+        "pid": 99,
+        "log": "C:\\l.log",
+        "userData": "C:\\u",
+        "protocol": 1,
+        "via": "installed-helper",
+        "relaunchArgs": [
+          "--safe-start"
+        ]
+      }
     },
     {
       "name": "the self test",
-      "argv": ["--selftest"],
-      "command": {"command": "selftest"}
+      "argv": [
+        "--selftest"
+      ],
+      "command": {
+        "command": "selftest"
+      }
     },
     {
       "name": "the leftover sweep",
-      "argv": ["--gc", "C:\\Programs\\Namzu", "--version", "0.9.1"],
-      "command": {"command": "gc", "install": "C:\\Programs\\Namzu", "version": "0.9.1"}
+      "argv": [
+        "--gc",
+        "C:\\Programs\\Namzu",
+        "--version",
+        "0.9.1"
+      ],
+      "command": {
+        "command": "gc",
+        "install": "C:\\Programs\\Namzu",
+        "version": "0.9.1"
+      }
     },
     {
       "name": "the recovery of a cut-short swap",
-      "argv": ["--recover", "C:\\Programs\\Namzu", "--user-data", "C:\\Users\\ada\\AppData\\Roaming\\Namzu"],
-      "command": {"command": "recover", "install": "C:\\Programs\\Namzu", "userData": "C:\\Users\\ada\\AppData\\Roaming\\Namzu"}
+      "argv": [
+        "--recover",
+        "C:\\Programs\\Namzu",
+        "--user-data",
+        "C:\\Users\\ada\\AppData\\Roaming\\Namzu"
+      ],
+      "command": {
+        "command": "recover",
+        "install": "C:\\Programs\\Namzu",
+        "userData": "C:\\Users\\ada\\AppData\\Roaming\\Namzu"
+      }
     }
   ],
   "refused": [
-    {"argv": [], "error": "empty"},
-    {"argv": ["--install", "C:\\x"], "error": "missing"},
-    {"argv": ["--bogus"], "error": "unknown"},
-    {"argv": ["--install", "C:\\x", "--staged", "C:\\y", "--version", "1", "--pid", "abc", "--log", "l", "--user-data", "u"], "error": "not-a-number"}
+    {
+      "argv": [],
+      "error": "empty"
+    },
+    {
+      "argv": [
+        "--install",
+        "C:\\x"
+      ],
+      "error": "missing"
+    },
+    {
+      "argv": [
+        "--bogus"
+      ],
+      "error": "unknown"
+    },
+    {
+      "argv": [
+        "--install",
+        "C:\\x",
+        "--staged",
+        "C:\\y",
+        "--version",
+        "1",
+        "--pid",
+        "abc",
+        "--log",
+        "l",
+        "--user-data",
+        "u"
+      ],
+      "error": "not-a-number"
+    },
+    {
+      "argv": [
+        "--install",
+        "C:\\x",
+        "--staged",
+        "C:\\y",
+        "--version",
+        "1",
+        "--pid",
+        "1",
+        "--log",
+        "l",
+        "--user-data",
+        "u",
+        "--protocol",
+        "99"
+      ],
+      "error": "unsupported-protocol"
+    },
+    {
+      "argv": [
+        "--install",
+        "C:\\x",
+        "--staged",
+        "C:\\y",
+        "--version",
+        "1",
+        "--pid",
+        "1",
+        "--log",
+        "l",
+        "--user-data",
+        "u",
+        "--protocol",
+        "0"
+      ],
+      "error": "unsupported-protocol"
+    }
   ]
 }

@@ -10,10 +10,58 @@ fn exe() -> Command {
 fn selftest_names_the_protocol() {
     let out = exe().arg("--selftest").output().unwrap();
     assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "namzu-updater/1"
-    );
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    // The first line is the packing check's text; the second is the range this helper accepts.
+    let first = format!("namzu-updater/{}", namzu_updater_core::protocol::CURRENT);
+    assert_eq!(text.lines().next(), Some(first.as_str()));
+    let said = namzu_updater_core::protocol::parse_selftest(&text).unwrap();
+    assert_eq!(said.current, namzu_updater_core::protocol::CURRENT);
+    assert_eq!(said.min, 1);
+}
+
+#[test]
+fn a_line_with_a_protocol_it_does_not_speak_exits_65() {
+    let line = [
+        "--install",
+        "/p/Namzu",
+        "--staged",
+        "/p/Namzu.update-1.0.0",
+        "--version",
+        "1.0.0",
+        "--pid",
+        "1",
+        "--log",
+        "/l",
+        "--user-data",
+        "/u",
+        "--protocol",
+        "99",
+    ];
+    let out = exe().args(line).output().unwrap();
+    assert_eq!(out.status.code(), Some(65));
+    assert!(out.stdout.is_empty(), "it must not say ready");
+}
+
+#[test]
+fn a_line_without_a_protocol_is_protocol_1() {
+    // Parsed, and then refused only because the update itself runs on Windows.
+    let line = [
+        "--install",
+        "/p/Namzu",
+        "--staged",
+        "/p/Namzu.update-1.0.0",
+        "--version",
+        "1.0.0",
+        "--pid",
+        "1",
+        "--log",
+        "/l",
+        "--user-data",
+        "/u",
+    ];
+    let out = exe().args(line).output().unwrap();
+    assert_ne!(out.status.code(), Some(64));
+    assert_ne!(out.status.code(), Some(65));
 }
 
 #[test]

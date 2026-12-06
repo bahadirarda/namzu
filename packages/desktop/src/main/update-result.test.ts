@@ -31,6 +31,18 @@ describe('the line the helper leaves (conformance/namzu-updater/result.json)', (
 	})
 })
 
+describe('which helper ran', () => {
+	it('is kept when the helper wrote it and absent when it did not', () => {
+		const base = { kind: 'rolled-back', version: '2.0.0', message: 'It was restored.' }
+		expect(parseUpdateResult(JSON.stringify({ ...base, via: 'staged-helper' }))).toEqual({
+			...base,
+			via: 'staged-helper',
+		})
+		expect(parseUpdateResult(JSON.stringify({ ...base, via: 7 }))).toEqual(base)
+		expect(parseUpdateResult(JSON.stringify(base))).toEqual(base)
+	})
+})
+
 describe('consumeUpdateResult', () => {
 	const path = `C:\\Users\\ada\\AppData\\Roaming\\Namzu\\${updateResultFile}`
 	const good = JSON.stringify({

@@ -56,6 +56,12 @@
 #   helper-locked   a file in the staged folder is held for the whole swap: the helper rolls back, the
 #                   old copy is whole and started again, the line says the previous version was restored,
 #                   and the update lock is released.
+#   helper-changed  the staged copy carries a helper that reports a newer protocol (built with the
+#                   protocol-next feature) than the installed release knows; the staged helper is chosen
+#                   (a newer helper accepts the older protocol), the update succeeds through it, its log
+#                   names protocol=1 via=staged-helper, and no staged folder is left.
+#   helper-broken   the staged helper fails --selftest: the order falls past it (the previous release has
+#                   no helper of its own) to the installer, which updates; no lock is left behind.
 #   helper-missing  the staged copy carries the helper (its self test answers) and then loses it: the
 #                   installer fallback still updates, which is what the app does without a helper.
 #
@@ -72,8 +78,10 @@ param(
 	[Parameter(Mandatory = $true)][string]$OldInstaller,
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
-	[ValidateSet('success', 'locked', 'killed', 'stage-restart', 'later-quit', 'swap-locked', 'swap-missing', 'swap-killed', 'stage-failure', 'helper-update', 'helper-reopen', 'helper-killed', 'helper-locked', 'helper-missing')][string]$Scenario = 'success',
+	[ValidateSet('success', 'locked', 'killed', 'stage-restart', 'later-quit', 'swap-locked', 'swap-missing', 'swap-killed', 'stage-failure', 'helper-update', 'helper-reopen', 'helper-killed', 'helper-locked', 'helper-missing', 'helper-changed', 'helper-broken')][string]$Scenario = 'success',
 	[string]$Work = '',
+	# A helper built with the next protocol number (cargo feature protocol-next), for helper-changed.
+	[string]$NextHelper = '',
 	[int]$InstallTimeoutSec = 600,
 	[int]$UpdateTimeoutSec = 300,
 	[int]$ReadyTimeoutSec = 240
@@ -200,6 +208,17 @@ function Start-Restart() {
 function Start-QuitInstall() {
 	return Start-Process -FilePath $NewInstaller -ArgumentList @('--updated', '/S') -PassThru
 }
+# A file of the old copy that something else holds open with no sharing (a scanner, an indexer). It is
+# not one the app needs to start, so "the old app runs again" is a fair thing to expect while it is held.
+function Hold-OldFile() {
+	$path = Join-Path $installDir 'resources\held-by-scanner.bin'
+	[IO.File]::WriteAllBytes($path, [byte[]](1, 2, 3))
+	return [IO.File]::Open($path, 'Open', 'Read', 'None')
+}
+function Installer-Log-Tail([int]$Lines) {
+	if (Test-Path -LiteralPath $installerLog) { return (Get-Content -LiteralPath $installerLog -Tail $Lines | Out-String) }
+	return ''
+}
 function Staged-Dir() { return $installDir + '.update-' + $newVersion }
 # Names, sizes and times of everything under the install folder: what "unchanged" means here.
 function Get-TreeManifest() {
@@ -272,8 +291,8 @@ $updaterExe = ''
 $updaterLog = ''
 # The helper as the app starts it: a copy in the temp folder, the shared command line, and a wait for
 # the "ready" line that says it holds the update lock.
-function Start-Updater([int]$AppPid, [string]$Name) {
-	$packed = Packed-Updater
+function Start-Updater([int]$AppPid, [string]$Name, [string]$Source = '', [string]$Via = 'staged-helper') {
+	$packed = if ($Source) { $Source } else { Packed-Updater }
 	Check (Test-Path -LiteralPath $packed) 'the staged copy does not carry resources\updater\namzu-updater.exe'
 	$dir = Join-Path $env:TEMP ('namzu-updater-' + [Guid]::NewGuid().ToString('N'))
 	New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -281,7 +300,7 @@ function Start-Updater([int]$AppPid, [string]$Name) {
 	Copy-Item -LiteralPath $packed -Destination $script:updaterExe
 	$script:updaterLog = Join-Path $Out ($Name + '.log')
 	$stdout = Join-Path $Out ($Name + '.stdout')
-	$list = @('--install', $installDir, '--staged', (Staged-Dir), '--version', $newVersion, '--pid', [string]$AppPid, '--log', $script:updaterLog, '--user-data', $userData)
+	$list = @('--install', $installDir, '--staged', (Staged-Dir), '--version', $newVersion, '--pid', [string]$AppPid, '--log', $script:updaterLog, '--user-data', $userData, '--protocol', '1', '--via', $Via)
 	$line = ($list | ForEach-Object { '"' + $_ + '"' }) -join ' '
 	$proc = Start-Process -FilePath $script:updaterExe -ArgumentList $line -PassThru -RedirectStandardOutput $stdout
 	$until = [DateTime]::UtcNow.AddSeconds(30)
@@ -292,6 +311,38 @@ function Start-Updater([int]$AppPid, [string]$Name) {
 	}
 	Check $ready 'the helper did not say ready'
 	return $proc
+}
+# What a helper says on --selftest, as the app reads it: the protocol it speaks and the range it accepts
+# (a first line alone is an older helper that accepts 1 up to itself). $null when it does not answer.
+function Get-HelperProtocol([string]$File) {
+	if (-not (Test-Path -LiteralPath $File)) { return $null }
+	$previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+	try { $text = (& $File '--selftest' 2>$null | Out-String) } catch { return $null } finally { $ErrorActionPreference = $previous }
+	if ($LASTEXITCODE -ne 0) { return $null }
+	$lines = @(($text -split "`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+	if ($lines.Count -lt 1 -or $lines[0] -notmatch '^namzu-updater/(\d+)$') { return $null }
+	$current = [int]$Matches[1]; $min = 1; $max = $current
+	if ($lines.Count -gt 1) {
+		if ($lines[1] -notmatch '^accepts (\d+)-(\d+)$') { return $null }
+		$min = [int]$Matches[1]; $max = [int]$Matches[2]
+	}
+	return @{ current = $current; min = $min; max = $max }
+}
+# The order the app tries, played by the script (the previous release has no hand-over code): the staged
+# copy's helper, then the installed copy's, else the installer. Returns the path and the file to run.
+function Choose-Helper() {
+	$staged = Packed-Updater
+	$installed = Join-Path $installDir 'resources\updater\namzu-updater.exe'
+	foreach ($candidate in @(@('staged-helper', $staged), @('installed-helper', $installed))) {
+		$said = Get-HelperProtocol $candidate[1]
+		if ($said -and 1 -ge $said.min -and 1 -le $said.max) {
+			Log ('helper choice: ' + $candidate[0] + ' (it says protocol ' + $said.current + ', accepts ' + $said.min + '-' + $said.max + ')')
+			return @{ path = $candidate[0]; file = $candidate[1]; said = $said }
+		}
+		Log ('helper choice: ' + $candidate[0] + ' passed over (' + $(if ($said) { 'accepts ' + $said.min + '-' + $said.max } else { 'no answer to --selftest, or not there' }) + ')')
+	}
+	Log 'helper choice: installer'
+	return @{ path = 'installer'; file = ''; said = $null }
 }
 function Wait-Updater($Process, [int]$Seconds) {
 	if (-not $Process.WaitForExit($Seconds * 1000)) { try { $Process.Kill() } catch { }; Fail ('the helper did not finish within ' + $Seconds + ' seconds'); return $null }
@@ -388,6 +439,7 @@ try {
 			Check ($code -eq 0) ('the installer exited with ' + $code)
 			Check-Updated 'after the staged restart'
 			Check (-not (Test-Path -LiteralPath (Staged-Dir))) 'the staged folder is still there after the swap'
+			Check ((Installer-Log-Tail 12) -match 'swapped in the staged copy') 'installer.log does not say the staged copy was renamed into place (the swap fell back to unpacking)'
 			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the new copy did not log engine_ready'
 		}
 		'later-quit' {
@@ -402,6 +454,7 @@ try {
 			Log ('install on quit exited with ' + $code + ' after ' + [int]$watch.Elapsed.TotalSeconds + ' s')
 			Check ($code -eq 0) ('the installer exited with ' + $code)
 			Check-Updated 'after the install on quit'
+			Check (-not (Test-Path -LiteralPath (Staged-Dir))) 'the staged folder is still there after the install on quit'
 			Check (@(Get-InstallProcesses).Count -eq 0) 'something runs from the install folder after the install on quit'
 			# The next start opens the new version.
 			$readyBefore = Count-Event 'engine_ready'
@@ -413,7 +466,7 @@ try {
 		'swap-locked' {
 			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
 			Stop-InstallProcesses
-			$held = [IO.File]::Open((Join-Path $installDir 'resources\app.asar'), 'Open', 'Read', 'None')
+			$held = Hold-OldFile
 			$startedBefore = Count-Event 'started'
 			$update = Start-Update
 			$code = Wait-Installer $update $UpdateTimeoutSec
@@ -424,6 +477,7 @@ try {
 			Check-Untouched 'after the failed swap'
 			Check-Data $data 'after the failed swap'
 			Check (Test-Path -LiteralPath (Join-Path (Staged-Dir) 'Namzu.exe')) 'the staged copy was lost by the failed swap'
+			Check ((Installer-Log-Tail 12) -match 'starting the previous copy again') 'installer.log does not say the previous copy was started again'
 			Check (Wait-Event 'started' $startedBefore 60) 'the old app was not started again'
 			Stop-InstallProcesses
 			$held.Dispose(); $held = $null
@@ -474,7 +528,7 @@ try {
 			Check-Staged 'after staging'
 			$packed = Packed-Updater
 			if (Test-Path -LiteralPath $packed) {
-				$said = (& $packed '--selftest' | Out-String).Trim()
+				$said = ((& $packed '--selftest' | Out-String) -split "`n")[0].Trim()
 				Check ($said -eq 'namzu-updater/1') ('the packed helper says "' + $said + '"')
 			}
 			$readyBefore = Count-Event 'engine_ready'
@@ -615,7 +669,7 @@ try {
 			$packed = Packed-Updater
 			Check (Test-Path -LiteralPath $packed) 'the staged copy does not carry the helper'
 			if (Test-Path -LiteralPath $packed) {
-				$said = (& $packed '--selftest' | Out-String).Trim()
+				$said = ((& $packed '--selftest' | Out-String) -split "`n")[0].Trim()
 				Check ($said -eq 'namzu-updater/1') ('the packed helper says "' + $said + '"')
 				Remove-Item -LiteralPath $packed -Force
 			}
@@ -627,6 +681,53 @@ try {
 			Check ($code -eq 0) ('the installer exited with ' + $code + ' without the helper')
 			Check-Updated 'after the installer fallback'
 			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the new copy did not log engine_ready'
+		}
+		'helper-changed' {
+			# The staged copy carries a helper that speaks a newer protocol than the installed release
+			# knows (built with the protocol-next feature). The app runs the staged helper anyway, because
+			# a newer helper still accepts the older protocol, and the update succeeds through it.
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			Check ($NextHelper -and (Test-Path -LiteralPath $NextHelper)) 'no -NextHelper file was given'
+			Copy-Item -LiteralPath $NextHelper -Destination (Packed-Updater) -Force
+			$said = Get-HelperProtocol (Packed-Updater)
+			Check ($said -and $said.current -gt 1 -and $said.min -eq 1) 'the staged helper does not report a newer protocol that still accepts 1'
+			$choice = Choose-Helper
+			Check ($choice.path -eq 'staged-helper') ('the app chose "' + $choice.path + '", expected the staged helper')
+			$readyBefore = Count-Event 'engine_ready'
+			$updater = Start-Updater $app.Id 'updater-changed' $choice.file $choice.path
+			Stop-Process -Id $app.Id -Force
+			$code = Wait-Updater $updater 180
+			Log ('helper exited with ' + $code)
+			Check ($code -eq 0) ('the helper exited with ' + $code)
+			Check-UpdaterLog 'after the update through the newer helper'
+			Check ((Read-Shared $script:updaterLog) -match 'protocol=1 via=staged-helper') 'the helper log does not name the protocol and the helper that ran'
+			Check-Updated 'after the update through the newer helper'
+			Check (-not (Test-Path -LiteralPath (Staged-Dir))) 'the staged folder is still there after the swap'
+			Check (-not (Lock-Held)) 'the update lock is still held after the helper ended'
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the new copy did not log engine_ready'
+			Check (-not (Test-Path -LiteralPath (Result-Path))) 'a result line was left after a good update'
+			Summary ('helper-changed: path staged-helper, helper protocol {0}, total {1} ms' -f $said.current, (Total-Ms))
+		}
+		'helper-broken' {
+			# The staged helper cannot answer --selftest (a file that is not a program). The previous release
+			# has no helper of its own, so the order ends at the installer, which still updates.
+			Check ((Do-Stage) -eq 0) 'the stage run did not exit with 0'
+			Check-Staged 'after staging'
+			[IO.File]::WriteAllBytes((Packed-Updater), [byte[]](0x4d, 0x5a, 0x00, 0x01, 0x02))
+			Check ($null -eq (Get-HelperProtocol (Packed-Updater))) 'the broken staged helper answered its self test'
+			$choice = Choose-Helper
+			Check ($choice.path -eq 'installer') ('the app chose "' + $choice.path + '", expected the installer')
+			$readyBefore = Count-Event 'engine_ready'
+			Stop-InstallProcesses
+			$restart = Start-Restart
+			$code = Wait-Installer $restart $UpdateTimeoutSec
+			Check ($code -eq 0) ('the installer exited with ' + $code + ' after the staged helper failed')
+			Check-Updated 'after the installer fallback'
+			Check (-not (Test-Path -LiteralPath (Staged-Dir))) 'the staged folder is still there after the fallback'
+			Check (Wait-Event 'engine_ready' $readyBefore $ReadyTimeoutSec) 'the new copy did not log engine_ready'
+			Check (-not (Lock-Held)) 'the update lock is held although no helper ran'
+			Summary 'helper-broken: path installer (the staged helper failed its self test)'
 		}
 		'stage-failure' {
 			# A file where the staging folder must go: the stage run cannot create it.
@@ -651,7 +752,7 @@ try {
 		'locked' {
 			# The app and the helper stop first, as they do before a hand-over; then one file is held.
 			Stop-InstallProcesses
-			$held = [IO.File]::Open((Join-Path $installDir 'resources\app.asar'), 'Open', 'Read', 'None')
+			$held = Hold-OldFile
 			$startedBefore = Count-Event 'started'
 			$update = Start-Update
 			$code = Wait-Installer $update $UpdateTimeoutSec
@@ -662,6 +763,7 @@ try {
 			Check-Untouched 'after the failed update'
 			Check-Data $data 'after the failed update'
 			$back = Wait-Event 'started' $startedBefore 60
+			Check ((Installer-Log-Tail 12) -match 'starting the previous copy again') 'installer.log does not say the previous copy was started again'
 			Check $back 'the old app was not started again'
 			Stop-InstallProcesses
 			# Released: the same installer now finishes.
