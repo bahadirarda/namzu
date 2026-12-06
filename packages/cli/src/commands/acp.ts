@@ -2288,26 +2288,46 @@ export function createCliAcpRuntime(
 			return undefined
 		}
 	}
+	// A person's action on a conversation ends the automatic wait of a paused turn in it at once.
+	const personWatchers = new Map<string, Set<() => void>>()
+	const watchPerson = (sessionId: string) => (wake: () => void) => {
+		const set = personWatchers.get(sessionId) ?? new Set()
+		personWatchers.set(sessionId, set)
+		set.add(wake)
+		return () => {
+			set.delete(wake)
+			if (set.size === 0) personWatchers.delete(sessionId)
+		}
+	}
+	const personActed = (sessionId: string): void => {
+		for (const wake of [...(personWatchers.get(sessionId) ?? [])]) wake()
+	}
 	const gateway: AcpAgentGateway = {
 		...singleRun,
-		prompt: (request) =>
-			runWithAutoResume({
+		prompt: (request) => {
+			personActed(request.sessionId)
+			return runWithAutoResume({
+				onPersonAction: watchPerson(request.sessionId),
 				run: (onEvent) => prompts.run({ ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
 				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
 				onEvent: request.onEvent,
 				signal: request.signal,
-			}),
-		retry: (request) =>
-			runWithAutoResume({
+			})
+		},
+		retry: (request) => {
+			personActed(request.sessionId)
+			return runWithAutoResume({
+				onPersonAction: watchPerson(request.sessionId),
 				run: (onEvent) => resumePausedRun.call(singleRun, { ...request, onEvent }),
 				resume: (target, onEvent) =>
 					resumePausedRun.call(singleRun, { ...request, ...target, onEvent }),
 				resumable: () => resumableTurn(request.sessionId, request.cwd, request.signal),
 				onEvent: request.onEvent,
 				signal: request.signal,
-			}),
+			})
+		},
 	}
 
 	/**
@@ -2689,6 +2709,7 @@ export function createCliAcpRuntime(
 			}
 		},
 		abandonPausedTurn: async (sessionId, requestedCwd, turnId, options) => {
+			personActed(sessionId)
 			const record = await ensureSession(sessionId, requestedCwd, new AbortController().signal)
 			// Closing a reply is one append to the conversation's own log; it needs no provider and no
 			// live-session method, so a session that does not carry one is closed through the log.
@@ -3027,6 +3048,7 @@ export function createCliAcpRuntime(
 		},
 		selectProvider: async (sessionId, provider, model) => {
 			if (!isEntityId(sessionId, 'session')) throw new Error('Invalid conversation id.')
+			personActed(sessionId)
 			if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 400))
 				throw new Error('Invalid model.')
 			if (constructing.has(sessionId) || selecting.has(sessionId))
