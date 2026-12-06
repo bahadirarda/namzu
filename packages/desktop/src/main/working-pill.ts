@@ -1,5 +1,6 @@
 import { WHOLE_SCREEN, appLabel } from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
+import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
 
 /** What the pill draws. Everything in it is text the person can read; nothing in it acts by itself. */
@@ -46,7 +47,18 @@ export interface PillHost {
 	answer(sessionId: string, requestId: string, response: PermissionResponse): void
 	/** Whether an application is one of Namzu's own windows. */
 	own(app: string): boolean
+	/**
+	 * The computer-use run, as the pill sees it: `active` from the first computer step, `waiting`
+	 * when none has come for a moment (the model is thinking), `idle` when the pill goes away.
+	 */
+	run?(state: GlowRun): void
+	/** For tests: how the pause between steps is timed. */
+	setTimer?(fn: () => void, ms: number): unknown
+	clearTimer?(handle: unknown): void
 }
+
+/** After this long with no computer step the run is waiting for the model. */
+export const RUN_GRACE_MS = 1_500
 
 interface Active {
 	/** The newest computer step, until another kind of work or the end of the turn. */
@@ -107,8 +119,34 @@ export class WorkingPill {
 	private readonly pending = new Map<string, PermissionView>()
 	private counter = 0
 	private shown: string | undefined
+	private runState: GlowRun = 'idle'
+	private grace: unknown
+	/** A computer step was just seen: the run is active again. */
+	private touched = false
 
 	constructor(private readonly host: PillHost) {}
+
+	private setRun(next: GlowRun): void {
+		if (next === this.runState) return
+		this.runState = next
+		this.host.run?.(next)
+	}
+
+	private armGrace(): void {
+		if (this.grace !== undefined) (this.host.clearTimer ?? clearTimeout)(this.grace as never)
+		this.grace = (this.host.setTimer ?? setTimeout)(() => {
+			this.grace = undefined
+			if (this.runState === 'active' && this.shown !== undefined) this.setRun('waiting')
+		}, RUN_GRACE_MS)
+		const timer = this.grace as { unref?: () => void }
+		timer.unref?.()
+	}
+
+	private clearGrace(): void {
+		if (this.grace === undefined) return
+		;(this.host.clearTimer ?? clearTimeout)(this.grace as never)
+		this.grace = undefined
+	}
 
 	/** Feed every event the operator emits. */
 	observe(event: DesktopEvent): void {
@@ -117,6 +155,7 @@ export class WorkingPill {
 				const update = event.update
 				if (update.kind === 'tool_call') {
 					if (update.title === COMPUTER_TOOL) {
+						this.touched = true
 						const entry = this.entry(event.sessionId)
 						entry.computing = true
 						entry.order = ++this.counter
@@ -263,12 +302,20 @@ export class WorkingPill {
 	private render(): void {
 		const view = this.view()
 		if (!view) {
+			this.touched = false
+			this.clearGrace()
+			this.setRun('idle')
 			if (this.shown !== undefined) {
 				this.shown = undefined
 				this.surface?.destroy()
 				this.surface = undefined
 			}
 			return
+		}
+		if (this.touched || this.runState === 'idle') {
+			this.touched = false
+			this.setRun('active')
+			this.armGrace()
 		}
 		this.surface ??= this.host.create((action) => this.act(action))
 		const key = JSON.stringify(view)
@@ -323,6 +370,8 @@ export class WorkingPill {
 	}
 
 	close(): void {
+		this.clearGrace()
+		this.setRun('idle')
 		this.surface?.destroy()
 		this.surface = undefined
 		this.shown = undefined
