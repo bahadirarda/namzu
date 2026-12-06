@@ -10,9 +10,13 @@ import { type NativeHelper, shareNativeProcess } from './shared.js'
  *
  * The helper learns of input through Raw Input headers, which say that a
  * device class sent something and when, never which key or button; what comes
- * back here is a count. `escapes` is therefore always 0: the helper does not
- * read keys, so it cannot tell Escape from any other key. A person who wants
- * to stop a burst by using the machine does so by input, which the count sees.
+ * back here is a count. Escape is the one key it is told about, and only as a
+ * single registered system hotkey: the helper reports each press (`escapes`,
+ * `escapesDuring`), which stops the turn as the PowerShell monitor's Escape
+ * did. Any other use of the machine during a burst is a person's input, which
+ * the count sees. When another program owns the hotkey the helper says so
+ * (`escapeAvailable: false`) and the burst's result says Escape could not be
+ * registered.
  *
  * It replaces the PowerShell monitor (`WindowsInputMonitor`), which installed
  * system-wide low-level keyboard and mouse hooks.
@@ -38,6 +42,7 @@ function hwndOf(windowId: string): string {
 export class NativeForegroundMonitor implements ForegroundMonitor {
 	private readonly process: NativeHelper
 	private started = false
+	private escape: boolean | undefined
 
 	constructor(private readonly options: NativeForegroundMonitorOptions) {
 		this.process = shareNativeProcess(options)
@@ -58,7 +63,13 @@ export class NativeForegroundMonitor implements ForegroundMonitor {
 		if (!watching.input) {
 			throw new Error('the native Windows helper could not register for keyboard and mouse use')
 		}
+		this.escape = watching.escapeAvailable
 		this.started = true
+	}
+
+	/** False when the helper could not register Escape; undefined when it did not say. */
+	get escapeAvailable(): boolean | undefined {
+		return this.started ? this.escape : undefined
 	}
 
 	async state(query: { readonly pid?: number } = {}): Promise<MonitorState> {
@@ -95,6 +106,8 @@ export class NativeForegroundMonitor implements ForegroundMonitor {
 			REQUEST_MS,
 		)
 		const poll = await this.process.request({ op: 'monitor.poll' }, REQUEST_MS)
+		// The hotkey is held per burst: what this burst got is what the result says.
+		if (reply.escapeAvailable !== undefined) this.escape = reply.escapeAvailable
 		return {
 			...stateOf(reply, poll),
 			refused: reply.refused,
@@ -115,8 +128,8 @@ export class NativeForegroundMonitor implements ForegroundMonitor {
 			REQUEST_MS,
 		)
 		return {
-			inputsDuring: reply.inputsDuring ?? 0,
-			escapesDuring: 0,
+			inputsDuring: reply.inputsDuring ?? (reply.personInputDuringBurst ? 1 : 0),
+			escapesDuring: reply.escapesDuring ?? 0,
 			restoredForeground: reply.restoredForeground,
 			restoredCursor: reply.restoredCursor,
 			...(reply.restoreNote !== undefined ? { restoreNote: reply.restoreNote } : {}),
@@ -145,7 +158,7 @@ function stateOf(fg: NativeForegroundState, poll: NativeMonitorPollReply): Monit
 	return {
 		userIdleMs: fg.userIdleMs,
 		userInputs: poll.inputs,
-		escapes: 0,
+		escapes: poll.escapes,
 		foreground: fg.foreground
 			? {
 					hwnd: hwndOf(fg.foreground.windowId),

@@ -9,6 +9,7 @@ function setup() {
 		saveWindowBounds: vi.fn(() => calls.push('window bounds')),
 		markCleanShutdown: vi.fn(() => calls.push('clean shutdown')),
 		onError: vi.fn(),
+		endSession: vi.fn(() => calls.push('end session')),
 	}
 	return { calls, stores, flushForSessionEnd: createSessionEndFlush(stores) }
 }
@@ -17,7 +18,7 @@ it('saves interface state before marking a clean shutdown, once per app run', ()
 	const { calls, stores, flushForSessionEnd } = setup()
 	flushForSessionEnd()
 	flushForSessionEnd()
-	expect(calls).toEqual(['sidebar', 'view state', 'window bounds', 'clean shutdown'])
+	expect(calls).toEqual(['end session', 'sidebar', 'view state', 'window bounds', 'clean shutdown'])
 	expect(stores.onError).not.toHaveBeenCalled()
 })
 

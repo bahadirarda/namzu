@@ -1,0 +1,24 @@
+{
+  "about": "update-result.json, the one line the helper leaves for the next start. failures: each Failure the helper can end with, the kind it writes and the line. files: texts the app may find on disk and what it makes of them (null: ignored). The app shows the message once and deletes the file.",
+  "failures": [
+    {"failure": "staged-incomplete", "kind": "not-applied", "message": "Namzu was not updated: the downloaded files were incomplete. It will try again."},
+    {"failure": "bad-paths", "kind": "not-applied", "message": "Namzu was not updated: the downloaded files are not where they should be. It will try again."},
+    {"failure": "process-wont-exit", "name": "node.exe", "kind": "not-applied", "message": "Namzu was not updated: node.exe was still running. Your current version was kept."},
+    {"failure": "move-aside-failed", "kind": "not-applied", "message": "Namzu was not updated: its folder was in use. Your current version was kept."},
+    {"failure": "put-in-place-failed", "kind": "rolled-back", "message": "The update failed. Your previous version was restored."},
+    {"failure": "verify-failed", "kind": "rolled-back", "message": "The update failed. Your previous version was restored."},
+    {"failure": "new-app-died", "kind": "rolled-back", "message": "The new version did not start. Your previous version was restored."},
+    {"failure": "manual-required", "kind": "rolled-back", "message": "The update failed and Namzu could not be put back automatically. Run the installer again."}
+  ],
+  "recovered": [
+    {"which": "restored", "kind": "restored", "message": "The update was interrupted. Your previous version was restored."},
+    {"which": "finished", "kind": "finished", "message": "The update was interrupted and has been finished."}
+  ],
+  "files": [
+    {"name": "a good file", "text": "{\"kind\":\"rolled-back\",\"version\":\"0.9.1\",\"message\":\"The update failed. Your previous version was restored.\"}", "shown": {"kind": "rolled-back", "version": "0.9.1", "message": "The update failed. Your previous version was restored."}},
+    {"name": "not json", "text": "oops", "shown": null},
+    {"name": "an unknown kind", "text": "{\"kind\":\"exploded\",\"version\":\"0.9.1\",\"message\":\"x\"}", "shown": null},
+    {"name": "no message", "text": "{\"kind\":\"not-applied\",\"version\":\"0.9.1\"}", "shown": null},
+    {"name": "a message that is not text", "text": "{\"kind\":\"not-applied\",\"version\":\"0.9.1\",\"message\":4}", "shown": null}
+  ]
+}

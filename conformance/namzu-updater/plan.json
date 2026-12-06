@@ -1,0 +1,99 @@
+{
+  "about": "The names a swap derives and the paths it refuses. Each case is SwapPlan::new(install, staged, version). Either the plan (old, failed, state, steps) or the refusal. update-gc and the installer's own leftovers sweep must agree on these suffixes.",
+  "steps": ["move-aside", "put-in-place", "verify", "launch"],
+  "cases": [
+    {
+      "name": "a normal per-user install",
+      "install": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu",
+      "staged": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.update-0.9.1",
+      "version": "0.9.1",
+      "plan": {
+        "old": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.old-0.9.1",
+        "failed": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.failed-0.9.1",
+        "state": "C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu.swap-state.json"
+      }
+    },
+    {
+      "name": "a folder with a space and Turkish letters",
+      "install": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu",
+      "staged": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.update-1.0.0-beta.2",
+      "version": "1.0.0-beta.2",
+      "plan": {
+        "old": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.old-1.0.0-beta.2",
+        "failed": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.failed-1.0.0-beta.2",
+        "state": "C:\\Users\\Şule Öz\\AppData\\Local\\Programs\\Namzu.swap-state.json"
+      }
+    },
+    {
+      "name": "the extended-length prefix is not a different folder",
+      "install": "C:\\Programs\\Namzu",
+      "staged": "\\\\?\\C:\\Programs\\Namzu",
+      "version": "2.0.0",
+      "error": "same"
+    },
+    {
+      "name": "the staged copy is inside the install folder",
+      "install": "C:\\Programs\\Namzu",
+      "staged": "C:\\Programs\\Namzu\\staged",
+      "version": "2.0.0",
+      "error": "nested"
+    },
+    {
+      "name": "the install folder is inside the staged copy",
+      "install": "C:\\Programs\\Namzu\\app",
+      "staged": "C:\\Programs\\Namzu",
+      "version": "2.0.0",
+      "error": "nested"
+    },
+    {
+      "name": "a sibling whose name starts the same is not nested",
+      "install": "C:\\Programs\\Namzu",
+      "staged": "C:\\Programs\\Namzu2.update-2.0.0",
+      "version": "2.0.0",
+      "plan": {
+        "old": "C:\\Programs\\Namzu.old-2.0.0",
+        "failed": "C:\\Programs\\Namzu.failed-2.0.0",
+        "state": "C:\\Programs\\Namzu.swap-state.json"
+      }
+    },
+    {
+      "name": "another drive",
+      "install": "C:\\Programs\\Namzu",
+      "staged": "D:\\Programs\\Namzu.update-2.0.0",
+      "version": "2.0.0",
+      "error": "cross-volume"
+    },
+    {
+      "name": "drive letters compare without case",
+      "install": "c:\\Programs\\Namzu",
+      "staged": "C:\\Programs\\Namzu.update-2.0.0",
+      "version": "2.0.0",
+      "plan": {
+        "old": "c:\\Programs\\Namzu.old-2.0.0",
+        "failed": "c:\\Programs\\Namzu.failed-2.0.0",
+        "state": "c:\\Programs\\Namzu.swap-state.json"
+      }
+    },
+    {
+      "name": "a relative install path",
+      "install": "Namzu",
+      "staged": "C:\\Programs\\Namzu.update-2.0.0",
+      "version": "2.0.0",
+      "error": "not-absolute"
+    },
+    {
+      "name": "a version that is a path",
+      "install": "C:\\Programs\\Namzu",
+      "staged": "C:\\Programs\\Namzu.update-x",
+      "version": "..\\evil",
+      "error": "bad-version"
+    },
+    {
+      "name": "an empty version",
+      "install": "C:\\Programs\\Namzu",
+      "staged": "C:\\Programs\\Namzu.update-x",
+      "version": "",
+      "error": "bad-version"
+    }
+  ]
+}

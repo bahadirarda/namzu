@@ -490,6 +490,18 @@ export function toolchainFiles(platform) {
 	]
 }
 
+/**
+ * The Windows installer must carry the native helper (crates/namzu-native) at
+ * resources/native/namzu-native.exe: the app hands the engine its path in NAMZU_NATIVE_HELPER, and
+ * without it computer use falls back to PowerShell scripts. Other platforms carry none.
+ */
+export function checkNativeHelper(resources, platform) {
+	if (platform !== 'win32') return []
+	return existsSync(join(resources, 'native', 'namzu-native.exe'))
+		? []
+		: ['native/namzu-native.exe is not packed; Windows computer use would fall back to PowerShell scripts.']
+}
+
 /** The plain sentences for what a packed toolchain lacks; empty when it is complete. */
 export function checkToolchain(resources, platform) {
 	const root = join(resources, 'toolchain')
@@ -498,6 +510,28 @@ export function checkToolchain(resources, platform) {
 	return toolchainFiles(platform)
 		.filter((file) => !existsSync(join(root, file)))
 		.map((file) => `toolchain/${file} is not packed; the bundled toolchain is incomplete.`)
+}
+
+/** What `namzu-updater.exe --selftest` prints; the same text as `PROTOCOL` in crates/namzu-updater-core. */
+export const UPDATER_PROTOCOL = 'namzu-updater/1'
+
+/**
+ * The swap helper must be packed at resources/updater/namzu-updater.exe. On a machine that can run
+ * it (`run` given, Windows only) it must also say which protocol it speaks; the app and the helper
+ * agree on the command line by that name.
+ */
+export function checkUpdater(resources, run) {
+	const file = join(resources, 'updater', 'namzu-updater.exe')
+	if (!existsSync(file)) return ['updater/namzu-updater.exe is not packed; the app would update through the installer alone.']
+	if (!run) return []
+	let said
+	try {
+		// The first line names the protocol; a second line, `accepts <min>-<max>`, says what it still reads.
+		said = String(run(file, ['--selftest'])).split(/\r?\n/)[0].trim()
+	} catch (error) {
+		return [`updater/namzu-updater.exe did not run its self test: ${error instanceof Error ? error.message : String(error)}`]
+	}
+	return said === UPDATER_PROTOCOL ? [] : [`updater/namzu-updater.exe says "${said}", not "${UPDATER_PROTOCOL}"; it is not the helper this app was built for.`]
 }
 
 /**
@@ -533,7 +567,10 @@ export function checkPackedResources(resources, options = {}) {
 	// The bundled Python carries its own runtime beside its executable; every other native file must not need one.
 	for (const root of [join(resources, 'app.asar.unpacked'), cli])
 		for (const gap of findRuntimeDllGaps(root)) failures.push(`${gap}; a PC without the Visual C++ runtime could not load it.`)
+	if (options.requireUpdater) failures.push(...checkUpdater(resources, options.runUpdater))
 	if (options.requireToolchain) failures.push(...checkToolchain(resources, options.platform ?? process.platform))
+	// Packed beside the toolchain on every Windows installer build (verifyComplete asks for both).
+	if (options.requireToolchain) failures.push(...checkNativeHelper(resources, options.platform ?? process.platform))
 	return { failures, report }
 }
 

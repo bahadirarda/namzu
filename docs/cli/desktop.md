@@ -395,7 +395,10 @@ restart is remembered and tried again every three seconds until the gate is clea
 **Later** forgets it; an update the person never confirmed is never installed because the
 app went idle. When the gate is clear the app runs its own graceful shutdown (the runtime,
 local speech, the computer stream proxy) to completion and only then calls
-`quitAndInstall(true, true)`, so the installer never starts over a running runtime. If the
+`quitAndInstall(false, true)` (not silent, so the installer shows its small window and force-run opens the new
+version), so the installer never starts over a running runtime. If the app is still running ten seconds after
+that hand-over the installer would be waiting for it, so the app starts itself again and the next start shows
+the failed-update notice. If the
 shutdown fails the update stays `ready` and nothing is installed; if the installer refuses
 to start after the runtime stopped, the app relaunches itself. Tabs, drafts and settings
 come back from the profile after the restart.
@@ -410,28 +413,112 @@ helper holding a file open is what makes the installer fail with "Failed to unin
 application files", exit code -1, and leave the old version in place. After the app quits nothing
 of it is left to report that, so the next start reads the marker: a running version below `to`
 means the installer did not finish. The update is then `ready` again with "The installer could not
-replace the old files. Close other Namzu windows and retry." (the dialog's **Retry**), the downloaded
+replace the old files. Close other Namzu windows and retry." (the banner's **Try again**; the line itself now reads "Couldn't update Namzu. Your current version is still in place and nothing was changed. Close other Namzu windows and try again."), the downloaded
 installer stays in the cache, a diagnostic is written (`update_failed`, operation `installUpdate`),
 and **Retry** fetches the update again (the cached installer is reused when its checksum matches)
 before it restarts. A running version at or above `to` removes the marker and compares the number of
 conversations under the Namzu home with the count taken at the hand-over (`update_sessions_checked`);
 if it dropped, a dialog names the folder. The updater never changes conversations or settings.
-The installer side is `build/installer.nsh` (`nsis.include`): it ends programs left running from the
-previous install folder before any file is replaced and, when the old copy's uninstaller still fails,
-says so in plain words and keeps the data, instead of an error number. While installing, the dialog
+The installer side is `build/installer.nsh` (`nsis.include`). An update never leaves the person
+without a working copy, in this order:
+
+1. Every program that runs from the previous install folder is ended.
+2. The install folder is renamed to `<folder>.old` (up to five tries, a second apart, ending
+   leftovers between tries) and the uninstall entry's `UninstallString` is set aside, so the old
+   copy's own uninstaller, which deletes the folder, is never started. At least 600 MB must be free
+   on the install drive. If the rename keeps failing, or there is too little space, nothing was
+   changed: a plain message is shown (silent installs exit with code 2), and an update started by the
+   updater starts the old copy again.
+3. The new files are written into a fresh folder, then checked: `Namzu.exe` above 50 MB,
+   `resources\app.asar`, `resources\app-update.yml` and `Uninstall Namzu.exe`. Only then is
+   `<folder>.old` deleted.
+4. If the check fails, or the installer stops on an error, the half-written folder is removed (or
+   renamed to `<folder>.failed`), `<folder>.old` is renamed back, the uninstall entry is restored and
+   the old copy is started. An installer that is killed outright leaves `<folder>.old` whole; the next
+   run of any Namzu installer recovers it (a complete new copy only has `.old` removed, a broken one is
+   replaced by the old copy).
+
+Every step is appended to `%LOCALAPPDATA%\namzu-updater\installer.log`, which a silent installer has
+no other way to show. At the next start the app records the last lines as `update_installer_log`, and
+after its first project is connected it removes `<install folder>.old`, `<install folder>.failed`,
+`<install folder>.staging` and any `<install folder>.update-<version>` whose version is not newer than the
+running one (only those exact siblings, only for a per-user `Programs\<name>` install, and `.old` only once the running copy has its `Uninstall <name>.exe`, the last file the installer writes; recorded as
+`install_leftover_removed`; a locked folder is left for the next start, `src/main/install-leftovers.ts`).
+Because the installer's own code does this, a copy installed before it existed is protected by the
+first update that brings it. While installing, the dialog
 reads "Namzu closes while the update installs. Namzu will restart when installation finishes."
-`scripts/install-smoke-upgrade.ps1` upgrades over a copy with a file held open and checks that the
-installer fails readably and that the profile and the Namzu home are unchanged.
+`scripts/install-smoke-update.ps1 -Scenario <name>` (the `update-smoke` job of
+`desktop-install-smoke.yml`) installs the newest published installer, starts it, and updates it with
+the installer under test the way the updater does (`--updated /S --force-run`): `success` checks the new
+copy starts, no `.old` is left and the data is byte-identical; `locked` holds a file open and checks the
+installer fails readably, the old copy is whole and running again and the same installer succeeds once
+the file is released; `killed` kills the installer after the old folder was moved aside and checks
+`.old` is whole and the next run recovers. The staged scenarios are described under
+"Staging the update while you work". Run it only in a throwaway Windows user or Sandbox.
+
+#### Staging the update while you work
+
+Unpacking the new copy is the slow part of an update, and it used to start only after **Restart now**.
+When a download finishes (`update-downloaded`) the app now runs the downloaded installer as
+`--stage /S` (`src/main/update-stage.ts`): below-normal priority, hidden, with a ten-minute cap after
+which it is stopped. In stage mode the installer (`!macro preInit`, before the single-instance check and
+before any window) reads the install folder from the registry, needs 1200 MB free, removes older staged
+copies and `<folder>.staging`, unpacks into `<folder>.staging`, checks it (`Namzu.exe` above 50 MB,
+`resources\app.asar`, `resources\app-update.yml`) and only then renames it to
+`<folder>.update-<version>`. The rename is the completion mark: a folder under any other name is never
+used. Stage mode touches nothing else: not the install folder, the registry, the shortcuts or a running
+program. It ends with exit code 0 only after the rename, 2 otherwise, and writes `stage:` lines to
+`installer.log`. The update state then carries `staged: true`. Staging is an accelerator and never a
+requirement: if it fails or is skipped the update stays `ready` with `staged: false` and the restart
+installs in the usual way, with the installer's own window.
+
+**Restart now** then runs the non-silent installer. After the usual move-aside, a hook in the template
+(`customInstallStagedApp`) checks the staged folder, removes the empty install folder and renames the
+staged folder into place, so the swap takes a rename instead of an extraction. A staged folder that is
+missing or fails the check is removed and the installer unpacks the new copy itself, straight into the
+now empty install folder instead of through a temp folder. Everything after that is unchanged: the new
+copy is verified (including `Uninstall Namzu.exe`), `.old` is deleted last, and a failure puts the old
+copy back and starts it. The two hooks are not in electron-builder, so the packaging jobs run
+`scripts/patch-installer-template.mjs` on the npm install of electron-builder; it is pinned to one
+version and refuses any other, and the guard test fails when the template text it anchors on changes.
+
+**Later** keeps the update ready. While a staged update is `ready` (and no error is showing) the app
+turns on `autoInstallOnAppQuit`, so a normal quit installs it silently, without starting anything, and
+the next start opens the new version; the same preparation as for Restart now (the attempt marker, the
+state-file copy, ending helpers) runs after the app's own shutdown. It is off for an unstaged update, so a
+quit never starts a long silent unpack with no window, and off once Windows is ending the session. An
+uninstall also removes the `.staging`, `.old`, `.failed` and `.update-*` siblings.
+
+**The swap helper.** With a staged copy waiting and `resources\updater\namzu-updater.exe` packed,
+Restart now and a quit that installs no longer start the installer at all. The app copies the helper to
+the temp folder, starts it, waits (at most three seconds) for its `ready` line, then quits; the helper
+waits for the app and everything running from the install folder, renames the staged folder into place,
+checks it, starts the new app and rolls back when that app does not stay up. While it works it shows a
+small "Updating Namzu..." window with a bar, and a second launch during the swap shows "Namzu is updating
+and will open in a moment" instead of starting. If the helper is missing, cannot be started or says
+nothing before it ends, the installer does the swap as before. How it works, its files, messages and
+exit codes are on [The Desktop update helper](desktop-updater.md).
+
+When an update is ready a quiet one-line banner appears at the top of the window: "Namzu {version} is
+ready. Restart to update." with **Restart now** and **Later** (no dialog, no focus taken). While a restart
+waits it names what it waits for and offers **Later**; after a failed install it says nothing was changed
+and offers **Try again**. **Later** hides it for the run; the sidebar's update button or a newer version
+brings it back. Settings ▸ Updates shows the same line with **Restart now** and **Check for updates**.
+The `update-smoke` scenarios for staging are `stage-restart` (stage while the old copy runs and check
+the install folder, registry and running app are untouched, then Restart now), `later-quit` (stage, quit,
+silent install on quit, next start is the new version), `swap-locked`, `swap-missing` and `swap-killed`
+(a failure during the swap) and `stage-failure` (the staging folder cannot be created, Restart installs in
+full). Each writes how many seconds the stage run, the staged swap and the full install took to
+`smoke.log`; no time is promised anywhere in the app until those are measured on a real run.
 
 When an update is ready a small download button appears in the foot of the open sidebar, at the far end of
 the row after Settings (and directly above Settings in the rail while the sidebar is collapsed; tooltip
 "Update ready — restart to install"; one polite announcement when it first appears).
-Clicking it opens a dialog with **Restart now** and **Later**; while installing it reads
+Clicking it brings the banner back; a found update that was not downloaded opens a dialog with **Download** and **Later**; while installing the dialog reads
 "Installing update / Namzu will restart when installation finishes." with a bar that is
 indeterminate ("Preparing…", then "Installing…") because the installer reports no progress,
-and it ignores Escape. When a restart is blocked the dialog is titled "Waiting to restart" and its first line
-names what it waits for ("Waiting for the reply to finish", "…for you to finish typing", "…for you to close the open
-dialog", and so on), above the full list of reasons. A download in progress shows its real percentage. The desktop
+and it ignores Escape. When a restart is blocked the banner's line names what it waits for ("Waiting for the
+reply to finish", "…for you to finish typing", "…for you to close the open dialog", and so on). A download in progress shows its real percentage. The desktop
 preview (`/preview?update=ready|available|downloading|installing|waiting`) draws every state without
 an updater; `research/updater-20261008/shots.mjs` captures them in both themes.
 
@@ -510,6 +597,9 @@ unsigned NSIS installer, without the Pal computer image manifest (the installer 
    project folder in `projects.json`, so the engine starts with no click and no key. Before that it asks
    the installed engine for the Pal list directly (`acp --desktop`, `namzu/pals/list`, another throwaway
    home) and fails with the engine's own message if the answer is an error instead of an empty list;
+   Before that, it runs the packed `resources\native\namzu-native.exe` and sends it `hello` and `quit`
+   only (never a read or an action on the desktop): the reply must be `ok` for protocol `namzu-native/1`
+   and the helper must end with code 0;
 3. polls the app's own log, `%APPDATA%\Namzu\logs\desktop.ndjson`, up to 240 seconds, until it holds
    `window_shown`, `cli_started` and `engine_ready`. Each poll fails the run at once if the process has
    exited, if the log holds `startup_failed`, `unhandled_error`, `ipc_failed`, `cli_closed`,
@@ -568,6 +658,21 @@ runs it.
 ### Computer use on this PC
 
 Desktop starts the engine as `namzu acp --desktop`. The assistant’s system prompt names Namzu Desktop as its host. In the transcript, delegated work is labeled with the task description when available. In this mode, the engine answers consent questions (plugin install, marketplace add, MCP approval, settings writes) from what its stdio says, so it refuses to start in a process a running session started (the session-child marker), such as a model's own shell, and a session's shell command that runs it is refused before it starts by the command-line floor (a guard, not a sandbox: a detached process with a cleared environment is not seen, and on Windows and macOS clearing the marker alone is enough; see [Permission layers](permission-layers.md)). That path mounts the host `computer_use` tool, so an agent in a Desktop conversation can look at and drive this PC the way the terminal can (`packages/cli/src/commands/acp.ts`, `CliAcpRuntimeOptions.computerUse`). A plain `namzu acp` client gets it too when the person turned computer use on, with nobody to ask: anything that needs a person is refused at once (see [Computer use settings](computer-use-settings.md#every-entry-point-reads-it)). Nothing about the approvals changes: the first look at the screen in a conversation is asked about, every action still follows the conversation's permission mode, and the host's `Escape` stops it. A conversation with a Pal keeps the Pal's own computer behind the same tool name and does not also get the PC's. When this device cannot offer computer use (the helper did not start, or the provider cannot return images), the tool is listed with the reason and the agent says so when it is asked. When an application needs the real keyboard and mouse for a moment while you are using them, Desktop shows a card, "Let <app> use your keyboard and mouse for a moment?", with two answers, "Allow this app" and "Not now". It travels as the permission request `namzu acp` already sends (a call named `screen_moment`, marked `alwaysAsk`; `packages/cli/src/commands/acp-screen-question.ts`), so "Allow for this conversation" never answers it and the card offers no such choice: Desktop never answers it for you. A yes is remembered by the foreground ladder for that application until the conversation ends (`packages/computer-use/src/foreground/ladder.ts`), so the same application is not asked again, and another application is. Enter and Esc both say "not now" (you are probably typing), and only Ctrl+Enter or the button allows it. As in the terminal, the question has no timeout of its own: it stays until you answer or the reply stops; when nobody can answer (the connection fails) Namzu waits for a still moment instead, and a stopped reply counts as no. The retry of a paused reply does not carry this channel. This is separate from the Pal computer below.
+
+#### The native helper in the installed app
+
+The Windows installer carries `resources\native\namzu-native.exe` (`crates/namzu-native`, built with
+`cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-native` in the `package` job of
+`desktop-release.yml` and `desktop-install-smoke.yml`, and copied into the staged project's `extra/native`;
+`electron-builder.yml` packs that folder as `native`). When the file is there, Desktop gives the engine
+`NAMZU_NATIVE_HELPER` pointing at it (`withPackedNativeHelper`, `src/main/native-helper.ts`, applied to the
+engine's environment next to the bundled toolchain), so Windows computer use reads and drives the desktop
+through the helper instead of PowerShell scripts. A path the person already set in `NAMZU_NATIVE_HELPER` (or
+the deprecated `NAMZU_WIN_HELPER`) is kept. In development, from a build that does not carry the file, and on
+macOS and Linux the environment is unchanged. The recording watcher looks for the same file
+(`src/main/recording/sources.ts`). `scripts/check-packed.mjs` (`checkNativeHelper`, run by the after-pack
+hook on a Windows build) fails the packaging when it is not packed, and the install smoke asks the installed
+helper for its `hello`. The helper is built for x64, like the installer.
 
 #### One question per application, the working pill, and what the model saw
 

@@ -1,5 +1,20 @@
 # @namzu/desktop
 
+## 0.8.39
+
+### Patch Changes
+
+- e54a383: Pressing Escape ends a computer-use burst on Windows with the packed native helper, as it did with the PowerShell scripts. Nothing to do.
+- 98b7d00: The Windows installer now carries the native helper, and the app hands it to the engine, so computer use on Windows reads and drives the desktop through it instead of running PowerShell scripts. Nothing to do: a helper path you set yourself in `NAMZU_NATIVE_HELPER` is still used instead.
+- 2bf7bd5: Restarting to update Desktop on Windows is faster and can no longer be interrupted by opening the app again. Once the new version has been unpacked in the background, Restart now (or a quit that installs it) hands the last step to a small helper that waits for Namzu to close, swaps the new copy in, shows a short "Updating Namzu..." window with a bar, and starts the new version; if the new version does not start, the previous one is put back. Opening Namzu while that happens shows "Namzu is updating and will open in a moment" instead of starting a second copy. If anything goes wrong, one line on the next start says what was kept. Nothing to do on your side; conversations and settings are never touched. Without the helper the installer updates as before.
+
+  The update now always runs the helper that ships with the new version, falling back to the installed helper and then to the installer, so an update can never end without a way to finish. The installer's own swap of an unpacked copy now works (it silently fell back to unpacking before).
+
+- d987661: Updating Desktop on Windows no longer removes the installed copy before the new one is in place. The installer keeps the old folder beside the new one until the new copy is complete, puts it back and starts it again if the update fails, and recovers it on the next run if the installer itself was stopped. Nothing to do on your side; conversations and settings are never touched. The new version is also unpacked quietly beside the installed one while you keep working, so Restart now only swaps it in, and a ready update shows as a quiet line at the top of the window instead of a dialog. Later installs it when you quit. If any step fails, your current version is kept and started again.
+- be6b771: Desktop no longer deletes an update it is unpacking in the background. A cleanup that runs a minute after start could remove the half-unpacked copy, so Restart installed the update the slow way. Nothing to do on your side.
+- Updated dependencies [e54a383]
+  - @namzu/computer-use@4.10.0
+
 ## 0.8.38
 
 ### Patch Changes

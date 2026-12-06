@@ -37,9 +37,17 @@ extraResources:
   # node, npm and npx shims, a pinned npm and (Windows) a portable Git, so no tool is installed by hand.
   - from: extra/toolchain
     to: toolchain
+  # namzu-native.exe, the Windows helper computer use reads and drives the desktop through (crates/namzu-native).
+  # The app tells the engine its path in NAMZU_NATIVE_HELPER.
+  - from: extra/native
+    to: native
   # The Pal computer image archive and manifest. The archive is already compressed.
   - from: extra/pal-computer
     to: pal-computer
+  # namzu-updater.exe, the Windows helper that swaps a staged update into place (crates/namzu-updater).
+  # Outside the app archive: it is copied to the temp folder and run from there.
+  - from: extra/updater
+    to: updater
 win:
   icon: build/icon.ico
   target:

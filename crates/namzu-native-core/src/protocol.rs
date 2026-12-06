@@ -945,6 +945,9 @@ fn take_id(map: &mut Map<String, Value>) -> Result<u64, DecodeError> {
 }
 
 fn parse_object(line: &str) -> Result<Map<String, Value>, DecodeError> {
+    // A Windows caller that pipes text through a UTF-8 writer can put one byte
+    // order mark in front of its first line. It is not part of the JSON.
+    let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     match serde_json::from_str::<Value>(line.trim()) {
         Ok(Value::Object(map)) => Ok(map),
         Ok(_) => Err(DecodeError::new(
@@ -1088,6 +1091,17 @@ pub fn decode_reply(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn decode_request_tolerates_a_leading_byte_order_mark() {
+        let (id, request) =
+            decode_request("\u{feff}{\"id\":1,\"op\":\"hello\",\"protocol\":\"namzu-native/1\",\"cliVersion\":\"0.0.0\"}")
+                .unwrap();
+        assert_eq!(id, 1);
+        assert!(matches!(request, Request::Hello(_)));
+        // Only a mark at the very start is forgiven.
+        assert!(decode_request("{\"id\":1,\"op\":\"quit\"}\u{feff}").is_err());
+    }
+
     use super::*;
 
     #[test]

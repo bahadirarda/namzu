@@ -1,0 +1,47 @@
+{
+  "about": "What a start does about a swap note it finds. state: the note (phase and the three folders). fs: which of the three folders exist and are whole (apps: Namzu.exe and resources/app.asar present), exist but lack the app (bare), or have an empty Namzu.exe (broken). expect.recovery is the decision; expect.result is the kind of the line left for the next start, or null; expect.renames is the renames the recovery performed, in order.",
+  "cases": [
+    {
+      "name": "killed after the second rename: only the check and the note are left",
+      "state": {"phase": "swapping", "version": "0.9.1", "install": "/p/Namzu", "oldDir": "/p/Namzu.old-0.9.1", "stagedDir": "/p/Namzu.update-0.9.1"},
+      "fs": {"apps": ["/p/Namzu", "/p/Namzu.old-0.9.1"], "bare": [], "broken": []},
+      "expect": {"recovery": "finish", "result": "finished", "renames": [], "phaseAfter": "done"}
+    },
+    {
+      "name": "killed between the two renames: the install folder is gone",
+      "state": {"phase": "swapping", "version": "0.9.1", "install": "/p/Namzu", "oldDir": "/p/Namzu.old-0.9.1", "stagedDir": "/p/Namzu.update-0.9.1"},
+      "fs": {"apps": ["/p/Namzu.old-0.9.1", "/p/Namzu.update-0.9.1"], "bare": [], "broken": []},
+      "expect": {"recovery": "restore", "result": "restored", "renames": [["/p/Namzu.old-0.9.1", "/p/Namzu"]], "phaseAfter": "rolled-back"}
+    },
+    {
+      "name": "killed before the first rename: nothing moved",
+      "state": {"phase": "swapping", "version": "0.9.1", "install": "/p/Namzu", "oldDir": "/p/Namzu.old-0.9.1", "stagedDir": "/p/Namzu.update-0.9.1"},
+      "fs": {"apps": ["/p/Namzu", "/p/Namzu.update-0.9.1"], "bare": [], "broken": []},
+      "expect": {"recovery": "clean", "result": null, "renames": [], "phaseAfter": "rolled-back"}
+    },
+    {
+      "name": "the new folder is in place but empty: put it aside and restore",
+      "state": {"phase": "swapping", "version": "0.9.1", "install": "/p/Namzu", "oldDir": "/p/Namzu.old-0.9.1", "stagedDir": "/p/Namzu.update-0.9.1"},
+      "fs": {"apps": ["/p/Namzu.old-0.9.1"], "bare": [], "broken": ["/p/Namzu"]},
+      "expect": {"recovery": "restore", "result": "restored", "renames": [["/p/Namzu", "/p/Namzu.failed-0.9.1"], ["/p/Namzu.old-0.9.1", "/p/Namzu"]], "phaseAfter": "rolled-back"}
+    },
+    {
+      "name": "a note that says done is only stale",
+      "state": {"phase": "done", "version": "0.9.1", "install": "/p/Namzu", "oldDir": "/p/Namzu.old-0.9.1", "stagedDir": "/p/Namzu.update-0.9.1"},
+      "fs": {"apps": ["/p/Namzu", "/p/Namzu.old-0.9.1"], "bare": [], "broken": []},
+      "expect": {"recovery": "nothing", "result": null, "renames": [], "phaseAfter": "done"}
+    },
+    {
+      "name": "no folder at all is left to a person",
+      "state": {"phase": "swapping", "version": "0.9.1", "install": "/p/Namzu", "oldDir": "/p/Namzu.old-0.9.1", "stagedDir": "/p/Namzu.update-0.9.1"},
+      "fs": {"apps": [], "bare": ["/p"], "broken": []},
+      "expect": {"recovery": "manual", "result": null, "renames": [], "phaseAfter": "swapping"}
+    },
+    {
+      "name": "the old folder is already cleaned and the install is whole",
+      "state": {"phase": "swapping", "version": "0.9.1", "install": "/p/Namzu", "oldDir": "/p/Namzu.old-0.9.1", "stagedDir": "/p/Namzu.update-0.9.1"},
+      "fs": {"apps": ["/p/Namzu"], "bare": [], "broken": []},
+      "expect": {"recovery": "nothing", "result": null, "renames": [], "phaseAfter": "swapping"}
+    }
+  ]
+}

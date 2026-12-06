@@ -46,6 +46,13 @@ const EVENTS = {
 	update_handover: 'Desktop handed over to the installer',
 	update_sessions_checked: 'Desktop compared its conversations before and after an update',
 	update_cache_cleared: 'Desktop removed an installed update from its cache',
+	update_installer_log: 'Desktop read the end of the installer log',
+	update_swap_started: 'Desktop handed the update to its swap helper',
+	update_wait: 'Desktop start waited for an update to finish',
+	update_staged: 'Desktop finished staging a downloaded update',
+	process_exit: 'Desktop process ended',
+	update_result: 'Desktop read the line its swap helper left',
+	install_leftover_removed: 'Desktop removed the old install folder an update left behind',
 	window_shown: 'Desktop window shown',
 	engine_ready: 'Desktop first project connected',
 	conversations_listed: 'Desktop first conversation list read',
@@ -66,7 +73,7 @@ export interface DesktopDiagnosticContext {
 	request?: number
 	bytes?: number
 	exitCode?: number | null
-	/** cli_closed after a non-zero exit only: the program, its arguments and the last lines the host wrote, scrubbed by the caller. */
+	/** cli_closed after a non-zero exit, update_installer_log: the program, its arguments and the last lines the host wrote, scrubbed by the caller. */
 	detail?: string
 	rpcCode?: number
 	engine?: 'default-docker' | 'docker' | 'podman' | 'wslc' | 'invalid'
@@ -83,7 +90,7 @@ export interface DesktopDiagnosticContext {
 	passed?: boolean
 	/** A failure record: which provider the call was about (an id such as `zen`, never a key or token). */
 	provider?: string
-	/** update_cache_cleared: how many leftover installer files were removed. */
+	/** update_cache_cleared, install_leftover_removed: how many leftover installer files or folders were removed. */
 	count?: number
 	/** update_handover, update_sessions_checked: conversations counted before the hand-over and after the restart. */
 	sessionsBefore?: number
@@ -624,7 +631,14 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				if (typeof value === 'number' && Number.isSafeInteger(value))
 					attributes[`namzu.desktop.${key}`] = value
 			}
-			if (event === 'cli_closed' && typeof context.detail === 'string' && context.detail)
+			if (
+				(event === 'cli_closed' ||
+					event === 'update_installer_log' ||
+					event === 'update_failed' ||
+					event === 'update_staged') &&
+				typeof context.detail === 'string' &&
+				context.detail
+			)
 				attributes['namzu.desktop.detail'] = context.detail.slice(0, 600)
 			if (event === 'engine_resolve') {
 				if (
@@ -683,7 +697,13 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					: event === 'started' ||
 							event === 'window_shown' ||
 							event === 'update_cache_cleared' ||
+							event === 'install_leftover_removed' ||
+							event === 'update_installer_log' ||
 							event === 'update_handover' ||
+							event === 'update_swap_started' ||
+							event === 'update_wait' ||
+							event === 'update_staged' ||
+							event === 'process_exit' ||
 							event === 'update_sessions_checked' ||
 							event === 'engine_ready' ||
 							event === 'conversations_listed' ||

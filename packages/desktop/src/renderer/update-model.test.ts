@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { UpdateBlocker, UpdateState } from '../shared/update-protocol.js'
+import { UpdateBanner } from './update-banner.js'
 import { UpdateDialogContent } from './update-dialog.js'
 import {
 	readUiBusy,
@@ -10,11 +11,12 @@ import {
 	typingQuietMs,
 	updateAnnouncement,
 	updateBadge,
+	updateBannerModel,
 	updateDialogModel,
 } from './update-model.js'
 
 const leftOldFiles =
-	'The installer could not replace the old files. Close other Namzu windows and retry.'
+	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Close other Namzu windows and try again.'
 const ready: UpdateState = { status: 'ready', version: '0.2.0' }
 
 describe('badge', () => {
@@ -55,13 +57,18 @@ describe('dialog model', () => {
 			expect(updateDialogModel(state)).toBeUndefined()
 	})
 
-	it('offers Restart now and Later when idle', () => {
-		expect(updateDialogModel(ready)).toMatchObject({
-			title: 'Update ready',
+	it('does not open a dialog for a ready update: that is the banner', () => {
+		expect(updateDialogModel(ready)).toBeUndefined()
+		expect(updateDialogModel({ ...ready, waiting: ['turn-running'] })).toBeUndefined()
+		expect(updateDialogModel({ ...ready, error: 'It stopped.' })).toBeUndefined()
+	})
+
+	it('offers Restart now and Later in the banner when idle', () => {
+		expect(updateBannerModel(ready)).toEqual({
+			text: 'Namzu 0.2.0 is ready. Restart to update.',
 			actions: ['restart', 'later'],
-			dismissible: true,
 		})
-		expect(updateDialogModel(ready)?.progress).toBeUndefined()
+		expect(updateBannerModel({ status: 'idle' })).toBeUndefined()
 	})
 
 	it('shows the real download percentage while downloading', () => {
@@ -70,26 +77,24 @@ describe('dialog model', () => {
 		).toEqual({ value: 37, text: '37%' })
 	})
 
-	it('waits for the current reply and names why, when busy', () => {
-		const model = updateDialogModel({
+	it('waits for the current reply and says so in the banner, when busy', () => {
+		const model = updateBannerModel({
 			status: 'ready',
 			version: '0.2.0',
 			waiting: ['turn-running', 'typing-unsaved'],
 		})
-		expect(model?.title).toBe('Waiting to restart')
-		expect(model?.body).toBe(
+		expect(model?.text).toBe(
 			'Waiting for the reply to finish. Namzu restarts by itself after that.',
 		)
-		expect(model?.reasons).toEqual(['A reply is still running', 'You are typing'])
 		expect(model?.actions).toEqual(['later'])
 	})
 
 	it('names the actual blocker instead of always blaming the reply', () => {
-		const body = (waiting: UpdateBlocker[]) =>
-			updateDialogModel({ status: 'ready', version: '0.2.0', waiting })?.body
-		expect(body(['typing-unsaved'])).toMatch(/^Waiting for you to finish typing\./)
-		expect(body(['dialog-open'])).toMatch(/^Waiting for you to close the open dialog\./)
-		expect(body(['computer-session', 'typing-unsaved'])).toMatch(/finish typing/)
+		const text = (waiting: UpdateBlocker[]) =>
+			updateBannerModel({ status: 'ready', version: '0.2.0', waiting })?.text
+		expect(text(['typing-unsaved'])).toMatch(/^Waiting for you to finish typing\./)
+		expect(text(['dialog-open'])).toMatch(/^Waiting for you to close the open dialog\./)
+		expect(text(['computer-session', 'typing-unsaved'])).toMatch(/finish typing/)
 	})
 
 	it('is indeterminate and not dismissible while installing, never a made-up percentage', () => {
@@ -110,21 +115,11 @@ describe('dialog model', () => {
 		).toEqual({ value: null, text: 'Installing…' })
 	})
 
-	it('says plainly that it is still running after a failed install', () => {
-		const model = updateDialogModel({ status: 'ready', version: '0.2.0', error: 'It stopped.' })
-		expect(model?.body).toBe('It stopped. Namzu is still running.')
-		expect(model?.actions).toEqual(['retry', 'close'])
-	})
-
-	it('offers a retry after the installer could not replace the old files', () => {
-		const model = updateDialogModel({
-			status: 'ready',
-			version: '0.2.0',
-			error: leftOldFiles,
-		})
-		expect(model?.title).toBe('Update not installed')
-		expect(model?.body).toContain('Close other Namzu windows and retry.')
-		expect(model?.actions).toEqual(['retry', 'close'])
+	it('says plainly that nothing changed after a failed install, with a way to try again', () => {
+		const model = updateBannerModel({ status: 'ready', version: '0.2.0', error: leftOldFiles })
+		expect(model?.text).toBe(leftOldFiles)
+		expect(model?.text).toContain('nothing was changed')
+		expect(model?.actions).toEqual(['retry', 'later'])
 		expect(updateBadge({ status: 'ready', version: '0.2.0', error: leftOldFiles })).toMatchObject({
 			visible: true,
 		})
@@ -161,11 +156,25 @@ describe('rendered dialog', () => {
 		const markup = html({ status: 'downloading', percent: 64, bytesPerSecond: 1 })
 		expect(markup).toContain('value="64"')
 	})
+})
 
-	it('renders Restart now first and Later second when idle', () => {
-		const markup = html(ready)
+describe('rendered banner', () => {
+	it('renders one line with Restart now first and Later second, and is not a dialog', () => {
+		const markup = renderToStaticMarkup(
+			createElement(UpdateBanner, { state: ready, onAction: () => {} }),
+		)
+		expect(markup).toContain('Namzu 0.2.0 is ready. Restart to update.')
 		expect(markup.indexOf('Restart now')).toBeGreaterThan(-1)
 		expect(markup.indexOf('Restart now')).toBeLessThan(markup.indexOf('Later'))
+		expect(markup).not.toContain('role="dialog"')
+	})
+
+	it('renders nothing unless an update is ready', () => {
+		expect(
+			renderToStaticMarkup(
+				createElement(UpdateBanner, { state: { status: 'idle' }, onAction: () => {} }),
+			),
+		).toBe('')
 	})
 })
 

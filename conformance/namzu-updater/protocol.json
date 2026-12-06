@@ -1,0 +1,172 @@
+{
+  "about": "The version of the command line between the app and the helper. output is what `namzu-updater --selftest` printed; app is the protocol the app speaks; speaks says whether the app may run that helper. The crate (protocol.rs) and the app (update-handover.ts) both read every case. A helper with a first line alone accepts 1 up to itself.",
+  "cases": [
+    {
+      "name": "the helper of this release",
+      "output": "namzu-updater/1\naccepts 1-1",
+      "app": 1,
+      "helper": {
+        "current": 1,
+        "min": 1,
+        "max": 1
+      },
+      "speaks": true
+    },
+    {
+      "name": "a first line alone is an older helper",
+      "output": "namzu-updater/1\r\n",
+      "app": 1,
+      "helper": {
+        "current": 1,
+        "min": 1,
+        "max": 1
+      },
+      "speaks": true
+    },
+    {
+      "name": "a newer helper still accepts the older app",
+      "output": "namzu-updater/2\naccepts 1-2",
+      "app": 1,
+      "helper": {
+        "current": 2,
+        "min": 1,
+        "max": 2
+      },
+      "speaks": true
+    },
+    {
+      "name": "a newer helper that dropped the app's protocol",
+      "output": "namzu-updater/3\naccepts 2-3",
+      "app": 1,
+      "helper": {
+        "current": 3,
+        "min": 2,
+        "max": 3
+      },
+      "speaks": false
+    },
+    {
+      "name": "an older helper does not know a newer app",
+      "output": "namzu-updater/1\naccepts 1-1",
+      "app": 2,
+      "helper": {
+        "current": 1,
+        "min": 1,
+        "max": 1
+      },
+      "speaks": false
+    },
+    {
+      "name": "a first line alone from a newer helper reads as 1 up to itself",
+      "output": "namzu-updater/2",
+      "app": 1,
+      "helper": {
+        "current": 2,
+        "min": 1,
+        "max": 2
+      },
+      "speaks": true
+    },
+    {
+      "name": "noise",
+      "output": "hello",
+      "app": 1,
+      "helper": null,
+      "speaks": false
+    },
+    {
+      "name": "nothing",
+      "output": "",
+      "app": 1,
+      "helper": null,
+      "speaks": false
+    },
+    {
+      "name": "an inverted range",
+      "output": "namzu-updater/2\naccepts 3-2",
+      "app": 1,
+      "helper": null,
+      "speaks": false
+    },
+    {
+      "name": "protocol zero",
+      "output": "namzu-updater/0",
+      "app": 1,
+      "helper": null,
+      "speaks": false
+    },
+    {
+      "name": "a second line that is not a range",
+      "output": "namzu-updater/2\nhello",
+      "app": 1,
+      "helper": null,
+      "speaks": false
+    },
+    {
+      "name": "a range with spaces",
+      "output": "namzu-updater/2\naccepts 1 - 2",
+      "app": 1,
+      "helper": null,
+      "speaks": false
+    }
+  ],
+  "order": {
+    "about": "What the app tries, in order, for each state of the two helpers. staged and installed are what each said (absent: no such file, broken: it did not answer --selftest or crashed before ready); the answer is the path that runs.",
+    "cases": [
+      {
+        "name": "both fine",
+        "staged": "speaks",
+        "installed": "speaks",
+        "path": "staged-helper"
+      },
+      {
+        "name": "staged newer, still speaks the app's protocol",
+        "staged": "speaks",
+        "installed": "absent",
+        "path": "staged-helper"
+      },
+      {
+        "name": "staged missing, installed fine",
+        "staged": "absent",
+        "installed": "speaks",
+        "path": "installed-helper"
+      },
+      {
+        "name": "staged broken, installed fine",
+        "staged": "broken",
+        "installed": "speaks",
+        "path": "installed-helper"
+      },
+      {
+        "name": "staged speaks another protocol, installed fine",
+        "staged": "other-protocol",
+        "installed": "speaks",
+        "path": "installed-helper"
+      },
+      {
+        "name": "staged crashes before ready, installed fine",
+        "staged": "crashes",
+        "installed": "speaks",
+        "path": "installed-helper"
+      },
+      {
+        "name": "staged broken, installed absent",
+        "staged": "broken",
+        "installed": "absent",
+        "path": "installer"
+      },
+      {
+        "name": "staged broken, installed speaks another protocol",
+        "staged": "broken",
+        "installed": "other-protocol",
+        "path": "installer"
+      },
+      {
+        "name": "nothing packed",
+        "staged": "absent",
+        "installed": "absent",
+        "path": "installer"
+      }
+    ]
+  }
+}

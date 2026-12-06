@@ -27,6 +27,7 @@ const EXEMPT = [
 	'SDK coverage floor gate',
 	'Process-level regression tests',
 	'Build the Windows helper',
+	'Build the Windows updater',
 	'Test the Windows helper',
 	'Desktop end-to-end flows',
 ]

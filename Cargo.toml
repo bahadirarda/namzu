@@ -3,7 +3,12 @@
 # test data for these crates lives in `conformance/`.
 [workspace]
 resolver = "3"
-members = ["crates/namzu-native-core", "crates/namzu-native"]
+members = [
+    "crates/namzu-native-core",
+    "crates/namzu-native",
+    "crates/namzu-updater-core",
+    "crates/namzu-updater",
+]
 
 [workspace.package]
 version = "0.1.0"

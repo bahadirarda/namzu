@@ -6,6 +6,65 @@ import {
 	type UpdateUiBusy,
 	isUpdateUiBusy,
 } from '../shared/update-protocol.js'
+import type { HandoverResult } from './update-handover.js'
+import type { StageOutcome } from './update-stage.js'
+
+/**
+ * The first Desktop release whose installer understands `--stage`. An installer that does not know
+ * the flag takes `<installer> --stage /S` for a plain silent install, and electron-builder's own
+ * check then ends the running app and installs over it. A release the live feed may still offer
+ * from before this number is therefore never staged: it installs on quit, as it always did.
+ * Raise this to the version that ships the stage mode if the release lands above it.
+ */
+export const firstStageVersion = '0.8.39'
+
+function versionParts(version: string): number[] | undefined {
+	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version.trim())
+	return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined
+}
+
+/** Negative, zero or positive like a comparator; undefined when either is not a plain x.y.z. */
+export function compareVersions(a: string, b: string): number | undefined {
+	const left = versionParts(a)
+	const right = versionParts(b)
+	if (!left || !right) return undefined
+	for (let i = 0; i < 3; i++) {
+		const difference = (left[i] ?? 0) - (right[i] ?? 0)
+		if (difference !== 0) return difference
+	}
+	return 0
+}
+
+/**
+ * True when the downloaded installer is newer than the running app and from a release that has
+ * the stage mode. Anything unreadable answers no.
+ */
+export function installerCanStage(downloaded: string, running: string | undefined): boolean {
+	const known = compareVersions(downloaded, firstStageVersion)
+	if (known === undefined || known < 0) return false
+	if (running === undefined) return false
+	const newer = compareVersions(downloaded, running)
+	return newer !== undefined && newer > 0
+}
+
+/**
+ * Fixed words for the log about why an update step failed: the step, and a code the library or the
+ * network gave (never a message, which can hold paths).
+ */
+export function updateFailureDetail(stage: unknown, error: unknown): string {
+	const parts: string[] = []
+	if (typeof stage === 'string' && /^[a-z-]{2,24}$/.test(stage)) parts.push(`step ${stage}`)
+	if (error && typeof error === 'object') {
+		const { code, statusCode } = error as { code?: unknown; statusCode?: unknown }
+		if (typeof code === 'string' && /^E[A-Z0-9_]{2,60}$/.test(code)) parts.push(`code ${code}`)
+		if (typeof statusCode === 'number' && statusCode >= 100 && statusCode <= 599)
+			parts.push(`http ${statusCode}`)
+		const message = error instanceof Error ? error.message : ''
+		const net = /net::(ERR_[A-Z0-9_]{2,60})/.exec(message)
+		if (net) parts.push(`net ${net[1]}`)
+	}
+	return parts.join(', ')
+}
 
 /**
  * True when the feed answered that it holds no Desktop release yet (no `latest.yml` at the
@@ -46,6 +105,8 @@ const OWN_REPOSITORIES = ['bahadirarda/namzu', 'cogitave/namzu']
 export const firstCheckDelayMs = 30_000
 export const checkIntervalMs = 4 * 60 * 60_000
 export const idleRetryMs = 3_000
+/** The installer takes over within this long of the hand-over, or the app starts itself again. */
+export const handoverGuardMs = 10_000
 
 /**
  * A feed named in the environment (development and the clean-machine test). An installed build
@@ -101,7 +162,7 @@ export function uiBlockers(reports: Iterable<UpdateUiBusy>): UpdateBlocker[] {
 
 /** Shown when the installer ran after the app quit and the old version is still the one running. */
 export const installerLeftOldFiles =
-	'The installer could not replace the old files. Close other Namzu windows and retry.'
+	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Close other Namzu windows and try again.'
 
 export interface UpdateControllerOptions {
 	/** Read lazily: electron-updater is touched only when updates are enabled. */
@@ -124,10 +185,26 @@ export interface UpdateControllerOptions {
 	 */
 	beforeHandover?: (version: string) => Promise<void>
 	/**
+	 * Unpacks the downloaded installer beside the installed copy while the app keeps working (see
+	 * update-stage.ts). Absent where the installer has no stage mode; the restart then installs in
+	 * the usual way.
+	 */
+	stage?: (downloadedFile: string) => Promise<StageOutcome>
+	/**
+	 * Hands the swap of the staged copy to namzu-updater (update-handover.ts). Only asked while a
+	 * staged copy is waiting. 'started' means the helper holds the update lock and will wait for this
+	 * app to exit; anything else leaves the installer to do the whole job.
+	 */
+	swap?: (version: string) => Promise<HandoverResult>
+	/** Quits the app after a hand-over to the helper. */
+	quit?: () => void
+	/** Read lazily so a test can move the guard; the real value is `handoverGuardMs`. */
+	handoverGuardMs?: number
+	/**
 	 * The last hand-over that did not end in the new version: the installer ran after the app
 	 * quit and the old version is still the one running. The update is offered again.
 	 */
-	failedAttempt?: { to: string }
+	failedAttempt?: { to: string; message?: string }
 	broadcast: (state: UpdateState) => void
 	/** Read each time an update is found; absent means download on its own. */
 	autoDownload?: () => boolean
@@ -155,19 +232,48 @@ export class UpdateController {
 	/** A restart found the downloaded update unusable by this process; Restart fetches it again first. */
 	private needsFetch = false
 	private fetching = false
+	/** The installer this process downloaded, and whether its unpacked copy is waiting beside the install. */
+	private downloadedFile?: string
+	private staged = false
+	private staging = false
+	/** namzu-updater is running for the staged copy; the library's install on quit is off. */
+	private helperStarted = false
+	private handoverTimer?: ReturnType<typeof setTimeout>
+	/** Windows is ending the session: nothing may start an installer then. */
+	private sessionEnding = false
+	private quitPrepared = false
 
 	constructor(private readonly options: UpdateControllerOptions) {
 		this.current = { status: options.enabled ? 'idle' : 'disabled' }
 		const failed = options.enabled ? options.failedAttempt : undefined
 		if (failed) {
 			this.needsFetch = true
-			this.current = { status: 'ready', version: failed.to, error: installerLeftOldFiles }
+			// The helper says why in its own line when it left one.
+			this.current = {
+				status: 'ready',
+				version: failed.to,
+				error: failed.message ?? installerLeftOldFiles,
+			}
 			options.record('update_failed', { stage: 'install-after-quit' })
 		}
 	}
 
 	get state(): UpdateState {
 		return this.current
+	}
+
+	/**
+	 * True while this process downloads an update, unpacks it beside the install, or holds one that
+	 * is waiting there. The leftover sweep stays away then: it removes `<folder>.staging` (an
+	 * unpacking it cannot tell from a cut-short one) and `<folder>.update-<version>` of a version
+	 * that is not newer than the running one.
+	 */
+	holdsUpdateFiles(): boolean {
+		return (
+			this.staging ||
+			this.current.status === 'downloading' ||
+			(this.current.status === 'ready' && this.downloadedFile !== undefined)
+		)
 	}
 
 	/** What Settings shows beside the state. */
@@ -212,7 +318,7 @@ export class UpdateController {
 		const { feed } = this.options
 		const updater = this.options.updater()
 		updater.autoDownload = this.autoDownload
-		updater.autoInstallOnAppQuit = false
+		updater.autoInstallOnAppQuit = this.quitInstallArmed()
 		updater.allowDowngrade = false
 		if (feed) {
 			// Needed for an unpackaged run; a packaged one ignores it.
@@ -249,9 +355,23 @@ export class UpdateController {
 				bytesPerSecond: Math.max(0, clampNumber(progress.bytesPerSecond)),
 			})
 		}) as never)
-		updater.on('update-downloaded', ((info: { version?: string }) => {
+		updater.on('update-downloaded', ((info: { version?: string; downloadedFile?: string }) => {
 			if (this.current.status === 'installing') return
-			this.set({ status: 'ready', version: info.version ?? 'new' })
+			const version = info.version ?? 'new'
+			this.downloadedFile = info.downloadedFile
+			this.staged = false
+			this.set({ status: 'ready', version, staged: false })
+			// The library adds its quit handler right after this event, and only when the flag is
+			// on at that moment. Staging has not finished yet, so the flag would be off and the
+			// handler never added: "Later" would never install. The handler reads the flag again
+			// at quit time, so it is switched on for this instant and put back at once.
+			try {
+				updater.autoInstallOnAppQuit = true
+			} catch {
+				// The flag is only a hint to the library.
+			}
+			void Promise.resolve().then(() => this.syncQuitInstall())
+			void this.stageDownloaded(version)
 		}) as never)
 		updater.on('error', ((error: unknown) => this.failed(error)) as never)
 		this.firstCheck = setTimeout(() => void this.check(), firstCheckDelayMs)
@@ -324,7 +444,7 @@ export class UpdateController {
 			await updater.checkForUpdates()
 			await updater.downloadUpdate()
 			this.needsFetch = false
-			this.set({ status: 'ready', version })
+			this.set({ status: 'ready', version, staged: this.staged })
 			return true
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'download', error })
@@ -345,6 +465,7 @@ export class UpdateController {
 	}
 
 	dispose(): void {
+		clearTimeout(this.handoverTimer)
 		clearTimeout(this.firstCheck)
 		clearInterval(this.interval)
 		this.clearIdleTimer()
@@ -377,6 +498,122 @@ export class UpdateController {
 		this.idleTimer = undefined
 	}
 
+	/**
+	 * Quietly unpacks the downloaded update beside the installed copy. The restart then only
+	 * renames it into place. A failure changes nothing for the person: the restart installs in the
+	 * usual way, with its own window.
+	 */
+	private async stageDownloaded(version: string): Promise<void> {
+		const file = this.downloadedFile
+		if (!this.options.stage || !file || this.staging) return
+		// An installer that cannot stage would install over the running app: never start it here.
+		if (!installerCanStage(version, this.options.currentVersion)) {
+			this.options.record('update_staged', {
+				detail: `not staged ${version}: the installer of that release has no stage mode`,
+			})
+			return
+		}
+		this.staging = true
+		let outcome: StageOutcome
+		try {
+			outcome = await this.options.stage(file)
+		} catch (error) {
+			outcome = { ok: false, reason: 'spawn' }
+			this.options.record('update_failed', { stage: 'stage', error })
+		} finally {
+			this.staging = false
+		}
+		if (!outcome.ok && outcome.reason !== 'spawn')
+			this.options.record('update_failed', {
+				stage: 'stage',
+				error: new Error(
+					`staging ended with ${outcome.reason}${outcome.code == null ? '' : ` ${outcome.code}`}`,
+				),
+			})
+		const state = this.current
+		if (state.status !== 'ready' || state.version !== version || this.downloadedFile !== file)
+			return
+		this.staged = outcome.ok
+		// The line the update smoke waits for: the copy is waiting beside the install (or is not).
+		this.options.record('update_staged', {
+			detail: `${outcome.ok ? 'staged' : 'not staged'} ${version}`,
+		})
+		this.set({ ...state, staged: outcome.ok })
+	}
+
+	/** Install on quit is armed only while a staged update is ready and nothing else owns the updater. */
+	private quitInstallArmed(): boolean {
+		const state = this.current
+		return (
+			!this.sessionEnding &&
+			!this.helperStarted &&
+			!this.installing &&
+			state.status === 'ready' &&
+			state.staged === true &&
+			!state.error
+		)
+	}
+
+	/**
+	 * Runs on a normal quit, after our own shutdown and before the app exits: when the library is
+	 * about to install the staged update silently, the same preparation as for Restart now runs
+	 * (the attempt marker, a copy of the small state files, helpers ended).
+	 */
+	async beforeQuit(): Promise<void> {
+		if (!this.quitInstallArmed() || this.quitPrepared) return
+		const state = this.current
+		if (state.status !== 'ready') return
+		this.quitPrepared = true
+		try {
+			await this.options.beforeHandover?.(state.version)
+		} catch (error) {
+			this.options.record('update_failed', { stage: 'handover', error })
+		}
+		// A helper that took the staged copy replaces the installer that would run on quit.
+		await this.swapStaged(state.version)
+	}
+
+	/**
+	 * Starts namzu-updater for the staged copy. When it says it is running, the library's own
+	 * install on quit is switched off so the two never both run. Never throws.
+	 */
+	private async swapStaged(version: string): Promise<HandoverResult> {
+		if (!this.staged || !this.options.swap) return 'missing'
+		let result: HandoverResult
+		try {
+			result = await this.options.swap(version)
+		} catch (error) {
+			this.options.record('update_failed', { stage: 'handover', error })
+			return 'failed'
+		}
+		// A helper from an earlier attempt still runs: the library's install on quit must not
+		// start a second swap beside it either.
+		if (result === 'started' || result === 'busy') {
+			this.helperStarted = true
+			try {
+				this.options.updater().autoInstallOnAppQuit = false
+			} catch {
+				// The updater is only touched when it exists.
+			}
+		}
+		return result
+	}
+
+	/** Windows is ending the session: never start an installer while it shuts down. */
+	sessionEnd(): void {
+		this.sessionEnding = true
+		this.syncQuitInstall()
+	}
+
+	private syncQuitInstall(): void {
+		if (!this.started) return
+		try {
+			this.options.updater().autoInstallOnAppQuit = this.quitInstallArmed()
+		} catch {
+			// The updater is only touched when it exists.
+		}
+	}
+
 	private async perform(version: string): Promise<UpdateInstallResult> {
 		if (this.installing) return { ok: true }
 		this.installing = true
@@ -401,17 +638,55 @@ export class UpdateController {
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'handover', error })
 		}
+		const handed = await this.swapStaged(version)
+		if (handed === 'busy') {
+			// An earlier helper is still swapping or waiting: nothing else may run beside it.
+			this.installing = false
+			this.set({
+				status: 'ready',
+				version,
+				staged: this.staged,
+				error: 'Another update is still finishing. Try again in a moment.',
+			})
+			return { ok: false, error: 'Another update is still finishing.' }
+		}
+		if (handed === 'started') {
+			// The helper supervises from here: it waits for this app to exit, ends what is left of
+			// it after a grace period, swaps and starts the new copy. No hand-over guard applies.
+			;(this.options.quit ?? (() => undefined))()
+			return { ok: true }
+		}
 		try {
-			this.options.updater().quitAndInstall(true, true)
+			// Not silent: the installer shows its small window while it swaps the copy in, and
+			// force-run opens the new version when it is done.
+			this.options.updater().quitAndInstall(false, true)
 		} catch (error) {
 			this.installerFailed(error)
 			return { ok: false, error: 'The installer could not start.' }
 		}
+		this.armHandoverGuard()
 		return { ok: true }
+	}
+
+	/**
+	 * The installer waits for this app to exit. If the app is still here after the guard, the
+	 * hand-over did not happen; the installer would sit waiting for us, so the app starts again
+	 * and tells the person (the attempt marker makes the next start show the notice).
+	 */
+	private armHandoverGuard(): void {
+		clearTimeout(this.handoverTimer)
+		this.handoverTimer = setTimeout(() => {
+			this.handoverTimer = undefined
+			if (!this.installing) return
+			this.installerFailed(new Error('the app was still running after the hand-over'))
+		}, this.options.handoverGuardMs ?? handoverGuardMs)
+		this.handoverTimer.unref?.()
 	}
 
 	/** After our shutdown the runtime is gone, so a refused installer means starting again. */
 	private installerFailed(error: unknown): void {
+		clearTimeout(this.handoverTimer)
+		this.handoverTimer = undefined
 		this.installing = false
 		this.options.record('update_failed', { stage: 'install', error })
 		this.options.relaunch()
@@ -444,8 +719,12 @@ export class UpdateController {
 		this.set({ status: 'error', message: 'Update check failed.' })
 	}
 
-	private set(state: UpdateState): void {
+	private set(next: UpdateState): void {
+		// Every ready state says whether the copy is staged, whoever built it.
+		const state: UpdateState =
+			next.status === 'ready' && next.staged === undefined ? { ...next, staged: this.staged } : next
 		this.current = state
+		this.syncQuitInstall()
 		this.options.broadcast(state)
 	}
 }
