@@ -288,6 +288,14 @@ the plugin data folder and the project folder, so a script the hook starts finds
 them under the names it was written for. A Namzu plugin's environment is not
 widened.
 
+## Extensions
+
+A folder `extensions/` of signed `.nzx` packages is a Namzu addition: the reader here ignores
+it (it is not part of the shared shape), and Namzu's installer reads it (at most four
+packages, each checked like `namzu extension add`; see
+[Extensions](../cli/extensions.md#plugins-and-extensions-together)). There is no manifest
+field for it; the conventional folder is the only way.
+
 ## Servers
 
 The root servers file is read in both forms, `{ "mcpServers": { name: spec } }`

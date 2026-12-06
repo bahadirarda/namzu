@@ -11,8 +11,13 @@ generated: { by: process:agent, at: 2026-11-18T00:00:00Z }
 # Extensions
 
 An extension is a **separate program** that Namzu runs for you and supervises. It is
-not a plugin: a plugin is JavaScript loaded into the Namzu process, an extension is a
-signed package, its own process, with a manifest that says what it asks for and why.
+not the same thing as a plugin: a plugin is JavaScript and markdown loaded into the Namzu
+process, an extension is a signed package, its own process, with a manifest that says what
+it asks for and why. They differ in trust, so they keep two consent paths, but a person
+manages them in one place and a plugin can carry an extension (see
+[Plugins and extensions together](#plugins-and-extensions-together)). "Extensions" is also
+the name of the developer platform: you build an extension with a manifest, without
+changing Namzu.
 Namzu ships only the platform that adds, checks, runs and stops extensions. No
 extension is inside Namzu's packages or installer; a person adds one from a
 `.nzx` file with `namzu extension add <file>` or from Desktop (**Add from file**).
@@ -23,6 +28,33 @@ manifest declares. An extension may draw its own pages inside Namzu, may use a l
 its own service or none, and may start when you sign in. The manifest format is in
 [Extension manifest](extension-manifest.md); the Desktop page is in
 [Extensions in Desktop](desktop-extensions.md).
+
+## Plugins and extensions together
+
+- **One place to manage.** In Desktop, Plugins lists plugins, skills, connectors and
+  extensions together; the **Extensions** chip shows the extensions and the plugins that
+  carry one, and each row says what kind it is. An extension still opens its own screen,
+  with its notice, licence, what it collects, its pages and settings, so the permission
+  story stays explicit.
+- **The plugin is the package, the extension one thing it carries.** A plugin may hold
+  signed `.nzx` packages in an `extensions/` folder at its root, at most four. Each goes
+  through the same checks as `namzu extension add` (the signature against the keys this
+  build trusts, the Namzu range, the platform), so a plugin can never make Namzu trust a
+  new key. An extension that fails them is left out and the plugin installs without it.
+- **Consent stays separate.** The plugin's install preview lists the extension and what it
+  asks for. Accepting the install only **adds** the extension, off and unacknowledged;
+  turning it on shows its notice as for any other extension. Turning the plugin on or off
+  never turns the extension on or off.
+- **Where it came from.** An extension records every place it was added from
+  (`origins`: a file, or a plugin). `namzu extension list` marks one a plugin carries. The
+  same extension from two places is one extension: the same package adds an origin, a newer
+  version updates it through the usual staged logic, an older one is kept out (the added
+  one stays), and the same version with other contents is refused for that extension.
+- **Removing.** `namzu plugin uninstall <id>` removes an extension the plugin carried only
+  when no file and no other plugin still added it; what it collected is kept unless
+  `--delete-data` is given. A locked extension stays and is unlocked on its own screen.
+  Removing the extension from its own screen is always allowed; the plugin that carried it
+  then shows "Needs setup".
 
 ## What you are told, and when
 
