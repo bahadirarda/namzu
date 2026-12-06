@@ -70,6 +70,7 @@ import {
 import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
+import { activeProductName } from '../integrations/brand/active.js'
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
 import { canSelectModel } from '../integrations/providers/access.js'
@@ -1505,7 +1506,7 @@ export function createCliAcpRuntime(
 					// What a background command did between prompts rides with the next prompt, as a monitor's events do.
 					jobExitsInInbox: true,
 					...(palEnvironment ? { palEnvironment } : {}),
-					...(runtimeOptions.announce ? { hostName: 'Namzu Desktop' } : {}),
+					...(runtimeOptions.announce ? { hostName: `${activeProductName()} Desktop` } : {}),
 					// The desktop shows what a turn writes in its Browser and Files panes; the model is told so.
 					...(runtimeOptions.announce && !palEnvironment ? { desktop: true } : {}),
 					// The agent may ask the person a question, and the app draws it as a card. Only the

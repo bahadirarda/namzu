@@ -129,6 +129,10 @@ function LinkRow({
 
 /** The sentence under the state word, from the facts only. */
 function statusLine(row: ExtensionRow): string {
+	if (row.kind === 'brand')
+		return row.brand?.problem
+			? `It is not used: ${row.brand.problem}`
+			: 'Changes the name, colours and pictures of the app at the next start. It runs nothing and collects nothing. Remove it and the app is Namzu again.'
 	if (row.updateWaiting && row.state !== 'failed')
 		return `An update asks for more. Review it. ${plainReasons(row.updateWaiting.reasons).join(' ')}`.trim()
 	switch (row.state) {

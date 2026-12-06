@@ -23,6 +23,6 @@ export function testProfileName(input: {
 }
 
 /** `Namzu`, or `Namzu (test: <folder>)` on a test profile. */
-export function productTitle(profile: string | undefined): string {
-	return profile === undefined ? 'Namzu' : `Namzu (test: ${profile})`
+export function productTitle(profile: string | undefined, name = 'Namzu'): string {
+	return profile === undefined ? name : `${name} (test: ${profile})`
 }

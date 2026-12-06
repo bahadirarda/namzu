@@ -1,4 +1,5 @@
 import type { WindowAppearance } from '../shared/protocol.js'
+import { brandName, brandWords } from './brand.js'
 
 /** The address of the Reload link. Main honours it only while the card is on screen. */
 export const RECOVERY_RELOAD_URL = 'namzu-recovery://reload'
@@ -64,6 +65,15 @@ export interface RecoveryCardText {
 }
 
 export function recoveryCardText(cause: RecoveryCause, platform: string): RecoveryCardText {
+	const text = unbranded(cause, platform)
+	return {
+		title: brandWords(text.title),
+		message: brandWords(text.message),
+		details: text.details.map(brandWords),
+	}
+}
+
+function unbranded(cause: RecoveryCause, platform: string): RecoveryCardText {
 	const keys = platform === 'darwin' ? 'Cmd+Shift+L' : 'Ctrl+Shift+L'
 	const logs = `Press ${keys} to open the diagnostic logs, which show what Namzu recorded.`
 	if (cause.kind === 'load-failed')
@@ -119,7 +129,7 @@ export function recoveryCardPage(
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="color-scheme" content="${options.appearance}">
-<title>Namzu</title>
+<title>${escapeHtml(brandName())}</title>
 <style>
 html,body{margin:0;height:100%;background:${colors.bg};color:${colors.text};font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .drag{position:fixed;top:0;left:0;right:0;height:36px;-webkit-app-region:drag}

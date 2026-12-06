@@ -2,7 +2,7 @@ import type {
 	MarketplaceAvailableView,
 	MarketplacePluginView,
 } from '../shared/customize-protocol.js'
-import type { ExtensionRow } from '../shared/extensions-view.js'
+import { type ExtensionRow, brandLine } from '../shared/extensions-view.js'
 import type { ComposerPlugin } from './composer-plugins.js'
 import type { ConnectorRowModel, SkillRowModel } from './customize-model.js'
 import { foldedIncludes } from './text-fold.js'
@@ -82,7 +82,13 @@ export interface PluginRow {
 	note?: string
 	/** The last update check in words: "Up to date", "Version 1.2.0 is available". */
 	status?: string
+	/** A brand pack is an extension that only names and colours the app; its tag says so. */
+	brand?: true
 }
+
+/** The word of a row's kind tag: a brand pack says so, the rest as {@link KIND_LABEL}. */
+export const kindWord = (row: Pick<PluginRow, 'kind' | 'brand'>): string =>
+	row.brand ? 'Brand pack' : KIND_LABEL[row.kind]
 
 /** What a plugin's subtitle says it ships, in the order skills then connectors, joined the way a person says it. */
 const SHIP_WORDS: Record<PluginShip, string> = {
@@ -102,7 +108,7 @@ export function shipsSubtitle(row: PluginRow, withKind = true): string {
 	if (!withKind && row.kind !== 'plugin') return row.origin
 	if (row.kind === 'skill') return `Skill · ${row.origin}`
 	if (row.kind === 'connector') return `Connector · ${row.origin}`
-	if (row.kind === 'extension') return `Extension · ${row.origin}`
+	if (row.kind === 'extension') return `${kindWord(row)} · ${row.origin}`
 	const ships = joinWords(
 		(['connectors', 'skills', 'extensions'] as const)
 			.filter((id) => row.ships.includes(id))
@@ -314,9 +320,13 @@ export function toRows(source: RowSources): PluginRow[] {
 			...(state.note ? { note: state.note } : {}),
 			ships: [],
 			author: extension.publisher,
-			origin: extension.publisher,
+			origin:
+				extension.kind === 'brand' && extension.brand
+					? brandLine(extension.brand)
+					: extension.publisher,
 			enabled: extension.enabled,
 			included: [],
+			...(extension.kind === 'brand' ? { brand: true as const } : {}),
 		})
 	}
 	return rows
