@@ -138,3 +138,21 @@ describe('opening a URL in a pane without tab creation', () => {
 		},
 	)
 })
+
+describe('a pane that cannot open tabs but already has one', () => {
+	it('uses the existing tab for a plain navigate instead of refusing', async () => {
+		vi.useFakeTimers()
+		const { host, first, newPage } = hostWith('about:blank')
+		try {
+			// Nothing selected yet: the first call lists the pane's tabs, then navigates the one it has.
+			await host.observe({ action: 'tabs', op: 'list' })
+			const opened = host.observe({ action: 'navigate', url: targetUrl })
+			const [result] = await Promise.all([opened, vi.runAllTimersAsync()])
+			expect(result.page?.url).toBe(targetUrl)
+			expect(newPage).not.toHaveBeenCalled()
+			expect(first.goto).toHaveBeenCalledWith(targetUrl, { waitUntil: 'domcontentloaded' })
+		} finally {
+			await host.dispose()
+		}
+	})
+})
