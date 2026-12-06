@@ -52,6 +52,7 @@ import {
 	readPickFolderOptions,
 	readSaveProjectInput,
 } from '../shared/project-folders-protocol.js'
+import { readProjectId } from '../shared/project-usage-protocol.js'
 import type {
 	AttachmentInput,
 	DesktopBoot,
@@ -169,6 +170,7 @@ import { IdleStopper } from './pal-computer-idle.js'
 import { PalComputerSetupService } from './pal-computer-setup.js'
 import { PalStreamProxy } from './pal-stream-proxy.js'
 import { PendingQueue } from './pending-entries.js'
+import { ProjectAccess } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
 import { ProjectFolderStore, checkFolders } from './project-folders.js'
@@ -176,9 +178,11 @@ import { readProjectInstructions, saveProjectInstructions } from './project-inst
 import { writeProjectInstructions } from './project-instructions.js'
 import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
+import { ProjectPauseStore } from './project-pause.js'
 import { ProjectPins } from './project-pins.js'
 import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
 import { ProjectSettingsStore } from './project-settings-store.js'
+import { ProjectUsageStore } from './project-usage.js'
 import { ProjectWatch } from './project-watch.js'
 import {
 	QUICK_ENTRY_CANCEL,
@@ -1017,6 +1021,33 @@ const projectFolderStore = new ProjectFolderStore(
 const projectRenameJournal = new ProjectRenameJournal(
 	join(app.getPath('userData'), 'project-rename-pending.json'),
 )
+// Project settings, Environment / Usage / Advanced: what each project may do, used and whether it is paused.
+const projectUsage = new ProjectUsageStore(join(app.getPath('userData'), 'project-usage.json'), {
+	onError: (error, operation) =>
+		diagnostics.record('ipc_failed', { operation: `projectUsage.${operation}`, error }),
+})
+const projectAccess = new ProjectAccess(join(app.getPath('userData'), 'project-access.json'), {
+	// One list of extra folders: the Edit project dialog's store, shown here too.
+	folders: {
+		list: (id) => {
+			const root = operator.projectRoot(id)
+			return root ? projectFolderStore.extra(root) : []
+		},
+		set: (id, folders) => {
+			const root = operator.projectRoot(id)
+			if (!root) return
+			const before = projectFolderStore.view(root)
+			projectFolderStore.set(root, orderedFolders({ ...before, extra: folders }))
+		},
+	},
+	onError: (error, operation) =>
+		diagnostics.record('ipc_failed', { operation: `projectAccess.${operation}`, error }),
+})
+const projectPause = new ProjectPauseStore(
+	join(app.getPath('userData'), 'project-paused.json'),
+	(error, operation) =>
+		diagnostics.record('ipc_failed', { operation: `projectPause.${operation}`, error }),
+)
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -1103,6 +1134,15 @@ const operator = new Operator(
 	folderTrustGuard,
 	// A host that drops under an open conversation is reopened once, without a click.
 	{
+		environment: {
+			paused: (id) => projectPause.isPaused(id),
+			computerAllowed: (id) => projectAccess.computerAllowed(id),
+			directories: (id) => projectAccess.directoriesFor(id),
+			engineStarted: (id) => projectAccess.engineStarted(id),
+			turnTokens: (projectId, conversationId, tokens) => {
+				projectUsage.record(projectId, conversationId, tokens)
+			},
+		},
 		autoReconnect: true,
 		newConversationModel: (projectId) => {
 			// The project's own main model first (new conversations only), then the app-wide choice.
@@ -1862,6 +1902,11 @@ function register(): void {
 		'removeProject',
 		'archiveProjectChats',
 		'setProjectPinned',
+		'setProjectComputer',
+		'addProjectFolder',
+		'removeProjectFolder',
+		'pauseProject',
+		'resumeProject',
 		'renameProject',
 		'saveProject',
 		'locateProject',
@@ -2308,6 +2353,54 @@ function register(): void {
 		if (typeof text !== 'string' || typeof revision !== 'string')
 			throw new ExpectedHostAnswer('The instructions are not text.')
 		return saveProjectInstructions(projectFolder(id), text, revision)
+	})
+	// Project settings, Environment / Usage / Advanced.
+	handle('projectUsage', (id: unknown) =>
+		projectUsage.view(readProjectId(id), operator.usageConversations(readProjectId(id))),
+	)
+	handle('projectAccess', (id: unknown) => projectAccess.view(id))
+	handle('setProjectComputer', (id: unknown, on: unknown) => projectAccess.setComputer(id, on))
+	handleWindow('addProjectFolder', async ({ window }, id: unknown) => {
+		const projectId = readProjectId(id)
+		const projectPath = operator.projectFolderOf(projectId)
+		if (!window) return null
+		// An end-to-end run (never a packaged app) names the folder the dialog would have returned.
+		const e2eFolder = !app.isPackaged ? process.env.NAMZU_E2E_PROJECT_FOLDER_PICK : undefined
+		let picked: string | undefined = e2eFolder
+		if (picked === undefined) {
+			const answer = await dialog.showOpenDialog(window, {
+				title: 'Add a folder',
+				properties: ['openDirectory'],
+			})
+			picked = answer.canceled ? undefined : answer.filePaths[0]
+		}
+		if (!picked) return null
+		const view = projectAccess.add(projectId, picked, projectPath)
+		await operator.applyProjectFolders(projectId).catch(() => undefined)
+		return view
+	})
+	handle('removeProjectFolder', async (id: unknown, path: unknown) => {
+		const view = projectAccess.remove(id, path)
+		await operator.applyProjectFolders(id).catch(() => undefined)
+		return view
+	})
+	handle('projectPaused', (id: unknown) => ({ paused: projectPause.isPaused(readProjectId(id)) }))
+	handle('pauseProject', async (id: unknown) => {
+		const projectId = readProjectId(id)
+		projectPause.set(projectId, true)
+		try {
+			await operator.stopForPause(projectId)
+		} catch (error) {
+			projectPause.set(projectId, false)
+			throw error
+		}
+		return { paused: true }
+	})
+	handle('resumeProject', async (id: unknown) => {
+		const projectId = readProjectId(id)
+		projectPause.set(projectId, false)
+		await operator.startAfterPause(projectId)
+		return { paused: false }
 	})
 	handle('existingFolders', (paths: unknown) => existingFolders(paths))
 	handle('installedSkills', (projectId?: string) => operator.installedSkills(projectId))
@@ -4495,6 +4588,7 @@ void app
 			stopped: () => quitting,
 			open: async (path) => {
 				await operator.openProject(path)
+				await operator.stopIfPaused(path)
 				recordOnce('engine_ready')
 				removeInstallLeftoversOnce()
 			},
