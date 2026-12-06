@@ -26,7 +26,8 @@ import {
 } from './friendly-errors.js'
 import { ChevronRightIcon } from './icons.js'
 import { Message, MessageContent, MessageFooter, timeDescription, timeRoleOf } from './message.js'
-import { TurnOutputs, useTurnOutputCards } from './output-card.js'
+import type { OutputCard } from './output-card-model.js'
+import { OutputChips, TurnOutputs, useTurnOutputCards } from './output-card.js'
 import { PalMessageReceipts } from './pal-message-receipts.js'
 import type { PendingMessages } from './pending-messages.js'
 import { type PendingActions, PendingTail } from './pending-tail.js'
@@ -101,7 +102,10 @@ function Entry({
 	showTime = true,
 	footerBelow = false,
 	streaming = false,
+	chips,
 }: {
+	/** The file chips that follow this reply message's blocks, by block position. */
+	chips?: ReadonlyMap<number, readonly OutputCard[]>
 	entry: TimelineEntry
 	thread: ThreadState
 	/** The reply's action row; shown once the reply has settled. */
@@ -145,6 +149,11 @@ function Entry({
 	}
 	const message = thread.messages[entry.index]
 	const settled = replySettled(thread, entry, message)
+	const afterBlock = chips
+		? new Map(
+				[...chips].map(([block, cards]) => [block, <OutputChips key={block} cards={cards} />]),
+			)
+		: undefined
 	return message?.text.trim() || message?.attachments?.length ? (
 		<Message
 			from={message.role}
@@ -173,6 +182,7 @@ function Entry({
 					text={message.text}
 					markdown={message.role === 'assistant'}
 					settled={settled && message.role === 'assistant'}
+					afterBlock={afterBlock}
 				/>
 			)}
 			{message.role !== 'user' && message.attachments && (
@@ -882,13 +892,17 @@ const TurnGroupView = memo(function TurnGroupView({
 	const failure = described && unsentTurn ? withoutSavedClaim(described) : described
 	const retry = turn?.stopReason === 'error' && failure?.actions.includes('try-again')
 	const clock = replyClock(thread, group, live)
-	const answerText = group.segments
+	const answerMessages = group.segments
 		.flatMap((segment) => segment.answer)
-		.map((entry) => (entry.kind === 'message' ? (thread.messages[entry.index]?.text ?? '') : ''))
-		.join('\n')
-	const outputs = useTurnOutputCards(thread, group.turn, changes, answerText)
-	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them.
-	const footerBelow = !live && outputs.cards.length > 0 && clock !== undefined
+		.flatMap((entry) =>
+			entry.kind === 'message'
+				? [{ index: entry.index, text: thread.messages[entry.index]?.text ?? '' }]
+				: [],
+		)
+	const outputs = useTurnOutputCards(thread, group.turn, changes, answerMessages)
+	// Owner decision (2026-12-06): with cards under the reply, its action row comes after them. Chips sit inside the reply, so they do not move it.
+	const footerBelow =
+		!live && (outputs.cards.length > 0 || outputs.chips.loose.length > 0) && clock !== undefined
 	const clockEntry = clock?.at === 'answer' ? clock.entry : undefined
 	const reports = reportRowsBefore(thread, group, delegation?.live)
 	const clockMessage =
@@ -985,6 +999,11 @@ const TurnGroupView = memo(function TurnGroupView({
 										entry={entry}
 										thread={thread}
 										action={actions[entryKey(entry)]}
+										chips={
+											entry.kind === 'message'
+												? outputs.chips.byMessage.get(entry.index)
+												: undefined
+										}
 										showTime={clock?.at === 'answer' && clock.entry === entry}
 										footerBelow={footerBelow && clockEntry === entry}
 									/>
@@ -992,7 +1011,7 @@ const TurnGroupView = memo(function TurnGroupView({
 							))}
 						</Fragment>
 					))}
-					<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} />
+					<TurnOutputs ctx={outputs.ctx} cards={outputs.cards} loose={outputs.chips.loose} />
 					{clock?.at === 'turn' &&
 						!clockShownBelow &&
 						!failure &&

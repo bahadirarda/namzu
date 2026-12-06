@@ -1,6 +1,6 @@
-// A file the agent hands over with present_file shows as a card in the conversation: its name, its
-// kind and size, the caption the agent gave, and Show in folder / Save a copy / Open beside the
-// conversation. The file lives in a scratch folder outside the project, which is the case the tool
+// A file the agent hands over with present_file shows as a chip in the conversation, after the paragraph
+// that introduces it: a type badge, its name and size, and Show in folder / Save a copy / Open
+// through the chip's menu; pressing it opens the preview beside the conversation. The file lives in a scratch folder outside the project, which is the case the tool
 // is for. Real Electron, real CLI host, scripted model.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/ux-present-file.test.mjs
 // Pictures: PRESENT_SHOTS=<dir> (default research/present-file).
@@ -15,7 +15,7 @@ const SHOTS = pictureDir(process.env.PRESENT_SHOTS, resolve(repoRoot, "research/
 mkdirSync(SHOTS, { recursive: true });
 const shot = (w, name) => picture(w.page, { path: join(SHOTS, `${name}.png`) });
 
-test("a file handed over from a scratch folder shows as a card with its actions", { timeout: 280000 }, async () => {
+test("a file handed over from a scratch folder shows as a chip with its actions", { timeout: 280000 }, async () => {
 	let world;
 	const scratch = (name) => join(world.root, "scratch", name);
 	world = await createWorld({
@@ -25,6 +25,7 @@ test("a file handed over from a scratch folder shows as a card with its actions"
 			mkdirSync(join(w.root, "scratch"), { recursive: true });
 			writeFileSync(join(w.root, "scratch", "quarterly-report.md"), `# Quarterly report\n\n${"Revenue grew. ".repeat(200)}\n`);
 			writeFileSync(join(w.root, "scratch", "numbers.csv"), "month,total\njan,10\nfeb,12\n");
+			writeFileSync(join(w.project, "ornek-dokuman.docx"), "PK".repeat(5400));
 			writeFileSync(join(w.project, "notes.md"), "# Notes\n\nRevenue grew in every region.\n");
 		},
 		rules: [
@@ -48,6 +49,16 @@ test("a file handed over from a scratch folder shows as a card with its actions"
 					{ tool: "search_tools", args: { query: "select:present_file" } },
 					{ tool: "present_file", args: { paths: ["notes.md"] } },
 					{ text: "The notes are in your folder." },
+				],
+			},
+			{
+				match: /hand me the word file/i,
+				steps: [
+					{ tool: "search_tools", args: { query: "present_file word document" } },
+					{ tool: "present_file", args: { paths: ["ornek-dokuman.docx"] } },
+					{
+						text: "The sample document as a Word file, ornek-dokuman.docx.\n\nThe Word file is ready: `ornek-dokuman.docx`. It holds the scope and the plan.\n\nTell me if anything should change.",
+					},
 				],
 			},
 			{
@@ -77,32 +88,41 @@ test("a file handed over from a scratch folder shows as a card with its actions"
 		await send(w, "hand me the files");
 		await expect(w.page.getByText("Both files are ready for you.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
-		const cards = w.page.locator("[data-output-card]");
+		const cards = w.page.locator("[data-output-chip]");
 		await expect(cards).toHaveCount(2, { timeout: T });
 		await expect(cards.nth(0)).toContainText("quarterly-report.md");
-		await expect(cards.nth(0)).toContainText("Shared");
+		await expect(cards.nth(0)).toContainText("MD");
+		await expect(cards.nth(0)).toContainText(/\d+(\.\d)? kB/);
 		await expect(cards.nth(1)).toContainText("numbers.csv");
-		await expect(w.page.getByText("The report and the numbers behind it").first()).toBeVisible();
-		await expect(cards.nth(0).getByRole("button", { name: "Show quarterly-report.md in its folder" })).toBeVisible();
-		await expect(cards.nth(0).getByRole("button", { name: "Save a copy of quarterly-report.md" })).toBeVisible();
-		// Show in folder and Open go through the host, for the file outside the project.
+		await expect(cards.nth(1)).toContainText("CSV");
+		// No reply names them, so both chips stack after the reply's last paragraph, one a line.
+		const stack = await w.page.evaluate(() => {
+			const chips = [...document.querySelectorAll("[data-output-chip]")].map((el) => el.getBoundingClientRect());
+			const text = [...document.querySelectorAll("p")].find((el) => el.textContent === "Both files are ready for you.")?.getBoundingClientRect();
+			return { below: chips[0].top >= (text?.bottom ?? 0) - 1, lines: chips[1].top >= chips[0].bottom - 1 };
+		});
+		assert.equal(stack.below, true);
+		assert.equal(stack.lines, true);
+		assert.equal(await w.page.locator("[data-output-card]").count(), 0, "no big card");
+		// Show in folder and Open go through the host, for the file outside the project; the chip's menu holds them.
 		await cards.nth(0).hover();
-		await w.page.waitForTimeout(600);
-		await cards.nth(0).getByRole("button", { name: "Show quarterly-report.md in its folder" }).click();
-		await cards.nth(0).getByRole("button", { name: "Open quarterly-report.md with the app for this kind of file" }).click();
+		await cards.nth(0).getByRole("button", { name: "More actions for quarterly-report.md" }).click();
+		await w.page.getByRole("menuitem", { name: "Show in folder" }).click();
+		await cards.nth(0).hover();
+		await cards.nth(0).getByRole("button", { name: "More actions for quarterly-report.md" }).click();
+		await w.page.getByRole("menuitem", { name: "Open", exact: true }).click();
 		await expect.poll(() => w.app.evaluate(() => globalThis.__opened.length), { timeout: T }).toBe(2);
 		const opened = await w.app.evaluate(() => globalThis.__opened);
 		assert.deepEqual(opened.map((entry) => entry[0]).sort(), ["folder", "open"]);
 		for (const entry of opened) assert.match(entry[1], /scratch[\\/]quarterly-report\.md$/);
 		await cards.nth(0).hover();
-		// Only the picture waits for the fade of the finished turn's status row; no assertion depends on it.
 		await w.page.waitForTimeout(1500);
-		await shot(w, "cards-wide-hover");
+		await shot(w, "chips-wide-hover");
 		// A file inside the project opens beside the conversation.
 		await send(w, "hand me the notes");
 		await expect(w.page.getByText("The notes are in your folder.")).toBeVisible({ timeout: T });
 		await expect(cards).toHaveCount(3, { timeout: T });
-		await cards.nth(2).locator(".output-card-main").click();
+		await cards.nth(2).locator(".output-chip-main").click();
 		await expect(w.page.getByText("Revenue grew in every region.").first()).toBeVisible({ timeout: T });
 		// The pane slides in and the column narrows; the picture waits for both to settle.
 		await w.page.waitForTimeout(1500);
@@ -113,16 +133,34 @@ test("a file handed over from a scratch folder shows as a card with its actions"
 			return { mainRight: main?.right, bubbleRight: bubble?.right, paneLeft: pane?.left };
 		});
 		console.log("column", JSON.stringify(column));
-		await shot(w, "cards-open");
+		await shot(w, "chips-open");
+		// The reply names the file in its first paragraph: the chip follows that paragraph, and the name in
+		// the next paragraph is a link besides.
+		await send(w, "hand me the word file");
+		await expect(w.page.getByText("Tell me if anything should change.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
+		await expect(cards).toHaveCount(4, { timeout: T });
+		const word = w.page.locator('[data-output-chip$="ornek-dokuman.docx"]');
+		await expect(word).toContainText("DOCX");
+		await expect(word).toContainText("10.8 kB");
+		const order = await w.page.evaluate(() => {
+			const chip = document.querySelector('[data-output-chip$="ornek-dokuman.docx"]')?.getBoundingClientRect();
+			const paragraphs = [...document.querySelectorAll("p")].filter((el) => /Word file|Tell me if/.test(el.textContent ?? "")).map((el) => el.getBoundingClientRect());
+			return { afterFirst: chip.top >= paragraphs[0].bottom - 1, beforeSecond: chip.bottom <= paragraphs[1].top + 1 };
+		});
+		assert.deepEqual(order, { afterFirst: true, beforeSecond: true });
+		await expect(w.page.locator("p code").getByRole("button", { name: "ornek-dokuman.docx" })).toBeVisible();
+		await w.page.waitForTimeout(1500);
+		await shot(w, "chips-word-file");
 		// A folder is refused: no card, and the row says so.
 		await send(w, "hand me a folder");
 		await expect(w.page.getByText("That was a folder, so nothing was shared.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
-		await expect(cards).toHaveCount(3);
-		// Layout audit: no card is wider than the column, none overlaps the next, no page scroll.
+		await expect(cards).toHaveCount(4);
+		// Layout audit: no chip is wider than the column, none overlaps the next, no page scroll.
 		const audit = await w.page.evaluate(() => {
-			const rows = [...document.querySelectorAll("[data-output-card]")].map((el) => el.getBoundingClientRect());
-			const group = document.querySelector("[data-output-group]")?.getBoundingClientRect();
+			const rows = [...document.querySelectorAll("[data-output-chip]")].map((el) => el.getBoundingClientRect());
+			const group = document.querySelector("[data-output-chips]")?.getBoundingClientRect();
 			const overlap = rows.some((a, i) => rows.some((b, j) => j > i && a.bottom > b.top + 1 && a.top < b.bottom - 1));
 			const overflow = rows.some((r) => group && (r.left < group.left - 1 || r.right > group.right + 1));
 			return { overlap, overflow, pageScroll: document.documentElement.scrollWidth > window.innerWidth, groupWidth: group?.width };
@@ -136,15 +174,14 @@ test("a file handed over from a scratch folder shows as a card with its actions"
 		await expect(cards.first()).toBeVisible();
 		const narrow = await w.page.evaluate(() => ({
 			pageScroll: document.documentElement.scrollWidth > window.innerWidth,
-			cardOver: [...document.querySelectorAll("[data-output-card]")].some((el) => el.getBoundingClientRect().right > window.innerWidth + 1),
+			cardOver: [...document.querySelectorAll("[data-output-chip]")].some((el) => el.getBoundingClientRect().right > window.innerWidth + 1),
 		}));
 		assert.equal(narrow.pageScroll, false);
 		assert.equal(narrow.cardOver, false);
 		await cards.first().scrollIntoViewIfNeeded();
 		await cards.first().hover();
-		// The state word fades out as the actions fade in; the picture waits for the steady state.
 		await w.page.waitForTimeout(600);
-		await shot(w, "cards-narrow");
+		await shot(w, "chips-narrow");
 		assert.deepEqual(world.faults ?? [], [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {
