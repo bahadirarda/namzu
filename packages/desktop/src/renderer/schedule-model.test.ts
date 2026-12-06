@@ -5,7 +5,10 @@ import type {
 } from '../shared/schedule-protocol.js'
 import {
 	SCHEDULE_TEMPLATES,
+	SERVICE_SWITCH_LABEL,
 	controlsFor,
+	createProblem,
+	cronFor,
 	detailRows,
 	extraChips,
 	friendlySchedule,
@@ -19,6 +22,7 @@ import {
 	runStatus,
 	scheduleLine,
 	serviceLine,
+	slugName,
 	statusChip,
 	tidyPath,
 } from './schedule-model.js'
@@ -172,23 +176,77 @@ describe('lines', () => {
 		).toBe('Last run skipped just now, gate was silent')
 	})
 
-	it('explains tray scheduling and when the service is useful', () => {
-		expect(serviceLine(undefined)).toBeUndefined()
-		expect(serviceLine({ v: 1, status: 'running', installed: true })).toMatchObject({
+	it('says nothing about background runs unless a task would run on its own', () => {
+		const active = [job()]
+		const paused = [job({ state: 'paused', pausedBy: 'operator' })]
+		for (const status of ['running', 'installed', 'not-installed'] as const)
+			expect(
+				serviceLine({ v: 1, status, installed: status !== 'not-installed' }, []),
+			).toBeUndefined()
+		expect(serviceLine({ v: 1, status: 'installed', installed: true }, paused)).toBeUndefined()
+		expect(serviceLine(undefined, active)).toBeUndefined()
+	})
+
+	it('offers one action: turn on when it is off, repair when it is set up but not starting', () => {
+		const active = [job()]
+		expect(serviceLine({ v: 1, status: 'running', installed: true }, active)).toEqual({
 			tone: 'good',
-			text: expect.stringContaining('with Namzu open or closed'),
-			on: true,
+			text: 'Tasks also run while Namzu is closed.',
+			canTurnOff: true,
 		})
-		expect(serviceLine({ v: 1, status: 'installed', installed: true })).toMatchObject({
+		const bad = serviceLine(
+			{
+				v: 1,
+				status: 'installed',
+				installed: true,
+				reason: 'Windows refused to start it (access denied)',
+			},
+			active,
+		)
+		expect(bad).toMatchObject({
 			tone: 'warn',
-			text: expect.stringContaining('including in the tray'),
-			on: true,
+			action: { kind: 'repair', label: 'Repair' },
+			canTurnOff: true,
 		})
-		expect(serviceLine({ v: 1, status: 'not-installed', installed: false })).toEqual({
+		expect(bad?.text).toBe(
+			'Running when Namzu is closed is set up but not starting: Windows refused to start it (access denied). Tasks still run while Namzu is open.',
+		)
+		expect(serviceLine({ v: 1, status: 'not-installed', installed: false }, active)).toEqual({
 			tone: 'plain',
-			text: 'Tasks run while Namzu is open, including in the tray. Turn the switch on to also run them when Namzu is closed.',
-			on: false,
+			text: 'Tasks run while Namzu is open, including in the tray, and not when it is closed.',
+			action: { kind: 'turn-on', label: SERVICE_SWITCH_LABEL },
+			canTurnOff: false,
 		})
+	})
+})
+
+describe('the manual form', () => {
+	it('writes a task name the engine accepts', () => {
+		expect(slugName('Morning briefing')).toBe('morning-briefing')
+		expect(slugName('  Günlük  özet! ')).toBe('gunluk-ozet')
+		expect(slugName('---')).toBe('')
+		expect(slugName('a'.repeat(80)).length).toBe(64)
+	})
+
+	it('turns frequency, time and day into the schedule the engine reads', () => {
+		const base = { time: '08:30', weekday: 5, custom: '' }
+		expect(cronFor({ ...base, frequency: 'hourly' })).toBe('0 * * * *')
+		expect(cronFor({ ...base, frequency: 'daily' })).toBe('30 8 * * *')
+		expect(cronFor({ ...base, frequency: 'weekdays' })).toBe('30 8 * * 1-5')
+		expect(cronFor({ ...base, frequency: 'weekly' })).toBe('30 8 * * 5')
+		expect(cronFor({ ...base, frequency: 'monthly' })).toBe('30 8 1 * *')
+		expect(cronFor({ ...base, time: '', frequency: 'daily' })).toBeUndefined()
+		expect(cronFor({ ...base, custom: ' 0 9 * * 1 ', frequency: 'custom' })).toBe('0 9 * * 1')
+		expect(cronFor({ ...base, frequency: 'custom' })).toBeUndefined()
+	})
+
+	it('says what is missing, one thing at a time', () => {
+		const full = { name: 'Brief', prompt: 'Do it', folder: '/work', when: '0 8 * * *' }
+		expect(createProblem(full)).toBeUndefined()
+		expect(createProblem({ ...full, name: '!!' })).toBe('Give the task a name.')
+		expect(createProblem({ ...full, prompt: ' ' })).toBe('Write what the task should do.')
+		expect(createProblem({ ...full, when: undefined })).toBe('Choose when it runs.')
+		expect(createProblem({ ...full, folder: '' })).toBe('Choose a folder for the task to work in.')
 	})
 })
 

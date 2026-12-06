@@ -139,6 +139,8 @@ export interface ScheduleServiceAnswer {
 	name?: string
 	/** The last time the daemon wrote its heartbeat, when it has. */
 	heartbeatAt?: string
+	/** Why an installed service is not running, in plain words, when the system says. */
+	reason?: string
 }
 
 export const SCHEDULE_METHODS = {
@@ -508,6 +510,7 @@ export function readScheduleService(value: unknown): ScheduleServiceAnswer | und
 	const platform = text(r.platform, 40)
 	const name = text(r.name, 100)
 	const heartbeatAt = isoTime(r.heartbeatAt)
+	const reason = text(r.reason, 200)
 	return {
 		v: 1,
 		status: r.status as ScheduleServiceStatus,
@@ -515,6 +518,7 @@ export function readScheduleService(value: unknown): ScheduleServiceAnswer | und
 		...(platform ? { platform } : {}),
 		...(name ? { name } : {}),
 		...(heartbeatAt ? { heartbeatAt } : {}),
+		...(reason ? { reason } : {}),
 	}
 }
 
@@ -532,6 +536,72 @@ export const SCHEDULE_ACTION_METHODS = {
 
 /** The switch that installs or removes the optional schedule service. */
 export const SCHEDULE_SERVICE_SET_METHOD = 'namzu/schedule/service/set'
+
+/** The "Set up manually" form: one task, built by the engine's own rules and left waiting for confirmation. */
+export const SCHEDULE_CREATE_METHOD = 'namzu/schedule/create'
+
+export const SCHEDULE_CREATE_ACCESS = ['read-only', 'edit-in-folder'] as const
+export type ScheduleCreateAccess = (typeof SCHEDULE_CREATE_ACCESS)[number]
+
+export interface ScheduleCreateRequest {
+	/** The task's name as the engine writes it: lowercase letters, digits and dashes. */
+	name: string
+	prompt: string
+	/** A cron line or a phrase the engine's schedule parser reads. */
+	when: string
+	/** An absolute folder the task works in. */
+	folder: string
+	access: ScheduleCreateAccess
+}
+
+/** True for a request the engine will take; the app checks before it sends anything. */
+export function isScheduleCreateRequest(value: unknown): value is ScheduleCreateRequest {
+	const r = record(value)
+	if (
+		!r ||
+		Object.keys(r).some((key) => !['name', 'prompt', 'when', 'folder', 'access'].includes(key))
+	)
+		return false
+	return (
+		typeof r.name === 'string' &&
+		r.name.length > 0 &&
+		r.name.length <= 64 &&
+		typeof r.prompt === 'string' &&
+		r.prompt.trim().length > 0 &&
+		r.prompt.length <= 8_000 &&
+		typeof r.when === 'string' &&
+		r.when.trim().length > 0 &&
+		r.when.length <= 200 &&
+		typeof r.folder === 'string' &&
+		r.folder.length > 0 &&
+		r.folder.length <= 1_024 &&
+		(SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(r.access)
+	)
+}
+
+export interface ScheduleCreateAnswer {
+	v: 1
+	ok: boolean
+	message: string
+	/** The new task, waiting for confirmation; absent when nothing was created. */
+	id?: string
+	name?: string
+}
+
+export function readScheduleCreate(value: unknown): ScheduleCreateAnswer | undefined {
+	const r = record(value)
+	if (!r || r.v !== 1 || typeof r.ok !== 'boolean') return undefined
+	const message = text(r.message, 500)
+	if (!message) return undefined
+	const name = text(r.name, 64)
+	return {
+		v: 1,
+		ok: r.ok,
+		message,
+		...(r.ok && isScheduleJobId(r.id) ? { id: r.id } : {}),
+		...(r.ok && name ? { name } : {}),
+	}
+}
 
 /** Review what a held or unconfirmed task will run, then confirm it. */
 export const SCHEDULE_CONFIRM_REVIEW_METHOD = 'namzu/schedule/confirm/review'

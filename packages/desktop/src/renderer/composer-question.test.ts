@@ -104,3 +104,54 @@ it('uses the approval card’s own sizes and no accent fill', () => {
 	expect(css).not.toMatch(/font-size:\s*\d/)
 	expect(css).toMatch(/var\(--ask-button-radius\)/)
 })
+
+it('draws a text question as a multi-line box with its placeholder, Skip and a Submit that waits', () => {
+	const html = draw(
+		ask(
+			item({
+				kind: 'text',
+				options: [],
+				placeholder: 'e.g. 09:00',
+				description: 'Local time.',
+			}),
+		),
+	)
+	expect(html).toContain('<textarea')
+	expect(html).toContain('placeholder="e.g. 09:00"')
+	expect(html).toContain('Local time.')
+	expect(html).toMatch(/data-action="skip"[^>]*>Skip</)
+	expect(html).toMatch(/aria-label="Submit"[^>]*disabled/)
+	expect(html).not.toContain('role="radiogroup"')
+})
+
+it('falls back to Type your answer, and offers Next before the last question', () => {
+	const html = draw(
+		ask(item({ kind: 'text', options: [] }), item({ id: 'q2', question: 'Second?' })),
+	)
+	expect(html).toContain('placeholder="Type your answer"')
+	expect(html).toContain('aria-label="Next"')
+})
+
+it('draws a number question with its bounds and unit, and the title above the question', () => {
+	const permission = ask(
+		item({
+			kind: 'number',
+			options: [],
+			min: 1,
+			max: 20,
+			step: 1,
+			defaultValue: 5,
+			unit: 'slides',
+		}),
+	)
+	const html = draw({
+		...permission,
+		question: { ...(permission.question as { questions: QuestionItem[] }), title: 'Plan the deck' },
+	})
+	expect(html).toContain('type="number"')
+	expect(html).toContain('min="1"')
+	expect(html).toContain('max="20"')
+	expect(html).toContain('slides')
+	expect(html).toContain('Plan the deck')
+	expect(html).toContain('aria-label="Submit"')
+})

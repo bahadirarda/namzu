@@ -5,6 +5,11 @@ import type {
 	ConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
 import { listControlWords } from '../shared/config-settings-values.js'
+import {
+	ENGINE_SECTION_OLD_NAME,
+	ENGINE_SECTION_SUCCESSOR,
+	placementOfPath,
+} from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
 import type { SettingsEntry } from './settings-model.js'
 
@@ -13,11 +18,37 @@ export function configSettingId(path: string): string {
 	return `cfg-${path.replace(/[^A-Za-z0-9]+/g, '-')}`
 }
 
+/**
+ * Where an engine row is drawn: the page and heading the placement table gives it. The engine files
+ * its rows under its own sections, which this app no longer copies. A row the table has not met (an
+ * engine newer than the app) goes to the page that took over its old section, under the engine's
+ * own heading, so it is never out of reach.
+ */
+export function configPlacement(d: ConfigSettingDescriptor): {
+	section: SettingsSection
+	heading: string | undefined
+	order: number
+} {
+	const placed = placementOfPath(d.path)
+	if (placed) return placed
+	return {
+		section: ENGINE_SECTION_SUCCESSOR[d.section] ?? 'general',
+		heading: d.groupLabel,
+		order: Number.MAX_SAFE_INTEGER,
+	}
+}
+
+/** The engine rows of a page, in the order the page draws them. */
 export function configSettingsFor(
 	view: ConfigSettingsView | undefined,
 	section: SettingsSection,
 ): ConfigSettingDescriptor[] {
-	return view ? view.descriptors.filter((d) => d.section === section && isShown(d, view)) : []
+	if (!view) return []
+	return view.descriptors
+		.filter((d) => configPlacement(d).section === section && isShown(d, view))
+		.map((d, index) => ({ d, index }))
+		.sort((a, b) => configPlacement(a.d).order - configPlacement(b.d).order || a.index - b.index)
+		.map((item) => item.d)
 }
 
 /**
@@ -42,40 +73,33 @@ export function isShown(descriptor: ConfigSettingDescriptor, view: ConfigSetting
 }
 
 /**
- * The rows of a section in the order they are drawn, cut into runs that share a heading. The rows
- * with no group come first, then each group in the order the engine lists it (the engine lists a
- * section's rows with its groups already in order, so Desktop keeps no order of its own).
+ * The rows of a page in the order they are drawn, cut into runs that share a heading. The headings
+ * come in the order the page lists them (`pageHeadings`); a row whose heading the page does not
+ * know follows the placed ones.
  */
 export function configRowRuns(
 	rows: readonly ConfigSettingDescriptor[],
+	headingsInOrder: readonly string[] = [],
 ): { heading?: string; rows: ConfigSettingDescriptor[] }[] {
-	const runs: {
-		group?: string
-		heading?: string
-		rows: ConfigSettingDescriptor[]
-	}[] = []
-	const open = (group: string | undefined, heading: string | undefined) => {
-		const run = runs.find((item) => item.group === group)
-		if (run) return run
-		const created: {
-			group?: string
-			heading?: string
-			rows: ConfigSettingDescriptor[]
-		} = {
-			...(group !== undefined ? { group } : {}),
-			...(heading !== undefined ? { heading } : {}),
-			rows: [],
+	const runs: { heading?: string; rows: ConfigSettingDescriptor[] }[] = []
+	for (const row of rows) {
+		const heading = configPlacement(row).heading
+		let run = runs.find((item) => item.heading === heading)
+		if (!run) {
+			run = { ...(heading !== undefined ? { heading } : {}), rows: [] }
+			runs.push(run)
 		}
-		runs.push(created)
-		return created
+		run.rows.push(row)
 	}
-	for (const row of rows) open(row.group, row.groupLabel).rows.push(row)
-	// A row with no group is drawn above the groups even when a group was listed first.
-	runs.sort((a, b) => Number(a.group !== undefined) - Number(b.group !== undefined))
-	return runs.map(({ heading, rows: list }) => ({
-		...(heading ? { heading } : {}),
-		rows: list,
-	}))
+	const rank = (heading: string | undefined) => {
+		const at = heading === undefined ? -1 : headingsInOrder.indexOf(heading)
+		return heading === undefined ? -1 : at < 0 ? headingsInOrder.length : at
+	}
+	// A row with no heading is drawn above the headings; unplaced headings come after the placed ones.
+	return runs
+		.map((run, index) => ({ run, index }))
+		.sort((a, b) => rank(a.run.heading) - rank(b.run.heading) || a.index - b.index)
+		.map((item) => item.run)
 }
 
 export function stateFor(view: ConfigSettingsView, path: string): ConfigSettingState | undefined {
@@ -341,12 +365,16 @@ export function numberPlaceholder(descriptor: ConfigSettingDescriptor): string {
 export const CONFIG_GROUP_SECTIONS: readonly SettingsSection[] = [
 	'general',
 	'models',
-	'agent',
-	'tools',
+	'usage',
+	'appearance',
+	'your-namzu',
+	'capabilities',
+	'notifications',
+	'privacy',
+	'extensions',
 	'projects',
 	'terminal',
-	'telemetry',
-	'updates',
+	'desktop',
 ]
 
 /**
@@ -362,17 +390,28 @@ export function configSearchEntries(view: ConfigSettingsView | undefined): Setti
 	return view.descriptors
 		.filter(
 			(d) =>
-				CONFIG_GROUP_SECTIONS.includes(d.section) &&
+				CONFIG_GROUP_SECTIONS.includes(configPlacement(d).section) &&
 				!OWN_ROW_CONFIG_PATHS.includes(d.path) &&
 				isShown(d, view),
 		)
-		.map((d) => ({
-			id: configSettingId(d.path),
-			section: d.section,
-			label: d.label,
-			description: d.description,
-			keywords: [...(d.keywords ?? []), ...d.path.split('.')],
-		}))
+		.map((d) => {
+			const placed = configPlacement(d)
+			const was = ENGINE_SECTION_OLD_NAME[d.section]
+			return {
+				id: configSettingId(d.path),
+				section: placed.section,
+				...(placed.heading ? { heading: placed.heading } : {}),
+				label: d.label,
+				description: d.description,
+				// The page and heading the row used to sit under still find it.
+				keywords: [
+					...(d.keywords ?? []),
+					...d.path.split('.'),
+					...(was ? [was] : []),
+					...(d.groupLabel && d.groupLabel !== placed.heading ? [d.groupLabel] : []),
+				],
+			}
+		})
 }
 
 /** The words of the dialog that asks before a risky setting changes. */

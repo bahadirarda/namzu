@@ -3,13 +3,16 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
+	type ConfigSettingDescriptor,
 	type ConfigSettingsView,
 	readConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
+import { pageHeadings } from '../shared/settings-placement.js'
 import { modelOptionRows } from './config-settings-lists.js'
 import {
 	type CONFIG_GROUP_SECTIONS,
 	OWN_ROW_CONFIG_PATHS,
+	configPlacement,
 	configRowRuns,
 	configSearchEntries,
 	configSettingId,
@@ -95,12 +98,16 @@ const controls = (over: Partial<ConfigSettingsControls> = {}): ConfigSettingsCon
 	dismiss: vi.fn(),
 	...over,
 })
-const html = (section: 'agent' | 'terminal', config = controls()) =>
-	renderToStaticMarkup(createElement(ConfigSettingsGroup, { section, config }))
+/** Every page the view's rows land on, drawn one after the other: where a row sits is the placement table's business. */
+const html = (_page: string, config = controls()) =>
+	[...new Set((config.view?.descriptors ?? []).map((d) => configPlacement(d).section))]
+		.concat(config.view ? [] : ['your-namzu' as const])
+		.map((section) => renderToStaticMarkup(createElement(ConfigSettingsGroup, { section, config })))
+		.join('')
 
 describe('engine settings in the page', () => {
 	it('draws each control the engine describes, with a one-line description', () => {
-		const out = html('agent')
+		const out = html('your-namzu')
 		expect(out).toContain('role="switch"')
 		expect(out).toContain('type="number"')
 		expect(out).toContain('value="7"')
@@ -111,17 +118,22 @@ describe('engine settings in the page', () => {
 		expect(out).toContain('Check once.')
 		// A switch shows no default line; the page does not repeat it under every row.
 		expect(out).not.toContain('Default: on.')
-		expect(out).not.toContain('Mouse')
+		// A row of another page is not drawn on this one.
+		expect(
+			renderToStaticMarkup(
+				createElement(ConfigSettingsGroup, { section: 'extensions', config: controls() }),
+			),
+		).not.toContain('Mouse')
 	})
 
 	it('shows a file-only setting as set or not, never its value', () => {
-		const out = html('agent')
+		const out = html('your-namzu')
 		expect(out).toContain('Set in your config file')
 		expect(out).not.toContain('<textarea aria-label="Connected servers"')
 	})
 
 	it('offers to go back to the default only for a saved value', () => {
-		const out = html('agent')
+		const out = html('your-namzu')
 		// A row with nothing saved keeps the button's place but hides it and takes it out of reach.
 		const live = out.match(/<button(?![^>]*data-idle)[^>]*aria-label="Use the default for[^"]*"/g)
 		expect(live?.length).toBe(1)
@@ -131,7 +143,7 @@ describe('engine settings in the page', () => {
 
 	it('shows the engine error under the field that caused it', () => {
 		const out = html(
-			'agent',
+			'your-namzu',
 			controls({ errors: { 'limits.maxIterations': 'must be a whole number' } }),
 		)
 		expect(out).toContain('role="alert"')
@@ -148,7 +160,7 @@ describe('engine settings in the page', () => {
 	})
 
 	it('draws nothing before the engine answers', () => {
-		expect(html('agent', controls({ view: undefined }))).toBe('')
+		expect(html('your-namzu', controls({ view: undefined }))).toBe('')
 	})
 
 	it('is found by search', () => {
@@ -161,7 +173,7 @@ describe('a row another layer decides', () => {
 	const withState = (state: ConfigSettingsView['settings'][number]) => {
 		const rest = view.settings.filter((s) => s.path !== state.path)
 		const next = { ...view, settings: [...rest, state] }
-		return html('agent', controls({ view: next }))
+		return html('your-namzu', controls({ view: next }))
 	}
 	const row = (out: string, label: string) => {
 		const at = out.indexOf(`aria-label="${label}"`)
@@ -207,7 +219,7 @@ describe('a row another layer decides', () => {
 	})
 
 	it('leaves a row alone when the user file decides, and under an engine that does not say', () => {
-		const out = html('agent')
+		const out = html('your-namzu')
 		expect(out).not.toContain('<fieldset disabled')
 		expect(out).not.toContain('Set by ')
 	})
@@ -244,8 +256,8 @@ describe('what every page with engine rows says when the list is not there', () 
 		for (const section of [
 			'general',
 			'models',
-			'agent',
-			'tools',
+			'your-namzu',
+			'capabilities',
 			'projects',
 			'terminal',
 		] as const) {
@@ -259,7 +271,7 @@ describe('what every page with engine rows says when the list is not there', () 
 	it('says it is reading while the first read is out, and nothing when there is no engine', () => {
 		const reading = renderToStaticMarkup(
 			createElement(ConfigSettingsGroup, {
-				section: 'tools',
+				section: 'capabilities',
 				config: controls({ view: undefined, loading: true }),
 			}),
 		)
@@ -267,7 +279,7 @@ describe('what every page with engine rows says when the list is not there', () 
 		expect(
 			renderToStaticMarkup(
 				createElement(ConfigSettingsGroup, {
-					section: 'tools',
+					section: 'capabilities',
 					config: controls({ view: undefined }),
 				}),
 			),
@@ -332,10 +344,10 @@ describe('headings inside a section', () => {
 	const grouped: ConfigSettingsView = {
 		file: '/x/config.yaml',
 		descriptors: [
-			row('tui.mouse', 'terminal-app', 'Terminal app'),
-			row('tui.sound', 'terminal-app', 'Terminal app'),
-			row('format', 'command-line', 'Command line'),
-			row('quiet', 'command-line', 'Command line'),
+			row('fresh.mouse', 'terminal-app', 'Terminal app'),
+			row('fresh.sound', 'terminal-app', 'Terminal app'),
+			row('fresh.format', 'command-line', 'Command line'),
+			row('fresh.quiet', 'command-line', 'Command line'),
 		],
 		settings: [],
 	}
@@ -344,20 +356,20 @@ describe('headings inside a section', () => {
 			createElement(ConfigSettingsGroup, { section: 'terminal', config: controls({ view }) }),
 		)
 
-	it('draws one heading over each group, in the order the engine lists them, rows beneath', () => {
+	it('draws one heading over each group, in the order the engine lists them (rows the placement table has not met), rows beneath', () => {
 		const out = markup()
 		const headings = [...out.matchAll(/<h2 class="settings-section-title">([^<]+)<\/h2>/g)].map(
 			(match) => match[1],
 		)
 		expect(headings).toEqual(['Terminal app', 'Command line'])
-		expect(out.indexOf('Terminal app')).toBeLessThan(out.indexOf('id="setting-cfg-tui-mouse"'))
-		expect(out.indexOf('id="setting-cfg-tui-sound"')).toBeLessThan(out.indexOf('Command line'))
-		expect(out.indexOf('Command line')).toBeLessThan(out.indexOf('id="setting-cfg-format"'))
+		expect(out.indexOf('Terminal app')).toBeLessThan(out.indexOf('id="setting-cfg-fresh-mouse"'))
+		expect(out.indexOf('id="setting-cfg-fresh-sound"')).toBeLessThan(out.indexOf('Command line'))
+		expect(out.indexOf('Command line')).toBeLessThan(out.indexOf('id="setting-cfg-fresh-format"'))
 	})
 
 	it('draws a row with no group above the groups and an older engine with no headings at all', () => {
 		const runs = configRowRuns([
-			row('tui.mouse', 'terminal-app', 'Terminal app'),
+			row('fresh.mouse', 'terminal-app', 'Terminal app'),
 			row('limits.x'),
 		] as never)
 		expect(runs.map((run) => run.heading)).toEqual([undefined, 'Terminal app'])
@@ -366,7 +378,7 @@ describe('headings inside a section', () => {
 			descriptors: grouped.descriptors.map(({ group, groupLabel, ...rest }) => rest),
 		})
 		expect(old).not.toContain('settings-section-title')
-		expect(old).toContain('id="setting-cfg-format"')
+		expect(old).toContain('id="setting-cfg-fresh-format"')
 	})
 
 	it('reads a group only when the engine sent its words with it', () => {
@@ -417,7 +429,7 @@ describe('the real engine list, section by section', () => {
 			createElement(ConfigSettingsGroup, {
 				section,
 				config: controls({ view }),
-				omit: section === 'tools' ? OWN_ROW_CONFIG_PATHS : undefined,
+				omit: section === 'extensions' || section === 'projects' ? OWN_ROW_CONFIG_PATHS : undefined,
 			}),
 		)
 
@@ -444,7 +456,7 @@ describe('the real engine list, section by section', () => {
 			const view = await real()
 			const entries = configSearchEntries(view)
 			for (const words of ['automatic update', 'auto update', 'automatic updates']) {
-				const hits = searchSettings(words, entries).filter((e) => e.section === 'updates')
+				const hits = searchSettings(words, entries).filter((e) => e.section === 'desktop')
 				expect(
 					hits.map((e) => e.id),
 					words,
@@ -455,90 +467,83 @@ describe('the real engine list, section by section', () => {
 	)
 
 	it(
-		'puts each moved row in its new section and heading',
+		'puts each row on the page and under the heading the placement table gives it',
 		async () => {
 			const view = await real()
 			const where = new Map(view.descriptors.map((d) => [d.path, d]))
-			const check = (path: string, section: string, group?: string) => {
-				expect(where.get(path)?.section, path).toBe(section)
-				expect(where.get(path)?.group, path).toBe(group)
+			const check = (path: string, section: string, heading: string) => {
+				const d = where.get(path)
+				expect(d, path).toBeDefined()
+				const placed = configPlacement(d as ConfigSettingDescriptor)
+				expect(placed.section, path).toBe(section)
+				expect(placed.heading, path).toBe(heading)
 			}
-			check('updates.auto', 'updates', 'command-line')
-			check('updates.check', 'updates', 'command-line')
-			check('updates.channel', 'updates', 'command-line')
-			check('browser.enabled', 'tools', 'browser')
-			check('computerUse.enabled', 'tools', 'computer-use')
-			check('computerUse.deniedApps', 'tools', 'computer-use')
-			check('permissions.allowBypassMode', 'projects', 'permissions')
-			check('codeAnalysis.enabled', 'tools', 'code-plugins')
-			check('imageGeneration.enabled', 'tools', 'code-plugins')
-			check('format', 'terminal', 'command-line')
-			check('quiet', 'terminal', 'command-line')
-			check('tui.theme', 'terminal', 'terminal-look')
-			check('composerTriggers.enabled', 'terminal', 'terminal-message-box')
-			check('statusLine', 'terminal', 'terminal-message-box')
-			check('workflow.keywordTrigger', 'agent', 'helpers-workflows')
+			check('updates.auto', 'desktop', 'Updates')
+			check('browser.enabled', 'capabilities', 'Web and browser')
+			check('computerUse.deniedApps', 'capabilities', 'Computer use')
+			check('permissions.allowBypassMode', 'projects', 'Permissions')
+			check('codeAnalysis.enabled', 'capabilities', 'Code tools')
+			check('plugins.enabled', 'extensions', 'Plugins')
+			check('format', 'terminal', 'Command line')
+			check('tui.theme', 'terminal', 'Terminal app')
+			check('statusLine', 'terminal', 'Message box')
+			check('workflow.keywordTrigger', 'capabilities', 'Helpers and teammates')
+			check('network.enabled', 'capabilities', 'Your Namzu network')
+			check('telemetry.otlp.endpoint', 'privacy', 'Traces')
+			check('memory.recall', 'your-namzu', 'Memory')
 			// The browser switch leads the browser rows.
-			const tools = draw(view, 'tools')
-			expect(tools.indexOf('id="setting-cfg-browser-enabled"')).toBeLessThan(
-				tools.indexOf('id="setting-cfg-browser-defaultProfile"'),
+			const page = draw(view, 'capabilities')
+			expect(page.indexOf('id="setting-cfg-browser-enabled"')).toBeLessThan(
+				page.indexOf('id="setting-cfg-browser-defaultProfile"'),
 			)
 		},
 		SLOW_IMPORT_MS,
 	)
 
 	it(
-		'draws the app’s own rows under a heading of their own right after the engine’s Browser rows',
+		'draws the app’s own rows right after the engine’s rows of the same heading, the heading said once',
 		async () => {
 			const view = await real()
 			const page = renderToStaticMarkup(
 				createElement(ConfigSettingsGroup, {
-					section: 'tools',
+					section: 'capabilities',
 					config: controls({ view }),
-					omit: OWN_ROW_CONFIG_PATHS,
-					after: {
-						heading: 'Browser',
-						title: 'Built-in browser',
-						rows: createElement('div', { id: 'setting-own-browser-row' }),
-					},
+					blocks: [
+						{
+							heading: 'Web and browser',
+							after: createElement('div', { id: 'setting-own-browser-row' }),
+						},
+					],
 				}),
 			)
 			const own = page.indexOf('id="setting-own-browser-row"')
-			expect(own).toBeGreaterThan(page.indexOf('id="setting-cfg-browser-keepOpen"'))
-			expect(page.slice(0, own)).toContain('Built-in browser')
-			// The next engine heading comes after them, and the page says the heading once.
-			expect(page.match(/>Built-in browser</g)).toHaveLength(1)
-			expect(page.indexOf('id="setting-cfg-codeAnalysis-enabled"')).toBeGreaterThan(own)
+			expect(own).toBeGreaterThan(page.indexOf('id="setting-cfg-browser-signInDetection"'))
+			expect(page.match(/>Web and browser</g)).toHaveLength(1)
+			// The next heading comes after them.
+			expect(page.indexOf('>Computer use<')).toBeGreaterThan(own)
 		},
 		SLOW_IMPORT_MS,
 	)
 
 	it(
-		'orders the Terminal and Updates headings',
+		'draws the headings of each page in the order the placement table lists them',
 		async () => {
 			const view = await real()
 			const headings = (section: (typeof CONFIG_GROUP_SECTIONS)[number]) =>
 				[...draw(view, section).matchAll(/<h2 class="settings-section-title">([^<]+)<\/h2>/g)].map(
 					(match) => match[1],
 				)
-			expect(headings('terminal')).toEqual([
-				'Terminal app: look',
-				'Terminal app: mouse and scrolling',
-				'Terminal app: notifications',
-				'Terminal app: message box',
-				'Terminal app: your other machines',
-				'Command line',
-			])
-			expect(headings('updates')).toEqual(['Command line'])
-			// Updates draws the engine's three rows only, so the general “Namzu settings” has no place.
-			expect(draw(view, 'updates')).not.toContain('Namzu settings')
+			expect(headings('terminal')).toEqual(['Terminal app', 'Mouse', 'Message box', 'Command line'])
+			expect(headings('privacy')).toEqual(['History', 'Saved conversations', 'Traces'])
+			expect(headings('desktop')).toEqual(['Updates'])
+			expect(headings('capabilities')).toEqual(pageHeadings('capabilities'))
 		},
 		SLOW_IMPORT_MS,
 	)
 })
 
 describe('the typed list and map rows, drawn from the real engine list', () => {
-	const drawReal = async (section: 'terminal' | 'agent' | 'telemetry') => {
+	const drawReal = async (section: 'terminal' | 'capabilities' | 'privacy' | 'notifications') => {
 		const { SETTING_DESCRIPTORS } = (await import(/* @vite-ignore */ CLI_DESCRIPTORS)) as {
 			SETTING_DESCRIPTORS: readonly { path: string }[]
 		}
@@ -568,7 +573,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 	it(
 		'draws four event checks and no switch of its own, and says what the idle one is',
 		async () => {
-			const html = row(await drawReal('terminal'), 'tui.notifications')
+			const html = row(await drawReal('notifications'), 'tui.notifications')
 			// None ticked is off, so a separate switch would only repeat the checks.
 			expect(html).not.toContain('role="switch"')
 			expect(html.match(/type="checkbox"/g)?.length).toBe(4)
@@ -610,7 +615,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 	it(
 		'draws the screens with the engine default ticked and a place for tools',
 		async () => {
-			const html = row(await drawReal('agent'), 'toolResultScreens')
+			const html = row(await drawReal('capabilities'), 'toolResultScreens')
 			expect(html).toContain('Repeats the request')
 			expect(html).toContain('Hidden instructions')
 			expect(html).toContain('Tools that may repeat the request')
@@ -622,7 +627,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 	it(
 		'draws every saved event type ticked while the key is absent, and the switch for secrets on',
 		async () => {
-			const page = await drawReal('telemetry')
+			const page = await drawReal('privacy')
 			const events = row(page, 'telemetry.sessionExport.eventTypes')
 			const boxes = events.match(/type="checkbox"/g)?.length ?? 0
 			expect(boxes).toBeGreaterThan(40)
@@ -639,7 +644,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 
 describe('the extra folders and the turned-off skills, drawn from the real engine list', () => {
 	const drawReal = async (
-		section: 'projects' | 'agent',
+		section: 'projects' | 'your-namzu' | 'extensions',
 		over: Partial<ConfigSettingsControls> = {},
 		settings: ConfigSettingsView['settings'] = [],
 	) => {
@@ -697,7 +702,7 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 		'draws prose a person writes as a summary with Edit, and a short text as one line',
 		async () => {
 			const style = row(
-				await drawReal('agent', {}, [
+				await drawReal('your-namzu', {}, [
 					{ path: 'outputStyle', set: true, value: 'Short, plain sentences.\nNo headings.' },
 				]),
 				'outputStyle',
@@ -732,10 +737,10 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 	it(
 		'draws the skills row from the engine’s list, and keeps the typed list where it has none',
 		async () => {
-			const reading = row(await drawReal('agent', { tools }), 'skills.disabled')
+			const reading = row(await drawReal('extensions', { tools }), 'skills.disabled')
 			expect(reading).toContain('Reading the installed skills')
 			expect(reading).not.toContain('<textarea')
-			const typed = row(await drawReal('agent', { tools: {} }), 'skills.disabled')
+			const typed = row(await drawReal('extensions', { tools: {} }), 'skills.disabled')
 			expect(typed).toContain('aria-label="Add skill name"')
 		},
 		SLOW_IMPORT_MS,
@@ -745,7 +750,7 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 		'no longer draws any of the three as a raw JSON box',
 		async () => {
 			const projects = await drawReal('projects', { tools })
-			const agent = await drawReal('agent', { tools })
+			const agent = await drawReal('extensions', { tools })
 			expect(row(projects, 'additionalDirectories')).not.toContain('<textarea')
 			expect(row(agent, 'skills.disabled')).not.toContain('<textarea')
 			expect(projects).not.toContain('id="setting-cfg-mcpServers"')
@@ -774,12 +779,17 @@ describe('the model rows, drawn from the real engine list', () => {
 				}),
 			),
 		)
-		return renderToStaticMarkup(
-			createElement(ConfigSettingsGroup, {
-				section: 'models',
-				config: controls({ view: real, ...over }),
-			}),
-		)
+		// The reviewer's rules are Auto mode, on the Projects page; the rest are on Models.
+		return (['models', 'projects'] as const)
+			.map((section) =>
+				renderToStaticMarkup(
+					createElement(ConfigSettingsGroup, {
+						section,
+						config: controls({ view: real, ...over }),
+					}),
+				),
+			)
+			.join('')
 	}
 	const row = (page: string, path: string) => {
 		const start = page.indexOf(`id="setting-${configSettingId(path)}"`)
@@ -940,7 +950,7 @@ describe('the models a model field offers', () => {
 
 describe('the permission and browser rows, drawn from the real engine list', () => {
 	const drawSection = async (
-		section: 'projects' | 'tools',
+		section: 'projects' | 'capabilities',
 		settings: ConfigSettingsView['settings'] = [],
 	) => {
 		const { SETTING_DESCRIPTORS } = (await import(/* @vite-ignore */ CLI_DESCRIPTORS)) as {
@@ -1033,14 +1043,14 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 		async () => {
 			const sites = { 'https://example.com': 'read', '*': 'deny' }
 			const saved = row(
-				await drawSection('tools', [{ path: 'browser.sites', set: true, value: sites }]),
+				await drawSection('capabilities', [{ path: 'browser.sites', set: true, value: sites }]),
 				'browser.sites',
 			)
 			expect(saved).toContain('https://example.com')
 			expect(saved).toContain('aria-label="Level for every other site"')
 			expect(saved).toContain('<option value="deny" selected="">Deny</option>')
 			expect(saved).not.toContain('<textarea')
-			const bare = row(await drawSection('tools'), 'browser.sites')
+			const bare = row(await drawSection('capabilities'), 'browser.sites')
 			expect(bare).toContain('Every other site')
 			expect(bare).toContain('Default · Ask')
 			expect(bare).toContain('>Add a site<')
@@ -1051,25 +1061,41 @@ describe('the permission and browser rows, drawn from the real engine list', () 
 })
 
 describe("the app's own rows under an engine heading", () => {
-	const lead = { heading: 'While Namzu works', rows: createElement('p', null, 'LEAD ROW') }
-	it('get their own heading when the engine has none of that name', () => {
+	const block = { heading: 'Replies', before: createElement('p', null, 'LEAD ROW') }
+	it('get their own heading when the engine has no row under it', () => {
 		const out = renderToStaticMarkup(
-			createElement(ConfigSettingsGroup, { section: 'agent', config: controls(), lead }),
+			createElement(ConfigSettingsGroup, {
+				section: 'your-namzu',
+				config: controls(),
+				blocks: [block],
+			}),
 		)
-		expect(out.match(/While Namzu works/g)).toHaveLength(1)
+		expect(out.match(/>Replies</g)).toHaveLength(1)
 		expect(out).toContain('LEAD ROW')
 	})
 	it('are drawn at once while the engine list is still being read', () => {
 		const out = renderToStaticMarkup(
 			createElement(ConfigSettingsGroup, {
-				section: 'agent',
+				section: 'your-namzu',
 				config: controls({ view: undefined, loading: true }),
-				lead,
+				blocks: [block],
 			}),
 		)
-		expect(out).toContain('While Namzu works')
+		expect(out).toContain('Replies')
 		expect(out).toContain('LEAD ROW')
 		expect(out).toContain('Reading your settings')
+	})
+	it('leave the heading out when they say so, and draw nothing for a block with no rows', () => {
+		const out = renderToStaticMarkup(
+			createElement(ConfigSettingsGroup, {
+				section: 'your-namzu',
+				config: controls({ view: undefined }),
+				blocks: [{ ...block, hideHeading: true }, { heading: 'Memory' }],
+			}),
+		)
+		expect(out).toContain('LEAD ROW')
+		expect(out).not.toContain('Replies')
+		expect(out).not.toContain('Memory')
 	})
 	it(
 		'join the engine heading of that name, so it is said once, with the app rows first',
@@ -1091,13 +1117,13 @@ describe("the app's own rows under an engine heading", () => {
 			)
 			const out = renderToStaticMarkup(
 				createElement(ConfigSettingsGroup, {
-					section: 'agent',
+					section: 'your-namzu',
 					config: controls({ view: real }),
-					lead,
+					blocks: [block],
 				}),
 			)
-			expect(out.match(/>While Namzu works<\/h2>/g)).toHaveLength(1)
-			const heading = out.indexOf('>While Namzu works</h2>')
+			expect(out.match(/>Replies<\/h2>/g)).toHaveLength(1)
+			const heading = out.indexOf('>Replies</h2>')
 			expect(out.indexOf('LEAD ROW')).toBeGreaterThan(heading)
 			// The engine's own rows of that heading follow the app's row, before the next heading.
 			const after = out.slice(out.indexOf('LEAD ROW'))
@@ -1109,37 +1135,30 @@ describe("the app's own rows under an engine heading", () => {
 	)
 })
 
-describe('the generic heading over the engine rows', () => {
-	it(
-		'is not drawn when the engine names a group for its rows, so no empty heading sits above them',
-		async () => {
-			const { SETTING_DESCRIPTORS } = (await import(/* @vite-ignore */ CLI_DESCRIPTORS)) as {
-				SETTING_DESCRIPTORS: readonly { path: string }[]
-			}
-			const { withDefaultText } = (await import(/* @vite-ignore */ CLI_SETTINGS)) as {
-				withDefaultText: (entry: unknown) => unknown
-			}
-			const real = readConfigSettingsView(
-				JSON.parse(
-					JSON.stringify({
-						file: '/x/config.yaml',
-						settings: [],
-						descriptors: SETTING_DESCRIPTORS.map(withDefaultText),
-					}),
-				),
-			)
-			const out = renderToStaticMarkup(
-				createElement(ConfigSettingsGroup, {
-					section: 'models',
-					config: controls({ view: real }),
-					heading: 'Namzu settings',
-				}),
-			)
-			expect(out).not.toContain('Namzu settings')
-			expect(out).toContain('>Choosing models</h2>')
-		},
-		SLOW_IMPORT_MS,
-	)
+describe('a row the placement table has not met', () => {
+	it('lands on the page that took over its old section, under the engine’s own heading', () => {
+		const stray: ConfigSettingDescriptor = {
+			path: 'brandNewSetting',
+			label: 'Brand new',
+			description: 'From a newer engine.',
+			section: 'tools',
+			group: 'newer',
+			groupLabel: 'Newer things',
+			control: { kind: 'toggle' },
+		}
+		expect(configPlacement(stray)).toMatchObject({
+			section: 'capabilities',
+			heading: 'Newer things',
+		})
+		const out = renderToStaticMarkup(
+			createElement(ConfigSettingsGroup, {
+				section: 'capabilities',
+				config: controls({ view: { file: '/x', descriptors: [stray], settings: [] } }),
+			}),
+		)
+		expect(out).toContain('>Newer things</h2>')
+		expect(out).toContain('id="setting-cfg-brandNewSetting"')
+	})
 })
 
 describe('the workflow rows, drawn from the real engine list', () => {
@@ -1162,7 +1181,7 @@ describe('the workflow rows, drawn from the real engine list', () => {
 		return {
 			view,
 			page: renderToStaticMarkup(
-				createElement(ConfigSettingsGroup, { section: 'agent', config: controls({ view }) }),
+				createElement(ConfigSettingsGroup, { section: 'capabilities', config: controls({ view }) }),
 			),
 		}
 	}

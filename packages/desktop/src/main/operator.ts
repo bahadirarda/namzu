@@ -231,19 +231,23 @@ import {
 	SCHEDULE_ACTION_METHODS,
 	SCHEDULE_CONFIRM_METHOD,
 	SCHEDULE_CONFIRM_REVIEW_METHOD,
+	SCHEDULE_CREATE_METHOD,
 	SCHEDULE_METHODS,
 	SCHEDULE_SERVICE_SET_METHOD,
 	type ScheduleActionAnswer,
 	type ScheduleConfirmReviewAnswer,
+	type ScheduleCreateAnswer,
 	type ScheduleHistoryAnswer,
 	type ScheduleJobAnswer,
 	type ScheduleJobsView,
 	type ScheduleServiceAnswer,
 	isScheduleActionName,
+	isScheduleCreateRequest,
 	isScheduleHistoryLimit,
 	isScheduleJobId,
 	readScheduleAction,
 	readScheduleConfirmReview,
+	readScheduleCreate,
 	readScheduleHistory,
 	readScheduleJob,
 	readScheduleJobs,
@@ -5276,15 +5280,29 @@ export class Operator {
 		return answer
 	}
 	/** Turns the optional schedule service on or off. Only a boolean is sent; the engine does the work and answers in one line. */
-	async scheduleServiceSet(enabled: unknown): Promise<ScheduleActionAnswer | null> {
+	async scheduleServiceSet(
+		enabled: unknown,
+		repair?: unknown,
+	): Promise<ScheduleActionAnswer | null> {
 		if (typeof enabled !== 'boolean') throw new Error('Invalid schedule service request.')
+		if (repair !== undefined && (typeof repair !== 'boolean' || (repair && !enabled)))
+			throw new Error('Invalid schedule service request.')
 		const client = await this.registry(false)
 		if (!client.supportsScheduleServiceSwitch()) return null
 		const answer = readScheduleAction(
-			await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled }),
+			await client.request(SCHEDULE_SERVICE_SET_METHOD, repair ? { enabled, repair } : { enabled }),
 		)
 		if (!answer)
 			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
+		return answer
+	}
+	/** The "Set up manually" form. The request is checked here and again by the engine, which builds the task by the same rules as the terminal's `schedule add` and leaves it waiting for confirmation. */
+	async scheduleCreate(request: unknown): Promise<ScheduleCreateAnswer | null> {
+		if (!isScheduleCreateRequest(request)) throw new Error('Invalid schedule request.')
+		const client = await this.registry(false)
+		if (!client.supportsScheduleCreate()) return null
+		const answer = readScheduleCreate(await client.request(SCHEDULE_CREATE_METHOD, { ...request }))
+		if (!answer) throw new Error('Namzu answered the new task in a way this app cannot read.')
 		return answer
 	}
 	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
@@ -9563,7 +9581,7 @@ export class Operator {
 					alwaysAsk: true,
 				},
 			],
-			question: { questions: notice.questions },
+			question: { questions: notice.questions, ...(notice.title ? { title: notice.title } : {}) },
 			...(notice.skillSave ? { skillSave: notice.skillSave } : {}),
 			...(notice.scheduleReview ? { scheduleReview: notice.scheduleReview } : {}),
 			...(notice.planApproval ? { planApproval: notice.planApproval } : {}),

@@ -44,6 +44,32 @@ The schema offered to the model is closed: `questions` and nothing else; an opti
 
 `recommended: true` marks the option the model recommends. The tool's description tells the model to put that option first, to set the flag, and never to write "(Recommended)" or a translation of it into a label, nor end a label with a parenthesised note (qualifiers go in the description). A multi-select question may flag more than one option.
 
+## Typed questions: text and number
+
+A question is a `choice` by default. Set `kind` to `text` for an open answer (a name, a time, a path) or to `number` for a quantity; neither takes `options`, and the answer comes back as what the person typed, in `freeText`.
+
+```ts sketch
+{
+  title: 'Set up a scheduled task',    // optional, one short line above the questions
+  questions: [
+    {
+      question: 'What time should it run?',
+      kind: 'text',
+      placeholder: 'e.g. 09:00',       // text only: shown in the empty box
+      description: 'Local time.',      // any kind: one helper line under the question
+    },
+    {
+      question: 'How many slides?',
+      kind: 'number',
+      min: 1, max: 20,                 // number only, required, min below max
+      step: 1, defaultValue: 5, unit: 'slides',
+    },
+  ],
+}
+```
+
+A field that belongs to another kind is refused with a message that names the shape the kind expects: `options` on a text or number question, `placeholder` on a number question, `min`, `max`, `step`, `defaultValue` or `unit` on a text or choice question, `multiSelect` on anything but a choice. A choice still needs two to four options. The tool description tells the model to prefer choices when the answers can be listed, and never to add Other or Skip options because the person can always type or skip. The host receives `kind`, `description`, `placeholder`, `min`, `max`, `step`, `defaultValue` and `unit` on each `UserQuestionItem` (mirrored on `UserQuestionData` for the first question), plus `title` on `UserQuestionData`. A typed question has `options: []` and `allowFreeText: true`. Desktop draws a text question as a multi-line box (Enter is a new line, Ctrl or Cmd with Enter sends) and a number question as a number field with its unit and range, each with Skip and a round Submit or Next button that waits for an answer; the terminal shows one line to type in, and a number outside its range is not accepted. AG-UI carries the same fields in the interrupt's `metadata.namzu`. Whatever the host, the tool itself reads a number answer that is not a number inside `min` and `max` as no answer ("not answered, assume nothing"), so a host that does not check the range cannot hand the model a value outside it.
+
 ## Markers a model still writes
 
 A model used to be told to append " (Recommended)" to the label, and one answering in the user's language wrote "(Önerilen)" or "(Empfohlen)" instead. The tool takes such a marker out of the label before the host sees it, and the host learns which options are recommended from each option's `recommended` field, never from its label:

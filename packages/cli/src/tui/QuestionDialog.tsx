@@ -26,7 +26,10 @@ import {
 	answerLabel,
 	buildAnswer,
 	dialogQuestions,
+	fitsQuestion,
 	isAnswered,
+	isTypedQuestion,
+	numberHint,
 } from './question-dialog.js'
 import { selectionWindow } from './selection-window.js'
 import {
@@ -62,6 +65,10 @@ type Row =
 	| { readonly kind: 'chat' }
 
 function rowsOf(item: DialogQuestion, discussable: boolean): readonly Row[] {
+	// A typed question has the one line to type in, then the way to talk it over.
+	if (isTypedQuestion(item)) {
+		return [{ kind: 'other' }, ...(discussable ? [{ kind: 'chat' } as const] : [])]
+	}
 	return [
 		...item.options.map((_, index): Row => ({ kind: 'option', index })),
 		...(item.allowFreeText ? [{ kind: 'other' } as const] : []),
@@ -116,6 +123,24 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 		if (lone) submit()
 		else s.tab = Math.min(count, s.tab + 1)
 	}
+	// A typed question opens its line as soon as it is on screen.
+	const settle = () => {
+		const item = items[s.tab]
+		if (!done.current && item && isTypedQuestion(item) && !s.typing) {
+			// A number question that names where it starts opens on that value.
+			if (
+				(s.text[s.tab] ?? '') === '' &&
+				item.kind === 'number' &&
+				item.defaultValue !== undefined
+			) {
+				s.text[s.tab] = String(item.defaultValue)
+			}
+			const from = s.text[s.tab] ?? ''
+			s.typing = { from, cursor: graphemesOf(from).length }
+			s.cursors[s.tab] = 0
+		}
+	}
+	settle()
 
 	const activate = (item: DialogQuestion, row: Row) => {
 		const at = s.tab
@@ -154,6 +179,37 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 		}
 		if (s.typing) {
 			const at = s.tab
+			const here = items[at]
+			const typedHere = here !== undefined && isTypedQuestion(here)
+			if (typedHere && key.escape) {
+				finish({ kind: 'skip' })
+				return
+			}
+			if (typedHere && !lone && (key.tab || (key.shift && key.tab))) {
+				const held = (s.text[at] ?? '').trim()
+				// A number outside its range is not an answer: leaving the question drops it.
+				s.text[at] = held !== '' && !fitsQuestion(here, held) ? '' : held
+				s.typing = null
+				s.tab = key.shift ? Math.max(0, at - 1) : Math.min(count, at + 1)
+				settle()
+				redraw((n) => n + 1)
+				return
+			}
+			if (typedHere && key.return) {
+				const typed = (s.text[at] ?? '').trim()
+				// Words that do not fit (a number outside its range) stay open for another try.
+				if (typed !== '' && !fitsQuestion(here, typed)) {
+					redraw((n) => n + 1)
+					return
+				}
+				s.text[at] = typed
+				s.typing = null
+				if (typed !== '' || !lone) advance()
+				else finish({ kind: 'skip' })
+				settle()
+				redraw((n) => n + 1)
+				return
+			}
 			if (key.escape) {
 				s.text[at] = s.typing.from
 				s.typing = null
@@ -180,7 +236,10 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 				else if (key.ctrl && input === 'e') typing.cursor = length
 				else if (key.ctrl && input === 'd') edit(eraseAfter(text, typing.cursor))
 				else if (key.ctrl && input === 'w') edit(eraseWordBefore(text, typing.cursor))
-				else if (input && !key.ctrl && !key.meta) edit(insertAt(text, typing.cursor, input))
+				else if (input && !key.ctrl && !key.meta) {
+					const allowed = here?.kind === 'number' ? input.replace(/[^0-9.+-]/g, '') : input
+					if (allowed) edit(insertAt(text, typing.cursor, allowed))
+				}
 			}
 			redraw((n) => n + 1)
 			return
@@ -199,6 +258,7 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			else if (key.leftArrow || (key.shift && key.tab)) s.tab = count - 1
 			else if (input === '1' || input === '2') choose(Number(input) - 1)
 			else if (key.return) choose(s.reviewCursor)
+			settle()
 			redraw((n) => n + 1)
 			return
 		}
@@ -222,23 +282,31 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 			const row = rows[Number(input) - 1]
 			if (row) activate(item, row)
 		}
+		settle()
 		redraw((n) => n + 1)
 	})
 
+	const typedNow = items[s.tab] !== undefined && isTypedQuestion(items[s.tab] as DialogQuestion)
 	const hints = fitHints(
-		s.typing
+		s.typing && typedNow
 			? [
 					{ text: 'enter confirm', rank: 5 },
-					{ text: '←→ move', rank: 3 },
-					{ text: 'esc back', rank: 4 },
-				]
-			: [
-					{ text: '↑↓ select', rank: 5 },
-					{ text: 'enter confirm', rank: 5 },
-					...(!lone ? [{ text: '←→ questions', rank: 3 }] : []),
-					...(items[s.tab]?.multiSelect ? [{ text: 'space toggle', rank: 4 }] : []),
+					...(!lone ? [{ text: 'tab questions', rank: 3 }] : []),
 					{ text: 'esc cancel', rank: 4 },
-				],
+				]
+			: s.typing
+				? [
+						{ text: 'enter confirm', rank: 5 },
+						{ text: '←→ move', rank: 3 },
+						{ text: 'esc back', rank: 4 },
+					]
+				: [
+						{ text: '↑↓ select', rank: 5 },
+						{ text: 'enter confirm', rank: 5 },
+						...(!lone ? [{ text: '←→ questions', rank: 3 }] : []),
+						...(items[s.tab]?.multiSelect ? [{ text: 'space toggle', rank: 4 }] : []),
+						{ text: 'esc cancel', rank: 4 },
+					],
 		width,
 	)
 
@@ -379,11 +447,21 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 				: []
 		const previewRoom = detailRoom - focusedDescription.length - 1
 		const lastRow = lone ? 'Submit' : s.tab === count - 1 ? 'Review' : 'Next'
+		const typedItem = isTypedQuestion(item)
 		body = (
 			<Box flexDirection="column">
+				{question.title ? (
+					<Text color={theme.text.muted}>{truncateChoiceText(question.title, width)}</Text>
+				) : null}
 				<Text color={theme.accent.assistant} bold>
 					{truncateChoiceText(item.question, width)}
 				</Text>
+				{item.description ? (
+					<Text color={theme.text.muted}>{truncateChoiceText(item.description, width)}</Text>
+				) : null}
+				{typedItem && item.kind === 'number' ? (
+					<Text color={theme.text.muted}>{`  ${numberHint(item)}`}</Text>
+				) : null}
 				{showHeader && item.header ? (
 					<Text color={theme.text.muted}>{truncateChoiceText(item.header, width)}</Text>
 				) : null}
@@ -421,6 +499,13 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 								editing={editing}
 								cursor={s.typing?.cursor ?? 0}
 								maxLines={1 + (editing ? editExtra : otherExtra)}
+								emptyText={
+									isTypedQuestion(item)
+										? item.kind === 'text'
+											? (item.placeholder ?? 'Type your answer')
+											: ''
+										: undefined
+								}
 								tone={tone}
 								bold={active}
 							/>
@@ -512,6 +597,7 @@ function OtherRow({
 	editing,
 	cursor,
 	maxLines,
+	emptyText,
 	tone,
 	bold,
 }: {
@@ -521,13 +607,16 @@ function OtherRow({
 	readonly editing: boolean
 	readonly cursor: number
 	readonly maxLines: number
+	/** What an empty line reads as: the hint of a typed question; `undefined` keeps `Other…`. */
+	readonly emptyText?: string | undefined
 	readonly tone: string
 	readonly bold: boolean
 }) {
 	if (!editing && empty) {
 		return (
 			<Text color={tone} bold={bold} wrap="truncate-end">
-				{lead}Other…
+				{lead}
+				{emptyText ?? 'Other…'}
 			</Text>
 		)
 	}
@@ -546,6 +635,7 @@ function OtherRow({
 								{place.before}
 								<Text inverse>{place.at === '' ? ' ' : place.at}</Text>
 								{place.after}
+								{empty && emptyText ? <Text color={theme.text.muted}>{emptyText}</Text> : null}
 							</>
 						) : (
 							line.text
@@ -553,7 +643,7 @@ function OtherRow({
 					</Text>
 				)
 			})}
-			{editing && empty && maxLines > 1 ? (
+			{editing && empty && maxLines > 1 && emptyText === undefined ? (
 				<Text color={theme.text.muted} wrap="truncate-end">
 					{indent}Type your answer
 				</Text>

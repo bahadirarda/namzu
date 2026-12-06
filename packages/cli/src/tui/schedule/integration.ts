@@ -17,6 +17,7 @@ import {
 	buildSessionTimerTools,
 	buildWakeUpTool,
 } from '@namzu/sdk'
+import { migrateLegacyScheduleTask } from '../../commands/desktop-host-schedule-service.js'
 import type { NamzuCliConfig } from '../../config/schema.js'
 import type { PermissionMode } from '../../permissions/mode.js'
 import { settleAnsweredPark } from '../../schedule/commands/lifecycle.js'
@@ -220,6 +221,8 @@ export function createScheduleIntegration(deps: ScheduleIntegrationDeps): Schedu
 		startupLine() {
 			const value = deps.home()
 			if (!value) return undefined
+			// A task still on the old PowerShell launch is moved to the launcher form (Windows only).
+			void migrateLegacyScheduleTask(schedulePaths(value)).catch(() => {})
 			try {
 				return scheduleStartupLine(value, deps.cwd())
 			} catch {

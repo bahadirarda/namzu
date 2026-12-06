@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { Fragment, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ConfigSettingSection } from '../shared/config-settings-protocol.js'
@@ -8,6 +8,7 @@ import type { LocalListeningState } from '../shared/local-listening-protocol.js'
 import type { LocalSpeechState } from '../shared/local-speech-protocol.js'
 import type { OsState } from '../shared/os-state.js'
 import type { ProjectView } from '../shared/protocol.js'
+import { ENGINE_SECTION_SUCCESSOR } from '../shared/settings-placement.js'
 import {
 	DEFAULT_DESKTOP_SETTINGS,
 	type DesktopInfo,
@@ -25,11 +26,15 @@ import {
 } from './settings-model.js'
 import {
 	AgentSleepRows,
-	DesktopSection,
 	ENGINE_ROW_SECTIONS,
+	GlobalShortcutRows,
+	KeepAwakeRows,
+	MeteredRow,
 	SettingsPage,
 	type SettingsPageProps,
 	SettingsSidebar,
+	StartupRows,
+	SystemRows,
 	TerminalSettings,
 	defaultMarked,
 	escapeRevertsDraft,
@@ -194,7 +199,7 @@ describe('the engine rows on the settings page', () => {
 			terminal: true,
 		}
 		for (const section of Object.keys(filed)) {
-			expect(ENGINE_ROW_SECTIONS).toContain(section)
+			expect(ENGINE_ROW_SECTIONS).toContain(ENGINE_SECTION_SUCCESSOR[section])
 		}
 	})
 })
@@ -257,13 +262,13 @@ describe('the settings page', () => {
 	})
 
 	it('Updates shows the version, the last check, the status and the automatic switch', () => {
-		const markup = page('updates')
+		const markup = page('desktop')
 		expect(markup).toContain('0.1.0')
 		expect(markup).toContain('Last checked: 5 minutes ago')
 		expect(markup).toContain('Up to date.')
 		expect(markup).toContain('Check for updates')
 		expect(markup).toContain('Download updates automatically')
-		const off = page('updates', {
+		const off = page('desktop', {
 			settings: {
 				settings: { ...DEFAULT_DESKTOP_SETTINGS, autoDownloadUpdates: false },
 				error: '',
@@ -285,7 +290,7 @@ describe('the settings page', () => {
 	})
 
 	it('names one re-check button and does not claim a check this copy cannot make', () => {
-		const disabled = page('updates', {
+		const disabled = page('desktop', {
 			update: {
 				state: { status: 'disabled' },
 				info: { currentVersion: '0.1.0' },
@@ -295,11 +300,11 @@ describe('the settings page', () => {
 		})
 		expect(disabled).not.toContain('Last checked')
 		expect(disabled).not.toContain('Check the programs')
-		expect(page('updates')).toContain('Last checked: 5 minutes ago')
+		expect(page('desktop')).toContain('Last checked: 5 minutes ago')
 	})
 
 	it('Updates hides the automatic-download switch where the app cannot update itself', () => {
-		const disabled = page('updates', {
+		const disabled = page('desktop', {
 			update: {
 				state: { status: 'disabled' },
 				info: { currentVersion: '0.1.0' },
@@ -311,7 +316,7 @@ describe('the settings page', () => {
 		expect(disabled).toContain('Desktop app version')
 		// The generic heading is gone: the engine's rows sit under their own group heading.
 		expect(disabled).not.toContain('Namzu settings')
-		expect(page('updates', { update: undefined })).not.toContain('Download updates automatically')
+		expect(page('desktop', { update: undefined })).not.toContain('Download updates automatically')
 	})
 
 	it('Default terminal shell is a row only where there is a shell to choose', () => {
@@ -340,8 +345,7 @@ describe('the settings page', () => {
 		// The row says where it works, and Desktop's own process rows are not here any more.
 		expect(windows).toContain('Windows only.')
 		expect(windows).not.toContain('Use hardware acceleration')
-		// Under its own heading, above the engine's terminal rows.
-		expect(windows.indexOf('<h2 class="settings-section-title">Terminal tabs</h2>')).toBe(0)
+		// The page draws the heading ("Terminal tab") over it.
 		expect(windows.indexOf('Default terminal shell')).toBeLessThan(
 			windows.indexOf('Restore terminal tabs'),
 		)
@@ -393,7 +397,7 @@ describe('the settings page', () => {
 	})
 
 	it('Updates offers Download for an offered update and disables Check while busy', () => {
-		const offered = page('updates', {
+		const offered = page('desktop', {
 			update: {
 				state: { status: 'available', version: '2.0.0' },
 				info: { currentVersion: '0.1.0' },
@@ -406,29 +410,29 @@ describe('the settings page', () => {
 		expect(offered).toContain('Download update')
 		expect(offered).toMatch(/<button[^>]*disabled[^>]*>(?:(?!<\/button>).)*Check for updates/s)
 		expect(offered).toContain('Last checked: Not checked yet')
-		expect(page('updates', { update: undefined })).toContain('managed outside')
+		expect(page('desktop', { update: undefined })).toContain('managed outside')
 	})
 
 	it('Speech shows size, no raw path, with Remove for an installed voice', () => {
-		const markup = page('speech')
+		const markup = page('desktop')
 		expect(markup).toContain('Voice')
 		expect(markup).toContain('On this device')
 		expect(markup).toContain('Space used')
 		expect(markup).not.toContain('Roaming')
 		expect(markup).not.toContain('AppData')
 		expect(markup).toContain('Remove voice…')
-		const missing = page('speech', { speech: speech('missing') })
+		const missing = page('desktop', { speech: speech('missing') })
 		expect(missing).toContain('Download voice')
 		expect(missing).not.toContain('Remove voice…')
 	})
 
 	it('Speech also holds the Voice input card beside the read-aloud voice', () => {
-		const ready = page('speech')
+		const ready = page('desktop')
 		expect(ready).toContain('id="setting-voice"')
 		expect(ready).toContain('id="setting-voice-input"')
 		expect(ready).toContain('Voice input')
 		expect(ready).toContain('Remove voice input…')
-		const missing = page('speech', { listening: listeningControls('missing') })
+		const missing = page('desktop', { listening: listeningControls('missing') })
 		expect(missing).toContain('Download voice input')
 		expect(missing).toContain('about 1 GB')
 		expect(missing).not.toContain('Remove voice input…')
@@ -505,7 +509,7 @@ describe('the settings sidebar', () => {
 
 	it('lists every section as a button and marks the current one', () => {
 		const markup = renderToStaticMarkup(
-			createElement(SettingsSidebar, { section: 'updates', onSection: () => {} }),
+			createElement(SettingsSidebar, { section: 'desktop', onSection: () => {} }),
 		)
 		expect(markup).toContain('aria-label="Settings sections"')
 		for (const title of [
@@ -513,13 +517,14 @@ describe('the settings sidebar', () => {
 			'Projects',
 			'Appearance',
 			'Desktop app',
-			'Updates',
-			'Speech',
+			'Your Namzu',
+			'Capabilities',
+			'Privacy',
 			'About',
 		])
 			expect(markup).toContain(`<span>${title}</span>`)
 		expect(markup.match(/aria-current="page"/g)).toHaveLength(1)
-		expect(markup).toMatch(/aria-current="page"[^>]*>(?:(?!<\/button>).)*Updates/s)
+		expect(markup).toMatch(/aria-current="page"[^>]*>(?:(?!<\/button>).)*Desktop app/s)
 	})
 })
 
@@ -600,7 +605,7 @@ describe('the engine the app keeps current', () => {
 
 	it('changes nothing on either screen where this build has no signing key', () => {
 		// No controls reach the page: the markup is what it was before engines could be fetched.
-		for (const section of ['updates', 'about'] as const) {
+		for (const section of ['desktop', 'about'] as const) {
 			const plain = page(section)
 			expect(plain).not.toContain('Keep the engine up to date')
 			expect(plain).not.toContain('Updated by itself')
@@ -613,7 +618,7 @@ describe('the engine the app keeps current', () => {
 	})
 
 	it('Updates has the engine row, the switch and nothing to press when this app’s own engine runs', () => {
-		const markup = page('updates', { now: 1_000 + 5 * 60_000 }, undefined, view())
+		const markup = page('desktop', { now: 1_000 + 5 * 60_000 }, undefined, view())
 		expect(markup).toContain('Namzu engine')
 		expect(markup).toContain('Running 25.2.1. This app’s own engine.')
 		expect(page('about', {}, undefined, view())).toContain('<dt>Namzu engine</dt><dd>25.2.1</dd>')
@@ -625,7 +630,7 @@ describe('the engine the app keeps current', () => {
 
 	it('Updates draws every state of the row', () => {
 		const say = (status: EngineDeliveryView['status'], over: Partial<EngineDeliveryView> = {}) =>
-			page('updates', {}, undefined, view({ status, ...over }))
+			page('desktop', {}, undefined, view({ status, ...over }))
 		expect(say({ kind: 'ready', version: '26.0.0' }, { canUseOwn: true })).toContain(
 			'A newer engine (26.0.0) is ready. It takes effect the next time a project opens.',
 		)
@@ -652,7 +657,7 @@ describe('the engine the app keeps current', () => {
 
 	it('shows the switch off when the setting is off, and offers the way back when a fetched engine exists', () => {
 		const off = page(
-			'updates',
+			'desktop',
 			{
 				now: NOW,
 				settings: {
@@ -675,14 +680,14 @@ describe('the engine the app keeps current', () => {
 
 	it('Updates shows the source when the running engine version is unknown', () => {
 		const delivery = view({ runs: { source: 'override', commandLine: '99.0.0' } })
-		const markup = page('updates', {}, undefined, delivery)
+		const markup = page('desktop', {}, undefined, delivery)
 		expect(markup).toContain('Developer override.')
 		expect(markup).not.toContain('Running 99.0.0.')
 	})
 
 	it('Updates draws nothing from the feed except version numbers and fixed words', () => {
 		const markup = page(
-			'updates',
+			'desktop',
 			{},
 			undefined,
 			view({ status: { kind: 'ready', version: '<script>alert(1)</script>' } }),
@@ -748,17 +753,18 @@ describe('the code rows', () => {
 		expect(markup).not.toContain('Applies at once.')
 	})
 
-	it('groups Appearance under Code and Accessibility, and Notifications under On this computer', () => {
+	it('groups Appearance under Conversation, Code, Accessibility and Popups, and Notifications under Where Namzu works', () => {
 		const appearance = page('appearance')
-		expect(appearance).toContain('<h2 class="settings-section-title">Code</h2>')
-		expect(appearance).toContain('<h2 class="settings-section-title">Accessibility</h2>')
+		const headings = [
+			...appearance.matchAll(/<h2 class="settings-section-title">([^<]+)<\/h2>/g),
+		].map((match) => match[1])
+		expect(headings).toEqual(['Conversation', 'Code', 'Accessibility', 'Popups'])
 		expect(appearance.indexOf('>Code</h2>')).toBeLessThan(appearance.indexOf('Light code theme'))
 		expect(page('general')).not.toContain('>Notifications</h2>')
 		expect(page('notifications')).toContain(
-			'<h2 class="settings-section-title">On this computer</h2>',
+			'<h2 class="settings-section-title">Where Namzu works</h2>',
 		)
 	})
-
 	it('draws the notification rows in the reference order, each level marking its default', () => {
 		const markup = page('notifications')
 		const order = [
@@ -816,14 +822,13 @@ describe('the code rows', () => {
 			'response-font',
 			'transcript-text-size',
 			'transcript-width',
-			'motion',
 			'conversation-tabs',
 			'code-theme-light',
 			'code-theme-dark',
 			'code-font',
 			'code-font-size',
+			'motion',
 			'auto-dismiss-popups',
-			'virtualize-conversations',
 		])
 	})
 
@@ -833,34 +838,10 @@ describe('the code rows', () => {
 		expect(defaultMarked('theme', 'system', 'System')).toBe('Default · System')
 	})
 
-	it('the Terminal section links to the code rows in Appearance, and only where it can open them', () => {
-		const settings = {
-			settings: { ...DEFAULT_DESKTOP_SETTINGS },
-			error: '',
-			change: async () => {},
-			confirmation: undefined,
-			confirm: async () => {},
-			dismiss: () => {},
-		}
-		const shells = [{ value: 'auto', label: 'Automatic' }]
-		const withLink = renderToStaticMarkup(
-			createElement(TerminalSettings, { settings, shells, onSection: () => {} }),
-		)
-		expect(withLink).toContain('Code theme and font')
-		expect(withLink).toContain('Open Appearance')
-		expect(
-			renderToStaticMarkup(createElement(TerminalSettings, { settings, shells })),
-		).not.toContain('Open Appearance')
-		expect(
-			entryIsDrawn('terminal-code-link', {
-				shells: null,
-				hasAppUpdater: false,
-				canFetchEngines: false,
-			}),
-		).toBe(false)
-		expect(
-			entryIsDrawn('terminal-code-link', { shells, hasAppUpdater: false, canFetchEngines: false }),
-		).toBe(true)
+	it('the Terminal section no longer carries a pointer to the code rows, which live in Appearance', () => {
+		expect(page('terminal')).not.toContain('Open Appearance')
+		expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain('terminal-code-link')
+		expect(page('appearance')).toContain('id="setting-code-theme-light"')
 	})
 })
 
@@ -872,6 +853,22 @@ describe('the code font box and Escape', () => {
 		expect(escapeRevertsDraft('Enter', 'Bad,Font', 'FreeMono')).toBe(false)
 	})
 })
+
+/** The rows that follow the computer, drawn together as they were before the page was split. */
+function DesktopSection(props: {
+	settings: SettingsPageProps['settings']
+	os: OsState | undefined
+}) {
+	return createElement(
+		Fragment,
+		null,
+		createElement(StartupRows, props),
+		createElement(GlobalShortcutRows, props),
+		createElement(SystemRows, props),
+		createElement(KeepAwakeRows, props),
+		createElement(MeteredRow, props),
+	)
+}
 
 describe('the rows the system applies', () => {
 	const controls = (change = vi.fn(async () => {}), over: Partial<DesktopSettings> = {}) => ({
@@ -1044,14 +1041,6 @@ describe('the rows the system applies', () => {
 })
 
 describe('the storage and data rows', () => {
-	const controls = () => ({
-		settings: { ...DEFAULT_DESKTOP_SETTINGS },
-		error: '',
-		change: vi.fn(async () => {}),
-		confirmation: undefined,
-		confirm: async () => {},
-		dismiss: () => {},
-	})
 	const report: StorageReport = {
 		parts: [
 			{
@@ -1067,25 +1056,16 @@ describe('the storage and data rows', () => {
 		totalBytes: 3072,
 	}
 
-	it('draws Manage for storage and trusted folders, and Plugins that opens the Plugins page', () => {
-		const markup = renderToStaticMarkup(
-			createElement(DesktopSection, {
-				settings: controls(),
-				os: undefined,
-				onOpenPlugins: () => {},
-			}),
-		)
-		expect(markup).toContain('id="setting-storage"')
-		expect(markup).toContain('id="setting-trusted-folders"')
-		expect(markup).toContain('id="setting-extensions-manage"')
-		expect(markup).toMatch(/aria-label="Manage plugins"(?![^>]*disabled)/)
+	it('draws Manage for storage in Desktop app, trusted folders in Projects and Plugins in Extensions', () => {
+		expect(page('desktop')).toContain('id="setting-storage"')
+		expect(page('projects')).toContain('id="setting-trusted-folders"')
+		const extensions = page('extensions', { onOpenPlugins: () => {} })
+		expect(extensions).toContain('id="setting-extensions-manage"')
+		expect(extensions).toMatch(/aria-label="Manage plugins"(?![^>]*disabled)/)
 	})
 
 	it('disables Plugins where there is no Plugins page to open', () => {
-		const markup = renderToStaticMarkup(
-			createElement(DesktopSection, { settings: controls(), os: undefined }),
-		)
-		expect(markup).toMatch(/aria-label="Manage plugins"[^>]*disabled/)
+		expect(page('extensions')).toMatch(/aria-label="Manage plugins"[^>]*disabled/)
 	})
 
 	it('lists the sizes and offers Clear only on the parts that are safe to clear', () => {

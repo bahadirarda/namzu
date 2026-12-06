@@ -1,0 +1,479 @@
+/**
+ * Where every setting lives in the Settings dialog: one table, read by the page, by search and by
+ * the tests. It places two kinds of row:
+ *
+ * - the Desktop app's own rows, by catalogue id (`settings-catalogue.ts`);
+ * - the engine's rows, by config path (the engine describes them; it files them under its own
+ *   taxonomy, which Desktop does not copy).
+ *
+ * Placement is metadata only. No setting id, config path or stored value depends on it, so moving
+ * a row never migrates anything and the command line's own settings screens are untouched.
+ */
+import type { SettingsSection } from './settings-sections.js'
+
+interface PageBlock {
+	/** The heading the rows sit under, in the order the page draws it. */
+	heading: string
+	/** Desktop catalogue ids, in drawing order. */
+	ids?: readonly string[]
+	/** Engine config paths, in drawing order. */
+	paths?: readonly string[]
+}
+
+const GENERAL_WHEN: readonly string[] = ['startup', 'last-settings-section']
+
+/** The pages, in the order of the headings they draw. */
+export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock[]>> = {
+	models: [
+		{ heading: 'Your models', ids: ['models'], paths: ['customEndpoints', 'shareDesktopSignIn'] },
+		{
+			heading: 'Choosing a model',
+			ids: ['new-conversation-model'],
+			paths: ['model', 'routing', 'smallModel', 'decision', 'modelCatalogueRefresh'],
+		},
+		{
+			heading: 'Reasoning and length',
+			paths: [
+				'effort',
+				'fast',
+				'limits.maxResponseTokens',
+				'limits.maxReasoningTokens',
+				'limits.waitForProviderMs',
+			],
+		},
+		{ heading: 'When a model fails', paths: ['refusalFallback'] },
+	],
+	usage: [
+		{ heading: 'Your usage limits', ids: ['usage-limits'] },
+		{ heading: 'Spending limits', paths: ['limits.costLimitUsd', 'limits.tokenBudget'] },
+	],
+	general: [
+		{ heading: 'When Namzu starts', ids: GENERAL_WHEN },
+		{ heading: 'Region', paths: ['language', 'timeZone', 'timeFormat'] },
+	],
+	appearance: [
+		{ heading: 'Theme and fonts', ids: ['theme', 'interface-font', 'response-font'] },
+		{
+			heading: 'Conversation',
+			ids: ['transcript-text-size', 'transcript-width', 'conversation-tabs'],
+			paths: ['statusMarks'],
+		},
+		{
+			heading: 'Code',
+			ids: ['code-theme-light', 'code-theme-dark', 'code-font', 'code-font-size'],
+		},
+		{ heading: 'Accessibility', ids: ['motion'] },
+		{ heading: 'Popups', ids: ['auto-dismiss-popups'] },
+	],
+	'your-namzu': [
+		{ heading: 'Instructions', ids: ['standingInstructions'] },
+		{
+			heading: 'Memory',
+			ids: ['savedMemory'],
+			paths: [
+				'memory.fromConversations',
+				'memory.searchPastConversations',
+				'memory.recall',
+				'memory.identifierGrounding',
+				'memory.select',
+				'memory.curation',
+				'memory.retireAfterDays',
+			],
+		},
+		{ heading: 'Replies', paths: ['outputStyle', 'closingSummary', 'promptSuggestions'] },
+		{
+			heading: 'Learning',
+			paths: [
+				'learningObservations',
+				'learningGenerator.enabled',
+				'learningGenerator.cycleTokens',
+				'learningGenerator.dailyTokens',
+				'skills.suggest',
+				'skills.suggestMinToolCalls',
+			],
+		},
+	],
+	capabilities: [
+		{
+			heading: 'Web and browser',
+			ids: [
+				'browser-auto-open',
+				'browser-cookies',
+				'agent-browser',
+				'open-links-in-browser',
+				'connected-browsers',
+			],
+			paths: [
+				'web.search',
+				'web.backend',
+				'web.fetch',
+				'browser.enabled',
+				'browser.defaultProfile',
+				'browser.engine',
+				'browser.headless',
+				'browser.sites',
+				'browser.keepOpen',
+				'browser.signInWatch',
+				'browser.signInDetection',
+			],
+		},
+		{
+			heading: 'Computer use',
+			paths: [
+				'computerUse.enabled',
+				'computerUse.timings',
+				'computerUse.browserWindows',
+				'computerUse.deniedApps',
+			],
+		},
+		{
+			heading: 'Code tools',
+			paths: ['codeAnalysis.enabled', 'semanticSearch.mode', 'imageGeneration.enabled'],
+		},
+		{
+			heading: 'Helpers and teammates',
+			paths: [
+				'workflow.enabled',
+				'workflow.keywordTrigger',
+				'workflow.sizeGuideline',
+				'workflow.sizeWarningTokens',
+				'workflow.maxConcurrency',
+				'workflow.maxAgents',
+				'hypermode',
+				'teams.enabled',
+				'teams.maxTeammates',
+				'teams.idleExitMinutes',
+				'teams.shutdownGraceSeconds',
+				'handBack.enabled',
+			],
+		},
+		{
+			heading: 'Goals',
+			paths: [
+				'goal.confirmedBy',
+				'goal.maxRounds',
+				'goal.checkInEvery',
+				'goal.tokenBudget',
+				'goal.stallRounds',
+				'goal.judgeModel',
+				'goal.gates',
+				'goal.gateMaxFailures',
+			],
+		},
+		{ heading: 'Scheduled tasks', paths: ['schedule.maxConcurrentRuns'] },
+		{
+			heading: 'How far Namzu goes',
+			paths: [
+				'agentSettings',
+				'limits.doneGate',
+				'limits.maxIterations',
+				'limits.timeoutMs',
+				'limits.maxHookRefusals',
+				'toolResultScreens',
+				'progressNudge.mode',
+				'progressNudge.afterSeconds',
+				'progressNudge.afterCalls',
+			],
+		},
+		{
+			heading: 'Long conversations',
+			paths: [
+				'compaction.strategy',
+				'compaction.softTargetHeadroom',
+				'compaction.autoCompact',
+				'compaction.autoCompactPercent',
+				'compaction.autoCompactWindowTokens',
+				'compaction.contextWindowTokens',
+				'compaction.modelSummary',
+				'compaction.precompute',
+				'compaction.recallEvidence',
+				'compaction.resolveEvidenceQueries',
+				'compaction.retainedToolPreviewChars',
+				'compaction.deduplicateObservations',
+				'compaction.consolidate',
+				'compaction.idleCompaction',
+				'compaction.clearStaleResultsAfterIdle',
+				'compaction.idleCompactionMinTokens',
+				'compaction.promptCacheTtl',
+			],
+		},
+		{
+			heading: 'Your Namzu network',
+			paths: [
+				'network.enabled',
+				'network.acceptMail',
+				'network.autoAdmit',
+				'network.sameComputer',
+				'network.machineName',
+			],
+		},
+	],
+	notifications: [
+		{
+			heading: 'Where Namzu works',
+			ids: [
+				'attention-signals',
+				'notify-permission',
+				'notify-question',
+				'notify-task-complete',
+				'notify-long-reply',
+				'notify-error',
+				'notify-sound',
+			],
+		},
+		{ heading: 'Scheduled tasks', paths: ['schedule.notifications'] },
+		{
+			heading: 'In the terminal app',
+			paths: ['tui.notifications', 'tui.notificationMethod', 'tui.sound'],
+		},
+	],
+	privacy: [
+		{ heading: 'Privacy controls', ids: ['screen-recording', 'screen-recording-voice'] },
+		{ heading: 'History', paths: ['promptHistory', 'cleanupPeriodDays', 'archiveInactive'] },
+		{
+			heading: 'Saved conversations',
+			paths: [
+				'telemetry.sessionExport.destination',
+				'telemetry.sessionExport.eventTypes',
+				'telemetry.sessionExport.redactors',
+			],
+		},
+		{ heading: 'Traces', paths: ['telemetry.otlp.endpoint', 'telemetry.otlp.headers'] },
+	],
+	extensions: [
+		{
+			heading: 'Tool servers',
+			ids: ['mcpServers'],
+			paths: ['mcpServers', 'env', 'disableMcpSkills'],
+		},
+		{
+			heading: 'Skills',
+			paths: ['skills.builtin', 'skills.disabled', 'disableSkillShellExecution'],
+		},
+		{
+			heading: 'Plugins',
+			ids: ['extensions-manage', 'extensions-list'],
+			paths: [
+				'plugins.enabled',
+				'plugins.autoDiscovery',
+				'plugins.hookTimeoutMs',
+				'plugins.allowedScopes',
+			],
+		},
+		{ heading: 'Hooks', ids: ['runHooks', 'hooks'], paths: ['hooks', 'disableHooks'] },
+	],
+	projects: [
+		{ heading: 'Your projects', ids: ['projects', 'retrust', 'trusted-folders'] },
+		{
+			heading: 'Permissions',
+			paths: [
+				'permissions.defaultMode',
+				'permissions.allowBypassMode',
+				'permissions.disableAutoMode',
+				'permissions.outsideRoot',
+				'permissions',
+				'permissionChecks',
+			],
+		},
+		{ heading: 'Auto mode', paths: ['permissions.autoMode'] },
+		{
+			heading: 'Sandbox',
+			paths: [
+				'sandbox.enabled',
+				'sandbox.allowEscape',
+				'sandbox.allowUnattendedEscape',
+				'sandbox.requireIsolation',
+				'sandbox.workspace',
+				'sandbox.teardownTimeoutMs',
+			],
+		},
+		{
+			heading: 'Folders',
+			paths: [
+				'additionalDirectories',
+				'respectGitignore',
+				'instructionExcludes',
+				'includeGitInstructions',
+			],
+		},
+		{
+			heading: 'Worktrees',
+			paths: [
+				'attribution',
+				'worktrees.branchPrefix',
+				'worktrees.location',
+				'worktrees.sparseFolders',
+				'worktrees.baseRef',
+				'worktrees.symlinkDirectories',
+			],
+		},
+	],
+	terminal: [
+		{
+			heading: 'Terminal app',
+			paths: [
+				'tui.theme',
+				'tui.reducedMotion',
+				'tui.showExpandedTodos',
+				'tui.agentCalls',
+				'tui.fullscreen',
+				'tui.leftArrowOpensAgents',
+				'tui.recap',
+				'tui.syntaxHighlight',
+				'tui.maxProseWidth',
+				'tui.terminalProgressBar',
+				'tui.spinnerTips',
+				'tui.showTurnDuration',
+				'tui.respondToShellCommands',
+				'tui.workspacesScreen',
+			],
+		},
+		{
+			heading: 'Mouse',
+			paths: ['tui.wheelAccel', 'tui.wheelRows', 'tui.mouse', 'tui.copyOnSelect'],
+		},
+		{
+			heading: 'Message box',
+			paths: [
+				'tui.editorMode',
+				'tui.workspacesPrefix',
+				'composerTriggers.enabled',
+				'composerTriggers.suggest',
+				'composerTriggers.languages',
+				'composerTriggers.builtin',
+				'statusLine',
+			],
+		},
+		{ heading: 'Command line', paths: ['format', 'quiet', 'profiles'] },
+		{ heading: 'Terminal tab', ids: ['terminal-shell', 'terminal-restore'] },
+	],
+	keyboard: [
+		{ heading: 'Command shortcuts', ids: ['command-shortcuts'] },
+		{
+			heading: 'Global shortcuts',
+			ids: ['quick-entry-shortcut', 'dictation-shortcut', 'voice-shortcut'],
+		},
+	],
+	desktop: [
+		{ heading: 'Startup', ids: ['run-on-startup'] },
+		{ heading: 'Keep awake', ids: ['keep-awake', 'keep-awake-working', 'keep-awake-battery'] },
+		{ heading: 'Voice', ids: ['voice-consent', 'voice', 'voice-input'] },
+		{
+			heading: 'System',
+			ids: ['hardware-acceleration', 'system-tray', 'virtualize-conversations'],
+		},
+		{
+			heading: 'Updates',
+			ids: ['version', 'auto-download', 'pause-on-metered'],
+			paths: ['updates.channel', 'updates.auto', 'updates.check'],
+		},
+		{
+			heading: 'Namzu engine',
+			ids: ['engine-delivery', 'keep-engine', 'always-use-bundled-node'],
+		},
+		{ heading: 'Storage', ids: ['storage'] },
+	],
+	about: [
+		{ heading: 'About Namzu', ids: ['about'] },
+		{ heading: 'Data folders', ids: ['folders'] },
+	],
+}
+
+export interface Placement {
+	section: SettingsSection
+	heading: string
+	/** Position on the whole page: the order the rows are drawn in. */
+	order: number
+}
+
+function build(kind: 'ids' | 'paths'): ReadonlyMap<string, Placement> {
+	const table = new Map<string, Placement>()
+	for (const [section, blocks] of Object.entries(SETTINGS_PAGES) as [
+		SettingsSection,
+		readonly PageBlock[],
+	][]) {
+		let order = 0
+		for (const block of blocks)
+			for (const key of block[kind] ?? []) {
+				if (table.has(key)) throw new Error(`${key} is placed twice.`)
+				table.set(key, { section, heading: block.heading, order: order++ })
+			}
+	}
+	return table
+}
+
+const BY_ID = build('ids')
+const BY_PATH = build('paths')
+
+/** Where a Desktop catalogue row lives. */
+export function placementOfId(id: string): Placement | undefined {
+	return BY_ID.get(id)
+}
+
+/** Where an engine setting lives; `undefined` for a path this table does not know (a newer engine). */
+export function placementOfPath(path: string): Placement | undefined {
+	return BY_PATH.get(path)
+}
+
+export const PLACED_IDS: readonly string[] = [...BY_ID.keys()]
+export const PLACED_PATHS: readonly string[] = [...BY_PATH.keys()]
+
+/** The headings of a page, top to bottom. */
+export function pageHeadings(section: SettingsSection): string[] {
+	return SETTINGS_PAGES[section].map((block) => block.heading)
+}
+
+/**
+ * The engine files its rows under sections the dialog used to copy. A row this table has not met
+ * (an engine newer than the app) still lands on a page: the old section's successor.
+ */
+export const ENGINE_SECTION_SUCCESSOR: Readonly<Record<string, SettingsSection>> = {
+	general: 'general',
+	models: 'models',
+	agent: 'your-namzu',
+	tools: 'capabilities',
+	projects: 'projects',
+	appearance: 'appearance',
+	terminal: 'terminal',
+	telemetry: 'privacy',
+	updates: 'desktop',
+}
+
+/** The old section name a row was filed under, as words search still answers to. */
+export const ENGINE_SECTION_OLD_NAME: Readonly<Record<string, string>> = {
+	agent: 'Agent',
+	tools: 'Tools',
+	telemetry: 'Telemetry',
+	updates: 'Updates',
+	terminal: 'Terminal',
+	projects: 'Projects',
+}
+
+/** Old section names for Desktop rows that moved, kept as search words (`Agent`, `Tools`, `Speech`, `Updates`). */
+export const LEGACY_ID_WORDS: Readonly<Record<string, readonly string[]>> = {
+	'voice-consent': ['Speech'],
+	voice: ['Speech'],
+	'voice-input': ['Speech'],
+	standingInstructions: ['Agent'],
+	savedMemory: ['Agent'],
+	'keep-awake-working': ['Agent', 'While Namzu works'],
+	'keep-awake-battery': ['Agent', 'While Namzu works'],
+	mcpServers: ['Tools'],
+	runHooks: ['Tools'],
+	hooks: ['Tools'],
+	'browser-auto-open': ['Tools'],
+	'browser-cookies': ['Tools'],
+	'agent-browser': ['Tools'],
+	'open-links-in-browser': ['Tools'],
+	'always-use-bundled-node': ['Tools'],
+	'connected-browsers': ['Tools'],
+	version: ['Updates'],
+	'auto-download': ['Updates'],
+	'engine-delivery': ['Updates'],
+	'keep-engine': ['Updates'],
+	'extensions-manage': ['Desktop app'],
+	'trusted-folders': ['Desktop app'],
+	'quick-entry-shortcut': ['Desktop app'],
+	'dictation-shortcut': ['Desktop app'],
+	'voice-shortcut': ['Desktop app'],
+}

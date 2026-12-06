@@ -135,3 +135,35 @@ describe('the keys', () => {
 		expect(questionLabel(multi, 0, 1)).toBe('Question')
 	})
 })
+
+describe('typed questions', () => {
+	const text: QuestionItem = {
+		id: 't',
+		question: 'When?',
+		options: [],
+		multiSelect: false,
+		allowFreeText: true,
+		kind: 'text',
+	}
+	const number: QuestionItem = {
+		...text,
+		id: 'n',
+		kind: 'number',
+		min: 1,
+		max: 10,
+		defaultValue: 4,
+	}
+	it('answers a text question with what was written, and not before', () => {
+		expect(isAnswered(emptyQuestionDraft, text)).toBe(false)
+		const draft = writeOther(emptyQuestionDraft, text, ' 09:00 ')
+		expect(buildQuestionResponse(draft, [text])).toEqual({
+			kind: 'answer',
+			answers: [{ questionId: 't', selectedOptionIds: [], freeText: '09:00' }],
+		})
+	})
+	it('starts a number on its default and refuses a value outside the bounds', () => {
+		expect(isAnswered(emptyQuestionDraft, number)).toBe(true)
+		expect(isAnswered(writeOther(emptyQuestionDraft, number, '11'), number)).toBe(false)
+		expect(isAnswered(writeOther(emptyQuestionDraft, number, '7'), number)).toBe(true)
+	})
+})

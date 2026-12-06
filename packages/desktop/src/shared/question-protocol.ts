@@ -31,6 +31,18 @@ export interface QuestionItem {
 	options: QuestionOption[]
 	multiSelect: boolean
 	allowFreeText: boolean
+	/** Absent means `choice`: pick a row. `text` is an open box and `number` a number field; neither has options. */
+	kind?: 'text' | 'number'
+	/** One helper line under the question. */
+	description?: string
+	/** Hint in the empty box of a `text` question. */
+	placeholder?: string
+	/** The bounds, step, start and unit of a `number` question. */
+	min?: number
+	max?: number
+	step?: number
+	defaultValue?: number
+	unit?: string
 }
 
 /**
@@ -119,6 +131,8 @@ export interface QuestionNotice {
 	sessionId: string
 	requestId: string
 	questions: QuestionItem[]
+	/** One short line above the questions, when the agent sent one. */
+	title?: string
 	skillSave?: SkillSaveCard
 	scheduleReview?: ScheduleReviewCard
 	planApproval?: PlanApprovalCard
@@ -149,6 +163,9 @@ const MAX_HEADER = 120
 const MAX_LABEL = 300
 const MAX_DESCRIPTION = 1_000
 const MAX_PREVIEW = 4_000
+const MAX_PLACEHOLDER = 200
+const MAX_UNIT = 24
+const MAX_TITLE = 120
 /** What the person may write in their own words, in one answer. */
 export const QUESTION_TEXT_MAX = 4_000
 
@@ -159,6 +176,9 @@ const text = (value: unknown, max: number): string | undefined =>
 	typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : undefined
 
 const id = (value: unknown): string | undefined => text(value, MAX_ID)
+
+const num = (value: unknown): number | undefined =>
+	typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
 function readOption(value: unknown): QuestionOption | undefined {
 	if (!record(value)) return undefined
@@ -179,19 +199,53 @@ function readOption(value: unknown): QuestionOption | undefined {
 function readItem(value: unknown, fallbackId: string): QuestionItem | undefined {
 	if (!record(value)) return undefined
 	const question = text(value.question, MAX_QUESTION)
-	if (!question || !Array.isArray(value.options) || value.options.length > MAX_OPTIONS)
-		return undefined
-	const options = value.options.map(readOption)
+	const kind = value.kind === 'text' || value.kind === 'number' ? value.kind : undefined
+	// A typed question has no rows; the options of a choice are required.
+	const rawOptions = Array.isArray(value.options) ? value.options : kind ? [] : undefined
+	if (!question || !rawOptions || rawOptions.length > MAX_OPTIONS) return undefined
+	const options = rawOptions.map(readOption)
 	if (options.some((option) => option === undefined)) return undefined
 	const header = text(value.header, MAX_HEADER)
+	const description = text(value.description, MAX_DESCRIPTION)
+	const placeholder = kind === 'text' ? text(value.placeholder, MAX_PLACEHOLDER) : undefined
+	const bounds = kind === 'number' ? numberBounds(value) : undefined
+	if (kind === 'number' && !bounds) return undefined
+	const unit = kind === 'number' ? text(value.unit, MAX_UNIT) : undefined
 	return {
 		id: id(value.id) ?? fallbackId,
 		question,
 		...(header ? { header } : {}),
 		options: options as QuestionOption[],
-		multiSelect: value.multiSelect === true,
-		allowFreeText: value.allowFreeText !== false,
+		multiSelect: kind ? false : value.multiSelect === true,
+		allowFreeText: kind ? true : value.allowFreeText !== false,
+		...(kind ? { kind } : {}),
+		...(description ? { description } : {}),
+		...(placeholder ? { placeholder } : {}),
+		...(bounds ?? {}),
+		...(unit ? { unit } : {}),
 	}
+}
+
+/** The bounds of a number question, or `undefined` when they do not make a range. */
+function numberBounds(
+	value: Record<string, unknown>,
+): Pick<QuestionItem, 'min' | 'max' | 'step' | 'defaultValue'> | undefined {
+	const min = num(value.min)
+	const max = num(value.max)
+	if (min === undefined || max === undefined || min >= max) return undefined
+	const step = num(value.step)
+	const start = num(value.defaultValue)
+	return {
+		min,
+		max,
+		...(step !== undefined && step > 0 ? { step } : {}),
+		...(start !== undefined && start >= min && start <= max ? { defaultValue: start } : {}),
+	}
+}
+
+/** The one line a host put above its questions, when it sent one. */
+export function readQuestionTitle(value: unknown): string | undefined {
+	return record(value) ? text(value.title, MAX_TITLE) : undefined
 }
 
 /**
@@ -427,7 +481,8 @@ export function readQuestionNotice(params: unknown): QuestionNotice | undefined 
 			? { sessionId, requestId, questions, planApproval }
 			: undefined
 	}
-	return { sessionId, requestId, questions }
+	const title = readQuestionTitle(params.question)
+	return { sessionId, requestId, questions, ...(title ? { title } : {}) }
 }
 
 /**

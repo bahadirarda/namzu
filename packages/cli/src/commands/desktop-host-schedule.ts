@@ -4,8 +4,9 @@
  * `schedule/` (`listJobs`, `readJob`, `readState`, `readHistory`, `readManifest`); this file only
  * validates the request, picks the fields a screen shows and bounds them.
  *
- * Read-only by construction: nothing here writes a file, takes a lease, calls the daemon, runs a
- * supervisor command or starts a scheduler. A request names a job by id and nothing else; the id has
+ * Read-only by construction: nothing here writes a file, takes a lease, calls the daemon or starts a
+ * scheduler. The one thing it asks the system is why an installed Windows service is not running (a
+ * query of the task's last result, see `desktop-host-schedule-service.ts`). A request names a job by id and nothing else; the id has
  * to be a UUID, so no path ever comes from the app, and the files read are the ones `SchedulePaths`
  * derives from the Namzu home.
  */
@@ -23,6 +24,7 @@ import { readPendingEdit } from '../schedule/store/pending-edit.js'
 import { isOpen, readProposals } from '../schedule/store/proposals.js'
 import { emptyState, nextFireOf, readState } from '../schedule/store/state.js'
 import type { ScheduleHistoryRecord, ScheduleJob, ScheduleJobState } from '../schedule/types.js'
+import { serviceReason } from './desktop-host-schedule-service.js'
 
 /** Job ids are UUIDs (version 7 today); the pattern is the whole of what a request may name. */
 export const SCHEDULE_JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -189,6 +191,8 @@ export interface ScheduleServiceAnswer {
 	name?: string
 	/** The last time the daemon wrote its heartbeat, when it has. */
 	heartbeatAt?: string
+	/** Why an installed service is not running, in plain words, when the system's task list says. */
+	reason?: string
 }
 
 export interface ScheduleHostDeps {
@@ -197,6 +201,8 @@ export interface ScheduleHostDeps {
 	/** The OS home folder (tests); absent means `NAMZU_HOME` and the real home. */
 	readonly home?: string
 	readonly now?: () => number
+	/** Why an installed service is not running (tests); default asks the system's task list. */
+	readonly reason?: (paths: SchedulePaths) => Promise<string | undefined>
 }
 
 const line = (text: unknown, max = LINE_MAX): string => sanitizeLine(String(text), max)
@@ -452,7 +458,7 @@ function entryOf(record: ScheduleHistoryRecord): ScheduleHistoryEntryAnswer {
 }
 
 /** The daemon's own heartbeat time, read as a bare file: nothing is called, nothing is started. */
-function heartbeatAt(paths: SchedulePaths): string | undefined {
+export function scheduleHeartbeatAt(paths: SchedulePaths): string | undefined {
 	try {
 		const beat = JSON.parse(readFileSync(paths.heartbeat, 'utf8')) as {
 			at?: unknown
@@ -568,14 +574,24 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 				} catch {
 					manifest = undefined
 				}
-				const beat = heartbeatAt(at)
+				const beat = scheduleHeartbeatAt(at)
 				const fresh = beat !== undefined && now() - Date.parse(beat) < SCHEDULE_HEARTBEAT_FRESH_MS
+				const status = fresh ? 'running' : manifest ? 'installed' : 'not-installed'
+				let reason: string | undefined
+				if (status === 'installed') {
+					try {
+						reason = await (deps.reason ?? serviceReason)(at)
+					} catch {
+						reason = undefined
+					}
+				}
 				return {
 					v: 1,
-					status: fresh ? 'running' : manifest ? 'installed' : 'not-installed',
+					status,
 					installed: manifest !== undefined,
 					...(manifest ? { platform: manifest.platform, name: line(manifest.name, 100) } : {}),
 					...(beat ? { heartbeatAt: beat } : {}),
+					...(reason ? { reason: line(reason, 200) } : {}),
 				}
 			},
 		},

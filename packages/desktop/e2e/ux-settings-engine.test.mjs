@@ -36,7 +36,7 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		const w = world;
 		const page = w.page.locator("#settings-content");
 
-		await openSettings(w, "Agent");
+		await openSettings(w, "Capabilities");
 		const steps = page.getByRole("spinbutton", { name: "Most steps per reply" });
 		await expect(steps).toBeVisible({ timeout: T });
 		await steps.fill("9");
@@ -52,7 +52,7 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await expect(page.getByText("Enter 1 or more.")).toBeVisible();
 		await shot(w, "agent");
 
-		await openSettings(w, "Tools");
+		await openSettings(w, "Extensions");
 		// The tool servers are read from the engine; a fresh project has none.
 		await expect(page.getByText("Tool servers", { exact: true })).toBeVisible({ timeout: T });
 		await expect(page.getByText("No tool servers are set up for this project.")).toBeVisible({

@@ -10,7 +10,12 @@ import {
 	FINISHED_NOTICE_AFTER_SECONDS,
 	catalogueAccepts,
 } from './settings-catalogue.js'
-import { SETTINGS_SECTIONS, type SettingsSection, isSettingsSection } from './settings-sections.js'
+import {
+	LEGACY_SECTION_REDIRECTS,
+	SETTINGS_SECTIONS,
+	type SettingsSection,
+	isSettingsSection,
+} from './settings-sections.js'
 import type { ShellChoice } from './terminal-tabs.js'
 
 export type StartupBehavior = 'continue' | 'home'
@@ -191,11 +196,22 @@ export type SettingsChangeResult =
 export function storedDesktopSettings(value: unknown): DesktopSettings {
 	const settings: DesktopSettings = { ...DEFAULT_DESKTOP_SETTINGS }
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return settings
-	const record = withLegacyNotices(value as Record<string, unknown>)
+	const record = withLegacySection(withLegacyNotices(value as Record<string, unknown>))
 	settings.commandShortcuts = readCommandShortcuts(record.commandShortcuts)
 	for (const key of KEYS)
 		if (valid(key, record[key])) (settings as unknown as Record<string, unknown>)[key] = record[key]
 	return settings
+}
+
+/**
+ * A file saved while Settings had an Agent, Tools, Telemetry, Updates or Speech page: the page it
+ * remembers is read as the one that took its rows over. The file is rewritten the next time the
+ * person changes page.
+ */
+function withLegacySection(record: Record<string, unknown>): Record<string, unknown> {
+	const stored = record.lastSettingsSection
+	if (typeof stored !== 'string' || !Object.hasOwn(LEGACY_SECTION_REDIRECTS, stored)) return record
+	return { ...record, lastSettingsSection: LEGACY_SECTION_REDIRECTS[stored]?.section }
 }
 
 /**

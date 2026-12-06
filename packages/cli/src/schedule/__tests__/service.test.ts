@@ -64,17 +64,11 @@ it('passes the bundled runtime mode and Windows paths to the scheduled process',
 		],
 	})
 	const action = windowsTaskAction(root, desktop, true)
-	expect(action.command).toContain('WindowsPowerShell')
-	expect(action.args.at(-2)).toBe('-EncodedCommand')
-	const script = Buffer.from(action.args.at(-1) ?? '', 'base64').toString('utf16le')
-	expect(script).toContain("EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'")
-	const paths = [...script.matchAll(/FromBase64String\('([^']+)'\)/g)].map((entry) =>
-		Buffer.from(entry[1] ?? '', 'base64').toString('utf16le'),
-	)
-	expect(paths).toEqual([
-		desktop.node,
-		`"${desktop.bin}" schedule service daemon --home "${desktop.namzuHome}"`,
-	])
+	expect(action).toEqual({
+		command: desktop.node,
+		args: ['--schedule-daemon', '--cli', desktop.bin, '--home', desktop.namzuHome],
+	})
+	expect(JSON.stringify(action)).not.toMatch(/powershell|EncodedCommand/i)
 })
 
 describe('systemd', () => {

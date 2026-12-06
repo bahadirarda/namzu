@@ -238,6 +238,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsScheduleConfirm(): boolean {
 		return this.scheduleConfirmation
 	}
+	private scheduleCreation = false
+	supportsScheduleCreate(): boolean {
+		return this.scheduleCreation
+	}
 	private scheduleServiceSwitch = false
 	/** A host that predates the service switch does not list `namzu/schedule/service/set`. */
 	supportsScheduleServiceSwitch(): boolean {
@@ -573,6 +577,7 @@ export class RuntimeClient extends EventEmitter {
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')
 		this.scheduleServiceSwitch = offers('scheduleService')
+		this.scheduleCreation = offers('scheduleCreate')
 		this.scheduleConfirmation = offers('scheduleConfirm')
 		this.standingInstructions = offers('standingInstructions')
 		this.savedMemory = offers('savedMemory')

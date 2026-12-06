@@ -24,9 +24,6 @@ export interface Chip {
 export const NEW_SCHEDULE_PROMPT =
 	'I want to set up a scheduled task. Ask me what it should do, which folder it works in and when it should run, then set it up so I can confirm it.'
 
-/** The label of the switch that keeps tasks running while Namzu is closed. */
-export const SERVICE_SWITCH_LABEL = 'Also run tasks when Namzu is closed'
-
 /** The one status chip of a job. */
 export function statusChip(job: ScheduleJobSummaryAnswer): Chip {
 	switch (job.state) {
@@ -306,33 +303,43 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 	return lines
 }
 
-/** The scheduler and optional service line under the control row. */
+/**
+ * The line about background runs. It exists only when it matters: at least one task would run on its
+ * own, so what happens when Namzu is closed is a question. With no task, or a healthy service on a
+ * page that has tasks, the page says nothing about it beyond a quiet footnote.
+ */
 export interface ServiceLine {
 	tone: 'good' | 'warn' | 'plain'
 	text: string
-	/** Whether the optional service is on; the switch beside the text shows it and flips it. */
-	on: boolean
+	/** The one thing a person can do about it, as a button; absent when nothing needs doing. */
+	action?: { kind: 'turn-on' | 'repair'; label: string }
+	/** A quiet "Turn off" beside the text, when the service is installed. */
+	canTurnOff: boolean
 }
+
+/** The label of the button that makes tasks run while Namzu is closed. */
+export const SERVICE_SWITCH_LABEL = 'Also run tasks when Namzu is closed'
+
 export function serviceLine(
 	service: ScheduleServiceAnswer | null | undefined,
+	jobs: readonly ScheduleJobSummaryAnswer[] = [],
 ): ServiceLine | undefined {
 	if (!service) return undefined
+	if (!jobs.some((job) => job.state === 'active')) return undefined
 	if (service.status === 'running')
-		return {
-			tone: 'good',
-			text: 'Schedule service running on this computer. Tasks run while it is on, with Namzu open or closed.',
-			on: true,
-		}
+		return { tone: 'good', text: 'Tasks also run while Namzu is closed.', canTurnOff: true }
 	if (service.status === 'installed')
 		return {
 			tone: 'warn',
-			text: 'The schedule service is installed but not answering. Tasks run while Namzu is open, including in the tray.',
-			on: true,
+			text: `Running when Namzu is closed is set up but not starting${service.reason ? `: ${service.reason}` : ''}. Tasks still run while Namzu is open.`,
+			action: { kind: 'repair', label: 'Repair' },
+			canTurnOff: true,
 		}
 	return {
 		tone: 'plain',
-		text: 'Tasks run while Namzu is open, including in the tray. Turn the switch on to also run them when Namzu is closed.',
-		on: false,
+		text: 'Tasks run while Namzu is open, including in the tray, and not when it is closed.',
+		action: { kind: 'turn-on', label: SERVICE_SWITCH_LABEL },
+		canTurnOff: false,
 	}
 }
 
@@ -732,4 +739,81 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 				at: stamp(entry.at, now),
 			}
 	}
+}
+
+// -- the "Set up manually" form
+
+export type Frequency = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom'
+
+export const FREQUENCIES: readonly { id: Frequency; label: string }[] = [
+	{ id: 'hourly', label: 'Hourly' },
+	{ id: 'daily', label: 'Daily' },
+	{ id: 'weekdays', label: 'Weekdays' },
+	{ id: 'weekly', label: 'Weekly' },
+	{ id: 'monthly', label: 'Monthly' },
+	{ id: 'custom', label: 'Custom' },
+]
+
+export const WEEKDAYS = [
+	'Sunday',
+	'Monday',
+	'Tuesday',
+	'Wednesday',
+	'Thursday',
+	'Friday',
+	'Saturday',
+] as const
+
+/**
+ * A task name as the engine writes it: lowercase letters, digits and dashes, starting with a letter or
+ * a digit, at most 64 long. The person types a name in words; this is what is saved.
+ */
+export function slugName(words: string): string {
+	return words
+		.normalize('NFKD')
+		.replace(/\p{M}+/gu, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '')
+		.slice(0, 64)
+		.replace(/-+$/g, '')
+}
+
+/** The schedule line the engine reads for a form's frequency, time and day; undefined when the time is not one. */
+export function cronFor(options: {
+	frequency: Frequency
+	time: string
+	weekday: number
+	custom: string
+}): string | undefined {
+	if (options.frequency === 'custom') return options.custom.trim() || undefined
+	if (options.frequency === 'hourly') return '0 * * * *'
+	const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(options.time.trim())
+	if (!match) return undefined
+	const hour = Number(match[1])
+	const minute = Number(match[2])
+	switch (options.frequency) {
+		case 'daily':
+			return `${minute} ${hour} * * *`
+		case 'weekdays':
+			return `${minute} ${hour} * * 1-5`
+		case 'weekly':
+			return `${minute} ${hour} * * ${options.weekday}`
+		case 'monthly':
+			return `${minute} ${hour} 1 * *`
+	}
+}
+
+/** What the form still needs, in one plain line; undefined when it can be sent. */
+export function createProblem(form: {
+	name: string
+	prompt: string
+	folder: string
+	when: string | undefined
+}): string | undefined {
+	if (!slugName(form.name)) return 'Give the task a name.'
+	if (!form.prompt.trim()) return 'Write what the task should do.'
+	if (!form.when) return 'Choose when it runs.'
+	if (!form.folder) return 'Choose a folder for the task to work in.'
+	return undefined
 }

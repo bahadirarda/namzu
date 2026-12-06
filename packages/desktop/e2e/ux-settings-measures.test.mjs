@@ -169,8 +169,8 @@ test("Settings dialog at 1280 by 820: size and centre, title band, close button,
 			assert.ok(m.search.w >= 360 && m.search.w <= 400, label(`the search field is ${m.search.w} wide`));
 			assert.ok(m.search.y >= m.title.y && m.search.bottom <= m.title.bottom, label("the search field is inside the title band"));
 			const names = m.buttons.map((b) => b.name);
-			for (const name of ["Models", "General", "Appearance", "Notifications", "Updates", "About"]) assert.ok(names.includes(name), label(`${name} is a section`));
-			assert.ok(names.indexOf("Models") < names.indexOf("General") && names.indexOf("General") < names.indexOf("Updates") && names.indexOf("Updates") < names.indexOf("About"), label(`the sections keep their order (${names.join(", ")})`));
+			for (const name of ["Models", "General", "Appearance", "Notifications", "Desktop app", "About"]) assert.ok(names.includes(name), label(`${name} is a section`));
+			assert.ok(names.indexOf("Models") < names.indexOf("General") && names.indexOf("General") < names.indexOf("Desktop app") && names.indexOf("Desktop app") < names.indexOf("About"), label(`the sections keep their order (${names.join(", ")})`));
 			// Rows: 32 high, as wide as the search field and 16 from the list's left, 2 apart in a group and 24 between groups.
 			let apart = 0;
 			let between = 0;
@@ -220,7 +220,7 @@ for (const [width, height, nav, rule] of [
 			await openProject(w);
 			await size(w, width, height);
 			await theme(w, "dark");
-			await openSection(w, "Agent");
+			await openSection(w, "Your Namzu");
 			const m = await w.page.evaluate(FRAME);
 			const label = (what) => `${width}x${height}: ${what}`;
 			// The dialog keeps at least 16 of the app around it, and is never wider than 1024 or taller than 761.
@@ -278,7 +278,7 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 		let plain = 0;
 		let switches = 0;
 		let headingsSeen = 0;
-		for (const section of ["General", "Models", "Updates", "Terminal", "Projects", "Agent", "Appearance", "Notifications", "Tools"]) {
+		for (const section of ["General", "Models", "Desktop app", "Terminal", "Projects", "Your Namzu", "Capabilities", "Appearance", "Notifications", "Extensions", "Privacy"]) {
 			await openSection(w, section);
 			const m = await w.page.evaluate(() => {
 				const rect = (el) => {
@@ -405,7 +405,7 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 		await size(w, 1280, 820);
 		await theme(w, "dark");
 		// Speech: two cards, each a group heading and a download row with its button on the right.
-		await openSection(w, "Speech");
+		await openSection(w, "Desktop app");
 		const speech = await w.page.evaluate(() => {
 			const rect = (el) => {
 				const b = el.getBoundingClientRect();
@@ -479,7 +479,7 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 		assert.equal(backgrounds.size, 1, `Models: every row button has one look, so no column of lime (${[...backgrounds].join(" | ")})`);
 
 		// Updates: the programs list's rows are centred on their control, and the install commands stand apart.
-		await openSection(w, "Updates");
+		await openSection(w, "Desktop app");
 		const updates = await w.page.evaluate(() => {
 			const rect = (el) => {
 				const b = el.getBoundingClientRect();

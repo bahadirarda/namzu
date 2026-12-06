@@ -9,6 +9,7 @@ import {
 } from '../shared/config-settings-protocol.js'
 import {
 	appliesLine,
+	configPlacement,
 	defaultHelper,
 	defaultLabel,
 	defaultToggle,
@@ -47,9 +48,11 @@ const controls = (view: ConfigSettingsView): ConfigSettingsControls =>
 	}) as unknown as ConfigSettingsControls
 
 const page = (view: ConfigSettingsView) =>
-	renderToStaticMarkup(
-		createElement(ConfigSettingsGroup, { section: 'agent', config: controls(view) }),
-	)
+	[...new Set(view.descriptors.map((d) => configPlacement(d).section))]
+		.map((section) =>
+			renderToStaticMarkup(createElement(ConfigSettingsGroup, { section, config: controls(view) })),
+		)
+		.join('')
 
 describe('a default is read from its typed value', () => {
 	it('shows an unset switch as on when the typed default is on, whatever the words say', () => {

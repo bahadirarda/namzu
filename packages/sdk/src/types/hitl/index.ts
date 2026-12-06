@@ -521,6 +521,9 @@ export interface UserQuestionOption {
 	preview?: string
 }
 
+/** How a question is answered. */
+export type UserQuestionKind = 'choice' | 'text' | 'number'
+
 /**
  * A model-authored question for the user, parked through the
  * `ResumeHandler` exactly like a plan approval. `questionId` equals
@@ -536,6 +539,27 @@ export interface UserQuestionData {
 	options: UserQuestionOption[]
 	multiSelect: boolean
 	allowFreeText: boolean
+	/**
+	 * What the person answers with. Absent means `choice` (pick from
+	 * `options`). `text` is an open box with no options; `number` is a number
+	 * field with the bounds below. Both come back as the typed text in
+	 * `freeText`.
+	 */
+	kind?: UserQuestionKind
+	/** One helper line drawn under the question. */
+	description?: string
+	/** Hint shown in the empty box of a `text` question. */
+	placeholder?: string
+	/** The smallest, largest and stepped value of a `number` question. */
+	min?: number
+	max?: number
+	step?: number
+	/** The value a `number` question starts on. */
+	defaultValue?: number
+	/** What the number counts, such as "px" or "slides". */
+	unit?: string
+	/** One short line a host may show above the questions of a batch. */
+	title?: string
 	/**
 	 * Present when one `ask_user_question` call carries several related
 	 * questions (two to four; a single question leaves this out). The
@@ -563,6 +587,25 @@ export interface UserQuestionItem {
 	options: UserQuestionOption[]
 	multiSelect: boolean
 	allowFreeText: boolean
+	/**
+	 * What the person answers with. Absent means `choice` (pick from
+	 * `options`). `text` is an open box with no options; `number` is a number
+	 * field with the bounds below. Both come back as the typed text in
+	 * `freeText`.
+	 */
+	kind?: UserQuestionKind
+	/** One helper line drawn under the question. */
+	description?: string
+	/** Hint shown in the empty box of a `text` question. */
+	placeholder?: string
+	/** The smallest, largest and stepped value of a `number` question. */
+	min?: number
+	max?: number
+	step?: number
+	/** The value a `number` question starts on. */
+	defaultValue?: number
+	/** What the number counts, such as "px" or "slides". */
+	unit?: string
 }
 
 /**

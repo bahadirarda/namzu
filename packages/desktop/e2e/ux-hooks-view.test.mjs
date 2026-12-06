@@ -186,7 +186,7 @@ flow(
 		await addExistingFolder(w);
 		await trustAndOpen(w);
 		const page = w.page.locator("#settings-content");
-		await openSettings(w, "Tools");
+		await openSettings(w, "Extensions");
 		const list = page.locator("#setting-hooks");
 		await expect(list).toContainText("What runs by itself in", { timeout: T });
 		await expect(list).toContainText("Before a tool runs");
@@ -230,7 +230,7 @@ flow(
 	async (w) => {
 		await addExistingFolder(w);
 		await trustAndOpen(w);
-		await openSettings(w, "Tools");
+		await openSettings(w, "Extensions");
 		const page = w.page.locator("#settings-content");
 		const run = page.getByRole("switch", { name: "Run hooks" });
 		await expect(page.getByText("Hooks are switched off by the environment variable NAMZU_DISABLE_HOOKS")).toBeVisible({
@@ -249,7 +249,7 @@ flow(
 	async (w) => {
 		await addExistingFolder(w);
 		await trustAndOpen(w);
-		await openSettings(w, "Tools");
+		await openSettings(w, "Extensions");
 		const page = w.page.locator("#settings-content");
 		await expect(page.getByText("No hooks are set up here:")).toBeVisible({ timeout: T });
 		await expect(page.getByRole("switch", { name: "Run hooks" })).toBeChecked();
@@ -290,7 +290,7 @@ flow(
 		await send(w, "hello one");
 		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
 		assert.equal(marks(), 1, "the hook ran for the first message");
-		await openSettings(w, "Tools");
+		await openSettings(w, "Extensions");
 		const run = w.page.locator("#settings-content").getByRole("switch", { name: "Run hooks" });
 		await expect(run).toBeChecked({ timeout: T });
 		await run.click();

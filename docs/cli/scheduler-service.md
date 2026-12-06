@@ -164,6 +164,18 @@ register without administrator rights. It runs only while you are logged on:
 WSL does not start from a task that runs without a logon session. The task XML
 is written UTF-16LE with a byte-order mark and deleted after registration.
 
+The task's action never involves PowerShell or an encoded command (security software blocks a hidden,
+encoded PowerShell started by a task, and Windows answered such a task with `0x80070005`). A Desktop install
+runs the app's own executable with a launcher switch, `Namzu.exe --schedule-daemon --cli <bin.js> --home <folder>`:
+the app handles it before its single-instance lock, a window, the tray or the updater, starts itself as a plain
+Node on the bundled command line hidden, waits for it and exits with its code (Namzu.exe is a GUI-subsystem
+program, so no console appears). A command-line install, whose Node is a console program, runs
+`conhost.exe --headless <node> <bin.js> schedule service daemon --home <folder>`: a Windows component, no window,
+no shell. When Namzu starts (Desktop or the terminal) on Windows and finds a task still in the old PowerShell
+form, it registers the new action under the same name with the same triggers (`/Create /F`, so a refused
+registration leaves the old task), checks the daemon's heartbeat and writes the outcome to
+`schedule/daemon/launcher-migration.log`.
+
 The action runs `conhost.exe --headless`, so no console window appears.
 
 Under **WSL** the daemon runs inside the distro:

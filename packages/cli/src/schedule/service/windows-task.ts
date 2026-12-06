@@ -32,47 +32,66 @@ export interface TaskDefinition {
 	readonly startBoundary?: string
 }
 
-/** Launch the scheduler with the same runtime mode as the CLI that registered it. */
+/**
+ * The switch Namzu.exe understands as "run the schedule daemon and exit with its code". Namzu.exe is
+ * a GUI-subsystem program, so a task that starts it shows no console window and needs no shell.
+ * The Desktop main entry handles it before anything else (packages/desktop/src/main/schedule-launcher.ts).
+ */
+export const SCHEDULE_DAEMON_FLAG = '--schedule-daemon'
+/** Names the packaged CLI entry the launcher starts, so an updated engine is not guessed at. */
+export const SCHEDULE_DAEMON_CLI_FLAG = '--cli'
+
+/**
+ * Launch the scheduler with the same runtime mode as the CLI that registered it.
+ *
+ * - A Desktop install (`electron`): the app's own executable with the launcher switch. It starts
+ *   itself as a plain Node (ELECTRON_RUN_AS_NODE) on the CLI entry and waits for it.
+ * - A CLI install: the Node that runs the CLI, behind `conhost.exe --headless` so a console program
+ *   gets no window. No PowerShell and no encoded command in either form.
+ */
 export function windowsTaskAction(
 	root: string,
 	program: ServiceProgram,
 	electron: boolean,
 ): Pick<TaskDefinition, 'command' | 'args'> {
-	const args = [program.bin, 'schedule', 'service', 'daemon', '--home', program.namzuHome]
-	if (!electron) {
+	if (electron) {
 		return {
-			command: `${root}\\System32\\conhost.exe`,
-			args: ['--headless', program.node, ...args],
+			command: program.node,
+			args: [
+				SCHEDULE_DAEMON_FLAG,
+				SCHEDULE_DAEMON_CLI_FLAG,
+				program.bin,
+				'--home',
+				program.namzuHome,
+			],
 		}
 	}
-
-	// Task Scheduler starts with its own environment. Pass arguments as a native command line
-	// so PowerShell never interprets paths or splits them again.
-	const literal = (value: string) =>
-		`[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${Buffer.from(value, 'utf16le').toString('base64')}'))`
-	const script = [
-		"$ErrorActionPreference = 'Stop'",
-		'$start = New-Object System.Diagnostics.ProcessStartInfo',
-		`$start.FileName = ${literal(program.node)}`,
-		`$start.Arguments = ${literal(args.map(windowsArgument).join(' '))}`,
-		'$start.UseShellExecute = $false',
-		'$start.CreateNoWindow = $true',
-		"$start.EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'",
-		'$child = [System.Diagnostics.Process]::Start($start)',
-		'$child.WaitForExit()',
-		'exit $child.ExitCode',
-	].join('; ')
 	return {
-		command: `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+		command: `${root}\\System32\\conhost.exe`,
 		args: [
-			'-NoProfile',
-			'-NonInteractive',
-			'-WindowStyle',
-			'Hidden',
-			'-EncodedCommand',
-			Buffer.from(script, 'utf16le').toString('base64'),
+			'--headless',
+			program.node,
+			program.bin,
+			'schedule',
+			'service',
+			'daemon',
+			'--home',
+			program.namzuHome,
 		],
 	}
+}
+
+/**
+ * True when a registered task (`schtasks /Query /XML` output) still runs the old form: a hidden,
+ * encoded PowerShell that started the app's Node. Security software blocks that form.
+ */
+export function isPowerShellTaskAction(xml: string): boolean {
+	const exec = /<Exec>([\s\S]*?)<\/Exec>/i.exec(xml)?.[1] ?? ''
+	const command = /<Command>([\s\S]*?)<\/Command>/i.exec(exec)?.[1] ?? ''
+	const args = /<Arguments>([\s\S]*?)<\/Arguments>/i.exec(exec)?.[1] ?? ''
+	return (
+		/(^|[\\/])(powershell|pwsh)(\.exe)?\s*$/i.test(command.trim()) && /-EncodedCommand/i.test(args)
+	)
 }
 
 export function taskXml(task: TaskDefinition): string {

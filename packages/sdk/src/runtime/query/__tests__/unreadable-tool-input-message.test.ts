@@ -349,6 +349,7 @@ describe('the built-in tools declare what they need', () => {
 		}).find((tool) => tool.name === 'approve_plan')
 		for (const [tool, shape] of [
 			[ask, '"options" must be a JSON array of 2-4 objects, never a string.'],
+			[ask, 'A "text" or "number" question takes no options'],
 			[plan, '"steps" must be a JSON array of objects'],
 		] as const) {
 			expect(tool).toBeDefined()
@@ -513,6 +514,7 @@ describe('the executor answers an unreadable call from its reason and its tool',
 		const output = batch.results[0]?.output ?? ''
 		expect(output).toContain('were not valid JSON')
 		expect(output).toContain('"options" must be a JSON array of 2-4 objects, never a string.')
+		expect(output).toContain('A "text" or "number" question takes no options')
 		expect(output).not.toMatch(FILE_ADVICE)
 	})
 

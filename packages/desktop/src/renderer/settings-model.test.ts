@@ -34,6 +34,14 @@ describe('deep links', () => {
 		for (const bad of ['plugins/general', 'settings/nope', 'settings/general/extra', ''])
 			expect(parseSettingsRoute(bad)).toBeUndefined()
 	})
+
+	it('opens the page that took over the rows of a page that was split', () => {
+		expect(parseSettingsRoute('settings/agent')).toBe('your-namzu')
+		expect(parseSettingsRoute('settings/tools')).toBe('capabilities')
+		expect(parseSettingsRoute('settings/telemetry')).toBe('privacy')
+		expect(parseSettingsRoute('settings/updates')).toBe('desktop')
+		expect(parseSettingsRoute('settings/speech')).toBe('desktop')
+	})
 })
 
 describe('search', () => {
@@ -53,19 +61,18 @@ describe('search', () => {
 		expect(searchSettings('theme nonsense')).toEqual([])
 		// 'updates' is in the label of both update rows and only in a keyword of the others.
 		const ranked = searchSettings('updates').map((e) => e.id)
-		expect(ranked.slice(0, 2).sort()).toEqual(['auto-download', 'version'])
+		expect(ranked[0]).toBe('auto-download')
+		expect(ranked).toContain('version')
 	})
 
 	it('is empty for a blank query and ignores case and punctuation', () => {
 		expect(searchSettings('')).toEqual([])
 		expect(searchSettings('   ')).toEqual([])
 		// Every row with "theme" in its label ranks together, in the registry's order.
-		expect(searchSettings('  THEME!! ').map((e) => e.id)).toEqual([
-			'terminal-code-link',
-			'theme',
-			'code-theme-light',
-			'code-theme-dark',
-		])
+		const found = searchSettings('  THEME!! ').map((e) => e.id)
+		expect(found.slice(0, 3)).toEqual(['theme', 'code-theme-light', 'code-theme-dark'])
+		// The rows under the heading "Theme and fonts" follow the three that have it in their label.
+		expect(found.slice(3).sort()).toEqual(['interface-font', 'response-font'])
 	})
 
 	it('finds a Turkish word typed with a capital İ or a dotless ı, and a lone İ is not a word', () => {
@@ -120,9 +127,9 @@ describe('where the Desktop rows sit', () => {
 			expect(sectionOf(id)).toBe('notifications')
 	})
 
-	it('lists Extensions right after Tools, and a stored or linked Extensions section opens', () => {
-		const group = SETTINGS_NAV_GROUPS.find((g) => g.includes('tools'))
-		expect(group?.indexOf('extensions')).toBe((group?.indexOf('tools') ?? -2) + 1)
+	it('lists Extensions first in its group, and a stored or linked Extensions section opens', () => {
+		const group = SETTINGS_NAV_GROUPS.find((g) => g.includes('extensions'))
+		expect(group?.[0]).toBe('extensions')
 		expect(SETTINGS_SECTION_TITLES.extensions).toBe('Extensions')
 		expect(parseSettingsRoute('settings/extensions')).toBe('extensions')
 		expect(isSettingsSection('extensions')).toBe(true)
@@ -138,20 +145,31 @@ describe('where the Desktop rows sit', () => {
 			expect(searchSettings(query).map((entry) => entry.section)).toContain('usage')
 	})
 
-	it('lists Notifications after Appearance in the second group', () => {
-		expect(SETTINGS_NAV_GROUPS[1]).toEqual(['general', 'appearance', 'notifications', 'speech'])
+	it('lists Your Namzu and Capabilities between Appearance and Notifications', () => {
+		expect(SETTINGS_NAV_GROUPS[1]).toEqual([
+			'general',
+			'appearance',
+			'your-namzu',
+			'capabilities',
+			'notifications',
+			'privacy',
+		])
+		expect(SETTINGS_SECTION_TITLES['your-namzu']).toBe('Your Namzu')
+		expect(Object.values(SETTINGS_SECTION_TITLES)).not.toContain('Agent')
 		expect(SETTINGS_SECTION_TITLES.notifications).toBe('Notifications')
 		expect(parseSettingsRoute('settings/notifications')).toBe('notifications')
 	})
 
 	it('has a Desktop app section in the fourth group, first, and it is a valid stored section', () => {
-		expect(SETTINGS_NAV_GROUPS[3]).toEqual(['desktop', 'privacy', 'telemetry', 'updates', 'about'])
+		expect(SETTINGS_NAV_GROUPS[3]).toEqual(['desktop', 'about'])
 		expect(SETTINGS_SECTION_TITLES.desktop).toBe('Desktop app')
 		expect(isSettingsSection('desktop')).toBe(true)
 		expect(parseSettingsRoute('settings/desktop')).toBe('desktop')
-		// A section stored before the move still opens.
-		for (const old of ['general', 'models', 'agent', 'tools', 'projects', 'appearance', 'terminal'])
+		// A section stored before the move still opens, as the page that took its rows.
+		for (const old of ['general', 'models', 'projects', 'appearance', 'terminal'])
 			expect(isSettingsSection(old)).toBe(true)
+		for (const old of ['agent', 'tools', 'telemetry', 'updates', 'speech'])
+			expect(isSettingsSection(old)).toBe(false)
 	})
 
 	it('draws the shell row only where main offers a choice, which is Windows, and search follows', () => {
@@ -341,7 +359,7 @@ describe('long response time', () => {
 
 describe('the left column groups', () => {
 	it('lists every section exactly once, including Keyboard', () => {
-		// Keyboard shares the agent group with Terminal: a group of its own cost 56 px and made the
+		// Keyboard shares a group with Terminal: a group of its own cost 56 px and made the
 		// list scroll in the standard window, narrowing the search field by the scrollbar.
 		expect(SETTINGS_NAV_GROUPS[2]?.slice(-2)).toEqual(['terminal', 'keyboard'])
 		expect([...SETTINGS_NAV_GROUPS.flat()].sort()).toEqual([...SETTINGS_SECTIONS].sort())
@@ -349,9 +367,9 @@ describe('the left column groups', () => {
 
 	it('keeps whole groups with no search and only the matching sections with one', () => {
 		expect(visibleNavGroups(undefined)).toEqual(SETTINGS_NAV_GROUPS)
-		expect(visibleNavGroups([{ section: 'speech' }, { section: 'models' }])).toEqual([
+		expect(visibleNavGroups([{ section: 'desktop' }, { section: 'models' }])).toEqual([
 			['models'],
-			['speech'],
+			['desktop'],
 		])
 		expect(visibleNavGroups([{ section: 'usage' }])).toEqual([['usage']])
 		expect(visibleNavGroups([])).toEqual([])

@@ -1128,7 +1128,7 @@ export function App({
 	}, [desktopSettings.settings, showTabs])
 	const desktopInfo = useDesktopInfo(
 		api,
-		settingsOpen && (settingsSection === 'about' || settingsSection === 'speech'),
+		settingsOpen && (settingsSection === 'about' || settingsSection === 'desktop'),
 	)
 	const updateInfo = useUpdateInfo(api, update?.state ?? NO_UPDATER, settingsOpen)
 	const previousRailSection = useRef(railSection)
@@ -3602,6 +3602,10 @@ export function App({
 		},
 		[retireTabs],
 	)
+	const draftHoldsRef = useRef<(id: string) => boolean>(() => false)
+	draftHoldsRef.current = (id) =>
+		Boolean(draftsRef.current[id]?.trim()) || attached.get(id).length > 0
+	const bringDraftToFrontRef = useRef<(draftId: string) => Promise<void>>(async () => {})
 	const newConversation = useCallback(async () => {
 		abandonTabRestore()
 		const generation = ++navigation.current
@@ -3622,14 +3626,41 @@ export function App({
 			previousNormalProject.current = destination.id
 			setProjectId(destination.id)
 			if (destination.trusted && destination.status === 'ready') {
-				const view = await api.newConversation(destination.id)
-				setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
-				setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
-				setOpenTabIds((all) => [...all, view.id])
+				// New goes back to the project's draft while it has not been sent, so text typed there waits
+				// through a visit to a past conversation; only a used draft is followed by another one.
+				await catalogueWait.current.whenReady()
+				if (generation !== navigation.current) return
+				const candidate =
+					projectDrafts.current.get(destination.id) ??
+					emptyProjectConversation(catalogueRows.current.conversations, destination.id)
+				// An empty draft already in front is not left for another empty one; a draft the person
+				// went away from, or one that holds words or files, is the one New returns to.
+				const left = candidate !== sessionIdRef.current || draftHoldsRef.current(candidate ?? '')
+				const reusable = left
+					? reusableProjectDraft({
+							candidate,
+							projectId: destination.id,
+							conversations: catalogueRows.current.conversations,
+							thread: threadsRef.current[candidate ?? ''],
+						})
+					: undefined
+				const kept = reusable
+					? catalogueRows.current.conversations.find((item) => item.id === reusable)
+					: undefined
+				const view = kept ?? (await api.newConversation(destination.id))
+				projectDrafts.current.set(destination.id, view.id)
+				if (!kept) {
+					setConversations((all) => [view, ...all.filter((item) => item.id !== view.id)])
+					setThreads((all) => ({ ...all, [view.id]: emptyThread() }))
+				}
+				// A kept draft may be no tab of this pane (another conversation took its place, or the app
+				// restarted): it comes to the front as a tab, which also reads its saved text.
+				if (kept) await bringDraftToFrontRef.current(kept.id)
+				else setOpenTabIds((all) => [...all, view.id])
 				if (generation !== navigation.current) return
 				// With the strip hidden a new conversation takes the place of the one before, as a
 				// sidebar row does; otherwise the old tabs would stay open where nobody can see them.
-				if (!showTabsRef.current && !destination.palId) {
+				if (!kept && !showTabsRef.current && !destination.palId) {
 					const groupId = context.current.group.id
 					const stale = tabsReplacedOnOpen(
 						view,
@@ -3812,6 +3843,7 @@ export function App({
 		},
 		[retireTabsHeld, onAction],
 	)
+	bringDraftToFrontRef.current = bringDraftToFront
 	const draftFlights = useRef(new Map<string, Promise<string>>())
 	const createProjectDraft = useCallback(
 		async (item: ProjectView) => {
@@ -3829,7 +3861,6 @@ export function App({
 				projectId: item.id,
 				conversations: catalogueRows.current.conversations,
 				thread: threadsRef.current[candidate ?? ''],
-				draftText: draftsRef.current[candidate ?? ''],
 			})
 			if (reused) {
 				projectDrafts.current.set(item.id, reused)
@@ -6477,7 +6508,7 @@ export function App({
 	useEffect(
 		() =>
 			focused
-				? engineUpdates?.registerOpenUpdates(() => openSettingsRef.current('updates'))
+				? engineUpdates?.registerOpenUpdates(() => openSettingsRef.current('desktop', 'version'))
 				: undefined,
 		[focused, engineUpdates?.registerOpenUpdates],
 	)
@@ -7990,12 +8021,12 @@ export function App({
 		}
 		if (project?.trusted && !project.isChat && !externalHarness && api.mcpServers)
 			slashHandlers.mcp = () => openCustomize('connectors')
-		if (!externalHarness) slashHandlers.hooks = () => openSettings('tools', 'hooks')
+		if (!externalHarness) slashHandlers.hooks = () => openSettings('extensions', 'hooks')
 		slashHandlers.config = () => openSettings()
 		if (!externalHarness) slashHandlers.plugins = () => openCustomize('plugins')
 		slashHandlers.theme = () => openSettings('appearance')
 		slashHandlers.login = () => openSettings('models', 'models')
-		slashHandlers['release-notes'] = () => openSettings('updates')
+		slashHandlers['release-notes'] = () => openSettings('desktop', 'version')
 		// The request goes back into the box, to be read and sent; the skill-creator flow takes it on.
 		if (!externalHarness) slashHandlers['skills-new'] = (argument) => newSkillPrompt(argument)
 		if (conversations.length > 1) slashHandlers.resume = () => setCommandOpen(true)
@@ -8972,7 +9003,7 @@ export function App({
 								}}
 								onSettings={() => openSettings()}
 								update={update}
-								onOpenUpdates={() => openSettings('updates')}
+								onOpenUpdates={() => openSettings('desktop', 'version')}
 							/>
 						)}
 						<Sidebar
@@ -8982,7 +9013,7 @@ export function App({
 									onCustomize={() => openCustomize()}
 									onSettings={() => openSettings()}
 									update={update}
-									onOpenUpdates={() => openSettings('updates')}
+									onOpenUpdates={() => openSettings('desktop', 'version')}
 								/>
 							}
 							scheduled={
@@ -9383,10 +9414,10 @@ export function App({
 							pendingSeed.current = `/${name} `
 							void act(newConversation)
 						}}
-						onOpenConnector={() => openSettings('tools', 'mcpServers')}
+						onOpenConnector={() => openSettings('extensions', 'mcpServers')}
 						onAddConnector={() => {
 							requestAddConnector()
-							openSettings('tools', 'mcpServers')
+							openSettings('extensions', 'mcpServers')
 						}}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}
 					/>
@@ -9394,6 +9425,10 @@ export function App({
 				{railSection === 'scheduled' && (
 					<SchedulePage
 						api={api}
+						folders={projects
+							.filter((item) => !item.palId)
+							.map((item) => ({ path: item.path, name: item.name }))}
+						{...(project?.path ? { defaultFolder: project.path } : {})}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
 						onFocusHandled={() => setScheduledFocus(undefined)}
 						onCreateWithNamzu={(request) => {
@@ -10191,7 +10226,7 @@ export function App({
 										voice={voice}
 										engine={listening}
 										hasConversation={Boolean(sessionId)}
-										onOpenSettings={() => openSettings('speech', 'voice-input')}
+										onOpenSettings={() => openSettings('desktop', 'voice-input')}
 									/>
 								}
 								speechStatus={<VoiceInputStatus voice={voice} />}

@@ -1,5 +1,20 @@
 # @namzu/cli
 
+## 66.8.0
+
+### Minor Changes
+
+- e6b5401: The Scheduled tasks page matches the reference layout and gains a Set up manually dialog; the "installed but not answering" line no longer sits on an empty page, and turning on background runs is now checked.
+
+  For callers of the desktop host: `namzu/schedule/create` is new (additive), `namzu/schedule/service` may carry a `reason`, and `namzu/schedule/service/set` accepts `repair: true` with `enabled: true`. Turning the service on now answers `ok: false` (and removes the task it made) when no daemon heartbeat appears within 15 seconds; before, it reported success after the task was only registered. Nothing to change in your code to keep the old calls; expect the refusal where the system will not start the task.
+
+### Patch Changes
+
+- 561dda0: `ask_user_question` can ask an open or numeric question: a question takes `kind` (`choice` by default, `text` or `number`), `placeholder` for text, `min`, `max`, `step`, `defaultValue` and `unit` for number, a `description` helper line, and the call takes an optional `title`. Options are required only for a choice; a field on the wrong kind is refused with the shape it expects. Nothing changes for existing calls. A host that draws questions should show `UserQuestionItem.kind` (absent means choice) and send the typed text back in `freeText`; the terminal, Desktop and AG-UI already do.
+- b4f1f50: The Windows task behind background runs no longer starts a hidden, encoded PowerShell, which security software blocks and Windows answered with access denied so no daemon ran. A Desktop install now runs `Namzu.exe --schedule-daemon`, a launcher the app handles before it opens anything; a command-line install uses `conhost.exe --headless`. A task made by an earlier version is registered again in the new form when Namzu starts, with the same name and triggers, and **Repair** uses it too. Nothing to change on your side.
+- Updated dependencies [561dda0]
+  - @namzu/sdk@78.4.0
+
 ## 66.7.1
 
 ### Patch Changes

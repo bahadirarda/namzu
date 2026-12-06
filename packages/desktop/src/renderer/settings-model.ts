@@ -3,53 +3,50 @@ import type { KernelNewer } from '../shared/engine-update-protocol.js'
 import type { OsState } from '../shared/os-state.js'
 import type { ProjectView } from '../shared/protocol.js'
 import { SETTINGS_CATALOGUE } from '../shared/settings-catalogue.js'
+import { LEGACY_ID_WORDS, placementOfId } from '../shared/settings-placement.js'
 import {
 	type DataFolderKind,
 	type SettingsSection,
 	isSettingsSection,
 } from '../shared/settings-protocol.js'
+import { LEGACY_SECTION_REDIRECTS } from '../shared/settings-sections.js'
 import type { UpdateState } from '../shared/update-protocol.js'
 import { engineDetailsLines } from './engine-delivery-model.js'
 import { foldSearchText } from './text-fold.js'
 
 export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
-	general: 'General',
 	models: 'Models',
 	usage: 'Usage',
-	agent: 'Agent',
-	tools: 'Tools',
+	general: 'General',
+	appearance: 'Appearance',
+	'your-namzu': 'Your Namzu',
+	capabilities: 'Capabilities',
+	notifications: 'Notifications',
+	privacy: 'Privacy',
 	extensions: 'Extensions',
 	projects: 'Projects',
-	appearance: 'Appearance',
-	notifications: 'Notifications',
 	terminal: 'Terminal',
 	keyboard: 'Keyboard',
 	desktop: 'Desktop app',
-	privacy: 'Privacy',
-	telemetry: 'Telemetry',
-	updates: 'Updates',
-	speech: 'Speech',
 	about: 'About',
 }
 
 /** One line under each section's title, so every page opens with the same header height. */
 export const SETTINGS_SECTION_SUBTITLES: Record<SettingsSection, string> = {
-	general: 'How Namzu starts, looks and keeps your projects safe.',
-	models: 'The providers and models Namzu can use.',
-	usage: 'What each account allows, how much of it is used, and when it starts over.',
-	agent: 'How long Namzu works, how it remembers, and what it learns.',
-	tools: 'The web, the browser, connected servers, hooks and plugins.',
-	extensions: 'Programs you add from a file. Each one shows what it asks for before it runs.',
-	projects: 'The folders Namzu knows, what it may do in them, and when it asks you.',
+	models: 'The providers and models Namzu can use, and how they answer.',
+	usage: 'What each account allows, how much of it is used, and what you let Namzu spend.',
+	general: 'How Namzu starts, and the language and time it uses.',
 	appearance: 'Choose how Namzu looks.',
+	'your-namzu': 'What Namzu knows about you, how it replies, and what it learns.',
+	capabilities:
+		'What Namzu may do for you: browse, use your computer, work in parallel, keep going.',
 	notifications: 'When Namzu tells you something while you are in another window.',
+	privacy: 'What Namzu may record on this computer, how long it keeps it, and where it may go.',
+	extensions: 'Tool servers, skills, plugins and hooks you add, and programs you add from a file.',
+	projects: 'The folders Namzu knows, what it may do in them, and when it asks you.',
 	terminal: 'The terminals in this window, the terminal app, and the command line.',
-	keyboard: 'Change shortcuts for commands inside Namzu.',
-	desktop: 'How this app itself runs on your computer.',
-	privacy: 'What Namzu may record on this computer, and where it stays.',
-	telemetry: 'Where records of your work may be sent. Off unless you set a place.',
-	updates: 'Keep Namzu and the programs it works with up to date.',
-	speech: 'Talk to Namzu and have replies read aloud, with voices that stay on this computer.',
+	keyboard: 'Change shortcuts for commands inside Namzu and for the whole computer.',
+	desktop: 'How this app runs on your computer, how it stays awake, speaks and updates.',
 	about: 'Versions, your system, and where Namzu keeps its files.',
 }
 
@@ -60,30 +57,31 @@ export const SETTINGS_SECTION_SUBTITLES: Record<SettingsSection, string> = {
 export const SETTINGS_SECTION_APPLY_NOTE: Partial<Record<SettingsSection, string>> = {
 	models:
 		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	agent:
+	'your-namzu':
 		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	tools:
+	capabilities:
 		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
 	projects:
 		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
 }
 
 /** Sections whose rows all come from the engine's own description, so none is listed here. */
-export const ENGINE_ONLY_SECTIONS: readonly SettingsSection[] = ['agent', 'tools', 'telemetry']
+export const ENGINE_ONLY_SECTIONS: readonly SettingsSection[] = []
 
 /** The line under the heading while a search is showing results. */
 export const SETTINGS_SEARCH_SUBTITLE = 'Matches from every section.'
 
 /**
- * The left column's groups, top to bottom, with a hairline between them. Models comes first on its
- * own because nothing else works without a provider; what the app looks like and says comes next;
- * what the agent may do follows; the facts about this install end the list.
+ * The left column's groups, top to bottom, with a hairline between them. Models and Usage come
+ * first because nothing else works without a provider; what you set for yourself comes next
+ * (the app, you, what Namzu may do, what it tells you, what it keeps); what you add and where
+ * Namzu works follows; the facts about this install end the list.
  */
 export const SETTINGS_NAV_GROUPS: readonly (readonly SettingsSection[])[] = [
 	['models', 'usage'],
-	['general', 'appearance', 'notifications', 'speech'],
-	['agent', 'tools', 'extensions', 'projects', 'terminal', 'keyboard'],
-	['desktop', 'privacy', 'telemetry', 'updates', 'about'],
+	['general', 'appearance', 'your-namzu', 'capabilities', 'notifications', 'privacy'],
+	['extensions', 'projects', 'terminal', 'keyboard'],
+	['desktop', 'about'],
 ]
 
 /** The groups with only the sections that have a match; with no search, every group whole. */
@@ -105,13 +103,19 @@ export function parseSettingsRoute(route: string): SettingsSection | undefined {
 	const [head, section, ...rest] = route.split('/')
 	if (head !== 'settings' || rest.length > 0) return undefined
 	if (section === undefined || section === '') return 'general'
-	return isSettingsSection(section) ? section : undefined
+	if (isSettingsSection(section)) return section
+	// A link from an older version names a page that has since been split: it opens its successor.
+	return Object.hasOwn(LEGACY_SECTION_REDIRECTS, section)
+		? LEGACY_SECTION_REDIRECTS[section]?.section
+		: undefined
 }
 
 /** One searchable setting. `id` is the element id suffix the page scrolls to. */
 export interface SettingsEntry {
 	id: string
 	section: SettingsSection
+	/** The heading the row sits under on its page, so a result reads "Section > Heading". */
+	heading?: string
 	label: string
 	description: string
 	keywords?: readonly string[]
@@ -126,9 +130,11 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = SETTINGS_CATALOGUE.fil
 ).map((entry) => ({
 	id: entry.id,
 	section: entry.section,
+	heading: placementOfId(entry.id)?.heading ?? '',
 	label: entry.label,
 	description: entry.description,
-	...(entry.keywords ? { keywords: entry.keywords } : {}),
+	// What the page was called before the rows moved still finds them.
+	keywords: [...(entry.keywords ?? []), ...(LEGACY_ID_WORDS[entry.id] ?? [])],
 }))
 
 /** What decides whether a row is drawn on this machine: facts only the running app knows. */
@@ -166,7 +172,6 @@ export function entryIsDrawn(id: string, facts: DrawnFacts): boolean {
 		case 'terminal-shell':
 			return (facts.shells?.length ?? 0) > 1
 		case 'terminal-restore':
-		case 'terminal-code-link':
 			return facts.shells !== null
 		case 'auto-download':
 			return facts.hasAppUpdater
@@ -211,6 +216,7 @@ export function searchSettings(
 			...words(entry.description),
 			...(entry.keywords ?? []).flatMap(words),
 			...words(SETTINGS_SECTION_TITLES[entry.section]),
+			...words(entry.heading ?? ''),
 		]
 		let score = 0
 		for (const word of wanted) {
