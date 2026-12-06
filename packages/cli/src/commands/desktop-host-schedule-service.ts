@@ -50,17 +50,27 @@ export async function serviceReason(
 	}
 }
 
-/** True once a daemon (not the app's own scheduler) has written a fresh heartbeat, within the wait. */
+/**
+ * True once a daemon (not the app's own scheduler) has written a heartbeat, within the wait. A beat
+ * written before `since` is the old daemon's (a removed service leaves its file behind), so it does
+ * not count: a repair must not report success on the strength of the daemon it just removed.
+ */
 export async function daemonCameUp(
 	paths: SchedulePaths,
 	waitMs = SERVICE_START_WAIT_MS,
 	now: () => number = Date.now,
 	sleep: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+	since: number = Number.NEGATIVE_INFINITY,
 ): Promise<boolean> {
 	const until = now() + waitMs
 	for (;;) {
 		const beat = existsSync(paths.heartbeat) ? scheduleHeartbeatAt(paths) : undefined
-		if (beat !== undefined && now() - Date.parse(beat) < SCHEDULE_HEARTBEAT_FRESH_MS) return true
+		if (
+			beat !== undefined &&
+			Date.parse(beat) >= since &&
+			now() - Date.parse(beat) < SCHEDULE_HEARTBEAT_FRESH_MS
+		)
+			return true
 		if (now() >= until) return false
 		await sleep(POLL_MS)
 	}

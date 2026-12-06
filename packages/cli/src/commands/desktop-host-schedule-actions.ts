@@ -92,7 +92,7 @@ interface ActionDeps {
 	/** The limits a new task is built with (the host's settings); absent: the built-in defaults. */
 	config?: () => Pick<NamzuCliConfig, 'limits'>
 	/** Whether the daemon came up after an install (tests); default waits for its heartbeat. */
-	daemonCameUp?: (paths: SchedulePaths) => Promise<boolean>
+	daemonCameUp?: (paths: SchedulePaths, since: number) => Promise<boolean>
 	/** Why the installed service is not running (tests); default asks the system's task list. */
 	reason?: (paths: SchedulePaths) => Promise<string | undefined>
 }
@@ -206,6 +206,7 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				const remove = () =>
 					uninstallCommand(ctx, ['--home', home, '--keep-data', '--interrupt-runs'])
 				let code: number
+				const startedAt = Date.now()
 				try {
 					// Repair starts from nothing: the old task is removed, then made again and checked.
 					if (repair) await remove()
@@ -219,7 +220,10 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				if (code === 0 && enabled) {
 					// An install that made a task is not a service until its daemon answers. A task the
 					// system refuses to start is taken out again, so the page never claims what is not so.
-					const up = await (deps.daemonCameUp ?? ((at) => daemonCameUp(at)))(paths)
+					const up = await (
+						deps.daemonCameUp ??
+						((at, since) => daemonCameUp(at, undefined, undefined, undefined, since))
+					)(paths, startedAt)
 					if (!up) {
 						let reason: string | undefined
 						try {

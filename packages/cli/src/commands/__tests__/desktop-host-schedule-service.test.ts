@@ -89,4 +89,17 @@ describe('waiting for the daemon after an install', () => {
 		expect(await daemonCameUp(sb.paths, 3_000, () => clock, sleep)).toBe(false)
 		expect(sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(3_000)
 	})
+
+	it('does not count a heartbeat the removed daemon left behind', async () => {
+		let clock = NOW
+		const sleep = async (ms: number) => {
+			clock += ms
+		}
+		mkdirSync(sb.paths.daemon, { recursive: true })
+		// Fresh by age, but written before the install began: the old daemon's.
+		writeFileSync(sb.paths.heartbeat, JSON.stringify({ at: new Date(NOW - 5_000).toISOString() }))
+		expect(await daemonCameUp(sb.paths, 2_000, () => clock, sleep, NOW)).toBe(false)
+		writeFileSync(sb.paths.heartbeat, JSON.stringify({ at: new Date(clock).toISOString() }))
+		expect(await daemonCameUp(sb.paths, 2_000, () => clock, sleep, NOW)).toBe(true)
+	})
 })

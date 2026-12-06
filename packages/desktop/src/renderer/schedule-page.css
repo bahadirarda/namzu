@@ -769,6 +769,9 @@
 	flex-wrap: wrap;
 	align-items: center;
 }
+.schedule-service .schedule-dot {
+	margin-top: 0;
+}
 .schedule-service-text {
 	flex: 1 1 280px;
 	min-width: 0;
