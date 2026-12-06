@@ -40,6 +40,15 @@ const MARKS: Record<FileKind, ComponentType<IconProps>> = {
 	video: FileVideo,
 	other: File,
 }
+/** An attachment's mark: by its name, and a picture whose name says nothing still reads as a picture. */
+export function AttachmentTypeIcon({
+	name,
+	kind,
+	...props
+}: IconProps & { name: string; kind: 'image' | 'text' }) {
+	if (kind === 'image' && fileKind(name) === 'other') return <Image aria-hidden="true" {...props} />
+	return <FileTypeIcon path={name} {...props} />
+}
 export const FolderTreeIcon = (props: IconProps) => <FolderTree aria-hidden="true" {...props} />
 export const ArchiveRestoreIcon = (props: IconProps) => (
 	<ArchiveRestore aria-hidden="true" {...props} />

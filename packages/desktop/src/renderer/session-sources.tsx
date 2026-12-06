@@ -4,7 +4,7 @@ import { formatSize } from '../shared/format-size.js'
 import type { AttachmentView } from '../shared/protocol.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
 import type { ConversationSource } from './conversation-actions.js'
-import { FileTypeIcon } from './file-panel/file-icons.js'
+import { AttachmentTypeIcon } from './file-panel/file-icons.js'
 import { CopyIcon, EyeIcon, FileTextIcon, MoreHorizontalIcon } from './icons.js'
 import { ImageLightbox } from './image-lightbox.js'
 import { MENU_OFFSET } from './menu-metrics.js'
@@ -108,7 +108,7 @@ function SourceRow({
 					setMenuOpen(true)
 				}}
 			>
-				<FileTypeIcon path={attachment.name} />
+				<AttachmentTypeIcon name={attachment.name} kind={attachment.kind} />
 				<span className="session-label">{attachment.name}</span>
 				{gone && <span className="session-value">Not kept</span>}
 			</button>
