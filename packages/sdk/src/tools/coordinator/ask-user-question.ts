@@ -437,8 +437,21 @@ function readAnswers(
 			...(opt.description ? { description: opt.description } : {}),
 			...(opt.recommended === true ? { recommended: true as const } : {}),
 		}))
-		return { item, selected, freeText: entry?.freeText?.trim() ?? '' }
+		const typed = entry?.freeText?.trim() ?? ''
+		// A number the person typed must be a number inside the range the question named,
+		// whichever host collected it; anything else is no answer, never a guess.
+		const fits = item.kind !== 'number' || numberFits(item, typed)
+		return { item, selected, freeText: fits ? typed : '' }
 	})
+}
+
+function numberFits(item: UserQuestionItem, text: string): boolean {
+	if (text === '') return true
+	const value = Number(text)
+	if (!Number.isFinite(value)) return false
+	return (
+		(item.min === undefined || value >= item.min) && (item.max === undefined || value <= item.max)
+	)
 }
 
 /**

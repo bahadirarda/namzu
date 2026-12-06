@@ -75,8 +75,17 @@ export function isAnswered(picks: QuestionPicks, index: number): boolean {
  * a batch carries one entry per question that was answered. Nothing answered
  * is a skip, never an empty answer.
  */
-export function buildAnswer(question: UserQuestion, picks: QuestionPicks): QuestionAnswer {
+export function buildAnswer(question: UserQuestion, rawPicks: QuestionPicks): QuestionAnswer {
 	const items = dialogQuestions(question)
+	// A number outside its bounds is not an answer, whatever path left it in the text.
+	const picks: QuestionPicks = {
+		...rawPicks,
+		text: rawPicks.text.map((value, index) => {
+			const item = items[index]
+			const trimmed = value.trim()
+			return item?.kind === 'number' && trimmed !== '' && !fitsQuestion(item, trimmed) ? '' : value
+		}),
+	}
 	if (!items.some((_, index) => isAnswered(picks, index))) return { kind: 'skip' }
 	const entry = (index: number) => {
 		const text = picks.text[index]?.trim() ?? ''

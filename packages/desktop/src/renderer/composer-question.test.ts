@@ -146,7 +146,7 @@ it('draws a number question with its bounds and unit, and the title above the qu
 	)
 	const html = draw({
 		...permission,
-		question: { ...(permission.question as never), title: 'Plan the deck' },
+		question: { ...(permission.question as { questions: QuestionItem[] }), title: 'Plan the deck' },
 	})
 	expect(html).toContain('type="number"')
 	expect(html).toContain('min="1"')

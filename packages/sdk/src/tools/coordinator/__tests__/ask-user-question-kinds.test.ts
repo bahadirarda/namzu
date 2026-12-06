@@ -109,6 +109,21 @@ describe('ask_user_question kinds', () => {
 		expect(result.output).toContain('"7"')
 	})
 
+	it.each(['99', '0', 'abc', '1e'])(
+		'treats a number answer of %s outside the bounds as no answer',
+		async (typed) => {
+			const { run } = setup({
+				action: 'answer_question',
+				selectedOptionIds: [],
+				freeText: typed,
+			})
+			const result = await run({
+				questions: [{ question: 'How many?', kind: 'number', min: 1, max: 20 }],
+			})
+			expect(result.output).not.toContain(`"${typed}"`)
+		},
+	)
+
 	it('keeps a plain choice question as it was', async () => {
 		const { run, requests } = setup({
 			action: 'answer_question',

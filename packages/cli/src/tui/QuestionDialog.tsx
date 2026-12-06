@@ -127,6 +127,14 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 	const settle = () => {
 		const item = items[s.tab]
 		if (!done.current && item && isTypedQuestion(item) && !s.typing) {
+			// A number question that names where it starts opens on that value.
+			if (
+				(s.text[s.tab] ?? '') === '' &&
+				item.kind === 'number' &&
+				item.defaultValue !== undefined
+			) {
+				s.text[s.tab] = String(item.defaultValue)
+			}
 			const from = s.text[s.tab] ?? ''
 			s.typing = { from, cursor: graphemesOf(from).length }
 			s.cursors[s.tab] = 0
@@ -178,7 +186,9 @@ export function QuestionDialog({ question, columns, onAnswer }: QuestionDialogPr
 				return
 			}
 			if (typedHere && !lone && (key.tab || (key.shift && key.tab))) {
-				s.text[at] = (s.text[at] ?? '').trim()
+				const held = (s.text[at] ?? '').trim()
+				// A number outside its range is not an answer: leaving the question drops it.
+				s.text[at] = held !== '' && !fitsQuestion(here, held) ? '' : held
 				s.typing = null
 				s.tab = key.shift ? Math.max(0, at - 1) : Math.min(count, at + 1)
 				settle()

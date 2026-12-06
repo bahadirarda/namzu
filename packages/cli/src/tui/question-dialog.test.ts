@@ -134,4 +134,9 @@ describe('typed questions', () => {
 		expect(fitsQuestion(item, ' ')).toBe(false)
 		expect(numberHint(item)).toBe('1 to 20')
 	})
+	it('never sends a number outside its bounds', () => {
+		const number: UserQuestion = { ...typed, kind: 'number', min: 1, max: 20 }
+		expect(buildAnswer(number, { picked: [[]], text: ['99'] })).toEqual({ kind: 'skip' })
+		expect(buildAnswer(number, { picked: [[]], text: ['7'] })).toMatchObject({ freeText: '7' })
+	})
 })
