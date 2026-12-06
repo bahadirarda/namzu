@@ -6071,6 +6071,22 @@ in the transcript once, and any draft you are editing stays in the message box.
 If the conversation is busy or unavailable, the action says what to do next.
 A reply paused with a checkpoint uses its existing resume controls.
 
+**Try again**, **Details** and the other actions of a stopped reply are icons in the same quiet
+row as a settled reply's, on one line with its time. A button that cannot be used right now (an
+older failed reply, a busy conversation) stays visible, and its tooltip says why; no loose
+sentence sits beside the row. A failure caused by a file another program holds for a moment
+(`EPERM`, `EBUSY`, `EACCES`) is named as that, in plain words, with Try again.
+
+### A busy provider is waited out
+
+When the provider cannot answer after the engine's own retries (a network drop, a server fault, a
+rate limit that asks for at most five minutes), the engine host does not stop the reply. It shows
+the Working row's countdown (`Couldn’t get an answer from OpenAI… retrying in 15s · retry 2 of 4`),
+waits 5 s, 15 s, 45 s and 2 min (longer when the provider asks for longer), and resumes the same
+turn from its checkpoint. The reply is never shown as stopped while this goes on, and **Stop**
+ends the wait at once. Only after the fourth resume, or for a failure a wait cannot fix (a
+rejected key, a bad request, a tool waiting for a person), does the stopped-reply row appear.
+
 ### Tool servers in Settings
 
 **Settings ▸ Tools** opens with **Tool servers**, read from `namzu/mcp/servers` for the project in front (the

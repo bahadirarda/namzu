@@ -1,9 +1,9 @@
-import { useId, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import type { ChatMessage, DesktopTurnRetry } from '../shared/protocol.js'
 import type { FailureAction, FriendlyFailure } from './friendly-errors.js'
-import { MessageActions } from './message-actions.js'
+import { ArrowRightIcon, InfoIcon, SettingsIcon } from './icons.js'
+import { MessageActionButton, MessageActions } from './message-actions.js'
 import { MessageTime } from './message.js'
-import { Button } from './ui/button.js'
 import './turn-recovery.css'
 
 type OtherAction = Exclude<FailureAction, 'try-again'>
@@ -11,6 +11,16 @@ type OtherAction = Exclude<FailureAction, 'try-again'>
 const ACTION_LABEL: Record<OtherAction, string> = {
 	settings: 'Open model settings',
 	continue: 'Continue without this reply',
+}
+
+const ACTION_HINT: Record<OtherAction, string> = {
+	settings: 'Opens the settings for the model that stopped.',
+	continue: 'Keeps the conversation going without this reply.',
+}
+
+const ACTION_ICON: Record<OtherAction, ReactNode> = {
+	settings: <SettingsIcon aria-hidden="true" />,
+	continue: <ArrowRightIcon aria-hidden="true" />,
 }
 
 /** The actions a set of failures offers, once each, with Retry only where it can really run. */
@@ -116,33 +126,30 @@ export function TurnRecovery({
 				retryText={retrySavedMessage && actions.includes('try-again') ? 'Try again' : undefined}
 				retryUnavailable={retrySavedMessage ? retryUnavailable : undefined}
 				retryLabel={retryLabel}
-				showRetryLabel={networkFailure}
 				retryTooltip={retryLabel}
 				retryDisabled={disabled}
 				after={
 					<>
 						{others.map((action) => (
-							<Button
+							<MessageActionButton
 								key={action}
-								size="xs"
-								variant="ghost-muted"
-								className="message-actions-text"
+								label={ACTION_LABEL[action]}
+								description={ACTION_HINT[action]}
 								onClick={() => onAction?.(action)}
 							>
-								{ACTION_LABEL[action]}
-							</Button>
+								{ACTION_ICON[action]}
+							</MessageActionButton>
 						))}
 						{details.length > 0 && (
-							<Button
-								size="xs"
-								variant="ghost-muted"
-								className="message-actions-text"
-								aria-expanded={open}
-								aria-controls={detailsId}
+							<MessageActionButton
+								label="Details"
+								description="Shows what the engine reported."
+								expanded={open}
+								controls={detailsId}
 								onClick={() => setOpen((value) => !value)}
 							>
-								Details
-							</Button>
+								<InfoIcon aria-hidden="true" />
+							</MessageActionButton>
 						)}
 					</>
 				}

@@ -29,7 +29,8 @@ it.each([
 ])('shows a visible and accessible retry action for %s', (raw) => {
 	const html = render({ failures: [describeFailure(raw)], retry, onRetry: () => {} })
 	expect(html).toContain('aria-label="Try again"')
-	expect(html).toContain('>Try again</button>')
+	// The action is an icon like the rest of the row, not loose text.
+	expect(html).not.toContain('>Try again</button>')
 })
 
 it('explains what to do when a network failure has no retry target', () => {
@@ -47,7 +48,7 @@ it('shows the engine’s reason and a way forward when a network retry is refuse
 	const html = render({ failures: combineStopped(cause, blocked) })
 	expect(html).not.toContain('aria-label="Try again"')
 	expect(html).toContain('this conversation has a limit')
-	expect(html).toContain('>Continue without this reply</button>')
+	expect(html).toContain('aria-label="Continue without this reply"')
 })
 
 it('says a failure in plain words with the original behind Details', () => {
@@ -58,9 +59,9 @@ it('says a failure in plain words with the original behind Details', () => {
 	expect(html).toContain('OpenAI had a problem on its side')
 	expect(html).toContain('aria-label="Retry"')
 	expect(html).toContain('aria-label="Copy"')
-	// Details is a text toggle, not a native disclosure, and starts collapsed.
+	// Details is an icon toggle, not a native disclosure, and starts collapsed.
 	expect(html).not.toMatch(/<details|<summary/)
-	expect(html).toMatch(/aria-expanded="false" aria-controls="[^"]+">Details<\/button>/)
+	expect(html).toMatch(/aria-label="Details"[^>]*aria-expanded="false" aria-controls="[^"]+"/)
 	expect(html).toMatch(/class="turn-recovery-details-text" hidden=""/)
 	// The main text carries no code, markup or internal word.
 	const main = sentenceOf(html)
@@ -111,8 +112,8 @@ it('puts the time, Retry, Copy, the quiet actions and Details on one row, in a s
 		'<time',
 		'aria-label="Retry"',
 		'aria-label="Copy"',
-		'>Continue without this reply<',
-		'>Details<',
+		'aria-label="Continue without this reply"',
+		'aria-label="Details"',
 	]
 	const at = order.map((needle) => html.indexOf(needle))
 	expect(at.every((index) => index >= 0)).toBe(true)
@@ -155,9 +156,9 @@ it('shows a cause and a refusal to repeat as one message with one row and no Ret
 	expect(main).not.toMatch(/Your message is saved|Try again|receipt|retained|token/i)
 	expect(html).not.toContain('aria-label="Retry')
 	expect(html).toContain('aria-label="Copy"')
-	expect(html).toContain('>Continue without this reply<')
+	expect(html).toContain('aria-label="Continue without this reply"')
 	expect(html).toContain('<time')
-	expect(html).toMatch(/aria-expanded="false" aria-controls="[^"]+">Details<\/button>/)
+	expect(html).toMatch(/aria-label="Details"[^>]*aria-expanded="false" aria-controls="[^"]+"/)
 	// Details keep the labelled fields of the cause.
 	expect(html).toContain(
 		'OpenAI: the provider failed to complete the request\nStatus: 500 · Provider said: “Internal Server Error”',
@@ -193,14 +194,15 @@ it('gives a failed reply a visible Try again action and explains when it is unav
 	const failures = [describeFailure('TypeError: could not decode reply')]
 	const html = render({ failures, retrySavedMessage: true, onRetry: () => {} })
 	expect(html).toContain('this reply could not finish')
-	expect(html).toContain('>Try again</button>')
-	expect(html).not.toMatch(/<button[^>]*\sdisabled=""[^>]*>Try again<\/button>/)
+	expect(html).toContain('aria-label="Try again"')
+	expect(html).not.toMatch(/<button[^>]*aria-label="Try again"[^>]*aria-disabled="true"/)
 	for (const reason of [
 		'Wait for this conversation’s active work to finish.',
 		'Reopen this conversation to try again.',
 	]) {
 		const unavailable = render({ failures, retrySavedMessage: true, retryUnavailable: reason })
-		expect(unavailable).toMatch(/<button[^>]*\sdisabled=""[^>]*>Try again<\/button>/)
-		expect(unavailable).toContain(reason)
+		// The button stays, marked unavailable; its reason is the tooltip, not a loose sentence.
+		expect(unavailable).toMatch(/<button[^>]*aria-label="Try again"[^>]*aria-disabled="true"/)
+		expect(unavailable).not.toContain('message-actions-text')
 	}
 })
