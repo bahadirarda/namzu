@@ -147,6 +147,17 @@ export class LayoutRuntime {
 				`trial of ${version} ${ok ? 'ended: marked good' : 'could not be marked good'}`,
 			)
 			if (!ok) return
+			// Settings > Apps shows the number the uninstall entry holds.
+			const recorded = await runHelper(
+				helperInApp(this.deps.resourcesPath),
+				['--record-version', '--install', root, '--version', version],
+				this.deps.cwd,
+				this.deps.tools,
+				30_000,
+			)
+			this.deps.record?.(
+				`uninstall entry: ${recorded.ok ? 'updated' : (recorded.code ?? 'failed')}`,
+			)
 		}
 		await this.replaceLauncherIfChanged()
 	}

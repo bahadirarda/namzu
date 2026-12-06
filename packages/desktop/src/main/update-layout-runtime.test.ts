@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { LayoutRuntime, type LayoutRuntimeDeps } from './update-layout-runtime.js'
 import { isSelfCheck, noteText, notesFor, selfCheckText } from './update-layout-runtime.js'
 import { parseHelperAnswer, prepareArgs } from './update-layout-tools.js'
 import { parseCurrentFile } from './update-layout.js'
@@ -74,5 +75,68 @@ describe('the helper commands', () => {
 			'--engine-protocol',
 			'1-1',
 		])
+	})
+})
+
+describe('ending the trial', () => {
+	const root = 'C:\\Users\\ada\\AppData\\Local\\Programs\\Namzu'
+	function make(state: string) {
+		const calls: string[][] = []
+		const timers: (() => void)[] = []
+		const runtime = new LayoutRuntime({
+			layout: { root, version: '0.8.48' },
+			feedBase: () => undefined,
+			resourcesPath: `${root}\\app-0.8.48\\resources`,
+			fetchText: async () => ({ status: 404, text: '' }),
+			download: {} as never,
+			readFile: () => JSON.stringify({ current: '0.8.48', previous: '0.8.47', state }),
+			exists: () => false,
+			cwd: 'C:\\Temp',
+			pid: 1,
+			relaunchArgs: () => [],
+			readSeen: () => [],
+			writeSeen: () => undefined,
+			setTimer: (run) => timers.push(run),
+			hashFile: async () => undefined,
+			tools: {
+				execFile: (file, args, _o, done) => {
+					calls.push([file, ...args])
+					done(null, '{"ok":true}')
+					return undefined
+				},
+			},
+		} satisfies LayoutRuntimeDeps)
+		return { runtime, calls, timers }
+	}
+	it('marks the version good once the window is shown and the engine is ready, then updates the entry', async () => {
+		const { runtime, calls } = make('trial')
+		runtime.onTimeline('window_shown')
+		expect(calls).toEqual([])
+		runtime.onTimeline('engine_ready')
+		await new Promise((done) => setImmediate(done))
+		await new Promise((done) => setImmediate(done))
+		expect(calls[0]).toEqual([`${root}\\Namzu.exe`, '--launcher-mark-good=0.8.48'])
+		expect(calls[1]?.slice(1)).toEqual([
+			'--record-version',
+			'--install',
+			root,
+			'--version',
+			'0.8.48',
+		])
+	})
+	it('does nothing for a version that is not on trial', async () => {
+		const { runtime, calls } = make('ok')
+		runtime.onTimeline('window_shown')
+		runtime.onTimeline('engine_ready')
+		await new Promise((done) => setImmediate(done))
+		expect(calls).toEqual([])
+	})
+	it('falls back to the timer when no engine reports ready', async () => {
+		const { runtime, calls, timers } = make('trial')
+		runtime.onTimeline('window_shown')
+		expect(timers).toHaveLength(1)
+		timers[0]?.()
+		await new Promise((done) => setImmediate(done))
+		expect(calls[0]?.[1]).toBe('--launcher-mark-good=0.8.48')
 	})
 })

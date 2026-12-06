@@ -290,7 +290,7 @@ import { recoverCutShortSwap, scheduleLeftoverSweep } from './update-gc.js'
 import { startUpdater } from './update-handover.js'
 import { realLayoutDeps } from './update-layout-real.js'
 import { LayoutRuntime, isSelfCheck, selfCheckText } from './update-layout-runtime.js'
-import { detectLayout } from './update-layout.js'
+import { detectLayout, launcherPath } from './update-layout.js'
 import { probeLock, updateLockPath, waitWhileUpdating } from './update-lock.js'
 import { showUpdateNotice } from './update-notice-window.js'
 import { consumeUpdateResult } from './update-result.js'
@@ -1461,10 +1461,23 @@ const projectSettingsStore = new ProjectSettingsStore({
 })
 // Read before the app is ready, the only time Electron lets the graphics card be turned off.
 if (!settingsStore.get().hardwareAcceleration) app.disableHardwareAcceleration()
+/** Set when this process runs from an app-<version> folder of a versioned install (update-layout.ts): updates go through the launcher. */
+const versionedInstall =
+	app.isPackaged && process.platform === 'win32'
+		? detectLayout(process.execPath, process.platform, { exists: existsSync })
+		: undefined
 // The rows the operating system applies: start at sign-in, the tray, staying awake, metered data.
 const loginItemApi = {
-	get: () => app.getLoginItemSettings(),
-	set: (value: { openAtLogin: boolean }) => app.setLoginItemSettings(value),
+	// The start-at-sign-in entry names the launcher in a versioned install: the program of one
+	// version folder is gone after two updates.
+	get: () =>
+		app.getLoginItemSettings(
+			versionedInstall ? { path: launcherPath(versionedInstall.root) } : undefined,
+		),
+	set: (value: { openAtLogin: boolean }) =>
+		app.setLoginItemSettings(
+			versionedInstall ? { ...value, path: launcherPath(versionedInstall.root) } : value,
+		),
 }
 const canStartAtLogin = loginItemAvailable(process.platform, app.isPackaged)
 let loginItemProblem: string | undefined
@@ -3998,11 +4011,6 @@ if (lastSwapResult)
 	})
 /** The folder `Namzu.exe` runs from: what the swap helper renames. */
 const installDir = dirname(process.execPath)
-/** Set when this process runs from an app-<version> folder of a versioned install (update-layout.ts): updates go through the launcher. */
-const versionedInstall =
-	app.isPackaged && process.platform === 'win32'
-		? detectLayout(process.execPath, process.platform, { exists: existsSync })
-		: undefined
 // The installer's own log is the only record of what a silent update did; keep its end in the diagnostic log.
 if (process.platform === 'win32' && process.env.LOCALAPPDATA && app.isPackaged) {
 	const tail = readInstallerLogTail(join(process.env.LOCALAPPDATA, 'namzu-updater'), 6)
