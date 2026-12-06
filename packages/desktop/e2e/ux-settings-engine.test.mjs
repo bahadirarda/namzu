@@ -58,9 +58,9 @@ test("engine settings: save a number, confirm a risky switch, never show a secre
 		await shot(w, "agent");
 
 		await openSettings(w, "Plugins");
-		// The tool servers are read from the engine; a fresh project has none, so the list has no connector.
-		await expect(page.getByText(/^Built in · \d+$/)).toBeVisible({ timeout: T });
-		await expect(page.getByRole("heading", { name: "Not active" })).toHaveCount(0);
+		// Settings, Plugins holds the plugin settings and a button to the Plugins page, not the list.
+		await expect(page.getByRole("button", { name: "Manage plugins" })).toBeVisible({ timeout: T });
+		await expect(page.getByText(/^Built in · \d+$/)).toHaveCount(0);
 		await shot(w, "tools");
 
 		await openSettings(w, "Projects");

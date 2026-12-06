@@ -11,7 +11,7 @@ generated: { by: process:agent, at: 2026-11-18T00:00:00Z }
 # Extensions in Desktop
 
 **Settings, Plugins** (the section that was called Extensions; its rows are in the list with plugins, skills and connectors) is where [extensions](extensions.md) live in Desktop. The
-Plugins page lists them too (the **Add** menu there has *Add an extension from a file* in Settings). There is no
+Plugins page lists them too; Settings, Plugins keeps **Add a program from a file** and each program's own screen, and no list. There is no
 rail or sidebar button called Extensions: it only opened the list that is now inside Plugins, so it
 is gone; the rail still draws the entry an extension asks for for a page of its own (an initial and its accent dot).
 There is no full-window Extensions page, and nothing about an extension is drawn in
