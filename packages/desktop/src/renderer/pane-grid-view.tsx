@@ -12,20 +12,25 @@ import { MENU_OFFSET } from './menu-metrics.js'
 import {
 	CARD_GAP,
 	CARD_TOP,
+	CHAT_WITH_SESSION,
 	COL_MIN,
 	type Fit,
 	type GridKind,
 	type Layout,
 	ROW_MIN,
+	SESSION_MAX,
+	SESSION_MIN,
 	closePane,
 	dragColumns,
 	dragRows,
+	dragSession,
 	dragSide,
 	fit,
 	movePane,
 	openKinds,
 	resetColumns,
 	resetRows,
+	resetSession,
 	resetSide,
 	setMaximised,
 } from './pane-grid.js'
@@ -517,36 +522,73 @@ export function PaneGrid({
 				</>
 			)}
 			{drawn && session && drawn.session.mode !== 'off' && (
-				<aside
-					className="pane-session"
-					aria-label="Session"
-					data-mode={drawn.session.mode}
-					style={
-						drawn.session.mode === 'dock'
-							? {
-									left: size.width - drawn.session.width,
-									width: drawn.session.width,
-									top: 0,
-									height: size.height,
-								}
-							: {
-									left: Math.max(
-										CARD_GAP,
-										(overlay ? size.width : drawn.conversation) - CARD_GAP - drawn.session.width,
-									),
-									width: drawn.session.width,
-									top: CARD_TOP,
-								}
-					}
-					onKeyDown={(event) => {
-						if (event.key === 'Escape' && drawn.session.mode === 'card') {
-							event.stopPropagation()
-							onCloseSession()
+				<>
+					<aside
+						className="pane-session"
+						aria-label="Session"
+						data-mode={drawn.session.mode}
+						style={
+							drawn.session.mode === 'dock'
+								? {
+										left: size.width - drawn.session.width,
+										width: drawn.session.width,
+										top: 0,
+										height: size.height,
+									}
+								: {
+										left: Math.max(
+											CARD_GAP,
+											(overlay ? size.width : drawn.conversation) - CARD_GAP - drawn.session.width,
+										),
+										width: drawn.session.width,
+										top: CARD_TOP,
+									}
 						}
-					}}
-				>
-					{session}
-				</aside>
+						onKeyDown={(event) => {
+							if (event.key === 'Escape' && drawn.session.mode === 'card') {
+								event.stopPropagation()
+								onCloseSession()
+							}
+						}}
+					>
+						{session}
+					</aside>
+					{(() => {
+						const width = drawn.session.width
+						const right =
+							drawn.session.mode === 'dock'
+								? size.width
+								: (overlay ? size.width : drawn.conversation) - CARD_GAP
+						const most =
+							drawn.session.mode === 'dock'
+								? Math.min(SESSION_MAX, drawn.conversation + width - CHAT_WITH_SESSION)
+								: Math.min(SESSION_MAX, right - CARD_GAP)
+						return (
+							<PaneDivider
+								orientation="vertical"
+								label="Resize session pane"
+								now={width}
+								min={SESSION_MIN}
+								max={most}
+								style={
+									drawn.session.mode === 'dock'
+										? { left: right - width, top: 0, height: size.height }
+										: {
+												left: right - width,
+												top: CARD_TOP,
+												height: Math.max(0, size.height - CARD_TOP - 88),
+											}
+								}
+								onMove={(x) => {
+									const box = rect()
+									if (box) update((value) => dragSession(value, right - (x - box.left), most))
+								}}
+								onNudge={(delta) => update((value) => dragSession(value, width - delta, most))}
+								onReset={() => update(resetSession)}
+							/>
+						)
+					})()}
+				</>
 			)}
 		</div>
 	)

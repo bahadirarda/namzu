@@ -301,6 +301,7 @@ import {
 	type GridKind,
 	type PaneKind,
 	type Layout as PaneLayout,
+	SESSION_WIDE,
 	closePane,
 	columnCapacity,
 	hasPane,
@@ -309,6 +310,7 @@ import {
 	placePane,
 	setMaximised,
 	setSessionWanted,
+	toggleSessionWide,
 } from './pane-grid.js'
 import { type PasteRange, addPaste, confirmedRanges, trackEdit } from './paste-ranges.js'
 import { pendingMessages } from './pending-messages.js'
@@ -854,7 +856,6 @@ export function App({
 			current = false
 		}
 	}, [api, sessionId])
-	const [agentPaneWide, setAgentPaneWide] = useState(false)
 	const [agentMessaging, setAgentMessaging] = useState('')
 	useEffect(() => {
 		if (!sessionId || !api.agentMessageSupport) return
@@ -10530,8 +10531,8 @@ export function App({
 									send={sendToAgent}
 									close={() => setAgentPane(undefined)}
 									back={() => setAgentPane(undefined)}
-									expanded={agentPaneWide}
-									onToggleExpanded={() => setAgentPaneWide((wide) => !wide)}
+									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
+									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									choices={agentChoices}
 									activeChild={openedAgent.child}
 									onChoose={(child) => {

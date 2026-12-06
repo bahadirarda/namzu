@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** The subagent pane (and the Session pane it shares a slot with) is resizable like the other side panes: drag its left edge (280 to 800 px, held so the conversation keeps 560), arrow keys step 16 px, a double click restores the usual width, the wide button toggles 560 px, and the width is remembered per conversation group. Its transcript, code blocks and tables follow the width.
 - **Update** The collapsed navigation rail lists Scheduled and Plugins under New conversation and Search, in the open sidebar's order, and keeps only the Settings gear at the bottom.
 - **Update** [Computer use settings](cli/computer-use-settings.md#the-glow-while-namzu-works): a project file can only keep `computerUse.screenSignal` on; its `false` is ignored, like the other settings a repository may only tighten. `.changeset/cu-screen-signal-project-tighten.md`.
 - **Update** The Plugins page uses the shared Customize page column again (960 px at most, centred, 32 px side padding) instead of a left-pinned one; the Plugins page test checks equal side gaps with the sidebar open and collapsed.

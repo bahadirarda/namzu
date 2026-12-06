@@ -126,7 +126,41 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 		await pane.getByRole('button', { name: 'Make wider' }).click()
 		await audit(world, 'wider')
 		await shot(world, '5-panel-wider')
+		// The wide button and the seam are the shell every side pane uses: narrow again, drag, reset, keys, remembered.
+		await pane.getByRole('button', { name: 'Make narrower' }).click()
+		const width = async () => Math.round((await world.page.locator('.subagent-pane').boundingBox()).width)
+		const narrow = await width()
+		await shot(world, '6-panel-narrow')
+		const seam = world.page.getByRole('separator', { name: 'Resize session pane' })
+		await expect(seam).toBeVisible()
+		const at = await seam.boundingBox()
+		const y = at.y + at.height / 2
+		await world.page.mouse.move(at.x + at.width / 2, y)
+		await world.page.mouse.down()
+		await world.page.mouse.move(at.x + at.width / 2 - 150, y, { steps: 8 })
+		await world.page.mouse.up()
+		const dragged = await width()
+		assert.ok(dragged >= narrow + 100, `dragging the seam widens the panel (${narrow} -> ${dragged})`)
+		await audit(world, 'dragged')
+		await shot(world, '7-panel-dragged-wide')
+		// Remembered: closing the panel and opening the agent again keeps the width.
 		await pane.getByRole('button', { name: 'Close' }).click()
+		await expect(world.page.locator('.subagent-pane')).toHaveCount(0)
+		await world.page.getByRole('button', { name: /Ran subagent Summarise the working folder/ }).click()
+		await expect(world.page.locator('.subagent-pane')).toBeVisible()
+		assert.equal(await width(), dragged, 'the dragged width is remembered')
+		await seam.focus()
+		await world.page.keyboard.press('ArrowRight')
+		await world.page.waitForFunction(
+			(wanted) => Math.round(document.querySelector('.subagent-pane').getBoundingClientRect().width) === wanted,
+			dragged - 16,
+		)
+		await seam.dblclick()
+		await world.page.waitForFunction(
+			(wanted) => Math.round(document.querySelector('.subagent-pane').getBoundingClientRect().width) === wanted,
+			narrow,
+		)
+		await world.page.getByRole('region', { name: 'Subagent' }).getByRole('button', { name: 'Close' }).click()
 		await expect(world.page.locator('.subagent-pane')).toHaveCount(0)
 	} finally {
 		await dispose(world)
