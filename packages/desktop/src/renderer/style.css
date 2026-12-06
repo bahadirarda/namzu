@@ -1887,33 +1887,68 @@ pre {
 	width: var(--side-chat-width);
 	display: flex;
 	flex-direction: column;
-	gap: 0.75rem;
-	padding: 1rem;
 	border-inline-start: 1px solid var(--border);
 	background: var(--background);
+	color: var(--foreground);
 	z-index: 2;
 }
-.temporary-side-chat-heading,
-.temporary-side-chat form {
+/* The header is the other side panes': 44 high, the title at the left, a close icon at the right. */
+.temporary-side-chat-head {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 0.5rem;
+	height: var(--panel-header-height);
+	flex: none;
+	padding: 0 8px 0 16px;
 }
-.temporary-side-chat-messages {
+.temporary-side-chat-head h2 {
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	font-weight: var(--weight-control);
+}
+.temporary-side-chat-head .pane-control {
+	width: var(--frame-control-size);
+	height: var(--frame-control-size);
+}
+.temporary-side-chat-note {
+	flex: none;
+	margin: 0;
+	padding: 0 16px 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.temporary-side-chat-scroll {
 	flex: 1;
 	min-height: 0;
-	overflow: auto;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
+	padding: 8px 16px 0;
 }
-.temporary-side-chat-message p {
-	margin-block: 0.25rem 0.75rem;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
-}
-.temporary-side-chat textarea {
-	flex: 1;
+.temporary-side-chat-column {
 	min-width: 0;
-	resize: vertical;
+}
+.temporary-side-chat-empty,
+.temporary-side-chat-failure {
+	margin: 0 0 12px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.temporary-side-chat-empty {
+	color: var(--muted-foreground);
+}
+.temporary-side-chat-failure {
+	color: var(--destructive);
+}
+.temporary-side-chat-form {
+	flex: none;
+	padding: 8px 12px 12px;
+}
+/* The compact composer without a "+": the box and the send button only. */
+.temporary-side-chat-composer [data-chat-composer-main-surface] {
+	grid-template-columns: minmax(0, 1fr) auto;
+	padding-inline-start: 14px;
 }
 @container workspace (max-width: 36rem) {
 	.temporary-side-chat {
