@@ -29,11 +29,11 @@ A notice or error card has the icon and the title on its first line, with its ac
 
 When the model writes a plan in a turn, Desktop shows it as one bordered card at the top of that turn, above the turn's step groups. Each step is a row: a filled check for a done step, a spinner for the step being worked on, a dashed circle for a step still waiting. Done and waiting steps read muted; the working step reads in normal text and, when the model gave one, in its present-tense wording ("Creating the file" rather than "Create the file"). The card has no title, count or state words and updates live as the plan changes. A turn has one card; a later plan update in the same turn changes that card. When the turn ends the card stays with its final states, and a step left unfinished shows as not done, never as spinning. A turn with no plan has no card, and the work block no longer repeats the plan. Plans longer than six steps show six rows and a "+N more" link to the full task list. The rows are drawn by `PlanBox` in `packages/desktop/src/renderer/plan-row-view.tsx`.
 
+A normal turn gets a plan without plan mode or delegation: the engine offers a `todo_write` tool (see [Task tracking](../sdk/task-tracking.md#the-checklist-for-an-ordinary-turn)) and the instructions ask the model to write the list before the first step of work with three or more steps. Its list arrives as the same task events, so the card needs nothing more; the tool's own row folds into the card.
+
 ## The schedule service switch
 
 The Scheduled tasks page never shows a terminal command. Under the title one line says that tasks run while Namzu is open, including in the tray, with a switch **Also run tasks when Namzu is closed** at its right end. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
-
-A normal turn gets a plan without plan mode or delegation: the engine offers a `todo_write` tool (see [Task tracking](../sdk/task-tracking.md#the-checklist-for-an-ordinary-turn)) and the instructions ask the model to write the list before the first step of work with three or more steps. Its list arrives as the same task events, so the card needs nothing more; the tool's own row folds into the card.
 
 ## Local Turkish speech
 
