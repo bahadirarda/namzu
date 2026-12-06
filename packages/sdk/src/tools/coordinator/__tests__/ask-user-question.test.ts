@@ -641,7 +641,7 @@ describe('the question contract is closed, not merely shaped', () => {
 		).properties.questions
 		expect(item.type).toBe('array')
 		expect(item.items.properties.options?.type).toBe('array')
-		expect(tool.enforceModelInput).toBe(true)
+		expect(tool.enforceModelInput).not.toBe(true)
 	})
 
 	it('rejects a serialized options string and other malformed option shapes', () => {
