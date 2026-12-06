@@ -84,6 +84,9 @@ export interface RecordedMessage {
 	readonly messageId?: MessageId
 }
 
+/** How long writes leave a refused lease renewal alone before asking again (the heartbeat still asks). */
+const LEASE_RENEWAL_RETRY_PAUSE_MS = 5_000
+
 /**
  * Stamp (or clear) `id` on a message already living in `recorder.messages`,
  * in place — the recorder's own bookkeeping (`#ids`, `#recorded`, `#view`)
@@ -248,6 +251,8 @@ export class TurnRecorder {
 	#leaseHeartbeat: ReturnType<typeof setInterval> | undefined
 	#leaseRenewal: Promise<void> = Promise.resolve()
 	#leaseRenewalError: unknown
+	/** Do not let a write ask again before this time after a refused renewal: each ask can take the whole budget. */
+	#leaseRenewalRetryAt = 0
 	#chain: Promise<void> = Promise.resolve()
 	#failure: unknown = undefined
 	#view: ViewEntry[] = []
@@ -821,6 +826,7 @@ export class TurnRecorder {
 					// a sync client) says nothing about who owns the session. Keep the
 					// lease we hold and ask again on the next tick or the next write.
 					if (error instanceof StaleSessionLeaseError) throw error
+					this.#leaseRenewalRetryAt = Date.now() + LEASE_RENEWAL_RETRY_PAUSE_MS
 					this.#config.log.warn(
 						'Session lease renewal failed; keeping the lease and retrying on the next tick.',
 						{
@@ -851,7 +857,10 @@ export class TurnRecorder {
 		if (this.#ownsLease) {
 			await this.#leaseRenewal
 			if (this.#leaseRenewalError !== undefined) throw this.#leaseRenewalError
-			if (this.#lease.expiresAt - Date.now() < this.#leaseTtlMs / 2) {
+			if (
+				this.#lease.expiresAt - Date.now() < this.#leaseTtlMs / 2 &&
+				Date.now() >= this.#leaseRenewalRetryAt
+			) {
 				this.#queueLeaseRenewal()
 				await this.#leaseRenewal
 				if (this.#leaseRenewalError !== undefined) throw this.#leaseRenewalError

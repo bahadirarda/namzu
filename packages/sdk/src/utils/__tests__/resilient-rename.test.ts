@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
 	RENAME_BUDGET_MS,
+	RENAME_SYNC_MAX_BUDGET_MS,
 	type ResilientRenameIo,
 	type ResilientRenameSyncIo,
 	renameResilient,
@@ -71,12 +72,22 @@ describe('renameResilient', () => {
 		expect(calls).toEqual(['rename', 'unlink'])
 	})
 
-	it('copies over the target when renaming keeps failing, then removes the temporary file', async () => {
+	it('copies over the target only when asked, after renaming keeps failing, then removes the temporary file', async () => {
 		const failures = Array.from({ length: 200 }, () => held())
 		const { io, calls, c } = fakeIo(failures)
-		await renameResilient('a.tmp', 'a', { budgetMs: 500, now: c.now }, io)
+		await renameResilient('a.tmp', 'a', { budgetMs: 500, now: c.now, copyFallback: true }, io)
 		expect(c.now()).toBeLessThanOrEqual(500)
 		expect(calls.slice(-2)).toEqual(['copy', 'unlink'])
+	})
+
+	it('never copies over the target by default, so a file is never torn', async () => {
+		const failures = Array.from({ length: 200 }, () => held())
+		const { io, calls, c } = fakeIo(failures)
+		await expect(
+			renameResilient('a.tmp', 'a', { budgetMs: 300, now: c.now, cleanup: true }, io),
+		).rejects.toMatchObject({ code: 'EPERM' })
+		expect(calls).not.toContain('copy')
+		expect(calls.at(-1)).toBe('unlink')
 	})
 
 	it('gives up with the original error, and cleans up, when the target is a folder', async () => {
@@ -141,8 +152,16 @@ describe('renameResilientSync', () => {
 
 	it('copies over the target after the budget and removes the temporary file', () => {
 		const { io, calls, c } = syncIo(Array.from({ length: 200 }, () => held()))
-		renameResilientSync('a.tmp', 'a', { budgetMs: 400, now: c.now }, io)
+		renameResilientSync('a.tmp', 'a', { budgetMs: 400, now: c.now, copyFallback: true }, io)
 		expect(calls.slice(-2)).toEqual(['copy', 'unlink'])
+	})
+
+	it('never blocks the thread longer than the sync cap, whatever budget is asked', () => {
+		const { io, c } = syncIo(Array.from({ length: 500 }, () => held()))
+		expect(() => renameResilientSync('a.tmp', 'a', { budgetMs: 10_000, now: c.now }, io)).toThrow(
+			/EPERM/,
+		)
+		expect(c.now()).toBeLessThanOrEqual(RENAME_SYNC_MAX_BUDGET_MS)
 	})
 
 	it('throws the original error for a plain failure and cleans up', () => {

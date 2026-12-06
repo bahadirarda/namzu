@@ -10,13 +10,21 @@ import { copyFile, rename, stat, unlink } from 'node:fs/promises'
  * indexer, a cloud-sync client, another Namzu process) holds the target
  * without delete sharing. Those locks clear in milliseconds to a few seconds,
  * so one failed call is not a reason to fail the work. This helper asks again
- * with a growing, jittered pause until a time budget is spent, then copies
- * over the target as a last resort when the target is a plain file, and
- * removes the temporary file when it gives up.
+ * with a growing, jittered pause until a time budget is spent, then throws the
+ * original error. Copying over the target is opt-in (`copyFallback`): a copy
+ * is not atomic, so a crash mid-copy would leave a torn file, which a lease,
+ * a credential or a checkpoint must never be.
  *
  * A genuine permission problem is not transient: it takes the whole budget
  * and then throws the original error, so a clear failure stays a failure.
  */
+
+/**
+ * The longest the synchronous form may block the thread, whatever budget is
+ * asked for: it sleeps with `Atomics.wait`, which freezes an Electron main
+ * process or an engine loop. Callers that can wait longer use the async form.
+ */
+export const RENAME_SYNC_MAX_BUDGET_MS = 750
 
 /** Errors a held file produces while the holder is still there. */
 const CONTENDED = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -36,7 +44,10 @@ export interface ResilientRenameOptions {
 	readonly initialDelayMs?: number
 	/** Longest single pause, in milliseconds. Default 400. */
 	readonly maxDelayMs?: number
-	/** Copy over the target when renaming keeps failing and the target is a plain file. Default true. */
+	/**
+	 * Copy over the target when renaming keeps failing and the target is a plain file. Default
+	 * false: the copy can tear, so only a caller that can tolerate a half-written target opts in.
+	 */
 	readonly copyFallback?: boolean
 	/** Remove `from` when giving up. Default false; write-then-rename callers set it. */
 	readonly cleanup?: boolean
@@ -121,7 +132,7 @@ export async function renameResilient(
 			await io.sleep(wait)
 		}
 	}
-	if (options.copyFallback ?? true) {
+	if (options.copyFallback ?? false) {
 		try {
 			const directory = await io.isDirectory(to).catch(() => false)
 			if (!directory) {
@@ -145,7 +156,8 @@ export function renameResilientSync(
 	io: ResilientRenameSyncIo = REAL_SYNC_IO,
 ): void {
 	const now = options.now ?? Date.now
-	const deadline = now() + (options.budgetMs ?? RENAME_BUDGET_MS.save)
+	const deadline =
+		now() + Math.min(options.budgetMs ?? RENAME_SYNC_MAX_BUDGET_MS, RENAME_SYNC_MAX_BUDGET_MS)
 	const drop = () => {
 		try {
 			io.unlink(from)
@@ -171,7 +183,7 @@ export function renameResilientSync(
 			io.sleep(wait)
 		}
 	}
-	if (options.copyFallback ?? true) {
+	if (options.copyFallback ?? false) {
 		try {
 			let directory = false
 			try {

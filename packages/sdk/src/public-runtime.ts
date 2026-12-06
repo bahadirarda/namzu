@@ -368,6 +368,7 @@ export {
 export { temporaryPathFor } from './utils/atomic-write.js'
 export {
 	RENAME_BUDGET_MS,
+	RENAME_SYNC_MAX_BUDGET_MS,
 	renameResilient,
 	renameResilientSync,
 } from './utils/resilient-rename.js'
