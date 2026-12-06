@@ -21,6 +21,40 @@ export interface HostOutputDecoderOptions {
 	readonly platform?: NodeJS.Platform
 	/** Windows only: the OEM code page. Default: probed once with `chcp`. */
 	readonly codePage?: number | undefined
+	/**
+	 * Windows only: the ANSI code page (1254 on Turkish installs). Programs that
+	 * ignore the console and write the system's ANSI page (the Store Python
+	 * stub) are read with it. Default: probed once from the registry.
+	 */
+	readonly ansiCodePage?: number | undefined
+}
+
+let probedAnsiCodePage: number | null | undefined
+
+/** The system's ANSI code page on Windows, probed once; null when unknown. */
+export function probeAnsiCodePage(): number | null {
+	if (probedAnsiCodePage !== undefined) return probedAnsiCodePage
+	if (process.platform !== 'win32') {
+		probedAnsiCodePage = null
+		return null
+	}
+	try {
+		const out = execFileSync(
+			'reg.exe',
+			['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'],
+			{
+				encoding: 'latin1',
+				windowsHide: true,
+				stdio: ['ignore', 'pipe', 'ignore'],
+				timeout: 5000,
+			},
+		)
+		const match = /ACP\s+REG_SZ\s+(\d{3,5})/.exec(out)
+		probedAnsiCodePage = match ? Number(match[1]) : null
+	} catch {
+		probedAnsiCodePage = null
+	}
+	return probedAnsiCodePage
 }
 
 let probedCodePage: number | null | undefined
@@ -89,13 +123,56 @@ function incompleteUtf8Tail(bytes: Buffer): Buffer {
 	return Buffer.alloc(0)
 }
 
+/** Non-ASCII characters that are not letters: what a wrong code page leaves behind. */
+function strayCount(text: string): number {
+	let count = 0
+	for (const ch of text) {
+		if (ch.charCodeAt(0) < 0x80) continue
+		if (!/\p{L}/u.test(ch)) count++
+	}
+	return count
+}
+
+/** Two or more box-drawing characters in a row: what a console draws a table or tree with. */
+function hasBoxRun(text: string): boolean {
+	return /[\u2500-\u257f]{2}/.test(text)
+}
+
+/**
+ * Pick the code page for a stream that is not UTF-8. A console program writes
+ * the OEM page; a program that ignores the console (the Store Python stub)
+ * writes the ANSI page. They differ on the same byte (0xFD is `ı` in 1254 and
+ * nothing in 857), so the first bytes decide: the page whose reading leaves
+ * fewer stray symbols wins, and the OEM page wins a tie or a drawn table.
+ */
+function chooseLegacy(
+	first: Buffer,
+	oem: number | undefined,
+	ansi: number | undefined,
+): HostOutputDecoder | undefined {
+	const oemDecoder = legacyDecoder(oem)
+	const ansiDecoder = ansi !== undefined && ansi !== oem ? legacyDecoder(ansi) : undefined
+	if (ansiDecoder === undefined) return oemDecoder
+	if (oemDecoder === undefined) return ansiDecoder
+	const oemText = legacyDecoder(oem)?.write(first) ?? ''
+	const ansiText = legacyDecoder(ansi)?.write(first) ?? ''
+	if (hasBoxRun(oemText)) return oemDecoder
+	return strayCount(ansiText) < strayCount(oemText) ? ansiDecoder : oemDecoder
+}
+
 export function createHostOutputDecoder(options: HostOutputDecoderOptions = {}): HostOutputDecoder {
 	const platform = options.platform ?? process.platform
 	if (platform !== 'win32') return new StringDecoder('utf8')
-	const legacy = legacyDecoder(
-		'codePage' in options ? options.codePage : (probeOemCodePage() ?? undefined),
-	)
-	if (legacy === undefined) return new StringDecoder('utf8')
+	const oem = 'codePage' in options ? options.codePage : (probeOemCodePage() ?? undefined)
+	const ansi =
+		'ansiCodePage' in options
+			? options.ansiCodePage
+			: process.platform === 'win32'
+				? (probeAnsiCodePage() ?? undefined)
+				: undefined
+	if (legacyDecoder(oem) === undefined && legacyDecoder(ansi) === undefined)
+		return new StringDecoder('utf8')
+	let legacy: HostOutputDecoder | undefined
 	let utf8: InstanceType<typeof TextDecoder> | undefined = new TextDecoder('utf-8', { fatal: true })
 	// The bytes of a character cut by the last chunk, which the UTF-8 decoder
 	// holds internally and cannot hand back when the stream turns out not to
@@ -110,10 +187,12 @@ export function createHostOutputDecoder(options: HostOutputDecoderOptions = {}):
 					return text
 				} catch {
 					utf8 = undefined
-					return legacy.write(Buffer.concat([tail, chunk]))
+					const first = Buffer.concat([tail, chunk])
+					legacy = chooseLegacy(first, oem, ansi) as HostOutputDecoder
+					return legacy.write(first)
 				}
 			}
-			return legacy.write(chunk)
+			return (legacy as HostOutputDecoder).write(chunk)
 		},
 		end() {
 			if (utf8 !== undefined) {
@@ -121,10 +200,11 @@ export function createHostOutputDecoder(options: HostOutputDecoderOptions = {}):
 					return utf8.decode()
 				} catch {
 					utf8 = undefined
-					return legacy.write(tail) + legacy.end()
+					const chosen = chooseLegacy(tail, oem, ansi) as HostOutputDecoder
+					return chosen.write(tail) + chosen.end()
 				}
 			}
-			return legacy.end()
+			return legacy === undefined ? '' : legacy.end()
 		},
 	}
 }
