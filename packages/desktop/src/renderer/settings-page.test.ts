@@ -1093,15 +1093,19 @@ describe('the storage and data rows', () => {
 		totalBytes: 3072,
 	}
 
-	it('draws Manage for storage in Desktop app, trusted folders in Projects and the plugin list in Plugins', () => {
+	it('draws Manage for storage in Desktop app, trusted folders in Projects and only a button to the Plugins page in Plugins', () => {
 		expect(page('desktop')).toContain('id="setting-storage"')
 		expect(page('projects')).toContain('id="setting-trusted-folders"')
-		const plugins = page('plugins', { renderPlugins: () => createElement('p', null, 'the list') })
+		const plugins = page('plugins', { onOpenPlugins: () => {} })
 		expect(plugins).toContain('id="setting-plugins-manage"')
-		expect(plugins).toContain('the list')
+		expect(plugins).toContain('Manage plugins')
+		// The list, its chips, its filter and Add are the Plugins page's, not Settings'.
+		expect(plugins).not.toContain('Filter your plugins')
+		expect(plugins).not.toContain('Browse plugins')
+		expect(plugins).not.toContain('Built in')
 	})
 
-	it('draws no list where the window has no Plugins list to give', () => {
+	it('draws no button where the window has no Plugins page to open', () => {
 		expect(page('plugins')).not.toContain('Manage plugins')
 	})
 

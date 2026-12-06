@@ -61,7 +61,7 @@ import {
 } from './engine-delivery-model.js'
 import { EngineUpdateRows, type EngineUpdateTarget } from './engine-updates-section.js'
 import { ExtensionsSection } from './extensions-section.js'
-import { useExtensionsSnapshot } from './extensions-store.js'
+import { ADD_EXTENSION_EVENT, useExtensionsSnapshot } from './extensions-store.js'
 import { FontChoice } from './font-choice.js'
 import { HooksRows } from './hooks-section.js'
 import {
@@ -86,7 +86,6 @@ import {
 } from './interface-font.js'
 import { LocalListeningSettingsContent } from './local-listening-settings.js'
 import { LocalSpeechSettingsContent } from './local-speech-settings.js'
-import { requestAddConnector } from './mcp-servers-model.js'
 import { McpServersRows } from './mcp-servers-section.js'
 import { MemoryRows } from './memory-section.js'
 import { ModelsSection } from './models-section.js'
@@ -309,15 +308,8 @@ export interface SettingsPageProps {
 	info?: DesktopInfo
 	infoError?: string
 	onOpenFolder?: (kind: DataFolderKind) => void
-	/** Closes Settings and shows the Plugins page; absent where there is no such page. */
-	onOpenPlugins?: () => void
-	/** Draws the Plugins list inside Settings, Plugins; the page hands it the two ways into the tool servers. */
-	renderPlugins?: (handlers: {
-		onOpenConnector: () => void
-		onAddConnector: () => void
-	}) => ReactNode
-	/** Sets the chip of the Plugins list: a link or a search result for Extensions lands on its chip. */
-	setPluginFilter?: (filter: PluginFilter) => void
+	/** Closes Settings and shows the Plugins page, on a chip when one is named; absent where there is no such page. */
+	onOpenPlugins?: (chip?: PluginFilter) => void
 	/** The usage limits the Usage section lists; absent where the window has none to show. */
 	usage?: UsageLimitsControl
 	/** The clock is passed in so relative times are deterministic in tests. */
@@ -802,47 +794,61 @@ function YourNamzuRows(props: SectionProps) {
 }
 
 /**
- * Plugins: what you plug in, as one list (plugins, your own skills, connectors and programs added
- * from a file). The list is the same component the full Plugins page draws; a connector's row opens
- * the tool servers, and an extension's row opens its own screen, which then is the whole page.
+ * Plugins: only the plugin settings. The list of what you have plugged in is the Plugins page
+ * (the sidebar), so here one line and a button open it; connectors' tool servers and a program's
+ * own screen still open here, because they hold settings.
  */
 function PluginsPage(props: SectionProps) {
 	const snap = useExtensionsSnapshot()
 	const [managing, setManaging] = useState(props.focusId === 'mcpServers')
-	const onFilter = props.setPluginFilter
+	const onOpen = props.onOpenPlugins
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new ask to open Settings is the trigger.
 	useEffect(() => {
 		if (props.focusId === 'mcpServers') setManaging(true)
-		// A link or a search result for Extensions is the Extensions chip of this list.
+		// A link or a search result for Extensions is the Extensions chip of the Plugins page.
 		if (props.focusId === 'plugins-extensions') {
 			setManaging(false)
-			onFilter?.('extensions')
+			onOpen?.('extensions')
 		}
 	}, [props.focusId, props.request])
 	const hooks: PageRows[] = [{ heading: 'Hooks', before: <HooksContainer {...props} /> }]
-	const list = managing ? (
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const top = managing ? (
 		<>
 			<button type="button" className="customize-back" onClick={() => setManaging(false)}>
 				<span aria-hidden="true">←</span>
-				Back to plugins
+				Back to plugin settings
 			</button>
 			<McpServersContainer {...props} />
 		</>
 	) : (
-		<div id="setting-plugins-manage">
+		<div id="setting-plugins-manage" className="plugins-settings-intro">
 			<div id="setting-plugins-extensions" />
-			{props.renderPlugins?.({
-				onOpenConnector: () => setManaging(true),
-				onAddConnector: () => {
-					requestAddConnector()
-					setManaging(true)
-				},
-			})}
+			<p className="settings-help">
+				The plugins, skills and connectors you have are on the Plugins page. These are the settings
+				that govern them.
+			</p>
+			<div className="plugins-settings-actions">
+				{onOpen && (
+					<Button variant="outline" size="sm" onClick={() => onOpen()}>
+						Manage plugins
+					</Button>
+				)}
+				{bridge?.extensionsAddFromFile && (
+					<Button
+						variant="outline"
+						size="sm"
+						onClick={() => window.dispatchEvent(new Event(ADD_EXTENSION_EVENT))}
+					>
+						Add a program from a file
+					</Button>
+				)}
+			</div>
 		</div>
 	)
 	return (
 		<>
-			{snap.selected === undefined && list}
+			{snap.selected === undefined && top}
 			{snap.selected === undefined && !managing && (
 				<ConfigSettingsGroup
 					section="plugins"
@@ -851,11 +857,7 @@ function PluginsPage(props: SectionProps) {
 					blocks={hooks}
 				/>
 			)}
-			<ExtensionsSection
-				api={typeof window === 'undefined' ? undefined : window.namzu}
-				embedded={snap.selected === undefined}
-				listless
-			/>
+			<ExtensionsSection api={bridge} embedded={snap.selected === undefined} listless />
 		</>
 	)
 }

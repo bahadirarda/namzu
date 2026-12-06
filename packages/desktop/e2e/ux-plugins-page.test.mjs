@@ -308,24 +308,18 @@ flow("Plugins: one list of plugins, skills and connectors, its chips and menus, 
 	await shoot(w, "5-add-menu");
 	await w.page.keyboard.press("Escape");
 
-	// Settings, Plugins: the same rows, compact: Active, then Not active.
+	// Settings, Plugins: only the plugin settings and a button to this page; the list is not here.
 	await w.page.keyboard.press("Control+,");
 	await expect(settings(w)).toBeVisible({ timeout: T });
 	await settings(w).getByRole("button", { name: "Plugins", exact: true }).click();
-	const list = settings(w).locator("#setting-plugins-manage");
-	await expect(list.getByRole("searchbox", { name: "Search plugins" })).toHaveAttribute("placeholder", "Filter your plugins");
-	await expect(list.getByRole("heading", { name: "Active", exact: true })).toBeVisible({ timeout: T });
-	await expect(list.getByRole("heading", { name: "Not active" })).toBeVisible();
-	await expect(list.getByRole("button", { name: "Open quiet-pack", exact: true })).toBeVisible();
-	await expect(list.getByRole("button", { name: "Open notes-bridge", exact: true })).toBeVisible();
-	await expect(list.getByRole("button", { name: "Open acme-api", exact: true })).toHaveCount(0);
+	const intro = settings(w).locator("#setting-plugins-manage");
+	await expect(intro.getByRole("button", { name: "Manage plugins" })).toBeVisible({ timeout: T });
+	await expect(settings(w).getByRole("searchbox", { name: "Search plugins" })).toHaveCount(0);
+	await expect(settings(w).getByRole("heading", { name: "Active", exact: true })).toHaveCount(0);
+	await expect(settings(w).getByRole("button", { name: "Open quiet-pack", exact: true })).toHaveCount(0);
+	await expect(settings(w).getByRole("switch", { name: /Find plugins automatically/ })).toBeVisible();
 	await shoot(w, "6-settings");
-	// A connector's row opens the tool servers; Back returns to the list.
-	await list.getByRole("button", { name: "Open notes-bridge", exact: true }).click();
-	await expect(w.page.getByRole("list", { name: "Tool server list" })).toBeVisible({ timeout: T });
-	await settings(w).getByRole("button", { name: /Back to plugins/ }).click();
-	await expect(list).toBeVisible();
-	// The Browse plugins link shows the full page.
-	await list.getByRole("button", { name: "Browse plugins" }).click();
+	// Manage plugins shows the full page.
+	await intro.getByRole("button", { name: "Manage plugins" }).click();
 	await expect(page(w).getByRole("heading", { level: 1, name: "Plugins" })).toBeVisible({ timeout: T });
 });
