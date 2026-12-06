@@ -1011,8 +1011,8 @@ const notices = new SystemNotices({
 		}
 		const notice = new Notification({
 			...payload,
-			title: brandWords(payload.title),
-			...(payload.body ? { body: brandWords(payload.body) } : {}),
+			// Only the fixed fallback is the product's name; a project's name and a reply's preview are the person's words.
+			title: payload.title === 'Namzu' ? brandName() : payload.title,
 		})
 		notice.on('click', onClick)
 		notice.show()

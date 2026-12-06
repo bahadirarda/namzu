@@ -163,6 +163,8 @@ describe('checkBrandImage', () => {
 		for (const s of [
 			'<svg><script>1</script></svg>',
 			'<svg onload="x()"></svg>',
+			'<svg/onload="x()"></svg>',
+			'<svg xmlns="http://www.w3.org/2000/svg"\nonload="x()"></svg>',
 			'<svg><image href="https://x/y.png"/></svg>',
 			'<svg><style>@import "x";</style></svg>',
 			'<svg><foreignObject/></svg>',

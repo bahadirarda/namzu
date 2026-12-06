@@ -325,7 +325,7 @@ export function checkBrandImage(
 		const s = buf.toString('utf8')
 		if (!/<svg[\s>]/i.test(s)) return { ok: false, message: `${path} is not an SVG` }
 		if (
-			/<\s*script|\son[a-z]+\s*=|<\s*foreignObject|<\s*image|<\s*use[\s>]|(?:href|src)\s*=|@import|url\(\s*["']?\s*(?:https?:|\/\/|data:)|<!ENTITY|<!DOCTYPE/i.test(
+			/<\s*script|[\s/\"']on[a-z]+\s*=|<\s*foreignObject|<\s*image|<\s*use[\s>]|(?:href|src)\s*=|@import|url\(\s*["']?\s*(?:https?:|\/\/|data:)|<!ENTITY|<!DOCTYPE/i.test(
 				s,
 			)
 		)

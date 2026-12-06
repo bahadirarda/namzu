@@ -1,6 +1,12 @@
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
-import { type ResolvedBrand, brandAgentName, brandName, resolveBrand } from '@namzu/sdk/brand'
+import {
+	type ResolvedBrand,
+	brandAgentName,
+	brandName,
+	brandPolicyDir,
+	resolveBrand,
+} from '@namzu/sdk/brand'
 import { namzuHomePath } from '../state/home.js'
 
 /**
@@ -16,7 +22,7 @@ const stamp = (path: string): string => {
 	}
 }
 
-const cache = new Map<string, ResolvedBrand | null>()
+let last: { key: string; brand: ResolvedBrand | null } | undefined
 
 export function activeBrand(env: NodeJS.ProcessEnv = process.env): ResolvedBrand | null {
 	let home: string
@@ -26,16 +32,26 @@ export function activeBrand(env: NodeJS.ProcessEnv = process.env): ResolvedBrand
 		return null
 	}
 	const folder = join(home, 'brand')
-	const key = [home, env.NAMZU_BRAND ?? '', env.NAMZU_BRAND_POLICY_DIR ?? '', stamp(folder), stamp(join(folder, 'pack'))].join('\u0000')
-	const hit = cache.get(key)
-	if (hit !== undefined) return hit
+	const policy = brandPolicyDir(env)
+	const key = [
+		home,
+		env.NAMZU_BRAND ?? '',
+		policy,
+		stamp(folder),
+		stamp(join(folder, 'pack')),
+		stamp(join(folder, 'brand.json')),
+		stamp(policy),
+		stamp(join(policy, 'pack')),
+		stamp(join(policy, 'brand.json')),
+	].join('\u0000')
+	if (last?.key === key) return last.brand
 	let brand: ResolvedBrand | null = null
 	try {
 		brand = resolveBrand({ home, env }).brand
 	} catch {
 		brand = null
 	}
-	cache.set(key, brand)
+	last = { key, brand }
 	return brand
 }
 
@@ -47,5 +63,5 @@ export const activeProductName = (env?: NodeJS.ProcessEnv): string => brandName(
 
 /** Forget what was resolved (a test that changes the home folder). */
 export function forgetActiveBrand(): void {
-	cache.clear()
+	last = undefined
 }

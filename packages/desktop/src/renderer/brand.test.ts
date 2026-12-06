@@ -163,5 +163,8 @@ describe('the brand in the window', () => {
 		expect(para.data).toBe(once)
 		expect(tree).toBeDefined()
 		expect(BRAND_SKIP).toContain('.transcript')
+		// A file's own text, a diff and a rendered document are the person's, not the interface's.
+		for (const s of ['.file-text-preview', '.file-source', '.changes-diff-body'])
+			expect(BRAND_SKIP).toContain(s)
 	})
 })

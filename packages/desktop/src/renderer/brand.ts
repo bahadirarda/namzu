@@ -52,7 +52,7 @@ export function applyBrandTheme(doc: Document, brand: ResolvedBrand | null): voi
 
 /** Where the text layer never reaches: what a person wrote or runs, code, paths and the conversation. */
 export const BRAND_SKIP =
-	'textarea, input, select, [contenteditable], pre, code, kbd, samp, script, style, .xterm, [data-brand-skip], [data-message-role], [data-message-phase], .transcript, .normal-transcript, .pal-chat-transcript, [data-thread-item], .sidebar-thread-item, .cm-editor, .monaco-editor'
+	'textarea, input, select, [contenteditable], pre, code, kbd, samp, script, style, .xterm, [data-brand-skip], [data-message-role], [data-message-phase], .transcript, .normal-transcript, .pal-chat-transcript, [data-thread-item], .sidebar-thread-item, .cm-editor, .monaco-editor, .file-text-preview, .file-source, .file-editor, .file-breadcrumb, .changes-diff-body, .document-preview'
 const ATTRIBUTES = ['title', 'aria-label', 'placeholder', 'alt', 'aria-description'] as const
 
 interface Rewritten {
