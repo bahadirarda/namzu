@@ -26,7 +26,7 @@ function fixture() {
 	const pal = store.create({
 		name: 'Original Pal',
 		purpose: 'Use primary sources',
-		model: { provider: 'zen', model: 'space-bunny-free' },
+		model: { provider: 'zen', model: 'glm-5.3-flash' },
 	})
 	return { store, pal }
 }

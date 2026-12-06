@@ -516,8 +516,7 @@ describe('session/prompt', () => {
 	})
 
 	it('delivers a checkpointed provider failure before its coarse paused prompt response', async () => {
-		const message =
-			'zen — could not reach the provider: model "space-bunny-free": request timed out'
+		const message = 'zen — could not reach the provider: model "glm-5.3-flash": request timed out'
 		const fixture = build({
 			gateway: {
 				prompt: async ({ onEvent }) => {

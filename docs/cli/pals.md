@@ -24,7 +24,7 @@ account's access before retrying chat.
 
 ```sh
 namzu pal list --json
-namzu pal create Research --purpose "Separate AI news by model" --model zen/space-bunny-free
+namzu pal create Research --purpose "Separate AI news by model" --model zen/glm-5.3-flash
 namzu pal show <pal-id> --json
 namzu pal update <pal-id> --revision 1 --name Researcher --purpose-file purpose.txt
 namzu pal pause <pal-id>
