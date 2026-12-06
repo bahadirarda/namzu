@@ -165,6 +165,21 @@ export const setMaximised = (layout: Layout, kind: GridKind | undefined): Layout
 export const setSessionWanted = (layout: Layout, wanted: boolean): Layout =>
 	layout.sessionWanted === wanted ? layout : { ...layout, sessionWanted: wanted }
 
+/**
+ * What is drawn for a conversation with nothing in it: only the panes that need no session (`keep`).
+ * The stored layout is untouched, so the conversation's own panes return once it has a message.
+ */
+export function layoutBeforeStart(layout: Layout, keep: readonly GridKind[]): Layout {
+	if (
+		layout.columns.every((c) => c.tiles.every((t) => keep.includes(t.kind))) &&
+		!layout.sessionWanted
+	)
+		return layout
+	let next: Layout = { ...layout, sessionWanted: false }
+	for (const kind of openKinds(layout)) if (!keep.includes(kind)) next = closePane(next, kind)
+	return next
+}
+
 /** A pane one step to the left, right, up or down, or the same layout when there is nowhere to go. */
 export function movePane(
 	layout: Layout,

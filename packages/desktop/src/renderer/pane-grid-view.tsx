@@ -370,10 +370,15 @@ export function PaneGrid({
 		if (!node) return
 		node.style.setProperty('--pane-reserved', `${reserved}px`)
 		node.dataset.paneMode = mode
+		// A pane is drawn (a column, the overlay, the maximised pane or the docked Session): the header
+		// line then runs across the whole band, whatever the screen below it.
+		if (reserved > 0 || mode === 'overlay' || mode === 'maximised') node.dataset.panesDrawn = ''
+		else delete node.dataset.panesDrawn
 		if (front) node.dataset.paneFront = front
 		return () => {
 			node.style.removeProperty('--pane-reserved')
 			delete node.dataset.paneMode
+			delete node.dataset.panesDrawn
 			delete node.dataset.paneFront
 		}
 	}, [host, reserved, mode, front])

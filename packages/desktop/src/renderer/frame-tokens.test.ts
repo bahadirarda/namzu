@@ -383,14 +383,18 @@ describe('the rules that place the frame', () => {
 		expect(found?.value).toContain(`var(${token})`)
 	})
 
-	it('draws the hairline under the main header only, inside its height, and never on the home screen', () => {
+	it('draws the hairline under the main header only, inside its height, and on the home screen only with a pane open', () => {
 		const get = (file: string, selector: string, prop = 'box-shadow') =>
 			all.find((d) => d.file === file && d.selector === selector && d.prop === prop)?.value
 		expect(get('style.css', '.topbar')).toBe('inset 0 -1px 0 var(--border)')
 		// The sidebar's header and the Settings sidebar's header draw no line under them.
 		expect(get('style.css', '.sidebar-chrome')).toBeUndefined()
-		// Home (a new conversation with nothing in it) has nothing to separate.
-		expect(get('style.css', '.workspace:has([data-composer-home]) > .topbar')).toBe('none')
+		// Owner decision 2026-12-06: the title bar line runs the full width, under the window controls.
+		// Home (a new conversation with nothing in it) has nothing to separate until a pane is drawn
+		// beside it; then the line shows across the band, over the pane too.
+		expect(
+			get('style.css', '.workspace:has([data-composer-home]):not([data-panes-drawn]) > .topbar'),
+		).toBe('none')
 		// Settings, Customize, Scheduled and Pals have no top bar: the same line, at the same y, inside the same band.
 		// The new-project page is one of them since the batch that added that screen.
 		const page =

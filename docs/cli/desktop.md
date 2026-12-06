@@ -4708,6 +4708,13 @@ and no resize rewrites the layout.
 - **The Session pane** docks as a 320 px column at the right edge when the conversation would keep 560 px beside it,
   otherwise (with three or four panes at most widths) it is a 280 px card over the conversation, 8 px from the first column. The choice is kept even while
   there is no room, and the pane docks by itself when room appears. Esc inside the card and the button close it.
+- **Before the first message.** A conversation with nothing in it has no session yet, so the grid draws only the
+  panes that need none (Terminal and Browser); the Session, Changes, Files and Background tasks panes are closed there
+  and the top bar offers only Terminal and Browser (`layoutBeforeStart` in `pane-grid.ts`). The stored layout is not
+  touched: the conversation's own panes are drawn again once it has a message.
+- **The title bar line.** The line under the 36 px header band runs the full width of the workspace, under the window's
+  own buttons and above any pane (the top bar spans the pane columns). It is drawn on every screen with a conversation;
+  the empty home screen draws it only while a pane is drawn beside it (`data-panes-drawn` on the workspace).
 - **The top bar** reads, at the right, Session, a thin divider, Terminal, Changes, Browser, Files, "…" and then the
   window buttons. Each pane button toggles its pane; open is a filled rounded square behind the icon,
   `aria-pressed` is always a boolean. The tooltip ("Show terminal (Ctrl+')", "Hide terminal (Ctrl+')") is drawn to
