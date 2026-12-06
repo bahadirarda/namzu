@@ -1,5 +1,15 @@
 # Changelog
 
+## 79.0.0
+
+### Major Changes
+
+- de7fc94: A machine on your Namzu network now goes by a made-up two-word name such as `quiet-harbor` instead of its host name, which often carries a person's name and was sent to every machine on the network. The name is made once and kept; a name you set with `network.machineName` or `namzu peers rename` is kept, and clearing the setting goes back to the made-up one. A machine that had saved its host name as its name gets a made-up one at its next start. Machines are still told apart by their key-derived id, so peers keep matching after both update. SDK: new `generateMachineName` and `generateAnotherMachineName` (also at `@namzu/sdk/machine-name`); `createNamzuNetwork` no longer falls back to the host name when no `machineName` is given, so a host that relied on that must pass the name it wants. To keep the old behaviour, pass `machineName: os.hostname()` (the old default was the host name up to its first dot). A saved name that equals the host name is also replaced by a made-up one at the next start, unless `machineName` is given. Desktop shows the name in Settings with a **Generate another** button.
+
+### Patch Changes
+
+- e0364d0: A `bash` call that opens a program (`xdg-open`, `code .`, a command ending in `&`) now returns when the shell exits instead of waiting until the program closes or the time limit. The result says "Started; a program it launched is still running." and `data.leftRunning` is true; the program is not stopped. Nothing to change in callers. On WSL, `cmd.exe /c start` still holds the call, because the interop process does not exit until the program does, so the prompt now tells the model to open Windows programs with `powershell.exe -NoProfile -Command Start-Process <path>`.
+
 ## 78.5.0
 
 ### Minor Changes
