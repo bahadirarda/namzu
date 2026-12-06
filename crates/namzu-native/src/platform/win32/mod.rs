@@ -2,8 +2,8 @@
 //! `identity`, `resolve`, `seq`, `wait_change`, `act`, `input`, `capture`,
 //! `foreground.get`, `foreground.set`, `lease.begin`, `lease.end`,
 //! `monitor.start`, `monitor.stop`, `monitor.poll`, `watch.start`, `watch.stop`,
-//! `watch.poll`, `presence.act` and
-//! `presence.hide`.
+//! `watch.poll`, `presence.act`, `presence.hide`, `presence.glow_on`,
+//! `presence.glow_off` and `presence.heartbeat`.
 //!
 //! Three kinds of thread cooperate. The reader (the loop in `lib.rs`) answers
 //! the cheap ops inline. Two worker threads, in the multithreaded apartment,
@@ -19,6 +19,7 @@ mod act;
 mod capture;
 mod enumerate;
 mod foreground;
+mod glow;
 mod hooks;
 mod hub;
 mod monitor;
@@ -48,7 +49,9 @@ use namzu_native_core::input::{self, InputReply, InputRequest, InputVia};
 use namzu_native_core::monitor::{
     MonitorPollRequest, MonitorStartReply, MonitorStartRequest, presses_escape,
 };
-use namzu_native_core::presence::{PresenceActReply, PresenceActRequest};
+use namzu_native_core::presence::{
+    PresenceActReply, PresenceActRequest, PresenceGlowOnRequest, PresenceGlowReply,
+};
 use namzu_native_core::protocol::{
     Action, DisplaysReply, ErrorCode, ExpandState, IdentityReply, IdentityRequest, Rect, ReplyBody,
     Request, ResolveRequest, SeqReply, Snapshot, SnapshotRequest, WindowsReply, WireError,
@@ -117,6 +120,8 @@ struct Inner {
     watch: Mutex<Option<watch::Watch>>,
     /// The overlay's thread, started by the first `presence.act`.
     presence: Mutex<Option<presence::Presence>>,
+    /// The screen-edge glow's thread, started by the first `presence.glow_on`.
+    glow: Mutex<Option<glow::Glow>>,
     /// The helper's own sending, so its input is not taken for a person's.
     own: Mutex<Option<OwnTicks>>,
     captures: AtomicU64,
@@ -230,6 +235,7 @@ impl WinBackend {
                 monitor: Mutex::new(None),
                 watch: Mutex::new(None),
                 presence: Mutex::new(None),
+                glow: Mutex::new(None),
                 own: Mutex::new(None),
                 captures: AtomicU64::new(0),
                 ui: Mutex::new(Ui::default()),
@@ -723,18 +729,32 @@ impl Inner {
                 let (window, _) = window_of(window_id)?;
                 capture::window(window, cursor, wait)?
             }
-            CaptureTarget::Display { id } => capture::display(id.as_deref(), cursor, wait)?,
+            CaptureTarget::Display { id } => {
+                let hidden = self.glow_hide_for_capture();
+                let shot = capture::display(id.as_deref(), cursor, wait);
+                if hidden {
+                    self.glow_show_after_capture();
+                }
+                shot?
+            }
             CaptureTarget::Region {
                 x,
                 y,
                 width,
                 height,
-            } => capture::region(&Rect {
-                x: *x,
-                y: *y,
-                width: *width,
-                height: *height,
-            })?,
+            } => {
+                let hidden = self.glow_hide_for_capture();
+                let shot = capture::region(&Rect {
+                    x: *x,
+                    y: *y,
+                    width: *width,
+                    height: *height,
+                });
+                if hidden {
+                    self.glow_show_after_capture();
+                }
+                shot?
+            }
         };
         let png = capture::encode_png(&shot)?;
         let sha256 = sha256_hex(&png);
@@ -1005,6 +1025,54 @@ impl Inner {
         }))
     }
 
+    fn glow_on(&self, r: &PresenceGlowOnRequest) -> Result<ReplyBody, WireError> {
+        let mut slot = locked(&self.glow);
+        if slot.is_none() {
+            *slot = glow::Glow::start();
+        }
+        let glow = slot
+            .as_ref()
+            .ok_or_else(|| err(ErrorCode::Internal, "the glow thread did not start"))?;
+        let (monitors, excluded) = glow
+            .on(r.dim)
+            .ok_or_else(|| err(ErrorCode::Internal, "the glow could not be shown"))?;
+        Ok(ReplyBody::PresenceGlowOn(PresenceGlowReply {
+            monitors,
+            excluded,
+        }))
+    }
+
+    fn glow_off(&self) {
+        if let Some(glow) = locked(&self.glow).as_ref() {
+            glow.off();
+        }
+    }
+
+    fn glow_heartbeat(&self) {
+        if let Some(glow) = locked(&self.glow).as_ref() {
+            glow.heartbeat();
+        }
+    }
+
+    /// Hides the glow while a screen or region is captured, when the system
+    /// cannot keep its windows out of the picture. True when it did, so the
+    /// caller shows it again.
+    fn glow_hide_for_capture(&self) -> bool {
+        match locked(&self.glow).as_ref() {
+            Some(glow) if glow.must_hide_for_capture() => {
+                glow.suspend(true);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn glow_show_after_capture(&self) {
+        if let Some(glow) = locked(&self.glow).as_ref() {
+            glow.suspend(false);
+        }
+    }
+
     fn presence_hide(&self) {
         if let Some(overlay) = locked(&self.presence).as_ref() {
             overlay.hide();
@@ -1177,6 +1245,7 @@ impl Backend for WinBackend {
             "rawinput",
             "watch",
             "presence",
+            "glow",
             "uia",
             "hooks",
             "sendinput",
@@ -1393,6 +1462,39 @@ impl Backend for WinBackend {
                     move |i| i.presence_act(&r),
                 );
             }
+            Request::PresenceGlowOn(r) => {
+                submit_io(
+                    inner,
+                    id,
+                    DEFAULT_TASK_MS,
+                    SharedResponder::new(responder),
+                    move |i| i.glow_on(&r),
+                );
+            }
+            Request::PresenceGlowOff => {
+                submit_io(
+                    inner,
+                    id,
+                    DEFAULT_TASK_MS,
+                    SharedResponder::new(responder),
+                    move |i| {
+                        i.glow_off();
+                        Ok(ReplyBody::Ack)
+                    },
+                );
+            }
+            Request::PresenceHeartbeat => {
+                submit_io(
+                    inner,
+                    id,
+                    DEFAULT_TASK_MS,
+                    SharedResponder::new(responder),
+                    move |i| {
+                        i.glow_heartbeat();
+                        Ok(ReplyBody::Ack)
+                    },
+                );
+            }
             Request::PresenceHide => {
                 submit_io(
                     inner,
@@ -1425,6 +1527,10 @@ impl Backend for WinBackend {
         let overlay = locked(&self.inner.presence).take();
         if let Some(overlay) = overlay {
             overlay.stop();
+        }
+        let glow = locked(&self.inner.glow).take();
+        if let Some(glow) = glow {
+            glow.stop();
         }
     }
 

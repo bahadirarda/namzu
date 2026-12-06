@@ -5,8 +5,9 @@
 //! (`WS_EX_NOACTIVATE`) and kept out of the taskbar and Alt-Tab
 //! (`WS_EX_TOOLWINDOW`), and placed directly above the operated window in the
 //! z-order, never above the others. They are NOT excluded from screen capture:
-//! no `SetWindowDisplayAffinity` call is made anywhere, so a screenshot of the
-//! desktop shows what a person sees, overlay included.
+//! the cursor and the frame call no `SetWindowDisplayAffinity`, so a screenshot
+//! of the desktop shows what a person sees, they included. The screen-edge
+//! glow (`glow.rs`) uses the same layered windows and does ask to be left out.
 //!
 //! One thread owns the windows and pumps messages, because a window belongs
 //! to the thread that made it. Commands arrive on a queue and wake it with a
@@ -37,11 +38,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GetMessageW,
     GetWindow, HWND_TOP, IsIconic, IsWindow, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
     PostThreadMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UnregisterClassW,
-    UpdateLayeredWindow, WM_APP, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOSIZE, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
+    ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+    WM_APP, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use super::enumerate;
 
@@ -127,8 +129,8 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 }
 
 /// A layered window and the bitmap it shows.
-struct Layer {
-    hwnd: HWND,
+pub(super) struct Layer {
+    pub(super) hwnd: HWND,
     mem: HDC,
     bitmap: HBITMAP,
     bits: *mut c_void,
@@ -139,11 +141,21 @@ struct Layer {
 
 impl Layer {
     fn new() -> Option<Layer> {
-        // SAFETY: a plain window creation; the class is registered by `run`.
+        Layer::create(w!("NamzuWinPresence"), false)
+    }
+
+    /// A layered, click-through, never-activated window of an already registered class.
+    pub(super) fn create(class: PCWSTR, topmost: bool) -> Option<Layer> {
+        let extra = if topmost {
+            WS_EX_TOPMOST
+        } else {
+            WINDOW_EX_STYLE(0)
+        };
+        // SAFETY: a plain window creation; the class is registered by the caller.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                w!("NamzuWinPresence"),
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | extra,
+                class,
                 w!(""),
                 WS_POPUP,
                 0,
@@ -166,6 +178,13 @@ impl Layer {
             height: 0,
             shown: false,
         })
+    }
+
+    /// Asks the system to leave this window out of every screen capture.
+    /// False on a system that cannot (before Windows 10 version 2004).
+    pub(super) fn exclude_from_capture(&self) -> bool {
+        // SAFETY: a plain call on a window of this thread.
+        unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok() }
     }
 
     fn free_bitmap(&mut self) {
@@ -230,7 +249,7 @@ impl Layer {
         }
     }
 
-    fn paint(&mut self, bitmap: &Bitmap) -> bool {
+    pub(super) fn paint(&mut self, bitmap: &Bitmap) -> bool {
         if !self.fit(bitmap.width, bitmap.height) {
             return false;
         }
@@ -246,7 +265,7 @@ impl Layer {
     }
 
     /// Puts the bitmap on screen at `at` with constant alpha `alpha`.
-    fn present(&mut self, at: (i32, i32), alpha: u8) {
+    pub(super) fn present(&mut self, at: (i32, i32), alpha: u8) {
         if self.bits.is_null() {
             return;
         }
@@ -282,7 +301,7 @@ impl Layer {
         }
     }
 
-    fn hide(&mut self) {
+    pub(super) fn hide(&mut self) {
         if self.shown {
             // SAFETY: a plain call on a window of this thread.
             unsafe {
@@ -292,7 +311,7 @@ impl Layer {
         }
     }
 
-    fn destroy(&mut self) {
+    pub(super) fn destroy(&mut self) {
         self.free_bitmap();
         // SAFETY: the window belongs to this thread.
         unsafe {
