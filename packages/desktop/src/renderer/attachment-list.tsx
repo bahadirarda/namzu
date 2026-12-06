@@ -2,7 +2,8 @@ import { type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { formatSize } from '../shared/format-size.js'
 import type { AttachmentView } from '../shared/protocol.js'
 import { AttachmentSessionContext, usePicture } from './attachment-picture.js'
-import { FileTextIcon, LoaderCircleIcon, XIcon } from './icons.js'
+import { FileTypeIcon } from './file-panel/file-icons.js'
+import { LoaderCircleIcon, XIcon } from './icons.js'
 import { ImageLightbox } from './image-lightbox.js'
 import { Button } from './ui/button.js'
 import './attachment-list.css'
@@ -111,12 +112,12 @@ function AttachmentItem({
 					</button>
 				) : (
 					<span className="attachment-file-icon">
-						<FileTextIcon aria-hidden="true" />
+						<FileTypeIcon path={attachment.name} />
 					</span>
 				)
 			) : (
 				<span className="attachment-file-icon">
-					<FileTextIcon aria-hidden="true" />
+					<FileTypeIcon path={attachment.name} />
 				</span>
 			)}
 			{onOpen ? (

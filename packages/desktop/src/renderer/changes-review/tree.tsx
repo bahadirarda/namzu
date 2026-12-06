@@ -3,7 +3,7 @@ import { useTree } from '@headless-tree/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useEffect, useRef } from 'react'
 import { formatLineCount } from '../changes-totals.js'
-import { FileIcon } from '../file-panel/file-icons.js'
+import { FileTypeIcon } from '../file-panel/file-icons.js'
 import { isMarkdownPath } from '../file-panel/project-refs.js'
 import { ChevronRightIcon } from '../icons.js'
 import { type ReviewTree, TREE_ROOT, type TreeNode } from './model.js'
@@ -132,7 +132,7 @@ export function ReviewTreeView({
 									M↓
 								</span>
 							) : (
-								<FileIcon className="changes-tree-file-icon" />
+								<FileTypeIcon path={data.id} className="changes-tree-file-icon" />
 							)}
 							<span className="changes-tree-name">{data.name}</span>
 							{data.file && <Counts file={data.file} />}

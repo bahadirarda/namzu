@@ -3,42 +3,42 @@ import {
 	Code,
 	ExternalLink,
 	File,
+	FileArchive,
+	FileAudio,
 	FileCode,
 	FileJson,
 	FileText,
+	FileVideo,
 	FolderTree,
 	Globe,
 	Image,
 	Presentation,
 	Table,
 } from 'lucide-react'
-import type { SVGProps } from 'react'
+import type { ComponentType, SVGProps } from 'react'
+import { type FileKind, fileKind } from './file-kind.js'
 
 type IconProps = SVGProps<SVGSVGElement>
 
 export const FileIcon = (props: IconProps) => <File aria-hidden="true" {...props} />
 /** A file's mark by its kind, so tabs of different files tell apart before their names are read. */
 export function FileTypeIcon({ path, ...props }: IconProps & { path: string }) {
-	const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
-	// A page reads as the web, a table of data as a table: the kind is told before the name is read.
-	const Mark = /^(html?|xhtml)$/.test(extension)
-		? Globe
-		: /^(csv|tsv|xlsx?|ods)$/.test(extension)
-			? Table
-			: /^(pptx?|odp)$/.test(extension)
-				? Presentation
-				: /^(md|mdx|txt|rst|pdf|docx?|odt|rtf)$/.test(extension)
-					? FileText
-					: extension === 'json'
-						? FileJson
-						: /^(png|jpe?g|gif|webp|svg|avif)$/.test(extension)
-							? Image
-							: /^(ts|tsx|js|jsx|mjs|cjs|css|py|rs|go|java|c|cc|cpp|h|sh|yml|yaml|toml)$/.test(
-										extension,
-									)
-								? FileCode
-								: File
+	const Mark = MARKS[fileKind(path)]
 	return <Mark aria-hidden="true" {...props} />
+}
+const MARKS: Record<FileKind, ComponentType<IconProps>> = {
+	web: Globe,
+	table: Table,
+	slides: Presentation,
+	text: FileText,
+	document: FileText,
+	json: FileJson,
+	image: Image,
+	code: FileCode,
+	archive: FileArchive,
+	audio: FileAudio,
+	video: FileVideo,
+	other: File,
 }
 export const FolderTreeIcon = (props: IconProps) => <FolderTree aria-hidden="true" {...props} />
 export const ArchiveRestoreIcon = (props: IconProps) => (

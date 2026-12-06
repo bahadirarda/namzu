@@ -322,6 +322,7 @@ import {
 	projectHomeHeadingParts,
 } from './project-home.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
+import { projectRelativePath } from './project-relative.js'
 import { projectStage } from './project-stage.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { wslStoppedHint } from './provider-connections-model.js'
@@ -1677,12 +1678,7 @@ export function App({
 	const openOutputBeside = useCallback(
 		(path: string) => {
 			// The Files pane names files from the project folder; a handed-over file arrives absolute.
-			const root = project?.path.replace(/\\/g, '/').replace(/\/+$/, '')
-			const unified = path.replace(/\\/g, '/')
-			const inside =
-				root && unified.toLowerCase().startsWith(`${root.toLowerCase()}/`)
-					? unified.slice(root.length + 1)
-					: path
+			const inside = projectRelativePath(project?.path, path)
 			const open = () => {
 				updatePanelTabs((state) => openFileTab(state, inside))
 				openPaneRef.current('files')
