@@ -202,6 +202,10 @@ export function UsageIndicator({
 	]
 		.filter(Boolean)
 		.join(' ')
+	// A quiet signal instead of a sentence under the composer: the ring's tooltip carries the reset time.
+	const note = model.critical
+		? `${model.critical.charAt(0).toUpperCase()}${model.critical.slice(1)}`
+		: undefined
 	// The share beside the pie is the one the pie draws: the account's when it is the fuller.
 	const text =
 		model.worst !== undefined && model.worst > (state.context?.fraction ?? 0)
@@ -222,7 +226,8 @@ export function UsageIndicator({
 						className={variant === 'ring' ? 'context-ring' : 'context-readout'}
 						data-context-ring={state.tone}
 						data-usage-indicator=""
-						aria-label={`${label} Usage limits`}
+						aria-label={`${label}${note ? ` ${note}.` : ''} Usage limits`}
+						{...(note ? { title: note } : {})}
 					/>
 				}
 			>
