@@ -1264,6 +1264,8 @@ export interface ViewStateBridge {
 }
 
 export interface DesktopApi {
+	/** The brand pack in force for this app, read once at start; absent without one. */
+	readonly brand?: import('@namzu/sdk/brand/text').ResolvedBrand | null
 	/** The pre-paint snapshot; absent when main did not answer. */
 	readonly boot?: DesktopBoot
 	/** The window's saved interface state. */

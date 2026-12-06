@@ -1,10 +1,16 @@
 # @namzu/cli
 
-## 66.12.1
+## 66.13.0
+
+### Minor Changes
+
+- 691421f: Adds the `brand` extension kind: a data-only pack (signed `.nzx` or a local `brand.json`) that names the product, its small logo and the agent's name. A pack changes words and a small mark only, never a colour: a `brand.accent` key is read and ignored. A wordmark image is drawn only when the pack sets `brand.wordmarkIsFull` to `true`; otherwise the name is drawn as text. `namzu extension add`, `list`, `remove` and `validate` accept it; nothing changes unless a pack is installed. The agent's identity line takes the pack's agent name. `@namzu/sdk/brand` and `@namzu/sdk/brand/text` are new, additive exports.
 
 ### Patch Changes
 
-- fc14489: On Windows, the scheduled-task service now registers the Desktop launcher (`Namzu.exe --schedule-daemon --home <folder>`) instead of a path inside one version's folder, so the task keeps starting after Desktop updates and removes the old version. A task registered earlier with a version folder's path is registered again in the new form when Namzu starts. Nothing to do on your side.
+- d7d9453: The built-in `document` skill no longer folds sheet names, titles or cell text to ASCII: only the file name is folded (`Satis_Raporu.xlsx`), and everything inside the file keeps its own letters in every script (a sheet is `Kapanış`, not `Kapanis`). It now writes new workbooks with xlsxwriter (Excel tables with a built-in style, formats, conditional formats, native charts, summary sheet, print setup), gives Word files set styles, banded tables, captions and page numbers, and reads the finished file back for sheet names and chart parts. The `pdf` skill gains layout and per-script font notes. Nothing for a caller to change.
+- Updated dependencies [691421f]
+  - @namzu/sdk@79.5.0
 
 ## 66.12.0
 

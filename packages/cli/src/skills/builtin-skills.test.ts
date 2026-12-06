@@ -108,9 +108,9 @@ describe('the built-in skills', () => {
 		// The rules `skill-creator` gives: one file, a short body, a summary, numbered steps, a "Never" list.
 		const body = skill.body ?? ''
 		// `run` and `run-skill-generator` fold the examples a bundled folder would have held.
-		// `document` carries the spreadsheet rules and the file-name rule beside its Markdown steps.
+		// `document` carries the Office rules (language, Excel, Word, read-back) and the file-name rule beside its Markdown steps; a bundled reference file is not reachable under the sandbox, so they stay in the one file.
 		const allowance =
-			dir === 'schedule-task' ? 200 : dir.startsWith('run') ? 50 : dir === 'document' ? 50 : 0
+			dir === 'schedule-task' ? 200 : dir.startsWith('run') ? 50 : dir === 'document' ? 200 : 0
 		expect(body.split('\n').length).toBeLessThanOrEqual(150 + allowance)
 		if (dir === 'run' || dir === 'review-changes') {
 			expect(body).toMatch(/^# .+\n\n\S/m)
@@ -163,6 +163,17 @@ describe('the built-in skills', () => {
 		expect(docBody).toMatch(/`01_`, `02_`/)
 		expect(docBody).toMatch(/add `_2`/)
 		expect(docBody).not.toMatch(/English name/)
+		// Only the file name is folded to ASCII: every letter inside the file stays (sheet names, titles, charts).
+		expect(docBody).toMatch(/Only the file name is folded to plain ASCII/)
+		expect(docBody).toContain('`Kapanış`')
+		expect(docBody).toMatch(/`: \\ \/ \? \* \[ \]`/)
+		expect(docBody).toMatch(/31 characters/)
+		expect(docBody).toContain('def sheet_name(')
+		// New workbooks are written with xlsxwriter (native charts, tables), then read back.
+		expect(docBody).toMatch(/Use `xlsxwriter` for every new workbook/)
+		expect(docBody).toContain('xl/charts/chart1.xml')
+		expect(docBody).toMatch(/\.sheetnames` equals the names you\s+meant/)
+		expect(docBody).toContain('`Light List Accent 1`')
 	})
 
 	it('no built-in skill probes for tools, installs packages, names the retired Office helpers or uses a generic output name as an example', async () => {

@@ -29,6 +29,7 @@ import {
 	type PluginFilter,
 	type PluginRow,
 	includedLine,
+	kindWord,
 	shipsSubtitle,
 } from './plugins-view-model.js'
 import { Button } from './ui/button.js'
@@ -204,7 +205,7 @@ export function PluginItem({
 						<span className="customize-row-sub">
 							{(showKind || row.kind === 'extension') && (
 								<span className="plugins-item-badge">
-									<Chip tone="kind">{KIND_LABEL[row.kind]}</Chip>
+									<Chip tone="kind">{kindWord(row)}</Chip>
 								</span>
 							)}
 							{rowBadge && <span className="plugins-item-badge">{rowBadge}</span>}

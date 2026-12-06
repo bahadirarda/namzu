@@ -97,6 +97,15 @@ import { shrinkImage } from './agent-pane-shrink.js'
 import { shrinkPicture } from './attachment-thumbnail.js'
 import { OVERLAY_SIZE, overlayBitmap } from './attention-overlay.js'
 import { AttentionSignals } from './attention-signals.js'
+import {
+	activeBrand,
+	brandName,
+	brandNativeDialogs,
+	brandProblems,
+	brandWords,
+	initBrand,
+	ownAppNamesWith,
+} from './brand.js'
 import { BringBack } from './bring-back.js'
 import { AGENT_PERSISTENT_PARTITION, BrowserPaneHost, partitionOf } from './browser-pane.js'
 import { bundledProgramsStatus, withPackedCuaDriver } from './bundled-programs.js'
@@ -378,13 +387,14 @@ if (!app.requestSingleInstanceLock()) {
 				(
 					await dialog.showMessageBox({
 						type: 'question',
-						buttons: ['End the old Namzu and start', 'Cancel'],
+						buttons: [brandWords('End the old Namzu and start'), 'Cancel'],
 						defaultId: 0,
 						cancelId: 1,
-						title: 'Namzu',
-						message: 'Namzu is already running but not responding.',
-						detail:
+						title: brandName(),
+						message: brandWords('Namzu is already running but not responding.'),
+						detail: brandWords(
 							'Ending it closes the old Namzu process of this account so a new one can start. Unsaved typing in it is lost.',
+						),
 					})
 				).response === 0
 			)
@@ -439,7 +449,12 @@ const testProfile = testProfileName({
 	userData: app.getPath('userData'),
 	defaultUserData: join(app.getPath('appData'), app.getName()),
 })
-const appTitle = productTitle(testProfile)
+initBrand(namzuHome())
+brandNativeDialogs(dialog)
+const appTitle = productTitle(testProfile, brandName())
+/** The names of this app's own windows for the computer-use guard: its program names and the brand's. */
+const ownAppNames = (): string[] =>
+	ownAppNamesWith([app.getName(), 'Namzu', basename(process.execPath), 'Electron'])
 /** The first time each of these happens, with how long after the process started: the open and quit timeline. */
 const timeline = new Set<string>()
 function recordOnce(
@@ -821,8 +836,10 @@ const engineDelivery = createEngineDelivery({
 		try {
 			if (Notification.isSupported())
 				new Notification({
-					title: 'Namzu',
-					body: 'A file of the engine Namzu downloaded has changed, so it will not be used. Namzu is going back to the built-in engine; a conversation that is answering keeps its run until you restart Namzu.',
+					title: brandName(),
+					body: brandWords(
+						'A file of the engine Namzu downloaded has changed, so it will not be used. Namzu is going back to the built-in engine; a conversation that is answering keeps its run until you restart Namzu.',
+					),
 				}).show()
 		} catch {
 			// A notice that cannot be shown does not undo the give-up.
@@ -1030,7 +1047,11 @@ const notices = new SystemNotices({
 			noticeClicks.push(onClick)
 			return undefined
 		}
-		const notice = new Notification({ ...payload })
+		const notice = new Notification({
+			...payload,
+			// Only the fixed fallback is the product's name; a project's name and a reply's preview are the person's words.
+			title: payload.title === 'Namzu' ? brandName() : payload.title,
+		})
 		notice.on('click', onClick)
 		notice.show()
 		return { close: () => notice.close() }
@@ -1270,7 +1291,7 @@ const operator = new Operator(
 		notices,
 		// The agent is never allowed into Namzu's own windows: it could answer its own questions.
 		shrinkPicture,
-		ownAppNames: () => [app.getName(), 'Namzu', basename(process.execPath), 'Electron'],
+		ownAppNames,
 		applyPreferences: (patch) => {
 			settingsStore.set(patch)
 		},
@@ -1302,7 +1323,7 @@ working.pill = new WorkingPill({
 	answer: (sessionId, requestId, response) =>
 		operator.respondPermission(sessionId, requestId, response),
 	own: (name) =>
-		[app.getName(), 'Namzu', basename(process.execPath), 'Electron'].some(
+		ownAppNames().some(
 			(own) =>
 				own.replace(/\.exe$/i, '').toLowerCase() === name.replace(/\.exe$/i, '').toLowerCase(),
 		),
@@ -1660,7 +1681,7 @@ function openQuickEntry(): void {
 		alwaysOnTop: true,
 		transparent: false,
 		show: false,
-		title: 'Namzu Quick Entry',
+		title: brandWords('Namzu Quick Entry'),
 		webPreferences: {
 			preload: join(here, '../quick-entry-preload.cjs'),
 			contextIsolation: true,
@@ -2236,6 +2257,15 @@ function register(): void {
 			return undefined
 		}
 	}
+	// The brand pack in force, read once at start; plain data. A window that is not ours gets nothing.
+	ipcMain.on('namzu:brand', (event) => {
+		try {
+			windows.authenticate(event, page)
+			event.returnValue = { brand: activeBrand(), problems: brandProblems() }
+		} catch {
+			event.returnValue = null
+		}
+	})
 	ipcMain.on('namzu:viewState', (event) => {
 		event.returnValue = viewStateOwner(event) ? viewState.snapshot() : null
 	})
@@ -4248,7 +4278,7 @@ function settleUpdateAttempt(): void {
 	if (!dropped) return
 	void dialog.showMessageBox({
 		type: 'warning',
-		title: 'Namzu',
+		title: brandName(),
 		message: 'Some conversations are not listed after the update.',
 		detail: `Your conversations are kept in ${namzuHome()}. Nothing was removed by the update; if they are missing, open that folder or contact support with it.`,
 		buttons: ['OK'],
@@ -4266,7 +4296,7 @@ function updateTerminalProject(preferred: string | undefined): string {
 		usable.find((item) => item.id === preferred) ?? usable[0] ?? ready.find((item) => item.isChat)
 	if (!chosen)
 		throw new ExpectedHostAnswer(
-			'Namzu has no folder to run the update in yet. Restart Namzu, then try again.',
+			brandWords('Namzu has no folder to run the update in yet. Restart Namzu, then try again.'),
 		)
 	return chosen.id
 }
@@ -4490,7 +4520,7 @@ function restartWithoutExtensions(): void {
 		})
 		.catch((error: unknown) => {
 			diagnostics.record('shutdown_failed', { error })
-			dialog.showErrorBox('Namzu couldn’t restart', nativeFailureBody(error, 'stop'))
+			dialog.showErrorBox(brandWords('Namzu couldn’t restart'), nativeFailureBody(error, 'stop'))
 		})
 }
 app.on('before-quit', (event) => {
@@ -4518,7 +4548,10 @@ app.on('before-quit', (event) => {
 		})
 		.catch((error: unknown) => {
 			diagnostics.record('shutdown_failed', { error })
-			dialog.showErrorBox('Namzu couldn’t close cleanly', nativeFailureBody(error, 'stop'))
+			dialog.showErrorBox(
+				brandWords('Namzu couldn’t close cleanly'),
+				nativeFailureBody(error, 'stop'),
+			)
 		})
 })
 // Keep module loading independent of Electron's ready event.
@@ -4737,7 +4770,7 @@ void app
 									).catch(() =>
 										dialog.showErrorBox(
 											'Couldn’t open the support folder',
-											'Try again. If it keeps failing, restart Namzu.',
+											brandWords('Try again. If it keeps failing, restart Namzu.'),
 										),
 									)
 								},
@@ -4864,6 +4897,6 @@ void app
 	})
 	.catch((error: unknown) => {
 		diagnostics.record('startup_failed', { error })
-		dialog.showErrorBox('Namzu couldn’t start', nativeFailureBody(error, 'start'))
+		dialog.showErrorBox(brandWords('Namzu couldn’t start'), nativeFailureBody(error, 'start'))
 		app.quit()
 	})

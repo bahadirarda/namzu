@@ -225,15 +225,18 @@ export async function runExtension(raw: readonly string[], d: ExtensionDeps): Pr
 					return EXIT_NOINPUT
 				}
 				const r = d.host.add(readFileSync(file), 'cli')
-				const next = r.update?.waiting
-					? `An update is waiting: it asks for more (${r.update.reasons.join('; ')}). Run \`namzu extension enable ${r.view.id}\` to review and accept it. The version you have keeps running until then.`
-					: r.update && !r.noop
-						? `Updated to ${r.view.version}. What you acknowledged still covers it, so nothing was asked; a running copy restarts on it.`
-						: r.noop
-							? 'This exact package is already added.'
-							: r.view.needs.includes('license')
-								? `Next: \`namzu extension license ${r.view.id} --file <key>\`, then \`namzu extension enable ${r.view.id}\`.`
-								: `Next: \`namzu extension enable ${r.view.id}\`.`
+				const next =
+					r.view.kind === 'brand'
+						? `This is a brand pack: it changes what the app is called and nothing else. It takes effect the next time the app starts. Remove it with \`namzu extension remove ${r.view.id}\`.`
+						: r.update?.waiting
+							? `An update is waiting: it asks for more (${r.update.reasons.join('; ')}). Run \`namzu extension enable ${r.view.id}\` to review and accept it. The version you have keeps running until then.`
+							: r.update && !r.noop
+								? `Updated to ${r.view.version}. What you acknowledged still covers it, so nothing was asked; a running copy restarts on it.`
+								: r.noop
+									? 'This exact package is already added.'
+									: r.view.needs.includes('license')
+										? `Next: \`namzu extension license ${r.view.id} --file <key>\`, then \`namzu extension enable ${r.view.id}\`.`
+										: `Next: \`namzu extension enable ${r.view.id}\`.`
 				emit(
 					{
 						ok: true,
@@ -243,7 +246,7 @@ export async function runExtension(raw: readonly string[], d: ExtensionDeps): Pr
 						noop: r.noop ?? false,
 						next,
 					},
-					`${disclosureText(r.disclosure)}\n\nState: ${r.view.chip}${r.view.dev ? ' (DEV KEY)' : ''}.${r.update || r.noop ? '' : ' Nothing was started.'}\n${next}`,
+					`${disclosureText(r.disclosure)}\n\nState: ${r.view.chip}${r.view.dev ? ' (DEV KEY)' : ''}.${r.update || r.noop || r.view.kind === 'brand' ? '' : ' Nothing was started.'}\n${next}`,
 				)
 				return EXIT_OK
 			}

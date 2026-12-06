@@ -134,3 +134,4 @@ The operator application.
 * [Releasing by hand](releasing.md) - `pnpm release local` and `pnpm release desktop`: the checks, the gate record, signing in to npm, dry runs, the Windows packaging step and the feed upload.
 * [macOS test coverage](macos-ci.md) - When the advisory workflow runs and how it isolates test state.
 * [Keyboard shortcuts file](keybindings.md) - Rebind or unbind terminal shortcuts in keybindings.json, with chords, reload on save, reserved keys, `/keybindings` and every action id.
+* [Brand packs](brand-packs.md) - A data-only extension kind that renames and recolours the app and the agent for one organisation: fields, signing, where it goes, removal, and what still shows Namzu.
