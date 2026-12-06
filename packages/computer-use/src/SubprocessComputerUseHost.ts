@@ -639,6 +639,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			})
 		} finally {
 			this.busy -= 1
+			// An Escape stop ends the run where it stands; the model is told to stop, so no glow stays on.
+			if (this.ladder?.stopped) this.run.end('stop')
 			this.run.callFinished()
 			this.armIdleRelease()
 		}

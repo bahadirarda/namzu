@@ -88,8 +88,6 @@ export function createPillSurface(act: (action: PillAction) => void): PillSurfac
 				captureEffective:
 					!capturable && (process.platform === 'win32' || process.platform === 'darwin'),
 				focusable: window.isFocusable(),
-				// The physical Escape key ends the run only where the native helper listens for it.
-				escapeStops: process.platform === 'win32',
 			})
 	}
 	const push = () => {

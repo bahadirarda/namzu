@@ -421,6 +421,34 @@ describe('the run signal', () => {
 		}
 	})
 
+	it('ends the run, and takes the glow down, when a physical Escape stopped the turn', async () => {
+		const { presence, calls } = signalled()
+		const states: string[] = []
+		const ladder = {
+			stopped: false,
+			endTurn: async () => {},
+			dispose: async () => {},
+			lockState: async () => null,
+		}
+		const host = new SubprocessComputerUseHost({
+			adapter: makeAdapter(),
+			presence,
+			foreground: { ladder: ladder as never },
+			onRunState: (state, reason) => states.push(reason ? `${state}:${reason}` : state),
+		})
+		try {
+			await host.initialize()
+			await host.execute({ type: 'screenshot' })
+			expect(calls).toEqual(['on'])
+			ladder.stopped = true
+			await host.execute({ type: 'screenshot' }).catch(() => undefined)
+			expect(calls).toEqual(['on', 'off'])
+			expect(states).toEqual(['active', 'idle:stop'])
+		} finally {
+			await host.dispose()
+		}
+	})
+
 	it('does not let a listener that throws fail the call', async () => {
 		const host = new SubprocessComputerUseHost({
 			adapter: makeAdapter(),

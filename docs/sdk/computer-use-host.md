@@ -302,8 +302,9 @@ One switch turns the glow off: the host option `screenSignal` (a boolean or a fu
 change), the setting `computerUse.screenSignal` or the environment variable
 `NAMZU_COMPUTER_USE_SCREEN_SIGNAL=off`. The reason to switch it off is a screen recorder that cannot
 leave a window out. The pill, the terminal row and the stop hint stay, and a glow that is up when the
-setting goes off still comes down with its run. The physical Escape key stops a run only where the
-native helper listens for it (Windows), so the hint "Esc to stop" is shown only there.
+setting goes off still comes down with its run. The physical Escape key stops a run only during a foreground burst (Windows), and everywhere else
+the pill's Stop button does, so the pill carries no Escape hint. The terminal's row says "Esc to stop"
+because Esc interrupts the reply there.
 
 ## The accessibility host: the window list and waiting for a window to settle
 

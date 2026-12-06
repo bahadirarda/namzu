@@ -45,12 +45,11 @@ button.deny{border-color:#5a3a3a}
 <script>
 const $=(id)=>document.getElementById(id);
 let view=null;
-let escapeStops=false;
-window.pill.onFlags((f)=>{escapeStops=!!(f&&f.escapeStops);if(view)$('step').textContent=view.step+(escapeStops?' · Esc to stop':'');document.documentElement.dataset.captureExcluded=String(!!(f&&f.captureExcluded));document.documentElement.dataset.captureEffective=String(!!(f&&f.captureEffective));document.documentElement.dataset.focusable=String(!!(f&&f.focusable))});
+window.pill.onFlags((f)=>{document.documentElement.dataset.captureExcluded=String(!!(f&&f.captureExcluded));document.documentElement.dataset.captureEffective=String(!!(f&&f.captureEffective));document.documentElement.dataset.focusable=String(!!(f&&f.focusable))});
 window.pill.onView((v)=>{
   view=v;
   $('title').textContent='Namzu is using '+v.app;
-  $('step').textContent=v.step+(escapeStops?' · Esc to stop':'');
+  $('step').textContent=v.step;
   const a=v.approval;
   $('ask').hidden=!a;
   if(a){
