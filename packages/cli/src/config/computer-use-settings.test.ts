@@ -235,3 +235,21 @@ it('loads a boolean timing display preference through the config layers', () => 
 		/computerUse.timings.*must be true or false/,
 	)
 })
+
+it('loads the glow switch through the config layers', () => {
+	expect(
+		load(layout({ user: { computerUse: { screenSignal: false } } })).computerUse?.screenSignal,
+	).toBe(false)
+	expect(
+		load(
+			layout({
+				user: { computerUse: { screenSignal: false } },
+				managed: { computerUse: { screenSignal: true } },
+			}),
+		).computerUse?.screenSignal,
+	).toBe(true)
+	expect(load(layout({ user: { computerUse: {} } })).computerUse?.screenSignal).toBeUndefined()
+	expect(() => load(layout({ user: { computerUse: { screenSignal: 'off' } } }))).toThrow(
+		/computerUse.screenSignal.*must be true or false/,
+	)
+})

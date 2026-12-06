@@ -3392,6 +3392,13 @@ export interface AgentSessionOptions {
 	 * model is given.
 	 */
 	readonly readComputerUseTimings?: () => boolean
+	/** The live value of `computerUse.screenSignal` (the glow along the screen edge). Absent means on. */
+	readonly readComputerScreenSignal?: () => boolean
+	/**
+	 * Told when a computer-use run begins (`active`), waits for the model between steps (`waiting`)
+	 * and ends (`idle`). The terminal's working row and Desktop's pill read it.
+	 */
+	readonly onComputerRunState?: (sessionId: string, state: 'idle' | 'active' | 'waiting') => void
 	readonly onComputerStartup?: (sessionId: string, starting: boolean) => void
 	readonly onComputerBackend?: (sessionId: string, notice: ComputerUseBackendNotice) => void
 	readonly onComputerObservation?: (observation: ComputerUseObservation) => void
@@ -4582,6 +4589,8 @@ export async function createAgentSession(
 							`Computer use is using ${notice.backend}. ${scriptText(notice.fallbackReason)}`,
 						)
 				},
+				screenSignal: () => options.readComputerScreenSignal?.() !== false,
+				onRunState: (state) => options.onComputerRunState?.(scope.sessionId, state),
 				foreground: {
 					approve: screenApprover(
 						() => elicitationHost.ask,

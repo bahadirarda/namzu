@@ -20,7 +20,22 @@ export interface PresenceMark {
  * PowerShell overlay keeps itself out of screenshots; the native helper's
  * does not, so a screenshot shows where the agent pointed.
  */
+/**
+ * The screen-wide sign that a run is going on (a glow round every monitor's
+ * edge), separate from the cursor and frame {@link Presence} draws at the
+ * operated window. It follows the run, not single actions, so it stays up
+ * between steps.
+ */
+export interface ScreenSignal {
+	/** Shows the signal, or changes whether it waits (the model is thinking, nothing is being done). */
+	on(waiting: boolean): void
+	/** Takes it away. */
+	off(): void
+}
+
 export interface Presence {
+	/** The run-wide glow, when this presence can draw it. */
+	readonly screenSignal?: ScreenSignal
 	/** Shows (or refreshes) the cursor and border for one action. Does not wait. */
 	mark(mark: PresenceMark): void
 	/**

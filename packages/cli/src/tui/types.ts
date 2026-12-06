@@ -319,6 +319,8 @@ export interface TuiContext {
 	readonly readBrowserWindows?: () => 'look' | 'ask' | 'act'
 	/** `computerUse.foreground` as the settings files say it now, read at every computer use action. */
 	readonly readForegroundPolicy?: () => 'ask' | 'never' | 'allow'
+	/** `computerUse.screenSignal` as the settings files say it now, read when a run begins or waits. */
+	readonly readComputerScreenSignal?: () => boolean
 	/** See `NamzuCliConfig.codeAnalysis`. */
 	readonly codeAnalysis?: CodeAnalysisConfig
 	readonly semanticSearch?: NamzuCliConfig['semanticSearch']

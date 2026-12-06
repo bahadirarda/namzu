@@ -369,6 +369,21 @@ describe("what each entry point gets from the person's settings", () => {
 		expect(foregroundPolicyFor(undefined, true)).toBe('ask')
 	})
 
+	it('hands every host that mounts computer use the glow switch, on unless the setting says off', () => {
+		for (const [name, host] of Object.entries(HOSTS)) {
+			if (host.isPal) continue
+			expect(
+				capabilityOptionsFromConfig({} as never, host).readComputerScreenSignal?.(),
+				name,
+			).toBe(true)
+			const off = { computerUse: { screenSignal: false } }
+			expect(
+				capabilityOptionsFromConfig(off as never, host).readComputerScreenSignal?.(),
+				name,
+			).toBe(false)
+		}
+	})
+
 	it('says why the code index default is not one of them', () => {
 		expect(CAPABILITY_DEFAULTS_NOT_UNIFIED.codeAnalysis).toMatch(/terminal/)
 	})

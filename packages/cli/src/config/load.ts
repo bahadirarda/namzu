@@ -5045,6 +5045,7 @@ const COMPUTER_USE_KEYS = new Set([
 	'browserWindows',
 	'foreground',
 	'timings',
+	'screenSignal',
 ])
 const BROWSER_WINDOWS_RANK = { look: 0, ask: 1, act: 2 } as const
 /** Tightest last: a project file may only move toward `never`. */
@@ -5057,13 +5058,15 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			return invalidConfigValue(
 				context,
 				[key],
-				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings)',
+				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings, screenSignal)',
 			)
 		}
 	}
 	const raw = v as Record<string, unknown>
 	if (raw.timings !== undefined && typeof raw.timings !== 'boolean')
 		return invalidConfigValue(context, ['timings'], 'must be true or false')
+	if (raw.screenSignal !== undefined && typeof raw.screenSignal !== 'boolean')
+		return invalidConfigValue(context, ['screenSignal'], 'must be true or false')
 	if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
 		return invalidConfigValue(context, ['enabled'], 'must be true or false')
 	if (
@@ -5096,6 +5099,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 	return {
 		...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}),
 		...(raw.timings !== undefined ? { timings: raw.timings as boolean } : {}),
+		...(raw.screenSignal !== undefined ? { screenSignal: raw.screenSignal as boolean } : {}),
 		...(deniedApps !== undefined ? { deniedApps } : {}),
 		...(raw.browserWindows !== undefined
 			? { browserWindows: raw.browserWindows as ComputerUseConfig['browserWindows'] }
@@ -5134,6 +5138,7 @@ export function mergeComputerUseConfig(
 	for (const app of layer.deniedApps ?? [])
 		if (!denied.some((held) => held.toLowerCase() === app.toLowerCase())) denied.push(app)
 	const timings = layer.timings ?? below?.timings
+	const screenSignal = layer.screenSignal ?? below?.screenSignal
 	let browserWindows = below?.browserWindows
 	if (layer.browserWindows !== undefined) {
 		const held = below?.browserWindows ?? 'ask'
@@ -5157,6 +5162,7 @@ export function mergeComputerUseConfig(
 		...(browserWindows !== undefined ? { browserWindows } : {}),
 		...(foreground !== undefined ? { foreground } : {}),
 		...(timings !== undefined ? { timings } : {}),
+		...(screenSignal !== undefined ? { screenSignal } : {}),
 	}
 }
 

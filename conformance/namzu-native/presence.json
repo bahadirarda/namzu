@@ -1,0 +1,21 @@
+{"about": "The screen-edge glow. glowAlpha: the breathing, 0.65 - 0.35 cos(2 pi ms / 2000). scenarios: calls on, dim (on while the run waits), off and beat (a heartbeat) at the given ms, then the strength to draw at each probe time using only the calls made at or before it; null is not shown. Fade in 300 ms (ease-out), fade out 320 ms linear from the off, waiting is 0.35 of full reached in 300 ms (ease-in-out), a glow with no call for 5000 ms goes off at that moment, and a call after that starts it again from nothing. Strength = fade * breathing * waiting. Read by crates/namzu-native-core and packages/computer-use (presence/glow.ts).", "tolerance": 1e-05,
+"glowAlpha":[
+{"ms": 0, "alpha": 0.3},
+{"ms": 250, "alpha": 0.402512627},
+{"ms": 500, "alpha": 0.65},
+{"ms": 1000, "alpha": 1.0},
+{"ms": 1500, "alpha": 0.65},
+{"ms": 1750, "alpha": 0.402512627},
+{"ms": 2000, "alpha": 0.3},
+{"ms": 2500, "alpha": 0.65},
+{"ms": 3000, "alpha": 1.0},
+{"ms": 5000, "alpha": 1.0}
+],
+"scenarios":[
+{"name": "fade in, breathe, off", "steps": [{"t": 0, "op": "on"}, {"t": 3000, "op": "off"}], "probes": [{"t": 0, "level": null}, {"t": 150, "level": 0.295879}, {"t": 300, "level": 0.444275}, {"t": 1000, "level": 1}, {"t": 2000, "level": 0.3}, {"t": 2999, "level": 0.999998}, {"t": 3000, "level": 1}, {"t": 3160, "level": 0.478354}, {"t": 3319, "level": 0.00262}, {"t": 3320, "level": null}, {"t": 5000, "level": null}]},
+{"name": "waiting for the model dims, then recovers", "steps": [{"t": 0, "op": "on"}, {"t": 2000, "op": "dim"}, {"t": 6000, "op": "on"}], "probes": [{"t": 1000, "level": 1}, {"t": 2000, "level": 0.3}, {"t": 2150, "level": 0.22825}, {"t": 2300, "level": 0.155496}, {"t": 3000, "level": 0.35}, {"t": 5000, "level": 0.35}, {"t": 6000, "level": 0.105}, {"t": 6150, "level": 0.22825}, {"t": 6300, "level": 0.444275}, {"t": 7000, "level": 1}]},
+{"name": "a heartbeat keeps it, silence ends it", "steps": [{"t": 0, "op": "on"}, {"t": 4000, "op": "beat"}, {"t": 8000, "op": "beat"}], "probes": [{"t": 4999, "level": 0.999998}, {"t": 8000, "level": 0.3}, {"t": 12999, "level": 0.999998}, {"t": 13000, "level": 1}, {"t": 13160, "level": 0.478354}, {"t": 13320, "level": null}, {"t": 14000, "level": null}]},
+{"name": "a late beat does not revive it, on does", "steps": [{"t": 0, "op": "on"}, {"t": 9500, "op": "beat"}, {"t": 10000, "op": "on"}], "probes": [{"t": 9300, "level": null}, {"t": 9600, "level": null}, {"t": 10000, "level": null}, {"t": 10150, "level": 0.295879}, {"t": 10300, "level": 0.444275}]},
+{"name": "off during the fade in", "steps": [{"t": 0, "op": "on"}, {"t": 100, "op": "off"}], "probes": [{"t": 50, "level": 0.128204}, {"t": 100, "level": 0.223166}, {"t": 200, "level": 0.252205}, {"t": 420, "level": null}, {"t": 500, "level": null}]}
+]
+}

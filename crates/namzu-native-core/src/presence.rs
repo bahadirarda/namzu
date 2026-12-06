@@ -8,8 +8,11 @@
 //! bitmap. The overlay windows themselves (layered, click-through, never
 //! activated) are in the `namzu-native` crate.
 //!
-//! The overlay is not hidden from screen capture. A screenshot may show it,
-//! which is honest: the picture shows where the agent pointed.
+//! The cursor and the frame are not hidden from screen capture. A screenshot
+//! may show them, which is honest: the picture shows where the agent pointed.
+//! The screen-edge glow below is the opposite: it says "a run is going on",
+//! carries no information a picture needs, and would only be noise in what the
+//! model sees, so its windows ask to be left out of capture.
 
 use crate::dpi::Point;
 use serde::{Deserialize, Serialize};
@@ -44,6 +47,30 @@ pub struct PresenceActRequest {
 pub struct PresenceActReply {
     pub cursor_window: u64,
     pub frame_window: u64,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// `presence.glow_on`: shows the screen-edge glow on every monitor, or, when
+/// it is already on, changes whether it waits. Counts as a heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceGlowOnRequest {
+    /// True while the run waits for the model: a low steady glow, not off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dim: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceGlowReply {
+    /// How many monitors got a glow window.
+    pub monitors: u32,
+    /// True when the windows are kept out of screen capture; false when the
+    /// system cannot, and only the thin ring is drawn.
+    pub excluded: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -190,6 +217,121 @@ pub fn idle_alpha(ms_since_last_action: f64) -> f64 {
         1.0
     } else {
         clamp(1.0 - (ms_since_last_action - HOLD_MS) / FADE_MS, 0.0, 1.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The screen-edge glow (conformance/namzu-native/presence.json)
+// ---------------------------------------------------------------------------
+
+/// The glow breathes once every this many ms.
+pub const GLOW_PERIOD_MS: f64 = 2_000.0;
+/// The faintest and the strongest the breathing gets, as a share of full strength.
+pub const GLOW_MIN: f64 = 0.30;
+pub const GLOW_MAX: f64 = 1.0;
+pub const GLOW_FADE_IN_MS: f64 = 300.0;
+pub const GLOW_FADE_OUT_MS: f64 = 320.0;
+/// While the run waits (the model is thinking) the glow stays on at this share.
+pub const GLOW_DIM: f64 = 0.35;
+/// How long going to or from the waiting state takes.
+pub const GLOW_DIM_MS: f64 = 300.0;
+/// A glow nobody has refreshed for this long is turned off by the helper itself,
+/// so a parent that died never leaves it on the screen.
+pub const GLOW_WATCHDOG_MS: f64 = 5_000.0;
+
+/// The breathing, 0..1: faintest at 0 ms, strongest half a period later.
+pub fn glow_alpha(ms: f64) -> f64 {
+    let mid = (GLOW_MAX + GLOW_MIN) / 2.0;
+    let half = (GLOW_MAX - GLOW_MIN) / 2.0;
+    mid - half * (2.0 * std::f64::consts::PI * ms / GLOW_PERIOD_MS).cos()
+}
+
+/// The glow's whole life as pure state: when it was switched on and off,
+/// whether it waits, and when the parent last said it was alive. Time is
+/// milliseconds on any steady clock.
+#[derive(Debug, Clone, Default)]
+pub struct GlowAnimator {
+    on_at: Option<f64>,
+    off_at: Option<f64>,
+    dim: bool,
+    dim_from: f64,
+    dim_at: f64,
+    beat: f64,
+}
+
+impl GlowAnimator {
+    pub fn new() -> GlowAnimator {
+        GlowAnimator::default()
+    }
+
+    /// Switches the glow on, or, when it is already on, only changes whether it waits.
+    /// Counts as a heartbeat.
+    pub fn on(&mut self, now: f64, dim: bool) {
+        let live = self.on_at.is_some() && self.off_at.is_none() && !self.expired(now);
+        self.beat = now;
+        if !live {
+            self.on_at = Some(now);
+            self.off_at = None;
+            self.dim = dim;
+            self.dim_from = if dim { GLOW_DIM } else { 1.0 };
+            self.dim_at = now;
+            return;
+        }
+        if dim != self.dim {
+            self.dim_from = self.dim_mix(now);
+            self.dim = dim;
+            self.dim_at = now;
+        }
+    }
+
+    pub fn off(&mut self, now: f64) {
+        if self.on_at.is_some() && self.off_at.is_none() {
+            self.off_at = Some(self.off_time(now).unwrap_or(now));
+        }
+    }
+
+    pub fn heartbeat(&mut self, now: f64) {
+        if self.on_at.is_some() && self.off_at.is_none() && !self.expired(now) {
+            self.beat = now;
+        }
+    }
+
+    fn expired(&self, now: f64) -> bool {
+        now - self.beat > GLOW_WATCHDOG_MS
+    }
+
+    /// When the fade-out starts: the explicit off, or the watchdog's.
+    fn off_time(&self, now: f64) -> Option<f64> {
+        self.on_at?;
+        match self.off_at {
+            Some(t) => Some(t),
+            None if self.expired(now) => Some(self.beat + GLOW_WATCHDOG_MS),
+            None => None,
+        }
+    }
+
+    fn dim_mix(&self, now: f64) -> f64 {
+        let target = if self.dim { GLOW_DIM } else { 1.0 };
+        let p = ease_in_out((now - self.dim_at) / GLOW_DIM_MS);
+        self.dim_from + (target - self.dim_from) * p
+    }
+
+    /// The strength to draw at `now`, 0..1; `None` when nothing is shown.
+    pub fn level(&self, now: f64) -> Option<f64> {
+        let on_at = self.on_at?;
+        let mut envelope = ease_out((now - on_at) / GLOW_FADE_IN_MS);
+        if let Some(off) = self.off_time(now) {
+            envelope = envelope.min(1.0 - (now - off) / GLOW_FADE_OUT_MS);
+        }
+        if envelope <= 0.0 {
+            return None;
+        }
+        Some((envelope * glow_alpha(now - on_at) * self.dim_mix(now)).clamp(0.0, 1.0))
+    }
+
+    /// True while the glow still needs redrawing every tick.
+    pub fn shown(&self, now: f64) -> bool {
+        self.level(now).is_some()
     }
 }
 
@@ -554,6 +696,53 @@ pub fn render_frame(width: u32, height: u32, scale: f64) -> Bitmap {
     }
 }
 
+/// Logical pixels the glow reaches in from the screen edge.
+const GLOW_REACH: f64 = 36.0;
+const GLOW_RING: f64 = 2.0;
+const GLOW_A: f32 = 0.55;
+const GLOW_RING_A: f32 = 0.9;
+
+/// Draws the glow for a display of `width` by `height` physical pixels: a soft
+/// green wash that is strongest at the edge and gone `GLOW_REACH` in, and a
+/// thin ring on the edge itself. With `ring_only` (a system that cannot keep
+/// the window out of a screenshot) only the 2 px ring is drawn, so what a
+/// picture can contain is as little as possible.
+pub fn render_glow(width: u32, height: u32, scale: f64, ring_only: bool) -> Bitmap {
+    let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+    let reach = GLOW_REACH * scale;
+    let ring = (GLOW_RING * scale).max(1.0);
+    for y in 0..height {
+        for x in 0..width {
+            let edge = f64::from(x)
+                .min(f64::from(width - 1 - x))
+                .min(f64::from(y))
+                .min(f64::from(height - 1 - y))
+                + 0.5;
+            if edge > reach.max(ring) {
+                continue;
+            }
+            let mut px = [0.0f32; 4];
+            if !ring_only {
+                let g = (1.0 - edge / reach).clamp(0.0, 1.0) as f32;
+                over(&mut px, ACCENT, GLOW_A * g * g);
+            }
+            let cov = (ring - edge + 0.5).clamp(0.0, 1.0) as f32;
+            if cov > 0.0 {
+                over(&mut px, ACCENT, GLOW_RING_A * cov);
+            }
+            if px[3] > 0.0 {
+                let i = ((y * width + x) * 4) as usize;
+                to_bgra(px, &mut bgra[i..i + 4]);
+            }
+        }
+    }
+    Bitmap {
+        width,
+        height,
+        bgra,
+    }
+}
+
 /// The 0..255 constant alpha the layered window is updated with.
 pub fn constant_alpha(alpha: f64) -> u8 {
     (clamp(alpha, 0.0, 1.0) * 255.0).round() as u8
@@ -695,6 +884,64 @@ mod tests {
         for (w, h) in [(1, 1), (3, 40), (10, 10)] {
             let b = render_frame(w, h, 2.0);
             assert_eq!(b.bgra.len(), (w * h * 4) as usize);
+        }
+    }
+
+    #[test]
+    fn the_glow_breathes_between_its_bounds() {
+        assert!(near(glow_alpha(0.0), GLOW_MIN));
+        assert!(near(glow_alpha(1_000.0), GLOW_MAX));
+        assert!(near(glow_alpha(2_000.0), GLOW_MIN));
+    }
+
+    #[test]
+    fn the_glow_fades_in_waits_and_fades_out() {
+        let mut g = GlowAnimator::new();
+        assert!(g.level(0.0).is_none());
+        g.on(0.0, false);
+        assert!(g.level(0.0).is_none(), "starts from nothing");
+        assert!(g.level(150.0).unwrap() > 0.0);
+        g.on(1_000.0, true);
+        let mid = g.level(1_150.0).unwrap();
+        let waiting = g.level(2_000.0 + 1_000.0).unwrap();
+        assert!(mid > waiting);
+        assert!(waiting <= GLOW_DIM + 1e-9);
+        g.off(3_000.0);
+        assert!(g.level(3_100.0).is_some());
+        assert!(g.level(3_000.0 + GLOW_FADE_OUT_MS).is_none());
+    }
+
+    #[test]
+    fn the_watchdog_turns_a_forgotten_glow_off() {
+        let mut g = GlowAnimator::new();
+        g.on(0.0, false);
+        g.heartbeat(4_000.0);
+        assert!(
+            g.level(8_000.0).is_some(),
+            "5 s after the last beat is not over"
+        );
+        assert!(g.level(9_000.0 + GLOW_FADE_OUT_MS).is_none());
+        g.heartbeat(9_500.0);
+        assert!(g.level(9_600.0).is_none(), "a late beat does not revive it");
+        g.on(10_000.0, false);
+        assert!(g.level(10_200.0).is_some(), "on starts it again");
+    }
+
+    #[test]
+    fn the_glow_draws_an_edge_wash_with_a_clear_middle() {
+        let b = render_glow(400, 300, 1.0, false);
+        assert!(premultiplied_ok(&b));
+        assert!(b.pixel(200, 0)[3] > 200, "the ring is on the edge");
+        assert!(b.pixel(200, 12)[3] > 0, "the wash reaches inward");
+        assert_eq!(b.pixel(200, 150), [0, 0, 0, 0]);
+        let ring = render_glow(400, 300, 1.0, true);
+        assert!(ring.pixel(200, 0)[3] > 200);
+        assert_eq!(ring.pixel(200, 12)[3], 0, "the ring alone has no wash");
+        for (w, h) in [(1, 1), (3, 40)] {
+            assert_eq!(
+                render_glow(w, h, 2.0, false).bgra.len(),
+                (w * h * 4) as usize
+            );
         }
     }
 

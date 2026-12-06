@@ -571,6 +571,12 @@ export interface ComputerUseConfig {
 	/** Show stage timings in the operator report. Defaults to true. */
 	readonly timings?: boolean
 	/**
+	 * The glow along the edge of every monitor while computer use runs. Default `true`. It is kept
+	 * out of screenshots; turn it off for a screen recorder that cannot leave it out. The pill, the
+	 * terminal row and the stop hint stay.
+	 */
+	readonly screenSignal?: boolean
+	/**
 	 * Offer the computer tools (screen, mouse, keyboard on this computer) in the
 	 * terminal app and in Desktop conversations that use this computer. Default
 	 * `false`: nothing in a conversation can reach the screen until a person

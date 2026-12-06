@@ -4,9 +4,16 @@ export type {
 	PresenceKind,
 	PresenceMark,
 	PresenceProcess,
+	ScreenSignal,
 	WindowsPresenceOptions,
 } from './presence.js'
-export { PRESENCE_ENV, createWindowsPresence, presenceDisabledByEnv } from './windows.js'
+export {
+	PRESENCE_ENV,
+	SCREEN_SIGNAL_ENV,
+	createWindowsPresence,
+	presenceDisabledByEnv,
+	screenSignalDisabledByEnv,
+} from './windows.js'
 export type { WindowsPresenceFactoryOptions } from './windows.js'
 export {
 	APPEAR_MS,
@@ -26,3 +33,16 @@ export {
 export type { PreviewDpi, PreviewRequest, PreviewState } from './preview.js'
 export { CANNOT_SEE_INPUT_LINE, RESUMED_LINE, notSentText, pausedLine } from './notice.js'
 export type { PauseReason } from './notice.js'
+export { RunScope, DEFAULT_RUN_GRACE_MS } from './run-scope.js'
+export type { RunEndReason, RunListener, RunScopeOptions, RunState } from './run-scope.js'
+export {
+	GLOW_DIM,
+	GLOW_FADE_IN_MS,
+	GLOW_FADE_OUT_MS,
+	GLOW_MAX,
+	GLOW_MIN,
+	GLOW_PERIOD_MS,
+	GLOW_WATCHDOG_MS,
+	GlowTimeline,
+	glowAlpha,
+} from './glow.js'

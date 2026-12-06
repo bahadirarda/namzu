@@ -291,6 +291,33 @@ On by default on Windows and WSL. Turn it off with the host option
 variable `NAMZU_COMPUTER_USE_PRESENCE=off` (`0`, `false`, `no` and `none` also
 work). A failure of the overlay never fails or delays an action.
 
+## The run signal: the glow, the pill and the stop key
+
+The cursor and the frame above follow single actions and fade 2.5 s after the last one. A person
+also needs to know that a run is going on between steps, in whatever program they are looking at.
+`RunScope` (`presence/run-scope.ts`, `host.run`) is the one source for that:
+
+- A run **begins** with the first computer call of a turn and is `active` while calls come.
+- After 1.5 s with no call in flight it is `waiting` (the model is thinking): the glow dims to a low
+  steady strength instead of going out, so the person can tell the run is alive.
+- It **ends** with the turn (`endTurn`), a stop (Escape), an idle release of the helper and
+  `dispose`.
+
+`SubprocessComputerUseHostOptions.onRunState(state, reason)` is told every change; the terminal's
+working row and Desktop's pill read the same states. The glow itself is drawn by the presence when it
+can: the native helper on Windows (see [the screen-edge glow](native-helper.md#the-screen-edge-glow)),
+and Namzu Desktop on macOS and Linux (a transparent, click-through window per display, left out of
+screenshots where the system allows it; on Linux it is a thin ring and cannot be left out). Where the
+helper does not run (no `NAMZU_NATIVE_HELPER`, the PowerShell overlay) there is no glow.
+
+One switch turns the glow off: the host option `screenSignal` (a boolean or a function read at every
+change), the setting `computerUse.screenSignal` or the environment variable
+`NAMZU_COMPUTER_USE_SCREEN_SIGNAL=off`. The reason to switch it off is a screen recorder that cannot
+leave a window out. The pill, the terminal row and the stop hint stay, and a glow that is up when the
+setting goes off still comes down with its run. The physical Escape key stops a run only during a foreground burst (Windows), and everywhere else
+the pill's Stop button does, so the pill carries no Escape hint. The terminal's row says "Esc to stop"
+because Esc interrupts the reply there.
+
 ## The accessibility host: the window list and waiting for a window to settle
 
 Two things in the Windows driver backend were slow for a reason that had

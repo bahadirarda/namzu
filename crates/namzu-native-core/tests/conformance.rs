@@ -4,6 +4,7 @@
 use namzu_native_core::dpi::{self, Monitor, Point};
 use namzu_native_core::fingerprint::{self, Candidate, Identity, IdentityInput, Match};
 use namzu_native_core::keys::{self, Key, KeyError, Modifier};
+use namzu_native_core::presence::{self, GlowAnimator};
 use namzu_native_core::protocol::{self, Fingerprint, Op, Rect, ResolveVia};
 use namzu_native_core::refs;
 use serde_json::{Map, Value};
@@ -356,9 +357,56 @@ fn every_vector_file_is_an_object_with_an_about() {
         "fingerprint.json",
         "keys.json",
         "dpi.json",
+        "presence.json",
     ] {
         let v = load(name);
         let obj: &Map<String, Value> = v.as_object().expect(name);
         assert!(obj.get("about").is_some_and(Value::is_string), "{name}");
+    }
+}
+
+#[test]
+fn the_glow_follows_the_vectors() {
+    let v = load("presence.json");
+    let tolerance = v["tolerance"].as_f64().unwrap();
+    for case in list(&v, "glowAlpha") {
+        let ms = case["ms"].as_f64().unwrap();
+        let want = case["alpha"].as_f64().unwrap();
+        assert!(
+            (presence::glow_alpha(ms) - want).abs() < tolerance,
+            "alpha at {ms}"
+        );
+    }
+    for case in list(&v, "scenarios") {
+        let name = text(case, "name");
+        for probe in list(case, "probes") {
+            let at = probe["t"].as_f64().unwrap();
+            // Only the calls made at or before the probe have happened.
+            let mut glow = GlowAnimator::new();
+            for step in list(case, "steps") {
+                let t = step["t"].as_f64().unwrap();
+                if t > at {
+                    continue;
+                }
+                match text(step, "op") {
+                    "on" => glow.on(t, false),
+                    "dim" => glow.on(t, true),
+                    "off" => glow.off(t),
+                    "beat" => glow.heartbeat(t),
+                    other => panic!("{name}: unknown step {other}"),
+                }
+            }
+            let got = glow.level(at);
+            match probe["level"].as_f64() {
+                None => assert!(got.is_none(), "{name} at {at}: {got:?}"),
+                Some(want) => {
+                    let got = got.unwrap_or_else(|| panic!("{name} at {at}: nothing shown"));
+                    assert!(
+                        (got - want).abs() < tolerance,
+                        "{name} at {at}: {got} != {want}"
+                    );
+                }
+            }
+        }
     }
 }

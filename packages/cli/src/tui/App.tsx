@@ -615,6 +615,7 @@ import {
 	compactionSummaryLines,
 	estimateHistoryTokens,
 } from './compaction-rows.js'
+import { type ComputerRunState, computerRunLabel } from './computer-run-row.js'
 import { approvalIsDeliberate } from './consent-timing.js'
 import { windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
@@ -2846,6 +2847,8 @@ function AppBody({
 	/** Manual compaction owns the conversation snapshot until its durable write lands. */
 	const compactingRef = useRef(false)
 	const [compacting, setCompacting] = useState(false)
+	// Whether a computer-use run is going on, from the host's run scope.
+	const [computerRun, setComputerRun] = useState<ComputerRunState>('idle')
 	// A summary is being written inside a running reply (the clearing pass was
 	// not enough), so the live area says so until the pass ends.
 	const [summarising, setSummarising] = useState(false)
@@ -7810,6 +7813,9 @@ function AppBody({
 										...(activeCtx.readForegroundPolicy
 											? { foreground: activeCtx.readForegroundPolicy() }
 											: {}),
+										...(activeCtx.readComputerScreenSignal
+											? { screenSignal: activeCtx.readComputerScreenSignal() }
+											: {}),
 									},
 									...(activeCtx.readImageGenerationEnabled
 										? {
@@ -7823,6 +7829,9 @@ function AppBody({
 											: {}),
 								}),
 							),
+							// The working row says "Using your computer" for the whole run.
+							onComputerRunState: (_sessionId: string, state: ComputerRunState) =>
+								setComputerRun(state),
 							// The terminal is watched live: the quiet-stretch nudge, unless the
 							// config turned it off.
 							...(() => {
@@ -21292,9 +21301,11 @@ function AppBody({
 									compact={compactWork}
 									{...(compacting || summarising
 										? { activityLabel: COMPACTING_LABEL }
-										: workingStepLabel
-											? { activityLabel: workingStepLabel }
-											: {})}
+										: computerRunLabel(computerRun)
+											? { activityLabel: computerRunLabel(computerRun) }
+											: workingStepLabel
+												? { activityLabel: workingStepLabel }
+												: {})}
 									activeTools={visibleActiveTools}
 									working={state === 'thinking' || state === 'tool'}
 									compacting={compacting}

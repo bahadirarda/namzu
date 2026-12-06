@@ -238,6 +238,16 @@ cursor and border overlay. After a burst of work that needed the foreground it p
 pointer you had back, which always happens and has no switch. So there is nothing for an *Unhide apps
 when it finishes* row to switch, and it is not offered.
 
+## The glow while Namzu works
+
+`computerUse.screenSignal` (default `true`) draws a soft glow along the edge of every screen from the
+first computer step of a turn until the turn ends, dimmed while the model is thinking between steps.
+It is kept out of screenshots, so Namzu itself never sees it. Where it is drawn: the Windows native
+helper (the terminal and Desktop alike) and Desktop on macOS and Linux. Turn it off if a screen
+recorder cannot leave it out; the pill and the terminal's "Using your computer · Esc to stop" row stay.
+The environment variable `NAMZU_COMPUTER_USE_SCREEN_SIGNAL=off` does the same for one run. A project
+file may set it like `timings`; the change applies from the next message.
+
 ## Backend diagnostics and timings
 
 On Windows, `namzu doctor` probes the available computer-use backend and reports

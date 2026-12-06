@@ -16,7 +16,9 @@ use crate::input::{InputReply, InputRequest};
 use crate::monitor::{
     MonitorPollReply, MonitorPollRequest, MonitorStartReply, MonitorStartRequest,
 };
-use crate::presence::{PresenceActReply, PresenceActRequest};
+use crate::presence::{
+    PresenceActReply, PresenceActRequest, PresenceGlowOnRequest, PresenceGlowReply,
+};
 use crate::watch::{WatchPollReply, WatchPollRequest, WatchStartReply, WatchStartRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -35,7 +37,7 @@ pub const LEGACY_PROTOCOL: &str = "namzu-win/1";
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// Every `op` a request may carry, in the order the design lists them.
-pub const OPS: [&str; 25] = [
+pub const OPS: [&str; 28] = [
     "hello",
     "windows",
     "displays",
@@ -59,6 +61,9 @@ pub const OPS: [&str; 25] = [
     "watch.poll",
     "presence.act",
     "presence.hide",
+    "presence.glow_on",
+    "presence.glow_off",
+    "presence.heartbeat",
     "cancel",
     "quit",
 ];
@@ -489,6 +494,12 @@ pub enum Request {
     PresenceAct(PresenceActRequest),
     #[serde(rename = "presence.hide")]
     PresenceHide,
+    #[serde(rename = "presence.glow_on")]
+    PresenceGlowOn(PresenceGlowOnRequest),
+    #[serde(rename = "presence.glow_off")]
+    PresenceGlowOff,
+    #[serde(rename = "presence.heartbeat")]
+    PresenceHeartbeat,
     Cancel(CancelRequest),
     Quit,
 }
@@ -519,6 +530,9 @@ pub enum Op {
     WatchPoll,
     PresenceAct,
     PresenceHide,
+    PresenceGlowOn,
+    PresenceGlowOff,
+    PresenceHeartbeat,
     Cancel,
     Quit,
 }
@@ -549,6 +563,9 @@ impl Op {
             Op::WatchPoll => "watch.poll",
             Op::PresenceAct => "presence.act",
             Op::PresenceHide => "presence.hide",
+            Op::PresenceGlowOn => "presence.glow_on",
+            Op::PresenceGlowOff => "presence.glow_off",
+            Op::PresenceHeartbeat => "presence.heartbeat",
             Op::Cancel => "cancel",
             Op::Quit => "quit",
         }
@@ -579,6 +596,9 @@ impl Op {
             "watch.poll" => Op::WatchPoll,
             "presence.act" => Op::PresenceAct,
             "presence.hide" => Op::PresenceHide,
+            "presence.glow_on" => Op::PresenceGlowOn,
+            "presence.glow_off" => Op::PresenceGlowOff,
+            "presence.heartbeat" => Op::PresenceHeartbeat,
             "cancel" => Op::Cancel,
             "quit" => Op::Quit,
             _ => return None,
@@ -612,6 +632,9 @@ impl Request {
             Request::WatchPoll(_) => Op::WatchPoll,
             Request::PresenceAct(_) => Op::PresenceAct,
             Request::PresenceHide => Op::PresenceHide,
+            Request::PresenceGlowOn(_) => Op::PresenceGlowOn,
+            Request::PresenceGlowOff => Op::PresenceGlowOff,
+            Request::PresenceHeartbeat => Op::PresenceHeartbeat,
             Request::Cancel(_) => Op::Cancel,
             Request::Quit => Op::Quit,
         }
@@ -910,7 +933,8 @@ pub enum ReplyBody {
     WatchStart(WatchStartReply),
     WatchPoll(WatchPollReply),
     PresenceAct(PresenceActReply),
-    /// `monitor.stop`, `watch.stop`, `presence.hide`, `cancel` and `quit`: nothing but `ok`.
+    PresenceGlowOn(PresenceGlowReply),
+    /// `monitor.stop`, `watch.stop`, `presence.hide`, `presence.glow_off`, `presence.heartbeat`, `cancel` and `quit`: nothing but `ok`.
     Ack,
 }
 
@@ -1027,6 +1051,7 @@ pub fn encode_reply(id: u64, reply: &Result<ReplyBody, WireError>) -> String {
                 ReplyBody::WatchStart(b) => serde_json::to_value(b),
                 ReplyBody::WatchPoll(b) => serde_json::to_value(b),
                 ReplyBody::PresenceAct(b) => serde_json::to_value(b),
+                ReplyBody::PresenceGlowOn(b) => serde_json::to_value(b),
                 ReplyBody::Ack => Ok(Value::Object(Map::new())),
             };
             if let Ok(Value::Object(fields)) = payload {
@@ -1081,9 +1106,14 @@ pub fn decode_reply(
         Op::WatchStart => serde_json::from_value(payload).map(ReplyBody::WatchStart),
         Op::WatchPoll => serde_json::from_value(payload).map(ReplyBody::WatchPoll),
         Op::PresenceAct => serde_json::from_value(payload).map(ReplyBody::PresenceAct),
-        Op::MonitorStop | Op::WatchStop | Op::PresenceHide | Op::Cancel | Op::Quit => {
-            Ok(ReplyBody::Ack)
-        }
+        Op::PresenceGlowOn => serde_json::from_value(payload).map(ReplyBody::PresenceGlowOn),
+        Op::MonitorStop
+        | Op::WatchStop
+        | Op::PresenceHide
+        | Op::PresenceGlowOff
+        | Op::PresenceHeartbeat
+        | Op::Cancel
+        | Op::Quit => Ok(ReplyBody::Ack),
     };
     body.map(|b| (id, Ok(b)))
         .map_err(|e| fail(format!("{} reply: {e}", op.name())))

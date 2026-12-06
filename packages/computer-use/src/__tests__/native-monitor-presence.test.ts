@@ -57,6 +57,9 @@ class FakeHelper implements NativeChannel {
 		'lease.end': vector("lease.end, with the count of a person's input"),
 		'presence.act': vector('presence.act'),
 		'presence.hide': vector('presence.hide'),
+		'presence.glow_on': vector('presence.glow_on, two monitors kept out of capture'),
+		'presence.glow_off': vector('presence.glow_off'),
+		'presence.heartbeat': vector('presence.heartbeat'),
 	}
 	private line: ((line: string) => void) | undefined
 
@@ -457,6 +460,108 @@ describe('NativePresence', () => {
 		await flush()
 		p.release()
 		expect(fake.killed).toBe(true)
+	})
+})
+
+describe('NativePresence, the screen-edge glow', () => {
+	/** A heartbeat the test turns by hand. */
+	function beating() {
+		const beats: (() => void)[] = []
+		let cleared = 0
+		return {
+			beats,
+			get cleared() {
+				return cleared
+			},
+			setInterval: (fn: () => void) => {
+				beats.push(fn)
+				return beats.length
+			},
+			clearInterval: () => {
+				cleared++
+			},
+		}
+	}
+
+	it('turns the glow on once for a run, beats while it lasts, and turns it off', async () => {
+		const fake = new FakeHelper()
+		const clock = beating()
+		const p = new NativePresence({
+			executable: 'namzu-native.exe',
+			spawnHelper: () => fake,
+			...clock,
+		})
+		p.screenSignal.on(false)
+		p.screenSignal.on(false)
+		await flush()
+		expect(fake.requests.filter((r) => r.op === 'presence.glow_on')).toHaveLength(2)
+		expect(fake.last('presence.glow_on').dim).toBeUndefined()
+		// One schedule, not one per call.
+		expect(clock.beats).toHaveLength(1)
+		clock.beats[0]?.()
+		await flush()
+		expect(fake.ops().filter((o) => o === 'presence.heartbeat')).toHaveLength(1)
+		p.screenSignal.on(true)
+		await flush()
+		expect(fake.last('presence.glow_on').dim).toBe(true)
+		p.screenSignal.off()
+		await flush()
+		expect(fake.ops().at(-1)).toBe('presence.glow_off')
+		expect(clock.cleared).toBe(1)
+	})
+
+	it('asks for the glow again when the helper was started anew', async () => {
+		const fake = new FakeHelper()
+		const clock = beating()
+		const p = new NativePresence({
+			executable: 'namzu-native.exe',
+			spawnHelper: () => fake,
+			...clock,
+		})
+		p.screenSignal.on(false)
+		await flush()
+		const before = fake.requests.filter((r) => r.op === 'presence.glow_on').length
+		// A helper that ended and came back has no glow: the next beat asks again, not for a heartbeat.
+		;(p as unknown as { glowEpoch: number }).glowEpoch = -5
+		clock.beats[0]?.()
+		await flush()
+		expect(fake.requests.filter((r) => r.op === 'presence.glow_on').length).toBe(before + 1)
+	})
+
+	it('does not start a helper only to turn the glow off, and never throws', async () => {
+		const fake = new FakeHelper()
+		const clock = beating()
+		const p = new NativePresence({
+			executable: 'namzu-native.exe',
+			spawnHelper: () => fake,
+			...clock,
+		})
+		p.screenSignal.off()
+		await flush()
+		expect(fake.requests).toEqual([])
+		const none = new NativePresence({
+			executable: 'x',
+			spawnHelper: () => {
+				throw new Error('no such file')
+			},
+			...clock,
+		})
+		expect(() => none.screenSignal.on(false)).not.toThrow()
+		await flush()
+	})
+
+	it('stops beating when the helper is let go', async () => {
+		const fake = new FakeHelper()
+		const clock = beating()
+		const p = new NativePresence({
+			executable: 'namzu-native.exe',
+			spawnHelper: () => fake,
+			...clock,
+		})
+		p.screenSignal.on(false)
+		await flush()
+		p.release()
+		expect(clock.cleared).toBe(1)
 	})
 })
 

@@ -1463,6 +1463,9 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						'ask',
 					readForegroundPolicy: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.foreground ?? 'ask',
+					readComputerScreenSignal: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.screenSignal !==
+						false,
 					...(resolvedCtx.config.progressNudge
 						? { progressNudge: resolvedCtx.config.progressNudge }
 						: {}),

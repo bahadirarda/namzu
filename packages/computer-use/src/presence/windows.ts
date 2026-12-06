@@ -25,6 +25,15 @@ export interface WindowsPresenceFactoryOptions {
 	readonly helper?: string
 }
 
+/** The environment variable that turns the screen-edge glow off (`off`, `0`, `false`, `no`). */
+export const SCREEN_SIGNAL_ENV = 'NAMZU_COMPUTER_USE_SCREEN_SIGNAL'
+
+/** Whether the environment asks for the glow to be off. */
+export function screenSignalDisabledByEnv(env: NodeJS.ProcessEnv): boolean {
+	const value = env[SCREEN_SIGNAL_ENV]
+	return value !== undefined && /^(off|0|false|no|none)$/i.test(value.trim())
+}
+
 /** Whether the environment asks for the overlay to be off. */
 export function presenceDisabledByEnv(env: NodeJS.ProcessEnv): boolean {
 	const value = env[PRESENCE_ENV]
