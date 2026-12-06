@@ -164,6 +164,18 @@ describe('where a chip goes', () => {
 		expect([...placed.byMessage.keys()]).toEqual([2])
 		expect(placed.byMessage.get(2)?.get(0)).toEqual([a])
 	})
+	it('does not take a longer name for the file, and skips a message with no visible text', () => {
+		const n = card({ key: 'n', path: '/w/notes.md', name: 'notes.md' })
+		const placed = placeChips(
+			[n],
+			[
+				{ index: 1, text: 'See my-notes.md first.\n\nThen notes.md.' },
+				{ index: 2, text: '  \n' },
+			],
+		)
+		expect([...(placed.byMessage.get(1) ?? [])]).toEqual([[1, [n]]])
+		expect(placed.byMessage.has(2)).toBe(false)
+	})
 	it('keeps a chip of a reply with no text apart, and leaves pictures to their card', () => {
 		expect(placeChips([a], []).loose).toEqual([a])
 		const placed = placeChips([picture()], [{ index: 1, text: 'fox.png' }])

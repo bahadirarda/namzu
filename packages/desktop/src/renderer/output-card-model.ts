@@ -321,6 +321,14 @@ export function cardAccessibleName(card: OutputCard): string {
 const fileBase = (value: string): string =>
 	value.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
 
+/** Whether a paragraph names a file by its base name, not as the tail of a longer name (`my-notes.md` is not `notes.md`). */
+function namesFile(text: string, base: string): boolean {
+	for (let at = text.indexOf(base); at >= 0; at = text.indexOf(base, at + 1)) {
+		if (at === 0 || !/[\p{L}\p{N}_.-]/u.test(text[at - 1] ?? '')) return true
+	}
+	return false
+}
+
 /** Where the chips of one reply sit: after a block of a reply message, or after the reply when no text can hold them. */
 export interface ChipPlacement {
 	/** Message index, then block index within that message's text, to the chips that follow that block. */
@@ -341,7 +349,9 @@ export function placeChips(
 ): ChipPlacement {
 	const byMessage = new Map<number, Map<number, OutputCard[]>>()
 	const loose: OutputCard[] = []
+	// A message with no visible text renders nothing, so no chip may be put after it.
 	const blocks = messages
+		.filter((message) => message.text.trim())
 		.map((message) => ({
 			index: message.index,
 			blocks: markdownBlockSources(message.text).map((block) => block.trim()),
@@ -360,7 +370,7 @@ export function placeChips(
 		let placed = false
 		for (const message of blocks) {
 			const at = message.blocks.findIndex(
-				(block) => !/^(?:`{3,}|~{3,})/.test(block) && block.toLowerCase().includes(base),
+				(block) => !/^(?:`{3,}|~{3,})/.test(block) && namesFile(block.toLowerCase(), base),
 			)
 			if (at < 0) continue
 			put(message.index, at, card)
