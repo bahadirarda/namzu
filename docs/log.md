@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-06
+- **Update** [Desktop](cli/desktop.md#a-busy-provider-is-waited-out): a paused provider failure is waited out and resumed by the engine host (4 times, 5 s to 2 min, in view), a failed reply's actions are icons whose tooltip gives the reason, and a file held by another program is named as such; [session log](sdk/session-log.md#a-log-another-process-holds-for-a-moment) waits out a short hold on append. `.changeset/turns-recover.md`.
 - **Update** [Desktop](cli/desktop.md): the "signing in again" notice is quieter: shorter wording, shown once per app run, and a close hides it until the sign-in state changes.
 
 - **Update** [Desktop](cli/desktop.md#a-temporary-folder-for-each-chat): a chat without a project works in its own temporary folder (`scratch/<date>-<6 hex>/` with a marker, implicit trust only for a valid one), the model is told so, and empty ones older than a week are removed without any recursive delete while a folder with files is never deleted. `.changeset/scratch-chats.md`.

@@ -479,6 +479,17 @@ export function describeFailure(raw: string, providerLabel?: string): FriendlyFa
 			},
 			message,
 		)
+	// Windows refuses a file another program holds for a moment (a scanner, an indexer, a second
+	// Namzu window). That is a reason a person can act on, not "something went wrong".
+	if (/\b(?:EPERM|EBUSY|EACCES)\b|operation not permitted|resource busy or locked/i.test(message))
+		return withDetails(
+			{
+				kind: 'other',
+				text: 'Another program is using this conversation’s files, so this reply stopped. Your message is saved. Try again in a moment, or close the other window that has this conversation open.',
+				actions: ['try-again'],
+			},
+			message,
+		)
 	// A sentence the product wrote for a person (an engine or Desktop refusal) is shown as written.
 	if (isPlainMessage(message)) return { kind: 'other', text: message, actions: ['try-again'] }
 	return withDetails(

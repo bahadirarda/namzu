@@ -881,3 +881,11 @@ its turn, one after it) and `origin-external-refs`. `build.ts` beside them gener
 `session-log-fixtures.test.ts` requires the committed files to equal its
 output, every complete line to round-trip through `SessionRecordSchema`, and
 the chain to hold everywhere except where a case breaks it on purpose.
+
+## A log another process holds for a moment
+
+Opening the log for an append can fail with `EBUSY`, `EPERM`, `EACCES`, `EMFILE` or `ENFILE`
+while a scanner, an indexer or another program holds the file (mostly on Windows). The open
+fails before a byte is written, so the disk log waits 25, 75, 200, 500 and 700 ms and tries
+again before the record fails. Any other error, and a hold that outlasts those waits, is thrown
+as before.

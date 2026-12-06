@@ -549,4 +549,16 @@ describe('the engine’s own coded failures', () => {
 		).toBe('Namzu is busy with too many messages. Wait a moment, then send again.')
 		expect(describeFailure('The ACP connection has closed.').kind).toBe('lost-connection')
 	})
+	it('says a file another program holds is the reason, and still offers Try again', () => {
+		for (const raw of [
+			"EPERM: operation not permitted, rename 'C:\\Users\\x\\lease.json.tmp' -> 'C:\\Users\\x\\lease.json'",
+			'EBUSY: resource busy or locked, open session.jsonl',
+		]) {
+			const failure = describeFailure(raw)
+			expect(failure.text).toMatch(/^Another program is using this conversation’s files/)
+			expect(failure.text).not.toMatch(/EPERM|EBUSY|lease/)
+			expect(failure.actions).toEqual(['try-again'])
+			expect(failure.details).toContain(raw.slice(0, 5))
+		}
+	})
 })
