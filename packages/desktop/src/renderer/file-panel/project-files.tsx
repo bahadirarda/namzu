@@ -3,7 +3,7 @@ import { Globe } from 'lucide-react'
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { isHtmlPage } from '../outputs-model.js'
 import '../conversation-actions-menu.css'
-import { FileIcon } from './file-icons.js'
+import { FileTypeIcon } from './file-icons.js'
 import { type ResolvedRefs, pathCandidates } from './project-refs.js'
 
 /** What a reply's file links need: one batched lookup, and a way to show a file in the panel. */
@@ -63,7 +63,7 @@ export function ProjectFileLink({
 			title={hit.line ? `${hit.path}:${hit.line}` : hit.path}
 			onClick={() => files?.open(hit.path, hit.line)}
 		>
-			<FileIcon aria-hidden="true" />
+			<FileTypeIcon path={hit.path} />
 			<span>
 				<InsideFileLinkContext.Provider value={true}>{children}</InsideFileLinkContext.Provider>
 			</span>
