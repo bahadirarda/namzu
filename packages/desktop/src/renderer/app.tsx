@@ -6641,12 +6641,15 @@ export function App({
 		}
 		await recording.start(provider)
 	}
-	// A toast about a program that is behind opens Settings ▸ Updates in the pane that was focused last.
+	// A toast about a program that is behind opens Settings on that program's row (or the app's own
+	// version when it names none) in the pane that was focused last.
 	const engineUpdates = useEngineUpdates()
 	useEffect(
 		() =>
 			focused
-				? engineUpdates?.registerOpenUpdates(() => openSettingsRef.current('desktop', 'version'))
+				? engineUpdates?.registerOpenUpdates((id) =>
+						openSettingsRef.current('desktop', id ? `engine-${id}` : 'version'),
+					)
 				: undefined,
 		[focused, engineUpdates?.registerOpenUpdates],
 	)
@@ -9660,6 +9663,7 @@ export function App({
 						onCreate={submitNewProject}
 						onCancel={closeNewProject}
 						pickFolder={api.pickProjectFolder}
+						location={api.newProjectLocation}
 					/>
 				)}
 				{palsPage && (

@@ -71,6 +71,7 @@ import type {
 	PermissionResponse,
 	ProjectView,
 	WindowAppearance,
+	WindowAppearanceSetting,
 	WorkspaceAction,
 } from '../shared/protocol.js'
 import { readProviderSnapshot } from '../shared/provider-snapshot.js'
@@ -214,6 +215,7 @@ import { ProjectRenameJournal, recoverProjectRename } from './project-rename-jou
 import { ProjectSettingsStore } from './project-settings-store.js'
 import { ProjectUsageStore } from './project-usage.js'
 import { ProjectWatch } from './project-watch.js'
+import { type ProjectsFolder, resolveProjectsFolder } from './projects-folder.js'
 import {
 	QUICK_ENTRY_CANCEL,
 	QUICK_ENTRY_SIZE,
@@ -321,7 +323,9 @@ import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceInputManager } from './voice-input.js'
 import {
 	WINDOW_CAPTION_FILL,
+	resolveWindowAppearance,
 	scrimStrength,
+	windowAppearanceSetting,
 	windowCaptionColors,
 	windowChrome,
 	windowChromeOptions,
@@ -624,6 +628,15 @@ const workspace = new WorkspaceWindows(
 )
 /** The scheme the renderer last reported; the recovery card, which has no renderer, wears it. */
 let heardAppearance: WindowAppearance = 'dark'
+let heardAppearanceSetting: WindowAppearanceSetting = 'dark'
+function applyHeardAppearance(): void {
+	heardAppearance = resolveWindowAppearance(heardAppearanceSetting, nativeTheme.shouldUseDarkColors)
+	if (process.platform !== 'win32' && process.platform !== 'linux') return
+	for (const window of BrowserWindow.getAllWindows()) {
+		if (window.isDestroyed()) continue
+		window.setTitleBarOverlay(windowCaptionColors(heardAppearance, windowScrims.get(window) ?? 0))
+	}
+}
 const windowScrims = new WeakMap<BrowserWindow, number>()
 /** The tabs a person can see now: the active tab of every shown, not minimised window. */
 let operatorReady = false
@@ -1255,11 +1268,8 @@ const operator = new Operator(
 		// A folder Namzu made is renamed with its project; one the person chose never is.
 		projectFolders: {
 			owns: (path) =>
-				isNamzuFolder(
-					path,
-					canonicalFolder(join(documentsFolder(), 'Namzu')),
-					projectOrigins,
-					(a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b),
+				isNamzuFolder(path, canonicalFolder(newProjectsFolder().path), projectOrigins, (a, b) =>
+					process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b,
 				),
 			home: () => namzuHome(),
 			journal: projectRenameJournal,
@@ -1356,6 +1366,17 @@ function rememberPendingKind(project: ProjectView, kind: FolderPickerKind): void
 		pendingFolderKinds.delete(pendingFolderKinds.keys().next().value as string)
 }
 
+/** Where a new project's folder goes: the environment, the setting, the profile (test copies), Documents. */
+function newProjectsFolder(): ProjectsFolder {
+	return resolveProjectsFolder({
+		environment: process.env.NAMZU_PROJECTS_DIR,
+		setting: settingsStore.get().projectsFolder,
+		documents: documentsFolder(),
+		// A test copy keeps its projects inside its own profile, so it cannot reach the real Documents.
+		profileFolder:
+			testProfile !== undefined ? join(app.getPath('userData'), 'projects') : undefined,
+	})
+}
 function documentsFolder(): string {
 	try {
 		return app.getPath('documents')
@@ -2872,14 +2893,17 @@ function register(): void {
 		})
 	})
 	handle('windowChrome', () => windowChrome(process.platform))
-	handleWindow('setWindowAppearance', ({ window }, appearance: unknown) => {
-		const colors = windowCaptionColors(appearance, windowScrims.get(window) ?? 0)
+	handleWindow('setWindowAppearance', ({ window }, value: unknown) => {
+		const setting = windowAppearanceSetting(value)
 		if (window.isDestroyed()) return
-		nativeTheme.themeSource = appearance === 'light' ? 'light' : 'dark'
-		heardAppearance = appearance === 'light' ? 'light' : 'dark'
-		if (process.platform === 'win32' || process.platform === 'linux')
-			window.setTitleBarOverlay(colors)
+		// Hand the choice itself to the system, never the colour it resolved to: a colour written back
+		// as the source would pin `prefers-color-scheme` and `System` could not see the device change.
+		heardAppearanceSetting = setting
+		nativeTheme.themeSource = setting
+		applyHeardAppearance()
 	})
+	// The device changed between light and dark while `System` is chosen: repaint the window buttons.
+	nativeTheme.on('updated', () => applyHeardAppearance())
 	// The renderer says how strongly a dialog or the picture viewer dims the page (0 when none does); the
 	// window's own buttons are dimmed with it.
 	handleWindow('setWindowScrim', ({ window }, strength: unknown) => {
@@ -3374,6 +3398,7 @@ function register(): void {
 		ready()
 		return folder
 	})
+	handle('newProjectLocation', () => newProjectsFolder().path)
 	handleWindow('createProject', async ({ id: windowId }, input: unknown) => {
 		const form = readNewProjectInput(input)
 		const chosen = newProjectFolders.take(windowId, form.folders)
@@ -3404,6 +3429,7 @@ function register(): void {
 			// project's engine start behind it; an `updated` connection event says when it is ready.
 			const path = await createNewProject({
 				documents: documentsFolder(),
+				parent: newProjectsFolder().path,
 				name: form.name,
 				deferGit: true,
 			})
