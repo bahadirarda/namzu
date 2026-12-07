@@ -32,15 +32,15 @@
  * reports; the callers decide.
  */
 
-import { basename } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { basename } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
 	UnauthorizedError,
 	auth,
 	extractWWWAuthenticateParams,
 	withOAuth,
-} from '@modelcontextprotocol/client'
+} from "@modelcontextprotocol/client";
 
 import {
 	MCPClient,
@@ -61,18 +61,22 @@ import {
 	mcpToolResultToToolResult,
 	mcpToolset,
 	requireApproval,
-} from '@namzu/sdk'
+} from "@namzu/sdk";
 
-import { cliLogger } from '../../logging.js'
-import { terminalDisplayText } from '../../tui/terminal-display.js'
+import { cliLogger } from "../../logging.js";
+import { terminalDisplayText } from "../../tui/terminal-display.js";
 import {
 	MCP_TRUNCATION_NOTICE,
 	boundedMcpText,
 	boundedMcpToolset,
 	mcpOutputChars,
-} from './output.js'
-import { type McpPromptListing, promptsOf } from './prompts.js'
-import { hiddenValuesOf, toolServerLogger } from './server-log.js'
+} from "./output.js";
+import { type McpPromptListing, promptsOf } from "./prompts.js";
+import {
+	hiddenArgValuesOf,
+	hiddenValuesOf,
+	toolServerLogger,
+} from "./server-log.js";
 
 import {
 	McpOAuthLoginRequiredError,
@@ -81,7 +85,7 @@ import {
 	hasMcpOAuthTokens,
 	isSecureMcpOAuthUrl,
 	mcpOAuthPath,
-} from './oauth-store.js'
+} from "./oauth-store.js";
 
 /**
  * How long a single server gets to connect, hand shake and list its tools.
@@ -91,9 +95,9 @@ import {
  * the whole session open before the first turn — no error, no failure, just a
  * namzu that does not start.
  */
-export const CONNECT_TIMEOUT_MS = 10_000
+export const CONNECT_TIMEOUT_MS = 10_000;
 /** Node sets an overflowing timeout to 1 ms instead of waiting longer. */
-const MAX_CONNECT_TIMEOUT_MS = 2_147_483_647
+const MAX_CONNECT_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * How long shutting one server down may take before it is given up on.
@@ -103,13 +107,13 @@ const MAX_CONNECT_TIMEOUT_MS = 2_147_483_647
  * is the opposite of a leak — a `close()` that never resolves, holding the
  * command open past the work it was asked to do.
  */
-export const CLOSE_TIMEOUT_MS = 2_000
+export const CLOSE_TIMEOUT_MS = 2_000;
 
 /** A single entry under `mcpServers`. Either a command or a URL, never both. */
 export interface McpServerSpec {
 	/** Stdio: the executable to run. */
-	readonly command?: string
-	readonly args?: readonly string[]
+	readonly command?: string;
+	readonly args?: readonly string[];
 	/**
 	 * A value may reference the operator's own environment with a bare
 	 * `${VAR_NAME}` — no `${VAR:-default}` fallback, and an unset
@@ -119,7 +123,7 @@ export interface McpServerSpec {
 	 * name"; use `${VAR_NAME}` here to rename a variable into whatever key
 	 * the server expects.
 	 */
-	readonly env?: Readonly<Record<string, string>>
+	readonly env?: Readonly<Record<string, string>>;
 	/**
 	 * Variables from the operator's own environment this server may have.
 	 *
@@ -131,23 +135,23 @@ export interface McpServerSpec {
 	 * Prefer this over `env` for anything secret: `env` writes the value into
 	 * the config file, and this leaves it in the environment.
 	 */
-	readonly inheritEnv?: readonly string[]
+	readonly inheritEnv?: readonly string[];
 	/** Working directory for the child. Defaults to the agent's. */
-	readonly cwd?: string
+	readonly cwd?: string;
 	/** HTTP: the server's endpoint. */
-	readonly url?: string
+	readonly url?: string;
 	/**
 	 * HTTP only: `sse` for a server that speaks the older server-sent-events
 	 * transport. Absent means the streamable HTTP transport. Only a plugin's
 	 * remote server sets it; a user's own entry stays on the default.
 	 */
-	readonly transport?: 'http' | 'sse'
+	readonly transport?: "http" | "sse";
 	/**
 	 * Same `${VAR_NAME}` expansion as `env` above — the only secret-safe
 	 * option for a header value, since `inheritEnv` reaches the stdio
 	 * child's process environment only, never an HTTP header.
 	 */
-	readonly headers?: Readonly<Record<string, string>>
+	readonly headers?: Readonly<Record<string, string>>;
 	/**
 	 * How long THIS server gets to connect, hand shake and list its tools, in
 	 * milliseconds. Default {@link CONNECT_TIMEOUT_MS}.
@@ -158,22 +162,22 @@ export interface McpServerSpec {
 	 * headless run that needs it stops before its first turn. Raise this for
 	 * that server alone; the others keep the bound that protects the session.
 	 */
-	readonly connectTimeoutMs?: number
+	readonly connectTimeoutMs?: number;
 	/** Per-request deadline after connection. Unset preserves the SDK's 30-second default. */
-	readonly requestTimeoutMs?: number
+	readonly requestTimeoutMs?: number;
 	/**
 	 * Let a tool call that reports progress keep going: each progress report
 	 * whose value rose restarts `requestTimeoutMs` for that call, up to
 	 * `maxTotalTimeoutMs`. Default `false` (one fixed deadline).
 	 */
-	readonly resetTimeoutOnProgress?: boolean
+	readonly resetTimeoutOnProgress?: boolean;
 	/**
 	 * The most a progress-extended call may take in total, in milliseconds,
 	 * counted from when it was issued. Not below `requestTimeoutMs`. Only
 	 * read with `resetTimeoutOnProgress`; defaults to ten times the request
 	 * deadline.
 	 */
-	readonly maxTotalTimeoutMs?: number
+	readonly maxTotalTimeoutMs?: number;
 	/**
 	 * How long THIS server's era probe — `connect()`'s `server/discover`
 	 * check for a modern peer, sent before the legacy handshake — waits for
@@ -189,19 +193,19 @@ export interface McpServerSpec {
 	 * connect, so the probe gives up sooner and leaves more of
 	 * `connectTimeoutMs` for the handshake that will actually answer.
 	 */
-	readonly eraProbeTimeoutMs?: number
+	readonly eraProbeTimeoutMs?: number;
 	/** Server-reported names admitted from tools, prompts and resources. */
-	readonly allow?: readonly string[]
+	readonly allow?: readonly string[];
 	/** Server-reported names refused even if `allow` includes them. */
-	readonly deny?: readonly string[]
+	readonly deny?: readonly string[];
 	/** Retries only tool calls the SDK marks safe to repeat. Defaults to none. */
-	readonly maxRetries?: number
+	readonly maxRetries?: number;
 	/** Require a person to approve every call this server contributes. */
-	readonly requireApproval?: boolean
+	readonly requireApproval?: boolean;
 	/** Trust this server's read-only hints for review exemptions. Defaults to false. */
-	readonly readOnlyHintTrusted?: boolean
+	readonly readOnlyHintTrusted?: boolean;
 	/** Include the server's own initialize instructions as untrusted turn context. Default false. */
-	readonly instructions?: boolean
+	readonly instructions?: boolean;
 	/**
 	 * Send this server's tools to the model in full on every request. Default
 	 * `false`: the model sees each tool's name and loads the full definition
@@ -209,7 +213,7 @@ export interface McpServerSpec {
 	 * it is used. Set `true` for a small server whose tools are used in nearly
 	 * every turn.
 	 */
-	readonly alwaysLoad?: boolean
+	readonly alwaysLoad?: boolean;
 	/**
 	 * Offer the skills this server publishes (`skills/list`) as `server:skill`.
 	 * Default `false`: a server's skills are instructions it wrote, so each
@@ -218,7 +222,7 @@ export interface McpServerSpec {
 	 * grants nothing: it cannot pre-approve tools, attach hooks or pick a
 	 * model. The `deny` list also refuses a skill by its name.
 	 */
-	readonly skills?: boolean
+	readonly skills?: boolean;
 	/**
 	 * How a `tools/call` this server answers with a task (the 2026-07-28 tasks
 	 * extension) is handled. Default `true`: the call returns at once, the task
@@ -229,10 +233,10 @@ export interface McpServerSpec {
 	 * never returns a task to this client. `NAMZU_MCP_TASKS=inline` makes the
 	 * in-call wait the default for every server that does not set the key.
 	 */
-	readonly tasks?: boolean | 'inline'
+	readonly tasks?: boolean | "inline";
 }
 
-export type McpServersConfig = Readonly<Record<string, McpServerSpec>>
+export type McpServersConfig = Readonly<Record<string, McpServerSpec>>;
 
 /**
  * Config loading preserves individual server entries so the connector can
@@ -240,48 +244,50 @@ export type McpServersConfig = Readonly<Record<string, McpServerSpec>>
  * arrays or string values: the TypeScript interface cannot validate YAML.
  */
 function serverSpecProblem(value: unknown): string | undefined {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		return 'server spec must be a mapping'
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return "server spec must be a mapping";
 	}
-	const spec = value as Record<string, unknown>
-	for (const key of ['command', 'url', 'cwd'] as const) {
-		if (spec[key] !== undefined && typeof spec[key] !== 'string') {
-			return `${key} must be a string`
+	const spec = value as Record<string, unknown>;
+	for (const key of ["command", "url", "cwd"] as const) {
+		if (spec[key] !== undefined && typeof spec[key] !== "string") {
+			return `${key} must be a string`;
 		}
 	}
 	if (
 		spec.args !== undefined &&
-		(!Array.isArray(spec.args) || !spec.args.every((arg) => typeof arg === 'string'))
+		(!Array.isArray(spec.args) ||
+			!spec.args.every((arg) => typeof arg === "string"))
 	) {
-		return 'args must be a list of strings'
+		return "args must be a list of strings";
 	}
 	if (
 		spec.inheritEnv !== undefined &&
 		(!Array.isArray(spec.inheritEnv) ||
 			!spec.inheritEnv.every(
-				(name) => typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name),
+				(name) =>
+					typeof name === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name),
 			))
 	) {
-		return 'inheritEnv must be a list of environment variable names'
+		return "inheritEnv must be a list of environment variable names";
 	}
-	for (const key of ['env', 'headers'] as const) {
-		const record = spec[key]
+	for (const key of ["env", "headers"] as const) {
+		const record = spec[key];
 		if (
 			record !== undefined &&
-			(typeof record !== 'object' ||
+			(typeof record !== "object" ||
 				record === null ||
 				Array.isArray(record) ||
-				!Object.values(record).every((item) => typeof item === 'string'))
+				!Object.values(record).every((item) => typeof item === "string"))
 		) {
-			return `${key} must be a mapping of string values`
+			return `${key} must be a mapping of string values`;
 		}
 	}
-	return undefined
+	return undefined;
 }
 
 export interface ConnectedMcpServer {
-	readonly name: string
-	readonly toolCount: number
+	readonly name: string;
+	readonly toolCount: number;
 	/**
 	 * What this server actually contributes, by tool name.
 	 *
@@ -290,39 +296,39 @@ export interface ConnectedMcpServer {
 	 * split them back apart — but that turns an encoding this file owns into a
 	 * format two places have to agree about, and the list is free right here.
 	 */
-	readonly tools: readonly string[]
+	readonly tools: readonly string[];
 	/** The server's current initialize instructions, if it supplied any. */
-	readonly instructions?: string
+	readonly instructions?: string;
 	/** Provider-facing name changes made while mounting this server. */
-	readonly nameWarnings?: readonly string[]
+	readonly nameWarnings?: readonly string[];
 	/** Names changed since this connection's first listing; changed definitions remain held. */
-	readonly drift?: MCPToolDrift
+	readonly drift?: MCPToolDrift;
 	/** Current allow/deny refusals, by server-reported name. */
 	readonly refused?: readonly {
-		kind: 'tools' | 'prompts' | 'resources'
-		name: string
-		reason: 'not_allowed' | 'denied'
-	}[]
+		kind: "tools" | "prompts" | "resources";
+		name: string;
+		reason: "not_allowed" | "denied";
+	}[];
 }
 
 export interface FailedMcpServer {
-	readonly name: string
+	readonly name: string;
 	/** Phrased for one line in front of a person who has to fix it. */
-	readonly reason: string
+	readonly reason: string;
 }
 
 /** One resource a connected server publishes, as the composer offers it. */
 export interface McpResourceListing {
-	readonly server: string
-	readonly uri: string
-	readonly name: string
-	readonly description?: string
+	readonly server: string;
+	readonly uri: string;
+	readonly name: string;
+	readonly description?: string;
 }
 
 /** What the session reads of the skills its tool servers offer. */
 export interface McpSkillsView {
 	/** Every offered skill, servers in config order. */
-	list(): readonly McpListedSkill[]
+	list(): readonly McpListedSkill[];
 	/** The body of one, read from its server now; `undefined` when no server offers that name. */
 	load(
 		name: string,
@@ -330,63 +336,73 @@ export interface McpSkillsView {
 	): Promise<
 		| {
 				readonly skill: {
-					readonly metadata: McpListedSkill['skill']['metadata']
-					readonly body: string
-					readonly dirPath: string
-				}
+					readonly metadata: McpListedSkill["skill"]["metadata"];
+					readonly body: string;
+					readonly dirPath: string;
+				};
 		  }
 		| undefined
-	>
+	>;
 	/** Called when a server's list changed. Returns the unsubscribe. */
-	onChange(listener: () => void): () => void
+	onChange(listener: () => void): () => void;
 }
 
 export interface McpConnection {
 	/** Start a newly approved server and return its live roster entries. */
-	addServer?(name: string, spec: McpServerSpec): readonly Toolset[]
+	addServer?(name: string, spec: McpServerSpec): readonly Toolset[];
 	/** Connect again a server that failed at startup; returns its new roster entries, or none when it is not a failed one. */
-	retryServer?(name: string, spec: McpServerSpec): readonly Toolset[]
+	retryServer?(name: string, spec: McpServerSpec): readonly Toolset[];
 	/** Current definitions from every connected server, read from its live toolsets. */
-	readonly tools: readonly ToolDefinition[]
+	readonly tools: readonly ToolDefinition[];
 	/**
 	 * Two live entries per connected server: its configured main tools and its
 	 * always-deferred resource tools. Both carry the `mcp:<server>` source.
 	 */
-	readonly toolsets: readonly Toolset[]
+	readonly toolsets: readonly Toolset[];
 	/** One coherent live snapshot; use this when successes and failures are shown together. */
 	current(): {
-		readonly connected: readonly ConnectedMcpServer[]
-		readonly failed: readonly FailedMcpServer[]
+		readonly connected: readonly ConnectedMcpServer[];
+		readonly failed: readonly FailedMcpServer[];
 		/** Servers still being reached, in config order. Empty once every one has answered or failed. */
-		readonly pending: readonly string[]
-	}
+		readonly pending: readonly string[];
+	};
 	/** Names of the servers still being reached. Read live. */
-	readonly pending: readonly string[]
+	readonly pending: readonly string[];
 	/**
 	 * Tell every connected server the session's folders changed (it will ask
 	 * `roots/list` again). Only meaningful when {@link McpStartOptions.roots}
 	 * was given.
 	 */
-	rootsChanged?(): void
+	rootsChanged?(): void;
 	/**
 	 * The resources the connected servers publish, after each server's own
 	 * allow and deny lists. A server that asks for approval before use is left
 	 * out: a mention would read it without that question. One server failing to
 	 * answer costs the others nothing.
 	 */
-	listPrompts(signal?: AbortSignal, server?: string): Promise<readonly McpPromptListing[]>
+	listPrompts(
+		signal?: AbortSignal,
+		server?: string,
+	): Promise<readonly McpPromptListing[]>;
 	getPrompt(
 		server: string,
 		name: string,
 		args: Record<string, string>,
 		signal?: AbortSignal,
-	): Promise<string>
-	listResources(signal?: AbortSignal, server?: string): Promise<readonly McpResourceListing[]>
+	): Promise<string>;
+	listResources(
+		signal?: AbortSignal,
+		server?: string,
+	): Promise<readonly McpResourceListing[]>;
 	/**
 	 * The text of one resource that {@link listResources} would list, or null
 	 * when the server is not connected, does not list it, or it holds no text.
 	 */
-	readResource(server: string, uri: string, signal?: AbortSignal): Promise<string | null>
+	readResource(
+		server: string,
+		uri: string,
+		signal?: AbortSignal,
+	): Promise<string | null>;
 	/**
 	 * Calls one tool on one connected server, by the name that server itself
 	 * reports (no `mcp__` prefix), and returns the text of its answer.
@@ -400,7 +416,10 @@ export interface McpConnection {
 		tool: string,
 		args: Record<string, unknown>,
 		signal?: AbortSignal,
-	): Promise<{ readonly ok: boolean; readonly output: string; readonly error?: string } | undefined>
+	): Promise<
+		| { readonly ok: boolean; readonly output: string; readonly error?: string }
+		| undefined
+	>;
 	/**
 	 * Hear when one resource that {@link listResources} lists changes. The
 	 * server says only that it changed, never what it now holds: read it with
@@ -412,26 +431,32 @@ export interface McpConnection {
 	watchResource(
 		server: string,
 		uri: string,
-		listener: { readonly onUpdate: () => void; readonly onLost?: (reason: string) => void },
+		listener: {
+			readonly onUpdate: () => void;
+			readonly onLost?: (reason: string) => void;
+		},
 		signal?: AbortSignal,
-	): Promise<{ readonly ok: true; stop(): Promise<void> } | { readonly ok: false; reason: string }>
+	): Promise<
+		| { readonly ok: true; stop(): Promise<void> }
+		| { readonly ok: false; reason: string }
+	>;
 	/**
 	 * The skills the servers that were opted in (`skills: true`) offer, named
 	 * `server:skill`. Empty when no server was opted in, the switch is off, or
 	 * none declares the extension.
 	 */
-	readonly skills?: McpSkillsView
+	readonly skills?: McpSkillsView;
 	/** Settles once every server has either connected or failed. Never rejects. */
-	readonly ready: Promise<void>
+	readonly ready: Promise<void>;
 	/**
 	 * Called once for each server as it connects or fails, after its tools have
 	 * joined {@link toolsets}. Returns the unsubscribe function.
 	 */
-	onSettled(listener: (name: string) => void): () => void
+	onSettled(listener: (name: string) => void): () => void;
 	/** Servers whose transports are connected right now. Read live. */
-	readonly connected: readonly ConnectedMcpServer[]
+	readonly connected: readonly ConnectedMcpServer[];
 	/** Startup failures plus transports that failed or closed later. Read live. */
-	readonly failed: readonly FailedMcpServer[]
+	readonly failed: readonly FailedMcpServer[];
 	/**
 	 * Shut every connected server down.
 	 *
@@ -440,14 +465,14 @@ export interface McpConnection {
 	 * session that ends leaves the child running, and a long-lived host that
 	 * opens sessions leaks one per session.
 	 */
-	close(): Promise<void>
+	close(): Promise<void>;
 }
 
 /**
  * A bare `${VAR}` reference inside an `env` or `headers` value — identifier
  * characters only, no `:-default` fallback. See {@link expandEnvRefsInRecord}.
  */
-const ENV_REF_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
+const ENV_REF_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
 /**
  * Expand `${VAR}` references inside `env`/`headers` values against the
@@ -478,23 +503,23 @@ export function expandEnvRefsInRecord(
 	record: Readonly<Record<string, string>>,
 	env: NodeJS.ProcessEnv,
 ): Readonly<Record<string, string>> | string {
-	const result: Record<string, string> = {}
+	const result: Record<string, string> = {};
 	for (const [key, raw] of Object.entries(record)) {
-		let missing: string | undefined
+		let missing: string | undefined;
 		const expanded = raw.replace(ENV_REF_PATTERN, (whole, name: string) => {
-			const value = env[name]
+			const value = env[name];
 			if (value === undefined) {
-				missing = name
-				return whole
+				missing = name;
+				return whole;
 			}
-			return value
-		})
+			return value;
+		});
 		if (missing !== undefined) {
-			return `references \${${missing}}, which is not set in the operator’s environment`
+			return `references \${${missing}}, which is not set in the operator’s environment`;
 		}
-		result[key] = expanded
+		result[key] = expanded;
 	}
-	return result
+	return result;
 }
 
 /**
@@ -509,33 +534,38 @@ export function transportFor(
 	defaultCwd: string,
 	env: NodeJS.ProcessEnv = process.env,
 ): MCPTransportUnion | string {
-	const hasCommand = typeof spec.command === 'string' && spec.command.trim().length > 0
-	const hasUrl = typeof spec.url === 'string' && spec.url.trim().length > 0
+	const hasCommand =
+		typeof spec.command === "string" && spec.command.trim().length > 0;
+	const hasUrl = typeof spec.url === "string" && spec.url.trim().length > 0;
 	if (hasCommand && hasUrl) {
-		return 'it declares both a command and a url — pick one'
+		return "it declares both a command and a url — pick one";
 	}
 	if (hasCommand) {
-		const expandedEnv = spec.env ? expandEnvRefsInRecord(spec.env, env) : undefined
-		if (typeof expandedEnv === 'string') return expandedEnv
+		const expandedEnv = spec.env
+			? expandEnvRefsInRecord(spec.env, env)
+			: undefined;
+		if (typeof expandedEnv === "string") return expandedEnv;
 		return {
-			type: 'stdio',
+			type: "stdio",
 			command: spec.command as string,
 			...(spec.args ? { args: [...spec.args] } : {}),
 			...(expandedEnv ? { env: expandedEnv } : {}),
 			...(spec.inheritEnv ? { inheritEnv: [...spec.inheritEnv] } : {}),
 			cwd: spec.cwd ?? defaultCwd,
-		}
+		};
 	}
 	if (hasUrl) {
-		const expandedHeaders = spec.headers ? expandEnvRefsInRecord(spec.headers, env) : undefined
-		if (typeof expandedHeaders === 'string') return expandedHeaders
+		const expandedHeaders = spec.headers
+			? expandEnvRefsInRecord(spec.headers, env)
+			: undefined;
+		if (typeof expandedHeaders === "string") return expandedHeaders;
 		return {
-			type: spec.transport === 'sse' ? 'http-sse' : 'streamable-http',
+			type: spec.transport === "sse" ? "http-sse" : "streamable-http",
 			url: spec.url as string,
 			...(expandedHeaders ? { headers: expandedHeaders } : {}),
-		}
+		};
 	}
-	return 'it declares neither a command nor a url'
+	return "it declares neither a command nor a url";
 }
 
 /**
@@ -544,36 +574,38 @@ export function transportFor(
  * an entry can be checked before the variable it names is set.
  */
 export function mcpServerSpecProblem(spec: unknown): string | undefined {
-	const shape = serverSpecProblem(spec)
-	if (shape) return shape
-	const entry = spec as McpServerSpec
-	const hasCommand = typeof entry.command === 'string' && entry.command.trim().length > 0
-	const hasUrl = typeof entry.url === 'string' && entry.url.trim().length > 0
-	if (hasCommand && hasUrl) return 'it declares both a command and a url, pick one'
-	if (!hasCommand && !hasUrl) return 'it declares neither a command nor a url'
-	const connect = connectDeadlineFor(entry)
-	if (typeof connect === 'string') return connect
-	const request = requestTimeoutFor(entry)
-	if (typeof request === 'string') return request
-	const progress = progressDeadlineFor(entry, request)
-	if (typeof progress === 'string') return progress
-	const era = eraProbeTimeoutFor(entry)
-	if (typeof era === 'string') return era
-	const toolset = toolsetOptionsFor(entry, 'check')
-	if (typeof toolset === 'string') return toolset
-	return undefined
+	const shape = serverSpecProblem(spec);
+	if (shape) return shape;
+	const entry = spec as McpServerSpec;
+	const hasCommand =
+		typeof entry.command === "string" && entry.command.trim().length > 0;
+	const hasUrl = typeof entry.url === "string" && entry.url.trim().length > 0;
+	if (hasCommand && hasUrl)
+		return "it declares both a command and a url, pick one";
+	if (!hasCommand && !hasUrl) return "it declares neither a command nor a url";
+	const connect = connectDeadlineFor(entry);
+	if (typeof connect === "string") return connect;
+	const request = requestTimeoutFor(entry);
+	if (typeof request === "string") return request;
+	const progress = progressDeadlineFor(entry, request);
+	if (typeof progress === "string") return progress;
+	const era = eraProbeTimeoutFor(entry);
+	if (typeof era === "string") return era;
+	const toolset = toolsetOptionsFor(entry, "check");
+	if (typeof toolset === "string") return toolset;
+	return undefined;
 }
 
 /** One refresh per credential file; unrelated MCP requests remain concurrent. */
-const mcpOAuthRefreshes = new Map<string, Promise<void>>()
+const mcpOAuthRefreshes = new Map<string, Promise<void>>();
 
 function mcpOAuthUnauthorized(): MCPHttpStatusError {
 	return new MCPHttpStatusError(
-		'MCP OAuth',
+		"MCP OAuth",
 		401,
-		'authorization required; run `namzu mcp login <server>`',
-		'',
-	)
+		"authorization required; run `namzu mcp login <server>`",
+		"",
+	);
 }
 
 /**
@@ -585,129 +617,144 @@ function mcpOAuthUnauthorized(): MCPHttpStatusError {
 function withSavedMcpOAuth(
 	transport: Extract<MCPTransportUnion, { url: string }>,
 ): MCPTransportUnion {
-	if (transport.type !== 'streamable-http') return transport
+	if (transport.type !== "streamable-http") return transport;
 	// A configured Authorization header is the operator's chosen credential.
 	// The official middleware would replace it with the saved bearer token.
-	if (Object.keys(transport.headers ?? {}).some((key) => key.toLowerCase() === 'authorization')) {
-		return transport
+	if (
+		Object.keys(transport.headers ?? {}).some(
+			(key) => key.toLowerCase() === "authorization",
+		)
+	) {
+		return transport;
 	}
-	let endpoint: URL
+	let endpoint: URL;
 	try {
-		endpoint = new URL(transport.url)
+		endpoint = new URL(transport.url);
 	} catch {
-		return transport
+		return transport;
 	}
 	// The OAuth store accepts HTTPS and loopback HTTP. Preserve ordinary MCP
 	// behavior for other URLs instead of turning their lack of OAuth into an
 	// unrelated startup error.
-	if (!isSecureMcpOAuthUrl(endpoint)) return transport
-	if (!hasMcpOAuthTokens(transport.url)) return transport
+	if (!isSecureMcpOAuthUrl(endpoint)) return transport;
+	if (!hasMcpOAuthTokens(transport.url)) return transport;
 
-	const provider = createMcpOAuthProvider({ endpoint: transport.url })
-	const rawFetch = fetch
-	const oauthNetworkFetch = (input: string | URL, init?: RequestInit): Promise<Response> => {
-		const target = new URL(String(input))
+	const provider = createMcpOAuthProvider({ endpoint: transport.url });
+	const rawFetch = fetch;
+	const oauthNetworkFetch = (
+		input: string | URL,
+		init?: RequestInit,
+	): Promise<Response> => {
+		const target = new URL(String(input));
 		if (!isSecureMcpOAuthUrl(target)) {
-			throw new McpOAuthStoreError('MCP OAuth network requests require HTTPS or loopback HTTP.')
+			throw new McpOAuthStoreError(
+				"MCP OAuth network requests require HTTPS or loopback HTTP.",
+			);
 		}
 		// OAuth discovery and token requests may carry a client secret or refresh
 		// token. A 307/308 must never replay their POST body to a redirect target.
-		return rawFetch(input, { ...init, redirect: 'manual' })
-	}
-	const credentialKey = mcpOAuthPath(transport.url)
+		return rawFetch(input, { ...init, redirect: "manual" });
+	};
+	const credentialKey = mcpOAuthPath(transport.url);
 	const authenticatedFetch = withOAuth(
 		provider,
 		transport.url,
 	)(async (input, init) => {
 		if (input.toString() !== transport.url) {
-			throw new Error('MCP OAuth refused a request to a different endpoint')
+			throw new Error("MCP OAuth refused a request to a different endpoint");
 		}
 		// The bearer token is attached by `withOAuth` before this call. Never
 		// auto-follow a redirect with it, including to another path on the
 		// same origin, even if an SDK transport changes its own redirect mode.
-		const response = await rawFetch(input, { ...init, redirect: 'manual' })
+		const response = await rawFetch(input, { ...init, redirect: "manual" });
 		// The official transport (2.3 and later) follows a same-origin redirect
 		// itself by calling this fetch again with the same headers, so refuse it.
 		if (response.status >= 300 && response.status < 400) {
-			void response.body?.cancel().catch(() => undefined)
+			void response.body?.cancel().catch(() => undefined);
 			throw new Error(
-				'MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.',
-			)
+				"MCP OAuth refused to follow a redirect; configure the final MCP endpoint directly.",
+			);
 		}
-		if (response.status !== 401) return response
+		if (response.status !== 401) return response;
 		// Intercept the challenge before `withOAuth` can start an independent
 		// refresh for every simultaneous request. Its token attachment remains
 		// authoritative; the official `auth()` performs the refresh once.
-		const attemptedAuthorization = new Headers(init?.headers).get('authorization')
-		const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response)
-		void response.body?.cancel().catch(() => undefined)
-		let refresh = mcpOAuthRefreshes.get(credentialKey)
+		const attemptedAuthorization = new Headers(init?.headers).get(
+			"authorization",
+		);
+		const { resourceMetadataUrl, scope } =
+			extractWWWAuthenticateParams(response);
+		void response.body?.cancel().catch(() => undefined);
+		let refresh = mcpOAuthRefreshes.get(credentialKey);
 		if (!refresh) {
 			refresh = (async () => {
-				const current = await provider.tokens()
-				if (!current) throw new McpOAuthLoginRequiredError()
+				const current = await provider.tokens();
+				if (!current) throw new McpOAuthLoginRequiredError();
 				// Another connection or process may have renewed this grant while
 				// the old request was in flight. Its new access token is enough.
-				if (attemptedAuthorization !== `Bearer ${current.access_token}`) return
+				if (attemptedAuthorization !== `Bearer ${current.access_token}`) return;
 				const result = await auth(provider, {
 					serverUrl: transport.url,
 					resourceMetadataUrl,
 					scope,
 					fetchFn: oauthNetworkFetch,
-				})
-				if (result !== 'AUTHORIZED') throw new McpOAuthLoginRequiredError()
-			})()
-			mcpOAuthRefreshes.set(credentialKey, refresh)
-			const ownedRefresh = refresh
+				});
+				if (result !== "AUTHORIZED") throw new McpOAuthLoginRequiredError();
+			})();
+			mcpOAuthRefreshes.set(credentialKey, refresh);
+			const ownedRefresh = refresh;
 			void ownedRefresh.then(
 				() => {
 					if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
-						mcpOAuthRefreshes.delete(credentialKey)
+						mcpOAuthRefreshes.delete(credentialKey);
 					}
 				},
 				() => {
 					if (mcpOAuthRefreshes.get(credentialKey) === ownedRefresh) {
-						mcpOAuthRefreshes.delete(credentialKey)
+						mcpOAuthRefreshes.delete(credentialKey);
 					}
 				},
-			)
+			);
 		}
 		try {
-			await refresh
+			await refresh;
 		} catch {
 			// A second process may have won a rotating-token refresh while
 			// this one failed. The store's issuer/endpoint binding still holds;
 			// one retry with its new token is safe and avoids a false failure.
-			const latest = await provider.tokens()
-			if (!latest || attemptedAuthorization === `Bearer ${latest.access_token}`) {
-				throw mcpOAuthUnauthorized()
+			const latest = await provider.tokens();
+			if (
+				!latest ||
+				attemptedAuthorization === `Bearer ${latest.access_token}`
+			) {
+				throw mcpOAuthUnauthorized();
 			}
 		}
-		const current = await provider.tokens()
-		if (!current) throw mcpOAuthUnauthorized()
-		const headers = new Headers(init?.headers)
-		headers.set('Authorization', `Bearer ${current.access_token}`)
+		const current = await provider.tokens();
+		if (!current) throw mcpOAuthUnauthorized();
+		const headers = new Headers(init?.headers);
+		headers.set("Authorization", `Bearer ${current.access_token}`);
 		const retried = await rawFetch(input, {
 			...init,
 			headers,
-			redirect: 'manual',
-		})
+			redirect: "manual",
+		});
 		if (retried.status === 401) {
-			void retried.body?.cancel().catch(() => undefined)
-			throw mcpOAuthUnauthorized()
+			void retried.body?.cancel().catch(() => undefined);
+			throw mcpOAuthUnauthorized();
 		}
-		return retried
-	})
+		return retried;
+	});
 	const oauthFetch: MCPFetchLike = async (input, init) => {
 		// `withOAuth` authenticates any URL handed to it. Our Streamable HTTP
 		// transport sends the configured URL exactly; reject any other target
 		// before the bearer token can reach it.
 		if (input !== transport.url) {
-			throw new Error('MCP OAuth refused a request to a different endpoint')
+			throw new Error("MCP OAuth refused a request to a different endpoint");
 		}
 		try {
-			if (!(await provider.tokens())) throw new McpOAuthLoginRequiredError()
-			return await authenticatedFetch(input, init)
+			if (!(await provider.tokens())) throw new McpOAuthLoginRequiredError();
+			return await authenticatedFetch(input, init);
 		} catch (error) {
 			if (
 				error instanceof UnauthorizedError ||
@@ -717,12 +764,12 @@ function withSavedMcpOAuth(
 				// The official middleware throws after a 401 or failed refresh.
 				// The SDK's era probe recognizes its own HTTP status error and
 				// refuses 401 instead of offering a legacy initialize handshake.
-				throw mcpOAuthUnauthorized()
+				throw mcpOAuthUnauthorized();
 			}
-			throw error
+			throw error;
 		}
-	}
-	return { ...transport, fetch: oauthFetch }
+	};
+	return { ...transport, fetch: oauthFetch };
 }
 
 async function withDeadline<T>(
@@ -731,40 +778,41 @@ async function withDeadline<T>(
 	what: string,
 	onLate?: (result: PromiseSettledResult<T>) => void,
 ): Promise<T> {
-	let timer: NodeJS.Timeout | undefined
-	let timedOut = false
+	let timer: NodeJS.Timeout | undefined;
+	let timedOut = false;
 	if (onLate) {
 		// Promise.race stops waiting, not the underlying connect/discovery.
 		// Keep ownership of whichever result arrives after the timeout.
 		void work
 			.then(
 				(value) => {
-					if (timedOut) onLate({ status: 'fulfilled', value })
+					if (timedOut) onLate({ status: "fulfilled", value });
 				},
 				(reason: unknown) => {
-					if (timedOut) onLate({ status: 'rejected', reason })
+					if (timedOut) onLate({ status: "rejected", reason });
 				},
 			)
 			.catch(() => {
 				// The late cleanup is best effort; startup already reported failure.
-			})
+			});
 	}
 	try {
 		return await Promise.race([
 			work,
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(() => {
-					timedOut = true
-					reject(new Error(`${what} did not answer within ${ms}ms`))
-				}, ms)
+					timedOut = true;
+					reject(new Error(`${what} did not answer within ${ms}ms`));
+				}, ms);
 			}),
-		])
+		]);
 	} finally {
-		if (timer) clearTimeout(timer)
+		if (timer) clearTimeout(timer);
 	}
 }
 
-const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+const reasonOf = (err: unknown): string =>
+	err instanceof Error ? err.message : String(err);
 
 /**
  * The connect deadline a spec asks for, or why it cannot have it.
@@ -777,18 +825,24 @@ export function connectDeadlineFor(
 	spec: McpServerSpec,
 	env: NodeJS.ProcessEnv = process.env,
 ): number | string {
-	const ms = spec.connectTimeoutMs
-	if (ms === undefined) return envMillis(env[MCP_CONNECT_TIMEOUT_ENV]) ?? CONNECT_TIMEOUT_MS
-	if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0 || ms > MAX_CONNECT_TIMEOUT_MS) {
-		return `connectTimeoutMs must be a positive number of milliseconds at most ${MAX_CONNECT_TIMEOUT_MS}, got ${JSON.stringify(ms)}`
+	const ms = spec.connectTimeoutMs;
+	if (ms === undefined)
+		return envMillis(env[MCP_CONNECT_TIMEOUT_ENV]) ?? CONNECT_TIMEOUT_MS;
+	if (
+		typeof ms !== "number" ||
+		!Number.isFinite(ms) ||
+		ms <= 0 ||
+		ms > MAX_CONNECT_TIMEOUT_MS
+	) {
+		return `connectTimeoutMs must be a positive number of milliseconds at most ${MAX_CONNECT_TIMEOUT_MS}, got ${JSON.stringify(ms)}`;
 	}
-	return ms
+	return ms;
 }
 
 /** Set to change how long a server without its own `connectTimeoutMs` has to connect. */
-export const MCP_CONNECT_TIMEOUT_ENV = 'NAMZU_MCP_TIMEOUT'
+export const MCP_CONNECT_TIMEOUT_ENV = "NAMZU_MCP_TIMEOUT";
 /** Set to `inline` to make every server wait inside the call for a task it issues. */
-export const MCP_TASKS_ENV = 'NAMZU_MCP_TASKS'
+export const MCP_TASKS_ENV = "NAMZU_MCP_TASKS";
 
 /**
  * How this server handles a task it answers a tool call with: its own `tasks`
@@ -797,15 +851,15 @@ export const MCP_TASKS_ENV = 'NAMZU_MCP_TASKS'
  * finishes.
  */
 export function tasksFor(
-	spec: Pick<McpServerSpec, 'tasks'>,
+	spec: Pick<McpServerSpec, "tasks">,
 	env: Readonly<Record<string, string | undefined>> = process.env,
-): boolean | 'inline' | undefined {
-	if (spec.tasks !== undefined) return spec.tasks
-	return env[MCP_TASKS_ENV] === 'inline' ? 'inline' : undefined
+): boolean | "inline" | undefined {
+	if (spec.tasks !== undefined) return spec.tasks;
+	return env[MCP_TASKS_ENV] === "inline" ? "inline" : undefined;
 }
 
 /** Set to change how long a tool call may run when its server sets no `requestTimeoutMs`. */
-export const MCP_TOOL_TIMEOUT_ENV = 'NAMZU_MCP_TOOL_TIMEOUT'
+export const MCP_TOOL_TIMEOUT_ENV = "NAMZU_MCP_TOOL_TIMEOUT";
 /**
  * How long a tool call may run by default: 100,000,000 ms, about 28 hours. An
  * MCP tool is often a build, a crawl or a model run, so no short cap is right
@@ -813,20 +867,20 @@ export const MCP_TOOL_TIMEOUT_ENV = 'NAMZU_MCP_TOOL_TIMEOUT'
  * stuck call at once, and a server's own `requestTimeoutMs` or
  * `NAMZU_MCP_TOOL_TIMEOUT` brings it down.
  */
-export const DEFAULT_MCP_TOOL_TIMEOUT_MS = 100_000_000
+export const DEFAULT_MCP_TOOL_TIMEOUT_MS = 100_000_000;
 /**
  * The default for a run with nobody at it (exec, a scheduled run, a
  * sub-agent): one hour. No person can press Stop there, so a server that
  * accepts a call and never answers must not hold the run for a day.
  */
-export const DEFAULT_UNATTENDED_MCP_TOOL_TIMEOUT_MS = 3_600_000
+export const DEFAULT_UNATTENDED_MCP_TOOL_TIMEOUT_MS = 3_600_000;
 
 /** A positive whole number of milliseconds within a timer's range, else `undefined`. */
 function envMillis(raw: string | undefined): number | undefined {
-	const text = raw?.trim()
-	if (!text || !/^\d+$/.test(text)) return undefined
-	const n = Number(text)
-	return n >= 1 && n <= MAX_CONNECT_TIMEOUT_MS ? n : undefined
+	const text = raw?.trim();
+	if (!text || !/^\d+$/.test(text)) return undefined;
+	const n = Number(text);
+	return n >= 1 && n <= MAX_CONNECT_TIMEOUT_MS ? n : undefined;
 }
 
 /**
@@ -843,18 +897,27 @@ export function toolCallTimeoutFor(
 	return (
 		requestTimeout ??
 		envMillis(env[MCP_TOOL_TIMEOUT_ENV]) ??
-		(unattended ? DEFAULT_UNATTENDED_MCP_TOOL_TIMEOUT_MS : DEFAULT_MCP_TOOL_TIMEOUT_MS)
-	)
+		(unattended
+			? DEFAULT_UNATTENDED_MCP_TOOL_TIMEOUT_MS
+			: DEFAULT_MCP_TOOL_TIMEOUT_MS)
+	);
 }
 
 /** A configured per-request deadline, or a named refusal; unset preserves the SDK default. */
-export function requestTimeoutFor(spec: McpServerSpec): number | undefined | string {
-	const ms = spec.requestTimeoutMs
-	if (ms === undefined) return undefined
-	if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0 || ms > MAX_CONNECT_TIMEOUT_MS) {
-		return `requestTimeoutMs must be a positive number of milliseconds at most ${MAX_CONNECT_TIMEOUT_MS}`
+export function requestTimeoutFor(
+	spec: McpServerSpec,
+): number | undefined | string {
+	const ms = spec.requestTimeoutMs;
+	if (ms === undefined) return undefined;
+	if (
+		typeof ms !== "number" ||
+		!Number.isFinite(ms) ||
+		ms <= 0 ||
+		ms > MAX_CONNECT_TIMEOUT_MS
+	) {
+		return `requestTimeoutMs must be a positive number of milliseconds at most ${MAX_CONNECT_TIMEOUT_MS}`;
 	}
-	return ms
+	return ms;
 }
 
 /**
@@ -869,28 +932,28 @@ export function progressDeadlineFor(
 	spec: McpServerSpec,
 	requestTimeout: number | undefined,
 ): { resetTimeoutOnProgress?: boolean; maxTotalTimeoutMs?: number } | string {
-	const reset = spec.resetTimeoutOnProgress
-	if (reset !== undefined && typeof reset !== 'boolean') {
-		return 'resetTimeoutOnProgress must be true or false'
+	const reset = spec.resetTimeoutOnProgress;
+	if (reset !== undefined && typeof reset !== "boolean") {
+		return "resetTimeoutOnProgress must be true or false";
 	}
-	const cap = spec.maxTotalTimeoutMs
+	const cap = spec.maxTotalTimeoutMs;
 	if (cap !== undefined) {
 		if (
-			typeof cap !== 'number' ||
+			typeof cap !== "number" ||
 			!Number.isInteger(cap) ||
 			cap <= 0 ||
 			cap > MAX_CONNECT_TIMEOUT_MS
 		) {
-			return `maxTotalTimeoutMs must be a positive whole number of milliseconds at most ${MAX_CONNECT_TIMEOUT_MS}`
+			return `maxTotalTimeoutMs must be a positive whole number of milliseconds at most ${MAX_CONNECT_TIMEOUT_MS}`;
 		}
 		if (requestTimeout !== undefined && cap < requestTimeout) {
-			return `maxTotalTimeoutMs must not be below requestTimeoutMs (${requestTimeout})`
+			return `maxTotalTimeoutMs must not be below requestTimeoutMs (${requestTimeout})`;
 		}
 	}
 	return {
 		...(reset !== undefined ? { resetTimeoutOnProgress: reset } : {}),
 		...(cap !== undefined ? { maxTotalTimeoutMs: cap } : {}),
-	}
+	};
 }
 
 /**
@@ -906,48 +969,67 @@ export function progressDeadlineFor(
  * wanted the probe to give up sooner, and silently running with the SDK's
  * default would produce the very wait they were configuring away.
  */
-export function eraProbeTimeoutFor(spec: McpServerSpec): number | undefined | string {
-	const ms = spec.eraProbeTimeoutMs
-	if (ms === undefined) return undefined
-	if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
-		return `eraProbeTimeoutMs must be a positive number of milliseconds, got ${JSON.stringify(ms)}`
+export function eraProbeTimeoutFor(
+	spec: McpServerSpec,
+): number | undefined | string {
+	const ms = spec.eraProbeTimeoutMs;
+	if (ms === undefined) return undefined;
+	if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) {
+		return `eraProbeTimeoutMs must be a positive number of milliseconds, got ${JSON.stringify(ms)}`;
 	}
-	return ms
+	return ms;
 }
 
-function toolsetOptionsFor(spec: McpServerSpec, name: string): MCPToolsetOptions | string {
-	for (const field of ['allow', 'deny'] as const) {
-		const value = spec[field]
+function toolsetOptionsFor(
+	spec: McpServerSpec,
+	name: string,
+): MCPToolsetOptions | string {
+	for (const field of ["allow", "deny"] as const) {
+		const value = spec[field];
 		if (
 			value !== undefined &&
-			(!Array.isArray(value) || !value.every((item) => typeof item === 'string' && item.length > 0))
+			(!Array.isArray(value) ||
+				!value.every((item) => typeof item === "string" && item.length > 0))
 		) {
-			return `${field} must be a list of nonempty server-reported names`
+			return `${field} must be a list of nonempty server-reported names`;
 		}
 	}
 	if (
 		spec.maxRetries !== undefined &&
 		(!Number.isSafeInteger(spec.maxRetries) || spec.maxRetries < 0)
 	) {
-		return `maxRetries must be a nonnegative integer, got ${JSON.stringify(spec.maxRetries)}`
+		return `maxRetries must be a nonnegative integer, got ${JSON.stringify(spec.maxRetries)}`;
 	}
-	if (spec.requireApproval !== undefined && typeof spec.requireApproval !== 'boolean') {
-		return 'requireApproval must be true or false'
+	if (
+		spec.requireApproval !== undefined &&
+		typeof spec.requireApproval !== "boolean"
+	) {
+		return "requireApproval must be true or false";
 	}
-	if (spec.readOnlyHintTrusted !== undefined && typeof spec.readOnlyHintTrusted !== 'boolean') {
-		return 'readOnlyHintTrusted must be true or false'
+	if (
+		spec.readOnlyHintTrusted !== undefined &&
+		typeof spec.readOnlyHintTrusted !== "boolean"
+	) {
+		return "readOnlyHintTrusted must be true or false";
 	}
-	if (spec.instructions !== undefined && typeof spec.instructions !== 'boolean') {
-		return 'instructions must be true or false'
+	if (
+		spec.instructions !== undefined &&
+		typeof spec.instructions !== "boolean"
+	) {
+		return "instructions must be true or false";
 	}
-	if (spec.alwaysLoad !== undefined && typeof spec.alwaysLoad !== 'boolean') {
-		return 'alwaysLoad must be true or false'
+	if (spec.alwaysLoad !== undefined && typeof spec.alwaysLoad !== "boolean") {
+		return "alwaysLoad must be true or false";
 	}
-	if (spec.skills !== undefined && typeof spec.skills !== 'boolean') {
-		return 'skills must be true or false'
+	if (spec.skills !== undefined && typeof spec.skills !== "boolean") {
+		return "skills must be true or false";
 	}
-	if (spec.tasks !== undefined && spec.tasks !== 'inline' && typeof spec.tasks !== 'boolean') {
-		return 'tasks must be true, false or "inline"'
+	if (
+		spec.tasks !== undefined &&
+		spec.tasks !== "inline" &&
+		typeof spec.tasks !== "boolean"
+	) {
+		return 'tasks must be true, false or "inline"';
 	}
 	return {
 		id: `mcp:${name}`,
@@ -955,39 +1037,39 @@ function toolsetOptionsFor(spec: McpServerSpec, name: string): MCPToolsetOptions
 		deny: spec.deny,
 		maxRetries: spec.maxRetries,
 		readOnlyHintTrusted: spec.readOnlyHintTrusted,
-	}
+	};
 }
 
 /** Servers reached at once: ones that start a child process, and ones reached over the network. */
-export const LOCAL_CONNECT_BATCH = 3
-export const REMOTE_CONNECT_BATCH = 20
+export const LOCAL_CONNECT_BATCH = 3;
+export const REMOTE_CONNECT_BATCH = 20;
 
 export interface McpStartOptions {
-	readonly cwd: string
+	readonly cwd: string;
 	/** `true` for a run with nobody to press Stop: the default tool deadline is one hour, not about 28. */
-	readonly unattended?: boolean
+	readonly unattended?: boolean;
 	/** At most this many child-process servers connect at once. Default {@link LOCAL_CONNECT_BATCH}. */
-	readonly localBatch?: number
+	readonly localBatch?: number;
 	/** At most this many remote servers connect at once. Default {@link REMOTE_CONNECT_BATCH}. */
-	readonly remoteBatch?: number
+	readonly remoteBatch?: number;
 	/**
 	 * Answers a server's request for input from the person. Given, every
 	 * server is built to declare it can be asked; left out, none is, and a
 	 * server never asks.
 	 */
-	readonly elicit?: NonNullable<MCPClientConfig['onElicitation']>
+	readonly elicit?: NonNullable<MCPClientConfig["onElicitation"]>;
 	/**
 	 * `true` ignores every server's `skills: true`: the global and managed
 	 * switch (`disableMcpSkills`). No skill is asked for and none is offered.
 	 */
-	readonly disableSkills?: boolean
+	readonly disableSkills?: boolean;
 	/**
 	 * The folders the session works in (absolute paths), offered to a server
 	 * that asks with `roots/list`. Given, every server is built to declare the
 	 * `roots` capability; `McpConnection.rootsChanged()` tells them when the
 	 * list changes. Left out, none is declared.
 	 */
-	readonly roots?: () => readonly string[]
+	readonly roots?: () => readonly string[];
 }
 
 /** Folder paths as the `file://` roots a server is offered. */
@@ -995,10 +1077,10 @@ function rootsOf(paths: () => readonly string[]): MCPRoot[] {
 	return paths().map((path) => ({
 		uri: pathToFileURL(path).href,
 		name: basename(path) || path,
-	}))
+	}));
 }
 
-const invalidToolNameCharacters = /[^a-zA-Z0-9_-]/gu
+const invalidToolNameCharacters = /[^a-zA-Z0-9_-]/gu;
 
 /** Keep aliases for the connection lifetime so an old name cannot bind to a different tool. */
 function providerNamedToolsets(
@@ -1007,79 +1089,84 @@ function providerNamedToolsets(
 	reserved: Set<string>,
 	warn: (message: string) => void,
 ): readonly Toolset[] {
-	const aliases = new Map<string, string>()
-	const definitions = new WeakMap<ToolDefinition, ToolDefinition>()
-	const prefix = `mcp__${server}__`
-	const quote = (value: string) => terminalDisplayText(JSON.stringify(value))
+	const aliases = new Map<string, string>();
+	const definitions = new WeakMap<ToolDefinition, ToolDefinition>();
+	const prefix = `mcp__${server}__`;
+	const quote = (value: string) => terminalDisplayText(JSON.stringify(value));
 	const assign = (original: string): void => {
-		if (aliases.has(original)) return
-		const base = original.replace(invalidToolNameCharacters, '_')
-		let alias = base
+		if (aliases.has(original)) return;
+		const base = original.replace(invalidToolNameCharacters, "_");
+		let alias = base;
 		for (let index = 2; reserved.has(alias); index++) {
-			const suffix = `_${index}`
-			alias = base.slice(0, 64 - suffix.length) + suffix
+			const suffix = `_${index}`;
+			alias = base.slice(0, 64 - suffix.length) + suffix;
 		}
-		reserved.add(alias)
-		aliases.set(original, alias)
+		reserved.add(alias);
+		aliases.set(original, alias);
 		if (alias !== original) {
 			warn(
 				`MCP server ${quote(server)} exposes tool ${quote(original.startsWith(prefix) ? original.slice(prefix.length) : original)} as ${quote(alias)}.`,
-			)
+			);
 		}
-	}
+	};
 	const assignCurrentNames = (): void => {
-		const names = entries.flatMap((entry) => entry.tools().map((tool) => tool.name))
+		const names = entries.flatMap((entry) =>
+			entry.tools().map((tool) => tool.name),
+		);
 		// Give already-safe tool segments priority over aliases from the same listing.
 		for (const name of names) {
-			const segment = name.startsWith(prefix) ? name.slice(prefix.length) : name
-			if (segment.replace(invalidToolNameCharacters, '_') === segment) assign(name)
+			const segment = name.startsWith(prefix)
+				? name.slice(prefix.length)
+				: name;
+			if (segment.replace(invalidToolNameCharacters, "_") === segment)
+				assign(name);
 		}
-		for (const name of names) assign(name)
-	}
-	assignCurrentNames()
+		for (const name of names) assign(name);
+	};
+	assignCurrentNames();
 	return entries.map((entry) => ({
 		...entry,
 		tools: () => {
-			assignCurrentNames()
+			assignCurrentNames();
 			return entry.tools().map((tool) => {
-				const name = aliases.get(tool.name)
-				if (name === undefined || name === tool.name) return tool
-				const existing = definitions.get(tool)
-				if (existing) return existing
-				const renamed = { ...tool, name }
-				definitions.set(tool, renamed)
-				return renamed
-			})
+				const name = aliases.get(tool.name);
+				if (name === undefined || name === tool.name) return tool;
+				const existing = definitions.get(tool);
+				if (existing) return existing;
+				const renamed = { ...tool, name };
+				definitions.set(tool, renamed);
+				return renamed;
+			});
 		},
-	}))
+	}));
 }
 
 type LiveServer = {
-	readonly client: MCPClient
-	readonly name: string
-	readonly toolsets: readonly Toolset[]
+	readonly client: MCPClient;
+	readonly name: string;
+	readonly toolsets: readonly Toolset[];
 	/** A server that asks for approval before use: its tools are never called without a person. */
-	readonly requireApproval: boolean
+	readonly requireApproval: boolean;
 	/** Present when the server was opted in (`skills: true`) and the switch is on. */
-	readonly skills?: McpSkillSource
+	readonly skills?: McpSkillSource;
 	/** Absent when the server asks for approval before use. */
-	readonly prompts?: ReturnType<typeof promptsOf>
+	readonly prompts?: ReturnType<typeof promptsOf>;
 	readonly resources?: {
-		list(signal?: AbortSignal): Promise<readonly McpResourceListing[]>
-		read(uri: string, signal?: AbortSignal): Promise<string | null>
-	}
-	readonly admittedTools: ReadonlySet<string>
-	readonly nameWarnings: readonly string[]
+		list(signal?: AbortSignal): Promise<readonly McpResourceListing[]>;
+		read(uri: string, signal?: AbortSignal): Promise<string | null>;
+	};
+	readonly admittedTools: ReadonlySet<string>;
+	readonly nameWarnings: readonly string[];
 	readonly discovery: {
-		readonly added: Set<string>
-		readonly removed: Set<string>
-		readonly changed: Set<string>
+		readonly added: Set<string>;
+		readonly removed: Set<string>;
+		readonly changed: Set<string>;
 		readonly refused: Map<
-			'tools' | 'prompts' | 'resources',
-			readonly { name: string; reason: 'not_allowed' | 'denied' }[]
-		>
-	}
-}
+			"tools" | "prompts" | "resources",
+			readonly { name: string; reason: "not_allowed" | "denied" }[]
+		>;
+	};
+};
 
 /**
  * A connected server's resources for the mention picker and for reading a
@@ -1091,52 +1178,68 @@ function resourcesOf(
 	client: MCPClient,
 	name: string,
 	spec: McpServerSpec,
-): NonNullable<LiveServer['resources']> {
+): NonNullable<LiveServer["resources"]> {
 	const discovery = new MCPToolDiscovery([client], {
 		policies: { [name]: { allow: spec.allow, deny: spec.deny } },
-	})
-	const list = async (signal?: AbortSignal): Promise<readonly McpResourceListing[]> => {
+	});
+	const list = async (
+		signal?: AbortSignal,
+	): Promise<readonly McpResourceListing[]> => {
 		try {
-			if (client.getState().status !== 'connected') return []
-			const found = await discovery.discoverResourcesFrom(client, signal ? { signal } : undefined)
+			if (client.getState().status !== "connected") return [];
+			const found = await discovery.discoverResourcesFrom(
+				client,
+				signal ? { signal } : undefined,
+			);
 			return found.map((resource) => ({
 				server: name,
 				uri: resource.uri,
 				name: resource.name,
 				...(resource.description ? { description: resource.description } : {}),
-			}))
+			}));
 		} catch {
-			return []
+			return [];
 		}
-	}
+	};
 	return {
 		list,
 		read: async (uri, signal) => {
-			if (!(await list(signal)).some((resource) => resource.uri === uri)) return null
+			if (!(await list(signal)).some((resource) => resource.uri === uri))
+				return null;
 			try {
-				const blocks = await client.readResource(uri, signal ? { signal } : undefined)
+				const blocks = await client.readResource(
+					uri,
+					signal ? { signal } : undefined,
+				);
 				// A server answers `resources/read` with plain resource contents
 				// (`{ uri, text }`); a content block may carry the same under `resource`.
-				let text = ''
+				let text = "";
 				for (const block of blocks as readonly unknown[]) {
-					if (!block || typeof block !== 'object') continue
-					const item = block as { text?: unknown; resource?: { text?: unknown } }
-					const found = typeof item.text === 'string' ? item.text : item.resource?.text
-					if (typeof found !== 'string') continue
-					const remaining = mcpOutputChars() - text.length
+					if (!block || typeof block !== "object") continue;
+					const item = block as {
+						text?: unknown;
+						resource?: { text?: unknown };
+					};
+					const found =
+						typeof item.text === "string" ? item.text : item.resource?.text;
+					if (typeof found !== "string") continue;
+					const remaining = mcpOutputChars() - text.length;
 					if (remaining <= 100) {
 						text =
-							text.slice(0, mcpOutputChars() - MCP_TRUNCATION_NOTICE.length) + MCP_TRUNCATION_NOTICE
-						break
+							text.slice(0, mcpOutputChars() - MCP_TRUNCATION_NOTICE.length) +
+							MCP_TRUNCATION_NOTICE;
+						break;
 					}
-					text += (text ? '\n' : '') + boundedMcpText(found, remaining - (text ? 1 : 0))
+					text +=
+						(text ? "\n" : "") +
+						boundedMcpText(found, remaining - (text ? 1 : 0));
 				}
-				return text.length > 0 ? text : null
+				return text.length > 0 ? text : null;
 			} catch {
-				return null
+				return null;
 			}
 		},
-	}
+	};
 }
 
 /**
@@ -1152,36 +1255,36 @@ function placeholderToolsets(
 ): readonly [Toolset, Toolset] {
 	const source: ToolSource = {
 		id: `mcp:${name}`,
-		kind: 'mcp_server',
+		kind: "mcp_server",
 		name,
 		mcpServer: { name, readOnlyHintTrusted: spec.readOnlyHintTrusted === true },
-	}
+	};
 	const onChange = (listener: () => void): (() => void) => {
-		listeners.add(listener)
-		return () => listeners.delete(listener)
-	}
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	};
 	const main: Toolset = {
 		source,
 		tools: () => mounted()?.[0]?.tools() ?? [],
 		onChange,
 		close: async () => {
-			await mounted()?.[0]?.close?.()
+			await mounted()?.[0]?.close?.();
 		},
-	}
+	};
 	// A server's tools are offered by name and loaded through `search_tools`
 	// when the model needs one, unless the server is marked `alwaysLoad`.
 	// Decided here, not per turn: the roster does not change when the model
 	// or its window does, and a tool already loaded stays loaded.
-	const mainOffered = spec.alwaysLoad === true ? main : deferred(main)
+	const mainOffered = spec.alwaysLoad === true ? main : deferred(main);
 	const resources = deferred({
 		source,
 		tools: () => mounted()?.[1]?.tools() ?? [],
 		onChange,
 		close: async () => {
-			await mounted()?.[1]?.close?.()
+			await mounted()?.[1]?.close?.();
 		},
-	})
-	return [mainOffered, resources]
+	});
+	return [mainOffered, resources];
 }
 
 /**
@@ -1198,52 +1301,58 @@ export function startMcpServers(
 	config: McpServersConfig | undefined,
 	options: McpStartOptions,
 ): McpConnection {
-	const entries = Object.entries(config ?? {})
-	const startupFailed: FailedMcpServer[] = []
-	const clients: MCPClient[] = []
-	const slots: Toolset[] = []
-	const reservedToolNames = new Set<string>()
+	const entries = Object.entries(config ?? {});
+	const startupFailed: FailedMcpServer[] = [];
+	const clients: MCPClient[] = [];
+	const slots: Toolset[] = [];
+	const reservedToolNames = new Set<string>();
 	// By position in the config, so the order a person reads does not depend on
 	// which server happened to answer first.
-	const live: Array<LiveServer | undefined> = entries.map(() => undefined)
+	const live: Array<LiveServer | undefined> = entries.map(() => undefined);
 	// Closed before every server answered: servers not yet started stay unstarted.
-	let closed = false
-	const pending = new Set<string>()
-	const skillSources = new Map<string, McpSkillSource>()
-	const skillListeners = new Set<() => void>()
-	const settledListeners = new Set<(name: string) => void>()
-	const jobs: Array<{ readonly remote: boolean; readonly run: () => Promise<void> }> = []
-	const names = new Set(entries.map(([name]) => name))
+	let closed = false;
+	const pending = new Set<string>();
+	const skillSources = new Map<string, McpSkillSource>();
+	const skillListeners = new Set<() => void>();
+	const settledListeners = new Set<(name: string) => void>();
+	const jobs: Array<{
+		readonly remote: boolean;
+		readonly run: () => Promise<void>;
+	}> = [];
+	const names = new Set(entries.map(([name]) => name));
 
 	const finish = (name: string): void => {
-		pending.delete(name)
+		pending.delete(name);
 		for (const listener of [...settledListeners]) {
 			try {
-				listener(name)
+				listener(name);
 			} catch {
 				// A listener that throws must not stop another server from being reported.
 			}
 		}
-	}
+	};
 
 	const prepare = (name: string, spec: McpServerSpec, index: number) => {
 		// What a server could not start with is written to its own log as well, so "View logs" has
 		// the reason even when no connection was ever tried.
-		const hidden = hiddenValuesOf(spec.env, spec.headers)
-		const serverLog = toolServerLogger(name, { secrets: hidden })
+		const hidden = [
+			...hiddenValuesOf(spec.env, spec.headers),
+			...hiddenArgValuesOf((spec as { args?: unknown }).args),
+		];
+		const serverLog = toolServerLogger(name, { secrets: hidden });
 		const startupFailure = (reason: string): void => {
-			serverLog?.append('error', `MCP server did not start: ${reason}`)
-			startupFailed.push({ name, reason })
-		}
-		const shapeProblem = serverSpecProblem(spec)
+			serverLog?.append("error", `MCP server did not start: ${reason}`);
+			startupFailed.push({ name, reason });
+		};
+		const shapeProblem = serverSpecProblem(spec);
 		if (shapeProblem) {
-			startupFailure(shapeProblem)
-			return
+			startupFailure(shapeProblem);
+			return;
 		}
-		const transport = transportFor(spec, options.cwd)
-		if (typeof transport === 'string') {
-			startupFailure(transport)
-			return
+		const transport = transportFor(spec, options.cwd);
+		if (typeof transport === "string") {
+			startupFailure(transport);
+			return;
 		}
 		// Variables written as `${NAME}` are read from the environment here; their values stay out of the log too.
 		hidden.push(
@@ -1251,53 +1360,55 @@ export function startMcpServers(
 				(transport as { env?: unknown }).env,
 				(transport as { headers?: unknown }).headers,
 			),
-		)
-		const deadline = connectDeadlineFor(spec)
-		if (typeof deadline === 'string') {
-			startupFailure(deadline)
-			return
+		);
+		const deadline = connectDeadlineFor(spec);
+		if (typeof deadline === "string") {
+			startupFailure(deadline);
+			return;
 		}
-		const requestTimeoutMs = requestTimeoutFor(spec)
-		if (typeof requestTimeoutMs === 'string') {
-			startupFailure(requestTimeoutMs)
-			return
+		const requestTimeoutMs = requestTimeoutFor(spec);
+		if (typeof requestTimeoutMs === "string") {
+			startupFailure(requestTimeoutMs);
+			return;
 		}
-		const progressDeadline = progressDeadlineFor(spec, requestTimeoutMs)
-		if (typeof progressDeadline === 'string') {
-			startupFailure(progressDeadline)
-			return
+		const progressDeadline = progressDeadlineFor(spec, requestTimeoutMs);
+		if (typeof progressDeadline === "string") {
+			startupFailure(progressDeadline);
+			return;
 		}
-		const eraProbeTimeoutMs = eraProbeTimeoutFor(spec)
-		if (typeof eraProbeTimeoutMs === 'string') {
-			startupFailure(eraProbeTimeoutMs)
-			return
+		const eraProbeTimeoutMs = eraProbeTimeoutFor(spec);
+		if (typeof eraProbeTimeoutMs === "string") {
+			startupFailure(eraProbeTimeoutMs);
+			return;
 		}
-		const toolsetOptions = toolsetOptionsFor(spec, name)
-		if (typeof toolsetOptions === 'string') {
-			startupFailure(toolsetOptions)
-			return
+		const toolsetOptions = toolsetOptionsFor(spec, name);
+		if (typeof toolsetOptions === "string") {
+			startupFailure(toolsetOptions);
+			return;
 		}
 		// A server's skills are instructions it wrote, so they are asked for only
 		// when this server is named for it. A server that asks for approval
 		// before use contributes none, as with its prompts and resources: nothing
 		// here could ask the question before the text reaches the model.
-		const wantsSkills = spec.skills === true && options.disableSkills !== true
+		const wantsSkills = spec.skills === true && options.disableSkills !== true;
 		if (wantsSkills && spec.requireApproval === true) {
 			cliLogger().warn(
-				'MCP skills are not offered from a server that requires approval before use',
-				{ 'namzu.connector.server': name },
-			)
+				"MCP skills are not offered from a server that requires approval before use",
+				{ "namzu.connector.server": name },
+			);
 		}
-		const offersSkills = wantsSkills && spec.requireApproval !== true
-		let connectedTransport: MCPTransportUnion
+		const offersSkills = wantsSkills && spec.requireApproval !== true;
+		let connectedTransport: MCPTransportUnion;
 		try {
 			connectedTransport =
-				transport.type === 'streamable-http' ? withSavedMcpOAuth(transport) : transport
+				transport.type === "streamable-http"
+					? withSavedMcpOAuth(transport)
+					: transport;
 		} catch (error) {
-			startupFailure(reasonOf(error))
-			return
+			startupFailure(reasonOf(error));
+			return;
 		}
-		let client: MCPClient
+		let client: MCPClient;
 		try {
 			client = new MCPClient({
 				serverName: name,
@@ -1319,76 +1430,91 @@ export function startMcpServers(
 					? { tasks: tasksFor(spec, process.env) }
 					: {}),
 				...(serverLog ? { logger: serverLog.logger } : {}),
-			})
+			});
 		} catch (error) {
-			startupFailure(reasonOf(error))
-			return
+			startupFailure(reasonOf(error));
+			return;
 		}
-		const admittedTools = new Set<string>()
-		const nameWarnings: string[] = []
-		const discovery: LiveServer['discovery'] = {
+		const admittedTools = new Set<string>();
+		const nameWarnings: string[] = [];
+		const discovery: LiveServer["discovery"] = {
 			added: new Set<string>(),
 			removed: new Set<string>(),
 			changed: new Set<string>(),
 			refused: new Map<
-				'tools' | 'prompts' | 'resources',
-				readonly { name: string; reason: 'not_allowed' | 'denied' }[]
+				"tools" | "prompts" | "resources",
+				readonly { name: string; reason: "not_allowed" | "denied" }[]
 			>(),
-		}
-		let mounted: readonly Toolset[] | undefined
-		const changeListeners = new Set<() => void>()
-		const placeholders = placeholderToolsets(name, spec, () => mounted, changeListeners)
-		slots.push(...placeholders)
-		pending.add(name)
+		};
+		let mounted: readonly Toolset[] | undefined;
+		const changeListeners = new Set<() => void>();
+		const placeholders = placeholderToolsets(
+			name,
+			spec,
+			() => mounted,
+			changeListeners,
+		);
+		slots.push(...placeholders);
+		pending.add(name);
 		// Every client, connected or not yet: a session closed while a server is
 		// still being reached must not leave its child process behind.
-		clients.push(client)
+		clients.push(client);
 
 		const run = async (): Promise<void> => {
 			if (closed) {
-				finish(name)
-				return
+				finish(name);
+				return;
 			}
-			const deadlineAt = Date.now() + deadline
-			let closeTail: Promise<void> = Promise.resolve()
+			const deadlineAt = Date.now() + deadline;
+			let closeTail: Promise<void> = Promise.resolve();
 			const closeClient = (): Promise<void> => {
 				const closing = closeTail.then(() =>
-					withDeadline(client.disconnect(), CLOSE_TIMEOUT_MS, `closing "${name}"`),
-				)
-				closeTail = closing.catch(() => {})
-				return closing
-			}
+					withDeadline(
+						client.disconnect(),
+						CLOSE_TIMEOUT_MS,
+						`closing "${name}"`,
+					),
+				);
+				closeTail = closing.catch(() => {});
+				return closing;
+			};
 			const closeLateClient = () => {
-				void closeClient().catch(() => {})
-			}
+				void closeClient().catch(() => {});
+			};
 			try {
-				await withDeadline(client.connect(), deadline, `server "${name}"`, closeLateClient)
-				const remaining = deadlineAt - Date.now()
+				await withDeadline(
+					client.connect(),
+					deadline,
+					`server "${name}"`,
+					closeLateClient,
+				);
+				const remaining = deadlineAt - Date.now();
 				if (remaining <= 0) {
 					throw new Error(
 						`server "${name}" discovering its tools did not answer within ${deadline}ms`,
-					)
+					);
 				}
 				const discovered = await withDeadline(
 					mcpToolset(client, {
 						...toolsetOptions,
 						onDrift: ({ drift }) => {
-							for (const item of drift.added) discovery.added.add(item)
-							for (const item of drift.removed) discovery.removed.add(item)
-							for (const item of drift.changed) discovery.changed.add(item)
+							for (const item of drift.added) discovery.added.add(item);
+							for (const item of drift.removed) discovery.removed.add(item);
+							for (const item of drift.changed) discovery.changed.add(item);
 						},
-						onRefused: ({ kind, refused }) => discovery.refused.set(kind, refused),
+						onRefused: ({ kind, refused }) =>
+							discovery.refused.set(kind, refused),
 						onToolsAdmitted: (tools) => {
-							admittedTools.clear()
-							for (const tool of tools) admittedTools.add(tool.name)
+							admittedTools.clear();
+							for (const tool of tools) admittedTools.add(tool.name);
 						},
 					}),
 					remaining,
 					`server "${name}" discovering its tools`,
 					(result) => {
-						if (result.status === 'rejected') {
-							closeLateClient()
-							return
+						if (result.status === "rejected") {
+							closeLateClient();
+							return;
 						}
 						void (async () => {
 							await Promise.all(
@@ -1399,11 +1525,11 @@ export function startMcpServers(
 										`closing late toolset "${name}"`,
 									).catch(() => {}),
 								),
-							)
-							closeLateClient()
-						})().catch(() => {})
+							);
+							closeLateClient();
+						})().catch(() => {});
 					},
-				)
+				);
 				if (closed) {
 					// The session ended while this server was still being reached. Its
 					// tools are not mounted; what it opened is closed.
@@ -1415,17 +1541,22 @@ export function startMcpServers(
 								`closing late toolset "${name}"`,
 							).catch(() => {}),
 						),
-					)
-					await closeClient().catch(() => {})
-					return
+					);
+					await closeClient().catch(() => {});
+					return;
 				}
-				const bounded = providerNamedToolsets(discovered, name, reservedToolNames, (warning) => {
-					nameWarnings.push(warning)
-					cliLogger().warn(warning)
-				}).map(boundedMcpToolset)
+				const bounded = providerNamedToolsets(
+					discovered,
+					name,
+					reservedToolNames,
+					(warning) => {
+						nameWarnings.push(warning);
+						cliLogger().warn(warning);
+					},
+				).map(boundedMcpToolset);
 				const approved = spec.requireApproval
 					? bounded.map((entry) => requireApproval(entry))
-					: bounded
+					: bounded;
 				// The tools are offered by name only unless the server is `alwaysLoad`
 				// (the resource entry is deferred already). The placeholder in the
 				// roster says the same while the server is still connecting.
@@ -1433,42 +1564,44 @@ export function startMcpServers(
 					spec.alwaysLoad === true
 						? approved
 						: approved.map((entry) =>
-								(entry.availability ?? 'active') === 'active' ? deferred(entry) : entry,
-							)
+								(entry.availability ?? "active") === "active"
+									? deferred(entry)
+									: entry,
+							);
 				// The real entries' own changes (a server adding a tool later) reach the
 				// roster through the same slots.
 				for (const entry of ready) {
 					entry.onChange?.(() => {
-						for (const listener of [...changeListeners]) listener()
-					})
+						for (const listener of [...changeListeners]) listener();
+					});
 				}
-				mounted = ready
-				let skills: McpSkillSource | undefined
+				mounted = ready;
+				let skills: McpSkillSource | undefined;
 				if (offersSkills) {
 					skills = new McpSkillSource(client, {
 						serverName: name,
 						log: cliLogger(),
 						...(spec.deny ? { deny: spec.deny } : {}),
-					})
-					const source = skills
-					skillSources.set(name, source)
+					});
+					const source = skills;
+					skillSources.set(name, source);
 					source.onChange(() => {
 						for (const listener of [...skillListeners]) {
 							try {
-								listener()
+								listener();
 							} catch {
 								// A listener that throws must not stop the others being told.
 							}
 						}
-					})
-					source.start()
+					});
+					source.start();
 					// Listed once now. A failure here is the source's to log and keep the
 					// (empty) list; it never fails the server, whose tools already work.
 					await withDeadline(
 						source.refresh(),
 						Math.max(1_000, deadlineAt - Date.now()),
 						`server "${name}" listing its skills`,
-					).catch(() => {})
+					).catch(() => {});
 				}
 				live[index] = {
 					client,
@@ -1485,11 +1618,11 @@ export function startMcpServers(
 								resources: resourcesOf(client, name, spec),
 								prompts: promptsOf(client, name, spec),
 							}),
-				}
-				for (const listener of [...changeListeners]) listener()
+				};
+				for (const listener of [...changeListeners]) listener();
 			} catch (err) {
-				serverLog?.append('error', `MCP server failed: ${reasonOf(err)}`)
-				startupFailed.push({ name, reason: reasonOf(err) })
+				serverLog?.append("error", `MCP server failed: ${reasonOf(err)}`);
+				startupFailed.push({ name, reason: reasonOf(err) });
 				// A half-connected client still owns a child process. Tearing it down
 				// here is the difference between a failed server and a leaked one.
 				//
@@ -1500,37 +1633,40 @@ export function startMcpServers(
 				// under one of the two answers is a shutdown path waiting to hang.
 				// Nothing here reads the client's state afterwards either.
 				try {
-					await closeClient()
+					await closeClient();
 				} catch {
 					// Already gone, never started, or refusing to answer. The failure is
 					// already recorded and there is nothing further to do about it.
 				}
 			} finally {
-				finish(name)
+				finish(name);
 			}
-		}
-		return { remote: transport.type !== 'stdio', run }
-	}
+		};
+		return { remote: transport.type !== "stdio", run };
+	};
 	entries.forEach(([name, spec], index) => {
-		const job = prepare(name, spec, index)
-		if (job) jobs.push(job)
-	})
+		const job = prepare(name, spec, index);
+		if (job) jobs.push(job);
+	});
 
 	// Two pools, so a few slow child processes never hold back the servers that
 	// are only a network round trip away.
-	const pool = async (work: ReadonlyArray<() => Promise<void>>, size: number): Promise<void> => {
-		let next = 0
-		const width = Math.max(1, Math.min(Math.floor(size) || 1, work.length))
+	const pool = async (
+		work: ReadonlyArray<() => Promise<void>>,
+		size: number,
+	): Promise<void> => {
+		let next = 0;
+		const width = Math.max(1, Math.min(Math.floor(size) || 1, work.length));
 		await Promise.all(
 			Array.from({ length: width }, async () => {
 				for (;;) {
-					const job = work[next++]
-					if (!job) return
-					await job().catch(() => {})
+					const job = work[next++];
+					if (!job) return;
+					await job().catch(() => {});
 				}
 			}),
-		)
-	}
+		);
+	};
 	const ready: Promise<void> = Promise.all([
 		pool(
 			jobs.filter((job) => !job.remote).map((job) => job.run),
@@ -1540,26 +1676,30 @@ export function startMcpServers(
 			jobs.filter((job) => job.remote).map((job) => job.run),
 			options.remoteBatch ?? REMOTE_CONNECT_BATCH,
 		),
-	]).then(() => undefined)
+	]).then(() => undefined);
 
 	const current = (): {
-		connected: readonly ConnectedMcpServer[]
-		failed: readonly FailedMcpServer[]
-		pending: readonly string[]
+		connected: readonly ConnectedMcpServer[];
+		failed: readonly FailedMcpServer[];
+		pending: readonly string[];
 	} => {
-		const connected: ConnectedMcpServer[] = []
-		const failed: FailedMcpServer[] = [...startupFailed]
+		const connected: ConnectedMcpServer[] = [];
+		const failed: FailedMcpServer[] = [...startupFailed];
 		for (const server of live) {
-			if (!server) continue
-			const { client, name, toolsets: serverToolsets, discovery } = server
-			const state = client.getState()
-			if (state.status === 'connected') {
-				const names = serverToolsets.flatMap((entry) => entry.tools().map((tool) => tool.name))
+			if (!server) continue;
+			const { client, name, toolsets: serverToolsets, discovery } = server;
+			const state = client.getState();
+			if (state.status === "connected") {
+				const names = serverToolsets.flatMap((entry) =>
+					entry.tools().map((tool) => tool.name),
+				);
 				connected.push({
 					name,
 					toolCount: names.length,
 					tools: names,
-					...(server.nameWarnings.length ? { nameWarnings: [...server.nameWarnings] } : {}),
+					...(server.nameWarnings.length
+						? { nameWarnings: [...server.nameWarnings] }
+						: {}),
 					drift: {
 						added: [...discovery.added],
 						removed: [...discovery.removed],
@@ -1571,40 +1711,42 @@ export function startMcpServers(
 					...(state.serverInstructions !== undefined
 						? { instructions: state.serverInstructions }
 						: {}),
-				})
-				continue
+				});
+				continue;
 			}
 			failed.push({
 				name,
 				reason:
 					state.error ??
-					(state.status === 'disconnected'
-						? 'connection closed after startup'
+					(state.status === "disconnected"
+						? "connection closed after startup"
 						: `connection is ${state.status}`),
-			})
+			});
 		}
-		return { connected, failed, pending: [...pending] }
-	}
+		return { connected, failed, pending: [...pending] };
+	};
 
 	// Once every server has answered, the roster is the servers' own toolsets, as
 	// it was when sessions waited for them; until then, the slots they will fill.
 	const roster = (): readonly Toolset[] =>
-		pending.size === 0 ? live.flatMap((server) => (server ? [...server.toolsets] : [])) : slots
+		pending.size === 0
+			? live.flatMap((server) => (server ? [...server.toolsets] : []))
+			: slots;
 
 	const skillsView: McpSkillsView = {
 		list: () =>
 			closed
 				? []
 				: live.flatMap((server) => {
-						const source = server ? skillSources.get(server.name) : undefined
-						return source ? source.list() : []
+						const source = server ? skillSources.get(server.name) : undefined;
+						return source ? source.list() : [];
 					}),
 		load: async (name, signal) => {
-			if (closed) return undefined
+			if (closed) return undefined;
 			for (const server of live) {
-				const source = server ? skillSources.get(server.name) : undefined
-				if (!source || !name.startsWith(`${source.serverName}:`)) continue
-				const loaded = await source.load(name, signal ? { signal } : undefined)
+				const source = server ? skillSources.get(server.name) : undefined;
+				if (!source || !name.startsWith(`${source.serverName}:`)) continue;
+				const loaded = await source.load(name, signal ? { signal } : undefined);
 				if (loaded) {
 					return {
 						skill: {
@@ -1612,200 +1754,245 @@ export function startMcpServers(
 							body: loaded.skill.body,
 							dirPath: loaded.skill.dirPath,
 						},
-					}
+					};
 				}
 			}
-			return undefined
+			return undefined;
 		},
 		onChange: (listener) => {
-			skillListeners.add(listener)
-			return () => skillListeners.delete(listener)
+			skillListeners.add(listener);
+			return () => skillListeners.delete(listener);
 		},
-	}
+	};
 
 	return {
 		addServer(name, spec) {
-			if (closed || names.has(name)) return []
-			names.add(name)
-			const index = live.push(undefined) - 1
-			const previous = slots.length
-			const job = prepare(name, spec, index)
-			if (job) void job.run()
-			else finish(name)
-			return slots.slice(previous)
+			if (closed || names.has(name)) return [];
+			names.add(name);
+			const index = live.push(undefined) - 1;
+			const previous = slots.length;
+			const job = prepare(name, spec, index);
+			if (job) void job.run();
+			else finish(name);
+			return slots.slice(previous);
 		},
 		retryServer(name, spec) {
-			if (closed || pending.has(name) || !startupFailed.some((entry) => entry.name === name))
-				return []
+			if (
+				closed ||
+				pending.has(name) ||
+				!startupFailed.some((entry) => entry.name === name)
+			)
+				return [];
 			for (let at = startupFailed.length - 1; at >= 0; at--)
-				if (startupFailed[at]?.name === name) startupFailed.splice(at, 1)
-			const index = live.push(undefined) - 1
-			const previous = slots.length
-			const job = prepare(name, spec, index)
-			if (job) void job.run()
-			else finish(name)
-			return slots.slice(previous)
+				if (startupFailed[at]?.name === name) startupFailed.splice(at, 1);
+			const index = live.push(undefined) - 1;
+			const previous = slots.length;
+			const job = prepare(name, spec, index);
+			if (job) void job.run();
+			else finish(name);
+			return slots.slice(previous);
 		},
 		skills: skillsView,
 		get tools() {
-			return roster().flatMap((entry) => entry.tools())
+			return roster().flatMap((entry) => entry.tools());
 		},
 		get toolsets() {
-			return roster()
+			return roster();
 		},
 		current,
 		callTool: async (server, tool, args, signal) => {
-			const record = live.find((entry) => entry?.name === server)
+			const record = live.find((entry) => entry?.name === server);
 			// A server still being reached, one that failed, and one that asks for
 			// approval before use are all not there to call.
-			if (!record || record.requireApproval) return undefined
-			if (record.client.getState().status !== 'connected') return undefined
-			if (!record.admittedTools.has(tool)) return undefined
+			if (!record || record.requireApproval) return undefined;
+			if (record.client.getState().status !== "connected") return undefined;
+			if (!record.admittedTools.has(tool)) return undefined;
 			try {
-				const result = await record.client.callTool(tool, args, signal ? { signal } : undefined)
-				const read = mcpToolResultToToolResult(result)
+				const result = await record.client.callTool(
+					tool,
+					args,
+					signal ? { signal } : undefined,
+				);
+				const read = mcpToolResultToToolResult(result);
 				return {
 					ok: read.success,
 					output: read.output,
 					...(read.error !== undefined ? { error: read.error } : {}),
-				}
+				};
 			} catch (error) {
-				return { ok: false, output: '', error: reasonOf(error) }
+				return { ok: false, output: "", error: reasonOf(error) };
 			}
 		},
 		get connected() {
-			return current().connected
+			return current().connected;
 		},
 		get failed() {
-			return current().failed
+			return current().failed;
 		},
 		get pending() {
-			return [...pending]
+			return [...pending];
 		},
 		ready,
 		rootsChanged: () => {
-			if (closed) return
-			for (const client of clients) client.notifyRootsChanged()
+			if (closed) return;
+			for (const client of clients) client.notifyRootsChanged();
 		},
 		listPrompts: async (signal, name) => {
-			if (closed) return []
+			if (closed) return [];
 			const lists = await Promise.all(
 				live.map((server) =>
-					server && (!name || server.name === name) ? (server.prompts?.list(signal) ?? []) : [],
+					server && (!name || server.name === name)
+						? (server.prompts?.list(signal) ?? [])
+						: [],
 				),
-			)
-			return lists.flat()
+			);
+			return lists.flat();
 		},
 		getPrompt: async (server, name, args, signal) => {
-			const found = closed ? undefined : live.find((entry) => entry?.name === server)
-			if (!found?.prompts) throw new Error('Server unavailable or requires tool approval.')
-			return found.prompts.get(name, args, signal)
+			const found = closed
+				? undefined
+				: live.find((entry) => entry?.name === server);
+			if (!found?.prompts)
+				throw new Error("Server unavailable or requires tool approval.");
+			return found.prompts.get(name, args, signal);
 		},
 		listResources: async (signal, name) => {
-			if (closed) return []
+			if (closed) return [];
 			const lists = await Promise.all(
 				live.map((server) =>
-					server?.resources && (!name || server.name === name) ? server.resources.list(signal) : [],
+					server?.resources && (!name || server.name === name)
+						? server.resources.list(signal)
+						: [],
 				),
-			)
-			return lists.flat()
+			);
+			return lists.flat();
 		},
 		readResource: async (server, uri, signal) => {
-			const found = closed ? undefined : live.find((entry) => entry?.name === server)
-			return found?.resources ? found.resources.read(uri, signal) : null
+			const found = closed
+				? undefined
+				: live.find((entry) => entry?.name === server);
+			return found?.resources ? found.resources.read(uri, signal) : null;
 		},
 		watchResource: async (server, uri, listener, signal) => {
-			const found = closed ? undefined : live.find((entry) => entry?.name === server)
+			const found = closed
+				? undefined
+				: live.find((entry) => entry?.name === server);
 			if (!found)
-				return { ok: false as const, reason: `the tool server "${server}" is not connected` }
+				return {
+					ok: false as const,
+					reason: `the tool server "${server}" is not connected`,
+				};
 			if (!found.resources) {
 				return {
 					ok: false as const,
 					reason: `the tool server "${server}" asks for approval before use, and nobody can answer for a watch`,
-				}
+				};
 			}
-			if (found.client.getState().status !== 'connected') {
-				return { ok: false as const, reason: `the tool server "${server}" is not connected` }
+			if (found.client.getState().status !== "connected") {
+				return {
+					ok: false as const,
+					reason: `the tool server "${server}" is not connected`,
+				};
 			}
-			if (!(await found.resources.list(signal)).some((resource) => resource.uri === uri)) {
+			if (
+				!(await found.resources.list(signal)).some(
+					(resource) => resource.uri === uri,
+				)
+			) {
 				return {
 					ok: false as const,
 					reason: `the tool server "${server}" does not list the resource ${uri}`,
-				}
+				};
 			}
-			const client = found.client
-			let live_ = true
+			const client = found.client;
+			let live_ = true;
 			const offNotification = client.onNotification((method, params) => {
-				if (live_ && method === 'notifications/resources/updated' && params?.uri === uri) {
+				if (
+					live_ &&
+					method === "notifications/resources/updated" &&
+					params?.uri === uri
+				) {
 					try {
-						listener.onUpdate()
+						listener.onUpdate();
 					} catch {
 						// A listener that throws must not take the connection down with it.
 					}
 				}
-			})
+			});
 			const offLifecycle = client.onLifecycle((event) => {
-				if (event.type !== 'mcp_client_disconnected' && event.type !== 'mcp_client_error') return
-				if (!live_) return
-				live_ = false
+				if (
+					event.type !== "mcp_client_disconnected" &&
+					event.type !== "mcp_client_error"
+				)
+					return;
+				if (!live_) return;
+				live_ = false;
 				try {
 					listener.onLost?.(
-						event.type === 'mcp_client_error'
+						event.type === "mcp_client_error"
 							? event.error
-							: 'the connection to the tool server ended',
-					)
+							: "the connection to the tool server ended",
+					);
 				} catch {}
-			})
+			});
 			const stop = async (): Promise<void> => {
-				live_ = false
-				offNotification()
-				offLifecycle()
+				live_ = false;
+				offNotification();
+				offLifecycle();
 				try {
-					if (client.getState().status === 'connected') await client.unsubscribeResource(uri)
+					if (client.getState().status === "connected")
+						await client.unsubscribeResource(uri);
 				} catch {
 					// Already gone: nothing was left to unsubscribe from.
 				}
-			}
-			let accepted: boolean
+			};
+			let accepted: boolean;
 			try {
-				accepted = await client.subscribeResource(uri, signal ? { signal } : undefined)
+				accepted = await client.subscribeResource(
+					uri,
+					signal ? { signal } : undefined,
+				);
 			} catch (error) {
-				await stop()
+				await stop();
 				return {
 					ok: false as const,
 					reason: `the tool server "${server}" refused the subscription: ${reasonOf(error)}`,
-				}
+				};
 			}
 			if (!accepted) {
-				await stop()
+				await stop();
 				return {
 					ok: false as const,
 					reason: `the tool server "${server}" does not announce resource updates`,
-				}
+				};
 			}
-			return { ok: true as const, stop }
+			return { ok: true as const, stop };
 		},
 		onSettled: (listener) => {
-			settledListeners.add(listener)
-			return () => settledListeners.delete(listener)
+			settledListeners.add(listener);
+			return () => settledListeners.delete(listener);
 		},
 		close: async () => {
-			closed = true
-			for (const source of skillSources.values()) source.dispose()
-			skillListeners.clear()
-			await Promise.all(roster().map((entry) => entry.close?.()))
+			closed = true;
+			for (const source of skillSources.values()) source.dispose();
+			skillListeners.clear();
+			await Promise.all(roster().map((entry) => entry.close?.()));
 			await Promise.all(
 				clients.map((c) =>
-					withDeadline(c.disconnect(), CLOSE_TIMEOUT_MS, 'closing a tool server').catch(() => {
+					withDeadline(
+						c.disconnect(),
+						CLOSE_TIMEOUT_MS,
+						"closing a tool server",
+					).catch(() => {
 						// Shutting down is best effort by definition: the process may
 						// already be gone, and nothing useful follows from saying so.
 						// Bounded so a server that will not close cannot hold the
 						// command open past the work it was asked to do.
 					}),
 				),
-			)
+			);
 		},
-	}
+	};
 }
 
 /**
@@ -1817,7 +2004,7 @@ export async function connectMcpServers(
 	config: McpServersConfig | undefined,
 	options: McpStartOptions,
 ): Promise<McpConnection> {
-	const connection = startMcpServers(config, options)
-	await connection.ready
-	return connection
+	const connection = startMcpServers(config, options);
+	await connection.ready;
+	return connection;
 }
