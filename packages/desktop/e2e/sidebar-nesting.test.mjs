@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(pictureDir(process.env.SHOTS, join(tmpdir(), "sidebar-nesting")));
@@ -79,16 +79,7 @@ async function shoot(w, state) {
 async function addProject(w, name) {
 	const dir = join(w.root, name);
 	mkdirSync(join(dir, ".git"), { recursive: true });
-	await w.app.evaluate((_e, path) => {
-		globalThis.__e2eDialog.open = [path];
-	}, dir);
-	await w.page
-		.getByRole("button", { name: "Add new project", exact: true })
-		.last()
-		.click();
-	await w.page
-		.getByRole("menuitem", { name: "Use an existing folder" })
-		.click();
+	await addExistingFolder(w, dir);
 	const group = w.page.locator(GROUP).filter({ hasText: name });
 	await expect(group).toHaveCount(1, { timeout: T });
 	await expect(group.locator(".sidebar-project-toggle")).toHaveAttribute(

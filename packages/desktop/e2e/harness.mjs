@@ -326,6 +326,24 @@ export async function openProject(world) {
 	).toBeEnabled({ timeout: 60000 });
 }
 
+/**
+ * Choose an existing folder the way a person does, with the folder button beside the sidebar's +
+ * (docs/cli/desktop.md, "Folder trust dialog"): the chooser returns `path`, and every folder asks
+ * "Trust this folder?" before a project exists, so the dialog is answered with Trust unless
+ * `trust` is false (a folder that is gone raises its notice instead of asking).
+ */
+export async function addExistingFolder(world, path, { trust = true } = {}) {
+	const { page } = world;
+	await world.app.evaluate((_e, folder) => {
+		globalThis.__e2eDialog.open = [folder];
+	}, path);
+	await page.getByRole("button", { name: "Use an existing folder", exact: true }).first().click();
+	if (!trust) return;
+	const consent = page.getByRole("dialog", { name: "Trust this folder?" });
+	await expect(consent).toBeVisible({ timeout: 30000 });
+	await consent.getByRole("button", { name: "Trust this folder" }).click();
+}
+
 export async function send(world, text) {
 	const box = world.page.getByRole("textbox", { name: "Message Namzu" });
 	await box.fill(text);

@@ -6,9 +6,9 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(pictureDir(process.env.SHOTS, join(tmpdir(), "sidebar-expand-stability")));
@@ -43,15 +43,23 @@ async function dumpIdle(w, file) {
 }
 const CHATS = [{ match: /chat/, steps: [{ text: "Reply." }] }];
 
+/**
+ * Chooses the folder and trusts it, then waits for the project's first conversation: the engine
+ * starts behind the new row, and when that conversation opens the project row stops being the
+ * current page and the project opens again. A fold made before that is undone by it, so a flow that
+ * folds waits for it, as a person who sees the new conversation's tab would.
+ */
+async function addAndWaitForFirstConversation(w, dir) {
+	await addExistingFolder(w, dir);
+	const row = w.page.locator("[data-project-group]").filter({ hasText: basename(dir) }).locator(".project-row");
+	await expect(row).toHaveCount(1, { timeout: T });
+	await expect(row).not.toHaveAttribute("aria-current", "page", { timeout: T });
+}
+
 async function addProject(w, name) {
 	const dir = join(w.root, name);
 	mkdirSync(join(dir, ".git"), { recursive: true });
-	await w.app.evaluate((_e, path) => {
-		globalThis.__e2eDialog.open = [path];
-	}, dir);
-	const add = w.page.getByRole("button", { name: "Add new project", exact: true });
-	await add.last().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+	await addAndWaitForFirstConversation(w, dir);
 	const group = w.page.locator("[data-project-group]").filter({ hasText: name });
 	await expect(group).toHaveCount(1, { timeout: T });
 	// The row appears when main announces the project; the app opens it (aria-expanded) when the
@@ -212,11 +220,7 @@ test("a project that opened by itself folds on the very next click, however fast
 			const name = `quick${n}`;
 			const dir = join(w.root, name);
 			mkdirSync(join(dir, ".git"), { recursive: true });
-			await w.app.evaluate((_e, path) => {
-				globalThis.__e2eDialog.open = [path];
-			}, dir);
-			await w.page.getByRole("button", { name: "Add new project", exact: true }).last().click();
-			await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+			await addAndWaitForFirstConversation(w, dir);
 			const toggle = w.page
 				.locator("[data-project-group]")
 				.filter({ hasText: name })

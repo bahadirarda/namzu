@@ -18,7 +18,7 @@ import {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createWorld, dispose, expect, freezeApp, launch, relaunch } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, freezeApp, launch, relaunch } from "./harness.mjs";
 
 const T = 60000;
 const TOLERANCE = 0.5;
@@ -57,12 +57,7 @@ function untilFiles(directory, predicate) {
 async function addProject(w, name) {
 	const dir = join(w.root, name);
 	mkdirSync(join(dir, ".git"), { recursive: true });
-	await w.app.evaluate((_e, path) => {
-		globalThis.__e2eDialog.open = [path];
-	}, dir);
-	const add = w.page.getByRole("button", { name: "Add new project", exact: true });
-	await add.last().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+	await addExistingFolder(w, dir);
 	await expect(w.page.locator("[data-project-group]").filter({ hasText: name })).toHaveCount(1, {
 		timeout: T,
 	});
