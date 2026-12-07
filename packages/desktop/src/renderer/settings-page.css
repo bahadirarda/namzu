@@ -1523,6 +1523,36 @@ input.settings-config-number {
 	gap: 10px;
 }
 .memory-search,
+.memory-find {
+	display: grid;
+	gap: 6px;
+	justify-items: start;
+}
+.memory-find-results {
+	display: grid;
+	gap: 2px;
+	width: 100%;
+}
+.memory-find-hit {
+	display: block;
+	width: 100%;
+	padding: 6px 8px;
+	border: 0;
+	border-radius: var(--control-radius);
+	background: none;
+	color: var(--foreground);
+	font: inherit;
+	text-align: left;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+.memory-find-hit:hover,
+.memory-find-hit:focus-visible {
+	background: var(--accent);
+}
+.memory-find-hit:disabled {
+	cursor: default;
+}
 .memory-title {
 	height: 30px;
 	width: 100%;

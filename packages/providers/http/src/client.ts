@@ -338,6 +338,7 @@ function buildOpenAIBody(
 	stream: boolean,
 	defaultModel?: string,
 	images = false,
+	streamUsage = true,
 ): Record<string, unknown> {
 	const body: Record<string, unknown> = {
 		model: params.model || defaultModel,
@@ -345,7 +346,7 @@ function buildOpenAIBody(
 		stream,
 	}
 
-	if (stream) body.stream_options = { include_usage: true }
+	if (stream && streamUsage) body.stream_options = { include_usage: true }
 
 	if (params.tools && params.tools.length > 0) body.tools = params.tools
 	const toolChoice = formatToolChoice(params.toolChoice)
@@ -755,6 +756,7 @@ export class HttpProvider implements LLMProvider {
 						true,
 						this.config.model,
 						this.readsImages(params.model || this.config.model),
+						this.config.streamUsage !== false,
 					)
 
 		const timeout = createStreamRequestTimeout(

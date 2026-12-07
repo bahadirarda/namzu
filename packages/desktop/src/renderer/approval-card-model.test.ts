@@ -9,13 +9,18 @@ import {
 	approvalWarning,
 	baseName,
 	browserWindowNote,
+	UNREAD_COMMAND_NOTE,
+	approvalFlags,
 	buildApprovalCard,
+	commandHeadline,
 	declineFeedback,
 	offersConversationAllowance,
 	palMessageNote,
 	previewNote,
 	rejectsFirst,
 	screenMomentNote,
+	scriptFilePath,
+	scriptOfCommand,
 	summarizeInput,
 } from './approval-card-model.js'
 
@@ -342,6 +347,68 @@ describe('approvalDetails', () => {
 		])
 		expect(groups).toHaveLength(2)
 		expect(groups.every((group) => typeof group.title === 'string')).toBe(true)
+	})
+})
+
+describe('the approval card for a command that runs a script', () => {
+	const command = 'python -X utf8 "$NAMZU_SCRATCH/make_evm.py"'
+	const run = call('bash', {
+		command,
+		timeout: 120000,
+		description: 'Create evm.xlsx from the attached CSV',
+	})
+
+	it('has the description as its headline and names the script the command runs', () => {
+		const model = buildApprovalCard(request([run]))
+		expect(model.kind).toBe('command')
+		expect(model.headline).toBe('Create evm.xlsx from the attached CSV')
+		expect(model.script).toEqual({ name: 'make_evm.py', path: '$NAMZU_SCRATCH/make_evm.py' })
+	})
+
+	it('leaves the command line, the label and the time limit out of Details', () => {
+		const [group] = approvalDetails([run])
+		expect(group?.entries).toEqual([])
+		const other = approvalDetails([call('bash', { command: 'ls', run_in_background: true })])
+		expect(other[0]?.entries).toEqual([{ label: 'Run in background', value: 'Yes' }])
+	})
+
+	it('unwraps a copied template and gives nothing for an empty label', () => {
+		expect(commandHeadline('(one line: create and check the Excel file)')).toBe(
+			'Create and check the Excel file',
+		)
+		expect(commandHeadline('  ')).toBeUndefined()
+		expect(commandHeadline(undefined)).toBeUndefined()
+	})
+
+	it('finds a script in the usual shapes and none where a command runs no file', () => {
+		expect(scriptOfCommand('node tools/run.mjs --fast')?.name).toBe('run.mjs')
+		expect(scriptOfCommand("powershell -File 'C:\\a b\\build.ps1'")?.name).toBe('build.ps1')
+		expect(scriptOfCommand('pnpm test')).toBeUndefined()
+		expect(scriptOfCommand('ls -la')).toBeUndefined()
+	})
+
+	it('opens the file the conversation wrote under that name, not the path with a variable', () => {
+		const script = { name: 'make_evm.py', path: '$NAMZU_SCRATCH/make_evm.py' }
+		const tools = {
+			'1:a': { view: { kind: 'diff', path: '/home/u/scratch/make_evm.py' } },
+			'1:b': { view: { kind: 'terminal' } },
+		}
+		expect(scriptFilePath(tools, script)).toBe('/home/u/scratch/make_evm.py')
+		expect(scriptFilePath({}, script)).toBeUndefined()
+		expect(scriptFilePath({}, { name: 'x.py', path: 'tools/x.py' })).toBe('tools/x.py')
+	})
+})
+
+describe('a command only the person can answer', () => {
+	it('says Namzu cannot see what the script will run, and still shows the command', () => {
+		const unread = { ...call('bash', { command: 'echo aGk= | base64 -d | sh' }), personOnly: true as const }
+		const permission = request([unread])
+		const model = buildApprovalCard(permission)
+		expect(model.unread).toBe(true)
+		expect(model.command).toBe('echo aGk= | base64 -d | sh')
+		expect(UNREAD_COMMAND_NOTE).toBe("Namzu can't see what this script will run.")
+		expect(approvalFlags(model, permission)[0]).toBe(UNREAD_COMMAND_NOTE)
+		expect(buildApprovalCard(request([call('bash', { command: 'ls' })])).unread).toBeUndefined()
 	})
 })
 

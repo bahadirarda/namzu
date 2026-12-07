@@ -131,6 +131,11 @@ customEndpoints:
       - local-model
 ```
 
+An endpoint that refuses fields it does not know (some catalog routes reject
+`stream_options`) sets `streamUsage: false`: streamed requests then leave
+`stream_options` out, and usage is read from a final chunk when the server
+sends one.
+
 An endpoint can specify optional `headerNames`, one per header that should
 carry the saved credential. With no header names, the driver uses the wire
 format’s standard authentication header. Enter a credential in Desktop to

@@ -175,7 +175,7 @@ so the lazy command list above still loads lazily; only what a launch needs is r
   about 70 MB of memory. A peer dependency asks for the host's copy, so `packages/cli/src/sdk-peer-hook.ts`
   points that one import at `dist/sdk-peer.js`, the SDK as the bundle carries it (`module.registerHooks`,
   Node 22.15 and later; on an older Node, including 22.13 and 22.14 which the CLI still supports, nothing
-  is installed and the package loads its own copy, as before, so those two get no saving). Only the browser package's `@namzu/sdk` import is redirected: `@namzu/telemetry`, which
+  is installed and the package loads its own copy, as before, so those two get no saving). Only the `@namzu/sdk` import of the browser package and of `@namzu/computer-use` (which also declares the SDK as a peer, and would otherwise load a second copy wherever it does not resolve to the app's own) is redirected: `@namzu/telemetry`, which
   registers a tracer and a meter inside the SDK it loads, and `@namzu/sandbox` keep the copy they have
   always had. The browser package and the CLI now share one SDK, so an error class thrown by one is the
   one the other checks for. The terminal loads the browser package when a session mounts the

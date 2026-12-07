@@ -280,6 +280,9 @@ import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js
 import {
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
+	WORK_ENDED_NOTIFICATION,
+	WORK_WAKE_PREFIX,
+	readWorkEnded,
 	readWorkflowEnded,
 } from '../shared/workflow-protocol.js'
 import {
@@ -957,6 +960,11 @@ export class Operator {
 			 * What the system notifications need to know. Facts only (a conversation id, how a turn
 			 * ended); never a message, a file or a command.
 			 */
+			/**
+			 * Background runs of scheduled tasks: whether the person has left them on (the default), and a
+			 * way to remember that they turned them off or on themselves.
+			 */
+			scheduleBackground?: { wanted: () => boolean; remember: (on: boolean) => void }
 			notices?: {
 				/** Every conversation waiting on the person, Pals included, split by an approval or a question. */
 				needsYou(permission: string[], question: string[]): void
@@ -5424,8 +5432,16 @@ export class Operator {
 		const answer = readScheduleJobs(reply)
 		if (!answer)
 			throw new Error('Namzu answered the scheduled jobs question in a way this app cannot read.')
+		// The first task that is switched on turns background runs on, once per run of the app, unless
+		// the person turned them off. The page reads the service afterwards and says plainly if it could
+		// not start; nothing here waits for it.
+		if (!this.backgroundRunsTried && answer.jobs.some((job) => job.state === 'active')) {
+			this.backgroundRunsTried = true
+			void this.startBackgroundRuns(client).catch(() => undefined)
+		}
 		return answer
 	}
+	private backgroundRunsTried = false
 	async scheduleJob(id: unknown): Promise<ScheduleJobAnswer | null> {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
 		const client = await this.scheduleClient()
@@ -5489,6 +5505,8 @@ export class Operator {
 		)
 		if (!answer)
 			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
+		// What the person chose stays chosen: off is not turned on again by the next new task.
+		if (answer.ok && !repair) this.options.scheduleBackground?.remember(enabled)
 		return answer
 	}
 	/** The "Set up manually" form. The request is checked here and again by the engine, which builds the task by the same rules as the terminal's `schedule add` and leaves it waiting for confirmation. */
@@ -5499,6 +5517,13 @@ export class Operator {
 		const answer = readScheduleCreate(await client.request(SCHEDULE_CREATE_METHOD, { ...request }))
 		if (!answer) throw new Error('Namzu answered the new task in a way this app cannot read.')
 		return answer
+	}
+	private async startBackgroundRuns(client: RuntimeClient): Promise<void> {
+		const preference = this.options.scheduleBackground
+		if (!preference?.wanted() || !client.supportsScheduleServiceSwitch()) return
+		const service = readScheduleService(await client.request(SCHEDULE_METHODS.service, {}))
+		if (!service || service.installed || service.status !== 'not-installed') return
+		await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled: true })
 	}
 	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
 	async scheduleConfirmReview(id: unknown): Promise<ScheduleConfirmReviewAnswer | null> {
@@ -9304,6 +9329,24 @@ export class Operator {
 				: {}),
 		})
 	}
+	/** The conversations whose background commands ended while a reply ran: each gets its report turn once idle. */
+	private readonly workEndedWhileBusy = new Set<string>()
+	/** Starts the turn that says which background commands finished: no message of the person's. */
+	private startWorkWake(session: Conversation): void {
+		const mode = session.draftSettings?.options?.permissionMode
+		const options = session.lastSendOptions
+		this.startRun(session, {
+			id: randomUUID(),
+			createdAt: Date.now(),
+			prompt: WORK_WAKE_PREFIX,
+			files: [],
+			draftRevision: session.draftRevision ?? 0,
+			wake: true,
+			...(options || mode !== undefined
+				? { options: { ...options, ...(mode !== undefined ? { permissionMode: mode } : {}) } }
+				: {}),
+		})
+	}
 	private startRun(session: Conversation, item: PendingMessage): void {
 		session.executionRevision = (session.executionRevision ?? 0) + 1
 		session.turn.clearReceipts()
@@ -9348,6 +9391,9 @@ export class Operator {
 		})
 		this.state(session)
 		let completed = false
+		// The engine took the message and its turn ran, to its end or to the person's Stop: the files
+		// went with it, so they do not come back to the composer to be sent a second time.
+		let admitted = false
 		let failed = false
 		let restoredDraft: string | undefined
 		let notSent = false
@@ -9417,6 +9463,15 @@ export class Operator {
 							},
 				})
 			completed = result.stopReason === 'end_turn'
+			// A pause keeps the turn open to be repeated, and a repeat needs its files.
+			admitted =
+				completed ||
+				(result.stopReason === 'cancelled' &&
+					!unasked &&
+					!repeatFailed &&
+					result.reason !== 'paused' &&
+					result.reason !== 'pause_turn' &&
+					result.reason !== 'abandoned')
 			failed = result.stopReason === 'error' || unasked
 			if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 			else if (result.stopReason === 'error' && !session.projection.error)
@@ -9495,7 +9550,7 @@ export class Operator {
 				}
 			}
 			for (const file of files) {
-				if (completed) this.attachmentFiles.delete(file.view.id)
+				if (completed || admitted) this.attachmentFiles.delete(file.view.id)
 				else {
 					file.draft = true
 					file.ownerId = session.view.id
@@ -9607,6 +9662,8 @@ export class Operator {
 							held.delete(runId)
 							if (held.size === 0) this.workflowEndedWhileBusy.delete(session.view.id)
 							this.startWorkflowWake(session, runId)
+						} else if (this.workEndedWhileBusy.delete(session.view.id)) {
+							this.startWorkWake(session)
 						}
 					}
 				}
@@ -10249,6 +10306,24 @@ export class Operator {
 					this.workflowEndedWhileBusy.set(session.view.id, held)
 				}
 			}
+		} else if (frame.method === WORK_ENDED_NOTIFICATION) {
+			// Background commands ended with no turn reading. An idle conversation gets the turn that
+			// says which finished, with no message of the person's; a busy one is told again when its
+			// turn ends, and the end of that turn starts it.
+			const notice = readWorkEnded(frame.params)
+			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
+			if (
+				notice &&
+				session &&
+				project.client.supportsWorkflows() &&
+				!session.view.palId &&
+				(!session.view.harness || session.view.harness === 'namzu') &&
+				!this.closing
+			) {
+				if (!session.running && !session.admitting && session.queue.length === 0)
+					this.startWorkWake(session)
+				else this.workEndedWhileBusy.add(session.view.id)
+			}
 		} else if (frame.method === TITLE_NOTIFICATION) {
 			// The name the model gave a conversation. It replaces the words of the first message only
 			// while the title is still those words: a name the person typed is never overwritten.
@@ -10328,6 +10403,12 @@ export class Operator {
 					projectId: project.view.id,
 					sessionId: session.view.id,
 					update: streamed ? withPlainProgress(streamed) : streamed,
+					// A call that ended badly after the person asked to stop was stopped, not a failure.
+					...(streamed?.kind === 'tool_call' &&
+					streamed.status === 'failed' &&
+					session.turn.stopRequested
+						? { stopAsked: true as const }
+						: {}),
 				})
 				if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 				if (

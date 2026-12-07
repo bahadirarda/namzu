@@ -51,3 +51,34 @@ it.each([
 		})
 	},
 )
+
+it('leaves stream_options out when streamUsage is false and still reads usage from a finish frame', async () => {
+	const usage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 }
+	const frames = [
+		{ id: 'c1', choices: [{ delta: { content: 'Hi' } }] },
+		{ id: 'c1', choices: [{ delta: {}, finish_reason: 'stop' }], usage },
+	]
+	const sse = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')
+	const fetchMock = vi.fn<typeof fetch>(
+		async () =>
+			new Response(`${sse}data: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }),
+	)
+	vi.stubGlobal('fetch', fetchMock)
+
+	const provider = new HttpProvider({
+		baseURL: 'https://example.com/v1',
+		apiKey: 'fixture',
+		streamUsage: false,
+	})
+	const chunks: unknown[] = []
+	for await (const chunk of provider.chatStream({
+		model: 'fixture',
+		messages: [{ role: 'user', content: 'hi' }],
+	}))
+		chunks.push(chunk)
+
+	const sent = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
+	expect(sent.stream).toBe(true)
+	expect(sent).not.toHaveProperty('stream_options')
+	expect(chunks.some((chunk) => (chunk as { usage?: unknown }).usage !== undefined)).toBe(true)
+})

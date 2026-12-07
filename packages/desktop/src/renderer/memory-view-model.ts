@@ -42,7 +42,7 @@ export function outcomeProblem(outcome: SavedMemoryOutcome): string | undefined 
 export const DELETE_COPY = {
 	title: 'Delete this memory?',
 	description:
-		'Namzu will not recall it again. A conversation that already read it keeps what it read until you clear that conversation. This cannot be undone.',
+		'Namzu will not recall this note again. Earlier conversations that mention it are not changed, and Namzu can still find what they say when it looks back through them. A conversation that already read it keeps what it read. This cannot be undone.',
 	confirm: 'Delete',
 	cancel: 'Cancel',
 } as const
@@ -62,3 +62,17 @@ export function instructionsNote(length: number, limit: number): string {
 
 export const INSTRUCTIONS_CHANGED =
 	'Your instructions were changed somewhere else, so this is the current text. What you typed was not saved.'
+
+/** The shortcut under a memory: it looks for the conversations that say what the note says. */
+export const FIND_CONVERSATIONS = 'Find conversations that mention this'
+
+/** What the shortcut searches for: the note's title, which is what a conversation would name. */
+export function findQuery(title: string): string {
+	return title.trim().slice(0, 80)
+}
+
+/** The line under the results: how many there are, or that there are none. */
+export function foundText(count: number): string {
+	if (count === 0) return 'No earlier conversation mentions this.'
+	return count === 1 ? '1 conversation mentions this.' : `${count} conversations mention this.`
+}

@@ -406,6 +406,10 @@
       {
         "name": "namzu/workflows/ended",
         "from": "cli WORKFLOW_ENDED_NOTIFICATION"
+      },
+      {
+        "name": "namzu/work/ended",
+        "from": "cli WORK_ENDED_NOTIFICATION"
       }
     ],
     "requestsFromHost": [

@@ -152,6 +152,13 @@ export interface AcpRequestPermissionParams {
 		 */
 		readonly alwaysAsk?: true
 		/**
+		 * True on a call whose question only a person can answer, because the agent
+		 * cannot see what the command will run (a script it writes and runs, built
+		 * or decoded text). A card says so plainly. Absent on other calls and from
+		 * an older agent.
+		 */
+		readonly personOnly?: true
+		/**
 		 * For a `computer_use` call, when the agent could tell: the application it
 		 * works on, and why it should be put to a person even where that application
 		 * was allowed (it closes, deletes, sends or submits). Absent on other calls

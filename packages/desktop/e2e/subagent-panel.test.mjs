@@ -99,12 +99,19 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 		await expect(pane.getByText(/tool calls? · .* tokens · \d+s/)).toBeVisible()
 		await expect(pane.getByRole('textbox', { name: 'Message this agent' })).toHaveCount(0)
 		await expect(world.page.getByRole('button', { name: /subagents? working/ })).toHaveCount(0)
-		// The conversation says it once; the result's own reply is another line, with the report row between.
+		// The conversation says it once; the result's own reply is another line of the same message.
 		await expect(world.page.getByText('A subagent is counting the files.')).toHaveCount(1)
 		await expect(world.page.getByText('The subagent found one file.')).toHaveCount(1)
 		await expect(world.page.getByText('Delegated work')).toHaveCount(0)
-		await expect(world.page.getByRole('button', { name: /Ran subagent Summarise the working folder/ })).toBeVisible()
-		await expect(world.page.getByRole('button', { name: /Report from subagent Summarise the working folder/ })).toBeVisible()
+		// The launch is counted in the fold above the reply; what ended is one folded row above the reply that says so.
+		await expect(world.page.getByRole('button', { name: /^Ran a subagent/ })).toBeVisible()
+		await expect(world.page.getByText('Report from subagent')).toHaveCount(0)
+		const finished = world.page.getByRole('button', { name: 'Finished a subagent' })
+		await expect(finished).toBeVisible()
+		await finished.click()
+		const ended = world.page.locator('.finished-work .group-row', { hasText: 'Summarise the working folder' })
+		await expect(ended).toBeVisible()
+		await expect(ended.getByRole('button', { name: 'Open' })).toBeVisible()
 		// The agent's own steps are in the panel, grouped as in the conversation.
 		const childSteps = pane.locator('.activity-trigger').first()
 		await expect(childSteps).toBeVisible()
@@ -146,7 +153,7 @@ test('a subagent shows as a row and a chip, opens in a panel, takes a message wh
 		// Remembered: closing the panel and opening the agent again keeps the width.
 		await pane.getByRole('button', { name: 'Close' }).click()
 		await expect(world.page.locator('.subagent-pane')).toHaveCount(0)
-		await world.page.getByRole('button', { name: /Ran subagent Summarise the working folder/ }).click()
+		await world.page.locator('.finished-work .group-row', { hasText: 'Summarise the working folder' }).getByRole('button', { name: 'Open' }).click()
 		await expect(world.page.locator('.subagent-pane')).toBeVisible()
 		assert.equal(await width(), dragged, 'the dragged width is remembered')
 		await seam.focus()

@@ -1,4 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
+import { scriptFilePath } from './approval-card-model.js'
 import { ArrowDown, MessageSquare, Minus } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
@@ -66,6 +67,7 @@ import type { UpdateState } from '../shared/update-protocol.js'
 import {
 	BackgroundJobsContext,
 	BackgroundWorkContext,
+	OpenMemoryContext,
 	type DelegationActions,
 } from './activity-actions.js'
 import {
@@ -2136,6 +2138,14 @@ export function App({
 			),
 		[thread.tools],
 	)
+	// A new background command is a new job: it is read at once, so its row knows it runs.
+	const backgroundCommandCount = useMemo(
+		() =>
+			Object.values(thread.tools).filter(
+				(tool) => tool.facts?.kind === 'command' && tool.facts.background === true,
+			).length,
+		[thread.tools],
+	)
 	const jobsWanted =
 		sessionPanelOpen ||
 		tasksPaneOpen ||
@@ -3568,6 +3578,14 @@ export function App({
 			poll.stop()
 		}
 	}, [sessionId, palConversation, api, historyPending, restoringTabs, jobsWanted])
+	// A turn begins or ends, or a background command starts: the list is read now, not at the next
+	// poll. Work that ended is what woke a turn, and a reply that names it finds it finished.
+	const jobsTurn = thread.turn
+	const jobsRunningTurn = thread.running
+	// biome-ignore lint/correctness/useExhaustiveDependencies: these values are the triggers
+	useEffect(() => {
+		void refreshJobs.current?.()
+	}, [jobsTurn, jobsRunningTurn, backgroundCommandCount])
 	// With nothing polling, one read when a conversation opens (after a restart too) is enough for the
 	// tasks button to know whether the conversation has any tasks.
 	useEffect(() => {
@@ -10105,6 +10123,13 @@ export function App({
 											value={providerName(choice.provider, failedProviderLabel)}
 										>
 											<ProjectFilesContext.Provider value={projectFiles}>
+												<OpenMemoryContext.Provider
+													value={
+														projectIdForEdits
+															? () => openProjectSettings(projectIdForEdits, 'memory')
+															: null
+													}
+												>
 												<BackgroundWorkContext.Provider value={openBackgroundWork}>
 													<BackgroundJobsContext.Provider value={backgroundJobs}>
 														<WorkflowActionsContext.Provider value={workflowActions}>
@@ -10199,6 +10224,7 @@ export function App({
 														</WorkflowActionsContext.Provider>
 													</BackgroundJobsContext.Provider>
 												</BackgroundWorkContext.Provider>
+												</OpenMemoryContext.Provider>
 											</ProjectFilesContext.Provider>
 										</ProviderNameContext.Provider>
 									)}
@@ -10288,6 +10314,11 @@ export function App({
 								permissions={thread.permissions}
 								palNames={palNames}
 								palRunning={palRunning}
+								onOpenScript={(script) => {
+									const path = scriptFilePath(thread.tools, script)
+									if (path) openOutputBeside(path)
+									else announce('That script is not saved where it can be opened.')
+								}}
 								onApproval={async (permission, response) => {
 									// The card stays usable when the answer did not get through.
 									let delivered = false

@@ -150,7 +150,7 @@ export function boundJobNoticeCommand(
  */
 export function formatJobExitNotice(
 	job: Pick<BackgroundJob, 'id' | 'command' | 'status' | 'exitCode' | 'signal'> &
-		Partial<Pick<BackgroundJob, 'exitedAt' | 'startedAt' | 'outputFile'>>,
+		Partial<Pick<BackgroundJob, 'exitedAt' | 'startedAt' | 'outputFile' | 'description'>>,
 	output?: {
 		readonly chunk: string
 		readonly nextOffset: number
@@ -167,7 +167,10 @@ export function formatJobExitNotice(
 			? ` after ${formatMonitorDuration(Math.max(0, job.exitedAt - job.startedAt))}`
 			: ''
 	const saved = job.outputFile === undefined ? '' : ` Its output is saved to ${job.outputFile}.`
-	const head = `Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${endedAt}${ran}.${saved}`
+	// The person sees the job by its description, so the model is told it and
+	// names the job that way instead of by id or order.
+	const title = job.description ? oneMetadataLine(job.description) : undefined
+	const head = `${title ? `title: ${title}\n` : ''}Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${endedAt}${ran}.${saved}`
 	if (
 		output === undefined ||
 		output.chunk.length === 0 ||

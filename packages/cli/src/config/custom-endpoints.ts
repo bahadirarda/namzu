@@ -10,13 +10,15 @@ export interface CustomEndpoint {
 	 * built-in list of known models.
 	 */
 	readonly contextWindow?: number | Readonly<Record<string, number>>
+	/** `false` leaves `stream_options` out of streamed requests, for a server that refuses it. */
+	readonly streamUsage?: boolean
 }
 
 /** Smallest and largest window an endpoint may state. */
 export const CUSTOM_ENDPOINT_WINDOW_MIN_TOKENS = 1_000
 export const CUSTOM_ENDPOINT_WINDOW_MAX_TOKENS = 100_000_000
 
-const endpointKeys = ['name', 'baseUrl', 'wireKind', 'headerNames', 'models', 'contextWindow']
+const endpointKeys = ['name', 'baseUrl', 'wireKind', 'headerNames', 'models', 'contextWindow', 'streamUsage']
 
 function validWindow(value: unknown): value is number {
 	return (
@@ -52,7 +54,7 @@ export function parseCustomEndpoints(value: unknown): CustomEndpoint[] {
 	return value.map((item: unknown) => {
 		if (!item || typeof item !== 'object' || Array.isArray(item))
 			throw new Error('Enter an endpoint with a name, URL, wire format and models.')
-		const { name, baseUrl, wireKind, headerNames, models, contextWindow } = item as Record<
+		const { name, baseUrl, wireKind, headerNames, models, contextWindow, streamUsage } = item as Record<
 			string,
 			unknown
 		>
@@ -116,12 +118,15 @@ export function parseCustomEndpoints(value: unknown): CustomEndpoint[] {
 			throw new Error('Enter unique credential header names without values or reserved headers.')
 		const window =
 			contextWindow === undefined ? undefined : parseContextWindow(contextWindow, models)
+		if (streamUsage !== undefined && typeof streamUsage !== 'boolean')
+			throw new Error('Enter true or false for streamUsage.')
 		return {
 			name,
 			baseUrl: url.href.replace(/\/+$/, ''),
 			wireKind,
 			models: [models[0], ...models.slice(1)],
 			...(window === undefined ? {} : { contextWindow: window }),
+			...(streamUsage === false ? { streamUsage } : {}),
 			...(headerNames?.length
 				? { headerNames: headerNames.map((name: string) => name.toLowerCase()) }
 				: {}),

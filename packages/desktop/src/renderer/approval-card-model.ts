@@ -29,6 +29,12 @@ export interface ApprovalCardModel {
 	/** A write to a path that already holds a file. Unknown without a preview. */
 	overwrites?: boolean
 	command?: string
+	/** What the command is for, in the model's own words: the card's headline. Absent when it said nothing useful. */
+	headline?: string
+	/** The agent could not read what the command will run; only the person can answer. */
+	unread?: true
+	/** The script file the command runs, as the command names it, when it names one. */
+	script?: { name: string; path: string }
 	/** The text a message to a Pal would carry, drawn whole rather than summarised. */
 	message?: string
 	/** Who the message is for, when the Pal list names it. */
@@ -423,10 +429,15 @@ export function buildApprovalCard(
 
 	const command = typeof input?.command === 'string' ? input.command : undefined
 	if (command !== undefined && (COMMAND_TOOLS.has(name) || !input?.path)) {
+		const headline = commandHeadline(input?.description)
+		const script = scriptOfCommand(command)
 		return {
 			kind: 'command',
 			title: 'Run this command?',
 			command,
+			...(headline ? { headline } : {}),
+			...(script ? { script } : {}),
+			...(first.personOnly === true ? { unread: true as const } : {}),
 			previewMissing: false,
 			entries: [],
 			destructive,
@@ -442,6 +453,61 @@ export function buildApprovalCard(
 		destructive,
 		others,
 	}
+}
+
+/**
+ * What the model said a command is for, as one plain sentence for the card's headline. A template
+ * the model copied ("(one line: ...)") is unwrapped; nothing useful gives nothing.
+ */
+export function commandHeadline(description: unknown): string | undefined {
+	if (typeof description !== 'string') return undefined
+	let text = description.replace(/\s+/g, ' ').trim()
+	const wrapped = /^\((?:one line:\s*)?(.*)\)$/i.exec(text)
+	if (wrapped) text = (wrapped[1] ?? '').trim()
+	text = text.replace(/^one line:\s*/i, '').trim()
+	if (text.length < 3) return undefined
+	return sentenceCase(clip(text))
+}
+
+const SCRIPT_EXTENSIONS =
+	/\.(?:py|pyw|js|mjs|cjs|ts|ps1|psm1|sh|bash|zsh|bat|cmd|rb|pl|php|lua|r|jl|vbs)$/i
+
+/**
+ * The script a command runs: the first word that names a script file (`python "$NAMZU_SCRATCH/x.py"`,
+ * `node tools\\run.js`). Read from the command's own text; absent when it runs no script file.
+ */
+export function scriptOfCommand(command: string): { name: string; path: string } | undefined {
+	const words = command.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s;&|<>]+/g) ?? []
+	for (const word of words) {
+		const path = word.replace(/^["']|["']$/g, '')
+		if (path.startsWith('-') || !SCRIPT_EXTENSIONS.test(path)) continue
+		const name = baseName(path)
+		if (name) return { name, path }
+	}
+	return undefined
+}
+
+/**
+ * Where the script a command runs is, for "Open script": the file the conversation wrote under that
+ * name (newest first), else the path the command gives when it has no variable in it. The command's
+ * own `$NAMZU_SCRATCH/x.py` cannot be opened as written; the write that made it knows the real path.
+ */
+export function scriptFilePath(
+	tools: Readonly<Record<string, { view: { kind: string; path?: string }; facts?: { kind: string; path?: string } }>>,
+	script: { name: string; path: string },
+): string | undefined {
+	const written = Object.values(tools)
+		.map((tool) =>
+			tool.view.kind === 'diff' && tool.view.path
+				? tool.view.path
+				: tool.facts?.kind === 'write' || tool.facts?.kind === 'edit'
+					? tool.facts.path
+					: undefined,
+		)
+		.filter((path): path is string => path !== undefined && baseName(path) === script.name)
+	const latest = written[written.length - 1]
+	if (latest) return latest
+	return /[$%~]/.test(script.path) ? undefined : script.path
 }
 
 /** One-line title for a call that is only mentioned, not drawn. */
@@ -755,6 +821,9 @@ export function outsideProject(path: string, folder?: string): boolean {
  * and the agent's marks), never from the model's description of its action. The card draws them
  * straight after the question with a warning mark; a card with none draws none.
  */
+/** What the card says when the agent could not read the command it asks about. */
+export const UNREAD_COMMAND_NOTE = "Namzu can't see what this script will run."
+
 export function approvalFlags(
 	model: ApprovalCardModel,
 	permission: PermissionView,
@@ -762,6 +831,7 @@ export function approvalFlags(
 ): string[] {
 	if (model.screenMoment || model.appAccess) return []
 	const flags: string[] = []
+	if (model.unread) flags.push(UNREAD_COMMAND_NOTE)
 	if (permission.calls.some((call) => call.alwaysAsk === true))
 		flags.push('Namzu asks about this every time, whatever you allowed before.')
 	const paths = permission.calls.flatMap((call) => {
@@ -841,7 +911,10 @@ export function approvalDetails(
 			return calls.length > 1 ? { title: cardTitle(call, palNames), entries } : { entries }
 		}
 		if (record(input)) {
+			// A command's own line, its label and its time limit are on the card already (or mean nothing to a person).
+			const ofCommand = typeof input.command === 'string'
 			for (const [key, value] of Object.entries(input).slice(0, 12)) {
+				if (ofCommand && (key === 'command' || key === 'description' || key === 'timeout')) continue
 				const label = sentenceCase(plainKey(key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()))
 				if (key === 'palId' && typeof value === 'string') {
 					const name = palNames?.get(value)

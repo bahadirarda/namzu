@@ -190,9 +190,7 @@ describe('lines', () => {
 	it('keeps the switch on and says why nothing runs in the background yet when the service waits for the app', () => {
 		const line = serviceLine({ v: 1, status: 'running', installed: true, waiting: true }, [job()])
 		expect(line).toMatchObject({ tone: 'good', canTurnOff: true })
-		expect(line?.text).toBe(
-			'Background runs are set up. They start when Namzu is closed; until then tasks run here.',
-		)
+		expect(line?.text).toBe('Tasks run in the background, even when Namzu is closed.')
 		expect(line?.action).toBeUndefined()
 	})
 
@@ -200,7 +198,7 @@ describe('lines', () => {
 		const active = [job()]
 		expect(serviceLine({ v: 1, status: 'running', installed: true }, active)).toEqual({
 			tone: 'good',
-			text: 'Tasks also run while Namzu is closed.',
+			text: 'Tasks run in the background, even when Namzu is closed.',
 			canTurnOff: true,
 		})
 		const bad = serviceLine(
@@ -218,7 +216,7 @@ describe('lines', () => {
 			canTurnOff: true,
 		})
 		expect(bad?.text).toBe(
-			'Running when Namzu is closed is set up but not starting: Windows refused to start it (access denied). Tasks still run while Namzu is open.',
+			'Running in the background could not start: Windows refused to start it (access denied). They still run while Namzu is open.',
 		)
 		expect(serviceLine({ v: 1, status: 'not-installed', installed: false }, active)).toEqual({
 			tone: 'plain',

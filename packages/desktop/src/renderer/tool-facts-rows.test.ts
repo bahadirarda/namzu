@@ -585,8 +585,10 @@ describe('failures', () => {
 		expect(row(thread)).toMatchObject({
 			label: 'Blocked: this command needs administrator rights',
 			kind: 'command',
-			tooltip: 'sudo rm -rf /var/x',
+			blockedCommand: 'sudo rm -rf /var/x',
 		})
+		// The whole command is in an expandable block, never a tooltip.
+		expect(row(thread)?.tooltip).toBeUndefined()
 	})
 
 	it('says any other refusal was a block', () => {

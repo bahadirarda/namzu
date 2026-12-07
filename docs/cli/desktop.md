@@ -15,7 +15,17 @@ import CLI code or create a second agent execution loop.
 
 ## Delegated work
 
-A subagent the conversation starts is one row: **Running subagent <name>**, then **Ran subagent <name>** (or **Failed to run subagent <name>**, or **Stopped**), with the task's short name. The conversation writing to one of its subagents is a row too: **Messaging agent**, **Messaged agent**, **Failed to message agent**. The row is the muted words and the task's name in the normal text colour, with a chevron on hover, and stands in the reply on its own, not inside a work group. When the agent's result comes back to the conversation, a **Report from subagent <name>** row stands above the conversation's next reply. Clicking a subagent row opens that agent in the right panel; **Stop** on the row cancels it and leaves the parent's reply running.
+A subagent the conversation starts is one row of the work group it belongs to: **Running subagent <name>**, then **Ran subagent <name>** (or **Failed to run subagent <name>**, or **Stopped**), with the task's short name. The conversation writing to one of its subagents is a row too: **Messaging agent**, **Messaged agent**, **Failed to message agent**. Inside an open group the row is the title alone, with **Open** and a chevron at the right edge (the verb stays for screen readers); **Open** opens that agent in the right panel, and **Stop** on the row cancels it and leaves the parent's reply running. The row's title is the agent's own title, else the call's description, the same string the model is told when the agent ends.
+
+### Background work in the reply
+
+A reply and the turns that follow it because background work ended are one message: one assistant column holds the work folds, every piece of reply text and one footer after the last text (no footer reserve between two pieces, and no **Report from subagent** rows). Between the pieces the spacing is the transcript's own: 12 px between paragraphs, 14 px from text to a fold, 12 px from a fold to text, 20 px from the plan to the group, and never more.
+
+While the work runs, one group stands for it: the header is the working mark and the title of the newest running step (a subagent by its title, a command by the description the model gave it, never its raw command line), the turn's time after ten seconds, and a chevron. Opened, it lists a 36 px row for each subagent and background command: **Open** on a subagent, **View live output** on a background command that still runs (it opens the Background tasks pane at that job; once the job ended the action reads **Open**).
+
+When the work ends, each reply that reports it is preceded by one folded row in the words of the fold above a reply: **Ran 2 subagents, ran 3 commands** for the launches, then **Finished a subagent**, **Finished 2 background commands, finished a subagent**, **Finished a background command**. More than three kinds read as the first three and **and N more actions**; failures add **1 failed**. Opened, the row lists the finished work by its title with **Open**. Work still running is not in it, and the first reply of the group, which says the work was started, has none.
+
+A thought reads **Thought for 4s** above its words. A background command that ends while no reply is being written starts a reply the way a finished workflow does: the engine tells the app (`namzu/work/ended`, only to an app that offers `namzu/workflows`), the app sends the reserved wake prompt and draws no message of yours, and the model's message is the job's own end notice, which names the job by its `title:` line. The reply is merged into the one before it; a stop you asked for starts nothing.
 
 Above the message box a chip says **1 subagent working** or **N subagents working**. With one agent it opens that agent; with several it opens a small list.
 
@@ -24,6 +34,14 @@ The panel (`SubagentPane`, `packages/desktop/src/renderer/subagent-pane.tsx`) ha
 The panel can be opened again after restarting Desktop; a saved agent shows its task and steps but no model line or totals, because nothing is running to count them. It reads the agent every second while it works and every three seconds after, because the conversation may wake it. The small message box is `CompactComposer` (`compact-composer.tsx`), shared with the temporary side chat.
 
 Wire: `namzu/agents/list` rows carry `title`, `model`, `tokens`, `toolCalls`, `startedAt`, `completedAt` and `stoppedBy`; `namzu/agents/read` adds `task` (the first message, up to 16000 characters, first page only), `model`, `status`, `startedAt`, `runStartedAt` and `activeBeforeMs` (only for a continued agent), `completedAt`, `stoppedBy`, `stats` and `replayed`; `namzu/agents/send` `{ sessionId, childSessionId, message }` (1 to 16000 characters) answers `{ accepted, kind: 'queued' | 'started' }` or refuses with the engine's own sentence. `send` is the optional group `agentMessage`, apart from `agents`, so an older engine still opens the panel.
+
+## Transcript details
+
+- **Stop is not a failure.** A command stopped with **Stop** reads **Stopped while running. It may have finished.** and is not counted as failed in the turn's header; a file you sent with a turn that was admitted does not come back into the message box (an unsent message still does).
+- **Approval card for a script.** A command that runs a script (`python3 make_report.py`) shows what it is for as the headline (the call's description), the command in its block, **Open script**, and the line "This runs a script, make_report.py. What it will create or change can't be shown here." There is no Timeout row. A question that only you can answer says "Namzu can't see what this script will run."
+- **A refused command row** keeps its copy button in the row; the command sits in an expandable block under the title.
+- **Notifications say words.** A reply's system notification drops Markdown marks (emphasis, code, headings, list markers, links, quotes, tables) before the 80-character cut (`shared/plain-text.ts`); markup only gives the fixed sentence.
+- **A note saved to memory** is a row, **Saved a note: <title>**, with **Open** (the Memory page), never "Ran a command". Updating and deleting read **Updated a note** and **Removed a note**. In the Memory dialog **Find conversations that mention this** lists earlier conversations that mention the note, and the delete confirmation says earlier conversations are not changed and may still be found. The model is told to say where an answer from memory or an earlier conversation came from.
 
 ## Workflows
 
@@ -347,6 +365,8 @@ update is installed, about 500 MB for each. When a check finds nothing newer (`o
 newer (downloaded, not installed yet) stays, and so does `installer.exe` beside the `pending`
 folder: it is the copy the next differential download is built from. The feed, the channel and the
 file formats are unchanged. A removal is recorded as `update_cache_cleared` with the number of files.
+
+**Restart now is instant.** The ready line is announced only after the downloaded copy is unpacked and verified (`stageDownloaded`); while it unpacks the state is a finished download (100%, "Preparing the update…" in Settings) and the banner stays away, so Restart never waits for an unpack. The shutdown for an update leaves the Pal computer's machine running (a plain quit still stops it, waiting at most 6 s; the next start's idle stopper owns it), and a versioned install skips the survivor sweep (the launcher switches folders and the swap helper ends what is left). Each shutdown phase writes a `shutdown_timing` line (`terminals`, `runtimes`, `streams`, `machine`, `total`, in milliseconds); `update_handover` carries `elapsedMs` for the hand-over preparation.
 
 The installed app updates itself with `electron-updater` (`src/main/updater.ts`), driven
 by a state machine of `disabled | idle | checking | available | downloading | ready | installing | error`.

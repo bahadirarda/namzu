@@ -1,5 +1,28 @@
 # @namzu/desktop
 
+## 0.8.67
+
+### Patch Changes
+
+- cbc8f51: Background work reads as one continuous reply: a reply and the turns that follow it when subagents or background commands finish are one message with one footer, the running subagents and commands are one group (**Open**, **View live output**), and what finished is one folded row ("Finished a subagent", "Finished 2 background commands") above the reply that names it. The "Report from subagent" rows are gone. A background command that ends while nothing is being written now starts a reply that says which finished.
+- fd3f782: A command you stopped reads "Stopped while running" and is not counted as failed, and a file you sent no longer returns to the message box after Stop. The approval card for a command that runs a script says what it is for and has Open script. A refused command row keeps its copy button, with the command in an expandable block. Reply notifications show words, not Markdown marks. A note Namzu saves to memory is a row with Open, and deleting a memory says that earlier conversations may still mention it. Background runs of scheduled tasks turn on by themselves once a task is active, unless you turned them off.
+- Updated dependencies [b105d5a]
+- Updated dependencies [fd3f782]
+  - @namzu/sdk@80.2.0
+
+## 0.8.66
+
+### Patch Changes
+
+- 21f71b8: Restart now is instant. "Namzu X is ready. Restart to update." appears only after the new copy is unpacked, so the button never waits for it, and the restart no longer waits for the Pal computer's machine to stop (a stop that could take about 5 seconds) or for a process sweep an installed copy does not need. The log gains a `shutdown_timing` line per shutdown phase.
+
+## 0.8.65
+
+### Patch Changes
+
+- Updated dependencies [8bd418a]
+  - @namzu/sdk@80.1.1
+
 ## 0.8.64
 
 ### Patch Changes
