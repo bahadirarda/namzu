@@ -368,11 +368,13 @@ describe('the computer use switch', () => {
 describe('what a run that ends with its turn is told about waiting', () => {
 	const base = { cwd: '/work', date: '2026-11-30' } as unknown as EnvironmentFacts
 
-	it('a run with no monitor says to wait inside the turn, not to end it', () => {
+	it('a run with no monitor says a command still running at the end is waited for', () => {
 		const text = composeEnvironmentPrompt({ ...base, monitorOff: true })
 		expect(text).toContain(MONITOR_OFF_FACT)
-		expect(MONITOR_OFF_FACT).toContain('Do not end your turn on a background command')
-		expect(MONITOR_OFF_FACT).toContain('wait_for_job')
+		expect(MONITOR_OFF_FACT).toContain(
+			'A background command still running when you finish is waited for',
+		)
+		expect(MONITOR_OFF_FACT).not.toContain('wait_for_job')
 	})
 
 	it('a single-shot run that offers monitor says an exit starts no new turn', () => {

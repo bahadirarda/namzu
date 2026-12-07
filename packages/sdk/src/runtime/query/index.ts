@@ -171,6 +171,9 @@ import { ToolGrantSet } from './tool-grants.js'
 import { createToolPause } from './tool-pause.js'
 import { ToolingBootstrap } from './tooling.js'
 
+/** The tools that read or wait on a background job; withheld where its output has a file. */
+const JOB_READING_TOOLS: readonly string[] = ['job', 'wait_for_job']
+
 export interface QueryParams {
 	/** Share observations across turns of one conversation and filesystem; otherwise run-local. */
 	fileReadTracker?: import('../../types/tool/index.js').FileReadTracker
@@ -295,6 +298,13 @@ export interface QueryParams {
 	 * finishes.
 	 */
 	backgroundJobOwner?: string
+	/**
+	 * Keep `job` and `wait_for_job` on the model's tool list although the job's
+	 * output is saved to a file the ordinary `read` tool opens. Absent, they are
+	 * withheld whenever the turn has a scratch folder to save the output in and
+	 * offers `stop_task`, which stops a job by its id.
+	 */
+	exposeJobTools?: boolean
 	/**
 	 * Called with job ids only when their exit notices enter model context:
 	 * a tool result or a recorded job-exit message. An exit event alone does not
@@ -1539,6 +1549,37 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			})
 		}
 
+		// The session's own scratch folder: made now, owner-only, and a root of the
+		// file tools from the first call. A host that keeps no session state on
+		// disk names one itself (`scratchpadDirectory`). A delegated turn uses its
+		// parent's, so the files a team of agents leaves are in one place. Not for
+		// a sandboxed turn (it is not mounted there). A folder that cannot be made
+		// or is not safe stays unused, and the turn goes on without it.
+		let scratchpadDirectory: string | undefined
+		if (!params.sandboxProvider) {
+			try {
+				scratchpadDirectory =
+					params.scratchpadDirectory ??
+					ctx.storage.paths?.scratchpadPath(params.parentSessionId ?? ctx.sessionId)
+				if (scratchpadDirectory !== undefined) ensureScratchpadDirectory(scratchpadDirectory)
+			} catch (error) {
+				scratchpadDirectory = undefined
+				ctx.log.warn('The session scratch folder could not be made, so the turn runs without it', {
+					'exception.message': error instanceof Error ? error.message : String(error),
+				})
+			}
+		}
+		// A job's output is saved to a file under the scratch folder, so `read`
+		// already shows what a running job has printed and the model is not given
+		// a reader of its own: a tool that reads a running job invites a poll the
+		// exit notice makes unnecessary. Without the folder (a sandboxed turn, a
+		// host that names none) there is no file, and the tools stay; so they do
+		// where nothing else can stop a job (`stop_task` takes a job id).
+		const jobOutputOnDisk =
+			params.backgroundJobs !== undefined &&
+			scratchpadDirectory !== undefined &&
+			params.exposeJobTools !== true &&
+			toolManager.listNames().includes('stop_task')
 		// Denied names are subtracted LAST, after the allow-list is resolved
 		// against the registry — so a deny reaches a turn that named no
 		// allow-list at all, which is the ordinary case for a delegated child.
@@ -1548,7 +1589,10 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		const allowedBeforeDenial = stripToolSurfaces
 			? []
 			: withDeferredDiscoveryTool(toolManager, params.allowedTools)
-		const denied = new Set(params.deniedTools ?? [])
+		const denied = new Set([
+			...(params.deniedTools ?? []),
+			...(jobOutputOnDisk ? JOB_READING_TOOLS : []),
+		])
 		const effectiveAllowedTools: string[] | undefined =
 			denied.size === 0
 				? allowedBeforeDenial
@@ -1682,26 +1726,6 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 		// pre-approves ends with the turn. Shared by the executor, where the
 		// `skill` tool records a grant, and the review phase, which reads it.
 		const skillGrants = new SkillGrantSet()
-		// The session's own scratch folder: made now, owner-only, and a root of the
-		// file tools from the first call. A host that keeps no session state on
-		// disk names one itself (`scratchpadDirectory`). A delegated turn uses its
-		// parent's, so the files a team of agents leaves are in one place. Not for
-		// a sandboxed turn (it is not mounted there). A folder that cannot be made
-		// or is not safe stays unused, and the turn goes on without it.
-		let scratchpadDirectory: string | undefined
-		if (!params.sandboxProvider) {
-			try {
-				scratchpadDirectory =
-					params.scratchpadDirectory ??
-					ctx.storage.paths?.scratchpadPath(params.parentSessionId ?? ctx.sessionId)
-				if (scratchpadDirectory !== undefined) ensureScratchpadDirectory(scratchpadDirectory)
-			} catch (error) {
-				scratchpadDirectory = undefined
-				ctx.log.warn('The session scratch folder could not be made, so the turn runs without it', {
-					'exception.message': error instanceof Error ? error.message : String(error),
-				})
-			}
-		}
 		const toolExecutor = ToolingBootstrap.init(
 			{
 				skillGrants,
@@ -1862,13 +1886,7 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					.catch(() => {})
 				return
 			}
-			let inlineOutput: ReturnType<NonNullable<typeof params.backgroundJobs>['read']> | undefined
-			try {
-				inlineOutput = params.backgroundJobs?.read(job.id)
-			} catch {
-				// The record is gone; the notice still stands without its output.
-			}
-			jobNotices?.steer(formatJobExitNotice(job, inlineOutput), job.id)
+			jobNotices?.steer(formatJobExitNotice(job), job.id)
 			pendingJobNoticeIds.add(job.id)
 			void eventTranslator
 				.emitEvent({

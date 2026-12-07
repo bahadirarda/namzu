@@ -488,11 +488,11 @@ export const COMPUTER_USE_OFFER_FACT_DESKTOP = COMPUTER_USE_OFFER_FACT.replace(
 
 /** Said to a run that ends with its turn: no event can start another one. */
 export const MONITOR_OFF_FACT =
-	'Waiting: this run ends with its turn, so no monitor is offered and nothing can wake it later. Do not end your turn on a background command; wait for it inside the turn with `wait_for_job`, or finish what you can and say what is left.'
+	'Waiting: this run ends with its turn, so no monitor is offered and nothing can wake it later. A background command still running when you finish is waited for, and you are told when it ends; finish what you can and say what is left.'
 
 /** Said to a one-turn run that still offers `monitor`: only a monitor event is waited for. */
 export const SINGLE_SHOT_WAIT_FACT =
-	"Waiting: this run ends with its turn. A background command's exit does not start another one, so wait for a result you need inside the turn with `wait_for_job`; a `monitor` you started is waited for before the run ends."
+	'Waiting: this run ends with its turn. A background command still running when you finish is waited for, and you are told when it ends; a `monitor` you started is waited for before the run ends.'
 
 /** What a session knows about creating skills, so a question about it is answered without a search. */
 export function skillFactLines(save: boolean): string[] {

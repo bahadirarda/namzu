@@ -149,7 +149,7 @@ describe('a background job notice names the jobs it speaks for', () => {
 		})
 		const text = String(delivered[0]?.content)
 		expect(text).toContain('after 14s')
-		expect(text).toContain('Its output is saved to /tmp/jobs/build.out')
+		expect(text).toContain('its output is in /tmp/jobs/build.out')
 		// The typed origin is in the durable record, not only in memory.
 		const read = await sessionLog.readAll()
 		expect(JSON.stringify(read.entries)).toContain(
@@ -188,8 +188,8 @@ describe('the typed origin on a context message', () => {
 	})
 
 	it('words the notice without a duration when the record has no start', () => {
-		expect(formatJobExitNotice({ id: 'b1', command: 'x', status: 'exited', exitCode: 0 })).toBe(
-			'Background job b1 (x) exited with code 0. Read its output with the job tool if you need it.',
-		)
+		const text = formatJobExitNotice({ id: 'b1', command: 'x', status: 'exited', exitCode: 0 })
+		expect(text).toContain('summary: Background job b1 (x) exited with code 0.')
+		expect(text).toContain('more: none')
 	})
 })

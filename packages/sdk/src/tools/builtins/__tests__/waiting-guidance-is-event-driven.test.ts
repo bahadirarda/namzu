@@ -17,19 +17,24 @@ describe('what the model is told about waiting', () => {
 				}
 			).shape.run_in_background.description,
 		)
-		expect(schema).toContain('You are told when it exits')
+		expect(schema).toContain('You are told when it exits; do not poll')
 		expect(schema).toContain('end your turn')
 		expect(schema).toContain('no `timeout` wrapper')
-		// A condition to wait for has a named tool: the loop's exit or an output line is the event.
-		expect(schema).toContain('`monitor`')
-		expect(schema).toContain('until <check>; do sleep 2; done')
+		// The polling and waiting advice is in the description, in these words.
+		expect(BashTool.description).toContain(
+			'run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file',
+		)
+		expect(BashTool.description).toContain('A foreground sleep of 25 seconds or more is blocked')
+		expect(BashTool.description).toContain('use monitor with an until-loop')
+		// The parameter no longer sends the model to a reader of a running job.
+		expect(schema).not.toContain('wait_for_job')
+		expect(schema).not.toContain('`job`')
 	})
 
 	it('the sleep refusal names monitor for a condition, and keeps end your turn', () => {
 		const refusal = longSleepRefusal('standalone sleep 30')
 		expect(refusal).toContain('until-loop')
-		expect(refusal).toContain('give the same loop to monitor')
-		expect(refusal).toContain('an output line is the event')
+		expect(refusal).toContain('give the loop to monitor')
 		expect(refusal).toContain('end your turn, you are told when it exits')
 	})
 

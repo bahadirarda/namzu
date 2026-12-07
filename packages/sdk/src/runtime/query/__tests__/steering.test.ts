@@ -141,8 +141,12 @@ describe('the command a job-exit notice quotes', () => {
 			...job('sleep 5'),
 			description: 'Background command A: 5-second timed task',
 		})
-		expect(text.startsWith('title: Background command A: 5-second timed task\n')).toBe(true)
-		expect(formatJobExitNotice(job('sleep 5'))).not.toContain('title:')
+		expect(text).toContain(
+			'summary: Background command A: 5-second timed task: Background job b00000001 (sleep 5) exited with code 0.',
+		)
+		expect(formatJobExitNotice(job('sleep 5'))).toContain(
+			'summary: Background job b00000001 (sleep 5) exited with code 0.',
+		)
 	})
 
 	it('is quoted whole when it fits', () => {
@@ -171,7 +175,7 @@ describe('the command a job-exit notice quotes', () => {
 
 		const text = formatJobExitNotice(job(command))
 
-		expect(text.length).toBeLessThanOrEqual(JOB_NOTICE_COMMAND_MAX_CHARS + 200)
+		expect(text.length).toBeLessThanOrEqual(JOB_NOTICE_COMMAND_MAX_CHARS + 700)
 		expect(text).toContain('Background job b00000001')
 		expect(text).toContain('exited with code 0')
 	})
@@ -207,5 +211,46 @@ describe('the operator’s message as a message of its own', () => {
 		const first = formatSteeringNote('same')
 		const second = formatSteeringNote('same')
 		expect(first).not.toBe(second)
+	})
+})
+
+describe('what a job-exit notice carries', () => {
+	// Guard test: the notice is the id, how it ended, one line and the file; the
+	// output stays in the file and the model is not sent to a job reader.
+	const ended = {
+		id: 'b00000001',
+		command: 'pnpm -r build',
+		status: 'exited',
+		exitCode: 2,
+		startedAt: 1_000,
+		exitedAt: 141_000,
+		outputFile: '/tmp/scratch/jobs/b00000001.log',
+	} as const
+
+	it('is a system event with the task id, the status, a one-line summary and the output file', () => {
+		const text = formatJobExitNotice(ended)
+		expect(text).toContain('kind="job" id="b00000001" status="failed"')
+		expect(text).toContain('NOT a message from the operator')
+		expect(text).toContain(
+			'summary: Background job b00000001 (pnpm -r build) exited with code 2 after 140s.',
+		)
+		expect(text).toContain('more: its output is in /tmp/scratch/jobs/b00000001.log')
+	})
+
+	it('never copies the output in, and never sends the model to a job tool', () => {
+		const text = formatJobExitNotice(ended, {
+			chunk: 'PRINTED_BY_THE_JOB\n',
+			nextOffset: 19,
+			droppedBytes: 0,
+		})
+		expect(text).not.toContain('PRINTED_BY_THE_JOB')
+		expect(text).not.toContain('(no output)')
+		expect(text).not.toMatch(/job tool|"action":"read"|wait_for_job/)
+	})
+
+	it('says a stopped job was stopped, as cancelled', () => {
+		const text = formatJobExitNotice({ ...ended, status: 'killed', exitCode: undefined })
+		expect(text).toContain('status="cancelled"')
+		expect(text).toContain('was stopped')
 	})
 })

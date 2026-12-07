@@ -27,7 +27,9 @@ describe('shell results state facts', () => {
 	it('says a timed-out command moved to the background and gives no usage advice', () => {
 		const text = movedToBackgroundMessage('job_1', 120_000)
 		expect(text).toContain('moved to the background as job job_1')
-		expect(text).toContain('You will be told when it ends')
+		expect(text).toContain(
+			'You will be notified when it completes; do not poll or sleep while waiting',
+		)
 		expect(text).not.toMatch(/wait_for_job|action "/)
 	})
 })

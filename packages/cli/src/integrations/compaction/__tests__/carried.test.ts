@@ -202,11 +202,32 @@ describe('the request after a compaction', () => {
 			})
 			const both = await run(store(goal()))
 			expect(both).toContain('COMPACTED CONTEXT')
-			expect(both).toContain(`job ${job.id} \\"npm test\\"`)
+			expect(both).toContain(`Background job ${job.id} is still running (npm test)`)
 			expect(both).toContain(GOAL_NOTE_HEADER)
 			expect(both).toContain('Make the migration reversible')
 		} finally {
 			removeTempDir(cwd)
 		}
+	})
+})
+
+describe('the background commands carried across a compaction', () => {
+	it('say once for each that it is still running and not to start it again', async () => {
+		const text = await carriedAcrossCompaction({
+			sessionId: session,
+			tenantId: tenant,
+			jobs: [
+				'Background job b1 is still running (pnpm dev). Do not start it again; to restart it, stop it with stop_task first.',
+			],
+		})
+		expect(text).toBe(
+			'Background job b1 is still running (pnpm dev). Do not start it again; to restart it, stop it with stop_task first.',
+		)
+	})
+
+	it('add nothing when none is running', async () => {
+		expect(
+			await carriedAcrossCompaction({ sessionId: session, tenantId: tenant, jobs: [] }),
+		).toBeUndefined()
 	})
 })
