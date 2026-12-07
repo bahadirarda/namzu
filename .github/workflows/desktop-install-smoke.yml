@@ -391,6 +391,7 @@ jobs:
           - holder-service
           - holder-job
           - holder-service-published
+          - manual-installer-over-stuck
           - migrate-swap
           - migrate-installer
           - migrate-unfinished

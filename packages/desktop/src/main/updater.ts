@@ -253,6 +253,12 @@ export interface UpdateControllerOptions {
 	/** Called when something is left after `quiesce`: keeps the attempt, with who held it, for the next start. */
 	onBlocked?: (version: string, holders: Holder[]) => Promise<void>
 	/**
+	 * The versioned layout: the hand-over did not happen (a holder is left, or the launcher could
+	 * not be started), so the note that holds the background service back is removed and the
+	 * service may run again. Not called once the launcher took over: it ends the note itself.
+	 */
+	endHandover?: () => void
+	/**
 	 * Unpacks the downloaded installer beside the installed copy while the app keeps working (see
 	 * update-stage.ts). Absent where the installer has no stage mode; the restart then installs in
 	 * the usual way.
@@ -817,6 +823,7 @@ export class UpdateController {
 			this.options.record('update_failed', { stage: 'handover', error })
 		}
 		const handed = await this.swapStaged(version)
+		if (handed !== 'started') this.options.endHandover?.()
 		if (handed === 'busy') {
 			// An earlier helper is still swapping or waiting: nothing else may run beside it.
 			this.installing = false
@@ -874,6 +881,7 @@ export class UpdateController {
 			return undefined
 		}
 		if (holders.length === 0) return undefined
+		this.options.endHandover?.()
 		const message = blockedMessage(holders)
 		try {
 			await this.options.onBlocked?.(version, holders)

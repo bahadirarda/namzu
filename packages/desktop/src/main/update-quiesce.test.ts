@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,11 +6,15 @@ import {
 	type ProcInfo,
 	blockedMessage,
 	classify,
+	clearHandoverNote,
+	handoverNoteMs,
 	isCountedImage,
 	parseProcessTable,
 	processTableScript,
 	quiesceInstall,
 	readBlockedNote,
+	restartService,
+	writeHandoverNote,
 } from './update-quiesce.js'
 
 const root = 'C:\\Users\\Şahin Çelik\\AppData\\Local\\Programs\\Namzu'
@@ -103,7 +107,12 @@ describe('ending what the app owns, bounded', () => {
 
 	it('finds nothing to do and returns at once when only the app runs', async () => {
 		const m = machine(() => [proc(APP, 1, app)])
-		await expect(m.run()).resolves.toEqual({ holders: [], killed: 0, waitedMs: 0 })
+		await expect(m.run()).resolves.toEqual({
+			holders: [],
+			killed: 0,
+			waitedMs: 0,
+			serviceSeen: false,
+		})
 		expect(m.kill).not.toHaveBeenCalled()
 	})
 
@@ -123,12 +132,11 @@ describe('ending what the app owns, bounded', () => {
 	})
 
 	it('ends a service that stays after the grace period, by its own number only', async () => {
-		const live = new Set([301, 400])
+		const live = new Set([301])
 		const m = machine(
 			() => [
 				proc(300, 4, launcher),
 				...(live.has(301) ? [proc(301, 300, app, 'schedule service daemon')] : []),
-				proc(400, 4, app),
 			],
 			(pid) => live.delete(pid),
 		)
@@ -139,8 +147,7 @@ describe('ending what the app owns, bounded', () => {
 		const result = await done
 		expect(m.kill).toHaveBeenCalledTimes(1)
 		expect(m.kill).toHaveBeenCalledWith(301)
-		// The other copy is not ours: named, never ended.
-		expect(result.holders).toEqual([{ pid: 400, role: 'app' }])
+		expect(result.holders).toEqual([])
 		expect(result.killed).toBe(1)
 	})
 
@@ -231,6 +238,108 @@ describe('the process list script', () => {
 	it('prints in UTF-8 so an install path with Turkish letters still matches the install', () => {
 		expect(processTableScript).toMatch(
 			/^\[Console\]::OutputEncoding\s*=\s*\[System\.Text\.Encoding\]::UTF8/,
+		)
+	})
+})
+
+describe('a real outside holder', () => {
+	beforeEach(() => vi.useFakeTimers())
+	afterEach(() => vi.useRealTimers())
+
+	it("names it and leaves the app's own service running: nothing is ended, nothing is waited for", async () => {
+		const kill = vi.fn(async () => undefined)
+		const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+		const result = await quiesceInstall({
+			root,
+			ownPid: APP,
+			table: async () => [
+				proc(300, 4, launcher),
+				proc(301, 300, app, 'schedule service daemon'),
+				proc(400, 4, app),
+			],
+			kill,
+			sleep,
+		})
+		expect(kill).not.toHaveBeenCalled()
+		expect(result.holders).toEqual([{ pid: 400, role: 'app' }])
+		expect(result.waitedMs).toBe(0)
+		expect(result.serviceSeen).toBe(true)
+	})
+
+	it('does not end the service when the outside holder shows up during the grace period', async () => {
+		const kill = vi.fn(async () => undefined)
+		let late = false
+		const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+		const done = quiesceInstall({
+			root,
+			ownPid: APP,
+			table: async () => [
+				proc(300, 4, launcher),
+				proc(301, 300, app, 'schedule service daemon'),
+				...(late ? [proc(400, 4, app)] : []),
+			],
+			kill,
+			sleep,
+		})
+		await vi.advanceTimersByTimeAsync(1_000)
+		late = true
+		await vi.advanceTimersByTimeAsync(10_000)
+		const result = await done
+		expect(kill).not.toHaveBeenCalled()
+		expect(result.holders).toEqual([{ pid: 400, role: 'app' }])
+	})
+
+	it('says whether the service was seen running when it ends by itself', async () => {
+		let gone = false
+		const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+		const done = quiesceInstall({
+			root,
+			ownPid: APP,
+			table: async () =>
+				gone ? [] : [proc(300, 4, launcher), proc(301, 300, app, 'schedule service daemon')],
+			kill: async () => undefined,
+			sleep,
+		})
+		await vi.advanceTimersByTimeAsync(500)
+		gone = true
+		await vi.advanceTimersByTimeAsync(500)
+		await expect(done).resolves.toMatchObject({ holders: [], serviceSeen: true })
+	})
+})
+
+describe('the hand-over note that keeps the service from starting', () => {
+	let dir: string
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), 'namzu-handover-'))
+	})
+	afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+	it('ends two minutes from now and carries what the launcher needs to start the service again', () => {
+		writeHandoverNote(dir, { now: 1_000, service: true, home: 'C:\\Users\\a\\.namzu' })
+		const note = JSON.parse(readFileSync(join(dir, 'logs', 'update-handover.json'), 'utf8'))
+		expect(handoverNoteMs).toBe(120_000)
+		expect(note).toEqual({
+			at: 1_000,
+			until: 121_000,
+			service: true,
+			home: 'C:\\Users\\a\\.namzu',
+		})
+	})
+
+	it('is removed when the hand-over fails or is over', () => {
+		writeHandoverNote(dir, { now: 1, service: false, home: 'C:\\h' })
+		clearHandoverNote(dir)
+		expect(existsSync(join(dir, 'logs', 'update-handover.json'))).toBe(false)
+		expect(() => clearHandoverNote(dir)).not.toThrow()
+	})
+
+	it('starts the service again through the launcher of this install, detached', () => {
+		const spawn = vi.fn()
+		restartService(root, 'C:\\Users\\a\\.namzu', spawn)
+		expect(spawn).toHaveBeenCalledWith(
+			`${root}\\Namzu.exe`,
+			['--schedule-daemon', '--home', 'C:\\Users\\a\\.namzu'],
+			root,
 		)
 	})
 })

@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFile, spawn as nodeSpawn } from 'node:child_process'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 
 /**
@@ -118,6 +118,8 @@ export interface QuiesceResult {
 	killed: number
 	/** Time spent waiting, by the injected sleep (no clock is read). */
 	waitedMs: number
+	/** The background service of this install was running at some point of the step. */
+	serviceSeen: boolean
 }
 
 /** The longest the whole step can wait: grace plus force. */
@@ -140,18 +142,27 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 		)
 	let waited = 0
 	let killed = 0
+	let serviceSeen = false
 	let now = await read()
+	const look = (): void => {
+		if (now.owned.some((h) => h.role === 'service')) serviceSeen = true
+	}
+	look()
+	// Something the app did not start holds the install, so the switch is refused whatever the
+	// app ends: the service is left running and the holder is named.
+	const outside = (): Holder[] => now.foreign
 	const wait = async (limit: number): Promise<void> => {
 		let spent = 0
-		while (now.owned.length > 0 && spent < limit) {
+		while (now.owned.length > 0 && now.foreign.length === 0 && spent < limit) {
 			await deps.sleep(poll)
 			spent += poll
 			waited += poll
 			now = await read()
+			look()
 		}
 	}
 	await wait(deps.graceMs ?? quiesceGraceMs)
-	if (now.owned.length > 0) {
+	if (now.owned.length > 0 && now.foreign.length === 0) {
 		for (const holder of now.owned) {
 			try {
 				await deps.kill(holder.pid)
@@ -163,7 +174,64 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 		deps.record?.(`ended ${killed} of ${now.owned.length} processes of this install`)
 		await wait(deps.forceMs ?? quiesceForceMs)
 	}
-	return { holders: [...now.owned, ...now.foreign], killed, waitedMs: waited }
+	return {
+		holders: outside().length > 0 ? outside() : now.owned,
+		killed,
+		waitedMs: waited,
+		serviceSeen,
+	}
+}
+
+/** The note the launcher reads: while it stands, the background service of this install starts nothing. */
+export const handoverNoteName = 'update-handover.json'
+/** How long the note holds the service back at most; it is removed at the end of the hand-over. */
+export const handoverNoteMs = 120_000
+
+export interface HandoverNote {
+	now: number
+	/** The service was running: the launcher starts it again once the app is up. */
+	service: boolean
+	home: string
+}
+
+export function writeHandoverNote(root: string, note: HandoverNote): boolean {
+	try {
+		mkdirSync(join(root, 'logs'), { recursive: true })
+		writeFileSync(
+			join(root, 'logs', handoverNoteName),
+			`${JSON.stringify({ at: note.now, until: note.now + handoverNoteMs, service: note.service, home: note.home })}\n`,
+			'utf8',
+		)
+		return true
+	} catch {
+		return false
+	}
+}
+
+export function clearHandoverNote(root: string): void {
+	rmSync(join(root, 'logs', handoverNoteName), { force: true })
+}
+
+type DetachedSpawn = (program: string, args: string[], cwd: string) => void
+
+const detached: DetachedSpawn = (program, args, cwd) => {
+	const child = nodeSpawn(program, args, {
+		cwd,
+		detached: true,
+		stdio: 'ignore',
+		windowsHide: true,
+	})
+	child.once('error', () => undefined)
+	child.unref()
+}
+
+/** The service again, through this install's launcher (the same start the Windows task makes). */
+export function restartService(root: string, home: string, spawn: DetachedSpawn = detached): void {
+	try {
+		spawn(win32.join(root, 'Namzu.exe'), ['--schedule-daemon', '--home', home], root)
+	} catch {
+		// The task starts it within five minutes anyway.
+	}
 }
 
 /** The words for what keeps an update from happening; no command, no file name. */

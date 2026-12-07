@@ -37,3 +37,25 @@ test('the install smoke runs every program the installer carries, with a strippe
 	// A missing Visual C++ runtime is told apart from an ordinary non-zero exit.
 	assert.match(text, /-1073741515/)
 })
+
+test('the manual-installer-over-stuck scenario is accepted by the script and run by the workflow', () => {
+	const set = /\[ValidateSet\(([^)]*)\)\]\[string\]\$Scenario/.exec(smoke)?.[1] ?? ''
+	assert.match(set, /'manual-installer-over-stuck'/)
+	assert.match(smoke, /\$Scenario -eq 'manual-installer-over-stuck'/)
+	assert.match(
+		read('../../../../.github/workflows/desktop-install-smoke.yml'),
+		/^\s+- manual-installer-over-stuck$/m,
+	)
+})
+
+test('the update smoke keeps the launcher log and the blocked note with its results', () => {
+	const copy = smoke.slice(smoke.indexOf('finally {'))
+	assert.match(copy, /logs\\launcher\.ndjson/)
+	assert.match(copy, /logs\\update-blocked\.json/)
+})
+
+test('the holder-service scenario names a missing smoke hook instead of failing for it', () => {
+	const part = smoke.slice(smoke.indexOf("$Scenario -eq 'holder-service')"))
+	assert.match(part.slice(0, 1800), /no smoke hook in this build/)
+	assert.match(part.slice(0, 2400), /still saw an app of the old version/)
+})

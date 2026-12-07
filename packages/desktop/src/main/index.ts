@@ -327,9 +327,12 @@ import { showUpdateNotice } from './update-notice-window.js'
 import {
 	type Holder,
 	blockedMessage,
+	clearHandoverNote,
 	quiesceInstall,
 	readBlockedNote,
+	restartService,
 	windowsProcessTable,
+	writeHandoverNote,
 } from './update-quiesce.js'
 import { consumeUpdateResult } from './update-result.js'
 import { watchNetwork } from './update-schedule.js'
@@ -4561,6 +4564,7 @@ const appCanUpdate =
 					: 'built-in feed (app-update.yml names none)',
 		})
 }
+let handoverServiceWasOn = false
 const updates = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
@@ -4640,6 +4644,11 @@ const updates = new UpdateController({
 	quiesce: layoutRuntime
 		? async () => {
 				const began = Date.now()
+				const installRoot = layoutRuntime.layout.root
+				// From here until the launcher has started the app again, the background service of
+				// this install starts nothing: it could slip in between this clean-up and the
+				// launcher's idle check.
+				writeHandoverNote(installRoot, { now: began, service: false, home: namzuHome() })
 				const result = await quiesceInstall({
 					root: layoutRuntime.layout.root,
 					ownPid: process.pid,
@@ -4653,9 +4662,24 @@ const updates = new UpdateController({
 					killed: result.killed,
 					elapsedMs: Date.now() - began,
 				})
+				handoverServiceWasOn = result.serviceSeen
+				// The note's bound starts again from the switch itself, and says whether the
+				// launcher starts the service once the new version is up.
+				writeHandoverNote(installRoot, {
+					now: Date.now(),
+					service: result.serviceSeen,
+					home: namzuHome(),
+				})
 				return result
 			}
 		: undefined,
+	endHandover: () => {
+		if (!layoutRuntime) return
+		clearHandoverNote(layoutRuntime.layout.root)
+		// The service was ended for a switch that did not happen: background runs go on.
+		if (handoverServiceWasOn) restartService(layoutRuntime.layout.root, namzuHome())
+		handoverServiceWasOn = false
+	},
 	onBlocked: async (to, holders) => {
 		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), holders })
 	},

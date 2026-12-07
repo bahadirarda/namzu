@@ -29,6 +29,11 @@
 #   holder-service-published
 #                      the same service case, started from the newest PUBLISHED installer (-OldInstaller); it
 #                      records whether that release refuses the switch and never fails on the refusal
+#   manual-installer-over-stuck
+#                      the one-time path for a machine that is stuck: the newest PUBLISHED versioned release
+#                      (-OldInstaller) runs with its background service on, the app is quit (the service stays,
+#                      so the install is stuck), then the NEW installer is run by hand; the new version runs,
+#                      the background service is back, and no process of the old version is left
 #   migrate-swap       from the newest published installer (flat layout): the new installer stages its copy
 #                      (a folder that is already the new layout), the staged copy's helper swaps it in the
 #                      way the old app asks, the old copy becomes the previous version
@@ -42,7 +47,7 @@
 param(
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
-	[ValidateSet('fresh', 'background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'cleanup', 'uninstall', 'holder-service', 'holder-job', 'holder-service-published', 'migrate-swap', 'migrate-installer', 'migrate-unfinished')][string]$Scenario = 'fresh',
+	[ValidateSet('fresh', 'background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'cleanup', 'uninstall', 'holder-service', 'holder-job', 'holder-service-published', 'manual-installer-over-stuck', 'migrate-swap', 'migrate-installer', 'migrate-unfinished')][string]$Scenario = 'fresh',
 	# The previous release's installer (flat layout), for the migrate scenarios.
 	[string]$OldInstaller = '',
 	# latest.json and Namzu-app-<next>.zip of the next version.
@@ -322,11 +327,11 @@ function Get-AppsOf([string]$Version) {
 	@(Get-CimInstance Win32_Process -Filter "Name = 'Namzu-app.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq (App-Exe $Version) })
 }
 # The hidden schedule service, the way its Windows task starts it: the launcher with --schedule-daemon.
-function Start-Schedule-Service([string]$Version) {
-	$home2 = Join-Path $Work 'schedhome'
-	New-Item -ItemType Directory -Force -Path $home2 | Out-Null
+function Start-Schedule-Service([string]$Version, [string]$ServiceHome = '') {
+	$schedHome = if ($ServiceHome) { $ServiceHome } else { Join-Path $Work 'schedhome' }
+	New-Item -ItemType Directory -Force -Path $schedHome | Out-Null
 	$env:NAMZU_NETWORK = 'off'
-	$script:serviceLauncher = Start-Process -FilePath $launcherExe -ArgumentList @('--schedule-daemon', '--home', $home2) -WorkingDirectory $Work -PassThru -WindowStyle Hidden
+	$script:serviceLauncher = Start-Process -FilePath $launcherExe -ArgumentList @('--schedule-daemon', '--home', $schedHome) -WorkingDirectory $Work -PassThru -WindowStyle Hidden
 	return (Wait-Until { @(Get-AppsOf $Version | Where-Object { $_.CommandLine -match 'schedule' }).Count -gt 0 } 60)
 }
 function Read-LauncherEvents() {
@@ -475,6 +480,37 @@ try {
 		Stop-InstallProcesses
 		Summary ('{0}: {1} -> {2} through the layout, previous kept' -f $Scenario, $oldVersion, $newVersion)
 	}
+	elseif ($Scenario -eq 'manual-installer-over-stuck') {
+		# The one-time path: quit Namzu from the tray, run the newest installer from the downloads page.
+		Install-With (Resolve-Path -LiteralPath $OldInstaller).Path @('/S') 'the published installer'
+		$installed = $true
+		Check (Test-Path -LiteralPath $pointerFile) 'the published release is not a versioned install (no current.json); this scenario needs one'
+		Seed-Data
+		[void](Start-And-Wait $oldVersion $Work 'the published version')
+		$mainId = (Get-Main $oldVersion).ProcessId
+		Check (Start-Schedule-Service $oldVersion $namzuHome) 'the schedule service did not start from the published version'
+		$oldServiceIds = @(Get-AppsOf $oldVersion | Where-Object { $_.ProcessId -ne $mainId } | ForEach-Object { $_.ProcessId })
+		# Quit from the tray: the window and its engine go, the background service stays. That is the stuck state.
+		$process = Get-Process -Id $mainId -ErrorAction SilentlyContinue
+		if ($process) { [void]$process.CloseMainWindow(); if (-not $process.WaitForExit(15000)) { Kill-Main $oldVersion } }
+		Check (Wait-Until { -not (Get-Main $oldVersion) } 30) 'the published app did not quit'
+		Check (@($oldServiceIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) 'the service did not outlive the quit, so the install is not stuck'
+		$data = Get-DataHashes
+		# By hand: the new installer, with the app quit and the service still running.
+		Install-With $NewInstaller @('/S') 'the new installer, by hand'
+		Check-Layout $newVersion 'after the manual install'
+		Check ((Get-DisplayVersion) -eq $newVersion) ('the uninstall entry says "' + (Get-DisplayVersion) + '", expected ' + $newVersion)
+		[void](Start-And-Wait $newVersion $Work 'the new version')
+		Check (@(Get-AppsOf $oldVersion).Count -eq 0) 'an app of the old version is still running'
+		Check (@($oldServiceIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -eq 0) 'the old schedule service is still running'
+		# The service is back on the new version (the new app registers its task again; the task repeats every five minutes).
+		Check (Wait-Until { @(Get-AppsOf $newVersion | Where-Object { $_.CommandLine -match 'schedule' }).Count -gt 0 } 360) 'the background service did not come back on the new version'
+		$left = @(Get-InstallProcesses | Where-Object { $_.ExecutablePath -like ((App-Dir $oldVersion) + '\*') })
+		Check ($left.Count -eq 0) ('processes of the old version are left: ' + (($left | ForEach-Object { $_.ProcessId }) -join ', '))
+		Check-Data $data 'by the manual install'
+		Summary ('manual-installer-over-stuck: ' + $oldVersion + ' with a stuck service -> ' + $newVersion + ' by the installer, service back, nothing left behind')
+		Stop-InstallProcesses
+	}
 	elseif ($Scenario -eq 'holder-service-published') {
 		# The newest published release with the schedule service running: does its launcher switch?
 		Install-With (Resolve-Path -LiteralPath $OldInstaller).Path @('/S') 'the published installer'
@@ -586,7 +622,11 @@ try {
 					$serviceIds = @(Get-AppsOf $newVersion | Where-Object { $_.ProcessId -ne $mainId } | ForEach-Object { $_.ProcessId })
 					$before = Count-Event 'engine_ready'
 					Request-Update-Restart
+					# A build without the smoke hook would fail every check below for a reason that is not the one under test.
+					if (-not (Wait-Until { -not (Test-Path -LiteralPath $restartFile) } 20)) { throw 'the app did not pick up the restart request (no smoke hook in this build); nothing was tested' }
 					Check (Wait-Watching { [bool](Get-Main $nextVersion) } 90) 'the new version did not start with the service running'
+					$idleEvent = @(Read-LauncherEvents | Where-Object { $_.event -eq 'idle' }) | Select-Object -Last 1
+					Check ($idleEvent -and $idleEvent.idle -eq $true) 'the launcher still saw an app of the old version after the wait (the service was not ended before the switch)'
 					Check (@($serviceIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -eq 0) 'the old schedule service is still running'
 					Check (@(Get-AppsOf $newVersion).Count -eq 0) 'an app of the old version is still running'
 					Check (Wait-Event 'engine_ready' $before $ReadyTimeoutSec) 'the new version did not log engine_ready'
@@ -656,7 +696,7 @@ finally {
 	if ($held) { try { $held.Dispose() } catch { } }
 	if ($feedProc -and -not $feedProc.HasExited) { try { $feedProc.Kill() } catch { } }
 	try { Stop-InstallProcesses } catch { }
-	foreach ($file in @($installerLog, $appLog, (Join-Path $userData 'logs\desktop.ndjson.previous'), $pointerFile)) {
+	foreach ($file in @($installerLog, $appLog, (Join-Path $userData 'logs\desktop.ndjson.previous'), $pointerFile, (Join-Path $installDir 'logs\launcher.ndjson'), (Join-Path $installDir 'logs\update-blocked.json'))) {
 		if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination (Join-Path $Out (Split-Path -Leaf $file)) -Force -ErrorAction SilentlyContinue }
 	}
 	$result = @{ scenario = $Scenario; failures = @($failures); ok = ($failures.Count -eq 0) }

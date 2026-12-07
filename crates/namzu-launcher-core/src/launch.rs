@@ -75,6 +75,60 @@ fn blocked_path(install: &str) -> String {
     join(&join(install, "logs"), BLOCKED_NAME)
 }
 
+/// The note the app writes while it hands over to a new version: the background service of this
+/// install waits (starts nothing) until it ends or runs out, so it cannot slip in between the
+/// app's own clean-up and the launcher's idle check.
+pub const HANDOVER_NAME: &str = "update-handover.json";
+/// A note that ends further than this from now is not believed.
+const HANDOVER_MAX_MS: u64 = 10 * 60 * 1000;
+
+fn handover_path(install: &str) -> String {
+    join(&join(install, "logs"), HANDOVER_NAME)
+}
+
+struct Handover {
+    until: u64,
+    service: bool,
+    home: Option<String>,
+}
+
+fn read_handover(fs: &dyn Fs, install: &str) -> Option<Handover> {
+    let text = fs.read_to_string(&handover_path(install))?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    Some(Handover {
+        until: value.get("until")?.as_u64()?,
+        service: value.get("service").and_then(Value::as_bool) == Some(true),
+        home: value
+            .get("home")
+            .and_then(Value::as_str)
+            .filter(|h| !h.is_empty())
+            .map(str::to_string),
+    })
+}
+
+fn handover_fresh(note: &Handover, now: u64) -> bool {
+    now < note.until && note.until - now <= HANDOVER_MAX_MS
+}
+
+/// After the app started again (switched or not): the note ends, and a background service that
+/// was on when the hand-over began is started again beside it.
+fn finish_handover(fs: &mut dyn Fs, host: &mut dyn Host, install: &str) {
+    let Some(note) = read_handover(fs, install) else {
+        return;
+    };
+    let _ = fs.remove_file(&handover_path(install));
+    if !note.service {
+        return;
+    }
+    let Some(home) = note.home else { return };
+    let launcher = join(install, "Namzu.exe");
+    let args = vec!["--schedule-daemon".to_string(), "--home".to_string(), home];
+    match host.spawn(&launcher, install, &args) {
+        Ok(()) => event(host, "service-restarted", json!({})),
+        Err(reason) => event(host, "service-restart-failed", json!({ "reason": reason })),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     /// The process exit code: 0 started, 1 nothing could be started.
@@ -266,6 +320,9 @@ pub fn run(
         let _ = fs.remove_file(&blocked_path(install));
     }
     if code == 0 {
+        finish_handover(fs, host, install);
+    }
+    if code == 0 {
         tidy(fs, host, install, &decision.file, !seen.running.is_empty());
     }
     Outcome {
@@ -413,6 +470,12 @@ pub fn quit_clean(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, version: 
 /// bookkeeping, no cleanup. A trial version is run as it is; its trial is the window's business.
 /// The code is 1 when no app can be started.
 pub fn daemon(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, pass: &[String]) -> i32 {
+    // An update is being handed over: the service starts nothing now. It is not a failure, and the
+    // launcher that finishes the hand-over starts it again when it was on.
+    if read_handover(fs, install).is_some_and(|n| handover_fresh(&n, host.now_ms())) {
+        event(host, "daemon-held", json!({}));
+        return 0;
+    }
     let present = present_versions(fs, install);
     let named = match current::read(fs, install) {
         Some(Ok(file)) => Some(file.current),

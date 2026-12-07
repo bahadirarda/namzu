@@ -75,6 +75,19 @@ which showed as "Couldn't update Namzu" after every restart.
    could not be stopped" or "Another copy of Namzu is still open (process number 4812)", always with "Your
    current version is still in place and nothing was changed". Try again runs the step again.
 5. A step that cannot read the process list does not block the update; the launcher decides.
+6. When something the app did not start holds the install, the switch is refused whatever the app ends, so the app
+   ends nothing: the background service keeps running, the holder is named, and the app starts again as it was.
+   (A holder that appears while the service is still ending has the same effect: the service is not ended.)
+
+**The restart race.** The Windows task starts the background service every five minutes, so it could start again
+between the app's clean-up and the launcher's idle check. While a hand-over is in progress the app writes
+`<install>\logs\update-handover.json` with `{ at, until, service, home }`, where `until` is two minutes on and
+`service` says whether the service was running. While that note stands (and `until` is in the future by no more than
+ten minutes) a service start through this install's launcher exits quietly with code 0 and logs `daemon-held`. When
+the launcher has started the app again, switched or not, it removes the note and, when `service` was true, starts the
+service again with `Namzu.exe --schedule-daemon --home <home>`. When the hand-over fails in the app (a holder is
+left, or the launcher could not be started) the app removes the note and starts the service again itself. A note
+nobody removes ends by its own `until`, so background runs are never left off.
 
 **What the launcher does** (`namzu-launcher-core::launch`, takes effect once the new launcher is in place): when
 its 10 s idle wait ends with an app still running and a staged version waiting, it writes
@@ -88,8 +101,15 @@ keeps failing, restart Windows first."
 
 ### A machine that is already stuck
 
-The refusal happens in the launcher and the app that are already installed, so neither the next installer nor the
-engine's own updates reach a machine stuck this way. It needs these steps once, in plain words:
+The refusal happens in the launcher and the app that are already installed, so neither the staged update nor the
+engine's own updates reach a machine stuck this way. The installer does: it is the one thing that does not go through
+the refused switch. Once, in plain words:
+
+1. Quit Namzu from the tray icon.
+2. Run the newest installer from the downloads page.
+
+The install smoke runs exactly this (`manual-installer-over-stuck`). If that does not clear it, the longer path below
+still works. It needs these steps once, in plain words:
 
 1. Open Namzu, go to the scheduled tasks page and switch off "Tasks run in the background, even when Namzu is
    closed", if the line is there.
@@ -167,7 +187,12 @@ with the service gone and no installer window; `holder-job` runs a process of th
 start and expects it to be named in the attempt record and not ended, the install untouched, and the switch to
 succeed once it is ended and Try again is used; `holder-service-published` starts from the newest published
 installer and records whether that release refuses the switch (it never fails on the refusal, so the run shows the
-field failure on a clean machine).
+field failure on a clean machine). `holder-service` stops with its own message when the build has no restart hook, so
+a missing hook is never mistaken for the failure under test, and then checks the launcher's own `idle` line.
+`manual-installer-over-stuck` is the one-time path: the newest published versioned release runs with its background
+service on, the app is quit (the service stays, so the install is stuck), the new installer is run by hand, and the
+scenario expects the new version running, the service back on it and no process of the old version left. The runs keep
+`launcher.ndjson` and `update-blocked.json` with their other files.
 
 ## Not built
 
