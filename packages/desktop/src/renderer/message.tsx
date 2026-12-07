@@ -30,6 +30,8 @@ import { LinkPreviewCard } from './link-preview-card.js'
 import { LinkRouteContext } from './link-route.js'
 import { markdownBlockSources } from './markdown-blocks.js'
 import { COPY_CODE_PROPERTY, markdownCodeCopy, remarkCodeCopy } from './markdown-code-copy.js'
+import { isDataImage } from './reply-image.js'
+import { ReplyImage } from './reply-picture.js'
 import { useThrottledText } from './throttled-text.js'
 import { clockLabel, fullTimeLabel, messageDateLabel, relativeTimeLabel } from './time-format.js'
 import './message-footer.css'
@@ -401,7 +403,7 @@ const markdownComponents: Components = {
 	a: ({ node: _node, href, children }) => <MessageLink href={href}>{children}</MessageLink>,
 	pre: MarkdownPre,
 	code: MarkdownCode,
-	img: ({ alt }) => <span className="notice">{alt || 'Image'}</span>,
+	img: ({ alt, src }) => <ReplyImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
 	table: ({ children }) => (
 		<section
 			className="table-scroll"
@@ -425,7 +427,9 @@ function documentComponents(document: DocumentOptions): Components {
 }
 
 /** The default clean-up of link targets, except that a file URL and a drive path are kept. */
-function localLinkTransform(url: string): string {
+function localLinkTransform(url: string, key?: string, node?: { tagName?: string }): string {
+	// A reply's own picture may be a data address of a raster image; nothing else keeps that scheme.
+	if (key === 'src' && node?.tagName === 'img' && isDataImage(url)) return url
 	return keepsLocalLinkTarget(url) ? url : defaultUrlTransform(url)
 }
 

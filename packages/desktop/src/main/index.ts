@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
+import { realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -250,7 +250,7 @@ import {
 } from './schedule-launcher.js'
 import { sweepScratchFolders } from './scratch-cleanup.js'
 import { createSessionEndFlush } from './session-end.js'
-import { keepExtension, saveDialogFilters } from './session-output.js'
+import { keepExtension, saveDialogFilters, saveImageCopy } from './session-output.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
@@ -3264,6 +3264,23 @@ function register(): void {
 			const target = keepExtension(picked.filePath, defaultName)
 			lastSaveFolder = dirname(target)
 			return target
+		}),
+	)
+	handleWindow('saveImageCopy', ({ window }, name: unknown, dataUrl: unknown) =>
+		saveImageCopy(name, dataUrl, {
+			choose: async (defaultName) => {
+				if (!window) return undefined
+				const picked = await dialog.showSaveDialog(window, {
+					title: 'Save a copy',
+					defaultPath: join(lastSaveFolder ?? app.getPath('downloads'), defaultName),
+					filters: saveDialogFilters(defaultName),
+				})
+				if (picked.canceled || !picked.filePath) return undefined
+				const target = keepExtension(picked.filePath, defaultName)
+				lastSaveFolder = dirname(target)
+				return target
+			},
+			write: (target, bytes) => writeFile(target, bytes),
 		}),
 	)
 	handle('resolveProjectLinks', (id: string, refs: string[]) =>

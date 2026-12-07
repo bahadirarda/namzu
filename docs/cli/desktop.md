@@ -6907,9 +6907,15 @@ A file that is not a picture and not plain short text is kept in memory and, whe
 
 Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Copy, Try again and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.
 
+## Pictures in a reply
+
+A picture in a reply (`![alt](address)`) is drawn in line, up to 360 px high and the width of the reply, in a thin rounded frame (`renderer/reply-picture.tsx`, `renderer/reply-image.ts`). Three kinds of address show: a `data:` address of a raster picture (PNG, JPEG, GIF, WebP, BMP, AVIF; never SVG), and a file the conversation may read, written as a path relative to its folder, an absolute path, a drive path or a `file://` address; the host reads a file through `readSessionOutput`, which refuses a path the conversation did not write and one that leaves its folder. A web address (`http`, `https`) stays a plain note with the alt text, as every web address in a reply does: Namzu loads nothing from the network for a reply, and the page's policy (`img-src 'self' data:`) enforces it. A picture that cannot be read or is too large shows the same note.
+
+Pressing a picture (or Enter on it) opens the picture viewer; Escape closes it and focus returns to the picture. The viewer has a toolbar in the header band: zoom out, the zoom shown as a percent, zoom in, **Fit to window**, **Actual size** (1:1), **Rotate left**, **Rotate right**, **Save a copy** and **Copy image**. It opens fitted (never above the picture's own size). Keys: `+` and `-` zoom, `0` fits, `1` is actual size, `r` rotates right and `Shift+R` left; the mouse wheel zooms, a double press toggles fit and 100 %, and a picture larger than the room is dragged to move it (zoom 10 % to 800 %; the fit follows the turned picture). The same viewer and toolbar serve the pictures of a sent message and the Sources list. **Save a copy** opens the system save dialog (`saveImageCopy`; it writes only a raster `data:` picture, up to 64 MiB, only where the dialog said, under a file name with no folder part) and says "Saved a copy."; **Copy image** puts the picture on the clipboard as PNG and says "Copied the picture." A copied reply still copies a picture as its alt text. Proof: `reply-image.test.ts`, `image-lightbox.test.ts`, `session-output.test.ts`, `e2e/reply-images.test.mjs`.
+
 ## The picture viewer and the window's own buttons
 
-The picture viewer sizes its picture from the window: it keeps clear of the header band (36 px,
+The picture viewer fits its picture into a stage that fills the window inside these margins: it keeps clear of the header band (36 px,
 where the window's own buttons are) above, the pager below and a margin at the sides, so a tall
 picture ends above "1 of N" and a wide one inside the sides, at any window size. The close button
 sits in the header band, left of the window's own buttons (`--frame-controls-inset`, from the

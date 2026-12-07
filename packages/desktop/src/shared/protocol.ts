@@ -1411,6 +1411,11 @@ export interface DesktopApi {
 	 * false when they closed the dialog.
 	 */
 	saveSessionOutput?(sessionId: string, path: string): Promise<{ saved: boolean }>
+	/**
+	 * Saves a picture the window shows (a `data:` address of a raster image) where the person
+	 * chooses, in the system's save dialog. `saved` is false when they closed the dialog.
+	 */
+	saveImageCopy?(name: string, dataUrl: string): Promise<{ saved: boolean }>
 	/** Working-tree changes; null when not a git repository, untrusted or unavailable. */
 	projectChanges?(projectId: string): Promise<ProjectChangesView | null>
 	/** Before and after text of one changed file. */
