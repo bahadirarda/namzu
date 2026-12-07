@@ -103,7 +103,10 @@ export function normalizeHistoryPath(raw: string, platform: NodeJS.Platform): st
 	const drive = /^([A-Za-z]):[\\/](.*)$/.exec(raw)
 	if (platform === 'win32') {
 		if (drive) return win32.normalize(`${drive[1]?.toUpperCase()}:\\${drive[2]}`)
-		if (/^\\\\[^\\]+\\[^\\]+/.test(raw)) return win32.normalize(raw)
+		// Only this computer's own Linux folders over the WSL share. Any other `\\host\share` would make
+		// Windows sign in to whatever machine a history file names, and `\\?\` / `\\.\` name devices.
+		if (/^\\\\wsl(?:\$|\.localhost)\\[^\\]+\\/i.test(raw)) return win32.normalize(raw)
+		if (/^[\\/]{2}/.test(raw)) return undefined
 		const mount = /^\/mnt\/([a-z])(?:\/(.*))?$/.exec(raw)
 		if (mount) return win32.normalize(`${mount[1]?.toUpperCase()}:\\${mount[2] ?? ''}`)
 		return undefined
@@ -194,8 +197,12 @@ export async function gitFacts(folder: string): Promise<{ remote?: string; main?
 		const target = pointer && /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1]
 		if (!target) return {}
 		const own = isAbsolute(target) ? target : resolve(folder, target)
+		// Only a real linked worktree: its folder sits in `<checkout>/.git/worktrees/<name>`. A pointer
+		// to anywhere else is not followed, so a crafted file cannot borrow another folder's name or remote.
+		if (basename(dirname(own)) !== 'worktrees') return {}
 		const common = (await readSmall(join(own, 'commondir'), GIT_FILE_BYTES))?.trim()
 		gitDir = common ? resolve(own, common) : resolve(own, '..', '..')
+		if (resolve(dirname(own), '..') !== gitDir) return {}
 		if (basename(gitDir) === '.git') main = dirname(gitDir)
 	}
 	if (!gitDir) return {}

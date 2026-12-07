@@ -25,7 +25,18 @@ describe('normalizeHistoryPath', () => {
 	it('keeps a drive path on Windows and maps /mnt/<drive> back', () => {
 		expect(normalizeHistoryPath('c:\\Users\\a\\app', 'win32')).toBe('C:\\Users\\a\\app')
 		expect(normalizeHistoryPath('/mnt/c/Users/a/app', 'win32')).toBe('C:\\Users\\a\\app')
-		expect(normalizeHistoryPath('\\\\server\\share\\app', 'win32')).toBe('\\\\server\\share\\app')
+		expect(normalizeHistoryPath('\\\\wsl.localhost\\Ubuntu\\home\\a\\app', 'win32')).toBe(
+			'\\\\wsl.localhost\\Ubuntu\\home\\a\\app',
+		)
+	})
+	it('never reaches for another machine or a device on Windows', () => {
+		// A history file can name any path; looking at a network share would send this person's
+		// sign-in to whatever server the file names.
+		expect(normalizeHistoryPath('\\\\attacker.example\\share\\app', 'win32')).toBeUndefined()
+		expect(normalizeHistoryPath('\\\\10.0.0.9\\c$', 'win32')).toBeUndefined()
+		expect(normalizeHistoryPath('\\\\?\\UNC\\attacker.example\\share', 'win32')).toBeUndefined()
+		expect(normalizeHistoryPath('\\\\.\\pipe\\x', 'win32')).toBeUndefined()
+		expect(normalizeHistoryPath('//attacker.example/share/app', 'win32')).toBeUndefined()
 	})
 	it('drops what cannot be a folder here', () => {
 		expect(normalizeHistoryPath('relative/dir', 'linux')).toBeUndefined()
@@ -176,6 +187,23 @@ describe('scanProjects', () => {
 		const merged = result.folders.find((item) => item.path === main)
 		expect(merged?.remote).toBe('acme/mono')
 		expect(merged?.count).toBe(2)
+	})
+
+	it('does not let a crafted pointer file stand in another folder', async () => {
+		const other = folder('someone-elses')
+		git(other, 'git@example.com:acme/private.git')
+		const tree = folder('crafted')
+		// Not a linked worktree: a folder outside any `.git/worktrees` that only claims to be one.
+		const decoy = join(home, 'decoy-git-dir')
+		mkdirSync(decoy, { recursive: true })
+		writeFileSync(join(decoy, 'commondir'), join(other, '.git'))
+		writeFileSync(join(tree, '.git'), `gitdir: ${decoy}\n`)
+		perFolder('crafted', tree, 1)
+		const result = await scanProjects(env)
+		const found = result.folders.find((item) => item.path === tree)
+		expect(found).toBeDefined()
+		expect(found?.remote).toBeUndefined()
+		expect(result.folders.find((item) => item.path === other)).toBeUndefined()
 	})
 
 	it('survives a huge file, a binary file, a folder that is a file and a link out', async () => {

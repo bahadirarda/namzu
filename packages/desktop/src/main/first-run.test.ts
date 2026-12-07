@@ -62,6 +62,21 @@ describe('first run', () => {
 		)
 		expect(profileInUse(dir)).toBe(true)
 	})
+	it('counts a conversation kept on disk, so an update never greets a person who has used the app', () => {
+		writeFileSync(
+			join(dir, 'transcript-snapshot.json'),
+			JSON.stringify({
+				v: 1,
+				sessionId: 's',
+				projectId: 'p',
+				savedAt: 1,
+				messages: [{ role: 'user', text: 'hello' }],
+			}),
+		)
+		expect(profileInUse(dir)).toBe(true)
+		expect(firstRunShows(store(), dir)).toBe(false)
+		expect(store().get()?.outcome).toBe('existing')
+	})
 	it('reads a damaged or foreign first-run file as not finished', () => {
 		writeFileSync(join(dir, 'first-run.json'), '{not json')
 		expect(store().get()).toBeUndefined()

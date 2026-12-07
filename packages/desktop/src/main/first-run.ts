@@ -66,6 +66,8 @@ const USE_FILES = [
 	'trusted-folders.json',
 	'project-names.json',
 	'project-access.json',
+	// Written only once a conversation has been in front of the person.
+	'transcript-snapshot.json',
 ] as const
 
 function holdsEntries(file: string): boolean {
