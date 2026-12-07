@@ -407,6 +407,34 @@ describe('replyPreview', () => {
 	})
 })
 
+describe('replyPreview strips Markdown before the cut', () => {
+	it.each([
+		['**Done** with the _report_.', 'Done with the report.'],
+		['Wrote `out.xlsx` to the folder', 'Wrote out.xlsx to the folder'],
+		['## Summary\n\nAll good', 'Summary All good'],
+		['> quoted line\n- one\n- two\n1. three', 'quoted line one two three'],
+		['See [the guide](https://example.com/x) now', 'See the guide now'],
+		['![chart](a.png) caption', 'chart caption'],
+		['| a | b |\n| --- | --- |\n| 1 | 2 |', 'a b 1 2'],
+		['```ts\nconst x = 1\n```\nafter', 'const x = 1 after'],
+	])('%j reads %j', (reply, shown) => {
+		expect(replyPreview(reply)).toBe(shown)
+	})
+
+	it('spends the 80 characters on words, not marks', () => {
+		const reply = `${'**word** '.repeat(30)}`
+		const preview = replyPreview(reply) ?? ''
+		expect(preview).not.toContain('*')
+		expect(Array.from(preview).length).toBeLessThanOrEqual(PREVIEW_CHARS + 1)
+		expect(preview.endsWith('…')).toBe(true)
+	})
+
+	it('has nothing to show for markup only', () => {
+		expect(replyPreview('**')).toBeUndefined()
+		expect(replyPreview('---\n```\n```')).toBeUndefined()
+	})
+})
+
 describe('a finished turn notification', () => {
 	it('says the first 80 characters of the reply under the project name', () => {
 		const t = setup()
