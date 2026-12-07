@@ -15,4 +15,5 @@ This directory is an [OKF v0.2](https://github.com/GoogleCloudPlatform/knowledge
 # Pages
 
 * [Namzu Project Security Report](security-report.md) - Source-based security assessment at f58a086f, its sixteen findings, and a status delta re-verified against a later main.
+* [Posts that tell you to run a command](command-post-guard.md) - The automatic removal of issue posts that ask readers to run a download-and-run command, and what maintainers never ask.
 * [SDK and CLI test scratch directories](test-scratch-directories.md) - Temporary roots and the Unix socket path budget for test runs.
