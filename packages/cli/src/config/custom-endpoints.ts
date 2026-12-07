@@ -18,7 +18,15 @@ export interface CustomEndpoint {
 export const CUSTOM_ENDPOINT_WINDOW_MIN_TOKENS = 1_000
 export const CUSTOM_ENDPOINT_WINDOW_MAX_TOKENS = 100_000_000
 
-const endpointKeys = ['name', 'baseUrl', 'wireKind', 'headerNames', 'models', 'contextWindow', 'streamUsage']
+const endpointKeys = [
+	'name',
+	'baseUrl',
+	'wireKind',
+	'headerNames',
+	'models',
+	'contextWindow',
+	'streamUsage',
+]
 
 function validWindow(value: unknown): value is number {
 	return (
@@ -54,10 +62,8 @@ export function parseCustomEndpoints(value: unknown): CustomEndpoint[] {
 	return value.map((item: unknown) => {
 		if (!item || typeof item !== 'object' || Array.isArray(item))
 			throw new Error('Enter an endpoint with a name, URL, wire format and models.')
-		const { name, baseUrl, wireKind, headerNames, models, contextWindow, streamUsage } = item as Record<
-			string,
-			unknown
-		>
+		const { name, baseUrl, wireKind, headerNames, models, contextWindow, streamUsage } =
+			item as Record<string, unknown>
 		if (Object.keys(item).some((key) => !endpointKeys.includes(key)))
 			throw new Error('An endpoint contains an unknown field.')
 		if (
