@@ -6,7 +6,9 @@ import {
 	WINDOW_CHROME_HEIGHT,
 	dimHex,
 	drawsMenuButton,
+	resolveWindowAppearance,
 	scrimStrength,
+	windowAppearanceSetting,
 	windowCaptionColors,
 	windowChrome,
 	windowChromeOptions,
@@ -76,5 +78,27 @@ describe('window buttons under a scrim', () => {
 		expect(scrimStrength(-1)).toBe(0)
 		expect(scrimStrength('x')).toBe(0)
 		expect(scrimStrength(Number.NaN)).toBe(0)
+	})
+})
+
+describe('the Appearance setting reaches the main process as written', () => {
+	it('accepts system, light and dark and nothing else', () => {
+		for (const value of ['system', 'light', 'dark'] as const)
+			expect(windowAppearanceSetting(value)).toBe(value)
+		for (const value of ['auto', '', null, undefined, 3])
+			expect(() => windowAppearanceSetting(value)).toThrow('Unknown window appearance')
+	})
+	it('follows the device while System is chosen, so a Windows change repaints the title bar', () => {
+		expect(resolveWindowAppearance('system', true)).toBe('dark')
+		expect(resolveWindowAppearance('system', false)).toBe('light')
+	})
+	it('keeps a chosen colour whatever the device says', () => {
+		expect(resolveWindowAppearance('light', true)).toBe('light')
+		expect(resolveWindowAppearance('dark', false)).toBe('dark')
+	})
+	it('hands System to the native theme instead of the colour it resolved to', () => {
+		const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
+		expect(source).toContain('nativeTheme.themeSource = setting')
+		expect(source).toContain("nativeTheme.on('updated', () => applyHeardAppearance())")
 	})
 })
