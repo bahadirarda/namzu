@@ -22,7 +22,7 @@ export const DEFAULT_SHUTDOWN_GRACE_SECONDS = 20
 export type TeamsOffReason = 'disabled' | 'env-off' | 'headless' | 'not-allowed'
 
 export type TeamsDecision =
-	| { readonly enabled: true; readonly source: 'setting' | 'env' }
+	| { readonly enabled: true; readonly source: 'setting' | 'env' | 'overview' }
 	| { readonly enabled: false; readonly reason: TeamsOffReason; readonly text: string }
 
 export interface TeamsGateInput {
@@ -37,6 +37,11 @@ export interface TeamsGateInput {
 	 * this run's permission set does not allow teammates, when it does not.
 	 */
 	readonly unattended?: { readonly refusal?: string }
+	/**
+	 * True while this conversation is the Overview of a project: its threads are teammates, so
+	 * teammates are on for it whatever `teams.enabled` says. `NAMZU_TEAMS=0` still stops them.
+	 */
+	readonly overview?: () => boolean
 }
 
 const OFF_WORDS = new Set(['0', 'off', 'false', 'no'])
@@ -61,6 +66,7 @@ export function decideTeams(input: TeamsGateInput): TeamsDecision {
 			return { enabled: false, reason: 'not-allowed', text: input.unattended.refusal }
 	}
 	if (word !== undefined && ON_WORDS.has(word)) return { enabled: true, source: 'env' }
+	if (input.overview?.() === true) return { enabled: true, source: 'overview' }
 	if (input.config()?.enabled === true) return { enabled: true, source: 'setting' }
 	return {
 		enabled: false,

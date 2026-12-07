@@ -4090,17 +4090,33 @@ export class Operator {
 	 * Tells the engine the project's brief and helper agents choice. An engine that does not know
 	 * the call keeps working without them; a refusal is recorded, never shown.
 	 */
-	private async sendProjectContext(client: RuntimeClient, projectId: string): Promise<void> {
+	private async sendProjectContext(
+		client: RuntimeClient,
+		projectId: string,
+		/** The Overview being made right now: its conversation does not exist in the list yet. */
+		overviewSessionId?: string,
+	): Promise<void> {
 		const read = this.options.projectContext
 		if (!read || !client.supportsProjectContext()) return
 		const { brief, helper } = read(projectId)
-		if (!brief && !helper && !this.contextSent.has(projectId)) return
+		const overviewId =
+			overviewSessionId ??
+			[...this.conversations.values()].find(
+				(item) => item.view.projectId === projectId && item.view.overview === true,
+			)?.runtimeSessionId
+		const project = this.projects.get(projectId)
+		const overview =
+			overviewId && project
+				? { sessionId: overviewId, projectId, projectName: project.view.name }
+				: undefined
+		if (!brief && !helper && !overview && !this.contextSent.has(projectId)) return
 		try {
 			await client.request('namzu/project/context', {
 				...(brief ? { brief } : {}),
 				...(helper ? { helper } : {}),
+				...(overview ? { overview } : {}),
 			})
-			if (brief || helper) this.contextSent.add(projectId)
+			if (brief || helper || overview) this.contextSent.add(projectId)
 			else this.contextSent.delete(projectId)
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/context', error })
@@ -6520,7 +6536,26 @@ export class Operator {
 		this.emit({ kind: 'conversation-updated', sessionId, view })
 		return { ...view }
 	}
-	async newConversation(projectId: string): Promise<ConversationView> {
+	/**
+	 * The project's Overview: the one conversation that coordinates it. Made the first time it is asked
+	 * for and found again after that, so a project never has two. The engine is told which conversation
+	 * it is, before the conversation takes a message.
+	 */
+	async openOverview(projectId: string): Promise<ConversationView> {
+		const existing = [...this.conversations.values()].find(
+			(item) => item.view.projectId === projectId && item.view.overview === true,
+		)
+		if (existing) {
+			const project = this.project(projectId)
+			if (!project.view.palId) await this.sendProjectContext(project.client, projectId)
+			return { ...existing.view }
+		}
+		return this.newConversation(projectId, { overview: true })
+	}
+	async newConversation(
+		projectId: string,
+		options: { overview?: true } = {},
+	): Promise<ConversationView> {
 		this.assertNotPaused(projectId)
 		const project = this.project(projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
@@ -6538,6 +6573,9 @@ export class Operator {
 				sessionId: string
 			}
 			this.assertPalAdmission(palId)
+			// The engine learns which conversation is the Overview before it takes a message.
+			if (options.overview && !palId)
+				await this.sendProjectContext(project.client, projectId, result.sessionId)
 			const claim = project.view.palId
 				? ((await project.client.request('namzu/pals/conversations/claim', {
 						palId: project.view.palId,
@@ -6547,9 +6585,10 @@ export class Operator {
 			this.assertPalAdmission(palId)
 			const view: ConversationView = {
 				id: result.sessionId,
-				title: 'New conversation',
+				title: options.overview ? 'Overview' : 'New conversation',
 				projectId,
 				updatedAt: new Date().toISOString(),
+				...(options.overview && !project.view.palId ? { overview: true as const } : {}),
 				...(project.view.palId ? { palId: project.view.palId } : {}),
 				...(claim?.palGreeting ? { palGreeting: claim.palGreeting } : {}),
 			}

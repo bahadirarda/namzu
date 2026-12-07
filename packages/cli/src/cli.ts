@@ -1452,6 +1452,8 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						? { imageGeneration: resolvedCtx.config.imageGeneration }
 						: {}),
 					readTeams: () => refreshTrustedProjectContext(commandCtx, cwd).config.teams,
+					readCoordinator: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.coordinator?.enabled === true,
 					readImageGenerationEnabled: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.imageGeneration?.enabled !== false,
 					...(resolvedCtx.config.computerUse

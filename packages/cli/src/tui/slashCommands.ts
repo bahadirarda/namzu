@@ -147,6 +147,8 @@ export type SlashAction =
 	| { kind: 'peers'; args: readonly string[] }
 	/** `/team`: the teammates and the team's tasks, or stop one. */
 	| { kind: 'team'; args: readonly string[] }
+	/** `/overview`: make this conversation the Overview of its folder, list its threads, or stop one. */
+	| { kind: 'overview'; args: readonly string[] }
 	/** Stop one agent, workflow, teammate or background task by the id the agents screen names it with. */
 	| { kind: 'stop-node'; id: string }
 	/** Send a line to one agent or teammate by the id the agents screen names it with. */
@@ -404,6 +406,8 @@ export interface CompactionSummary {
 
 export interface SlashContext {
 	readonly columns?: number
+	/** The `coordinator.enabled` setting, read now. `/overview` is listed and runs only while it is on. */
+	readonly coordinatorOn?: () => boolean
 	/**
 	 * The speed tiers the current provider and model offer, read when the menu
 	 * is built or a command runs. Absent reads as none.
@@ -1234,6 +1238,21 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		description: 'List your teammates and what each is on, or stop one.',
 		help: { usage: ['/team', '/team tasks', '/team stop <name>'] },
 		action: (_ctx, args) => ({ kind: 'team', args }),
+	},
+	{
+		name: 'overview',
+		argumentSpec: { choices: ['threads', 'stop'] },
+		modelRun: 'never',
+		immediate: true,
+		description:
+			'Make this conversation the Overview of the folder: it starts a thread for each piece of work. Lists threads or stops one.',
+		help: { usage: ['/overview', '/overview threads', '/overview stop <name>'] },
+		listedWhen: (ctx) => ctx.coordinatorOn?.() === true,
+		unavailable: (ctx) =>
+			ctx.coordinatorOn?.() === true
+				? undefined
+				: 'The project overview is off. Turn on "Project overview and threads" in Settings, under Experimental, or run: namzu config set coordinator.enabled true',
+		action: (_ctx, args) => ({ kind: 'overview', args }),
 	},
 	{
 		name: 'stop',

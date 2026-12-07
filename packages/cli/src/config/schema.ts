@@ -250,6 +250,15 @@ export interface TeamsConfig {
 	readonly shutdownGraceSeconds?: number
 }
 
+/** See `NamzuCliConfig.coordinator`. */
+export interface CoordinatorConfig {
+	/**
+	 * Whether a project may have an Overview: a conversation that coordinates the project and starts
+	 * threads (teammates that carry the project's id). Default false while the feature is experimental.
+	 */
+	readonly enabled?: boolean
+}
+
 /** Release channel the background updater follows. */
 export type UpdateChannel = 'latest' | 'stable'
 
@@ -1250,6 +1259,11 @@ export interface NamzuCliConfig {
 	 * Your own config files only: a repository cannot start helpers that spend your limit.
 	 */
 	readonly teams?: TeamsConfig
+	/**
+	 * The project Overview and its threads. Off by default (experimental). Your own config files only:
+	 * a repository cannot start helpers that spend your limit.
+	 */
+	readonly coordinator?: CoordinatorConfig
 	/**
 	 * How the terminal keeps Namzu itself up to date. Absent means the
 	 * defaults: check in the background, install quietly where Namzu may,

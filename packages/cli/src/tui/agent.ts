@@ -557,6 +557,8 @@ import {
 import { createTeamsHost } from '../integrations/teams/host.js'
 import { teamNameFor } from '../integrations/teams/runner.js'
 import type { TeamViewSource } from '../integrations/teams/view.js'
+import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
+import { overviewPrompt } from '../integrations/threads/prompt.js'
 import { isTrusted } from '../integrations/trust/store.js'
 import { WORKFLOW_AUTHORING_SKILL } from '../integrations/workflows/guidance.js'
 import { listWorkflowRuns } from '../integrations/workflows/history.js'
@@ -3024,6 +3026,14 @@ function buildBaseToolsets(
 
 export interface AgentSessionOptions {
 	/**
+	 * Whether this conversation is the Overview of a project, and the setting that allows one. The
+	 * thread tools are mounted for an Overview and the Overview prompt rides in its requests; both are
+	 * read again at every call and turn, so the setting turned off stops them. `mountEverywhere` mounts
+	 * the tools in a conversation that is not an Overview yet (the terminal's `/overview` makes it one
+	 * later); until then each tool refuses with a sentence.
+	 */
+	readonly overview?: OverviewSource & { readonly mountEverywhere?: boolean }
+	/**
 	 * What the person wrote about the project in the desktop app. It rides in every request of
 	 * the conversation as request-only context, never as a message in the history. Read each turn.
 	 */
@@ -4526,8 +4536,14 @@ export async function createAgentSession(
 				]
 			: []
 	// The project brief the desktop app holds, said again in every request and kept out of the history.
-	const projectBriefSteps = (): PrepareStep[] =>
-		extraContextSteps(projectBriefPrompt(options.projectBrief?.()))
+	const projectBriefSteps = (): PrepareStep[] => {
+		// An Overview is told what it is, in every request; any other conversation is told nothing.
+		const overview = options.overview ? overviewGate(options.overview) : undefined
+		return [
+			...extraContextSteps(projectBriefPrompt(options.projectBrief?.())),
+			...extraContextSteps(overview?.ok ? overviewPrompt(overview.project) : undefined),
+		]
+	}
 	// Package presence is not tool reachability. The CLI used to probe and
 	// report @namzu/computer-use without ever constructing its host or mounting
 	// SDK's computer_use definition, so even an installed, healthy package was
@@ -5311,14 +5327,17 @@ export async function createAgentSession(
 	for (const problem of pluginFiles.problems) cliLogger().warn(problem)
 	// Teammates: a session with a person at it, or a headless host that decides their asks by the
 	// run's permission set (`unattended`).
+	const overviewSource = options.overview
+	// A host with no one at the terminal (the desktop app) that has an Overview decides a thread's asks by
+	// the run's permission set, as a headless run does.
+	const teamsUnattended = options.teams?.unattended ?? (overviewSource ? {} : undefined)
 	const teamsHost =
-		options.teams && (options.askUser || options.teams.unattended !== undefined)
+		(options.teams || overviewSource) && (options.askUser || teamsUnattended !== undefined)
 			? createTeamsHost({
-					config: options.teams.config,
-					...(options.teams.env ? { env: options.teams.env } : {}),
-					...(!options.askUser && options.teams.unattended
-						? { unattended: options.teams.unattended }
-						: {}),
+					config: options.teams?.config ?? (() => undefined),
+					...(options.teams?.env ? { env: options.teams.env } : {}),
+					...(!options.askUser && teamsUnattended ? { unattended: teamsUnattended } : {}),
+					...(overviewSource ? { overview: () => overviewGate(overviewSource).ok } : {}),
 				})
 			: undefined
 	// Stays empty when the runtime below throws, which is the honest answer: the
@@ -5326,6 +5345,8 @@ export async function createAgentSession(
 	// dispatch to. A roster reported from the request rather than the result
 	// would name agents that are not there.
 	let allowedAgentIds: readonly string[] = []
+	// The thread tools of an Overview ride every request: it exists to use them, not to search for them.
+	let overviewToolNames: readonly string[] = []
 	// What the agent files carry in hooks: attached to each run of the agent (see
 	// `integrations/subagents/agent-hooks.ts`), on the session's own hook runtime.
 	const agentHooks = createAgentHooksHost({
@@ -5390,9 +5411,8 @@ export async function createAgentSession(
 			// handed to the background, and a message to that child moves it.
 			...(jobRegistry ? { backgroundJobs: jobRegistry } : {}),
 			...(teamsHost ? { teams: teamsHost } : {}),
-			...(teamsHost && !options.askUser && options.teams?.unattended
-				? { unattendedTeams: true }
-				: {}),
+			...(teamsHost && overviewSource ? { overview: overviewSource } : {}),
+			...(teamsHost && !options.askUser && teamsUnattended ? { unattendedTeams: true } : {}),
 			// An operator is watching: agents run in the background by default and
 			// the turn ends without waiting for them.
 			...(options.askUser ? { backgroundByDefault: true } : {}),
@@ -5714,6 +5734,16 @@ export async function createAgentSession(
 		if (sub.stopTaskTool) agentToolsets.push(toolset('agents:stop', [sub.stopTaskTool]))
 		if (options.askUser && sub.narrationTool)
 			agentToolsets.push(toolset('agents:narration', [sub.narrationTool]))
+		// The thread tools of a project Overview: only in a conversation that is one (or that the terminal
+		// may turn into one), and only while the setting is on. Each tool asks the same gate at its call.
+		if (
+			sub.threadTools &&
+			overviewSource?.enabled() &&
+			(overviewSource.of() !== undefined || overviewSource.mountEverywhere === true)
+		) {
+			agentToolsets.push(toolset('agents:threads', sub.threadTools))
+			overviewToolNames = sub.threadTools.map((tool) => tool.name)
+		}
 		// Fail here, inside this try block, before anything lands in the
 		// session's own `toolsets` — not wherever `manager` is finally built
 		// at the end of this function, where a caller reading this array is
@@ -6541,6 +6571,7 @@ export async function createAgentSession(
 			wakesOnJobEnd: options.wakesOnJobEnd === true,
 		}),
 		...(monitorListed ? ['monitor'] : []),
+		...overviewToolNames,
 	]
 	const sessionToolsetsWith = (eager: readonly string[]): readonly Toolset[] =>
 		toolsets.flatMap((ts) => {

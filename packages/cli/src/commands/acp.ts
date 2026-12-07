@@ -1641,6 +1641,26 @@ export function createCliAcpRuntime(
 						? {
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
+								// The project's Overview is the one conversation the app named; the setting is read
+								// at every call, so turning it off in Settings stops the thread tools at the next one.
+								overview: {
+									mountEverywhere: true,
+									enabled: () => liveConfig().coordinator?.enabled === true,
+									of: () => {
+										const context = runtimeOptions.projectContext?.()
+										const chosen = context?.overview
+										if (
+											!chosen ||
+											(chosen.sessionId !== sessionId && chosen.sessionId !== target.sessionId)
+										)
+											return undefined
+										return {
+											id: chosen.projectId,
+											name: chosen.projectName,
+											...(context?.brief ? { goal: context.brief } : {}),
+										}
+									},
+								},
 							}
 						: {}),
 					// What a background command did between prompts rides with the next prompt, as a monitor's events do.

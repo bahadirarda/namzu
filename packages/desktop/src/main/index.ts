@@ -2262,6 +2262,7 @@ function register(): void {
 		'restartProject',
 		'trustProject',
 		'newConversation',
+		'openOverview',
 		'forkConversation',
 		'restoreConversation',
 		'deleteConversation',
@@ -3809,6 +3810,7 @@ function register(): void {
 		workspace.open(windowId, conversation.id, groupId)
 		return conversation
 	})
+	handle('openOverview', (id: string) => operator.openOverview(id))
 	handle('harnesses', (id: string, sessionId?: string) =>
 		operator.rereadCurrent(sessionId, () => operator.harnesses(id, sessionId)),
 	)

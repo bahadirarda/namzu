@@ -14,6 +14,11 @@ export interface TeamsSource {
 	 * mode, a scheduled run). Absent, the host is a conversation with a person at it.
 	 */
 	readonly unattended?: { readonly refusal?: string }
+	/**
+	 * True while this conversation is the Overview of a project (see `../threads`): teammates are on for
+	 * it and are not capped, since a thread is a teammate and the provider's own limit is the only brake.
+	 */
+	readonly overview?: () => boolean
 }
 
 /**
@@ -34,8 +39,14 @@ export function createTeamsHost(
 				env: source.env ?? (() => process.env),
 				interactive: source.unattended === undefined,
 				...(source.unattended ? { unattended: source.unattended } : {}),
+				...(source.overview ? { overview: source.overview } : {}),
 			}),
-		limits: () => teamsLimits(source.config()),
+		limits: () => {
+			const limits = teamsLimits(source.config())
+			return source.overview?.() === true
+				? { ...limits, maxTeammates: Number.MAX_SAFE_INTEGER }
+				: limits
+		},
 		store: new TeamStore(),
 		taskStoreFor: (team) => {
 			let list = lists.get(team)

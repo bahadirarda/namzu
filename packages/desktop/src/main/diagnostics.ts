@@ -293,6 +293,7 @@ const OPERATIONS = new Set([
 	'trustProject',
 	'conversations',
 	'newConversation',
+	'openOverview',
 	'openConversation',
 	'providers',
 	'models',

@@ -1316,6 +1316,17 @@ The project list is the **project record**, `project-records.json` in the profil
 [Project and session state](project-state.md#the-project-record). A removed project leaves the record; its
 files folder stays on disk.
 
+### The project Overview
+
+With **Project overview and threads** on (Settings, Experimental; the engine setting `coordinator.enabled`, off by
+default) each project's list starts with a pinned **Overview** row. The first click makes the project's one Overview
+conversation (`openOverview` in the bridge, `ConversationView.overview`), later clicks and a restart find it again,
+and the engine is told which conversation it is through `overview` on `namzu/project/context` before the
+conversation takes a message. The row shows no age and the conversation keeps its name; it is not repeated in the
+ordinary list. With the setting off there is no row and the conversation, if one was made, is an ordinary one. What
+the Overview does is described in [Project Overview and threads](project-overview.md); the Threads tab and the
+cards are a later step.
+
 ### Opening a folder
 
 A project starts as not trusted and connecting; the CLI reports its real trust

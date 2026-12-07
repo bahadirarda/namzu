@@ -1696,6 +1696,20 @@ const DECLARED: readonly SettingDescriptor[] = [
 		},
 	),
 	d(
+		'coordinator.enabled',
+		'agent',
+		'Project overview and threads',
+		'Give each project an Overview conversation that coordinates it: you hand it one thing or a list, and it starts a thread for each piece of work, runs them side by side and tells you as each one finishes or needs you. Every thread uses your limit. Experimental, off by default.',
+		on,
+		{
+			group: 'helpers-workflows',
+			keywords: ['overview', 'threads', 'coordinator', 'project', 'parallel', 'experimental'],
+			default: false,
+			confirm: 'An Overview may start many threads at once, and each of them spends your limit.',
+			confirmWhen: 'on',
+		},
+	),
+	d(
 		'teams.maxTeammates',
 		'agent',
 		'Most teammates at once',
