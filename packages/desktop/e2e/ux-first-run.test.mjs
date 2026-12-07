@@ -52,7 +52,17 @@ async function checkLayout(w, size) {
 			const r = el.getBoundingClientRect();
 			return r.width > 0 && (r.right > window.innerWidth + 1 || r.left < -1);
 		}).length;
+		const inner = document.querySelector(".first-run-footer-inner")?.getBoundingClientRect();
+		const chevron = document.querySelector(".first-run-chevron")?.getBoundingClientRect();
+		const rows = document.querySelector(".first-run-rows")?.getBoundingClientRect();
 		return {
+			columnLeft: column?.left ?? 0,
+			columnRight: column?.right ?? 0,
+			innerLeft: inner?.left ?? 0,
+			innerRight: inner?.right ?? 0,
+			chevronRight: chevron?.right ?? 0,
+			chevronWidth: chevron?.width ?? 0,
+			rowsRight: rows?.right ?? 0,
 			scrollX: document.documentElement.scrollWidth - window.innerWidth,
 			columnWidth: column?.width ?? 0,
 			startInside: Boolean(startButton && startButton.bottom <= window.innerHeight && startButton.top >= 0),
@@ -65,6 +75,12 @@ async function checkLayout(w, size) {
 	assert.ok(facts.columnWidth <= 768, `${size}: the column is at most 768 wide`);
 	assert.ok(facts.startInside, `${size}: Start is inside the window`);
 	assert.ok(facts.footerBottom <= facts.height + 1, `${size}: the footer is inside the window`);
+	// The footer's buttons and note line up with the column above them, with or without a scrollbar.
+	assert.ok(Math.abs(facts.columnLeft - facts.innerLeft) <= 0.5, `${size}: the footer starts where the column starts`);
+	assert.ok(Math.abs(facts.columnRight - facts.innerRight) <= 0.5, `${size}: the footer ends where the column ends`);
+	// The open or closed mark of the models list sits at the right edge of its rows.
+	assert.ok(facts.chevronWidth > 0, `${size}: the models list shows its mark`);
+	assert.ok(Math.abs(facts.rowsRight - facts.chevronRight) <= 8, `${size}: the mark sits at the right edge of the rows (${facts.chevronRight} vs ${facts.rowsRight})`);
 	assert.equal(facts.overflowing, 0, `${size}: nothing sits outside the window`);
 }
 

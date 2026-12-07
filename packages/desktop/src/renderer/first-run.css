@@ -16,6 +16,9 @@
 }
 .first-run-scroll {
 	flex: 1;
+	/* Room for the scrollbar on both sides, so the column sits at the same place with or without one
+	   and lines up with the footer, which has none. */
+	scrollbar-gutter: stable both-edges;
 	min-height: 0;
 	overflow-y: auto;
 	overflow-x: hidden;
@@ -168,6 +171,10 @@
 	display: inline-flex;
 	color: var(--muted-foreground);
 	transition: transform 150ms var(--motion-ease);
+}
+.first-run-chevron svg {
+	width: 6px;
+	height: 8px;
 }
 .first-run-chevron[data-open] {
 	transform: rotate(90deg);

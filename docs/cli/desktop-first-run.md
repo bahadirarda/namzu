@@ -59,7 +59,11 @@ coding tools keep in your home (`CLAUDE_CONFIG_DIR` or `~/.claude`, `CODEX_HOME`
   home folder, a drive or filesystem root, a temp folder, Downloads or one of Desktop's own folders is left out;
   duplicates merge by real path, and a linked worktree is listed as its main checkout;
 - Windows drive paths read on Linux or WSL become `/mnt/<drive>/...`, and `/mnt/<drive>/...` read on Windows becomes
-  the drive path; any other foreign path is dropped.
+  the drive path; any other foreign path is dropped. On Windows a network share (`\\host\share`), a device path
+  (`\\?\`, `\\.\`) and a `//host/share` path are dropped too, so a history file cannot make this computer reach
+  another machine; only the WSL share of this computer's own Linux folders is kept;
+- a folder is listed as a linked worktree's main checkout only when its pointer file leads to a real
+  `<checkout>/.git/worktrees/<name>` folder; any other pointer is not followed.
 
 The result is kept in memory for the life of the page, per window. It is not written to disk, logged or sent over
 the network. Adding folders accepts only paths the last search returned.
@@ -74,7 +78,7 @@ the network. Adding folders accepts only paths the last search returned.
 
 `first-run.json` in Desktop's data folder holds `{ finishedAt, outcome }` once the page is over: `started`
 (Start), `skipped` (Skip) or `existing` (written silently, without showing the page, for a profile that already
-has projects, trusted folders or project names). Main decides once before the first paint, so the normal start
+has projects, trusted folders, project names or a saved conversation). Main decides once before the first paint, so the normal start
 never flashes. Closing the window before the end saves nothing but the switches already pressed, and the next
 start shows the page again. If the file cannot be written the page stays and says "Could not save your choice. Try
 again." Start needs a ready model ("Connect a model to start." says so); Skip is always there and lands on the
