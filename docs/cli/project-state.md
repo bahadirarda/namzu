@@ -140,10 +140,26 @@ written beside the two older files and never over them:
   list is built again from the older files, as the other stored files are.
 - A project removed in Desktop leaves the record; its files folder stays.
 
-In this first step the record decides which projects exist and whether a
-project has a folder; extra folders and the computer switch are still read from
-`project-folders.json` and `project-access.json`, and move into the record with
-the folder-access step that follows.
+### Folders given to a project
+
+The record also holds what the person gave the project. Each folder has a `state`: `active` (Namzu may use it
+without asking) or `revoked` (switched off by turning "Your computer" off; it stays listed until it is allowed
+again or removed, and is not passed to the engine). The folder a folder project is stays `active` and cannot be
+removed; the record marks it with `default: true`, which only says it is where the engine runs. Besides the
+folders, a record may carry:
+
+- `computer: false` when "Your computer" is off. Reading a record that has it revokes every granted folder, so a
+  record written before folders had states reads the same way.
+- `startIn`: `ask`, or the path of an active folder, for where new conversations start. Absent, a folder project
+  starts in its own folder and a project with no folder, once it has folders, asks.
+- `conversationFolders`: the folder each conversation was set to work in, by conversation id (the newest 500).
+
+Up to 16 folders, the project's own included; a folder inside a listed one is covered by it and a folder that
+holds a listed one is refused. `project-folders.json` and `project-access.json` are written after every change, with
+the active folders and the computer switch, so rolling back (delete or move aside the record) rebuilds the
+same lists from them; the only thing a rollback loses is a folder that was `revoked`, which the older files
+never held, and the project's `startIn` and conversation folders. Migrating never grants a folder: one the person
+had listed while "Your computer" was off is kept as `revoked`.
 
 ## One turn at a time
 

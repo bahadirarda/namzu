@@ -1,0 +1,34 @@
+/* The consent for giving a project a folder. */
+.dialog-popup.grant-folder-dialog[data-dialog-size="confirm"] {
+	width: min(520px, 100%);
+}
+.grant-folder-path {
+	box-sizing: border-box;
+	margin: 12px 0 0;
+	padding: 8px 12px;
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg, 8px);
+	background: var(--muted);
+	font-family: var(--font-mono, ui-monospace, monospace);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.grant-folder-terms {
+	margin: 12px 0 0;
+	padding-left: 18px;
+	list-style: disc;
+	color: var(--foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.grant-folder-terms li + li {
+	margin-top: 4px;
+}
+.grant-folder-error {
+	margin: 12px 0 0;
+	color: var(--error);
+	font-size: var(--text-small);
+}

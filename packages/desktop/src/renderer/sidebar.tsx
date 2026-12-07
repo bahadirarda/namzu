@@ -36,6 +36,7 @@ import {
 	SquarePenIcon,
 	XIcon,
 } from './icons.js'
+import { overviewRowFor, useOverviewOn } from './overview-setting.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
 	type ProjectAttention,
@@ -172,7 +173,10 @@ export function Sidebar({
 	unread,
 	foot,
 	scheduled,
+	onOpenOverview,
 }: {
+	/** Opens a project's Overview, making it the first time; absent when the host has none. */
+	onOpenOverview?: (projectId: string) => void
 	/** The controls the rail holds while the sidebar is collapsed: Settings and the update button. */
 	foot?: ReactNode
 	/** The Scheduled row, drawn in the top navigation group, right after New conversation. */
@@ -274,6 +278,7 @@ export function Sidebar({
 			: undefined,
 	})
 	const marksOn = useStatusMarks()
+	const overviewOn = useOverviewOn() && onOpenOverview !== undefined
 	const order = compareConversationBy(view)
 	const projectsByView =
 		view.sortBy === 'name'
@@ -684,8 +689,20 @@ export function Sidebar({
 												onOpen={onTerminal}
 												onClose={onCloseTerminal}
 											/>
+											{overviewOn && (
+												<OverviewRow
+													project={project}
+													rows={rows}
+													threads={threads}
+													unread={unread}
+													sessionId={sessionId}
+													active={conversationCollection === 'projects'}
+													onOpen={onOpenOverview}
+													checkbox={checkbox}
+												/>
+											)}
 											<ThreadList
-												rows={rows}
+												rows={overviewOn ? rows.filter((item) => item.overview !== true) : rows}
 												project={project}
 												threads={threads}
 												backgroundWork={backgroundWork}
@@ -1093,6 +1110,46 @@ function ProjectHeading({
 		>
 			{body}
 		</ProjectContextMenu>
+	)
+}
+
+/** The project's Overview, pinned above its conversations while the setting is on. */
+function OverviewRow({
+	project,
+	rows,
+	threads,
+	unread,
+	sessionId,
+	active,
+	onOpen,
+	checkbox,
+}: {
+	project: ProjectView
+	rows: readonly ConversationView[]
+	threads: Record<string, ThreadState>
+	unread?: ReadonlySet<string>
+	sessionId: string
+	active: boolean
+	onOpen: ((projectId: string) => void) | undefined
+	checkbox: RowCheckbox
+}) {
+	const { view, exists } = overviewRowFor(project.id, rows)
+	return (
+		<ul
+			aria-label={`${project.name} overview`}
+			className="sidebar-project-list sidebar-overview-list relative flex flex-col"
+		>
+			<ThreadCard
+				conversation={view}
+				project={project}
+				thread={exists ? threads[view.id] : undefined}
+				unread={exists && unread?.has(view.id)}
+				active={active && exists && view.id === sessionId}
+				onClick={() => onOpen?.(project.id)}
+				checkbox={exists ? checkbox(view) : undefined}
+				hideAge
+			/>
+		</ul>
 	)
 }
 

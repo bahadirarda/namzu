@@ -121,3 +121,66 @@
 	text-align: right !important;
 	font-variant-numeric: tabular-nums;
 }
+
+/* The folder list: a row says which folder, where, how it is used, and what can be done with it. */
+.project-folders li {
+	gap: 10px;
+}
+.project-folder-icon {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted-foreground);
+}
+.project-folder-text {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.project-folder-name {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	font-size: var(--text-small);
+	font-weight: var(--weight-strong);
+}
+.project-folder-text .project-folder-path {
+	flex: none;
+	color: var(--muted-foreground);
+	font-weight: var(--weight-text);
+}
+.project-folder-badge,
+.project-folder-tag,
+.project-folder-needs {
+	flex: none;
+	padding: 0 6px;
+	border-radius: var(--radius-pill, 999px);
+	font-size: var(--text-caption);
+	font-weight: var(--weight-text);
+	line-height: 18px;
+	white-space: nowrap;
+}
+.project-folder-badge {
+	background: color-mix(in srgb, var(--primary) 16%, transparent);
+	color: var(--foreground);
+}
+.project-folder-tag {
+	border: 1px solid var(--border);
+	color: var(--muted-foreground);
+}
+.project-folder-needs {
+	background: color-mix(in srgb, var(--warning) 16%, transparent);
+	color: var(--foreground);
+}
+.project-folders li[data-state="revoked"] .project-folder-name,
+.project-folders li[data-state="revoked"] .project-folder-path {
+	opacity: 0.7;
+}
+
+/* A choice that names a folder or says "Ask every time" stays on one line. */
+.project-environment .project-settings-select {
+	min-width: max-content;
+	white-space: nowrap;
+}

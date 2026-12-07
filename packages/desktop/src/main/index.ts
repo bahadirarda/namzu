@@ -53,7 +53,6 @@ import type {
 import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
 import {
 	PROJECT_FOLDERS_LIMIT,
-	foldersProblem,
 	orderedFolders,
 	readPickFolderOptions,
 	readSaveProjectInput,
@@ -205,7 +204,7 @@ import { IdleStopper } from './pal-computer-idle.js'
 import { PalComputerSetupService } from './pal-computer-setup.js'
 import { PalStreamProxy } from './pal-stream-proxy.js'
 import { PendingQueue } from './pending-entries.js'
-import { ProjectAccess } from './project-access.js'
+import { LegacyAccessMirror, ProjectAccess, mirrorToOlderFiles } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
 import { setFileSortLocale } from './project-files.js'
 import { ProjectFolderStore, checkFolders } from './project-folders.js'
@@ -216,10 +215,14 @@ import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
 import { ProjectPauseStore } from './project-pause.js'
 import { ProjectPins } from './project-pins.js'
 import {
+	type ProjectRecord,
 	ProjectRecords,
 	RECORDS_FILE,
+	activeDirectories,
 	isFolderless,
+	ownFolderOf,
 	readLegacyAccess,
+	startFolderOf,
 	workFolderOf,
 } from './project-records.js'
 import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
@@ -1237,6 +1240,8 @@ const projectRecords = new ProjectRecords({
 })
 /** Folders the person chose in the native dialog this run; only these can join a project. */
 const pickedFolders = new Set<string>()
+/** Folders the person picked for "Give access to a folder" and has not confirmed yet, by project and path. */
+const grantable = new Map<string, true>()
 const projectFolderStore = new ProjectFolderStore(
 	join(app.getPath('userData'), 'project-folders.json'),
 )
@@ -1248,35 +1253,59 @@ const projectUsage = new ProjectUsageStore(join(app.getPath('userData'), 'projec
 	onError: (error, operation) =>
 		diagnostics.record('ipc_failed', { operation: `projectUsage.${operation}`, error }),
 })
-const projectAccess: ProjectAccess = new ProjectAccess(
+// project-access.json (the computer switch) and project-folders.json (the extra folders) are what an
+// older Namzu reads; the project record is the source and these are written in step with it.
+const legacyAccess = new LegacyAccessMirror(
 	join(app.getPath('userData'), 'project-access.json'),
-	{
-		// One list of extra folders: the Edit project dialog's store, shown here too.
-		folders: {
-			list: (id): string[] => {
-				const root: string | undefined = operator.projectRoot(id)
-				return root ? projectFolderStore.extra(root) : []
-			},
-			set: (id, folders) => {
-				const root = operator.projectRoot(id)
-				if (!root) return
-				const before = projectFolderStore.view(root)
-				const ordered = orderedFolders({ ...before, extra: folders })
-				// The same rules as the Edit dialog: no repeat, none inside another.
-				const problem = foldersProblem(
-					root,
-					ordered,
-					process.platform === 'win32' || process.platform === 'darwin',
-				)
-				if (problem) throw new ExpectedHostAnswer(problem)
-				projectFolderStore.set(root, ordered)
-			},
-		},
-		folderless: (id) => operator.listProjects().some((item) => item.id === id && item.folderless),
-		onError: (error, operation) =>
-			diagnostics.record('ipc_failed', { operation: `projectAccess.${operation}`, error }),
-	},
+	(error, operation) =>
+		diagnostics.record('ipc_failed', { operation: `projectAccess.${operation}`, error }),
 )
+const mirrorProjectAccess = (record: ProjectRecord): void =>
+	mirrorToOlderFiles(record, { access: legacyAccess, folders: projectFolderStore })
+const projectAccess: ProjectAccess = new ProjectAccess({
+	records: projectRecords,
+	mirror: mirrorProjectAccess,
+})
+/**
+ * What a folder being taken away, or the computer going off, does to work started in it: the
+ * conversations set to work there stop, and forget the folder, so Namzu asks again. Returns how
+ * many were running.
+ */
+async function endWorkIn(projectId: string, conversationIds: readonly string[]): Promise<number> {
+	let stopped = 0
+	for (const sessionId of conversationIds) {
+		projectRecords.setConversationFolder(projectId, sessionId, undefined)
+		if (await operator.endConversationFolder(sessionId).catch(() => false)) stopped++
+	}
+	return stopped
+}
+/**
+ * The folder a conversation's next prompt is told to work in. One the person chose when the project
+ * asked; otherwise, for the first prompt, the folder new conversations start in when it is not the
+ * project's own. A folder that is no longer granted is not used.
+ */
+function conversationFolderForPrompt(
+	projectId: string,
+	sessionId: string,
+	first: boolean,
+): string | undefined {
+	const record = projectRecords.get(projectId)
+	if (!record) return undefined
+	const granted = activeDirectories(record)
+	const chosen = record.conversationFolders?.[sessionId]
+	if (chosen) return granted.includes(chosen) ? chosen : undefined
+	if (!first) return undefined
+	const start = startFolderOf(record)
+	if (
+		start.kind === 'folder' &&
+		start.path !== ownFolderOf(record) &&
+		granted.includes(start.path)
+	) {
+		projectRecords.setConversationFolder(projectId, sessionId, start.path)
+		return start.path
+	}
+	return undefined
+}
 const projectPause = new ProjectPauseStore(
 	join(app.getPath('userData'), 'project-paused.json'),
 	(error, operation) =>
@@ -1399,7 +1428,14 @@ const operator = new Operator(
 		},
 		projectNames: projectNameStore,
 		projectRecords: { folderlessAt: (path) => projectRecords.byFilesFolder(path) },
-		extraFolders: (path) => projectFolderStore.extra(path),
+		extraFolders: (path) => {
+			const record = projectRecords.byRoot(path)
+			return record ? activeDirectories(record) : projectFolderStore.extra(path)
+		},
+		conversationFolders: {
+			forPrompt: (projectId, sessionId, first) =>
+				conversationFolderForPrompt(projectId, sessionId, first),
+		},
 		projectContext: (projectId) => {
 			const settings = projectSettingsStore.get(projectId)
 			const helper = settings.models?.helper
@@ -2230,7 +2266,11 @@ function register(): void {
 		'archiveProjectChats',
 		'setProjectPinned',
 		'setProjectComputer',
-		'addProjectFolder',
+		'chooseProjectFolder',
+		'grantProjectFolder',
+		'allowProjectFolder',
+		'setProjectStart',
+		'chooseConversationFolder',
 		'removeProjectFolder',
 		'pauseProject',
 		'resumeProject',
@@ -2262,6 +2302,7 @@ function register(): void {
 		'restartProject',
 		'trustProject',
 		'newConversation',
+		'openOverview',
 		'forkConversation',
 		'restoreConversation',
 		'deleteConversation',
@@ -2744,6 +2785,7 @@ function register(): void {
 		if (changed) {
 			await checkFolders(root, asked.folders, insensitive)
 			projectFolderStore.set(root, asked.folders)
+			projectRecords.replaceGranted(projectId, projectFolderStore.extra(root))
 			try {
 				await operator.applyProjectFolders(projectId)
 			} catch (error) {
@@ -2798,30 +2840,79 @@ function register(): void {
 		projectUsage.view(readProjectId(id), operator.usageConversations(readProjectId(id))),
 	)
 	handle('projectAccess', (id: unknown) => projectAccess.view(id))
-	handle('setProjectComputer', (id: unknown, on: unknown) => projectAccess.setComputer(id, on))
-	handleWindow('addProjectFolder', async ({ window }, id: unknown) => {
+	handle('setProjectComputer', async (id: unknown, on: unknown) => {
 		const projectId = readProjectId(id)
-		const projectPath = operator.projectFolderOf(projectId)
+		// Off revokes every granted folder, and what was started in one of them stops.
+		const ending = on === false ? projectAccess.conversationsUsing(projectId, undefined) : []
+		const view = projectAccess.setComputer(projectId, on)
+		const stopped = await endWorkIn(projectId, ending)
+		await operator.applyProjectFolders(projectId).catch(() => undefined)
+		return stopped > 0 ? { ...view, stopped } : view
+	})
+	// "Give access to a folder", step one: the person picks the folder in the native dialog. What it
+	// names is checked and remembered here, and the page then shows the consent for exactly that path.
+	handleWindow('chooseProjectFolder', async ({ window }, id: unknown) => {
+		const projectId = readProjectId(id)
 		if (!window) return null
 		// An end-to-end run (never a packaged app) names the folder the dialog would have returned.
 		const e2eFolder = !app.isPackaged ? process.env.NAMZU_E2E_PROJECT_FOLDER_PICK : undefined
 		let picked: string | undefined = e2eFolder
 		if (picked === undefined) {
 			const answer = await dialog.showOpenDialog(window, {
-				title: 'Add a folder',
+				title: 'Give access to a folder',
 				properties: ['openDirectory'],
 			})
 			picked = answer.canceled ? undefined : answer.filePaths[0]
 		}
 		if (!picked) return null
-		const view = projectAccess.add(projectId, picked, projectPath)
+		const path = projectAccess.check(projectId, picked)
+		grantable.set(`${projectId}\n${path}`, true)
+		return { path }
+	})
+	// Step two: the person read the consent and pressed "Give access". Only the folder step one named.
+	handle('grantProjectFolder', async (id: unknown, path: unknown) => {
+		const projectId = readProjectId(id)
+		if (typeof path !== 'string' || !grantable.delete(`${projectId}\n${path}`))
+			throw new ExpectedHostAnswer('Choose the folder again, then give access.')
+		const view = projectAccess.add(projectId, path, { exact: true })
 		await operator.applyProjectFolders(projectId).catch(() => undefined)
 		return view
 	})
-	handle('removeProjectFolder', async (id: unknown, path: unknown) => {
-		const view = projectAccess.remove(id, path)
-		await operator.applyProjectFolders(id).catch(() => undefined)
+	handle('allowProjectFolder', async (id: unknown, path: unknown) => {
+		const view = projectAccess.allow(id, path)
+		await operator.applyProjectFolders(readProjectId(id)).catch(() => undefined)
 		return view
+	})
+	handle('setProjectStart', (id: unknown, value: unknown) => projectAccess.setStart(id, value))
+	handle('removeProjectFolder', async (id: unknown, path: unknown) => {
+		const projectId = readProjectId(id)
+		// Work started in the folder stops now, and Namzu asks again before using it.
+		const ending = typeof path === 'string' ? projectAccess.conversationsUsing(projectId, path) : []
+		const view = projectAccess.remove(id, path)
+		const stopped = await endWorkIn(projectId, ending)
+		await operator.applyProjectFolders(id).catch(() => undefined)
+		return stopped > 0 ? { ...view, stopped } : view
+	})
+	// Which folder a new conversation works in, when the project asks each time. The answer is kept
+	// with the conversation and reaches the model as the folder to work in.
+	handle('projectFolderChoice', (id: unknown) => {
+		const record = projectRecords.get(readProjectId(id))
+		const start = record ? startFolderOf(record) : undefined
+		return start?.kind === 'ask'
+			? { ask: true as const, options: start.options, files: start.files }
+			: { ask: false as const }
+	})
+	handle('chooseConversationFolder', async (id: unknown, sessionId: unknown, path: unknown) => {
+		const projectId = readProjectId(id)
+		if (typeof sessionId !== 'string' || sessionId === '') throw new Error('Invalid conversation.')
+		const record = projectRecords.get(projectId)
+		if (!record) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		const own = ownFolderOf(record)
+		if (path === null || path === own)
+			projectRecords.setConversationFolder(projectId, sessionId, undefined)
+		else if (typeof path === 'string' && activeDirectories(record).includes(path))
+			projectRecords.setConversationFolder(projectId, sessionId, path)
+		else throw new ExpectedHostAnswer('That folder is not on the list now. Choose another one.')
 	})
 	handle('projectPaused', (id: unknown) => ({ paused: projectPause.isPaused(readProjectId(id)) }))
 	handle('pauseProject', async (id: unknown) => {
@@ -3263,6 +3354,8 @@ function register(): void {
 		const result = await operator.removeProject(id)
 		// A project with no folder leaves the record; its files stay where they are (Namzu never deletes them).
 		projectRecords.remove(id)
+		legacyAccess.forget(id)
+		projectAccess.forget(id)
 		// projects.json is read again at startup; a stale path would bring the project back.
 		try {
 			saveProjects()
@@ -3809,6 +3902,7 @@ function register(): void {
 		workspace.open(windowId, conversation.id, groupId)
 		return conversation
 	})
+	handle('openOverview', (id: string) => operator.openOverview(id))
 	handle('harnesses', (id: string, sessionId?: string) =>
 		operator.rereadCurrent(sessionId, () => operator.harnesses(id, sessionId)),
 	)

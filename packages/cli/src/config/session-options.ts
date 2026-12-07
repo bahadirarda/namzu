@@ -143,6 +143,8 @@ export const SESSION_KEY_MAP: Readonly<Record<keyof NamzuCliConfig, string>> = {
 	network: 'excluded: read by the terminal app that runs the Namzu network, not by a session',
 	teams:
 		'excluded: read at each named Agent call through the teams gate (`integrations/teams/enabled.ts`), not carried in the session options',
+	coordinator:
+		'excluded: read where a conversation is opened as an Overview (`integrations/threads/overview.ts`), not carried in the session options',
 	modelCatalogueRefresh: 'excluded: read by the catalogue refresher at start, not by a session',
 	shareDesktopSignIn: 'excluded: read where a stored sign-in is looked up, not by a session',
 	hypermode: 'excluded: a per-turn send option, see `turnOptionsFromConfig`',

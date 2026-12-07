@@ -69,6 +69,7 @@
     "promptSuggestion": ["namzu/prompt-suggestion/ask"],
     "projectFolders": ["namzu/project/folders"],
     "projectContext": ["namzu/project/context"],
+    "sessionFolder": ["namzu/project/session-folder"],
     "conversationActions": [
       "namzu/conversations/rename",
       "namzu/conversations/fork",

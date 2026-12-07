@@ -2,9 +2,17 @@ import type { ProjectAccessView } from '../shared/project-usage-protocol.js'
 import type { ProjectView } from '../shared/protocol.js'
 
 export const NO_FOLDER_LABEL = 'No folder yet'
+/** The card under the chip says what works without a folder; the chip already says there is none. */
 export const NO_FOLDER_CARD_TEXT =
-	'No folder yet. Chat, research, web and documents work now, kept in this project’s own files. Give access to a folder when conversations should change code.'
+	'Chat, research, web and documents work now, kept in this project’s own files. Give access to a folder when conversations should change code.'
 export const GIVE_ACCESS_LABEL = 'Give access to a folder'
+
+/** The words of the consent a person reads before a folder is given. */
+export const GRANT_CONSENT = {
+	title: 'Give this project access to a folder?',
+	confirm: 'Give access',
+	cancel: 'Cancel',
+} as const
 
 export interface FolderChip {
 	/** What the chip says. */
@@ -15,34 +23,39 @@ export interface FolderChip {
 	empty: boolean
 }
 
-const baseName = (path: string): string => {
+export const baseName = (path: string): string => {
 	const parts = path.split(/[\\/]+/).filter(Boolean)
 	return parts[parts.length - 1] ?? path
 }
 
+/** The folders Namzu may use now, own folder included: revoked ones are not counted. */
+function activePaths(access?: Pick<ProjectAccessView, 'folders'>): string[] {
+	return (access?.folders ?? []).filter((folder) => folder.state === 'active').map((f) => f.path)
+}
+
 /**
- * The folder chip of a project. A project with a folder names it; one with several names the first
- * and counts the rest. A project with none says so. `access` is what the Environment page lists;
- * it is undefined until it has been read, which draws like no extra folders.
+ * The folder chip of a project. A project with a folder names it; one with several says how many.
+ * A project with none says so. `access` is what the Environment page lists; it is undefined until
+ * it has been read, which draws like no folders given.
  */
 export function folderChip(
 	project: Pick<ProjectView, 'path' | 'folderless'>,
 	access?: Pick<ProjectAccessView, 'folders'>,
 ): FolderChip {
-	const extra = (access?.folders ?? []).map((folder) => folder.path)
+	const paths = activePaths(access)
 	if (project.folderless) {
-		const [first] = extra
-		if (!first) return { label: NO_FOLDER_LABEL, empty: true }
+		if (paths.length === 0) return { label: NO_FOLDER_LABEL, empty: true }
 		return {
-			label: extra.length > 1 ? `${baseName(first)} +${extra.length - 1}` : baseName(first),
-			title: extra.join('\n'),
+			label: paths.length > 1 ? `${paths.length} folders` : baseName(paths[0] as string),
+			title: paths.join('\n'),
 			empty: false,
 		}
 	}
 	const own = baseName(project.path)
+	const others = paths.filter((path) => path !== project.path)
 	return {
-		label: extra.length > 0 ? `${own} +${extra.length}` : own,
-		title: [project.path, ...extra].join('\n'),
+		label: others.length > 0 ? `${others.length + 1} folders` : own,
+		title: [project.path, ...others].join('\n'),
 		empty: false,
 	}
 }
@@ -52,5 +65,25 @@ export function showNoFolderCard(
 	project: Pick<ProjectView, 'folderless'>,
 	access?: Pick<ProjectAccessView, 'folders'>,
 ): boolean {
-	return project.folderless === true && (access?.folders.length ?? 0) === 0
+	return project.folderless === true && activePaths(access).length === 0
+}
+
+/**
+ * What the composer footer says after the project's name. A project with no folder says so; one
+ * with folders says where the work runs.
+ */
+export function footerPlace(
+	project: Pick<ProjectView, 'folderless'> | undefined,
+	access: Pick<ProjectAccessView, 'folders'> | undefined,
+	computerLabel: string,
+): string {
+	if (project?.folderless && activePaths(access).length === 0) return 'No folder'
+	return computerLabel
+}
+
+/** The default-folder line of the Environment page. */
+export function startLabel(start: ProjectAccessView['start']): string {
+	if (start.kind === 'ask') return 'Ask every time'
+	if (start.kind === 'folder') return baseName(start.path)
+	return 'Project files'
 }

@@ -145,6 +145,15 @@ import {
 	teammateAppendix,
 } from '../teams/runner.js'
 import type { TeamMemberView, TeamTaskView, TeamViewSource } from '../teams/view.js'
+import { ThreadBook } from '../threads/book.js'
+import type { OverviewSource, ProjectRef } from '../threads/overview.js'
+import { threadBrief } from '../threads/prompt.js'
+import {
+	type ThreadRow,
+	type ThreadState,
+	type ThreadsHost,
+	buildThreadTools,
+} from '../threads/tools.js'
 import { NamzuCliAgent, type NamzuCliAgentConfig, type RunScope } from './NamzuCliAgent.js'
 import { startActivityLabeler } from './activity-label.js'
 import {
@@ -370,6 +379,12 @@ export interface SubagentRuntimeOptions {
 	 * call). Absent, a named agent is always a plain sub-agent.
 	 */
 	readonly teams?: TeamsHost
+	/**
+	 * The Overview of a project: this conversation may start threads (teammates that carry the project's
+	 * id) with the thread tools. Asked at every call, so turning the setting off or leaving the Overview
+	 * stops them at the next one. Absent, the runtime offers no thread tools.
+	 */
+	readonly overview?: OverviewSource
 	/**
 	 * Nobody is at this run (exec, print mode, a scheduled job) and its teammates are on. A team then
 	 * runs under the lead's own turn, so the run's token budget, its time limit and its save grace
@@ -778,6 +793,8 @@ export interface SubagentRuntime {
 	}): { readonly team: string; readonly name: string } | undefined
 	/** The team of this conversation as a screen lists it. Absent when teams are not available here. */
 	readonly team?: TeamViewSource
+	/** The thread tools of a project Overview; absent unless the host gave an `overview`. */
+	readonly threadTools?: readonly ToolDefinition[]
 	/**
 	 * Start one agent a workflow script asked for, through the same path, review
 	 * channel, tool roster, sandbox, budget ledger and cancellation as the `Agent`
@@ -3881,6 +3898,9 @@ export async function createSubagentRuntime(
 		return turn
 	}
 
+	/** The threads this conversation started, by name. A thread is a teammate that carries the project's id. */
+	const threadBook = new ThreadBook()
+
 	const findTeammate = (
 		team: string,
 		name: string,
@@ -3923,7 +3943,9 @@ export async function createSubagentRuntime(
 			? activity.getSnapshot().find((entry) => entry.viewId === viewId)
 			: undefined
 		if (shown?.stoppedBy !== undefined) teamRunner?.noteStopped(target.team, target.name)
-		teamRunner?.turnEnded(target.team, target.name, teammateOutcome(handle))
+		const outcome = teammateOutcome(handle)
+		threadBook.settle(target.name, outcome)
+		teamRunner?.turnEnded(target.team, target.name, outcome)
 		void (async () => {
 			const pending = parents.get(target.turnId)
 			const runtime = pending ? await pending.catch(() => undefined) : undefined
@@ -3933,10 +3955,12 @@ export async function createSubagentRuntime(
 	const teammateFailed = (owned: OwnedConversation, error: unknown): void => {
 		const target = owned.teammate
 		if (!target || closed) return
-		teamRunner?.turnEnded(target.team, target.name, {
-			state: 'failed',
+		const outcome = {
+			state: 'failed' as const,
 			text: error instanceof Error ? error.message : String(error),
-		})
+		}
+		threadBook.settle(target.name, outcome)
+		teamRunner?.turnEnded(target.team, target.name, outcome)
 	}
 
 	/** Hand a teammate's message to whatever shows the lead's conversation. */
@@ -4298,7 +4322,11 @@ export async function createSubagentRuntime(
 	}
 
 	/** An `Agent` call with a name while teams are on: reserve the member, start its child, answer at once. */
-	const startTeammate = async (call: AgentCallInput, context: ToolContext): Promise<ToolResult> => {
+	const startTeammate = async (
+		call: AgentCallInput,
+		context: ToolContext,
+		extra: { readonly project?: string } = {},
+	): Promise<ToolResult> => {
 		const runner = teamRunner
 		const name = call.name ?? ''
 		const fail = (error: string): ToolResult => ({ success: false, output: '', error })
@@ -4322,6 +4350,7 @@ export async function createSubagentRuntime(
 				name,
 				prompt: call.prompt,
 				cwd: opts.cwd,
+				...(extra.project !== undefined ? { project: extra.project } : {}),
 				...(call.subagent_type !== undefined ? { agentType: call.subagent_type } : {}),
 				...(call.model !== undefined ? { model: call.model } : {}),
 				...(inWorktree ? { oneShot: true } : {}),
@@ -4347,6 +4376,104 @@ export async function createSubagentRuntime(
 			if (launching.get(name) === handover) launching.delete(name)
 		}
 	}
+
+	// ─── threads (the Overview of a project) ─────────────────────────────
+
+	const threadState = (name: string): ThreadState => {
+		const member = teamView?.members().find((entry) => entry.name === name)
+		if (!member) return 'stopped'
+		if (member.awaitingPlan || member.state === 'waiting') return 'needs-you'
+		if (member.state === 'working') return 'working'
+		if (member.state === 'idle') return 'done'
+		return 'stopped'
+	}
+	const threadRows = (): readonly ThreadRow[] =>
+		threadBook.all().map((record) => ({
+			name: record.name,
+			title: record.title,
+			state: threadState(record.name),
+			projectId: record.projectId,
+			startedAt: record.startedAt,
+			...(record.result !== undefined ? { result: record.result } : {}),
+		}))
+	const threadsHost: ThreadsHost | undefined = opts.overview
+		? {
+				overview: opts.overview,
+				list: threadRows,
+				async start(input, project: ProjectRef, context) {
+					const decision = opts.teams?.enabled()
+					if (!decision || !decision.enabled)
+						return {
+							ok: false,
+							error: decision?.text ?? 'Threads are unavailable in this session.',
+						}
+					const team = teamRunner?.plannedTeam(
+						String((await resolveParent(context.turnId)).sessionId),
+					)
+					const name = threadBook.nameFor(
+						input.title,
+						(taken) => team !== undefined && findTeammate(team, taken) !== undefined,
+					)
+					threadBook.add({
+						name,
+						title: input.title,
+						projectId: project.id,
+						startedAt: Date.now(),
+					})
+					const result = await startTeammate(
+						{
+							description: input.title,
+							name,
+							prompt: threadBrief(project, input.title, input.prompt),
+							...(input.model !== undefined ? { model: input.model } : {}),
+						},
+						context,
+						{ project: project.id },
+					)
+					if (!result.success) {
+						threadBook.remove(name)
+						return { ok: false, error: result.error ?? 'The thread could not be started.' }
+					}
+					const row = threadRows().find((entry) => entry.name === name)
+					return {
+						ok: true,
+						thread: row ?? {
+							name,
+							title: input.title,
+							state: 'working',
+							projectId: project.id,
+							startedAt: Date.now(),
+						},
+					}
+				},
+				async message(name, text, context) {
+					const runner = teamRunner
+					if (!runner) return { ok: false, error: 'Threads are unavailable in this session.' }
+					const parent = await resolveParent(context.turnId)
+					await teamTurnFor(context)
+					try {
+						await runner.send({
+							leadSessionId: String(parent.sessionId),
+							from: 'lead',
+							to: name,
+							text,
+						})
+					} catch (error) {
+						return { ok: false, error: error instanceof Error ? error.message : String(error) }
+					}
+					return { ok: true }
+				},
+				stop(name, reason) {
+					const team = activeTeam()
+					const target = team === undefined ? undefined : findTeammate(team, name)?.owned.teammate
+					if (!target || !teamRunner)
+						return { ok: false, error: `Thread "${name}" has already ended.` }
+					return teamRunner.stop(target.lead, target.name, reason)
+						? { ok: true }
+						: { ok: false, error: `Thread "${name}" has already ended.` }
+				},
+			}
+		: undefined
 
 	/**
 	 * A teammate's plan, for the lead's person to read and approve. The tool declares that every call
@@ -4691,6 +4818,7 @@ export async function createSubagentRuntime(
 		liveChildSessionIds: () => liveChildSessions(),
 		teammateAsking: (request) => teammateAsking(request),
 		...(teamView ? { team: teamView } : {}),
+		...(threadsHost ? { threadTools: buildThreadTools(threadsHost) } : {}),
 		launchWorkflowAgent,
 		close,
 	}

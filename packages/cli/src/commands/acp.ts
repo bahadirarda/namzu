@@ -1081,6 +1081,8 @@ export interface CliAcpRuntimeOptions {
 	 * bare `namzu acp` client.
 	 */
 	readonly projectContext?: () => ProjectContext
+	/** The folder the app chose for one conversation, out of the folders the project was given. */
+	readonly sessionFolder?: (sessionId: string) => string | undefined
 }
 
 export function createCliAcpRuntime(
@@ -1641,6 +1643,28 @@ export function createCliAcpRuntime(
 						? {
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
+								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
+								projectFolders: () => projectFoldersFor(cwd),
+								// The project's Overview is the one conversation the app named; the setting is read
+								// at every call, so turning it off in Settings stops the thread tools at the next one.
+								overview: {
+									mountEverywhere: true,
+									enabled: () => liveConfig().coordinator?.enabled === true,
+									of: () => {
+										const context = runtimeOptions.projectContext?.()
+										const chosen = context?.overview
+										if (
+											!chosen ||
+											(chosen.sessionId !== sessionId && chosen.sessionId !== target.sessionId)
+										)
+											return undefined
+										return {
+											id: chosen.projectId,
+											name: chosen.projectName,
+											...(context?.brief ? { goal: context.brief } : {}),
+										}
+									},
+								},
 							}
 						: {}),
 					// What a background command did between prompts rides with the next prompt, as a monitor's events do.
@@ -3867,7 +3891,12 @@ export async function runAcpCommand(
 	const runtime = withCliHarnesses(
 		createCliAcpRuntime(ctx, DEFAULT_RUNTIME_DEPS, {
 			addDirs,
-			...(projectContext ? { projectContext: () => projectContext.read() } : {}),
+			...(projectContext
+				? {
+						projectContext: () => projectContext.read(),
+						sessionFolder: (sessionId: string) => projectContext.sessionFolder(sessionId),
+					}
+				: {}),
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
 			...(paneLink ? { browserPane: paneLink } : {}),

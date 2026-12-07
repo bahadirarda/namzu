@@ -1,5 +1,12 @@
 # @namzu/cli
 
+## 68.6.0
+
+### Minor Changes
+
+- 42ae375: Desktop can tell the engine which of a project's folders one conversation works in (`namzu/project/session-folder`, an optional method; an application that never calls it changes nothing). The model then reads a short "Work folder:" block with that path in each request of that conversation, as background and never in the history, like the project goal. Nothing a caller does has to change.
+- 850b3ad: New experimental setting `coordinator.enabled` ("Project overview and threads", Settings, Experimental; off by default, your own config file only). With it on, a project in Desktop has a pinned **Overview** row: one long-lived conversation that coordinates the project and starts a thread for each piece of work (`start_thread`, `message_thread`, `list_threads`, `read_thread`, `stop_thread`). A thread is a teammate that carries the project's id, so it runs on the existing teammates machinery; there is no cap on how many (the provider's own limit is the brake). In the terminal, `/overview` turns the conversation into an Overview, `/overview threads` lists the threads and `/overview stop <name>` stops one. Nothing changes for you unless you turn the setting on. `namzu/project/context` also accepts an optional `overview` ({ sessionId, projectId, projectName }) naming the conversation that is the project's Overview.
+
 ## 68.5.3
 
 ### Patch Changes

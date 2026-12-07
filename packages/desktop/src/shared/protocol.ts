@@ -454,6 +454,11 @@ export interface ConversationView {
 	palGreeting?: { id: string; text: string }
 	/** Desktop-local: pinned conversations lead their lists. */
 	pinned?: true
+	/**
+	 * The project's Overview: the one conversation that coordinates it and starts its threads. It is
+	 * listed on its own row at the top of the project, not among the ordinary conversations.
+	 */
+	overview?: true
 	/** Desktop-local: the window was closed while a reply was running, so that reply never finished. */
 	closedWhileRunning?: true
 	/**
@@ -1929,6 +1934,8 @@ export interface DesktopApi {
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
 	newConversation(projectId: string): Promise<ConversationView>
+	/** The project's Overview conversation, made on first use; one per project. */
+	openOverview?(projectId: string): Promise<ConversationView>
 	harnesses?(projectId: string, sessionId?: string): Promise<HarnessView>
 	selectHarness?(sessionId: string, engine: HarnessView['selected']): Promise<HarnessView>
 	openConversation(
@@ -2262,10 +2269,42 @@ export interface DesktopApi {
 		projectId: string,
 		on: boolean,
 	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
-	/** Opens the folder dialog in main and lists what was chosen; null when cancelled. */
-	addProjectFolder?(
+	/**
+	 * "Give access to a folder", step one: opens the folder dialog in main and names the folder the
+	 * person picked, once it is checked; null when cancelled. Nothing is given yet.
+	 */
+	chooseProjectFolder?(projectId: string): Promise<{ path: string } | null>
+	/** Step two: the person confirmed the consent for exactly the folder step one named. */
+	grantProjectFolder?(
 		projectId: string,
-	): Promise<import('./project-usage-protocol.js').ProjectAccessView | null>
+		path: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	/** Approves a folder that was switched off, so Namzu may use it without asking again. */
+	allowProjectFolder?(
+		projectId: string,
+		path: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	/** Where new conversations start: `ask`, a folder's path, or `natural` for the project's own choice. */
+	setProjectStart?(
+		projectId: string,
+		value: string,
+	): Promise<import('./project-usage-protocol.js').ProjectAccessView>
+	/** Whether a new conversation in the project asks which folder to work in, and the folders to offer. */
+	projectFolderChoice?(projectId: string): Promise<
+		| { ask: false }
+		| {
+				ask: true
+				options: { path: string; own?: true }[]
+				/** The project has no folder of its own, so its files area is a choice too. */
+				files: boolean
+		  }
+	>
+	/** The folder a conversation works in, out of the ones the project was given; null for the project's own. */
+	chooseConversationFolder?(
+		projectId: string,
+		sessionId: string,
+		path: string | null,
+	): Promise<void>
 	removeProjectFolder?(
 		projectId: string,
 		path: string,

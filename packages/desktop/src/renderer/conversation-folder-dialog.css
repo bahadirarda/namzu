@@ -1,0 +1,69 @@
+/* "Which folder should this conversation use?" */
+.dialog-popup.conversation-folder-dialog[data-dialog-size="confirm"] {
+	width: min(480px, 100%);
+}
+.conversation-folder-list {
+	display: flex;
+	flex-direction: column;
+	margin: 12px 0 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg, 8px);
+}
+.conversation-folder-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	padding: 8px 12px;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	text-align: left;
+	cursor: pointer;
+}
+.conversation-folder-row + .conversation-folder-row {
+	border-top: 1px solid var(--border);
+}
+.conversation-folder-row:hover {
+	background: var(--accent);
+}
+.conversation-folder-row:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: inset var(--focus-ring);
+}
+.conversation-folder-row[data-checked] {
+	background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.conversation-folder-row > svg {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted-foreground);
+}
+.conversation-folder-text {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.conversation-folder-name {
+	font-size: var(--text-small);
+	font-weight: var(--weight-strong);
+}
+.conversation-folder-path {
+	overflow: hidden;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.conversation-folder-check {
+	display: inline-flex;
+	flex: none;
+}
+.conversation-folder-check svg {
+	width: 16px;
+	height: 16px;
+}

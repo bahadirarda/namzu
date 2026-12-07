@@ -1303,18 +1303,35 @@ conversations to the folder it runs in), so unlike a chat with no project there 
 conversation.
 
 On the project's home, under the heading, a **folder chip** names the project's folder ("No folder yet" for such a
-project, drawn with a dashed edge; a folder project shows its folder's name, and "+2" for two more given
-folders) and opens Project settings, Environment. A project with no folder also shows the **No folder yet**
-card: "Chat, research, web and documents work now, kept in this project's own files. Give access to a folder when
-conversations should change code." with **Give access to a folder**, which for now opens the same folder dialog
-as **Add folder** on the Environment page (the consent step of its own comes later) and so adds the folder to
-the project's list. The card steps aside in a short window, as the starters do, and the starters for such a
+project, drawn with a dashed edge; a folder project shows its folder's name, and "3 folders" when it holds
+several that are on). On a project with no folder the chip starts **Give access to a folder**; on one with folders
+it opens Project settings, Environment. A project with no folder also shows the card: "Chat, research, web and
+documents work now, kept in this project's own files. Give access to a folder when conversations should change
+code." (it does not repeat "No folder yet", which the chip already says) with **Give access to a folder**. Both
+open the folder dialog and then the **consent** (see [Project settings, Environment](desktop-project-environment.md)):
+the folder, what conversations may do there, that sending, merging, pushing, publishing and deleting still
+ask, and how to remove it. The same step is on the Environment page. A project with no folder that gains a folder
+keeps its earlier conversations in its own files folder; a new conversation starts in the folder given (the
+first one becomes the default), or asks which folder when the default is **Ask every time**. The composer footer
+of a project with no folder says "<project> · No folder" (not "This computer"); once a folder is on it says
+"This computer". The card steps aside in a short window, as the starters do, and the starters for such a
 project are Research a topic, Draft a document and Plan a task. The Environment page says "No folder yet." for
 its folder list.
 
 The project list is the **project record**, `project-records.json` in the profile folder; see
 [Project and session state](project-state.md#the-project-record). A removed project leaves the record; its
 files folder stays on disk.
+
+### The project Overview
+
+With **Project overview and threads** on (Settings, Experimental; the engine setting `coordinator.enabled`, off by
+default) each project's list starts with a pinned **Overview** row. The first click makes the project's one Overview
+conversation (`openOverview` in the bridge, `ConversationView.overview`), later clicks and a restart find it again,
+and the engine is told which conversation it is through `overview` on `namzu/project/context` before the
+conversation takes a message. The row shows no age and the conversation keeps its name; it is not repeated in the
+ordinary list. With the setting off there is no row and the conversation, if one was made, is an ordinary one. What
+the Overview does is described in [Project Overview and threads](project-overview.md); the Threads tab and the
+cards are a later step.
 
 ### Opening a folder
 

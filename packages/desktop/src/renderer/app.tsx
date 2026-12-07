@@ -132,6 +132,7 @@ import {
 	lastReplyText,
 } from './conversation-actions.js'
 import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
+import { ConversationFolderDialog } from './conversation-folder-dialog.js'
 import {
 	type LocalActivity,
 	compareConversationRecency,
@@ -392,6 +393,7 @@ import {
 	settleLaunchSeed,
 	sidebarSeed,
 } from './startup-restore.js'
+import { useOverviewSetting } from './overview-setting.js'
 import { useStatusMarksSetting } from './status-marks.js'
 import { type StopRequests, clearStop, isStopping, requestStop } from './stop-request.js'
 import { SubagentChip } from './subagent-chip.js'
@@ -597,6 +599,7 @@ export function App({
 		})
 	const api = facade.current.api
 	useStatusMarksSetting(api)
+	useOverviewSetting(api)
 	const hiddenProjects = useArchivedProjects()
 	const [projectsLoaded, setProjectsLoaded] = useState(false)
 	// A clicked notification's conversation, until the window can open it.
@@ -5962,6 +5965,14 @@ export function App({
 				return void palStarts.start(target.id)
 		}
 	}
+	// The project's Overview row: the conversation is made on the first click and found again after that.
+	const openOverview = async (id: string) => {
+		if (!api.openOverview) return
+		const view = await api.openOverview(id)
+		setConversations((all) => (all.some((item) => item.id === view.id) ? all : [view, ...all]))
+		setThreads((all) => (all[view.id] ? all : { ...all, [view.id]: emptyThread() }))
+		await openConversation(view, 'projects')
+	}
 	const openPalScreen = (value: PalView) => {
 		if (palScreen?.palId === value.id && palScreen.activeTab === 'computer') return
 		invalidateComputerInput()
@@ -7148,6 +7159,25 @@ export function App({
 	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
 		async () => undefined,
 	)
+	// "Which folder should this conversation use?", asked before the first message when the project
+	// has no default folder. Settles with the folder (or null for the project's files), or with
+	// 'cancelled' when the person backs out; undefined when nothing was asked.
+	const [folderAsk, setFolderAsk] = useState<{
+		options: { path: string; own?: true }[]
+		files: boolean
+		settle: (answer: { path: string | null } | 'cancelled') => void
+	}>()
+	const askConversationFolder = async (
+		askedProjectId: string,
+	): Promise<{ path: string | null } | 'cancelled' | undefined> => {
+		const read = api.projectFolderChoice
+		if (!read) return undefined
+		const answer = await read(askedProjectId).catch(() => undefined)
+		if (!answer?.ask) return undefined
+		return await new Promise((settle) =>
+			setFolderAsk({ options: answer.options, files: answer.files, settle }),
+		)
+	}
 	const send = async (delivery: 'current' | 'queue' = 'current') => {
 		if (context.current.frozen) return
 		if (cliSurface) {
@@ -7187,6 +7217,12 @@ export function App({
 		) {
 			setHeldSend(draftOwner)
 			return
+		}
+		let folderChoice: { path: string | null } | undefined
+		if (thread.messages.length === 0 && !project.isChat && !project.palId) {
+			const asked = await askConversationFolder(project.id)
+			if (asked === 'cancelled') return
+			folderChoice = asked
 		}
 		const owner = draftOwner
 		const prompt = draft
@@ -7268,6 +7304,9 @@ export function App({
 					options: settings,
 				}),
 			)
+			// The folder the person chose for this conversation goes with its first message.
+			if (folderChoice && api.chooseConversationFolder)
+				await api.chooseConversationFolder(project.id, target, folderChoice.path)
 			const admission = {
 				prompt,
 				editRevision: targetEditRevision,
@@ -9287,6 +9326,20 @@ export function App({
 								}
 							/>
 						)}
+						{folderAsk && (
+							<ConversationFolderDialog
+								options={folderAsk.options}
+								files={folderAsk.files}
+								onChoose={(path) => {
+									folderAsk.settle({ path })
+									setFolderAsk(undefined)
+								}}
+								onCancel={() => {
+									folderAsk.settle('cancelled')
+									setFolderAsk(undefined)
+								}}
+							/>
+						)}
 						{movingConversations && (
 							<MoveToProjectDialog
 								rows={movingConversations.rows}
@@ -9578,6 +9631,9 @@ export function App({
 							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
+							onOpenOverview={
+								api.openOverview ? (id) => void act(() => openOverview(id)) : undefined
+							}
 							onSearch={openCommands}
 							onProject={(id) => void act(() => selectProject(id))}
 							onConversation={(view, collection) => {

@@ -211,6 +211,8 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'network.machineName',
 			],
 		},
+		// Features that are built and still being proven. Each is off until its whole path has been checked.
+		{ heading: 'Experimental', paths: ['coordinator.enabled'] },
 	],
 	notifications: [
 		{

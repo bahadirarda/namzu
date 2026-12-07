@@ -720,6 +720,13 @@ import { reducedMotion, useReducedMotion } from './motion.js'
 import { nextTask, nextTaskLine } from './next-task.js'
 import { noticeDisplay } from './notice-display.js'
 import { isRepeatedNotice } from './notices.js'
+import {
+	OVERVIEW_OFF_TEXT,
+	overviewProjectOf,
+	overviewStartedText,
+	overviewThreadLines,
+	parseOverviewCommand,
+} from './overview-command.js'
 import { autoResumeDelayMs, startAutoResume } from './pause-auto-resume.js'
 import {
 	type HeldInput,
@@ -2016,6 +2023,8 @@ function AppBody({
 	const trustedCwdRef = useRef(pinTrustedProjectPath(initialCtx, initialCtx.cwd))
 	const [ctx, setCtx] = useState(initialCtx)
 	const ctxRef = useRef(initialCtx)
+	// Set by `/overview`: this conversation coordinates the folder it is in and starts threads.
+	const overviewRef = useRef(false)
 	// A pasted image path is read unless a deny rule names it.
 	const imageReadPolicy = useMemo(
 		() =>
@@ -7915,6 +7924,17 @@ function AppBody({
 							askUser: true,
 							// A named `Agent` call starts a teammate while the setting says so, asked again at every call.
 							...(ctxRef.current.readTeams ? { teams: { config: ctxRef.current.readTeams } } : {}),
+							// The project Overview: `/overview` turns this conversation into one while the setting is on.
+							...(ctxRef.current.readCoordinator
+								? {
+										overview: {
+											enabled: ctxRef.current.readCoordinator,
+											of: () =>
+												overviewRef.current ? overviewProjectOf(activeCtx.cwd) : undefined,
+											mountEverywhere: true,
+										},
+									}
+								: {}),
 							// Plan mode gets its plan file and approval box, and each turn
 							// the hidden reminders (plan mode's, the task-list nudge).
 							planApproval: true,
@@ -9008,6 +9028,7 @@ function AppBody({
 		speedTiers: () => speedView.tiers,
 		speedTierRefusal: (tier) => (session?.hasProvider ? speedView.reasons[tier] : undefined),
 		jobs: () => session?.jobs?.() ?? [],
+		coordinatorOn: () => ctxRef.current.readCoordinator?.() === true,
 		timers: () => scheduleRef.current?.timers.list() ?? [],
 		hooks: () => session?.hooks,
 		hooksView: () => ({
@@ -10300,6 +10321,8 @@ function AppBody({
 			}
 			conversationMutationRef.current = 'new'
 			setConversationMutation('new')
+			// /overview made the conversation that is ending an Overview; the new one is an ordinary conversation.
+			overviewRef.current = false
 
 			const sourceScope = scopeRef.current
 			const sessions = sessionsRef.current
@@ -16110,6 +16133,54 @@ function AppBody({
 								),
 							() => pushMessage('system', 'The team list could not be read.'),
 						)
+						return
+					}
+					case 'overview': {
+						if (ctxRef.current.readCoordinator?.() !== true) {
+							pushMessage('system', OVERVIEW_OFF_TEXT)
+							return
+						}
+						const asked = parseOverviewCommand(slash.args.join(' '))
+						if (asked.kind === 'usage') {
+							pushMessage('system', asked.text)
+							return
+						}
+						const project = overviewProjectOf(ctx.cwd)
+						if (asked.kind === 'become') {
+							overviewRef.current = true
+							pushMessage('system', overviewStartedText(project.name))
+							return
+						}
+						if (!overviewRef.current) {
+							pushMessage(
+								'system',
+								'This conversation is not an Overview yet. /overview makes it one.',
+							)
+							return
+						}
+						const source = session?.team
+						const members = source?.members() ?? []
+						if (asked.kind === 'stop') {
+							const wanted = asked.name.toLowerCase()
+							const member = members.find((m) => m.name.toLowerCase() === wanted)
+							if (!member) {
+								pushMessage(
+									'system',
+									`There is no thread named ${asked.name}. /overview threads lists them.`,
+								)
+							} else if (member.state === 'stopped') {
+								pushMessage('system', `${member.name} is already stopped.`)
+							} else {
+								pushMessage(
+									'system',
+									session?.stopSubagent?.(member.viewId)
+										? `Asked ${member.name} to stop.`
+										: `${member.name} could not be stopped from here.`,
+								)
+							}
+							return
+						}
+						pushMessage('system', overviewThreadLines(members, Date.now()).join('\n'))
 						return
 					}
 					case 'tasks': {

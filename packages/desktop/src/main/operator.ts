@@ -464,6 +464,8 @@ interface ConversationRecord {
 	/** Stable UI ownership is separate from a replaceable, never-started runtime session. */
 	runtimeSessionId: string
 	hasPrompted: boolean
+	/** The folder this conversation's engine was last told to work in, and the engine it was told. */
+	folderSent?: { client: RuntimeClient; folder: string | undefined }
 	reattaching?: Promise<void>
 	/** A published replacement slot may need selection retry before it is ready. */
 	replacement?: { client: RuntimeClient; id: string }
@@ -944,6 +946,13 @@ export class Operator {
 			projectFolders?: ProjectFolderMover
 			/** The folders a project carries besides its own; the engine is told them for new conversations. */
 			extraFolders?: (path: string) => string[]
+			/**
+			 * The folder, out of the ones the project was given, a conversation's next prompt is told
+			 * to work in: the one the person chose for it, or the project's default for its first.
+			 */
+			conversationFolders?: {
+				forPrompt(projectId: string, sessionId: string, first: boolean): string | undefined
+			}
 			/**
 			 * What the project's settings say about its conversations: the brief the model reads and
 			 * the model and effort of the agents a conversation starts. The engine is told them
@@ -4090,17 +4099,33 @@ export class Operator {
 	 * Tells the engine the project's brief and helper agents choice. An engine that does not know
 	 * the call keeps working without them; a refusal is recorded, never shown.
 	 */
-	private async sendProjectContext(client: RuntimeClient, projectId: string): Promise<void> {
+	private async sendProjectContext(
+		client: RuntimeClient,
+		projectId: string,
+		/** The Overview being made right now: its conversation does not exist in the list yet. */
+		overviewSessionId?: string,
+	): Promise<void> {
 		const read = this.options.projectContext
 		if (!read || !client.supportsProjectContext()) return
 		const { brief, helper } = read(projectId)
-		if (!brief && !helper && !this.contextSent.has(projectId)) return
+		const overviewId =
+			overviewSessionId ??
+			[...this.conversations.values()].find(
+				(item) => item.view.projectId === projectId && item.view.overview === true,
+			)?.runtimeSessionId
+		const project = this.projects.get(projectId)
+		const overview =
+			overviewId && project
+				? { sessionId: overviewId, projectId, projectName: project.view.name }
+				: undefined
+		if (!brief && !helper && !overview && !this.contextSent.has(projectId)) return
 		try {
 			await client.request('namzu/project/context', {
 				...(brief ? { brief } : {}),
 				...(helper ? { helper } : {}),
+				...(overview ? { overview } : {}),
 			})
-			if (brief || helper) this.contextSent.add(projectId)
+			if (brief || helper || overview) this.contextSent.add(projectId)
 			else this.contextSent.delete(projectId)
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/context', error })
@@ -4112,6 +4137,50 @@ export class Operator {
 		const project = this.projects.get(projectId)
 		if (!project || !project.view.trusted || project.view.palId) return
 		await this.sendProjectContext(project.client, projectId)
+	}
+	/**
+	 * Tells the engine which granted folder this conversation works in, before its prompt goes. Sent
+	 * again after the engine restarted, and cleared when the choice is gone. An engine that does not
+	 * know the call keeps working in the project folder; a refusal is recorded, never shown.
+	 */
+	private async sendConversationFolder(session: Conversation, first: boolean): Promise<void> {
+		const read = this.options.conversationFolders
+		if (!read || session.view.palId || !session.client.supportsSessionFolder()) return
+		const folder = read.forPrompt(session.view.projectId, session.view.id, first)
+		const sent = session.folderSent
+		if (sent?.client === session.client && sent.folder === folder) return
+		if (!sent && folder === undefined) return
+		try {
+			await session.client.request('namzu/project/session-folder', {
+				sessionId: session.runtimeSessionId,
+				folder: folder ?? null,
+			})
+			session.folderSent = { client: session.client, folder }
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/session-folder', error })
+		}
+	}
+	/**
+	 * Work set to run in a folder that is no longer granted ends: a reply in progress is stopped and
+	 * the engine forgets the folder. True when a reply was running.
+	 */
+	async endConversationFolder(sessionId: string): Promise<boolean> {
+		const session = this.conversations.get(sessionId)
+		if (!session) return false
+		const running = session.running
+		if (running) await this.cancel(sessionId)
+		if (session.folderSent?.folder !== undefined) {
+			const { client } = session
+			session.folderSent = undefined
+			if (client.supportsSessionFolder())
+				await client
+					.request('namzu/project/session-folder', {
+						sessionId: session.runtimeSessionId,
+						folder: null,
+					})
+					.catch(() => undefined)
+		}
+		return running
 	}
 	/** Hands the engine the project's current folders: conversations opened from now on reach them. */
 	async applyProjectFolders(projectId: unknown): Promise<void> {
@@ -6520,7 +6589,26 @@ export class Operator {
 		this.emit({ kind: 'conversation-updated', sessionId, view })
 		return { ...view }
 	}
-	async newConversation(projectId: string): Promise<ConversationView> {
+	/**
+	 * The project's Overview: the one conversation that coordinates it. Made the first time it is asked
+	 * for and found again after that, so a project never has two. The engine is told which conversation
+	 * it is, before the conversation takes a message.
+	 */
+	async openOverview(projectId: string): Promise<ConversationView> {
+		const existing = [...this.conversations.values()].find(
+			(item) => item.view.projectId === projectId && item.view.overview === true,
+		)
+		if (existing) {
+			const project = this.project(projectId)
+			if (!project.view.palId) await this.sendProjectContext(project.client, projectId)
+			return { ...existing.view }
+		}
+		return this.newConversation(projectId, { overview: true })
+	}
+	async newConversation(
+		projectId: string,
+		options: { overview?: true } = {},
+	): Promise<ConversationView> {
 		this.assertNotPaused(projectId)
 		const project = this.project(projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
@@ -6538,6 +6626,9 @@ export class Operator {
 				sessionId: string
 			}
 			this.assertPalAdmission(palId)
+			// The engine learns which conversation is the Overview before it takes a message.
+			if (options.overview && !palId)
+				await this.sendProjectContext(project.client, projectId, result.sessionId)
 			const claim = project.view.palId
 				? ((await project.client.request('namzu/pals/conversations/claim', {
 						palId: project.view.palId,
@@ -6547,9 +6638,10 @@ export class Operator {
 			this.assertPalAdmission(palId)
 			const view: ConversationView = {
 				id: result.sessionId,
-				title: 'New conversation',
+				title: options.overview ? 'Overview' : 'New conversation',
 				projectId,
 				updatedAt: new Date().toISOString(),
+				...(options.overview && !project.view.palId ? { overview: true as const } : {}),
 				...(project.view.palId ? { palId: project.view.palId } : {}),
 				...(claim?.palGreeting ? { palGreeting: claim.palGreeting } : {}),
 			}
@@ -9754,7 +9846,9 @@ export class Operator {
 				client: session.client,
 				id: session.runtimeSessionId,
 			}
+			const firstPrompt = !session.hasPrompted
 			session.hasPrompted = true
+			await this.sendConversationFolder(session, firstPrompt)
 			if (session.view.closedWhileRunning || session.view.promptSuggestion) {
 				// A new question settles the old one: the earlier reply is no longer the latest word,
 				// and the next message it suggested is spent.

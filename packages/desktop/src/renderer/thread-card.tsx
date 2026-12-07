@@ -57,7 +57,10 @@ export function ThreadCard({
 	projectLabel,
 	checkbox,
 	unread = false,
+	hideAge = false,
 }: {
+	/** An Overview lives as long as its project, so its row shows no age. */
+	hideAge?: boolean
 	conversation: ConversationView
 	project: ProjectView
 	thread?: ThreadState
@@ -216,7 +219,9 @@ export function ThreadCard({
 									{work.needsAttention ? '!' : <TerminalIcon />}
 								</span>
 							)}
-							{glyph.kind === 'idle' ? <span className="conversation-age">{time}</span> : null}
+							{glyph.kind === 'idle' && !hideAge ? (
+								<span className="conversation-age">{time}</span>
+							) : null}
 						</span>
 					</div>
 				</PreviewCardTrigger>
