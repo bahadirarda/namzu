@@ -5172,7 +5172,7 @@ and workspace menus, selects, the composer's popovers) reads them.
   above and 4 below, inset 10.
 - **The highlight** (the pointer over a row, the keyboard's highlight, a row whose submenu is open) is 8
   percent of the text colour, `--menu-highlight`. The chosen row carries a 16 px check, 9 from the row's right
-  edge and on the title's line, and the title keeps clear of it; there is no second fill on the chosen row.
+  edge and centred on the whole row, and the title keeps clear of it; there is no second fill on the chosen row.
 - **The distance from the control** is 6 for every menu (`MENU_OFFSET` in `menu-metrics.ts`, read by every
   positioner), and while the menu is open the control that opened it carries the same 8 percent fill. A menu
   opened from the row under the input box still opens upward and stays inside the window; the first item is

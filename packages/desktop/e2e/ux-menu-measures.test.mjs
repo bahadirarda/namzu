@@ -188,7 +188,8 @@ for (const [width, height] of SIZES) {
 					near(row.h, 46 + 18 * (row.lines - 1), `${label("permission")}: "${row.text}" height for ${row.lines} description line(s)`);
 				}
 				// The title is a 25 px block and the chosen row's check is 27 from its right edge: 9 for the row's inset and
-				// 18 for the shortcut number that now sits at the edge, after the check (composer-settings.css).
+				// 18 for the shortcut number that now sits at the edge, after the check (composer-settings.css). The check
+				// is centred on the whole row (docs/cli/desktop.md, "The highlight").
 				const caption = await w.page.evaluate(() => document.querySelector(".composer-permission-title").getBoundingClientRect().height);
 				near(caption, 25, `${label("permission")}: the caption block`);
 				const check = await w.page.evaluate(() => {
@@ -196,12 +197,12 @@ for (const [width, height] of SIZES) {
 					const row = mark?.closest(".composer-permission-option");
 					if (!mark || !row) return null;
 					const c = mark.getBoundingClientRect();
-					const l = row.querySelector(".composer-permission-label").getBoundingClientRect();
-					return { fromEdge: row.getBoundingClientRect().right - c.right, line: c.top >= l.top - 2 && c.bottom <= l.bottom + 2 };
+					const r = row.getBoundingClientRect();
+					return { fromEdge: r.right - c.right, centred: Math.abs(c.top + c.height / 2 - (r.top + r.height / 2)) <= 1 };
 				});
 				assert.ok(check, "the chosen row carries a check");
 				near(check.fromEdge, 27, `${label("permission")}: the check from the row's right edge`);
-				assert.ok(check.line, `${label("permission")}: the check sits on the title's line`);
+				assert.ok(check.centred, `${label("permission")}: the check is centred on the whole row`);
 				// While the menu is open the control carries a fill (8 percent of the text colour).
 				assert.match(permission.trigger.fill, /0\.08\)?$/, `${label("permission")}: the open control carries an 8 percent fill`);
 				await close(w);
