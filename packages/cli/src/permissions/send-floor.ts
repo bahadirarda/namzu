@@ -1658,6 +1658,8 @@ function dataLessLine(line: string, dialect: ShellDialect): string {
 }
 
 function scanSendLine(line: string, dialect: ShellDialect, report: (why: string) => void): void {
+	// An encoded PowerShell command hides its text in every dialect, `cmd` included.
+	if (ENCODED_SHELL.test(line)) report('it hands a shell encoded text')
 	if (dialect === 'cmd') {
 		// `cmd` carries on a caret (`s^end`), a variable set earlier on the line (`set A=send& namzu %A%`)
 		// and runs in any order, so the words are read with those undone and in either order.
@@ -1754,7 +1756,6 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 		const building = inlineCodeBuildsCommand(reading.commands)
 		if (building !== null) report(building)
 	}
-	if (ENCODED_SHELL.test(line)) report('it hands a shell encoded text')
 	// Text a program builds is only a way to reach the CLI when the line also names it (or its install
 	// path) in some reading, or feeds a decoder's output to a shell. A line that never mentions the CLI and
 	// only searches, lists or reads (`ls "$(npm prefix)/bin" 2>/dev/null | grep x`) has nothing to build.

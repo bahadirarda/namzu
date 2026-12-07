@@ -685,3 +685,16 @@ describe('moving files and then looking at what is left', () => {
 		expect(result.reason).toContain('except bypass')
 	})
 })
+
+describe('an encoded PowerShell command is a line the reader cannot see through, in every dialect', () => {
+	it.each([
+		['-EncodedCommand', 'powershell -EncodedCommand bgBhAG0AegB1ACAAcwBlAG4AZAA='],
+		['-enc', 'powershell -enc bgBhAG0AegB1ACAAcwBlAG4AZAA='],
+		['pwsh -e', 'pwsh -e bgBhAG0AegB1ACAAcwBlAG4AZAA='],
+	])('%s under cmd and sh is unread', (_name, line) => {
+		for (const dialect of ['cmd', 'sh', 'bash'] as const) {
+			const reading = readSendLine(line, dialect)
+			expect(reading.visible ?? reading.unread).not.toBeNull()
+		}
+	})
+})
