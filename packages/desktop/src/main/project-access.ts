@@ -276,9 +276,12 @@ export class ProjectAccess {
 	 * when it is not a folder, is a broad one (a drive, the home folder, a system folder), is
 	 * already covered, or the list is full. Broad folders are refused outright.
 	 */
-	add(projectId: unknown, picked: unknown): ProjectAccessView {
+	add(projectId: unknown, picked: unknown, options?: { exact?: boolean }): ProjectAccessView {
 		const id = readProjectId(projectId)
 		const path = this.check(id, picked)
+		// The consent named this exact path; a folder that became a link since leads somewhere else.
+		if (options?.exact && path !== picked)
+			throw new ExpectedHostAnswer('That folder changed since you chose it. Choose it again.')
 		const next = this.deps.records.addFolder(id, path, this.insensitive)
 		this.deps.mirror?.(next)
 		this.noteChanged(id)

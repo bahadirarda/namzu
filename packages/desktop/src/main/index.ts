@@ -2873,7 +2873,7 @@ function register(): void {
 		const projectId = readProjectId(id)
 		if (typeof path !== 'string' || !grantable.delete(`${projectId}\n${path}`))
 			throw new ExpectedHostAnswer('Choose the folder again, then give access.')
-		const view = projectAccess.add(projectId, path)
+		const view = projectAccess.add(projectId, path, { exact: true })
 		await operator.applyProjectFolders(projectId).catch(() => undefined)
 		return view
 	})

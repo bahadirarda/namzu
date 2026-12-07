@@ -55,6 +55,17 @@ describe('what a project may use without asking', () => {
 		expect(access.directoriesFor('p')).toEqual([data])
 		expect(access.directoriesFor('f')).toEqual([])
 	})
+	it('gives exactly the folder the consent named, not what the path points at by then', async () => {
+		const { access, folder, root } = setup()
+		const consented = folder('shared')
+		const elsewhere = folder('elsewhere')
+		const { renameSync, symlinkSync } = await import('node:fs')
+		// The person read the consent for `shared`; before they pressed the button it became a link.
+		renameSync(consented, join(root, 'shared-moved'))
+		symlinkSync(elsewhere, consented, 'dir')
+		expect(() => access.add('p', consented, { exact: true })).toThrow('changed')
+		expect(access.directoriesFor('p')).toEqual([])
+	})
 	it('refuses a file, a repeat, the project own folder, a relative path and a full list', () => {
 		const { access, folder, root, own } = setup()
 		const data = folder('data')
