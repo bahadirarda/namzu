@@ -186,3 +186,42 @@
 .conversation-tab.computer-workspace-tab {
 	min-width: 136px;
 }
+
+/* In a narrow window the bar's own buttons leave little room, so the tab in front gets a smaller floor, the
+   terminal button steps aside (the "+" menu still lists it) and the tab's own actions button floats over
+   its end on hover instead of taking width: the tab keeps its mark and the start of its title rather than
+   shrinking to an empty chip. The list never goes below one tab. */
+@container workspace (max-width: 719px) {
+	.conversation-tab,
+	.conversation-tab.computer-workspace-tab {
+		min-width: 72px;
+	}
+	.conversation-tab-list {
+		min-width: 72px;
+	}
+	.conversation-tab-label {
+		padding-inline: 8px;
+		gap: 6px;
+	}
+	.conversation-tab-actions {
+		position: absolute;
+		inset-inline-end: 2px;
+		top: 50%;
+		translate: 0 -50%;
+		border-radius: var(--radius-control);
+		opacity: 0;
+		pointer-events: none;
+	}
+	.conversation-tab:is(:hover, :focus-within) .conversation-tab-actions,
+	.conversation-tab-actions:has([data-popup-open]) {
+		opacity: 1;
+		pointer-events: auto;
+		background: var(--color-muted);
+	}
+	.conversation-tab-more {
+		opacity: 1;
+	}
+	.conversation-tab-new-terminal {
+		display: none;
+	}
+}

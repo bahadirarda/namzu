@@ -546,6 +546,8 @@ export interface FactsRow {
 	reason?: string
 	reasonDetail?: string
 	blockedCommand?: string
+	/** The rules refused it before it ran: shown as declined, never as a failure. */
+	refused?: true
 }
 
 /** The headline of a command from the command itself and how its call stands. */
@@ -659,6 +661,7 @@ function failureRow(
 			label: main,
 			main,
 			kind: command ? 'command' : 'other',
+			refused: true,
 			...(typed ? { blockedCommand: typed.trim() } : {}),
 			reason,
 			...(detail ? { reasonDetail: detail } : {}),
@@ -1045,6 +1048,7 @@ export function toolTranscriptPresentation(
 	let reason: string | undefined
 	let reasonDetail: string | undefined
 	let blockedCommand: string | undefined
+	let refused = false
 	const observed = observedActionLabel(tool, state)
 	const explored = exploration(tool)
 	const palName = palMessageName(tool)
@@ -1155,6 +1159,7 @@ export function toolTranscriptPresentation(
 		reason = typed.reason
 		reasonDetail = typed.reasonDetail
 		blockedCommand = typed.blockedCommand
+		refused = typed.refused === true
 		detailView = undefined
 	} else if (tool.title === IMAGE_TOOL) {
 		// A picture the agent made: its card carries the picture, so a finished row has nothing to
@@ -1242,8 +1247,9 @@ export function toolTranscriptPresentation(
 		...(operation ? { operation } : {}),
 		...(tooltip ? { tooltip } : {}),
 		...(subagent ? { subagent } : {}),
-		state,
-		statusLabel: statusLabels[state],
+		// A refusal is not a failure: the rules stopped it before it ran, so the row reads as declined.
+		state: refused && state === 'failed' ? 'declined' : state,
+		statusLabel: statusLabels[refused && state === 'failed' ? 'declined' : state],
 		...(observed && state === 'completed' ? { quietCompleted: true as const } : {}),
 		...(observed && tool.callView?.kind === 'generic' && tool.callView.label.trim()
 			? { callDetail: tool.callView }

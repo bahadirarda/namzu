@@ -39,7 +39,7 @@ Wire: `namzu/agents/list` rows carry `title`, `model`, `tokens`, `toolCalls`, `s
 
 - **Stop is not a failure.** A command stopped with **Stop** reads **Stopped while running. It may have finished.** and is not counted as failed in the turn's header; a file you sent with a turn that was admitted does not come back into the message box (an unsent message still does).
 - **Approval card for a script.** A command that runs a script (`python3 make_report.py`) shows what it is for as the headline (the call's description), the command in its block, **Open script**, and the line "This runs a script, make_report.py. What it will create or change can't be shown here." There is no Timeout row. A question that only you can answer says "Namzu can't see what this script will run."
-- **A refused command row** keeps its copy button in the row; the command sits in an expandable block under the title.
+- **A refused command row** keeps its copy button in the row; the command sits in an expandable block under the title. A refusal is not a failure: the row reads **Declined** in the muted style of a declined step (never red **Failed**), the sentence saying it was stopped before it ran stays under it, and it is not counted as a failed command.
 - **Notifications say words.** A reply's system notification drops Markdown marks (emphasis, code, headings, list markers, links, quotes, tables) before the 80-character cut (`shared/plain-text.ts`); markup only gives the fixed sentence.
 - **A note saved to memory** is a row, **Saved a note: <title>**, with **Open** (the Memory page), never "Ran a command". Updating and deleting read **Updated a note** and **Removed a note**. In the Memory dialog **Find conversations that mention this** lists earlier conversations that mention the note, and the delete confirmation says earlier conversations are not changed and may still be found. The model is told to say where an answer from memory or an earlier conversation came from.
 
@@ -5475,6 +5475,8 @@ The transcript is laid out on measured numbers, each a `--turn-*` token in `them
 Spacings here are 2, 4, 6, 8, 12, 16, 20, 24 or 32 px, except the numbers above.
 
 ## Sidebar, tabs and the command palette
+
+**Narrow window.** Below about 720 px of workspace width (a 900 px window with the sidebar open) the tab in front keeps its mark and the start of its title instead of shrinking to an empty chip: tabs have a smaller floor (72 px), the terminal button beside **+** steps aside (the caret menu still lists a new terminal) and the tab's own **…** and close buttons appear on hover or focus over its end. Proof: `e2e/narrow-tab.test.mjs`.
 
 **Sidebar.** The **Projects** heading carries the one **Add new project** button (a menu: *Start from
 scratch* or *Use an existing folder*); the workspace menu no longer repeats it and an empty sidebar says
