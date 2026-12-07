@@ -181,6 +181,13 @@ describe('a row of Settings ▸ Updates', () => {
 			busy: true,
 		})
 		expect(engineRowView({ ...codex, status: 'updating' }).action).toBeUndefined()
+		// The update runs in the background unless a terminal tab was opened for it.
+		expect(engineRowView({ ...codex, status: 'updating' }).note).toBe(
+			'The update is running in the background.',
+		)
+		expect(engineRowView({ ...codex, status: 'updating', tabId: 'tab-7' }).note).toBe(
+			'The update is running in its own terminal tab.',
+		)
 		expect(
 			engineRowView({
 				...codex,

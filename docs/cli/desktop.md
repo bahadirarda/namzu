@@ -39,7 +39,7 @@ A normal turn gets a plan without plan mode or delegation: the engine offers a `
 
 ## The schedule service switch
 
-The Scheduled tasks page never shows a terminal command. Under the title one line says that tasks run while Namzu is open, including in the tray, with a switch **Also run tasks when Namzu is closed** at its right end. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
+The Scheduled tasks page never shows a terminal command. While a task is switched on, one line under the title says that tasks run while Namzu is open, including in the tray, with a switch **Also run tasks when Namzu is closed** at its right end. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
 
 ## Local Turkish speech
 
@@ -1598,7 +1598,7 @@ Every row is placed by one table, `shared/settings-placement.ts`: the Desktop ap
 - **Capabilities**: *Web and browser* (`web.*`, `browser.*` and the app's browser rows), *Computer use*, *Code tools*, *Helpers and teammates*, *Goals*, *Scheduled tasks*, *How far Namzu goes* (`limits.maxIterations`, `limits.timeoutMs`, `progressNudge.*` and the rest of the guardrails), *Long conversations* (`compaction.*`), *Your Namzu network* (`network.*`).
 - **Notifications**: *Where Namzu works* (the app's rows), *Scheduled tasks* (`schedule.notifications`), *In the terminal app* (`tui.notifications`, `tui.notificationMethod`, `tui.sound`).
 - **Privacy**: *Privacy controls* (*Record your screen*), *History* (`promptHistory`, `cleanupPeriodDays`, `archiveInactive`), *Saved conversations* and *Traces* (the former Telemetry rows).
-- **Plugins** (it was Extensions): one list of plugins, your own skills, connectors and the programs added from a file, drawn by the same component as the Plugins page ([Plugins in Desktop](desktop-customize.md)), then *Hooks*. A connector's row opens the tool servers; a program's row opens its own screen. The Desktop panels for tool servers and hooks win over the engine's plain rows of the same path (`OWN_ROW_CONFIG_PATHS`).
+- **Plugins** (it was Extensions): the plugin settings only, then *Tool servers* and *Hooks*; the list of plugins, skills, connectors and programs added from a file is the Plugins page ([Plugins in Desktop](desktop-customize.md)), reached by **Manage plugins**. The Desktop panels for tool servers and hooks win over the engine's plain rows of the same path (`OWN_ROW_CONFIG_PATHS`).
 - **Projects**: *Your projects* (the list, *Ask again when a trusted project changes*, *Trusted folders*), *Permissions*, *Auto mode*, *Sandbox*, *Folders*, *Worktrees*.
 - **Terminal**: *Terminal app*, *Mouse*, *Message box*, *Command line* (`format`, `quiet`, `profiles`) and *Terminal tab* (*Default terminal shell*, *Restore terminal tabs*; the heading goes with the rows where there are no terminals). The pointer row to the code colours was removed; those rows are in Appearance.
 - **Keyboard**: *Command shortcuts* and *Global shortcuts* (*Quick Entry shortcut*, *Dictation shortcut*, *Voice shortcut*).
@@ -1978,8 +1978,9 @@ When a saved tab's project failed to open, the app selects that project, so its 
 again** is shown rather than a banner over another project; the tab restore runs again only after a
 reconnect that returned `ready`.
 
-**An engine stops answering.** Choose **Restart engine** in the project’s actions menu or on the
-notice shown when an engine request times out. If a reply is still running or a permission request
+**An engine stops answering.** Choose **Restart engine** in the project’s actions menu. An engine that
+says nothing at all for a request's whole wait is restarted by itself, with no notice to press (see
+[a slow or stuck engine](#a-slow-or-stuck-engine)). If a reply is still running or a permission request
 is waiting for an answer, Namzu asks before stopping that work. **Keep working** cancels the
 restart. Only that project’s engine restarts, and its saved conversations remain available.
 
@@ -4082,8 +4083,8 @@ holds Open in editor, Show in file manager, Copy path, Copy relative path, Copy 
 **States:** "Loading changes", "Couldn’t load the changes" with the plain reason and **Try again**, "No uncommitted changes" and
 "No changes to show". A list cut at 2,000 files says "Only the first changed files are shown."
 
-**A reply's change row** opens Changes on **Conversation edits** and opens the named file at its
-captured patch for that reply, so the patch is available after a commit or another edit. Undo stays
+**Conversation edits** keeps the patch captured for each reply, so it is available after a commit or
+another edit (a reply has no change row of its own to open it from; the chip's menu chooses it). Undo stays
 on the reply. Each conversation remembers its base, expanded and collapsed file sections, and
 last selected file when you switch conversations or restart normally. A saved branch or commit
 that has disappeared falls back to the default scope.
@@ -5172,7 +5173,7 @@ and workspace menus, selects, the composer's popovers) reads them.
   above and 4 below, inset 10.
 - **The highlight** (the pointer over a row, the keyboard's highlight, a row whose submenu is open) is 8
   percent of the text colour, `--menu-highlight`. The chosen row carries a 16 px check, 9 from the row's right
-  edge and on the title's line, and the title keeps clear of it; there is no second fill on the chosen row.
+  edge and centred on the whole row, and the title keeps clear of it; there is no second fill on the chosen row.
 - **The distance from the control** is 6 for every menu (`MENU_OFFSET` in `menu-metrics.ts`, read by every
   positioner), and while the menu is open the control that opened it carries the same 8 percent fill. A menu
   opened from the row under the input box still opens upward and stays inside the window; the first item is
@@ -6772,7 +6773,7 @@ Both hosts read one function, `toolOptionsFromConfig` in `packages/cli/src/confi
 A conversation that has no project runs in Namzu's own chats folder (`<app data>/chats`, marked by `.desktop-chat.json`), but no longer shares anything with the other conversations there.
 
 - **Working folder.** Each new one gets its own empty folder, made on first need inside its session folder: `~/.namzu/projects/<chats-slug>/<session-id>/scratch-<date>-<6 hex>/`. File tools and the sandbox are rooted there. A resume finds the same folder by name; removing the conversation removes it with the rest of its session folder.
-- **Memory.** Stored memory (`search_memory`, `read_memory`, `save_memory`, `#note`) lives in `<session-id>/memory/` of that conversation. It is never written to the shared chats memory or to a project's memory, and a second no-project conversation or a project conversation does not read it. User-level instructions and user memory under the Namzu home still apply.
+- **Memory.** Stored memory (`search_memory`, `read_memory`, `save_memory`, `#note`) lives in `projects/<slug>/memory/` of the conversation's own scratch folder, which is its own project to the engine (see [Memory](memory.md)). It is never written to the shared chats memory or to a project's memory, and a second no-project conversation or a project conversation does not read it. User-level instructions and user memory under the Namzu home still apply.
 - **Older conversations.** One that already has a log and no scratch folder keeps the shared folder and memory it always had; nothing is moved or deleted. Old engines ignore the new subfolders.
 - **Starting one.** The composer's project picker lists "Don’t work in a project" first; with no trusted project open, New conversation does the same. The sidebar keeps its by-day list and labels such a row "No project".
 - **Code.** `packages/cli/src/commands/desktop-chat-workspace.ts` (`isDesktopChatFolder`, `chatConversationScope`), used in `acp.ts` `ensureSession`; `AgentSessionOptions.memoryDirectory`; `SessionPaths.sessionMemoryDir`.

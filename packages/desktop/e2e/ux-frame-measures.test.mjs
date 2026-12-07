@@ -90,7 +90,8 @@ const MEASURE = () => {
 		search: rect(q(".sidebar-search-row")),
 		gone: document.querySelectorAll(".beta-badge, .brand-dither, .sidebar-workspace-menu, .sidebar .namzu-wordmark").length,
 		newConversation: row(q(".sidebar-new-conversation"), q(".sidebar-new-conversation")),
-		scheduled: q(".sidebar-scheduled-row") ? row(q(".sidebar-scheduled-row"), q(".sidebar-scheduled-name")) : null,
+		scheduled: q('.sidebar-scheduled-row[data-control="scheduled"]') ? row(q('.sidebar-scheduled-row[data-control="scheduled"]'), q(".sidebar-scheduled-name")) : null,
+		plugins: q('.sidebar-scheduled-row[data-control="customize"]') ? row(q('.sidebar-scheduled-row[data-control="customize"]'), q('.sidebar-scheduled-row[data-control="customize"] .sidebar-scheduled-name')) : null,
 		pal: pal ? row(pal, pal.querySelector("span:not(.pal-character):not(.pal-avatar)")) : null,
 		project: heading ? { ...row(heading, heading.querySelector(".sidebar-project-name")), icon: rect(heading.querySelector(".sidebar-project-folder")) } : null,
 		conversation: conv ? row(conv, conv.querySelector(".conversation-row-title")) : null,
@@ -189,7 +190,10 @@ for (const tabs of ["shown", "hidden"]) {
 			assert.ok(m.scheduled, `${tag}: the Scheduled row is under New conversation`);
 			assert.equal(m.scheduled.y - m.search.y, 32, `${tag}: the navigation rows' tops are 32 apart`);
 			assert.equal(m.search.y - m.newConversation.y, 32, `${tag}: Search is the second row, 32 under New conversation`);
-			assert.equal(m.pal.y - m.scheduled.y, 34, `${tag}: and the first Pal row is 34 under Scheduled`);
+			// Plugins is the fourth row of the group (docs/cli/desktop.md: "Plugins is a row under Scheduled"), in the same look.
+			assert.ok(m.plugins, `${tag}: the Plugins row is under Scheduled`);
+			assert.equal(m.plugins.y - m.scheduled.y, 32, `${tag}: Plugins is 32 under Scheduled`);
+			assert.equal(m.pal.y - m.plugins.y, 34, `${tag}: and the first Pal row is 34 under Plugins`);
 			assert.equal(m.conversation.y - m.project.y, 33, `${tag}: a conversation's top is 33 under its project's top (32 high and 1 apart)`);
 			assert.equal(m.pal.label, 44, `${tag}: a Pal row's label starts at x 44`);
 			assert.equal(m.mark.x, 39, `${tag}: the state mark's slot starts at x 39, 10 in from its inset row`);

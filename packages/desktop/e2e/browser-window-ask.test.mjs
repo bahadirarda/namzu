@@ -106,7 +106,11 @@ const questionCard = (w) =>
 	w.page.getByRole("region", { name: "A question about a browser window" });
 // Every computer action is a "Permission to act" card first (Accept is the person's, the scripted model never answers
 // it). Accept those until `target` shows. The browser is asked about once: Desktop's own per-application card is
-// never drawn for it, and the cards that name Brave are recorded in w.braveCards so a test can count them.
+// never drawn for the acting step, and the cards that name Brave are recorded in w.braveCards so a test can count them.
+// Looking is free for the browser card: the first look at the window (the script's screenshot) raises Desktop's ordinary
+// app card, and only the click is asked in the browser's words (docs/cli/computer-use-settings.md, ask).
+const LOOK_CARD = "Allow Namzu to use Brave in this conversation?|app";
+const BROWSER_CARD = "Let Namzu click and type in Brave window 0x4a00007 in this conversation?|browser";
 const braveCards = (w) => (w.braveCards ??= []);
 async function acceptUntil(w, target) {
 	const act = w.page.getByRole("region", { name: "Permission to act" });
@@ -158,12 +162,12 @@ flow(
 			"Computer use'u kullan, açık Brave penceresinde Sites → Active sites'a tıkla (Brave)",
 		);
 		await acceptUntil(w, questionCard(w));
-		// Exactly one card for the browser before the first click, in the browser's words: Desktop's own
-		// "Allow Namzu to use Brave" card is not drawn as well.
+		// The look's app card, then exactly one card for the click, in the browser's words: Desktop's own
+		// "Allow Namzu to use Brave" card is not drawn a second time for the click.
 		assert.deepEqual(
 			braveCards(w),
-			["Let Namzu click and type in Brave window 0x4a00007 in this conversation?|browser"],
-			"one card for the Brave window, and it is the browser card",
+			[LOOK_CARD, BROWSER_CARD],
+			"the look's app card, then one browser card for the click",
 		);
 		await expect(questionCard(w).getByRole("heading")).toContainText(
 			"click and type in Brave",
@@ -191,9 +195,9 @@ flow(
 			1,
 			"one click reached the window after the yes",
 		);
-		assert.equal(
-			braveCards(w).length,
-			1,
+		assert.deepEqual(
+			braveCards(w),
+			[LOOK_CARD, BROWSER_CARD],
 			"the yes answered the application and the engine's question both: no second card for Brave",
 		);
 		await settled(w);
@@ -210,7 +214,7 @@ flow(
 			"Computer use'u kullan, açık Brave penceresinde Sites → Active sites'a tıkla (Brave)",
 		);
 		await acceptUntil(w, questionCard(w));
-		assert.equal(braveCards(w).length, 1, "one card for Brave");
+		assert.deepEqual(braveCards(w), [LOOK_CARD, BROWSER_CARD], "the look's app card, then one browser card");
 		await questionCard(w).getByRole("button", { name: "Not now" }).click();
 		await acceptUntil(w, finished(w));
 		assert.deepEqual(clicks(w), [], "no click reached the browser");

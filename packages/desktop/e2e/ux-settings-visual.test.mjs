@@ -241,7 +241,10 @@ wait();
 `;
 
 async function startRegistry() {
-	const versions = { "@openai/codex": "0.162.0", "@anthropic-ai/claude-code": "2.1.295", "@namzu/cli": "1.0.0" };
+	// The check also asks for the engine the bundled command line carries (@namzu/sdk, KERNEL_ENGINE_PACKAGE); a registry
+	// that answers 404 for it makes the whole check read as "the update server answered with an error". An old number
+	// keeps the bundled row reading "Up to date".
+	const versions = { "@openai/codex": "0.162.0", "@anthropic-ai/claude-code": "2.1.295", "@namzu/cli": "1.0.0", "@namzu/sdk": "0.0.1" };
 	const server = createServer((req, res) => {
 		const match = /^\/(.+)\/latest$/.exec(req.url ?? "");
 		const version = match ? versions[decodeURIComponent(match[1])] : undefined;
@@ -341,17 +344,15 @@ updateFlow(
 		await expect(row(w, "codex-cli")).not.toContainText("--registry");
 		await shootBoth(w, "updates-in-progress");
 
-		// The link leads to the terminal tab that shows the output.
-		await row(w, "codex-cli").getByRole("button", { name: "Show terminal output" }).click();
-		await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toHaveCount(0);
-		// The strip may show a shorter whole-word title in a narrow window; the full one is the label.
-		await expect(
-			w.page.locator("[data-terminal-tab-id]").first().locator(".conversation-tab-label"),
-		).toHaveAttribute("aria-label", /^Updating Codex CLI, terminal/);
+		// The update runs in the background: no terminal tab opens and no link leads to one (docs/cli/desktop.md, "Where it
+		// runs"), and the row says so.
+		await expect(row(w, "codex-cli")).toContainText("The update is running in the background.");
+		await expect(row(w, "codex-cli").getByRole("button", { name: "Show terminal output" })).toHaveCount(0);
+		await expect(w.page.locator("[data-terminal-tab-id]")).toHaveCount(0);
+		await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
 		await shot(w, "updates-terminal-output");
 
-		// Back in Settings the row finishes by itself once the update does.
-		await openSettings(w, "Desktop app");
+		// The row finishes by itself once the update does.
 		await expect(row(w, "codex-cli")).toContainText("Updating…");
 		writeFileSync(join(w.control, "release"), "");
 		await expect(w.page.getByText("Codex CLI updated to 0.162.0")).toBeVisible({ timeout: T });
@@ -404,14 +405,15 @@ flow("times read one way, the composer's edge is solid, and the Changes panel do
 	await openProject(w);
 	await send(w, "hello");
 	await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
-	// The day header and the message footers use one clock style, and the footer has no seconds.
+	// A message's time reads as a relative word, never a clock (docs/cli/desktop.md, "A message's time reads Just now ..."),
+	// and its accessible name keeps the full time in the same clock style as the day header.
 	const header = (await w.page.locator(".transcript time").first().textContent()) ?? "";
 	const footer = (await w.page.locator(".message-time").first().textContent()) ?? "";
+	const label = (await w.page.locator(".message-time").first().getAttribute("aria-label")) ?? "";
 	const twelveHour = (text) => /\b(AM|PM)\b/iu.test(text);
-	assert.equal(twelveHour(header), twelveHour(footer), `header "${header}" and footer "${footer}" agree on 12 or 24 hours`);
-	assert.doesNotMatch(footer, /:\d{2}:\d{2}/, `the footer "${footer}" shows no seconds`);
-	const label = await w.page.locator(".message-time").first().getAttribute("aria-label");
-	assert.match(label ?? "", /^(Sent at|Received at) /);
+	assert.match(footer, /^(Just now|Past hour|Today|Yesterday|Past week|Past month|Past year)$/u, `the footer "${footer}" is a relative word`);
+	assert.equal(twelveHour(header), twelveHour(label), `header "${header}" and the full time "${label}" agree on 12 or 24 hours`);
+	assert.match(label, /^(Sent at|Received at) /);
 
 	// A long reply never shows through under the composer: the dock's own edge is a 24px fade into the page colour.
 	await send(w, "long please");

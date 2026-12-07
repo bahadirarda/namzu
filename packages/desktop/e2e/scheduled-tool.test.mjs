@@ -140,7 +140,7 @@ test("sidebar and list: Scheduled sits under New conversation, and a card withou
 		await launch(world);
 		await size(world, 1440, 960);
 		await openProject(world);
-		const row = world.page.locator("aside.sidebar .sidebar-scheduled-row");
+		const row = world.page.locator('aside.sidebar .sidebar-scheduled-row[data-control="scheduled"]');
 		await expect(row).toBeVisible({ timeout: T });
 		for (const [x, y] of SIZES) {
 			await shoot(world, "sidebar", x, y);
@@ -155,7 +155,11 @@ test("sidebar and list: Scheduled sits under New conversation, and a card withou
 		if (PHASE === "after") {
 			assert.ok(scheduled.top >= newConversation.bottom - 1, "Scheduled is under New conversation");
 			assert.ok(scheduled.bottom <= projects.top + 1, "Scheduled is above the Projects section");
-			assert.ok(scheduled.top - newConversation.bottom <= 8, `a small gap between the two rows, got ${scheduled.top - newConversation.bottom}`);
+			// Search is the second row of the group, between New conversation and Scheduled; the rows touch.
+			const search = await box(world.page.locator("aside.sidebar .sidebar-search-row"));
+			assert.ok(search.top >= newConversation.bottom - 1 && scheduled.top >= search.bottom - 1, "Search sits between the two rows");
+			assert.ok(search.top - newConversation.bottom <= 8, `a small gap between New conversation and Search, got ${search.top - newConversation.bottom}`);
+			assert.ok(scheduled.top - search.bottom <= 8, `a small gap between Search and Scheduled, got ${scheduled.top - search.bottom}`);
 		} else {
 			assert.ok(scheduled.top >= projects.bottom, "before: Scheduled is below Projects");
 		}

@@ -36,9 +36,9 @@ test('a delegated transcript opens while the child runs and after Desktop restar
 		await launch(world)
 		await openProject(world)
 		await send(world, 'Inspect the delegated fixture')
-		// The read finishes at once; while the child's model is held the card says what the child is
-		// doing now, not the step it already left.
-		await expect(world.page.getByText('Writing a reply', { exact: true })).toBeVisible()
+		// The subagent is one row, "Running subagent <name>", while it works; the child's own activity is in its panel
+		// (docs/cli/desktop.md, "Delegated work").
+		await expect(world.page.locator('.tool-summary', { hasText: 'Running subagent Inspect fixture' })).toBeVisible()
 		await world.page.locator('.tool-summary', { hasText: /subagent Inspect fixture/ }).click()
 		const pane = world.page.getByRole('region', { name: 'Subagent' })
 		await expect(pane.getByText('Read the child fixture file.', { exact: true })).toBeVisible()
@@ -52,10 +52,9 @@ test('a delegated transcript opens while the child runs and after Desktop restar
 		await world.app.close()
 		await launch(world)
 		await expect(world.page.getByText('The parent reply continued.', { exact: true })).toBeVisible()
-		const activity = world.page.locator('.activity-trigger').last()
-		if (await activity.getAttribute('aria-expanded') === 'false') await activity.click()
-
-		await world.page.locator('button.tool-summary').last().click()
+		// A subagent's row stands in the reply without a group fold above it (docs/cli/desktop.md, "Delegated work"):
+		// the row itself opens the agent's panel.
+		await world.page.locator('.tool-kind-delegate .tool-trigger').first().click()
 		await expect(world.page.getByRole('region', { name: 'Subagent' })
 			.getByText('Read the child fixture file.', { exact: true })).toBeVisible()
 	} finally {

@@ -101,11 +101,19 @@ flow(
 		await second.click();
 		const help = w.page.locator(".engine-install-help");
 		await expect(help).toContainText("Claude Code is not installed on this computer");
-		await expect(help).toContainText("curl -fsSL https://claude.ai/install.sh | bash");
-		await expect(help).toContainText("npm install -g @anthropic-ai/claude-code");
+		// The row names no command: it is behind "Install another way", in a dialog, behind "Show the command"
+		// (docs/cli/desktop.md, "The command is only behind Install another way").
+		await expect(help).not.toContainText("curl -fsSL");
+		await help.getByRole("button", { name: /^Install Claude Code another way$/ }).click();
+		const dialog = w.page.getByRole("dialog", { name: "Install Claude Code another way" });
+		await dialog.getByRole("button", { name: "Show the command" }).click();
+		await expect(dialog).toContainText("curl -fsSL https://claude.ai/install.sh | bash");
+		await expect(dialog).toContainText("npm install -g @anthropic-ai/claude-code");
 		// One Copy button for each command: the installer line and the npm line.
-		await expect(help.getByRole("button", { name: "Copy the command" })).toHaveCount(2);
+		await expect(dialog.getByRole("button", { name: "Copy the command" })).toHaveCount(2);
 		await shot(w, "02-install-steps");
+		await dialog.getByRole("button", { name: "Close", exact: true }).click();
+		await expect(dialog).toHaveCount(0);
 		// It is still missing: checking says so.
 		await w.page.getByRole("button", { name: "Check again" }).click();
 		await expect(help).toContainText("Still not found", { timeout: T });

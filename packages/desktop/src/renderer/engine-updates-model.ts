@@ -131,7 +131,10 @@ function rowView(item: EngineUpdateItem, context: EngineRowContext): EngineRowVi
 				versions,
 				status: 'Updating…',
 				tone: 'neutral',
-				note: 'The update is running in its own terminal tab.',
+				// The update runs in the background unless a terminal tab was opened for it (docs/cli/desktop.md, "Where it runs").
+				note: item.tabId
+					? 'The update is running in its own terminal tab.'
+					: 'The update is running in the background.',
 				busy: true,
 			}
 		case 'available':

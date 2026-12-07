@@ -59,8 +59,10 @@ flow(
 	{ rules: CHATS },
 	async (w) => {
 		await twoChats(w);
-		// Nothing archived and both conversations listed under their project: no section yet.
-		await expect(section(w)).toHaveCount(0);
+		// Nothing archived and both conversations listed under their project: the section is already there, because there
+		// are conversations to filter (docs/cli/desktop.md, "The section shows whenever there are conversations to filter or restore").
+		await expect(section(w)).toHaveCount(1);
+		await expect(heading(w)).toHaveText("Recents");
 		const row = projectRow(w, "alpha chat");
 		await row.hover();
 		await row.getByRole("button", { name: "Archive", exact: true }).click();
@@ -132,9 +134,11 @@ flow(
 		await expect(archivedRow(w, "alpha chat")).toHaveCount(0, { timeout: T });
 		await expect(section(w).getByText("Nothing is archived.")).toBeVisible({ timeout: T });
 
-		// With nothing left to show in either view, the section goes away.
+		// Nothing is archived any more, but the conversations under their projects are still there to filter, so the
+		// section stays on Recents (docs/cli/desktop.md, "The section shows whenever there are conversations to filter or restore").
 		await back.click();
-		await expect(section(w)).toHaveCount(0, { timeout: T });
+		await expect(heading(w)).toHaveText("Recents", { timeout: T });
+		await expect(section(w).getByText("No recent conversations.")).toBeVisible({ timeout: T });
 		await expect(projectRow(w, "alpha chat")).toHaveCount(1, { timeout: T });
 	},
 );

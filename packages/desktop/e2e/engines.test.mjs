@@ -242,6 +242,9 @@ async function startRegistry() {
 			"@anthropic-ai/claude-code": "2.1.295",
 			// Never newer than a `namzu` the machine may have on PATH: this flow is about the other two.
 			"@namzu/cli": "1.0.0",
+			// The check also asks for the engine the bundled command line carries; without an answer for it the
+			// whole check reads as a server error. An old number keeps the bundled row "Up to date".
+			"@namzu/sdk": "0.0.1",
 		},
 		status: 200,
 		requests: [],
@@ -326,9 +329,10 @@ const termScreen = (w) =>
 const row = (w, id) => w.page.locator(`#setting-engine-${id}`);
 const railBadge = (w) => w.page.getByRole("button", { name: /^Settings\. Updates available for .*\. Open Settings to update\.$/ });
 const openUpdates = async (w) => {
-	// Settings is a dialog over the app: when it is already open there is no Settings button to press.
+	// Settings is a dialog over the app: when it is already open there is no Settings button to press. The gear's name
+	// carries the updates note while a program is behind ("Settings. Updates available for ...").
 	if ((await w.page.getByRole("navigation", { name: "Settings sections" }).count()) === 0)
-		await w.page.getByRole("button", { name: "Settings", exact: true }).click();
+		await w.page.getByRole("button", { name: /^Settings(\.|$)/ }).click();
 	await w.page.getByRole("button", { name: "Desktop app", exact: true }).click();
 	await expect(w.page.getByRole("heading", { name: "Programs Namzu works with" })).toBeVisible({
 		timeout: T,
@@ -346,7 +350,7 @@ const installedCodex = (w) => {
 };
 
 updateFlow(
-	"a registry that is down is quiet; when it answers, a behind Codex shows a badge, an engine note and a toast; Update runs in a terminal tab, re-reads the version and refreshes the models",
+	"a registry that is down is quiet; when it answers, a behind Codex shows a badge, an engine note and a toast; Update runs in the background, re-reads the version and refreshes the models",
 	{ registryDown: true },
 	async (w) => {
 		await openProject(w);
@@ -367,6 +371,9 @@ updateFlow(
 		// The registry answers; the person asks to check.
 		w.registry.status = 200;
 		await w.page.getByRole("button", { name: /^Check (for updates|the programs)$/ }).click();
+		await expect(row(w, "codex-cli")).toContainText("Update available", { timeout: T });
+		// Settings is a dialog over the app, so the gear behind it is read from the app once Settings is closed.
+		await closeSettings(w);
 		await expect(railBadge(w)).toHaveAccessibleName(
 			"Settings. Updates available for Codex CLI and Claude Code. Open Settings to update.",
 			{ timeout: T },
@@ -378,6 +385,7 @@ updateFlow(
 		});
 		await expect(w.page.getByText("Codex CLI 0.162.0 is available")).toHaveCount(0);
 		await shot(w, "updates-badge-and-toast");
+		await openUpdates(w);
 		await expect(row(w, "codex-cli")).toContainText("0.154.0 → 0.162.0");
 		await expect(row(w, "codex-cli")).toContainText("Installed from the npm package list");
 		await expect(row(w, "claude-code")).toContainText("2.1.290 → 2.1.295");
@@ -406,26 +414,20 @@ updateFlow(
 				{ id: "fake-nova", model: "fake-nova", displayName: "Fake Nova", supportedReasoningEfforts: EFFORTS, defaultReasoningEffort: "medium" },
 			]),
 		);
-		// A click runs the command in a visible terminal tab (held until the flow has looked at it).
+		// A click runs the fixed command in the background, with no terminal tab (docs/cli/desktop.md, "Where it runs"):
+		// held until the flow has looked at the row.
 		writeFileSync(join(w.control, "update-hold"), "");
 		await row(w, "codex-cli").getByRole("button", { name: "Update Codex CLI" }).click();
-		// The person stays in Settings; the terminal tab is one click away.
+		// The person stays in Settings, and the row says what is happening.
+		await expect(row(w, "codex-cli")).toContainText("Updating…");
+		await expect(row(w, "codex-cli")).toContainText("The update is running in the background.");
 		await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
-		await showUpdateOutput(w);
-		// The strip may show a shorter whole-word title in a narrow window; the full one is the label.
-		await expect(termTabs(w).first().locator(".conversation-tab-label")).toHaveAttribute(
-			"aria-label",
-			/^Updating Codex CLI, terminal/,
-		);
-		await expect.poll(() => termScreen(w), { timeout: T }).toContain("--registry=");
-		await expect.poll(() => termScreen(w), { timeout: T }).toContain("@openai/codex@latest");
-		await shot(w, "updates-terminal");
+		await expect(termTabs(w)).toHaveCount(0);
+		await shot(w, "updates-running");
 		// Namzu's own idle server for Codex was ended before the command ran.
 		await expect.poll(() => discovery.some(alive), { timeout: T }).toBe(false);
 		rmSync(join(w.control, "update-hold"));
 		await expect(w.page.getByText("Codex CLI updated to 0.162.0")).toBeVisible({ timeout: T });
-		// A successful update has nothing left to read: its tab closes by itself.
-		await expect(termTabs(w)).toHaveCount(0, { timeout: T });
 		assert.equal(installedCodex(w), "0.162.0");
 		// Settings reads the new version and the row says so; only the second engine is still behind.
 		await openUpdates(w);
@@ -436,7 +438,7 @@ updateFlow(
 		// The rail is behind the Settings dialog: read its badge from the app, then come back.
 		await closeSettings(w);
 		await expect(railBadge(w)).toHaveAccessibleName(
-			"Updates available for Claude Code. Open Settings to update.",
+			"Settings. Updates available for Claude Code. Open Settings to update.",
 		);
 		await openUpdates(w);
 		await shot(w, "updates-settings-after");
@@ -469,13 +471,6 @@ updateFlow(
 async function closeSettings(w) {
 	await w.page.getByRole("button", { name: "Close settings", exact: true }).click();
 	await expect(w.page.getByRole("navigation", { name: "Settings sections" })).toHaveCount(0, { timeout: T });
-}
-
-/** An update runs in a terminal tab behind Settings; open the newest tab to read its output. */
-async function showUpdateOutput(w) {
-	await expect(termTabs(w).first()).toBeAttached({ timeout: T });
-	await closeSettings(w);
-	await termTabs(w).last().getByRole("tab").click();
 }
 
 /** The check the person asks for, once the registry is up. Returns when the rows have read the registry. */
@@ -531,14 +526,13 @@ updateFlow(
 		writeFileSync(join(w.control, "npm-fail"), "");
 		await openUpdates(w);
 		await row(w, "codex-cli").getByRole("button", { name: "Update Codex CLI" }).click();
-		await showUpdateOutput(w);
-		await expect.poll(() => termScreen(w), { timeout: T }).toContain("npm error code EBUSY");
-		await expect(w.page.getByText("Codex CLI update failed. The terminal tab shows why.", { exact: true }).first()).toBeVisible({ timeout: T });
-		// The tab stays, so the output can be read.
-		await expect(termTabs(w)).toHaveCount(1);
+		// The update ran in the background, so there is no tab to read: the notice and the row say it failed.
+		const failedText = "Codex CLI update failed. Try again, or update it the way you installed it.";
+		await expect(w.page.getByText(failedText, { exact: true }).first()).toBeVisible({ timeout: T });
+		await expect(termTabs(w)).toHaveCount(0);
 		await openUpdates(w);
 		await expect(row(w, "codex-cli")).toContainText("Update failed");
-		await expect(row(w, "codex-cli")).toContainText("Codex CLI update failed. The terminal tab shows why.");
+		await expect(row(w, "codex-cli")).toContainText(failedText);
 		await shot(w, "updates-failed");
 		assert.equal(installedCodex(w), "0.154.0");
 		rmSync(join(w.control, "npm-fail"));
@@ -558,18 +552,13 @@ updateFlow(
 		await enableTerminalScreens(w);
 		await checkNow(w);
 		await openUpdates(w);
-		await expect(row(w, "claude-code")).toContainText("The update runs in a terminal tab you can watch.");
 		writeFileSync(join(w.control, "update-hold"), "");
 		await row(w, "claude-code").getByRole("button", { name: "Update Claude Code" }).click();
-		await showUpdateOutput(w);
-		await expect(termTabs(w).first().locator(".conversation-tab-label")).toHaveAttribute(
-			"aria-label",
-			new RegExp("^Updating Claude Code, terminal"),
-		);
-		await expect.poll(() => termScreen(w), { timeout: T }).toContain("Checking for updates...");
+		// The program's own update command runs in the background, with no terminal tab.
+		await expect(row(w, "claude-code")).toContainText("The update is running in the background.");
+		await expect(termTabs(w)).toHaveCount(0);
 		rmSync(join(w.control, "update-hold"));
 		await expect(w.page.getByText("Claude Code updated to 2.1.295")).toBeVisible({ timeout: T });
-		await expect(termTabs(w)).toHaveCount(0, { timeout: T });
 		await openUpdates(w);
 		await expect(row(w, "claude-code")).toContainText("2.1.295");
 		await expect(row(w, "claude-code")).toContainText("Up to date");
@@ -578,7 +567,7 @@ updateFlow(
 );
 
 updateFlow(
-	"an install Namzu cannot name is never run: the command is shown with a Copy button",
+	"an install Namzu cannot name is never run: the row says to update it the way it was installed",
 	{ secondAt: true },
 	async (w) => {
 		await openProject(w);
@@ -588,12 +577,10 @@ updateFlow(
 		const second = row(w, "claude-code");
 		await expect(w.page.getByRole("button", { name: /^Check (for updates|the programs)$/ })).toBeVisible({ timeout: T });
 		await expect(second).toContainText("2.1.290 → 2.1.295");
-		await expect(second).toContainText("Namzu can’t tell how this was installed, so it won’t run the update.");
-		await expect(second).toContainText("Run: claude update");
-		await expect(second.getByRole("button", { name: "Update Claude Code" })).toHaveCount(0);
-		await second.getByRole("button", { name: "Copy the Claude Code update command" }).click();
-		await expect(second.getByRole("button", { name: "Copy the Claude Code update command" })).toHaveText("Copied");
-		assert.equal(await w.app.evaluate(({ clipboard }) => clipboard.readText()), "claude update");
+		// The row names no command and offers no button (docs/cli/desktop.md, install methods: `unknown`).
+		await expect(second).toContainText("Namzu can’t tell how this was installed, so it won’t run the update. Update it the way you installed it.");
+		await expect(second).not.toContainText("claude update");
+		await expect(second.getByRole("button")).toHaveCount(0);
 		await shot(w, "updates-unknown-install");
 		// Nothing was started.
 		await expect(termTabs(w)).toHaveCount(0);

@@ -42,11 +42,12 @@ test('Try again sends the saved message and attachment once', { timeout: 120000 
 				if (!retryBox || !copyBox || !detailsBox) return 'an action has no box'
 				const center = ({ y, height }) => y + height / 2
 				if (Math.abs(center(retryBox) - center(copyBox)) > 1) return 'Try again and Copy are not centred together'
-				if (Math.abs(center(copyBox) - center(detailsBox)) > 1) return 'Copy and Details are not centred together'
-				// The actions abut by design (no gap), so one box's right edge equals the next one's left edge;
-				// a measured sub-pixel difference is not an overlap, only a real one is.
-				if (retryBox.x + retryBox.width > copyBox.x + 0.5) return 'Try again runs into Copy'
-				if (copyBox.x + copyBox.width > detailsBox.x + 0.5) return 'Copy runs into Details'
+				if (Math.abs(center(retryBox) - center(detailsBox)) > 1) return 'Try again and Details are not centred together'
+				// The message action row reads Copy, Try again, Details (the message action row); the
+				// actions abut by design (no gap), so one box's right edge equals the next one's left edge; a measured
+				// sub-pixel difference is not an overlap, only a real one is.
+				if (copyBox.x + copyBox.width > retryBox.x + 0.5) return 'Copy runs into Try again'
+				if (retryBox.x + retryBox.width > detailsBox.x + 0.5) return 'Try again runs into Details'
 				return 'aligned'
 			}
 			await expect.poll(misalignment, { message: `the recovery actions at ${width} px` }).toBe('aligned')

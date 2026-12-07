@@ -9,7 +9,7 @@ const T = 60_000;
 const EARLIER = "Remember the blue notebook.";
 const RETRY = "What did I ask you to remember?";
 
-test("restarts a project from the timeout notice and reads its earlier history", { timeout: 180_000 }, async () => {
+test("a stuck project is restarted by itself after the wait, and reads its earlier history", { timeout: 180_000 }, async () => {
 	const world = await createWorld({
 		rules: [
 			{ match: /what did i ask/i, steps: [{ text: "The blue notebook." }] },
@@ -31,20 +31,34 @@ test("restarts a project from the timeout notice and reads its earlier history",
 		await expect(world.page.getByRole("menuitem", { name: "Restart engine" })).toBeVisible();
 		await world.page.keyboard.press("Escape");
 
-		// Advance just the model-selection request's deadline, after the host receives that request.
+		// Advance just the model-selection request's two waits, after the host receives that request: 30 seconds
+		// until it is slow, then 90 more until it is given up (docs/cli/desktop.md, "A request to the engine is
+		// never turned into a red banner by a clock alone"). The clock is the test's, not the machine's.
 		await world.app.evaluate(() => {
 			const set = globalThis.setTimeout;
 			const clear = globalThis.clearTimeout;
 			globalThis.setTimeout = (callback, delay, ...args) => {
 				if (delay !== 30_000 || !new Error().stack.includes("Operator.selectProvider"))
 					return set(callback, delay, ...args);
-				const timer = set(() => {}, 2 ** 31 - 1);
-				globalThis.setTimeout = set;
-				globalThis.expireRestartTestRequest = () => {
-					clear(timer);
+				const slow = set(() => {}, 2 ** 31 - 1);
+				globalThis.expireRestartTestSlow = () => {
+					clear(slow);
+					// The slow stage starts the second wait from inside its callback: take that one too.
+					globalThis.setTimeout = (next, nextDelay, ...nextArgs) => {
+						if (nextDelay !== 90_000) return set(next, nextDelay, ...nextArgs);
+						globalThis.setTimeout = set;
+						const give = set(() => {}, 2 ** 31 - 1);
+						globalThis.expireRestartTestGiveUp = () => {
+							clear(give);
+							next(...nextArgs);
+						};
+						return give;
+					};
 					callback(...args);
+					globalThis.setTimeout = set;
 				};
-				return timer;
+				globalThis.setTimeout = set;
+				return slow;
 			};
 		});
 		writeFileSync(hold, "");
@@ -57,11 +71,13 @@ test("restarts a project from the timeout notice and reads its earlier history",
 		await hung;
 		watcher.close();
 		await world.app.evaluate(() => {
-			globalThis.expireRestartTestRequest();
-			delete globalThis.expireRestartTestRequest;
+			globalThis.expireRestartTestSlow();
+			delete globalThis.expireRestartTestSlow;
 		});
 
-		await expect(world.page.locator(".toast-title", { hasText: /engine for .* did not answer/i })).toBeVisible({ timeout: T });
+		// Slow is a quiet notice: nothing failed, and the engine is not restarted yet.
+		const slowNotice = world.page.locator(".toast-title", { hasText: /Still working on it/i });
+		await expect(slowNotice).toBeVisible({ timeout: T });
 		await world.page.evaluate(() => {
 			window.restartTestReady = new Promise((resolve) => {
 				const unsubscribe = window.namzu.onEvent((event) => {
@@ -72,7 +88,12 @@ test("restarts a project from the timeout notice and reads its earlier history",
 				});
 			});
 		});
-		await world.page.locator(".toast-action", { hasText: "Restart engine" }).click();
+		// Given up with nothing heard from the engine: it is stuck, and the app restarts that project's engine by
+		// itself, with no red banner and no button to press.
+		await world.app.evaluate(() => {
+			globalThis.expireRestartTestGiveUp();
+			delete globalThis.expireRestartTestGiveUp;
+		});
 		await world.page.evaluate(() => window.restartTestReady);
 		await expect(world.page.locator(".message-text", { hasText: EARLIER })).toBeVisible();
 		await send(world, RETRY);
@@ -88,8 +109,8 @@ test("restarts a project from the timeout notice and reads its earlier history",
 				...ALLOWED,
 				{
 					source: "main",
-					pattern: /Error occurred in handler for 'namzu:selectProvider': Error: Namzu did not answer\./,
-					reason: "The deliberately unanswered request is delivered to the window as a timeout.",
+					pattern: /Error occurred in handler for 'namzu:selectProvider': EngineNotAnsweringError: Namzu stopped responding, so it is reconnecting\. Your conversation is safe\./,
+					reason: "The deliberately unanswered request is given up and delivered to the window as the stuck-engine error.",
 				},
 			],
 		});

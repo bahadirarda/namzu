@@ -63,6 +63,35 @@ it('shows the engine answer when looking again does not help', async () => {
 	expect((await methods()).filter((method) => method === 'namzu/providers/refresh')).toHaveLength(1)
 })
 
+it('looks again once when the engine lists no provider at all, and takes the second empty list as the answer', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'namzu-provider-empty-'))
+	directories.push(root)
+	const log = join(root, 'requests.jsonl')
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env, FIXTURE_REQUEST_LOG: log, FIXTURE_PROVIDER_SETUP: '1' },
+		},
+		() => {},
+		root,
+	)
+	owners.push(owner)
+	const view = await owner.openProject(process.cwd())
+	expect((await owner.providers(view.id)).available).toEqual([])
+	expect((await owner.providers(view.id)).available).toEqual([])
+	const methods = (await readFile(log, 'utf8'))
+		.split('\n')
+		.filter(Boolean)
+		.map((line) => (JSON.parse(line) as { method?: string }).method)
+	// One look-again for the engine, however many empty lists follow: the status read ran three times (the first
+	// answer, its repeat, and the second call's single read).
+	expect(methods.filter((method) => method === 'namzu/providers/refresh')).toHaveLength(1)
+	expect(
+		methods.filter((method) => method === 'namzu/providers/status').length,
+	).toBeGreaterThanOrEqual(3)
+})
+
 it('names a sign-in that could not be read apart from a provider that is not set up', () => {
 	const unreadable = namedFailureSentence(
 		'Your Claude sign-in could not be read right now. Try again, or sign in again.',

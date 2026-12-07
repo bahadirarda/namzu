@@ -496,12 +496,18 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 			};
 			const content = rect(document.querySelector(".settings-page-content"));
 			const rows = [...document.querySelectorAll(".engine-updates li")].map((li) => {
-				const control = li.querySelector(".engine-update-control button");
+				const controls = [...li.querySelectorAll(".engine-update-control button")];
+				// A row can carry two buttons (Install and Check again); the group ends on the column's edge.
+				const control = controls[0];
+				const last = controls.at(-1);
 				const install = li.querySelector(".engine-update-install");
 				const before = install?.previousElementSibling;
 				return {
 					row: rect(li),
 					button: control ? { ...rect(control), radius: getComputedStyle(control).borderTopLeftRadius } : null,
+					lastRight: last ? last.getBoundingClientRect().right : null,
+					notInstalled: /Not installed/.test(li.innerText),
+					anotherWay: Boolean(li.querySelector(".engine-update-link")),
 					install: install ? rect(install) : null,
 					before: before ? rect(before) : null,
 					title: getComputedStyle(li.querySelector("h4")).fontSize,
@@ -516,14 +522,15 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 			if (row.button) {
 				near(row.button.h, 28, "Updates: a button in a row");
 				near(row.button.y + row.button.h / 2, row.row.y + row.row.h / 2, "Updates: a button is centred on its row", 1.5);
-				near(row.button.right, updates.content.right, "Updates: the buttons end on the column's right edge", 1);
+				near(row.lastRight, updates.content.right, "Updates: the buttons end on the column's right edge", 1);
 			}
-			if (row.install && row.before) {
+			assert.equal(row.install, null, "Updates: a row prints no install command (it is behind Install another way)");
+			if (row.notInstalled) {
 				installs += 1;
-				assert.ok(row.install.y - row.before.bottom >= 8 - 0.5, `Updates: the commands start at least 8 under the text above (${row.install.y - row.before.bottom})`);
+				assert.equal(row.anotherWay, true, "Updates: a program that is not installed offers Install another way");
 			}
 		}
-		assert.ok(installs > 0, "Updates: a program that is not installed shows its commands");
+		assert.ok(installs > 0, "Updates: a program that is not installed offers to install it");
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

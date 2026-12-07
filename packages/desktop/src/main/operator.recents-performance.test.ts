@@ -464,6 +464,12 @@ it('publishes owned history before context load and coalesces readiness and prov
 			entered.resolve()
 			return loaded.promise
 		}
+		// A list with a provider in it is the real answer; an empty one is followed by one look-again request.
+		if (method === 'namzu/providers/status')
+			return Promise.resolve({
+				available: [{ id: 'fixture' }],
+				selected: { id: 'fixture', model: 'exact-saved-model' },
+			})
 	})
 	try {
 		const project = await owner.openProject(process.cwd())

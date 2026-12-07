@@ -44,7 +44,7 @@ import { assembleManifest, manifestBytes, parseManifest, reissueManifest } from 
 import { packKernel } from "../scripts/kernel/pack.mjs";
 import { makeKeyPair, privateKeyFromText, signManifest } from "../scripts/kernel/signing.mjs";
 import { stageKernel } from "../scripts/kernel/stage.mjs";
-import { createWorld, dispose, expect, launch, openModelMore, openProject, relaunch, send } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, launch, openModelMore, openProject, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.ENGINE_REAL_SHOTS;
@@ -359,18 +359,9 @@ function secondProject(w) {
 	return folder;
 }
 async function openAnotherProject(w, folder) {
-	await w.app.evaluate((_e, f) => {
-		globalThis.__e2eDialog.open = [f];
-	}, folder);
-	await w.page.getByRole("button", { name: "Add new project" }).first().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
-	// A folder with a project config asks for trust; the first one of a run does, a later one may not.
-	const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
-	const heading = w.page.getByText("What should we work on in project-two?");
-	await expect(async () => {
-		if (await consent.isVisible()) await consent.getByRole("button", { name: "Trust this folder" }).click();
-		await expect(heading).toBeVisible({ timeout: 2000 });
-	}).toPass({ timeout: T });
+	// Every chosen folder asks "Trust this folder?" (docs/cli/desktop.md, "Folder trust dialog").
+	await addExistingFolder(w, folder);
+	await expect(w.page.getByText("What should we work on in project-two?")).toBeVisible({ timeout: T });
 }
 
 /** The state after a first start and the check: the engine is fetched and waiting. */
@@ -516,7 +507,7 @@ test("1-3: the app finds B, checks it for real, runs the next project on it, and
 		const after = readState(w);
 		assert.equal(after.current, release.v.B);
 		assert.deepEqual(after.bad, {});
-		assert.deepEqual(versionsOnDisk(w).filter((n) => !n.includes(".manifest") && !n.includes(".sig")), [release.v.B]);
+		assert.deepEqual(versionsOnDisk(w).filter((n) => !n.includes(".manifest") && !n.includes(".sig") && !n.includes(".verified")), [release.v.B]);
 		await openSettings(w, "About");
 		await expect(settingsPage(w).getByText(/Updated by itself on/)).toBeVisible({ timeout: T });
 		await shot(w, "3-about-after-restart");
@@ -591,6 +582,8 @@ test("5: \"Use this app's own engine\" runs the next project on A, and the setti
 		assert.equal(hostsOn(w, release.v.B).filter((p) => p.cwd === w.project).length, 1, "the first project runs on B");
 		await openSettings(w, "Desktop app");
 		await shotBoth(w, "5-before-own");
+		// The way back to the app's own engine sits under "Advanced" (docs/cli/desktop.md, line 1672).
+		await settingsPage(w).getByText("Advanced", { exact: true }).click();
 		await settingsPage(w).getByRole("button", { name: /Use this app.s own engine/ }).click();
 		const folder = secondProject(w);
 		w.cwdOfOpen = folder;
@@ -660,7 +653,15 @@ test("7: a description that withdraws B while B is current: the next open does n
 		await openSettings(w, "Desktop app");
 		await shotBoth(w, "7-withdrawn");
 		assert.deepEqual(feed.archives(), [], "the newer engine of that description needs a newer app: nothing fetched");
+		// The host the app keeps beside the projects (its working folder is the app's data folder) started on B before
+		// the withdrawal and still answers: it keeps its run, and the folder a live host runs from is kept
+		// (docs/cli/desktop.md, "A faster first screen": "one that is answering keeps its run until Namzu is restarted").
+		assert.deepEqual(hostsOn(w, release.v.B).filter((p) => p.cwd !== w.userData), [], "no project host runs on B");
+		await w.app.close();
+		await relaunch(w);
+		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await expect.poll(() => versionsOnDisk(w).filter((n) => n.startsWith(release.v.B)), { timeout: T }).toEqual([]);
+		assert.equal(hostsOn(w, release.v.B).length, 0, "nothing runs on B after the restart");
 		failed = false;
 	} finally {
 		await finish(w, feed, failed);

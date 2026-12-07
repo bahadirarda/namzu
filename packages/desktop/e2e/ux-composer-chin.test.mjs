@@ -17,6 +17,14 @@ test("the composer chin is quiet, one line holds project and computer, starters 
 			{ id: "gpt-e2e-1", context_window: 128000, pricing: { prompt: "0", completion: "0" } },
 			{ id: "gpt-e2e-0", context_window: 32000, pricing: { prompt: "0.000003", completion: "0.000015" } },
 		],
+		// The provider filter in More is drawn only where more than one service is connected; no free service is
+		// connected for the flow any more (docs/cli/desktop.md, "Connect a model to start"), so a second one is scripted.
+		providers: [
+			{ id: "openai", model: "gpt-e2e-1" },
+			{ id: "anthropic", model: "claude-sonnet-5-5" },
+		],
+		messagesRules: [],
+		messagesModels: ["claude-sonnet-5-5"],
 	});
 	let failed = true;
 	try {

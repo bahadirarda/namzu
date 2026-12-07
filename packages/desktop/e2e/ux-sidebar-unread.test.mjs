@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.NAMZU_E2E_SHOTS, join(repoRoot, "research/sidebar-unread-20261107"));
@@ -286,9 +286,7 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 			if (project > 0) {
 				const path = join(w.root, `project-${project}`);
 				mkdirSync(join(path, ".git"), { recursive: true });
-				await w.app.evaluate((_, folder) => { globalThis.__e2eDialog.open = [folder]; }, path);
-				await page.getByRole("button", { name: "Add new project", exact: true }).first().click();
-				await page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+				await addExistingFolder(w, path);
 				await expect(page.locator("[data-project-group]")).toHaveCount(project + 1, { timeout: T });
 			}
 			const start = project === 0 ? 1 : 0;

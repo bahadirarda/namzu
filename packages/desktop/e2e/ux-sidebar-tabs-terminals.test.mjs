@@ -214,11 +214,11 @@ flow(
 		await expect(page.getByRole("button", { name: "Add new project", exact: true }).first()).toBeVisible({
 			timeout: 30000,
 		});
-		// On the empty welcome the sidebar offers one entry; the other is the welcome's own button.
-		assert.equal(
-			await sidebar(w).getByRole("button", { name: "Add new project", exact: true }).count(),
-			1,
-		);
+		// The Projects heading carries the two ways in (the + for a new project and the folder button for an existing
+		// folder, docs/cli/desktop.md, "New project"); the "Add new project" menu is the welcome's own button.
+		assert.equal(await sidebar(w).getByRole("button", { name: "New project", exact: true }).count(), 1);
+		assert.equal(await sidebar(w).getByRole("button", { name: "Use an existing folder", exact: true }).count(), 1);
+		assert.equal(await sidebar(w).getByRole("button", { name: "Add new project", exact: true }).count(), 0);
 		assert.equal(await sidebar(w).getByRole("menuitem", { name: "New conversation" }).count(), 0);
 		await shot(w, "welcome-one-add-entry");
 		await openProject(w);
@@ -228,7 +228,8 @@ flow(
 		assert.equal(await sidebar(w).getByRole("button", { name: /^Remove / }).count(), 0, "no remove button");
 		await project.getByRole("button", { name: /^Actions for / }).click();
 		await expect(page.getByRole("menuitem", { name: "Remove project…" })).toBeVisible();
-		await expect(page.getByRole("menuitem", { name: "Open folder" })).toBeVisible();
+		// The folder entry is named by platform (docs/cli/desktop.md, "The … menu").
+		await expect(page.getByRole("menuitem", { name: /^(Open in File Explorer|Open in File Manager|Reveal in Finder)/ })).toBeVisible();
 		await expect(page.getByRole("menuitem", { name: "Archived conversations" })).toBeVisible();
 		await shot(w, "project-row-menu");
 		await page.keyboard.press("Escape");

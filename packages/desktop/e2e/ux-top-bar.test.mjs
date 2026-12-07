@@ -188,7 +188,10 @@ test("a draft kept in a blank conversation stays reachable: the bar lists it and
 		await expect(box).toBeVisible({ timeout: T });
 		await expect(w.page.getByText("First answer.")).toHaveCount(0, { timeout: T });
 		await box.fill("keep this draft");
-		await w.page.keyboard.press("Control+n");
+		// New conversation goes back to a draft that holds text instead of making another (docs/cli/desktop.md, "A draft
+		// belongs to the New conversation it was typed in"), so the draft is left by visiting the past conversation.
+		await rowFor(w, "first thing").click();
+		await expect(w.page.getByText("First answer.")).toBeVisible({ timeout: T });
 		await expect(box).toHaveValue("", { timeout: T });
 		// The draft's tab is kept, has no sidebar row, and the bar says it exists.
 		const drafts = bar(w).locator("[data-kept-drafts]");
@@ -197,9 +200,10 @@ test("a draft kept in a blank conversation stays reachable: the bar lists it and
 		// A chord goes to it, and the words are still there.
 		await w.page.keyboard.press("Control+Tab");
 		await expect(box).toHaveValue("keep this draft", { timeout: T });
-		// Landing on it closed the empty one, so nothing else is kept; a new conversation keeps it again.
+		// Landing on it leaves nothing else kept; visiting the past conversation keeps the draft again.
 		await expect(drafts).toHaveCount(0, { timeout: T });
-		await w.page.keyboard.press("Control+n");
+		await rowFor(w, "first thing").click();
+		await expect(w.page.getByText("First answer.")).toBeVisible({ timeout: T });
 		await expect(box).toHaveValue("", { timeout: T });
 		await expect(drafts).toBeVisible({ timeout: T });
 		// The bar menu opens it too, and the words are still there.
@@ -222,8 +226,8 @@ test("View options keeps pane controls reachable at the minimum window width", {
 		await size(w, 560, 480);
 		// Exercise the Windows caption reservation on every host.
 		await w.page.locator("html").evaluate((root) => root.style.setProperty("--frame-controls-inset", "142px"));
-		await w.page.keyboard.press("Control+n");
-		await expect(frontTitle(w)).toHaveText("New conversation");
+		// The View options button is drawn once the conversation has its first message; a blank one shows only Terminal
+		// and Browser (docs/cli/desktop.md, the top bar before the first message).
 		const view = bar(w).getByRole("button", { name: "View options" });
 		await expect(view).toBeVisible();
 		const bounds = await view.boundingBox();

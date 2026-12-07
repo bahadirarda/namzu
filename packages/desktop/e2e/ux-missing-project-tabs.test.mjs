@@ -32,7 +32,7 @@ async function size(w, width, height) {
 	);
 }
 
-test("three untitled conversations of a project whose folder is gone", { timeout: 280000 }, async () => {
+test("the untitled draft of a project whose folder is gone", { timeout: 280000 }, async () => {
 	const world = await createWorld({ rules: [] });
 	let failed = true;
 	try {
@@ -40,18 +40,19 @@ test("three untitled conversations of a project whose folder is gone", { timeout
 		await openProject(world);
 		let page = world.page;
 		const box = page.getByRole("textbox", { name: "Message Namzu" });
-		// Three conversations, each holding an unsent line, so each is saved without a title.
-		for (const [index, word] of ["alpha", "bravo", "charlie"].entries()) {
-			if (index > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
-			await expect(box).toBeVisible({ timeout: T });
-			await box.fill(`unsent ${word}`);
-		}
+		// A project keeps one unsent draft: New conversation, the tab strip's plus and the chord all go back to a draft that
+		// holds text instead of making another (docs/cli/desktop.md, "A draft belongs to the New conversation it was typed
+		// in"), so there is one untitled conversation to restore. It holds an unsent line, so it is saved without a title.
+		await expect(box).toBeVisible({ timeout: T });
+		await box.fill("unsent alpha");
+		await page.getByRole("button", { name: "New conversation" }).first().click();
+		await expect(box).toHaveValue("unsent alpha", { timeout: T });
 		// The app has written what a restart needs: the last draft is on disk.
 		await expect
 			.poll(
 				() => {
 					try {
-						return readFileSync(join(world.userData, "desktop-conversations.json"), "utf8").includes("unsent charlie");
+						return readFileSync(join(world.userData, "desktop-conversations.json"), "utf8").includes("unsent alpha");
 					} catch {
 						return false;
 					}
@@ -82,7 +83,7 @@ test("three untitled conversations of a project whose folder is gone", { timeout
 		// One tab for the project's page, and nothing hidden behind an overflow control.
 		await expect(page.getByRole("tab")).toHaveCount(1, { timeout: T });
 		await expect(page.getByRole("button", { name: /Show all tabs/ })).toHaveCount(0);
-		assert.ok(before >= 3, `three conversations were open before the restart (${before})`);
+		assert.equal(before, 1, `the project\u2019s one draft was open before the restart (${before})`);
 		assert.deepEqual(world.faults, [], "the renderer raised no uncaught errors");
 		failed = false;
 	} finally {
