@@ -238,6 +238,11 @@ describe('a refused action', () => {
 		const html = render(thread)
 		expect(html).toContain('tool-reason')
 		expect(html).toContain('It was stopped before it ran, so nothing changed.')
+		// The copy button is in the row's own line and the command is in a block, not a tooltip.
+		expect(html).toContain('tool-blocked-line')
+		expect(html).toContain('aria-label="Copy command"')
+		expect(html).not.toContain('Copy error')
+		expect(presentation?.tooltip).toBeUndefined()
 		// The rule's own wording is detail on the line, not its words.
 		expect(html).toContain('title="It pipes a download into a shell"')
 		expect(html).not.toContain('>It pipes a download into a shell<')

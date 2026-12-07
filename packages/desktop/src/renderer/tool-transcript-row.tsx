@@ -182,6 +182,7 @@ export function ToolTranscriptRow({
 		shell,
 		reason,
 		reasonDetail,
+		blockedCommand,
 	} = presentation
 	const Icon = actionIcon(kind)
 	const active = state === 'running' || state === 'waiting'
@@ -469,6 +470,34 @@ export function ToolTranscriptRow({
 					/>
 				</div>
 			</div>
+		)
+	// A refused command: its whole text sits in a block the row opens, and its copy button is in the row.
+	if (blockedCommand)
+		return (
+			<Collapsible {...props} onOpenChange={onOpenChange}>
+				<div className="tool-blocked-line">
+					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
+						<Icon className="tool-icon" aria-hidden="true" />
+						{text}
+						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+						{trailing}
+					</CollapsibleTrigger>
+					<CopyButton className="tool-copy-action" label="Copy command" text={blockedCommand} />
+				</div>
+				<CollapsiblePanel>
+					<div className="command-input" data-command-input data-blocked-command>
+						{/* biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard */}
+						<pre className="command-input-text" tabIndex={0} aria-label="Command">
+							<code>{blockedCommand}</code>
+						</pre>
+					</div>
+				</CollapsiblePanel>
+				{reason && (
+					<p className="tool-reason" title={reasonDetail}>
+						{reason}
+					</p>
+				)}
+			</Collapsible>
 		)
 	if (shell || liveOutput || !expandable)
 		return (

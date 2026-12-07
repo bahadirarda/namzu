@@ -52,6 +52,26 @@
 .tool-copy-action {
 	opacity: 0;
 }
+/* A refused command: the row opens to its command, and the copy button sits at the row's end. */
+.tool-blocked-line {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.tool-blocked-line > .tool-trigger {
+	flex: 1;
+	min-width: 0;
+}
+.tool-blocked-line > .tool-copy-action {
+	flex: none;
+}
+.tool > .collapsible-panel > .command-input[data-blocked-command],
+.tool [data-blocked-command] {
+	margin: 4px 0 8px var(--tool-indent, 20px);
+}
+.command-input[data-blocked-command] .command-input-text {
+	padding-right: 12px;
+}
 .tool:hover .tool-copy-action,
 .tool:focus-within .tool-copy-action,
 .tool-copy-action:focus-within {

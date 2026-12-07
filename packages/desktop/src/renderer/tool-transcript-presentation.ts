@@ -99,6 +99,8 @@ export interface ToolTranscriptPresentation {
 	reason?: string
 	/** The rule's own wording behind `reason`, for a person who wants it; never the headline. */
 	reasonDetail?: string
+	/** The whole command a refused row was about, drawn in an expandable block with a copy button, never as a tooltip. */
+	blockedCommand?: string
 }
 
 const statusLabels: Record<ToolTranscriptState, string> = {
@@ -506,6 +508,7 @@ export interface FactsRow {
 	/** Why a refused action did not run; see `ToolTranscriptPresentation.reason`. */
 	reason?: string
 	reasonDetail?: string
+	blockedCommand?: string
 }
 
 /** The headline of a command from the command itself and how its call stands. */
@@ -619,7 +622,7 @@ function failureRow(
 			label: main,
 			main,
 			kind: command ? 'command' : 'other',
-			...(typed ? { tooltip: clip(typed.trim(), 1000) } : {}),
+			...(typed ? { blockedCommand: typed.trim() } : {}),
 			reason,
 			...(detail ? { reasonDetail: detail } : {}),
 		}
@@ -1004,6 +1007,7 @@ export function toolTranscriptPresentation(
 	let stats: { added: number; removed: number } | undefined
 	let reason: string | undefined
 	let reasonDetail: string | undefined
+	let blockedCommand: string | undefined
 	const observed = observedActionLabel(tool, state)
 	const explored = exploration(tool)
 	const palName = palMessageName(tool)
@@ -1108,6 +1112,7 @@ export function toolTranscriptPresentation(
 		operation = typed.operation
 		reason = typed.reason
 		reasonDetail = typed.reasonDetail
+		blockedCommand = typed.blockedCommand
 		detailView = undefined
 	} else if (tool.title === IMAGE_TOOL) {
 		// A picture the agent made: its card carries the picture, so a finished row has nothing to
@@ -1191,6 +1196,7 @@ export function toolTranscriptPresentation(
 		...(shell ? { shell } : {}),
 		...(reason ? { reason } : {}),
 		...(reasonDetail ? { reasonDetail } : {}),
+		...(blockedCommand ? { blockedCommand } : {}),
 		...(operation ? { operation } : {}),
 		...(tooltip ? { tooltip } : {}),
 		...(subagent ? { subagent } : {}),
