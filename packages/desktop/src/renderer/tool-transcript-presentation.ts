@@ -133,6 +133,9 @@ function caption(view?: ToolCallView): string | undefined {
 
 function toolState(thread: ThreadState, id: string, tool: ProjectedToolCall): ToolTranscriptState {
 	if (tool.historicalStatus === 'skipped') return 'skipped'
+	// A call that ended badly after the person pressed Stop is not a failure to count: it was
+	// stopped while it ran, and what it was doing may have finished.
+	if (tool.stoppedWhileRunning && tool.status === 'failed') return 'interrupted'
 	if (
 		tool.childStatus === 'canceled' ||
 		(tool.facts?.kind === 'delegate' && tool.facts.childStatus === 'canceled')
@@ -512,6 +515,8 @@ function commandRow(
 	facts: CommandFacts | undefined,
 	/** What the model said the command is for; a finished step is titled with it, as a person would name it. */
 	description?: string,
+	/** The person pressed Stop while it ran: the headline names it, a note says it may have finished. */
+	stopped = false,
 ): FactsRow {
 	const shown = command ? shortCommand(command) : ''
 	const finished = state === 'completed' || state === 'failed'
@@ -519,7 +524,7 @@ function commandRow(
 	// line and the group's rows name it, never its raw command. A request waiting for an answer keeps
 	// the command, because that is what the person is deciding on.
 	const named =
-		finished || state === 'running' ? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120) : ''
+		finished || state === 'running' || stopped ? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120) : ''
 	const main = named || (shown ? `${commandVerb(state)} ${shown}` : commandLabel(state))
 	// A command that ran and failed says so beside its name; a refused or stopped one is its own state.
 	// With typed facts the cell under the row says how it ended, once; the headline does not repeat it.
@@ -538,8 +543,12 @@ function commandRow(
 		...(command?.trim() ? { tooltip: clip(command.trim(), 1000) } : {}),
 		...(body ? { body } : {}),
 		...(shell ? { shell } : {}),
+		...(stopped ? { reason: STOPPED_WHILE_RUNNING } : {}),
 	}
 }
+
+/** Said under a command the person stopped while it ran; it is not counted as a failure. */
+export const STOPPED_WHILE_RUNNING = 'Stopped while running. It may have finished.'
 
 function searchRow(
 	state: ToolTranscriptState,
@@ -666,6 +675,7 @@ function factsRow(
 				facts,
 				nonBlank(facts.description) ||
 					(call?.kind === 'command' ? nonBlank(call.description) : undefined),
+				tool.stoppedWhileRunning === true && tool.status === 'failed',
 			)
 		}
 		case 'read': {
@@ -1132,9 +1142,16 @@ export function toolTranscriptPresentation(
 			(tool.callView?.kind === 'terminal' ? nonBlank(tool.callView.command) : undefined)
 		// Without a command the caption the call came with is the best name there is.
 		if (command) {
-			const row = commandRow(state, command, undefined)
+			const row = commandRow(
+				state,
+				command,
+				undefined,
+				undefined,
+				tool.stoppedWhileRunning === true && tool.status === 'failed',
+			)
 			label = row.label
 			tooltip = row.tooltip
+			reason = row.reason
 		}
 	} else {
 		// A hidden success suppresses its redundant receipt, never the action row.

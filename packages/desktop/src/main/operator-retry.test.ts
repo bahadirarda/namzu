@@ -525,6 +525,25 @@ it('rejects stale checkpoint identity and allows cancellation of an admitted ret
 	expect(recorded.filter((event) => event.kind === 'prompt')).toHaveLength(1)
 })
 
+it('does not hand a stopped reply its files back to the composer, since the engine took the message', async () => {
+	const { owner, wait } = harness()
+	const project = await owner.openProject(process.cwd())
+	const session = await owner.newConversation(project.id)
+	const files = await owner.addAttachments(session.id, [
+		{ name: 'input.txt', bytes: Buffer.from('a,b') },
+	])
+	const review = wait((event) => event.kind === 'permission')
+	await owner.send(session.id, 'Wait for pause', {
+		permissionMode: 'prompt',
+		attachmentIds: files.map((file) => file.id),
+	})
+	await review
+	const stopped = wait(settled)
+	await owner.cancel(session.id)
+	await stopped
+	expect(owner.attachments(session.id)).toEqual([])
+})
+
 it('keeps an older connection usable without inventing an unsupported retry route', async () => {
 	const { owner, wait, requests } = harness('old')
 	const project = await owner.openProject(process.cwd())

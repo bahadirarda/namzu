@@ -9357,6 +9357,9 @@ export class Operator {
 		})
 		this.state(session)
 		let completed = false
+		// The engine took the message and its turn ran, to its end or to the person's Stop: the files
+		// went with it, so they do not come back to the composer to be sent a second time.
+		let admitted = false
 		let failed = false
 		let restoredDraft: string | undefined
 		let notSent = false
@@ -9426,6 +9429,15 @@ export class Operator {
 							},
 				})
 			completed = result.stopReason === 'end_turn'
+			// A pause keeps the turn open to be repeated, and a repeat needs its files.
+			admitted =
+				completed ||
+				(result.stopReason === 'cancelled' &&
+					!unasked &&
+					!repeatFailed &&
+					result.reason !== 'paused' &&
+					result.reason !== 'pause_turn' &&
+					result.reason !== 'abandoned')
 			failed = result.stopReason === 'error' || unasked
 			if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 			else if (result.stopReason === 'error' && !session.projection.error)
@@ -9504,7 +9516,7 @@ export class Operator {
 				}
 			}
 			for (const file of files) {
-				if (completed) this.attachmentFiles.delete(file.view.id)
+				if (completed || admitted) this.attachmentFiles.delete(file.view.id)
 				else {
 					file.draft = true
 					file.ownerId = session.view.id
@@ -10357,6 +10369,12 @@ export class Operator {
 					projectId: project.view.id,
 					sessionId: session.view.id,
 					update: streamed ? withPlainProgress(streamed) : streamed,
+					// A call that ended badly after the person asked to stop was stopped, not a failure.
+					...(streamed?.kind === 'tool_call' &&
+					streamed.status === 'failed' &&
+					session.turn.stopRequested
+						? { stopAsked: true as const }
+						: {}),
 				})
 				if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 				if (

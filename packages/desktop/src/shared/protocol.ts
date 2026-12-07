@@ -1079,6 +1079,11 @@ export type DesktopEvent = (
 			projectId: string
 			sessionId: string
 			update: AcpSessionUpdate
+			/**
+			 * On a tool call that ended badly: the person had already asked to stop the reply when it
+			 * ended, so the call was stopped while it ran, not a command that failed on its own.
+			 */
+			stopAsked?: true
 	  }
 	| { kind: 'permission'; request: PermissionView }
 	| { kind: 'task'; sessionId: string; task: AcpTask; deleted?: true }
