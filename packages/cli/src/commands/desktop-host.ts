@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
 	type AcpSessionPromptParams,
 	type AcpSessionPromptResult,
+	type Citation,
 	DiskTaskStore,
 	MESSAGES_WITHDRAWN_DETAIL,
 	type PalComputerInput,
@@ -133,6 +134,7 @@ import {
 } from './desktop-commit.js'
 import { readContextRequest } from './desktop-context.js'
 import { sharedExtensionHost } from './desktop-extensions.js'
+import { historyCitations } from './desktop-history-citations.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-host-header.js'
@@ -2059,6 +2061,7 @@ export function createDesktopHostExtensions(
 					turnId?: string
 					seq?: number
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+					citations?: Citation[]
 				}>((message) => {
 					if (message.role === 'assistant') {
 						if (!ownedPal) {
@@ -2071,6 +2074,7 @@ export function createDesktopHostExtensions(
 									role: message.role,
 									content: message.content,
 									...(phase ? { phase } : {}),
+									...(historyCitations(message) ? { citations: historyCitations(message) } : {}),
 									...(messageTime(message.id, message.role)
 										? { time: messageTime(message.id, message.role) }
 										: {}),
@@ -2160,6 +2164,7 @@ export function createDesktopHostExtensions(
 					time?: { at: number; source: 'journal' }
 					stopReason?: 'cancelled'
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+					citations?: Citation[]
 				}[] = []
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
@@ -2182,6 +2187,7 @@ export function createDesktopHostExtensions(
 						...(message.time ? { time: message.time } : {}),
 						...(message.stopReason ? { stopReason: message.stopReason } : {}),
 						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
+						...(message.citations ? { citations: message.citations } : {}),
 					})
 				}
 				const stored = ownedPal ? null : storedContext(snapshot.records, messages)

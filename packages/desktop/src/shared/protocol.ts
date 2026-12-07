@@ -569,6 +569,8 @@ export interface ChatMessage {
 	status?: 'pending' | 'completed'
 	stopReason?: import('@namzu/sdk').MessageStopReason
 	attachments?: AttachmentView[]
+	/** The sources a reply rests on, as the model reported them; the app shows them beneath the reply. */
+	citations?: readonly import('@namzu/sdk').Citation[]
 	/**
 	 * A message the engine never received (the prompt failed before its turn started). It is shown,
 	 * muted, with Send again; the model has not seen it and no saved record of it exists.

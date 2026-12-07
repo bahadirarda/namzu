@@ -1052,6 +1052,9 @@ interface RawAnthropicCitation {
 	end_char_index?: number
 	start_block_index?: number
 	end_block_index?: number
+	/** A web search result the text rests on. */
+	url?: string
+	title?: string | null
 }
 
 /**
@@ -1062,6 +1065,7 @@ interface RawAnthropicCitation {
  * checkable and is not.
  */
 function toCitation(raw: RawAnthropicCitation, index: number): Citation | undefined {
+	if (raw.type === 'web_search_result_location') return toWebCitation(raw, index)
 	const citedText = raw.cited_text
 	if (!citedText) return undefined
 
@@ -1100,6 +1104,24 @@ function toCitation(raw: RawAnthropicCitation, index: number): Citation | undefi
 		documentIndex: raw.document_index ?? index,
 		...(raw.document_title ? { documentTitle: raw.document_title } : {}),
 		location,
+	}
+}
+
+/**
+ * A web result the answer rests on. The address is the whole location, so a
+ * result with no http(s) address is dropped: a source nobody can open is not
+ * one a reader can check.
+ */
+function toWebCitation(raw: RawAnthropicCitation, index: number): Citation | undefined {
+	const url = raw.url
+	if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return undefined
+	return {
+		citedText: raw.cited_text ?? '',
+		documentIndex: index,
+		sourceKind: 'web',
+		url,
+		...(raw.title ? { title: raw.title } : {}),
+		location: { kind: 'web' },
 	}
 }
 

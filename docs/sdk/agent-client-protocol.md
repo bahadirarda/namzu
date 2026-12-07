@@ -41,7 +41,7 @@ chunk-only stream must handle two additional variants: `agent_thought` and
 | `agent_thought` | A reasoning block started (`status: 'pending'`) or ended (`status: 'completed'`). |
 | `agent_thought_chunk` | A fragment of readable reasoning supplied by the provider. |
 | `agent_message_chunk` | A public assistant text fragment. |
-| `agent_message` | The message completed; `content` is its settled text and `stopReason` is the message's own finish reason. |
+| `agent_message` | The message completed; `content` is its settled text and `stopReason` is the message's own finish reason. It also carries `citations` (the sources the answer rests on, as `Citation` values: a web page has `sourceKind: 'web'`, `url`, `title` and `location: { kind: 'web' }`) when the model cited any. |
 | `turn_ended` | The prompt segment settled or parked; its exact `reason` supplements the coarse `stopReason`. |
 
 Reasoning updates optionally carry the actual `messageId`, `turnId`, `iteration`
