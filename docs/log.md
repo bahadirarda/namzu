@@ -2,6 +2,7 @@
 
 ## 2026-12-08
 - **Update** [The bash tool](sdk/bash-tool.md#the-working-directory-between-calls), [Git in a folder that only looks like a repository](sdk/git-in-planted-folders.md#the-read-only-decision), [Command lines](sdk/command-lines.md): the shell tool tells the model a call starts where the last `cd` left the shell (never `cd` to the folder it is in; no echo labels between chained steps; the false "earns no read credit" sentence is gone), and the result says so when a leading `cd` went nowhere; a reset names its reason, a move between two checkouts of one repository says it is a linked worktree or the main checkout; a `cd` to the folder the line starts in and one literal `git -C <folder>` no longer turn a git read into a question (the folder gets the bare-repository check); a sibling worktree stays outside the roots until added. `.changeset/sdk-shell-working-folder-habits.md`.
+- **Update** [Git in a folder that only looks like a repository](sdk/git-in-planted-folders.md#the-read-only-decision): the folder a `git -C` names is now a path the outside-the-roots check sees for every git subcommand, not only `grep` and `diff`, so `git -C <folder outside the session> log` asks.
 
 ## 2026-12-07
 - **Update** [Project settings, Environment](cli/desktop-project-environment.md): the folder consent and the page no longer promise more asking than the permission mode gives; a removed folder leaves open conversations at their next message; an older Namzu's removed folder or switched-off computer stays off after the upgrade.

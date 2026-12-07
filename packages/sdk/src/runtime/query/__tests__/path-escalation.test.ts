@@ -66,6 +66,27 @@ describe('what a shell line reaches', () => {
 		expect((await reach('cd src && echo x > passwd')).outsidePaths).toEqual([])
 	})
 
+	// `git -C <folder> status` is read as a plain read-only git line, so the folder it names
+	// must be what the path check sees: a folder outside the roots, spelled absolute, with
+	// `..` or through a link inside the roots, is a place the session was never given.
+	it('reads the folder git -C names as outside, whatever the subcommand', async () => {
+		mkdirSync(join(worktree, 'sub'), { recursive: true })
+		symlinkSync(elsewhere, join(worktree, 'lnk-out'))
+		for (const line of [
+			`git -C ${elsewhere} status`,
+			`git -C ${elsewhere} log -p`,
+			`git -C ${elsewhere} show HEAD`,
+			`git -C ${elsewhere} diff`,
+			'git -C ../../../../../elsewhere log',
+			'git -C lnk-out log -p',
+		]) {
+			expect((await reach(line)).outsidePaths, line).not.toEqual([])
+		}
+		// A folder inside the roots stays quiet.
+		expect((await reach('git -C sub log -p')).outsidePaths).toEqual([])
+		expect((await reach(`git -C ${worktree} status`)).outsidePaths).toEqual([])
+	})
+
 	it('finds a redirection into a protected path and one outside the roots', async () => {
 		const found = await reach('echo x > .git/hooks/post-commit; echo y > /etc/namzu-test')
 		expect(found.protectedPaths).toEqual([join(worktree, '.git', 'hooks', 'post-commit')])

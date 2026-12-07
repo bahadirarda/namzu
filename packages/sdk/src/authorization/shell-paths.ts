@@ -757,6 +757,13 @@ function findOperands(args: Args): ShellWord[] {
 }
 
 function gitOperands(args: Args): ShellWord[] {
+	const [found, folder] = gitOperandsAndFolder(args)
+	// The folder `-C` (or `--work-tree`) names is read by every subcommand, not only
+	// the ones that take paths: `git -C /elsewhere log -p` shows files outside the roots.
+	return folder === undefined ? found : [folder, ...found]
+}
+
+function gitOperandsAndFolder(args: Args): [ShellWord[], ShellWord | undefined] {
 	const valuedGlobals = new Set([
 		'-C',
 		'-c',
@@ -790,6 +797,7 @@ function gitOperands(args: Args): ShellWord[] {
 	const sub = args[index]?.value
 	const rest = args.slice(index + 1)
 	const place = (value: string): string => (base === '' || absolute(value) ? value : join(value))
+	const folder = base === '' ? undefined : word(base)
 	if (sub === 'grep') {
 		const files = patternThenFiles(
 			set(
@@ -809,11 +817,12 @@ function gitOperands(args: Args): ShellWord[] {
 				'--threads',
 			),
 		)(rest)
-		return files.length > 0
-			? files.map((f) => word(place(f.value)))
-			: [word(base === '' ? '.' : base)]
+		return [
+			files.length > 0 ? files.map((f) => word(place(f.value))) : [word(base === '' ? '.' : base)],
+			folder,
+		]
 	}
-	if (sub !== 'diff') return []
+	if (sub !== 'diff') return [[], folder]
 	const out: ShellWord[] = []
 	let afterDashes = false
 	for (const arg of rest) {
@@ -823,7 +832,7 @@ function gitOperands(args: Args): ShellWord[] {
 			if (!isHarmlessTarget(path)) out.push(word(path))
 		}
 	}
-	return out
+	return [out, folder]
 }
 
 function manOperands(args: Args): ShellWord[] {
