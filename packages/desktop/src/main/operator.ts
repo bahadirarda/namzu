@@ -270,11 +270,14 @@ import {
 } from '../shared/schedule-protocol.js'
 import type { DesktopSettings } from '../shared/settings-protocol.js'
 import {
+	DEFAULT_SIDEBAR_VIEW,
 	type SidebarFilter,
 	type SidebarSectionId,
+	type SidebarView,
 	collapsedSectionsFrom,
 	isSidebarSection,
 	sidebarFilterFrom,
+	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { readTaskUpdate, readTasks } from '../shared/task-protocol.js'
 import { TITLE_NOTIFICATION, readTitleNotice } from '../shared/title-protocol.js'
@@ -905,6 +908,7 @@ export class Operator {
 	private readonly unreadConversations: ConversationUnread
 	/** Which Recents filter the person chose; survives a restart. */
 	private recentsFilter: SidebarFilter = 'all'
+	private recentsView: SidebarView = DEFAULT_SIDEBAR_VIEW
 	/** Sidebar sections the person folded away; survives a restart. */
 	private readonly collapsedSections = new Set<SidebarSectionId>()
 	constructor(
@@ -1023,6 +1027,7 @@ export class Operator {
 					this.lastModels.set(engine, { ...item })
 				for (const palId of this.savedDesktop?.unreadPals ?? []) this.unreadPals.add(palId)
 				this.recentsFilter = sidebarFilterFrom(this.savedDesktop?.sidebarFilter)
+				this.recentsView = sidebarViewFrom(this.savedDesktop?.sidebarView)
 				for (const id of this.savedDesktop?.collapsedSections ?? []) this.collapsedSections.add(id)
 				for (const item of this.savedDesktop?.attachments ?? [])
 					this.attachmentFiles.set(item.view.id, structuredClone(item))
@@ -1200,6 +1205,7 @@ export class Operator {
 			...(this.lastModels.size ? { lastModels: Object.fromEntries(this.lastModels) } : {}),
 			...(this.unreadPals.size ? { unreadPals: [...this.unreadPals] } : {}),
 			sidebarFilter: this.recentsFilter,
+			sidebarView: this.recentsView,
 			...(this.collapsedSections.size
 				? { collapsedSections: collapsedSectionsFrom([...this.collapsedSections]) }
 				: {}),
@@ -1412,6 +1418,17 @@ export class Operator {
 		if (filter === this.recentsFilter) return
 		this.recentsFilter = filter
 		this.persistDesktop(true)
+	}
+	/** How the person chose to group and sort the sidebar. */
+	sidebarView(): SidebarView {
+		return this.recentsView
+	}
+	setSidebarView(value: unknown): SidebarView {
+		const view = sidebarViewFrom(value)
+		if (JSON.stringify(view) === JSON.stringify(this.recentsView)) return this.recentsView
+		this.recentsView = view
+		this.persistDesktop(true)
+		return view
 	}
 	/** The sidebar sections the person folded away. */
 	sidebarCollapsed(): SidebarSectionId[] {

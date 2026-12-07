@@ -18,8 +18,11 @@ import { isReviewModeId } from '../shared/review-modes.js'
 import {
 	type SidebarFilter,
 	type SidebarSectionId,
+	type SidebarView,
 	collapsedSectionsFrom,
 	sidebarFilterFrom,
+	sidebarViewAtDefaults,
+	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { type AdmittedAttachment, admitAttachment, validateAttachmentBatch } from './attachments.js'
 import { projectDraftOwner } from './project-draft-owner.js'
@@ -62,6 +65,8 @@ export interface DesktopConversationSnapshot {
 	/** Sidebar sections the person folded away; absent means every section is open. */
 	collapsedSections?: SidebarSectionId[]
 	sidebarFilter?: SidebarFilter
+	/** Group and sort choices; absent means the defaults. */
+	sidebarView?: SidebarView
 }
 export interface SavedLastModel {
 	provider: string
@@ -321,6 +326,7 @@ function metadata(input: unknown): Omit<DesktopConversationSnapshot, 'attachment
 		'unreadPals',
 		'collapsedSections',
 		'sidebarFilter',
+		'sidebarView',
 		'attachments',
 	])
 	if (value.version !== 1) throw new Error('Unsupported saved desktop conversation version.')
@@ -367,6 +373,7 @@ function metadata(input: unknown): Omit<DesktopConversationSnapshot, 'attachment
 	)
 	const collapsed = collapsedSectionsFrom(value.collapsedSections)
 	const filter = sidebarFilterFrom(value.sidebarFilter)
+	const view = sidebarViewFrom(value.sidebarView)
 	const titles = conversationTitles(value.conversationTitles)
 	return {
 		version: 1,
@@ -378,6 +385,7 @@ function metadata(input: unknown): Omit<DesktopConversationSnapshot, 'attachment
 		...(value.lastModels === undefined ? {} : { lastModels: lastModels(value.lastModels) }),
 		...(value.unreadPals === undefined ? {} : { unreadPals: unreadPals(value.unreadPals) }),
 		...(filter === 'all' ? {} : { sidebarFilter: filter }),
+		...(sidebarViewAtDefaults(view) ? {} : { sidebarView: view }),
 		...(collapsed.length ? { collapsedSections: collapsed } : {}),
 	}
 }
@@ -461,6 +469,7 @@ function parsed(input: unknown): DesktopConversationSnapshot {
 		'unreadPals',
 		'collapsedSections',
 		'sidebarFilter',
+		'sidebarView',
 		'attachments',
 	])
 	const result = {
@@ -583,6 +592,7 @@ export class DesktopConversationStore {
 			'unreadPals',
 			'collapsedSections',
 			'sidebarFilter',
+			'sidebarView',
 			'attachmentFile',
 		])
 		if (
@@ -612,6 +622,7 @@ export class DesktopConversationStore {
 			unreadPals: value.unreadPals,
 			collapsedSections: value.collapsedSections,
 			sidebarFilter: value.sidebarFilter,
+			sidebarView: value.sidebarView,
 			archivedDrafts: value.version !== 1 ? value.archivedDrafts : undefined,
 			conversationTitles: value.conversationTitles,
 		})
@@ -642,6 +653,7 @@ export class DesktopConversationStore {
 			'unreadPals',
 			'collapsedSections',
 			'sidebarFilter',
+			'sidebarView',
 			'attachments',
 		])
 		const incoming = array(value.attachments, 131_072)

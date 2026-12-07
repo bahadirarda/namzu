@@ -119,6 +119,15 @@ in." with **Sign in** and **Switch model**, and a follow-up is refused with the 
 another service. Choosing a model by hand there is the way to continue on another one. **Open session** opens the run's conversation when the task's folder is a project in this window; otherwise a notice says
 the conversation is kept with the task's folder, which is not a project in this window.
 
+## Tasks per project
+
+A task is tied to a folder, and a project is a folder, so the app matches them on the page: a task belongs to the project whose folder it works in (same folder with or without a trailing slash, any slash style, and on a Windows path any letter case; a link or shortcut to the folder is not followed). A task that works in no folder (`workspace: none`) or in a folder that is not a project in this window belongs to **No project**. Nothing is stored on the task for this, so moving a project's folder moves its tasks with it.
+
+- **Project settings ▸ Schedules** lists the project's own tasks with their status, schedule, **Run now** and the on/off switch (pause and resume); a row opens the task on the Scheduled page. **New scheduled task** opens the same form as **Set up manually** with the folder fixed to the project (shown, not chosen) and the task then waits for confirmation on the Scheduled page. An empty project says "No scheduled tasks in this project"; a failed read says "Couldn't load scheduled tasks. Try again." with **Retry**.
+- **The Scheduled page** has a project choice beside search: **All projects** (the default), each project, **No project**. A project with no task shows "No scheduled tasks in this project" and **New scheduled task**; **Create with Namzu** from a project's view names its folder in the request.
+
+Code: `renderer/schedule-project.ts` (`projectIdForFolder`, `jobsInScope`), `renderer/project-settings-schedules.tsx`, `renderer/schedule-page.tsx`. Proof: `src/renderer/schedule-project.test.ts`, `e2e/project-schedules.test.mjs` (seeded by `e2e/project-schedules-seed.ts`).
+
 ## The actions
 
 Each goes through the command line's own lifecycle functions ([Scheduled jobs, four actions](desktop.md#scheduled-jobs-four-actions)),

@@ -2400,6 +2400,7 @@ function register(): void {
 				...(providerSnapshot.get() ? { providers: providerSnapshot.get()?.view } : {}),
 				collapsedSections: operator.sidebarCollapsed(),
 				sidebarFilter: operator.sidebarFilter(),
+				sidebarView: operator.sidebarView(),
 				notice,
 				...(crashNotices.current() ? { crashNotice: crashNotices.current() } : {}),
 			} satisfies DesktopBoot
@@ -3139,6 +3140,7 @@ function register(): void {
 	handle('projects', () => operator.projectsForWindow())
 	handle('pals', () => operator.listPals())
 	handle('setSidebarFilter', (value: unknown) => operator.setSidebarFilter(value))
+	handle('setSidebarView', (value: unknown) => operator.setSidebarView(value))
 	handle('sidebarCollapsed', () => operator.sidebarCollapsed())
 	handle('acknowledgeNotice', (id: unknown) => {
 		const damagedAcknowledged = damagedNotices.acknowledge(id)

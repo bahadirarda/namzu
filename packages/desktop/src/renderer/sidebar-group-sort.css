@@ -1,0 +1,51 @@
+/* The Group and sort button on the Recents heading and its popover. The rows are the shared menu
+   rows (menu.css); only the popup's width and the notes are set here. */
+.sidebar-recents-head .sidebar-group-sort-trigger {
+	flex: none;
+	width: var(--frame-row-action);
+	height: var(--frame-row-action);
+	min-width: var(--frame-row-action);
+	min-height: var(--frame-row-action);
+	color: var(--sidebar-muted-foreground);
+}
+.sidebar-recents-head .sidebar-group-sort-trigger[data-changed],
+.sidebar-recents-head .sidebar-group-sort-trigger[data-popup-open] {
+	background: var(--sidebar-row-active);
+	color: var(--sidebar-foreground);
+}
+.sidebar-group-sort-popup {
+	width: min(15rem, calc(100vw - 1rem));
+}
+.sidebar-group-sort-panel {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	min-width: 0;
+	outline: none;
+}
+.sidebar-group-sort-row {
+	width: 100%;
+	padding-inline-end: var(--menu-check-reserve);
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: var(--text-interface);
+	text-align: start;
+	cursor: default;
+}
+.sidebar-group-sort-row:hover:not(:disabled),
+.sidebar-group-sort-row:focus-visible {
+	background: var(--menu-highlight);
+}
+.sidebar-group-sort-row:disabled {
+	opacity: 0.45;
+}
+.sidebar-group-sort-note {
+	margin: 0;
+	padding: var(--menu-row-padding-block) var(--menu-text-inset);
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	overflow-wrap: anywhere;
+}

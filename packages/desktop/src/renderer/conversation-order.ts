@@ -1,4 +1,5 @@
 import type { ConversationView } from '../shared/protocol.js'
+import type { SidebarView } from '../shared/sidebar-sections.js'
 
 function updatedTime(view: ConversationView) {
 	const time = Date.parse(view.updatedAt)
@@ -20,6 +21,39 @@ export function compareConversationRecency(left: ConversationView, right: Conver
 export function compareConversationOrder(left: ConversationView, right: ConversationView) {
 	const pinned = Number(right.pinned === true) - Number(left.pinned === true)
 	return pinned !== 0 ? pinned : compareConversationRecency(left, right)
+}
+
+const UUID_V7 = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/**
+ * When a conversation was started. Conversation ids are time-ordered UUIDs, so the first 48 bits
+ * are the start in milliseconds; an id of another shape has no readable start and counts as 0.
+ */
+export function conversationCreatedTime(view: ConversationView): number {
+	const match = UUID_V7.exec(view.id)
+	return match ? Number.parseInt(`${match[1]}${match[2]}`, 16) : 0
+}
+
+/** The order of Recents and each project's list for a chosen sort. Pinned stay first either way. */
+export function compareConversationBy(view: SidebarView) {
+	if (view.sortBy === 'updated' && !view.ascending) return compareConversationOrder
+	const direction = view.ascending ? 1 : -1
+	return (left: ConversationView, right: ConversationView) => {
+		const pinned = Number(right.pinned === true) - Number(left.pinned === true)
+		if (pinned !== 0) return pinned
+		let difference = 0
+		if (view.sortBy === 'name') difference = compareNames(left.title, right.title)
+		else if (view.sortBy === 'created')
+			difference = conversationCreatedTime(left) - conversationCreatedTime(right)
+		else difference = updatedTime(left) - updatedTime(right)
+		if (difference !== 0) return difference * direction
+		return left.id < right.id ? -direction : left.id > right.id ? direction : 0
+	}
+}
+
+/** Names in the reader's own alphabet and case-blind, with numbers in order ("2" before "10"). */
+export function compareNames(left: string, right: string): number {
+	return left.localeCompare(right, undefined, { sensitivity: 'base', numeric: true })
 }
 
 /** The moment a conversation was last worked in on this machine, by conversation id. */
