@@ -14,7 +14,7 @@
 // Pictures go to $NAMZU_E2E_SHOTS when set.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -348,8 +348,8 @@ const allowFixture = (world, fixture) =>
 		`browser:\n  sites:\n    "${fixture.base}": act\n`,
 	);
 
-function chain(name, options, body) {
-	test(name, { timeout: 480000 }, async () => {
+function chain(name, options, body, testOptions = {}) {
+	test(name, { timeout: 480000, ...testOptions }, async () => {
 		const fixture = await site();
 		const world = await createWorld({
 			answerHistory: true,
@@ -755,11 +755,59 @@ async function releaseFailedOpen(world) {
 	});
 }
 
+const retryRules = (fixture) => [{
+	match: /retry the pane/,
+	steps: [
+		SEARCH,
+		{ tool: "browser", args: { action: "navigate", url: fixture.base } },
+		{ tool: "browser", args: { action: "navigate", url: fixture.base }, hold: "retry" },
+		{ text: "The pane recovered." },
+	],
+}];
+
+/** On WSL the engine finds a Windows browser through interop even without the shell's variables, so "no browser of its own" holds only elsewhere. */
+const onWsl = (() => {
+	try {
+		return /microsoft|wsl/i.test(readFileSync("/proc/sys/kernel/osrelease", "utf8"));
+	} catch {
+		return false;
+	}
+})();
+
 chain(
 	"after a failed pane open the next browser call keeps using the browser Namzu opened itself",
 	(fixture) => ({
+		env: { ...browsers, NAMZU_E2E_AGENT_PANE: "1", NAMZU_NETWORK: "off" },
+		// The engine's own browser is the local one on every host, so the fallback has a browser to open.
+		seed: (w) => {
+			writeFileSync(join(w.project, "namzu.config.json"), JSON.stringify({
+				sandbox: { enabled: false },
+				browser: { engine: "local" },
+			}));
+			allowFixture(w, fixture);
+		},
+		rules: retryRules(fixture),
+	}),
+	async (w) => {
+		await failFirstPaneOpen(w);
+		await send(w, "retry the pane");
+		await releaseFailedOpen(w);
+		await expect.poll(() => w.model.requests.map(requestText).join("\n"), { timeout: T })
+			.toMatch(/so Namzu opened its own browser/);
+		w.model.release("retry");
+		await expect(w.page.getByText("The pane recovered.", { exact: true })).toBeVisible({ timeout: T });
+		// The first call fell back to Namzu's own browser, and the engine keeps using it until it is released
+		// (docs/cli/desktop.md, "Fallback"): the next call does not ask the pane again, and no agent tab appears in it.
+		assert.equal(await w.app.evaluate(() => globalThis.__paneOpenCalls), 1);
+		assert.equal((await paneTabs(w, await conversationId(w))).filter((tab) => tab.owner === "agent").length, 0);
+	},
+);
+
+chain(
+	"when the pane fails and Namzu has no browser of its own, the next browser call tries the pane once more",
+	(fixture) => ({
 		env: { NAMZU_E2E_AGENT_PANE: "1", NAMZU_NETWORK: "off" },
-		// An unavailable window engine makes the first browser call report the pane error.
+		// engine "windows" is unavailable off WSL, so the first call has neither the pane nor a browser of its own.
 		seed: (w) => {
 			writeFileSync(join(w.project, "namzu.config.json"), JSON.stringify({
 				sandbox: { enabled: false },
@@ -767,15 +815,7 @@ chain(
 			}));
 			allowFixture(w, fixture);
 		},
-		rules: [{
-			match: /retry the pane/,
-			steps: [
-				SEARCH,
-				{ tool: "browser", args: { action: "navigate", url: fixture.base } },
-				{ tool: "browser", args: { action: "navigate", url: fixture.base }, hold: "retry" },
-				{ text: "The pane recovered." },
-			],
-		}],
+		rules: retryRules(fixture),
 	}),
 	async (w) => {
 		await failFirstPaneOpen(w);
@@ -785,11 +825,12 @@ chain(
 			.toMatch(/no-window/);
 		w.model.release("retry");
 		await expect(w.page.getByText("The pane recovered.", { exact: true })).toBeVisible({ timeout: T });
-		// The first call fell back to Namzu's own browser, and the engine keeps using it until it is released
-		// (docs/cli/desktop.md, "Fallback"): the next call does not ask the pane again, and no agent tab appears in it.
-		assert.equal(await w.app.evaluate(() => globalThis.__paneOpenCalls), 1);
-		assert.equal((await paneTabs(w, await conversationId(w))).filter((tab) => tab.owner === "agent").length, 0);
+		// A failed open clears the pane channel's cached open (docs/cli/desktop.md, "Fallback"): with no browser
+		// of its own running, the next call asks the pane again, once, and this time it is given a tab.
+		assert.equal(await w.app.evaluate(() => globalThis.__paneOpenCalls), 2);
+		assert.equal((await paneTabs(w, await conversationId(w))).filter((tab) => tab.owner === "agent").length, 1);
 	},
+	{ skip: onWsl ? "WSL with Windows interop opens a Windows browser for engine windows" : false },
 );
 
 chain(
