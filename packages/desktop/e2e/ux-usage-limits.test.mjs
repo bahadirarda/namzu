@@ -105,10 +105,15 @@ test("the usage limits popover shows each row shape, turns the ring, and never d
 		await expect(usage).toHaveCount(0, { timeout: T });
 		await expect(indicator(w)).toHaveAttribute("data-context-ring", "high", { timeout: T }); // 3.10 of 4.00 is 78%
 
-		// The ring follows the worst window: 75 percent is amber, 90 is red, and a rejected window reads full.
-		const only = (used, extra = {}) => ({
-			providers: [{ provider: "anthropic", label: "Anthropic", kind: "sign-in", asOf: Date.now(), windows: [{ label: "5-hour limit", usedFraction: used, resetsAt: Date.now() + 3600 * 1000, ...extra }] }],
+		// The ring follows the worst window of the provider of the model this conversation uses (OpenAI here): 75 percent
+		// is amber, 90 is red, and a rejected window reads full. Another provider's full window shows in the popover and
+		// does not colour the ring (docs/cli/desktop.md, "The indicator beside the model").
+		const only = (used, extra = {}, provider = { id: "openai", label: "OpenAI" }) => ({
+			providers: [{ provider: provider.id, label: provider.label, kind: "sign-in", asOf: Date.now(), windows: [{ label: "5-hour limit", usedFraction: used, resetsAt: Date.now() + 3600 * 1000, ...extra }] }],
 		});
+		await say(w, only(0.96, {}, { id: "anthropic", label: "Anthropic" }));
+		await expect(indicator(w)).toHaveAttribute("data-context-ring", "normal", { timeout: T });
+		await expect(indicator(w)).not.toHaveAttribute("title", /.+/);
 		await say(w, only(0.5));
 		await expect(indicator(w)).toHaveAttribute("data-context-ring", "normal", { timeout: T });
 		await expect(indicator(w)).not.toHaveAttribute("title", /.+/);
