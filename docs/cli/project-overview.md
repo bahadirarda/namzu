@@ -95,6 +95,8 @@ Each thread keeps its tokens, cost and turns (`usage` on every row; `namzu/proje
 | `namzu/project/threads/pause` | `{ projectId, paused }`: hold or release the whole project. |
 | `namzu/project/threads/stop-all` | `{ projectId, reason? }`: stop every thread that has not ended; answers their names. |
 | `namzu/project/threads/update-models` | `{ projectId, apply }`: the answer to "Update running threads too?". |
+| `namzu/agents/list` | Every live row of a thread also carries `thread: true`, `paused`, `paths`, `costUsd`, and when they apply `needsYou`, `ask`, `waitingForLimit`, `resumesAt` (ms since the epoch), `worktree` and `effort`; a helper that is not a thread carries none of them. |
+| `namzu/agents/pause` | `{ sessionId, childSessionId, paused }`: pause or resume one thread by its conversation; answers `{ changed, paused }`, `changed` false for a child that is not a thread or while the project is paused. |
 | `namzu/project/context` | gains `autoContinue` (boolean) and `limitResetsAt` (ms since the epoch, from the app's usage feed). |
 
 ## Left out

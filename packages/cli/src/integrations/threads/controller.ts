@@ -135,3 +135,41 @@ export function savedThreadViews(
 			),
 		)
 }
+
+/**
+ * What a thread adds to the conversation row the app lists (`namzu/agents/list`). The names are the
+ * app's own and every one is optional on its side: a row that is not a thread carries none of them.
+ */
+export interface ThreadRowFields {
+	readonly thread: true
+	readonly needsYou?: boolean
+	/** The question or wait, in words. */
+	readonly ask?: string
+	/** The person paused it (or the project is paused); present on every thread so the app offers Pause and Resume. */
+	readonly paused: boolean
+	readonly waitingForLimit?: boolean
+	/** When a thread waiting for the limit continues by itself (ms since the epoch). */
+	readonly resumesAt?: number
+	/** Present when the thread works in a Git worktree of its own. */
+	readonly worktree?: string
+	readonly paths: readonly string[]
+	readonly effort?: string
+	readonly costUsd: number
+}
+
+export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRowFields {
+	const limited =
+		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
+	return {
+		thread: true,
+		...(view.state === 'needs-you' ? { needsYou: true } : {}),
+		...(view.note !== undefined ? { ask: view.note } : {}),
+		paused: view.state === 'paused',
+		...(limited ? { waitingForLimit: true } : {}),
+		...(limited && entry.resumeAt !== undefined ? { resumesAt: entry.resumeAt } : {}),
+		...(entry.worktree ? { worktree: 'its own worktree' } : {}),
+		paths: entry.paths.filter((path) => path !== ''),
+		...(entry.effort !== undefined ? { effort: entry.effort } : {}),
+		costUsd: entry.usage.costUsd,
+	}
+}

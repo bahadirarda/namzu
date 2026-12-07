@@ -1210,7 +1210,7 @@ export function createDesktopHostExtensions(
 		withReadScope((state) => ownedSessionIn(params, state))
 	const withAgents = <T>(
 		params: Record<string, unknown>,
-		method: 'list' | 'read' | 'stop' | 'send',
+		method: 'list' | 'read' | 'stop' | 'send' | 'pause',
 		run: (id: string, history: ReturnType<typeof createSavedAgentHistory>) => Promise<T>,
 	) => {
 		const fields =
@@ -1218,9 +1218,11 @@ export function createDesktopHostExtensions(
 				? ['sessionId']
 				: method === 'stop'
 					? ['sessionId', 'childSessionId']
-					: method === 'send'
-						? ['sessionId', 'childSessionId', 'message']
-						: ['sessionId', 'childSessionId', 'cursor']
+					: method === 'pause'
+						? ['sessionId', 'childSessionId', 'paused']
+						: method === 'send'
+							? ['sessionId', 'childSessionId', 'message']
+							: ['sessionId', 'childSessionId', 'cursor']
 		if (
 			!isEntityId(params.sessionId, 'session') ||
 			Object.keys(params).some((field) => !fields.includes(field)) ||
@@ -2944,6 +2946,7 @@ export function createDesktopHostExtensions(
 										...(child.startedAt !== undefined ? { startedAt: child.startedAt } : {}),
 										...(child.completedAt !== undefined ? { completedAt: child.completedAt } : {}),
 										...(child.stoppedBy ? { stoppedBy: child.stoppedBy } : {}),
+										...child.threadFields,
 									},
 								]
 							: [],
@@ -3038,6 +3041,15 @@ export function createDesktopHostExtensions(
 			withAgents(params, 'stop', async (id) => ({
 				stopped: runtime.stopAgent?.(id, text(params, 'childSessionId')) ?? false,
 			})),
+		/** Pauses or resumes one project thread; `changed` is false when the child is not a thread or is held by the project. */
+		'namzu/agents/pause': (params: Record<string, unknown>) =>
+			withAgents(params, 'pause', async (id) => {
+				if (typeof params.paused !== 'boolean') throw new Error('Say whether to pause or resume.')
+				const changed =
+					(await runtime.setThreadPaused?.(id, text(params, 'childSessionId'), params.paused)) ??
+					false
+				return { changed, paused: changed ? params.paused : !params.paused }
+			}),
 		// Workflow runs: read like background jobs, stopped by the person's own click.
 		'namzu/workflows/list': async (params: Record<string, unknown>) => {
 			const id = await ownedReadSession(params)

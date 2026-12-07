@@ -147,9 +147,11 @@ import {
 import type { TeamMemberView, TeamTaskView, TeamViewSource } from '../teams/view.js'
 import { ThreadBook } from '../threads/book.js'
 import {
+	type ThreadRowFields,
 	type ThreadView,
 	type ThreadsController,
 	registerThreadsController,
+	threadRowFields,
 	viewOf,
 } from '../threads/controller.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
@@ -814,6 +816,14 @@ export interface SubagentRuntime {
 	readonly team?: TeamViewSource
 	/** The thread tools of a project Overview; absent unless the host gave an `overview`. */
 	readonly threadTools?: readonly ToolDefinition[]
+	/**
+	 * What a project thread adds to the row the app draws for its conversation: absent for a child that
+	 * is not a thread. Field names are the app's own (`thread`, `needsYou`, `paused`, `waitingForLimit`,
+	 * `resumesAt`, `worktree`, `paths`, `effort`, `costUsd`).
+	 */
+	threadFields?(viewId: string): ThreadRowFields | undefined
+	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
+	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
 	/**
 	 * Start one agent a workflow script asked for, through the same path, review
 	 * channel, tool roster, sandbox, budget ledger and cancellation as the `Agent`
@@ -5128,6 +5138,20 @@ export async function createSubagentRuntime(
 		teammateAsking: (request) => teammateAsking(request),
 		...(teamView ? { team: teamView } : {}),
 		...(threadsHost ? { threadTools: buildThreadTools(threadsHost) } : {}),
+		threadFields: (viewId) => {
+			const teammate = conversations.get(viewId)?.teammate
+			if (!teammate) return undefined
+			const entry = threadScheduler?.all().find((item) => item.name === teammate.name)
+			return entry ? threadRowFields(entry, threadViewOf(entry)) : undefined
+		},
+		setThreadPaused: async (viewId, paused) => {
+			const teammate = conversations.get(viewId)?.teammate
+			const entry = teammate && threadScheduler?.all().find((item) => item.name === teammate.name)
+			if (!entry || !threadScheduler) return false
+			if (paused) return (await threadScheduler.pause(entry.name)).ok
+			if (threadsPaused) return false
+			return (await threadScheduler.resume(entry.name)).ok
+		},
 		launchWorkflowAgent,
 		close,
 	}

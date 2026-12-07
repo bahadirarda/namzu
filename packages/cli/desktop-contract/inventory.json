@@ -235,6 +235,7 @@
       "namzu/agents/read",
       "namzu/agents/stop"
     ],
+    "agentPause": ["namzu/agents/pause"],
     "agentMessage": [
       "namzu/agents/send"
     ],

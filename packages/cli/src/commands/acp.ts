@@ -32,6 +32,7 @@ import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
+import type { ThreadRowFields } from '../integrations/threads/controller.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -392,6 +393,8 @@ type AcpLiveSession = Pick<
 	| 'readJob'
 	| 'stopJob'
 	| 'stopSubagent'
+	| 'threadFields'
+	| 'setThreadPaused'
 	| 'messageSubagent'
 	| 'subagents'
 	| 'workflows'
@@ -859,8 +862,12 @@ export interface CliAcpRuntime {
 		tokens?: number
 		toolCalls?: number
 		stoppedBy?: 'user' | 'parent'
+		/** Set on a project thread: the fields the app's Threads tab reads. */
+		threadFields?: ThreadRowFields
 	}[]
 	stopAgent?(sessionId: string, childSessionId: string): boolean
+	/** Pauses or resumes one project thread of a conversation; false when the child is not a thread. */
+	setThreadPaused?(sessionId: string, childSessionId: string, paused: boolean): Promise<boolean>
 	/**
 	 * The workflow runs of one conversation, newest first: those going now, then the saved rest,
 	 * as the app draws them. `interrupted` names runs an earlier app left unfinished, read once
@@ -3591,11 +3598,25 @@ export function createCliAcpRuntime(
 				gathering,
 			})
 		},
-		liveAgents: (sessionId) =>
-			records
-				.get(sessionId)
-				?.session.subagents?.getSnapshot()
-				.filter((child) => !child.replayed) ?? [],
+		liveAgents: (sessionId) => {
+			const session = records.get(sessionId)?.session
+			return (
+				session?.subagents
+					?.getSnapshot()
+					.filter((child) => !child.replayed)
+					.map((child) => {
+						const threadFields = session.threadFields?.(child.viewId)
+						return threadFields ? { ...child, threadFields } : child
+					}) ?? []
+			)
+		},
+		setThreadPaused: async (sessionId, childSessionId, paused) => {
+			const session = records.get(sessionId)?.session
+			const child = session?.subagents
+				?.getSnapshot()
+				.find((row) => !row.replayed && row.sessionId === childSessionId)
+			return child ? ((await session?.setThreadPaused?.(child.viewId, paused)) ?? false) : false
+		},
 		workflowRuns: async (sessionId) => {
 			const record = records.get(sessionId)
 			const source = record?.session.workflows
