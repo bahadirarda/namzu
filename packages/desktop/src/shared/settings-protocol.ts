@@ -149,6 +149,8 @@ export interface DesktopSettings {
 	openLinksInBrowser: boolean
 	/** Where a new project's folder is made when none is chosen; empty is Documents/Namzu. A full folder path. */
 	projectsFolder: string
+	/** Moving a conversation to another project first lists what stays behind; off, it moves at once. */
+	confirmMoveConversation: boolean
 	/** The section the Settings dialog was last on; it opens there again, also after a restart. */
 	lastSettingsSection: SettingsSection
 }

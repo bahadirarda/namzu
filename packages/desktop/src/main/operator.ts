@@ -149,6 +149,11 @@ import {
 	readStandingInstructions,
 } from '../shared/memory-protocol.js'
 import { modelIdentityKey } from '../shared/model-memory.js'
+import {
+	MOVE_RUNNING_REASON,
+	type MoveConversationsResult,
+	movedView,
+} from '../shared/move-conversation.js'
 import { OUTCOME_NOTIFICATION, readOutcomeNotice } from '../shared/outcome-protocol.js'
 import { inTemporaryFolder, isMadeFileKind, mayOpenWithSystem } from '../shared/output-files.js'
 import type {
@@ -443,6 +448,8 @@ export function readLiveInputStatus(value: unknown): LiveInputStatus {
 		inputs,
 	}
 }
+/** A move refused because the conversation is still working; the notice says to wait. */
+class MoveRefusedRunning extends ExpectedHostAnswer {}
 interface Project {
 	view: ProjectView
 	client: RuntimeClient
@@ -5324,6 +5331,172 @@ export class Operator {
 		project.conversationCatalogue?.set(view.id, { ...view })
 		this.persistDesktop()
 		return { ...view, ...(boundary ? { composerText: boundary.composerText } : {}) }
+	}
+	/**
+	 * Moves conversations that are not running to another project's folder, one after the other.
+	 * A conversation that cannot move stays exactly where it was and is named in `failed`; the
+	 * others move. The target can be the chat workspace ("No project").
+	 */
+	async moveConversations(ids: unknown, projectId: unknown): Promise<MoveConversationsResult> {
+		if (
+			!Array.isArray(ids) ||
+			ids.length === 0 ||
+			ids.length > 500 ||
+			ids.some((id) => typeof id !== 'string' || !id.trim() || id.length > 400) ||
+			new Set(ids).size !== ids.length
+		)
+			throw new Error('Invalid conversations.')
+		if (typeof projectId !== 'string') throw new Error('Invalid project.')
+		const target = this.project(projectId)
+		if (target.view.palId) throw new ExpectedHostAnswer('Conversations cannot move into a Pal.')
+		if (!target.view.trusted)
+			throw new ExpectedHostAnswer(
+				'Trust that project’s folder before moving a conversation there.',
+			)
+		const result: MoveConversationsResult = { projectId, moved: [], failed: [] }
+		for (const id of ids as string[]) {
+			const title = this.conversations.get(id)?.view.title ?? ''
+			try {
+				result.moved.push(await this.moveConversation(id, target))
+			} catch (error) {
+				const message =
+					error instanceof ExpectedHostAnswer || error instanceof Error
+						? error.message
+						: 'Something went wrong.'
+				result.failed.push({
+					id,
+					title: this.conversations.get(id)?.view.title ?? title,
+					reason: error instanceof MoveRefusedRunning ? 'running' : 'other',
+					message,
+				})
+			}
+		}
+		return result
+	}
+	private async moveConversation(
+		sessionId: string,
+		target: Project,
+	): Promise<{ from: string; view: ConversationView }> {
+		const session = this.namzuConversation(sessionId, 'be moved')
+		const source = this.project(session.view.projectId)
+		if (source === target) throw new ExpectedHostAnswer('It is already in that project.')
+		if (
+			session.running ||
+			session.admitting ||
+			session.queue.length ||
+			session.permissions.size ||
+			session.reattaching ||
+			session.selectionPending
+		)
+			throw new MoveRefusedRunning(MOVE_RUNNING_REASON)
+		if (!session.hasPrompted && !session.needsHistory)
+			throw new ExpectedHostAnswer(
+				'Send a message first, or start a new conversation in that project.',
+			)
+		const client = this.conversationActionsClient(source)
+		if (!source.client.supportsConversationMove() || !target.client.supportsConversationMove())
+			throw new ExpectedHostAnswer('Update Namzu to a version that can move conversations.')
+		const runtimeId = session.runtimeSessionId
+		this.archivingConversations.add(sessionId)
+		try {
+			let copy: { id?: unknown; title?: unknown }
+			try {
+				copy = (await client.request(
+					'namzu/conversations/move',
+					{ sessionId: runtimeId, targetCwd: target.view.path },
+					60_000,
+				)) as { id?: unknown; title?: unknown }
+			} catch (error) {
+				if (error instanceof Error && /current reply to finish|open turn/.test(error.message))
+					throw new MoveRefusedRunning(MOVE_RUNNING_REASON)
+				throw error
+			}
+			if (
+				typeof copy?.id !== 'string' ||
+				!copy.id.trim() ||
+				copy.id.length > 400 ||
+				copy.id.startsWith('project:') ||
+				typeof copy.title !== 'string' ||
+				copy.title.length > 4000
+			)
+				throw new Error('Namzu returned an invalid moved conversation.')
+			const created = { id: copy.id, title: copy.title }
+			try {
+				if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+				if (
+					this.conversations.get(sessionId) !== session ||
+					this.projects.get(source.view.id) !== source ||
+					this.projects.get(target.view.id) !== target ||
+					this.conversations.has(created.id)
+				)
+					throw new ExpectedHostAnswer('This conversation changed while moving it. Try again.')
+				return this.commitMove(session, source, target, created)
+			} catch (error) {
+				// The copy exists and the original is archived: put the original back, set the copy aside.
+				await Promise.allSettled([
+					source.client.request('namzu/conversations/unarchive', { sessionId: runtimeId }, 15_000),
+					target.client.request('namzu/conversations/archive', { sessionId: created.id }, 15_000),
+				])
+				throw error
+			}
+		} finally {
+			this.archivingConversations.delete(sessionId)
+		}
+	}
+	/** The synchronous half of a move: every map that knows the conversation by its old id learns the new one. */
+	private commitMove(
+		session: Conversation,
+		source: Project,
+		target: Project,
+		copy: { id: string; title: string },
+	): { from: string; view: ConversationView } {
+		const oldId = session.view.id
+		const view = movedView(session.view, copy, target.view.id)
+		const moved = this.withTurnLedger({
+			view,
+			runtimeSessionId: copy.id,
+			hasPrompted: true,
+			// The copy's history is read from its own journal when it is first opened.
+			needsLoad: true,
+			needsHistory: true,
+			client: target.client,
+			draft: session.draft,
+			projection: emptyThread(),
+			...(session.draftSettings ? { draftSettings: structuredClone(session.draftSettings) } : {}),
+			...(session.providerSelection ? { providerSelection: { ...session.providerSelection } } : {}),
+		})
+		this.backgroundWork.invalidate(oldId)
+		this.endPanes([oldId])
+		this.conversations.delete(oldId)
+		this.conversations.set(copy.id, moved)
+		this.conversationTitles.delete(oldId)
+		this.undoRetries.forget(source.view.id, oldId)
+		this.attachmentPreviews.forget(oldId)
+		if (this.unreadConversations.forget([oldId])) this.unreadChanged()
+		for (const [attachmentId, file] of this.attachmentFiles) {
+			if (file.ownerId !== oldId) continue
+			if (file.draft) this.attachmentFiles.set(attachmentId, { ...file, ownerId: copy.id })
+			else this.attachmentFiles.delete(attachmentId)
+		}
+		source.conversationCatalogue?.delete(oldId)
+		target.conversationCatalogue?.set(copy.id, { ...view })
+		// The original stays under Archived, and Restore from there still finds its project.
+		this.archivedOwners.set(oldId, source.view.id)
+		if (this.savedDesktop)
+			this.savedDesktop = {
+				...this.savedDesktop,
+				conversations: this.savedDesktop.conversations.filter((item) => item.view.id !== oldId),
+			}
+		this.attentionChanged()
+		this.persistDesktop(true)
+		this.emit({
+			kind: 'conversation-removed',
+			sessionId: oldId,
+			projectId: source.view.id,
+			archived: true,
+		})
+		this.emit({ kind: 'conversation-updated', sessionId: copy.id, view })
+		return { from: oldId, view: { ...view } }
 	}
 	/**
 	 * The conversations Export your data reads: every one this app has loaded for the sidebar, with the

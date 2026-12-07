@@ -87,6 +87,7 @@ import type {
 	StandingInstructionsView,
 } from './memory-protocol.js'
 import type { ModelMemory, RememberedModel } from './model-memory.js'
+import type { MoveConversationsResult } from './move-conversation.js'
 import type { NewProjectInput, ProjectFolderChoice } from './new-project-form.js'
 import type { OutcomeNotice } from './outcome-protocol.js'
 import type {
@@ -1943,6 +1944,11 @@ export interface DesktopApi {
 	askSideChat?(sessionId: string, request: SideChatRequest): Promise<string | null>
 	cancelSideChat?(sessionId: string, requestId: string): Promise<void>
 	forkConversation?(sessionId: string, before?: ForkPrompt): Promise<ForkedConversation>
+	/**
+	 * Moves conversations that are not running to another project's folder (the chat workspace is
+	 * "No project"). A conversation that cannot move stays where it was and is named in `failed`.
+	 */
+	moveConversations?(ids: string[], projectId: string): Promise<MoveConversationsResult>
 	/** The conversation as Markdown, bounded to 4 MiB UTF-8. */
 	conversationMarkdown?(sessionId: string): Promise<{ markdown: string; truncated: boolean }>
 	/** Branch and last commit subject, or null when not a repository, untrusted or unavailable. */

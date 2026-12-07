@@ -19,6 +19,7 @@ import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
+import { type MoveConversationsResult, moveResultText } from '../shared/move-conversation.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
 import { OFFLINE_LINE, holdsSend, releaseHeld } from '../shared/offline-hold.js'
@@ -248,6 +249,8 @@ import {
 	writeDismissed,
 } from './model-replaced-memory.js'
 import { ModelReplacedNotice } from './model-replaced-notice.js'
+import { MoveToProjectDialog } from './move-to-project-dialog.js'
+import { placeName } from './move-to-project-model.js'
 import {
 	NavigationRail,
 	PluginsSidebarRow,
@@ -706,6 +709,11 @@ export function App({
 	// The navigation whose folder chooser is open; its busy state starts when a folder comes back.
 	const folderChoosing = useRef<number | undefined>(undefined)
 	const [removingConversation, setRemovingConversation] = useState<ConversationView>()
+	const [movingConversations, setMovingConversations] = useState<{
+		rows: ConversationView[]
+		trigger: HTMLElement | null
+	}>()
+	const moveResolver = useRef<((moved: boolean) => void) | null>(null)
 	const [deletingArchived, setDeletingArchived] = useState<ConversationView>()
 	const [archivedPreview, setArchivedPreview] = useState<{
 		view: ConversationView
@@ -5187,6 +5195,7 @@ export function App({
 				rename: Boolean(api.renameConversation),
 				pin: Boolean(api.setConversationPinned),
 				fork: Boolean(api.forkConversation),
+				moveProject: Boolean(api.moveConversations),
 				sideChat: Boolean(api.askSideChat) && view.id === sessionId,
 				markdown: Boolean(api.conversationMarkdown),
 				copy: Boolean(window.namzu?.copyText),
@@ -5197,6 +5206,71 @@ export function App({
 				unread: Boolean(api.setConversationUnread),
 			},
 		}
+	}
+	/** Opens the project picker for these rows; resolves true when at least one of them moved. */
+	const requestMove = (rows: ConversationView[], trigger: HTMLElement | null): Promise<boolean> => {
+		const movable = rows.filter(
+			(row) =>
+				!row.palId &&
+				(!row.harness || row.harness === 'namzu') &&
+				!projects.find((item) => item.id === row.projectId)?.palId,
+		)
+		if (!api.moveConversations || context.current.frozen) return Promise.resolve(false)
+		if (movable.length === 0) {
+			notify('These conversations can’t be moved to another project.', { tone: 'warning' })
+			return Promise.resolve(false)
+		}
+		return new Promise<boolean>((resolve) => {
+			moveResolver.current?.(false)
+			moveResolver.current = resolve
+			setMovingConversations({ rows: movable, trigger })
+		})
+	}
+	const closeMove = (moved: boolean) => {
+		setMovingConversations(undefined)
+		moveResolver.current?.(moved)
+		moveResolver.current = null
+	}
+	const performMove = async (choice: ProjectView | 'none', stopAsking: boolean) => {
+		const rows = movingConversations?.rows
+		if (!rows || !api.moveConversations) return
+		if (stopAsking) void desktopSettings.change({ confirmMoveConversation: false })
+		const wasActive = rows.find((row) => row.id === activeSession.current)
+		let result: MoveConversationsResult
+		let target: ProjectView
+		try {
+			// "Don’t work in a project" is the chat workspace, made (or found) when it is picked.
+			if (choice === 'none') {
+				if (!api.openChat) throw new Error('Restart the desktop app to move out of a project.')
+				target = await api.openChat()
+			} else target = choice
+			result = await api.moveConversations(
+				rows.map((row) => row.id),
+				target.id,
+			)
+		} catch (error) {
+			notify(error instanceof Error ? error.message : 'Couldn’t move the conversations.', {
+				tone: 'warning',
+			})
+			closeMove(false)
+			return
+		}
+		for (const moved of result.moved) upsertConversation(moved.view)
+		const place = placeName(target)
+		notify(moveResultText(result, place), {
+			tone: result.failed.length ? 'warning' : 'success',
+			...(result.moved.length === 1 && result.failed.length === 0 && !target.isChat
+				? {
+						action: {
+							label: 'Open project',
+							onClick: () => void act(() => selectProject(target.id)),
+						},
+					}
+				: {}),
+		})
+		closeMove(result.moved.length > 0)
+		const active = wasActive && result.moved.find((moved) => moved.from === wasActive.id)
+		if (active) await openConversation(active.view)
 	}
 	const runSidebarBatch = async (action: ConversationBatchAction, rows: ConversationView[]) => {
 		await act(() =>
@@ -5388,6 +5462,9 @@ export function App({
 				void act(() => api.openProjectPath?.(view.projectId, '', target) ?? Promise.resolve())
 				return
 			}
+			case 'move-project':
+				void requestMove([view], trigger)
+				return
 			case 'move-right':
 				if (group.tabs.length > 1) onSplit(group.id, view.id, 'right')
 				return
@@ -9228,6 +9305,20 @@ export function App({
 								}
 							/>
 						)}
+						{movingConversations && (
+							<MoveToProjectDialog
+								rows={movingConversations.rows}
+								projects={projects}
+								confirmBefore={desktopSettings.settings?.confirmMoveConversation ?? true}
+								onMove={performMove}
+								onClose={() => closeMove(false)}
+								returnFocus={() =>
+									movingConversations.trigger?.isConnected
+										? movingConversations.trigger
+										: document.querySelector<HTMLElement>('.sidebar-new-conversation')
+								}
+							/>
+						)}
 						{removingConversation && (
 							<ConfirmRemovalDialog
 								key={`remove-conversation:${removingConversation.id}`}
@@ -9415,6 +9506,7 @@ export function App({
 							view={sidebarView}
 							onViewChange={setRecentsView}
 							onBatch={runSidebarBatch}
+							onMove={api.moveConversations ? (rows) => requestMove(rows, null) : undefined}
 							onSectionCollapsedChange={setSectionCollapsed}
 							initialExpandedProjects={initialExpanded}
 							onExpandedProjectsChange={reportExpanded}

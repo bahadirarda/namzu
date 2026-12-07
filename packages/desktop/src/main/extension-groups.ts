@@ -22,6 +22,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/conversations/fork',
 		'namzu/conversations/markdown',
 	],
+	conversationMove: ['namzu/conversations/move'],
 	archivedConversations: ['namzu/conversations/archived', 'namzu/conversations/unarchive'],
 	archiveManagement: ['namzu/conversations/delete'],
 	terminals: Object.values(TERMINAL_METHODS),

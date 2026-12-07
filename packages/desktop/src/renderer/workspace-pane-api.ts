@@ -62,6 +62,7 @@ export function createWorkspacePaneApi(
 		renameConversation,
 		setConversationPinned,
 		forkConversation,
+		moveConversations,
 		askSideChat,
 		cancelSideChat,
 		conversationMarkdown,
@@ -508,6 +509,15 @@ export function createWorkspacePaneApi(
 						invoke(() => forkConversation(id, before), [], {
 							global: true,
 							serializeOwner: id,
+						}),
+				}
+			: {}),
+		...(moveConversations
+			? {
+					moveConversations: (ids, projectId) =>
+						invoke(() => moveConversations(ids, projectId), [], {
+							global: true,
+							serializeOwner: ids[0] ?? '',
 						}),
 				}
 			: {}),
