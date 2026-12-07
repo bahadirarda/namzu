@@ -1259,6 +1259,13 @@ const operator = new Operator(
 			},
 		},
 		autoReconnect: true,
+		// Background runs of scheduled tasks are on unless the person turned them off.
+		scheduleBackground: {
+			wanted: () => settingsStore.get().scheduleBackground,
+			remember: (on) => {
+				if (settingsStore.get().scheduleBackground !== on) settingsStore.set({ scheduleBackground: on })
+			},
+		},
 		newConversationModel: (projectId) => {
 			// The project's own main model first (new conversations only), then the app-wide choice.
 			const own = projectId ? projectSettingsStore.get(projectId).models?.main : undefined

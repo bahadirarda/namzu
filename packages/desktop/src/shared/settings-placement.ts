@@ -371,7 +371,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Voice', ids: ['voice-consent', 'voice', 'voice-input'] },
 		{
 			heading: 'System',
-			ids: ['hardware-acceleration', 'system-tray', 'virtualize-conversations'],
+			ids: ['hardware-acceleration', 'system-tray', 'virtualize-conversations', 'schedule-background'],
 		},
 		{
 			heading: 'Namzu engine',

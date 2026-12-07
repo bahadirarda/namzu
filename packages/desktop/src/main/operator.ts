@@ -960,6 +960,11 @@ export class Operator {
 			 * What the system notifications need to know. Facts only (a conversation id, how a turn
 			 * ended); never a message, a file or a command.
 			 */
+			/**
+			 * Background runs of scheduled tasks: whether the person has left them on (the default), and a
+			 * way to remember that they turned them off or on themselves.
+			 */
+			scheduleBackground?: { wanted: () => boolean; remember: (on: boolean) => void }
 			notices?: {
 				/** Every conversation waiting on the person, Pals included, split by an approval or a question. */
 				needsYou(permission: string[], question: string[]): void
@@ -5480,6 +5485,8 @@ export class Operator {
 		)
 		if (!answer)
 			throw new Error('Namzu answered the schedule service switch in a way this app cannot read.')
+		// What the person chose stays chosen: off is not turned on again by the next new task.
+		if (answer.ok && !repair) this.options.scheduleBackground?.remember(enabled)
 		return answer
 	}
 	/** The "Set up manually" form. The request is checked here and again by the engine, which builds the task by the same rules as the terminal's `schedule add` and leaves it waiting for confirmation. */
@@ -5489,7 +5496,17 @@ export class Operator {
 		if (!client.supportsScheduleCreate()) return null
 		const answer = readScheduleCreate(await client.request(SCHEDULE_CREATE_METHOD, { ...request }))
 		if (!answer) throw new Error('Namzu answered the new task in a way this app cannot read.')
+		// The first task turns background runs on, once, unless the person turned them off. The page
+		// reads the service afterwards and says plainly if it could not start.
+		if (answer.ok) await this.startBackgroundRuns(client).catch(() => undefined)
 		return answer
+	}
+	private async startBackgroundRuns(client: RuntimeClient): Promise<void> {
+		const preference = this.options.scheduleBackground
+		if (!preference?.wanted() || !client.supportsScheduleServiceSwitch()) return
+		const service = readScheduleService(await client.request(SCHEDULE_METHODS.service, {}))
+		if (!service || service.installed || service.status !== 'not-installed') return
+		await client.request(SCHEDULE_SERVICE_SET_METHOD, { enabled: true })
 	}
 	/** What a held or unconfirmed task will run, as the engine words it, with the token that confirms exactly that. */
 	async scheduleConfirmReview(id: unknown): Promise<ScheduleConfirmReviewAnswer | null> {
