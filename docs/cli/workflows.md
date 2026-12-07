@@ -667,3 +667,5 @@ Wire (optional group `workflows`, so an older engine only loses the cards): `nam
 ## Not in this version
 
 Named workflows, nested `workflow()`, worktree isolation per agent, and a pause key.
+
+Because there is no isolation, agents that edit files at the same time share one working tree. The authoring guidance tells the model to give parallel writers files no other agent touches, or to let one agent write at a time.

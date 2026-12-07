@@ -109,8 +109,17 @@ describe('the built-in skills', () => {
 		const body = skill.body ?? ''
 		// `run` and `run-skill-generator` fold the examples a bundled folder would have held.
 		// `document` carries the Office rules (language, Excel, Word, read-back) and the file-name rule beside its Markdown steps; a bundled reference file is not reachable under the sandbox, so they stay in the one file.
+		// `workflow-authoring` carries the script shapes (pipeline, barrier, loops) as code, kept in the one file for the same reason.
 		const allowance =
-			dir === 'schedule-task' ? 200 : dir.startsWith('run') ? 50 : dir === 'document' ? 200 : 0
+			dir === 'schedule-task'
+				? 200
+				: dir.startsWith('run')
+					? 50
+					: dir === 'document'
+						? 200
+						: dir === 'workflow-authoring'
+							? 60
+							: 0
 		expect(body.split('\n').length).toBeLessThanOrEqual(150 + allowance)
 		if (dir === 'run' || dir === 'review-changes') {
 			expect(body).toMatch(/^# .+\n\n\S/m)
