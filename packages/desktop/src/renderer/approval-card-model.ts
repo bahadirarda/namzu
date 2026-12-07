@@ -31,6 +31,8 @@ export interface ApprovalCardModel {
 	command?: string
 	/** What the command is for, in the model's own words: the card's headline. Absent when it said nothing useful. */
 	headline?: string
+	/** The agent could not read what the command will run; only the person can answer. */
+	unread?: true
 	/** The script file the command runs, as the command names it, when it names one. */
 	script?: { name: string; path: string }
 	/** The text a message to a Pal would carry, drawn whole rather than summarised. */
@@ -435,6 +437,7 @@ export function buildApprovalCard(
 			command,
 			...(headline ? { headline } : {}),
 			...(script ? { script } : {}),
+			...(first.personOnly === true ? { unread: true as const } : {}),
 			previewMissing: false,
 			entries: [],
 			destructive,
@@ -818,6 +821,9 @@ export function outsideProject(path: string, folder?: string): boolean {
  * and the agent's marks), never from the model's description of its action. The card draws them
  * straight after the question with a warning mark; a card with none draws none.
  */
+/** What the card says when the agent could not read the command it asks about. */
+export const UNREAD_COMMAND_NOTE = "Namzu can't see what this script will run."
+
 export function approvalFlags(
 	model: ApprovalCardModel,
 	permission: PermissionView,
@@ -825,6 +831,7 @@ export function approvalFlags(
 ): string[] {
 	if (model.screenMoment || model.appAccess) return []
 	const flags: string[] = []
+	if (model.unread) flags.push(UNREAD_COMMAND_NOTE)
 	if (permission.calls.some((call) => call.alwaysAsk === true))
 		flags.push('Namzu asks about this every time, whatever you allowed before.')
 	const paths = permission.calls.flatMap((call) => {

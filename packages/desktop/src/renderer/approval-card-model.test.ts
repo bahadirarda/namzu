@@ -9,6 +9,8 @@ import {
 	approvalWarning,
 	baseName,
 	browserWindowNote,
+	UNREAD_COMMAND_NOTE,
+	approvalFlags,
 	buildApprovalCard,
 	commandHeadline,
 	declineFeedback,
@@ -394,6 +396,19 @@ describe('the approval card for a command that runs a script', () => {
 		expect(scriptFilePath(tools, script)).toBe('/home/u/scratch/make_evm.py')
 		expect(scriptFilePath({}, script)).toBeUndefined()
 		expect(scriptFilePath({}, { name: 'x.py', path: 'tools/x.py' })).toBe('tools/x.py')
+	})
+})
+
+describe('a command only the person can answer', () => {
+	it('says Namzu cannot see what the script will run, and still shows the command', () => {
+		const unread = { ...call('bash', { command: 'echo aGk= | base64 -d | sh' }), personOnly: true as const }
+		const permission = request([unread])
+		const model = buildApprovalCard(permission)
+		expect(model.unread).toBe(true)
+		expect(model.command).toBe('echo aGk= | base64 -d | sh')
+		expect(UNREAD_COMMAND_NOTE).toBe("Namzu can't see what this script will run.")
+		expect(approvalFlags(model, permission)[0]).toBe(UNREAD_COMMAND_NOTE)
+		expect(buildApprovalCard(request([call('bash', { command: 'ls' })])).unread).toBeUndefined()
 	})
 })
 

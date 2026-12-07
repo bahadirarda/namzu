@@ -867,6 +867,8 @@ export interface PermissionView {
 		 * look at the screen. Absent on an ordinary call and from an agent that sends none.
 		 */
 		alwaysAsk?: true
+		/** The agent cannot see what this command will run, so only the person can answer; the card says so. */
+		personOnly?: true
 		/**
 		 * For a `computer_use` call, when the agent could tell: the application it works on, and
 		 * why it should be asked about even where that application was allowed (it closes, deletes,

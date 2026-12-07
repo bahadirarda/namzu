@@ -152,6 +152,7 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			isDestructive: raw.isDestructive === true,
 			// Only the agent's literal word counts; anything else is an ordinary call.
 			...(raw.alwaysAsk === true ? { alwaysAsk: true as const } : {}),
+			...(raw.personOnly === true ? { personOnly: true as const } : {}),
 		}
 		const computer = readComputerCall(raw.computer)
 		if (computer) call.computer = computer
