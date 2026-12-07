@@ -723,3 +723,20 @@ fn a_refused_switch_still_starts_the_service_again() {
     assert_eq!(host.spawned.len(), 2, "the app and the service");
     assert!(!fs.exists(HANDOVER));
 }
+
+#[test]
+fn a_note_that_ran_out_removes_itself_without_starting_a_second_service() {
+    // A crash mid-update leaves the note; by the time the app is started again the Windows task
+    // may have started the service, so only a note still standing starts it again.
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    fs.write(HANDOVER, &marker(120_000, true)).unwrap();
+    let mut host = FakeHost {
+        now: 900_000,
+        ..FakeHost::default()
+    };
+    let out = launch::run(&mut fs, &mut host, INSTALL, None, &[], &Policy::default());
+    assert_eq!(out.started.as_deref(), Some("0.8.46"));
+    assert_eq!(host.spawned.len(), 1, "the app only");
+    assert!(!fs.exists(HANDOVER));
+}

@@ -117,7 +117,9 @@ fn finish_handover(fs: &mut dyn Fs, host: &mut dyn Host, install: &str) {
         return;
     };
     let _ = fs.remove_file(&handover_path(install));
-    if !note.service {
+    // A note that ran out (the app was ended mid-update) is only removed: the Windows task has
+    // started the service since, and a second one beside it would run every job twice.
+    if !note.service || !handover_fresh(&note, host.now_ms()) {
         return;
     }
     let Some(home) = note.home else { return };
