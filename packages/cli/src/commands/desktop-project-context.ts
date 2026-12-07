@@ -15,9 +15,18 @@ export interface ProjectHelperChoice {
 	readonly effort?: ReasoningEffort
 }
 
+/** The conversation that is a project's Overview, as the app names it. */
+export interface ProjectOverviewChoice {
+	readonly sessionId: string
+	readonly projectId: string
+	readonly projectName: string
+}
+
 export interface ProjectContext {
 	readonly brief?: string
 	readonly helper?: ProjectHelperChoice
+	/** The one conversation of this project that coordinates it (see `integrations/threads`). */
+	readonly overview?: ProjectOverviewChoice
 }
 
 /** The app says which granted folder one conversation works in. */
@@ -58,6 +67,23 @@ function readHelper(value: unknown): ProjectHelperChoice | undefined {
 	return { model: model.trim() }
 }
 
+function readOverview(value: unknown): ProjectOverviewChoice | undefined {
+	if (value === undefined || value === null) return undefined
+	if (typeof value !== 'object' || Array.isArray(value))
+		throw new Error('The project overview choice is not valid.')
+	const row = value as Record<string, unknown>
+	const text = (field: unknown, limit: number): string => {
+		if (typeof field !== 'string' || field.trim().length === 0 || field.length > limit)
+			throw new Error('The project overview choice is not valid.')
+		return field.trim()
+	}
+	return {
+		sessionId: text(row.sessionId, 300),
+		projectId: text(row.projectId, 300),
+		projectName: text(row.projectName, 300),
+	}
+}
+
 /** One project's context for one engine: set by the app, read when a conversation opens or a turn is built. */
 export function createProjectContextHolder(): ProjectContextHolder {
 	let current: ProjectContext = {}
@@ -89,7 +115,12 @@ export function createProjectContextHolder(): ProjectContextHolder {
 			[PROJECT_CONTEXT_METHOD]: (params) => {
 				const brief = readBrief(params.brief)
 				const helper = readHelper(params.helper)
-				current = { ...(brief ? { brief } : {}), ...(helper ? { helper } : {}) }
+				const overview = readOverview(params.overview)
+				current = {
+					...(brief ? { brief } : {}),
+					...(helper ? { helper } : {}),
+					...(overview ? { overview } : {}),
+				}
 				return { ok: true }
 			},
 		},

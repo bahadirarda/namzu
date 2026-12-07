@@ -393,6 +393,7 @@ import {
 	settleLaunchSeed,
 	sidebarSeed,
 } from './startup-restore.js'
+import { useOverviewSetting } from './overview-setting.js'
 import { useStatusMarksSetting } from './status-marks.js'
 import { type StopRequests, clearStop, isStopping, requestStop } from './stop-request.js'
 import { SubagentChip } from './subagent-chip.js'
@@ -598,6 +599,7 @@ export function App({
 		})
 	const api = facade.current.api
 	useStatusMarksSetting(api)
+	useOverviewSetting(api)
 	const hiddenProjects = useArchivedProjects()
 	const [projectsLoaded, setProjectsLoaded] = useState(false)
 	// A clicked notification's conversation, until the window can open it.
@@ -5963,6 +5965,14 @@ export function App({
 				return void palStarts.start(target.id)
 		}
 	}
+	// The project's Overview row: the conversation is made on the first click and found again after that.
+	const openOverview = async (id: string) => {
+		if (!api.openOverview) return
+		const view = await api.openOverview(id)
+		setConversations((all) => (all.some((item) => item.id === view.id) ? all : [view, ...all]))
+		setThreads((all) => (all[view.id] ? all : { ...all, [view.id]: emptyThread() }))
+		await openConversation(view, 'projects')
+	}
 	const openPalScreen = (value: PalView) => {
 		if (palScreen?.palId === value.id && palScreen.activeTab === 'computer') return
 		invalidateComputerInput()
@@ -9621,6 +9631,9 @@ export function App({
 							onOpenProject={() => void act(openProject)}
 							onCreateProject={openNewProject}
 							onNewConversation={() => void act(newConversation)}
+							onOpenOverview={
+								api.openOverview ? (id) => void act(() => openOverview(id)) : undefined
+							}
 							onSearch={openCommands}
 							onProject={(id) => void act(() => selectProject(id))}
 							onConversation={(view, collection) => {

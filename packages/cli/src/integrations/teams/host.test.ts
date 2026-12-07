@@ -32,3 +32,34 @@ describe('the teams host a session builds', () => {
 		expect(host.taskStoreFor('team-aaaa1111')).not.toBe(host.taskStoreFor('team-bbbb2222'))
 	})
 })
+
+describe('the teams host of a project Overview', () => {
+	it('has teammates on whatever the setting says, and no cap on how many', () => {
+		const host = createTeamsHost({
+			config: () => undefined,
+			env: () => ({}),
+			overview: () => true,
+		})
+		expect(host.enabled()).toMatchObject({ enabled: true, source: 'overview' })
+		expect(host.limits().maxTeammates).toBeGreaterThan(1_000_000)
+	})
+
+	it('is the ordinary host when the conversation is not an Overview', () => {
+		const host = createTeamsHost({
+			config: () => undefined,
+			env: () => ({}),
+			overview: () => false,
+		})
+		expect(host.enabled()).toMatchObject({ enabled: false, reason: 'disabled' })
+		expect(host.limits().maxTeammates).toBe(5)
+	})
+
+	it('still obeys NAMZU_TEAMS=0', () => {
+		const host = createTeamsHost({
+			config: () => undefined,
+			env: () => ({ NAMZU_TEAMS: '0' }),
+			overview: () => true,
+		})
+		expect(host.enabled()).toMatchObject({ enabled: false, reason: 'env-off' })
+	})
+})

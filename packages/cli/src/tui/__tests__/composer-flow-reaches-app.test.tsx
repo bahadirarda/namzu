@@ -355,7 +355,9 @@ describe('the two composer destinations', () => {
 				'App never became ready',
 			)
 			screen.press('/')
-			const toolsIndex = matchSlashCommands('/', []).findIndex((command) => command.name === 'cost')
+			const toolsIndex = matchSlashCommands('/', [], undefined, {
+				coordinatorOn: () => false,
+			} as never).findIndex((command) => command.name === 'cost')
 			expect(toolsIndex).toBeGreaterThan(5)
 			for (let index = 0; index < toolsIndex; index += 1) screen.press('\x1b[B')
 			screen.press('\r')

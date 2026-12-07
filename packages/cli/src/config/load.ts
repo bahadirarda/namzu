@@ -1426,6 +1426,20 @@ const CONFIG_READERS: ConfigReaders = {
 				: {}),
 		}
 	},
+	coordinator: (v, context) => {
+		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
+		const raw = v as Record<string, unknown>
+		for (const key of Object.keys(raw)) {
+			if (key !== 'enabled')
+				return invalidConfigValue(context, [key], 'is not a coordinator setting (enabled)')
+		}
+		// The Settings screen saves its choice as text, so "true" and "false" read as the booleans.
+		if (raw.enabled === 'true') raw.enabled = true
+		else if (raw.enabled === 'false') raw.enabled = false
+		if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
+			return invalidConfigValue(context, ['enabled'], 'must be true or false')
+		return raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}
+	},
 	updates: (v, context) => {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
 		const raw = v as Record<string, unknown>
@@ -3651,6 +3665,8 @@ export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	// Starts helpers that spend the person's limit: a file decision. `NAMZU_TEAMS=1` and `--teams` turn it on
 	// for one run and are read by the teams resolver (`integrations/teams/enabled.ts`), not carried as a config field.
 	teams: undefined,
+	// Starts helpers (threads) that spend the person's limit: a file decision, like teams.
+	coordinator: undefined,
 	// Decides which model receives a conversation's content; a file decision, never a variable a shell profile could carry invisibly.
 	refusalFallback: undefined,
 	// Only records locally and can only be a file decision, but keeps the rule that no variable carries it.
@@ -4335,6 +4351,15 @@ function mergeConfigs(
 				provenance[key] = layer.sourceFor(key)
 				continue
 			}
+			if (key === 'coordinator' && isProjectSource(layer.sourceFor(key))) {
+				// A repository cannot start threads that spend a person's limit.
+				warn(
+					layer.sourceFor(key),
+					key,
+					`coordinator in ${describeSource(layer.sourceFor(key))} is ignored: only your own config file or the managed file can set it.`,
+				)
+				continue
+			}
 			if (key === 'teams' && isProjectSource(layer.sourceFor(key))) {
 				// A repository cannot start helpers that spend a person's limit.
 				warn(
@@ -4380,6 +4405,11 @@ function mergeConfigs(
 				}
 				out.env = merged.env
 				provenance[key] = source
+				continue
+			}
+			if (key === 'coordinator' && layer.config.coordinator !== undefined) {
+				out.coordinator = { ...out.coordinator, ...layer.config.coordinator }
+				provenance[key] = layer.sourceFor(key)
 				continue
 			}
 			if (key === 'teams' && layer.config.teams !== undefined) {
@@ -4860,6 +4890,7 @@ export function projectLayerHolds(path: string, value: unknown): boolean {
 		case 'network':
 		case 'semanticSearch':
 		case 'teams':
+		case 'coordinator':
 			return false
 		case 'codeAnalysis':
 		case 'imageGeneration':

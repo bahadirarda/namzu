@@ -343,6 +343,8 @@ export interface TuiContext {
 	readonly compaction?: CompactionCliConfig
 	/** The `teams` settings as the config files and the `--teams` flag say now, read at every named `Agent` call. */
 	readonly readTeams?: () => TeamsConfig | undefined
+	/** The `coordinator.enabled` setting as the config files say now: whether `/overview` is offered. */
+	readonly readCoordinator?: () => boolean
 	readonly memory?: MemoryCliConfig
 	/** Configured per-turn limits, also applied when rebuilding a session. */
 	readonly limits?: TurnLimitsConfig

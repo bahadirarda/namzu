@@ -28,6 +28,7 @@ export function movedView(
 		pinned: _pinned,
 		promptSuggestion: _suggestion,
 		closedWhileRunning: _closed,
+		overview: _overview,
 		...rest
 	} = view
 	return { ...rest, id: copy.id, title: copy.title, projectId }

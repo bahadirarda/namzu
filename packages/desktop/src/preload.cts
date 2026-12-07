@@ -313,6 +313,7 @@ const api: DesktopApi = {
 	trustProject: (id, token) => invoke('trustProject', id, token),
 	conversations: (id) => invoke('conversations', id),
 	newConversation: (id) => invoke('newConversation', id),
+	openOverview: (id) => invoke('openOverview', id),
 	harnesses: (id, sessionId) => invoke('harnesses', id, sessionId),
 	selectHarness: (id, engine) => invoke('selectHarness', id, engine),
 	openConversation: (project, id) => invoke('openConversation', project, id),

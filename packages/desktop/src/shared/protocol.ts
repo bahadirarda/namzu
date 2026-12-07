@@ -454,6 +454,11 @@ export interface ConversationView {
 	palGreeting?: { id: string; text: string }
 	/** Desktop-local: pinned conversations lead their lists. */
 	pinned?: true
+	/**
+	 * The project's Overview: the one conversation that coordinates it and starts its threads. It is
+	 * listed on its own row at the top of the project, not among the ordinary conversations.
+	 */
+	overview?: true
 	/** Desktop-local: the window was closed while a reply was running, so that reply never finished. */
 	closedWhileRunning?: true
 	/**
@@ -1929,6 +1934,8 @@ export interface DesktopApi {
 	trustProject(projectId: string, token?: string): Promise<ProjectView>
 	conversations(projectId: string): Promise<ConversationView[]>
 	newConversation(projectId: string): Promise<ConversationView>
+	/** The project's Overview conversation, made on first use; one per project. */
+	openOverview?(projectId: string): Promise<ConversationView>
 	harnesses?(projectId: string, sessionId?: string): Promise<HarnessView>
 	selectHarness?(sessionId: string, engine: HarnessView['selected']): Promise<HarnessView>
 	openConversation(
