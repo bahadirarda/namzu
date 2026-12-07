@@ -100,7 +100,8 @@ export function completionNotice(view: WorkflowRunView): string {
 		if (failed.length > MAX_FAILURES) lines.push(`- … and ${failed.length - MAX_FAILURES} more`)
 		lines.push('</failures>')
 	}
-	if (view.status === 'completed') {
+	// A run that failed because every agent failed still carries what its script returned; it is shown, but the run stays failed.
+	if (view.status === 'completed' || (view.status === 'failed' && view.result !== undefined)) {
 		const text = resultText(view.result)
 		lines.push(
 			text.length === 0

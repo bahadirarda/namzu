@@ -18,16 +18,25 @@ describe('which commands check work', () => {
 		'pytest -q',
 		'tsc --noEmit',
 		'cd pkg && biome check .',
+		'./node_modules/.bin/vitest run src/a 2>&1 | tail -30',
+		'node_modules/.bin/tsc -p tsconfig.json',
+		'cd x && /repo/node_modules/.bin/biome check src/',
+		'pnpm exec vitest run',
 	])('%s', (command) => {
 		expect(isVerificationCommand(command)).toBe(true)
 	})
 
-	it.each(['ls -la', 'cat package.json', 'git status', 'echo test', 'node script.js'])(
-		'%s is not one',
-		(command) => {
-			expect(isVerificationCommand(command)).toBe(false)
-		},
-	)
+	it.each([
+		'ls -la',
+		'cat package.json',
+		'git status',
+		'echo test',
+		'node script.js',
+		'cat src/bin/vitest.txt',
+		'ls tests/jest',
+	])('%s is not one', (command) => {
+		expect(isVerificationCommand(command)).toBe(false)
+	})
 })
 
 describe('the completion audit', () => {

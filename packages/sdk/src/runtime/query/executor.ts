@@ -854,6 +854,9 @@ export function deniedToolOutput(toolName: string, reason: string): string {
 /** Added directories already warned about in this process. */
 const warnedProtectedDirectories = new Set<string>()
 
+/** The tools whose write into the current session's own `workflows/` folder is not asked about. */
+const WORKFLOW_FOLDER_TOOLS: ReadonlySet<string> = new Set(['edit', 'write', 'notebook_edit'])
+
 export class ToolExecutor {
 	/** The recovery routes this turn actually has, so a pointer never names a missing tool. */
 	private recoveryRoutes(): RetainedOutputRoutes {
@@ -1725,7 +1728,7 @@ export class ToolExecutor {
 	private async pathEscalationsOf(
 		tool: Pick<
 			ToolDefinition,
-			'pathArgument' | 'commandArgument' | 'commandDialect' | 'isReadOnly'
+			'name' | 'pathArgument' | 'commandArgument' | 'commandDialect' | 'isReadOnly'
 		>,
 		input: Record<string, unknown>,
 		sandboxed: boolean,
@@ -1746,6 +1749,7 @@ export class ToolExecutor {
 					this.fileRootsNow(),
 					value,
 					this.config.outsideRootAccess === 'review' && !sandboxed,
+					WORKFLOW_FOLDER_TOOLS.has(tool.name) ? this.config.sessionId : undefined,
 				)
 				if (hit !== undefined) protectedPaths.push(hit)
 			}

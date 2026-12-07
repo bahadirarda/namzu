@@ -243,7 +243,7 @@ function readStatusGuards(line: string): {
  * it reports passes and no failure, `failed` when it reports any failure, and
  * `undefined` when the output holds no summary that can be read. Recognised:
  * node's `# pass N` / `# fail N`, vitest and jest `Tests ...` lines, pytest's
- * closing line, cargo's `test result:` lines and go's `PASS` / `FAIL` lines (a bare
+ * closing line, cargo's `test result:` lines and go's `PASS` / `FAIL` lines, tsc's `error TS` lines (a bare
  * `ok pkg` line does not prove a pass: the lines before it may have been cut).
  */
 export function testSummaryResult(output: string): 'passed' | 'failed' | undefined {
@@ -283,6 +283,8 @@ export function testSummaryResult(output: string): 'passed' | 'failed' | undefin
 	// `PASS` a single package prints counts as a pass.
 	if (/^PASS\s*$/m.test(text)) passes += 1
 	failures += (text.match(/^(?:FAIL\s+\S+|--- FAIL:)/gm) ?? []).length
+	// tsc: an `error TS1234:` line is a failure; a clean run prints nothing, so it never reads as a pass.
+	failures += (text.match(/^.*\berror TS\d+:/gm) ?? []).length
 	if (failures > 0) return 'failed'
 	return passes > 0 ? 'passed' : undefined
 }
