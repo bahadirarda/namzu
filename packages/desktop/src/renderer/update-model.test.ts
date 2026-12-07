@@ -221,3 +221,25 @@ describe('an offered update (automatic download off)', () => {
 		})
 	})
 })
+
+describe('restarting to update (versioned layout)', () => {
+	const restarting: UpdateState = { status: 'installing', version: '0.2.0', phase: 'restarting' }
+
+	it('is one small line with no window and no buttons', () => {
+		expect(updateDialogModel(restarting)).toBeUndefined()
+		expect(updateBannerModel(restarting)).toEqual({ text: 'Restarting to update…', actions: [] })
+		const markup = renderToStaticMarkup(
+			createElement(UpdateBanner, { state: restarting, onAction: () => {} }),
+		)
+		expect(markup).toContain('Restarting to update…')
+		expect(markup).not.toContain('Installing update')
+		expect(markup).not.toContain('closes while the update installs')
+	})
+
+	it('keeps the ready line quiet with a Restart button', () => {
+		expect(updateBannerModel({ status: 'ready', version: '0.2.0', staged: true })).toEqual({
+			text: 'Namzu 0.2.0 is ready. Restart to update.',
+			actions: ['restart', 'later'],
+		})
+	})
+})

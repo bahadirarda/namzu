@@ -550,7 +550,9 @@ export function WorkspaceHost() {
 					/>
 				)}
 			</div>
-			{!bannerHidden && <UpdateBanner state={updateState} onAction={bannerAction} />}
+			{(!bannerHidden || updateState.status === 'installing') && (
+				<UpdateBanner state={updateState} onAction={bannerAction} />
+			)}
 			{updateDialogShown && (
 				<UpdateDialog
 					state={updateState}

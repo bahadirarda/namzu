@@ -129,6 +129,13 @@ export interface DesktopDiagnosticContext {
 		| 'renderer-hung'
 		/** A saved file could not be read and was set aside. */
 		| 'file-damaged'
+		/** update_failed: the class of the failure, never a URL or a message. */
+		| 'update-network'
+		| 'update-http'
+		| 'update-parse'
+		| 'update-verify'
+		| 'update-no-feed'
+		| 'update-other'
 }
 export interface DesktopDiagnosticSink {
 	record(event: DesktopDiagnosticEvent, context?: DesktopDiagnosticContext): void
@@ -740,6 +747,12 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					'unasked-stop',
 					'renderer-hung',
 					'file-damaged',
+					'update-network',
+					'update-http',
+					'update-parse',
+					'update-verify',
+					'update-no-feed',
+					'update-other',
 				].includes(context.reason)
 			)
 				attributes['namzu.desktop.failure.reason'] = context.reason
@@ -757,6 +770,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'update_swap_started' ||
 							event === 'update_wait' ||
 							event === 'update_staged' ||
+							event === 'update_feed_ready' ||
 							event === 'process_exit' ||
 							event === 'update_sessions_checked' ||
 							event === 'engine_ready' ||

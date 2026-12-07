@@ -417,6 +417,19 @@ running instance, which shows and focuses its window and notes that it answered.
 a native dialog: **End the old Namzu and start** ends only processes of this app run by this user, then
 starts again (`old_instance_ended`); **Cancel** exits. Nothing is ended without that click.
 
+**Versioned install: Restart is a switch, not an install.** The installer-style window ("Installing
+update", "Namzu closes while the update installs") belongs to the older flat install only. A versioned
+install shows the quiet line "Namzu X is ready. Restart to update." (with **Restart now** and
+**Later**) once the new copy is unpacked, and Settings shows the same state. **Restart now** waits for
+an unpacking that is still running, then switches at once and shows no window; only a switch that
+takes longer than a second shows a small "Restarting to update…" line, with no buttons. Quitting with
+a staged update applies it silently on the next start. The update log records `update_feed_ready` at
+info severity, and every `update_failed` carries a reason class (`update-network`, `update-http` with
+the status in the detail, `update-parse`, `update-verify`, `update-no-feed`, `update-other`) and never a
+URL; a feed that cannot be reached also writes its error name and OS code to the swap log. The engine
+after an app update is the bundled one whenever the managed engine is not newer than it (the app was
+updated past it); a managed engine that is newer and compatible stays in use.
+
 Installing is always the person's choice and never interrupts work. **Restart now** runs the
 install gate: it is refused while a turn is running, queued or admitting, a permission is
 pending, background work reports running, a dialog other than the update dialog is open in
