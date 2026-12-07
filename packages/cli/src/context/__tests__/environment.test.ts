@@ -21,6 +21,7 @@ import {
 	DESKTOP_PREVIEW_FACT,
 	type EnvironmentFacts,
 	MONITOR_OFF_FACT,
+	MONITOR_OFF_NO_WAIT_FACT,
 	SINGLE_SHOT_WAIT_FACT,
 	TEMPORARY_FOLDER_FACT,
 	composeEnvironmentPrompt,
@@ -369,12 +370,20 @@ describe('what a run that ends with its turn is told about waiting', () => {
 	const base = { cwd: '/work', date: '2026-11-30' } as unknown as EnvironmentFacts
 
 	it('a run with no monitor says a command still running at the end is waited for', () => {
-		const text = composeEnvironmentPrompt({ ...base, monitorOff: true })
+		const text = composeEnvironmentPrompt({ ...base, monitorOff: true, waitedAtEnd: true })
 		expect(text).toContain(MONITOR_OFF_FACT)
 		expect(MONITOR_OFF_FACT).toContain(
 			'A background command still running when you finish is waited for',
 		)
 		expect(MONITOR_OFF_FACT).not.toContain('wait_for_job')
+	})
+
+	it('a run that ends with its turn and waits for nothing is told to wait inside the turn', () => {
+		const text = composeEnvironmentPrompt({ ...base, monitorOff: true })
+		expect(text).toContain(MONITOR_OFF_NO_WAIT_FACT)
+		expect(text).not.toContain(MONITOR_OFF_FACT)
+		expect(MONITOR_OFF_NO_WAIT_FACT).toContain('wait_for_job')
+		expect(MONITOR_OFF_NO_WAIT_FACT).not.toContain('is waited for')
 	})
 
 	it('a single-shot run that offers monitor says an exit starts no new turn', () => {

@@ -3544,6 +3544,12 @@ export interface AgentSessionOptions {
 	 */
 	readonly wakesOnJobEnd?: boolean
 	/**
+	 * The run stays open after its last turn for a background command that is still going
+	 * (`HostDescriptor.waitsForJobsAtEnd`). A host that neither wakes nor waits keeps `job` and
+	 * `wait_for_job` on the model's list, because nothing else would bring an exit back.
+	 */
+	readonly waitsForJobsAtEnd?: boolean
+	/**
 	 * Offer `get_settings` and `set_setting` (deferred): the model reads the safe settings and,
 	 * with the person's yes on a card, changes one. Present only for a host that can ask a person
 	 * (the terminal app, the desktop host); the host leaves it out when `agentSettings` is off.
@@ -7202,6 +7208,7 @@ export async function createAgentSession(
 				...(options.desktop ? { host: 'desktop' as const } : {}),
 				...skillEnvironmentFacts(skillOffered),
 				monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
+				waitedAtEnd: options.waitsForJobsAtEnd === true,
 				singleShot:
 					waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
 				...(computerUseOffered() ? { computerUseOffer: true, ...computerUseFailureFact() } : {}),
@@ -8748,6 +8755,7 @@ export async function createAgentSession(
 								...(options.desktop ? { host: 'desktop' as const } : {}),
 								...skillEnvironmentFacts(skillOffered),
 								monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
+								waitedAtEnd: options.waitsForJobsAtEnd === true,
 								singleShot:
 									waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
 								...(computerUseOffered()
@@ -9140,6 +9148,10 @@ export async function createAgentSession(
 											backgroundJobs: jobRegistry,
 											backgroundJobOwner: jobOwner,
 											monitors: monitorInbox,
+											// Nothing wakes this host and it does not hold its run open: the model keeps the reader.
+											...(options.wakesOnJobEnd !== true && options.waitsForJobsAtEnd !== true
+												? { exposeJobTools: true }
+												: {}),
 										}
 									: {}),
 								...(options.monitorTimeoutCapMs !== undefined
@@ -10296,6 +10308,8 @@ interface TurnParams {
 	/** The session's job registry and the owner its jobs are bound to. */
 	readonly backgroundJobs?: BackgroundJobRegistry
 	readonly backgroundJobOwner?: string
+	/** Keep `job` and `wait_for_job` on the model's list; see `query()`'s `exposeJobTools`. */
+	readonly exposeJobTools?: boolean
 	/** Where monitor events the kernel delivered in this turn are marked as read. */
 	readonly monitors?: MonitorInbox
 	readonly monitorTimeoutCapMs?: number
@@ -10418,6 +10432,7 @@ async function* runTurn({
 	consolidateInto,
 	backgroundJobs,
 	backgroundJobOwner,
+	exposeJobTools,
 	monitors,
 	monitorTimeoutCapMs,
 	scratchpadDirectory,
@@ -10545,6 +10560,7 @@ async function* runTurn({
 			compactionConfig,
 			...(consolidateInto ? { consolidateInto, consolidationScreen } : {}),
 			...(backgroundJobs ? { backgroundJobs, backgroundJobOwner } : {}),
+			...(exposeJobTools ? { exposeJobTools: true } : {}),
 			// A monitor's end is acknowledged through the job-exit callback with its
 			// job id, its events through their own; both also clear the session's
 			// ledger so a delivered event is never offered to a later turn.

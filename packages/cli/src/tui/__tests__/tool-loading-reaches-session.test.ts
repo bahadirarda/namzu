@@ -140,6 +140,8 @@ async function open(options: AgentSessionOptions = {}) {
 		web: { search: 'live', fetch: true },
 		memory: { recall: false },
 		limits: { maxIterations: 4 },
+		// A host that hears a job's end, as the terminal does; a case that tests another host says so.
+		...waitOptionsFromHost(HOSTS.terminal),
 		...options,
 	})
 	expect(session.hasProvider, session.errorHint ?? undefined).toBe(true)
@@ -190,20 +192,29 @@ describe('explicit tool loading reaches the real session and query', () => {
 	// `wait_for_job`: the model reads the file with `read`, stops a job with `stop_task`, and ends its
 	// turn. Nothing names `wait_for_job` in the deferred catalogue either, so a search cannot bring it back.
 	for (const name of Object.keys(HOSTS) as (keyof typeof HOSTS)[]) {
-		it(`${name}: job and wait_for_job are not offered, stop_task is`, async () => {
+		// A host that is woken by an exit, or holds its run open for one, ends the turn on a job. A host
+		// that does neither (a scheduled run, a drain, a bare ACP client) has nothing to bring the exit
+		// back, so the model keeps the reader and the wait.
+		const hears = HOSTS[name].wakesOnJobEnd || HOSTS[name].waitsForJobsAtEnd
+		it(`${name}: job and wait_for_job are ${hears ? 'not offered' : 'kept'}, stop_task is`, async () => {
 			mockProvider(() => response())
-			const session = await open({ ...waitOptionsFromHost(HOSTS[name]) })
+			const session = await open({ wakesOnJobEnd: false, ...waitOptionsFromHost(HOSTS[name]) })
 			try {
 				for await (const _ of session.send([createUserMessage('Inspect the fixture')])) {
 					// Drain the real query through the fake provider transport.
 				}
 				const sent = names(requests[0])
 				const catalogue = JSON.stringify(requests[0].messages)
-				expect(sent).not.toContain('job')
-				expect(sent).not.toContain('wait_for_job')
 				expect(sent).toContain('stop_task')
-				expect(catalogue).not.toContain('wait_for_job')
-				expect(sent).toEqual([...core, 'search_tools'].sort())
+				if (hears) {
+					expect(sent).not.toContain('job')
+					expect(sent).not.toContain('wait_for_job')
+					expect(catalogue).not.toContain('wait_for_job')
+					expect(sent).toEqual([...core, 'search_tools'].sort())
+				} else {
+					expect(sent).toContain('job')
+					expect(sent).toContain('wait_for_job')
+				}
 			} finally {
 				await session.close()
 			}
