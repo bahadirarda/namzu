@@ -9227,16 +9227,17 @@ export class Operator {
 			session.promptTitle = session.view.title
 		}
 		const messageId = `live:${randomUUID()}`
-		// A turn started for a finished workflow has no message of the person's to draw.
-		if (!wake)
-			this.emit({
-				kind: 'prompt',
-				sessionId: session.view.id,
-				prompt,
-				...(repeatFailed ? { repeatFailed } : {}),
-				messageId,
-				...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
-			})
+		// A turn started for a finished workflow has no message of the person's to draw: it opens the
+		// turn and nothing else.
+		this.emit({
+			kind: 'prompt',
+			sessionId: session.view.id,
+			prompt: wake ? '' : prompt,
+			...(wake ? { wake: true as const } : {}),
+			...(repeatFailed ? { repeatFailed } : {}),
+			messageId,
+			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
+		})
 		this.state(session)
 		let completed = false
 		let failed = false

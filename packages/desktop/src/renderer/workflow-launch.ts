@@ -4,8 +4,12 @@
  * presentation can use it.
  */
 
-/** The launch receipt's first line, as the engine words it for a window: `Workflow "<name>" started ... as <id>`. */
-const LAUNCH_LABEL = /^Workflow ("(?:[^"\\]|\\.)*") started in the background as (w[0-9a-z]{8})$/
+/**
+ * The launch receipt's first line: `Workflow "<name>" started in the background as <id>`, with or
+ * without the full stop the model's receipt ends it with (a live result arrives as the receipt's
+ * own text, a saved one as the engine's label).
+ */
+const LAUNCH_LABEL = /^Workflow ("(?:[^"\\]|\\.)*") started in the background as (w[0-9a-z]{8})\.?$/
 
 export interface WorkflowLaunch {
 	name: string

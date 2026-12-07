@@ -328,9 +328,11 @@ export function ToolTranscriptRow({
 						{trailing}
 					</div>
 				</div>
-				{started?.runId && started.name && (
+				{started?.runId && started.name ? (
 					<WorkflowRunCard runId={started.runId} name={started.name} />
-				)}
+				) : started?.described ? (
+					<WorkflowRunCard described={started.described} />
+				) : null}
 			</div>
 		)
 	}

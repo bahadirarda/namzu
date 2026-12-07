@@ -3415,7 +3415,7 @@ export function App({
 						showError(failure, 'update the conversation')
 				})
 			}
-			if (event.kind === 'prompt')
+			if (event.kind === 'prompt' && !event.wake)
 				setConversations((all) =>
 					all.map((item) =>
 						item.id === id && item.title === 'New conversation'

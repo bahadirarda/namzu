@@ -1060,6 +1060,8 @@ export type DesktopEvent = (
 			sessionId: string
 			prompt: string
 			repeatFailed?: true
+			/** The app started this turn itself (a workflow run ended): it opens a turn and draws no message of the person's. */
+			wake?: true
 			messageId?: string
 			attachments?: AttachmentView[]
 	  }

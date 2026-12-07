@@ -740,7 +740,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		// A message sent again replaces its unsent copy: the copy was never part of the conversation.
 		const resent = event.repeatFailed ? thread : withoutUnsent(thread, event.prompt)
 		return {
-			...(event.repeatFailed
+			...(event.repeatFailed || event.wake
 				? thread
 				: appendMessage(resent, turn, {
 						role: 'user',

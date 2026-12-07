@@ -765,9 +765,21 @@ export function workflowOfTool(
 	tool: ProjectedToolCall,
 ): { runId?: string; name?: string; described?: string } | undefined {
 	if (!isWorkflowTool(tool)) return undefined
-	const result = tool.view.kind === 'generic' ? tool.view.label : undefined
+	// Live, the result is the receipt's own text; the receipt's first line names the run.
+	const result =
+		tool.view.kind === 'generic'
+			? tool.view.label
+			: tool.view.kind === 'terminal'
+				? firstLine(tool.view.output)
+				: undefined
 	const launched = workflowLaunchOf(result)
-	const call = tool.callView?.kind === 'generic' ? firstLine(tool.callView.label) : ''
+	// A saved conversation keeps the call's words as the result's label.
+	const call =
+		tool.callView?.kind === 'generic'
+			? firstLine(tool.callView.label)
+			: tool.view.kind === 'generic'
+				? firstLine(tool.view.label)
+				: ''
 	const described = /^Workflow\((.*)\)$/.exec(call)?.[1]?.trim()
 	return {
 		...(launched ? { runId: launched.runId, name: launched.name } : {}),

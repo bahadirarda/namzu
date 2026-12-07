@@ -39,11 +39,30 @@ function useNow(active: boolean): number {
  * The compact card under a "Ran workflow" row: its name, how many agents and how long, one dot per
  * agent. The whole card opens the run among the Background tasks; a running one has Stop.
  */
-export function WorkflowRunCard({ runId, name }: { runId: string; name: string }) {
+export function WorkflowRunCard({
+	runId: knownId,
+	name: knownName,
+	described,
+}: {
+	runId?: string
+	name?: string
+	/** The purpose the call was made with: how a row read back from the saved conversation, which kept no run id, finds its run. */
+	described?: string
+}) {
 	const jobs = useContext(BackgroundJobsContext)
 	const open = useContext(BackgroundWorkContext)
 	const actions = useContext(WorkflowActionsContext)
-	const run = runOf(jobs?.jobs.find((job) => job.id === runId))
+	const run = runOf(
+		knownId
+			? jobs?.jobs.find((job) => job.id === knownId)
+			: described
+				? jobs?.jobs
+						.filter((job) => job.kind === 'workflow' && job.workflow?.description === described)
+						.sort((a, b) => (b.workflow?.startedAt ?? 0) - (a.workflow?.startedAt ?? 0))[0]
+				: undefined,
+	)
+	const runId = run?.runId ?? knownId ?? ''
+	const name = knownName ?? run?.name ?? described ?? ''
 	const going = run ? isGoing(run) : false
 	const now = useNow(going)
 	const [stopping, setStopping] = useState(false)
