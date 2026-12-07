@@ -234,6 +234,9 @@ describe('a refused action', () => {
 		const presentation = toolTranscriptPresentation(thread, '1:c1')
 		expect(presentation?.label).toBe('Blocked: this command isn’t allowed')
 		expect(presentation?.reason).toBe('It was stopped before it ran, so nothing changed.')
+		// A refusal is not a failure: the row says Declined and is not styled or counted as failed.
+		expect(presentation?.state).toBe('declined')
+		expect(presentation?.statusLabel).toBe('Declined')
 		expect(presentation?.reasonDetail).toBe('It pipes a download into a shell')
 		const html = render(thread)
 		expect(html).toContain('tool-reason')
