@@ -25,8 +25,6 @@ export interface NewProjectScreenProps {
 	onCancel: () => void
 	/** Opens the folder picker, or takes a dropped folder; null when the person cancels. */
 	pickFolder?: (dropped?: File) => Promise<ProjectFolderChoice | null>
-	/** Where Namzu makes the folder when none is added; shown so nothing is created out of sight. */
-	location?: () => Promise<string>
 }
 
 /** A name left blank shows nothing until the person has touched the field or tried to create. */
@@ -44,12 +42,7 @@ export function dragCarriesFiles(types: readonly string[] | undefined): boolean 
  * The new-project screen: the form on the left, a picture on the right. It fills the main area;
  * Escape and Cancel give the previous view back unchanged.
  */
-export function NewProjectScreen({
-	onCreate,
-	onCancel,
-	pickFolder,
-	location,
-}: NewProjectScreenProps) {
+export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectScreenProps) {
 	const [name, setName] = useState('')
 	const [brief, setBrief] = useState('')
 	const [folder, setFolder] = useState<ProjectFolderChoice | undefined>()
@@ -58,19 +51,6 @@ export function NewProjectScreen({
 	const [failure, setFailure] = useState('')
 	const [folderFailure, setFolderFailure] = useState('')
 	const [dragging, setDragging] = useState(false)
-	const [madeIn, setMadeIn] = useState('')
-	useEffect(() => {
-		let current = true
-		void location?.().then(
-			(path) => {
-				if (current) setMadeIn(path)
-			},
-			() => undefined,
-		)
-		return () => {
-			current = false
-		}
-	}, [location])
 	const field = useRef<HTMLInputElement>(null)
 	const inFlight = useRef(false)
 	const mounted = useRef(true)
@@ -150,7 +130,7 @@ export function NewProjectScreen({
 					<h1 id="new-project-heading" className="new-project-heading">
 						New project
 					</h1>
-					<p className="new-project-lead">Give it a name and, if you like, a folder.</p>
+					<p className="new-project-lead">Give it a name. A folder is optional.</p>
 
 					<div className="new-project-field">
 						<label htmlFor="new-project-name">Project name</label>
@@ -231,9 +211,8 @@ export function NewProjectScreen({
 								<p className="new-project-folders-empty">
 									<FolderPlusIcon aria-hidden="true" />
 									<span data-testid="new-project-location">
-										{madeIn
-											? `No folder added. Namzu makes one in ${madeIn}, or drop a folder here.`
-											: 'No folder added. Namzu makes one for you, or drop a folder here.'}
+										No folder yet. The project keeps its own files in Namzu, and you can give it a
+										folder later. Or add one now, or drop it here.
 									</span>
 								</p>
 							)}

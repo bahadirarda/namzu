@@ -243,4 +243,4 @@ variable is not already set. Local speech looks for its Python in the same folde
 
 ## Default projects folder
 
-**Settings > Projects > Default projects folder** (`projectsFolder`) is where Namzu makes the folder of a new project when you do not pick one. Use a full folder path; empty keeps `Documents/Namzu`. `NAMZU_PROJECTS_DIR` overrides it, and a test copy on its own user-data folder keeps its projects inside that folder. It applies to the next new project. See [Desktop](desktop.md#the-default-projects-folder).
+**Settings > Projects > Default projects folder** (`projectsFolder`) is the folder a project's own folder was made in by an older Namzu, and where a rename of such a folder looks. A new project with no folder makes none (its files are under the Namzu home), so the setting no longer changes where new projects go. Use a full folder path; empty keeps `Documents/Namzu`. `NAMZU_PROJECTS_DIR` overrides it, and a test copy on its own user-data folder keeps its projects inside that folder. See [Desktop](desktop.md#the-default-projects-folder).

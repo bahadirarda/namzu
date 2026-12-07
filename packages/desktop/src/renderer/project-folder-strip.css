@@ -1,0 +1,77 @@
+/* The project's folder chip and the "No folder yet" card under the heading of its home screen. */
+.project-folder-strip {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	margin-top: 12px;
+	pointer-events: auto;
+}
+.project-folder-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	height: 28px;
+	padding: 0 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill, 999px);
+	background: transparent;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	cursor: pointer;
+}
+.project-folder-chip:hover {
+	background: var(--accent);
+	color: var(--foreground);
+}
+.project-folder-chip:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring);
+}
+.project-folder-chip[data-empty] {
+	border-style: dashed;
+}
+.project-folder-chip svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+.project-folder-chip-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.project-folder-card {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 10px;
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 420px;
+	padding: 12px 14px;
+	border: 1px dashed var(--border);
+	border-radius: var(--radius-card);
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.project-folder-card p {
+	margin: 0;
+}
+.project-folder-card button {
+	align-self: flex-end;
+}
+.project-folder-failure {
+	color: var(--error);
+}
+/* Short windows: the card steps aside (the chip stays), as the starters do. */
+@container composer-home (max-height: 399.98px) {
+	.project-folder-card {
+		display: none;
+	}
+}

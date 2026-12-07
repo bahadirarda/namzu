@@ -1,5 +1,12 @@
 # @namzu/desktop
 
+## 0.8.74
+
+### Patch Changes
+
+- 976e68b: A project no longer needs a folder. New project, with no folder added, makes a project that works in its own files folder under the Namzu home, instead of a `New project` folder in Documents; its home shows a "No folder yet" chip and card, and "Give access to a folder" adds one (the same folder step as Project settings, Environment). A folder project opens as before with its folder. The project list is now a record written beside `projects.json` and `project-access.json`, which stay as they are, so an older Namzu opens the same folder projects; deleting `project-records.json` builds the record again from them. The Default projects folder setting no longer decides where new projects go.
+- 0729824: A project's "What do you want to work on?" note now reaches the model as a short "Project goal:" block in every request of a project conversation (it was labelled "Project brief" with a longer framing). Nothing to change in your setup; the note is still request-only context and is not stored in the conversation.
+
 ## 0.8.73
 
 ### Patch Changes

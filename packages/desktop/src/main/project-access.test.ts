@@ -121,3 +121,19 @@ describe('what a project may use without asking', () => {
 		expect(new ProjectAccess(file).view('p')).toEqual({ computer: true, folders: [] })
 	})
 })
+
+describe('a project with no folder of its own', () => {
+	it('says so in its view, and keeps listing the folders it was given', () => {
+		const root = mkdtempSync(join(tmpdir(), 'namzu-project-access-'))
+		const data = join(root, 'data')
+		mkdirSync(data, { recursive: true })
+		const access = new ProjectAccess(join(root, 'access.json'), {
+			env: { platform: 'linux', home: join(root, 'home'), env: {} },
+			folderless: (id) => id === 'p',
+		})
+		expect(access.view('p')).toEqual({ computer: true, folders: [], folderless: true })
+		expect(access.view('other').folderless).toBeUndefined()
+		access.add('p', data)
+		expect(access.view('p').folders.map((folder) => folder.path)).toEqual([data])
+	})
+})
