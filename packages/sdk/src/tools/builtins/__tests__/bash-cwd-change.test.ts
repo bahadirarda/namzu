@@ -93,6 +93,6 @@ describe('a change of the shell folder', () => {
 			recordDirectory(context.sessionId, file, context, () => {
 				throw new Error('observer broke')
 			}),
-		).resolves.toBeUndefined()
+		).resolves.toContain('Shell cwd is now')
 	})
 })

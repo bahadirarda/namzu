@@ -1,0 +1,84 @@
+/**
+ * Where a session's shell is right now, kept apart from the shell tool so the
+ * path helpers can read it without importing the tool.
+ *
+ * The shell tool carries its directory from one call to the next (see
+ * `builtins/bash-cwd.ts`). The file tools have to agree with it: a relative
+ * path means "here", and "here" is one folder for the shell and for `read`,
+ * `edit` and `write` alike. This module holds the one value both read.
+ */
+
+import { statSync } from 'node:fs'
+
+import { type CommandShell, hostCommandShell } from './command-shell.js'
+
+export interface Carried {
+	/** The working directory the session started with; the fallback. */
+	readonly base: string
+	cwd: string
+}
+
+/** Sessions remembered; the oldest is forgotten first. */
+export const MAX_SESSIONS = 256
+export const carried = new Map<string, Carried>()
+
+/**
+ * The last directory a shell command of the session ended in, even when it was
+ * outside the roots and the shell was put back. The wrong-tree note compares an
+ * edit's checkout with this one.
+ */
+const lastShell = new Map<string, string>()
+
+export function rememberLastShellDirectory(sessionId: string, directory: string): void {
+	lastShell.delete(sessionId)
+	lastShell.set(sessionId, directory)
+	if (lastShell.size > MAX_SESSIONS) {
+		const oldest = lastShell.keys().next().value
+		if (oldest !== undefined) lastShell.delete(oldest)
+	}
+}
+
+export function lastShellDirectory(sessionId: string | undefined): string | undefined {
+	return sessionId === undefined ? undefined : lastShell.get(sessionId)
+}
+
+export function clearCarried(): void {
+	carried.clear()
+	lastShell.clear()
+}
+
+/** Where this session's next foreground call starts. Synchronous: the spawn must not wait on it. */
+export function startingDirectory(sessionId: string, base: string): string {
+	const entry = carried.get(sessionId)
+	if (entry === undefined) return base
+	if (entry.base !== base) {
+		carried.delete(sessionId)
+		return base
+	}
+	try {
+		if (statSync(entry.cwd).isDirectory()) return entry.cwd
+	} catch {
+		// Removed or unreadable: start again from the base.
+	}
+	entry.cwd = base
+	return base
+}
+
+/**
+ * The cwd used by bash execution and host authorization. Hosts must resolve it
+ * for each call, not cache the session's initial directory. Sandboxed commands
+ * (including sandbox escapes) and Windows never use the carried POSIX cwd.
+ */
+export function effectiveBashWorkingDirectory(
+	sessionId: string | undefined,
+	workingDirectory: string,
+	options: {
+		sandboxed?: boolean
+		shell?: Pick<CommandShell, 'path' | 'windows'>
+	} = {},
+): string {
+	const shell = options.shell ?? hostCommandShell()
+	if (options.sandboxed || sessionId === undefined || shell.windows || shell.path === undefined)
+		return workingDirectory
+	return startingDirectory(sessionId, workingDirectory)
+}

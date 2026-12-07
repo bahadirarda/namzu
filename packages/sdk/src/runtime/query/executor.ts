@@ -1005,6 +1005,21 @@ export class ToolExecutor {
 		})
 	}
 
+	/**
+	 * The roots a file tool resolves a relative path against: the shell's carried
+	 * directory first, as the tool itself does, so the review judges the same
+	 * path the call will touch. Shell lines keep {@link rootsNow} and pass the
+	 * directory they run in explicitly.
+	 */
+	private fileRootsNow(): readonly string[] {
+		return toolRoots({
+			workingDirectory: this.config.workingDirectory,
+			additionalDirectories: this.additionalDirectoriesNow(),
+			sessionId: this.config.sessionId,
+			...(this.sandboxed ? { sandbox: true } : {}),
+		})
+	}
+
 	private additionalDirectoriesNow(): readonly string[] | undefined {
 		if (this.scratchpadReady === undefined) return this.config.additionalDirectories
 		return [...(this.config.additionalDirectories ?? []), this.scratchpadReady]
@@ -1535,7 +1550,7 @@ export class ToolExecutor {
 			const retained =
 				tool.name === 'read' && (await resolveRetainedOutput(this.outputDirectory(), value))
 			if (retained || this.isAllowedToolFile(tool, value)) return call
-			const outside = await pathOutsideRoots(this.rootsNow(), value)
+			const outside = await pathOutsideRoots(this.fileRootsNow(), value)
 			if (outside === undefined) return call
 			return {
 				kind: 'synthetic',
@@ -1663,7 +1678,7 @@ export class ToolExecutor {
 				const outside =
 					retained || this.isAllowedToolFile(tool, value)
 						? undefined
-						: await pathOutsideRoots(this.rootsNow(), value)
+						: await pathOutsideRoots(this.fileRootsNow(), value)
 				if (outside !== undefined) outsidePaths = [outside]
 			}
 		}
@@ -1728,7 +1743,7 @@ export class ToolExecutor {
 			const value = input[tool.pathArgument]
 			if (typeof value === 'string') {
 				const hit = await declaredWriteEscalation(
-					roots,
+					this.fileRootsNow(),
 					value,
 					this.config.outsideRootAccess === 'review' && !sandboxed,
 				)

@@ -1,0 +1,5 @@
+---
+'@namzu/sdk': major
+---
+
+A relative path in `read`, `edit`, `write`, `glob`, `grep` and the other file tools now resolves against the directory the shell is in, not against the session's working directory. Before, after a `cd` the shell and the file tools disagreed about "here", so an edit meant for the folder the model had moved into landed in the folder the session started in. What breaks: a host or model that ran `cd sub` and then relied on a relative file path still meaning the session start. What to do: use an absolute path, or `cd` back. The working directory stays a root, so absolute paths there still work; sandboxed calls and Windows shells are unchanged, and a session that never runs `cd` sees no difference. The `bash` result now ends with `Shell cwd is now <dir> (was <dir>)` when a command moves the shell inside the allowed folders, and its description says to prefer absolute paths to `cd`. `edit` and `write` add a note, never a refusal, when the file they changed is in a different checkout of the same repository than the folder the shell last ran in. `toolRoots` accepts an optional `sessionId` and `sandbox` to apply the same rule.

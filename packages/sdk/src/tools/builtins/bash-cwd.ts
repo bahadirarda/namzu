@@ -16,28 +16,34 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { realpathSync, statSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 
 import { forgetAllShellSessions } from '../../authorization/shell-session-state.js'
 import { tempFilePath } from '../../utils/temp.js'
-import { type CommandShell, hostCommandShell } from '../command-shell.js'
+import {
+	MAX_SESSIONS,
+	carried,
+	clearCarried,
+	effectiveBashWorkingDirectory,
+	rememberLastShellDirectory,
+	startingDirectory,
+} from '../carried-directory.js'
 import { pathOutsideRoots, toolRoots } from '../paths.js'
 import { readBoundedFile } from './bounded-file-read.js'
-
-interface Carried {
-	/** The working directory the session started with; the fallback. */
-	readonly base: string
-	cwd: string
-}
-
-/** Sessions remembered; the oldest is forgotten first. */
-const MAX_SESSIONS = 256
-const carried = new Map<string, Carried>()
 
 /** The notice appended to a result when the command left the allowed directories. */
 export function cwdResetNotice(base: string): string {
 	return `Shell cwd was reset to ${base}`
+}
+
+/**
+ * The notice appended to a result when the command moved the shell inside the
+ * allowed directories. Silent moves left the model holding two pictures of
+ * "here"; this names the new one and what follows from it.
+ */
+export function cwdMovedNotice(from: string, to: string): string {
+	return `Shell cwd is now ${to} (was ${from}). Relative paths in the shell and in the file tools resolve there until the next change.`
 }
 
 /** Single-quote `text` for a POSIX shell. */
@@ -58,45 +64,9 @@ export function newCwdFile(): string {
 	return tempFilePath(`cwd-${randomUUID()}`)
 }
 
-/** Where this session's next foreground call starts. Synchronous: the spawn must not wait on it. */
-export function startingDirectory(sessionId: string, base: string): string {
-	const entry = carried.get(sessionId)
-	if (entry === undefined) return base
-	if (entry.base !== base) {
-		carried.delete(sessionId)
-		return base
-	}
-	try {
-		if (statSync(entry.cwd).isDirectory()) return entry.cwd
-	} catch {
-		// Removed or unreadable: start again from the base.
-	}
-	entry.cwd = base
-	return base
-}
-
-/**
- * The cwd used by bash execution and host authorization. Hosts must resolve it
- * for each call, not cache the session's initial directory. Sandboxed commands
- * (including sandbox escapes) and Windows never use the carried POSIX cwd.
- */
-export function effectiveBashWorkingDirectory(
-	sessionId: string | undefined,
-	workingDirectory: string,
-	options: {
-		sandboxed?: boolean
-		shell?: Pick<CommandShell, 'path' | 'windows'>
-	} = {},
-): string {
-	const shell = options.shell ?? hostCommandShell()
-	if (options.sandboxed || sessionId === undefined || shell.windows || shell.path === undefined)
-		return workingDirectory
-	return startingDirectory(sessionId, workingDirectory)
-}
-
 /**
  * Reads what the finished command recorded and keeps it for the next call.
- * Returns the notice to append when the directory was outside the roots.
+ * Returns the notice to append when the directory was outside the roots (put back) or moved inside them.
  */
 export async function recordDirectory(
 	sessionId: string,
@@ -119,6 +89,7 @@ export async function recordDirectory(
 		await rm(file, { force: true })
 	}
 	if (reported === '') return undefined
+	rememberLastShellDirectory(sessionId, reported)
 	const base = context.workingDirectory
 	const outside = await pathOutsideRoots(toolRoots(context), reported)
 	const next = outside === undefined ? reported : base
@@ -130,14 +101,16 @@ export async function recordDirectory(
 			if (oldest !== undefined) carried.delete(oldest)
 		}
 	}
-	if (onChange !== undefined && !sameFolder(from, next)) {
+	const moved = !sameFolder(from, next)
+	if (onChange !== undefined && moved) {
 		try {
 			await onChange({ from, to: next })
 		} catch {
 			// A host's observer must not fail the command that already ran.
 		}
 	}
-	return outside === undefined ? undefined : cwdResetNotice(base)
+	if (outside !== undefined) return cwdResetNotice(base)
+	return moved ? cwdMovedNotice(from, next) : undefined
 }
 
 /** Whether two paths are one folder: the shell reports its physical path, a session may hold a link. */
@@ -150,9 +123,11 @@ function sameFolder(a: string, b: string): boolean {
 	}
 }
 
+export { effectiveBashWorkingDirectory, startingDirectory }
+
 /** For tests: forget every session. */
 export function forgetCarriedDirectories(): void {
-	carried.clear()
+	clearCarried()
 	forgetAllShellSessions()
 }
 

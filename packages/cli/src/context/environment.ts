@@ -442,7 +442,7 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 	}
 	if (!facts.gitOmitted && facts.isRepository && facts.linkedWorktree) {
 		lines.push(
-			'This is a linked git worktree: it has its own working files and HEAD, but shares repository history with other worktrees.',
+			'This is a linked git worktree: it has its own working files and HEAD, but shares repository history with other worktrees. Run every command and edit from this directory, not the main checkout. The stash is shared across worktrees: use a WIP commit or `git stash push -u -m <tag>`.',
 		)
 	}
 	const shell = toolOnOffer(facts.tools, 'bash')
@@ -517,7 +517,7 @@ export function composeEnvironmentPrompt(
 	const lines = stable ? [] : [FACTS_FRAMING, ...environmentFactLines(facts)]
 	if ((filesOffered || shellOffered) && facts.additionalDirectories?.length) {
 		lines.push(
-			`Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${facts.additionalDirectories.map((d) => `\`${d}\``).join(', ')}. Relative paths still resolve against the working directory.`,
+			`Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${facts.additionalDirectories.map((d) => `\`${d}\``).join(', ')}. Relative paths resolve against the shell's current directory, which is the working directory until a \`cd\` moves it.`,
 		)
 	}
 	if (facts.scratchpadDirectory && !facts.boundary?.sandbox && (shellOffered || fileWriter)) {

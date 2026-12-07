@@ -101,6 +101,11 @@ describe('observed execution environment', () => {
 		const facts = await readEnvironmentFacts('/work/topic', now, source)
 		expect(facts.linkedWorktree).toBe(true)
 		expect(environmentFactLines(facts).join('\n')).toContain('This is a linked git worktree')
+		// The model is told to stay in this tree, and that the stash is shared.
+		expect(environmentFactLines(facts).join('\n')).toContain(
+			'Run every command and edit from this directory, not the main checkout.',
+		)
+		expect(environmentFactLines(facts).join('\n')).toContain('The stash is shared across worktrees')
 		expect(composeEnvironmentPrompt(facts, { stable: true })).not.toContain('linked git worktree')
 		expect(source.git).toHaveBeenCalledTimes(4)
 		const notices = environmentReminders({ messages: [], facts })

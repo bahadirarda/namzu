@@ -2,6 +2,8 @@ import { lstat, realpath } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
+import { effectiveBashWorkingDirectory } from './carried-directory.js'
+
 export function isHomeRelativePath(path: string | undefined): boolean {
 	return path === '~' || path?.startsWith('~/') === true
 }
@@ -65,7 +67,8 @@ export const OUTSIDE_ROOTS_GUIDANCE = (reach: string): string =>
 export const GUARD_TEMP_DIR_ENV = 'NAMZU_GUARD_TEMP_DIR'
 
 /**
- * The directories a tool may reach: the working directory first, then any
+ * The directories a tool may reach: the shell's current directory first when
+ * it has moved from the working directory (a `cd` the session carried), then the working directory, then any
  * the host added for the session (`/add-dir`), then any path a review
  * approved for THIS call (`ToolContext.approvedPaths`), then the operating
  * system's temporary directory unless {@link GUARD_TEMP_DIR_ENV} is `1`.
@@ -82,8 +85,18 @@ export function toolRoots(context: {
 	readonly workingDirectory: string
 	readonly additionalDirectories?: readonly string[]
 	readonly approvedPaths?: readonly string[]
+	/** With a session, relative paths resolve against the shell's carried directory. */
+	readonly sessionId?: string | undefined
+	readonly sandbox?: unknown
 }): readonly string[] {
+	// One "here": the shell carries its directory between calls, and a relative
+	// path in a file tool means that same directory, not the session's start.
+	// The start stays a root, so absolute paths there are still accepted.
+	const here = effectiveBashWorkingDirectory(context.sessionId, context.workingDirectory, {
+		sandboxed: context.sandbox !== undefined,
+	})
 	return [
+		...(here === context.workingDirectory ? [] : [here]),
 		context.workingDirectory,
 		...(context.additionalDirectories ?? []),
 		...(context.approvedPaths ?? []),
