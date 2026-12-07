@@ -785,6 +785,38 @@ describe('a piped check whose output shows the runner summary', () => {
 		expect(outcome?.verdict).toBe(expected === 'passed' ? 'checked' : 'failing')
 	})
 
+	it.each([
+		'./node_modules/.bin/vitest run src/checksum 2>&1 | tail -30',
+		'cd repo && ./node_modules/.bin/vitest run | tail',
+		'pnpm exec vitest run | tail',
+		'node_modules/.bin/vitest run | tail',
+	])('records %s as a check read from its own summary', async (command) => {
+		const passed = await turn(new OutcomeLedger(), [
+			[edit('a.ts')],
+			[bash(command, { stdout: window(vitestPass) })],
+		])
+		expect(passed?.checks[0]?.result).toBe('passed')
+		const failed = await turn(new OutcomeLedger(), [
+			[edit('a.ts')],
+			[bash(command, { stdout: window(vitestFail) })],
+		])
+		expect(failed?.checks[0]?.result).toBe('failed')
+	})
+
+	it('records a piped tsc run as masked when clean and failed when it prints errors', async () => {
+		const command = './node_modules/.bin/tsc -p tsconfig.json 2>&1 | tail -5'
+		const clean = await turn(new OutcomeLedger(), [
+			[edit('a.ts')],
+			[bash(command, { stdout: window('') })],
+		])
+		expect(clean?.checks[0]?.result).toBe('masked')
+		const broken = await turn(new OutcomeLedger(), [
+			[edit('a.ts')],
+			[bash(command, { stdout: window("src/a.ts(1,1): error TS2304: Cannot find name 'x'.") })],
+		])
+		expect(broken?.checks[0]?.result).toBe('failed')
+	})
+
 	it('stays masked when the output holds no summary to read', async () => {
 		const outcome = await turn(new OutcomeLedger(), [
 			[edit('a.ts')],

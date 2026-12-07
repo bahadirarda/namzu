@@ -21,6 +21,8 @@ const changed = ['src/a.ts', '.git/hooks/pre-commit']
 const needsAPerson = changed.filter((path) => isProtectedPath(path))
 ```
 
+**One working folder of the Namzu home is not asked about, for the file tools only.** A workflow script the model writes with the `edit`, `write` or `notebook_edit` tool under the current session's own `workflows/` folder (`<home>/projects/<slug>/<session>/workflows/...`, where `<home>` is the Namzu home itself, compared as a resolved path) is working material, not a setting, so the write follows the session's permission mode like any file in a working root. The executor passes the current session id to the check for those three tools only; a call with no session id gets no exemption. The project folder must be a project slug (letters, digits and hyphens) and the session folder a session id equal to the current one: another session's `workflows/` folder asks as before, and so does a shell line (`>`, `>>`, `tee`, `cp`, `mv`) that writes there. This is a call-time rule of the kernel's path escalation, not a change of `isProtectedPath`. The slug and session folders and everything below `workflows` must hold no protected name (a `SKILL.md`, a `.git`, a `.namzu` there still ask), a look-alike folder outside the home is not excused, a file with a second name (a hard link) is refused, and a link that leads out of the folder into a protected path is judged by where it leads. Settings, skills, hooks, credential stores, shell startup files and git hooks and config are always the person's question.
+
 ## What is exported
 
 | Export | What it is |

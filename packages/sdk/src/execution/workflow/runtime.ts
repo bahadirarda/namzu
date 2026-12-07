@@ -853,6 +853,8 @@ export class WorkflowRuntime {
 				// reader takes "no findings" for "all clear". Every agent failing is a
 				// failed run, and says so.
 				status = 'failed'
+				// The script finished and returned something; it stays on the record next to the error.
+				result = outcome.result
 				const reasons = [...new Set(ran.map((a) => a.error).filter((e) => e !== undefined))]
 				error =
 					`Every agent in this run failed (${ran.length} of ${ran.length}), so its result is not a finding of "nothing found". ${reasons.slice(0, 3).join(' ')}`.trim()
@@ -895,7 +897,7 @@ export class WorkflowRuntime {
 			type: 'workflow_finished',
 			runId,
 			status,
-			...(status === 'completed' && result !== undefined ? { result } : {}),
+			...(result !== undefined ? { result } : {}),
 			...(error !== undefined ? { error } : {}),
 			usage,
 			at,
@@ -904,7 +906,7 @@ export class WorkflowRuntime {
 			type: 'run_finished',
 			at,
 			status,
-			...(status === 'completed' && result !== undefined ? { result } : {}),
+			...(result !== undefined ? { result } : {}),
 			...(error !== undefined ? { error } : {}),
 			usage,
 		})
@@ -919,7 +921,7 @@ export class WorkflowRuntime {
 		return {
 			runId,
 			status,
-			...(status === 'completed' && result !== undefined ? { result } : {}),
+			...(result !== undefined ? { result } : {}),
 			...(error !== undefined ? { error } : {}),
 			usage,
 			phases: summarizeWorkflowPhases(meta.phases, phases.all(), views),

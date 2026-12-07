@@ -28,8 +28,9 @@ export const WRITING_TOOLS: ReadonlySet<string> = new Set([
  */
 const RUNNER =
 	/\b(?:npm|pnpm|yarn|bun|npx|make|cargo|go|dotnet|gradle|gradlew|mvn|deno|just|task|uv|poetry|tox|nox|rake|bundle)\b[^|;&\n]*\b(?:test|tests|lint|check|typecheck|type-check|verify|build|vet|clippy|fmt)\b/i
+// A checker may be named by its path: `./node_modules/.bin/vitest`, `/usr/bin/tsc`.
 const DIRECT =
-	/(?:^|[\s;&|(])(?:vitest|jest|pytest|mocha|tsc|eslint|biome|prettier|ruff|mypy|pyright|flake8|golangci-lint|rubocop|phpunit|node\s+--test)(?=$|[\s;&|)])/i
+	/(?:^|[\s;&|(])(?:[^\s;&|()]*\/(?:\.bin|bin)\/)?(?:vitest|jest|pytest|mocha|tsc|eslint|biome|prettier|ruff|mypy|pyright|flake8|golangci-lint|rubocop|phpunit|node\s+--test)(?=$|[\s;&|)])/i
 
 /** Whether a shell command is one that checks work. */
 export function isVerificationCommand(command: string): boolean {

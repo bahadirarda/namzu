@@ -78,6 +78,8 @@ describe('a run whose agents all failed', () => {
 		expect(result.status).toBe('failed')
 		expect(result.error).toContain('Every agent in this run failed (2 of 2)')
 		expect(result.error).toContain('not valid JSON')
+		// The script's own return value stays on the record beside the error.
+		expect(result.result).toEqual({ confirmed: [] })
 	})
 
 	it('stays completed when one agent of two answered', async () => {
