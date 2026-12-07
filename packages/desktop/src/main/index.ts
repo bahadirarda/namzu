@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -16,6 +16,7 @@ import {
 	WebContentsView,
 	app,
 	clipboard,
+	crashReporter,
 	dialog,
 	globalShortcut,
 	ipcMain,
@@ -276,6 +277,7 @@ import {
 import { type StorageLayout, clearStorage, measureStorage } from './storage-usage.js'
 import { installStreamRendererPolicy, withStreamRendererPort } from './stream-renderer-policy.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
+import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import { SystemNotices } from './system-notices.js'
 import { SHOW_TABS_MENU_ID, commandMenuKeys, showTabsMenuItem, tabMenuItems } from './tab-menu.js'
 import { TerminalHostClient } from './terminal-client.js'
@@ -448,6 +450,25 @@ Object.assign(
 	}),
 )
 const diagnostics = new DesktopDiagnostics(app.getPath('userData'))
+// Native crash dumps stay on this computer, in the app's data folder; nothing is uploaded. What
+// the last run left is looked at first, then pruned by age and size, then the reporter starts.
+const crashDirectory = join(app.getPath('userData'), CRASH_FOLDER)
+const crashNotices = new CrashNotices(crashDirectory)
+try {
+	mkdirSync(crashDirectory, { recursive: true })
+	crashNotices.scan()
+	pruneCrashDumps(crashDirectory, CRASH_LIMITS)
+	app.setPath('crashDumps', crashDirectory)
+	crashReporter.start({
+		productName: 'Namzu',
+		submitURL: '',
+		uploadToServer: false,
+		compress: true,
+		extra: { version: app.getVersion() },
+	})
+} catch (error) {
+	diagnostics.record('ipc_failed', { operation: 'crashCapture', error })
+}
 // A main process that could not run a timer for a quarter of a second froze the window: say so in the log.
 watchEventLoop(diagnostics)
 // An instance on its own user-data folder is a test copy: its window title and tray tooltip say so.
@@ -1943,12 +1964,14 @@ const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
 	diagnostics: diagnostics.directory,
+	crashes: crashDirectory,
 	speech: join(app.getPath('userData'), 'local-speech'),
 })
 const FOLDER_LABELS: Record<DataFolderKind, string> = {
 	app: 'Desktop app data',
 	namzu: 'Namzu home (conversations and trusted folders)',
 	diagnostics: 'Diagnostic logs',
+	crashes: 'Crash reports',
 	speech: 'Downloaded voice',
 }
 function desktopInfo(): DesktopInfo {
@@ -2287,6 +2310,7 @@ function register(): void {
 				collapsedSections: operator.sidebarCollapsed(),
 				sidebarFilter: operator.sidebarFilter(),
 				notice,
+				...(crashNotices.current() ? { crashNotice: crashNotices.current() } : {}),
 			} satisfies DesktopBoot
 		} catch (error) {
 			diagnostics.record('ipc_failed', { operation: 'boot', error })
@@ -2951,6 +2975,7 @@ function register(): void {
 	handle('acknowledgeNotice', (id: unknown) => {
 		const damagedAcknowledged = damagedNotices.acknowledge(id)
 		if (id === 'safe-start' || damagedAcknowledged) safeStartNoticePending = false
+		crashNotices.acknowledge(id)
 	})
 	handle('setSidebarSnapshot', (value: unknown) => {
 		if (!sidebarSnapshot.set(value)) throw new Error('Invalid sidebar snapshot.')

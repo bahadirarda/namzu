@@ -2186,6 +2186,24 @@ once, and told again to a window reloaded before the person dismissed it; the gr
 is saved and applied on the next start. Screenshots are in
 [`research/desktop-recovery-20261108/`](../../research/desktop-recovery-20261108/).
 
+### Crash reports
+
+A native crash (the app's own process, not a window the page lost) leaves a dump. Desktop starts
+Electron's `crashReporter` with `uploadToServer: false`, so nothing is ever sent anywhere, and
+points `crashDumps` at `<app data>/crashes` (`src/main/crash-capture.ts`). At every start, before
+the reporter runs again, dumps older than 30 days are removed, then the oldest until the rest fit
+in 100 MB; only `.dmp` files are touched.
+
+When the last run left a dump the person has not been told about, the window shows one notice:
+"Namzu closed unexpectedly last time. A crash report was saved on this computer. Nothing was sent
+anywhere." with an **Open crash folder** button. It rides in `DesktopBoot.crashNotice`, stays until
+dismissed, and dismissing calls `acknowledgeNotice(id)`, which writes the newest dump's time to
+`crashes/crash-seen.json` so the same crash is not announced again. The folder is also listed as
+**Crash reports** under Settings ▸ About ▸ Data folders, with Open and Copy path.
+
+Proved in `src/main/crash-capture.test.ts`, `src/renderer/startup-notice.test.ts` and
+`e2e/recovery.test.mjs` (a left dump is told once, with the button, and not after a restart).
+
 ## Trust again when automatic settings change
 
 Trusting a folder in Desktop records a fingerprint of what the folder can run on its own:

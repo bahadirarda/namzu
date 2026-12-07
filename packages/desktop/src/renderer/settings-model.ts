@@ -398,6 +398,10 @@ export const DATA_FOLDER_NOTES: Record<DataFolderKind, { safe: boolean; text: st
 		text: 'Your conversations, Pals, scheduled tasks and trust.json (the folders you trusted). Keep this folder.',
 	},
 	diagnostics: { safe: true, text: 'Logs for support. Safe to delete.' },
+	crashes: {
+		safe: true,
+		text: 'Reports saved on this computer if Namzu closes unexpectedly. Nothing is sent anywhere. Safe to delete.',
+	},
 	speech: {
 		safe: true,
 		text: 'The downloaded voice. Safe to delete; it downloads again when needed.',

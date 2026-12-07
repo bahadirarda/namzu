@@ -1478,7 +1478,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Data folders',
 		description:
-			'Logs and the downloaded voice are safe to delete. The Namzu home folder holds your work, so keep it.',
+			'Logs, crash reports and the downloaded voice are safe to delete. The Namzu home folder holds your work, so keep it.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1487,6 +1487,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'finder',
 			'logs',
 			'diagnostics',
+			'crash',
+			'crash reports',
 			'storage',
 			'open',
 		],
