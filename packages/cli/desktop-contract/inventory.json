@@ -66,6 +66,7 @@
     ],
     "sideChat": ["namzu/side-chat/ask", "namzu/side-chat/cancel"],
     "projectFolders": ["namzu/project/folders"],
+    "projectContext": ["namzu/project/context"],
     "conversationActions": [
       "namzu/conversations/rename",
       "namzu/conversations/fork",

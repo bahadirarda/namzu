@@ -76,11 +76,12 @@ test("project settings: usage, computer, folders, pause and restart", { timeout:
 		// Environment: the computer switch asks before it turns off and is kept; a folder added through the dialog is listed.
 		await open("environment");
 		await expect(dialog.locator("[data-project-environment]")).toBeVisible({ timeout: T });
-		await dialog.getByLabel("Your computer").selectOption("off");
+		await dialog.getByRole("combobox", { name: "Your computer" }).click();
+		await page.getByRole("option", { name: "Off", exact: true }).click();
 		const ask = page.getByRole("dialog", { name: "Turn off access to your computer?" });
 		await expect(ask).toBeVisible();
 		await ask.getByRole("button", { name: "Turn off" }).click();
-		await expect(dialog.getByLabel("Your computer")).toHaveValue("off");
+		await expect(dialog.getByRole("combobox", { name: "Your computer" })).toHaveText("Off");
 		assert.equal((await page.evaluate((projectId) => window.namzu.projectAccess(projectId), id)).computer, false);
 		await dialog.getByRole("button", { name: "Add folder" }).click();
 		await expect(dialog.locator(".project-folders li")).toHaveCount(1, { timeout: T });

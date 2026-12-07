@@ -171,6 +171,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectFolders(): boolean {
 		return this.projectFolders
 	}
+	private projectContext = false
+	/** The engine takes a project's brief and helper agents choice (`namzu/project/context`). */
+	supportsProjectContext(): boolean {
+		return this.projectContext
+	}
 	private projectGit = false
 	supportsProjectGit(): boolean {
 		return this.projectGit
@@ -565,6 +570,7 @@ export class RuntimeClient extends EventEmitter {
 		this.customEndpoints = offers('customEndpoints')
 		this.providerSignIn = offers('providerSignIn')
 		this.projectFolders = offers('projectFolders')
+		this.projectContext = offers('projectContext')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')
 		this.projectCommit = offers('projectCommit')

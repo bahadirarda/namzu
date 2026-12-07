@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react'
 import type { ProjectAccessView } from '../shared/project-usage-protocol.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
+import { ProjectGroup, ProjectSelect } from './project-settings-group.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
-import { Row } from './settings-row.js'
 import { Button } from './ui/button.js'
 import './project-settings-environment.css'
 
@@ -65,29 +65,29 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 					{error}
 				</p>
 			)}
-			<h3 className="settings-section-title">Your computer</h3>
-			<Row
-				id="project-computer"
-				label="Your computer"
+			<ProjectGroup
+				id="pe-computer"
+				title="Your computer"
 				description="Lets Namzu use your apps, screen and browser windows in this project."
-			>
-				<select
-					className="project-settings-select"
-					aria-label="Your computer"
-					value={view.computer ? 'on' : 'off'}
-					disabled={busy}
-					onChange={(event) => {
-						if (event.target.value === 'off') setAsking(true)
-						else void run(() => api?.setProjectComputer?.(projectId, true), 'turn this on')
-					}}
-				>
-					<option value="on">On</option>
-					<option value="off">Off</option>
-				</select>
-			</Row>
-			<Row
-				id="project-folders"
-				label="Folders Namzu can use without asking"
+				action={
+					<ProjectSelect
+						label="Your computer"
+						value={view.computer ? 'on' : 'off'}
+						disabled={busy}
+						options={[
+							{ value: 'on', label: 'On' },
+							{ value: 'off', label: 'Off' },
+						]}
+						onChange={(next) => {
+							if (next === 'off') setAsking(true)
+							else void run(() => api?.setProjectComputer?.(projectId, true), 'turn this on')
+						}}
+					/>
+				}
+			/>
+			<ProjectGroup
+				id="pe-folders"
+				title="Folders Namzu can use without asking"
 				description="Namzu reads and edits these folders in this project without asking each time. This project’s own folder is always included."
 				action={
 					<Button
@@ -100,41 +100,42 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 						Add folder
 					</Button>
 				}
-			/>
-			{view.folders.length === 0 ? (
-				<p className="settings-note" data-project-folders-empty>
-					No other folders yet.
-				</p>
-			) : (
-				<ul className="project-folders" aria-label="Folders Namzu can use without asking">
-					{view.folders.map((folder) => (
-						<li key={folder.path} data-missing={folder.missing || undefined}>
-							<span className="project-folder-path" title={folder.path}>
-								{middleEllipsis(tildePath(folder.path), 56)}
-							</span>
-							{folder.missing && <span className="project-folder-note">Not found</span>}
-							<Button
-								type="button"
-								variant="ghost-muted"
-								size="icon-xs"
-								aria-label={`Remove ${folder.path}`}
-								disabled={busy}
-								onClick={() =>
-									void run(() => api?.removeProjectFolder?.(projectId, folder.path), 'remove it')
-								}
-							>
-								<X aria-hidden="true" />
-							</Button>
-						</li>
-					))}
-				</ul>
-			)}
-			{view.restartNeeded && (
-				<p className="settings-note" data-project-restart-needed>
-					New conversations use this list now. Conversations already open keep their folders until
-					this project’s engine restarts (Advanced).
-				</p>
-			)}
+			>
+				{view.folders.length === 0 ? (
+					<p className="settings-note" data-project-folders-empty>
+						No other folders yet.
+					</p>
+				) : (
+					<ul className="project-folders" aria-label="Folders Namzu can use without asking">
+						{view.folders.map((folder) => (
+							<li key={folder.path} data-missing={folder.missing || undefined}>
+								<span className="project-folder-path" title={folder.path}>
+									{middleEllipsis(tildePath(folder.path), 56)}
+								</span>
+								{folder.missing && <span className="project-folder-note">Not found</span>}
+								<Button
+									type="button"
+									variant="ghost-muted"
+									size="icon-xs"
+									aria-label={`Remove ${folder.path}`}
+									disabled={busy}
+									onClick={() =>
+										void run(() => api?.removeProjectFolder?.(projectId, folder.path), 'remove it')
+									}
+								>
+									<X aria-hidden="true" />
+								</Button>
+							</li>
+						))}
+					</ul>
+				)}
+				{view.restartNeeded && (
+					<p className="settings-note" data-project-restart-needed>
+						New conversations use this list now. Conversations already open keep their folders until
+						this project’s engine restarts (Advanced).
+					</p>
+				)}
+			</ProjectGroup>
 			{asking && (
 				<SettingsConfirmDialog
 					copy={COMPUTER_OFF_COPY}

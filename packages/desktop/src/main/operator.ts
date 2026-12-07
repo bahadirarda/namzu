@@ -904,6 +904,15 @@ export class Operator {
 			projectFolders?: ProjectFolderMover
 			/** The folders a project carries besides its own; the engine is told them for new conversations. */
 			extraFolders?: (path: string) => string[]
+			/**
+			 * What the project's settings say about its conversations: the brief the model reads and
+			 * the model and effort of the agents a conversation starts. The engine is told them
+			 * whenever a project connects, changes them, or starts a conversation.
+			 */
+			projectContext?: (projectId: string) => {
+				brief?: string
+				helper?: { model: string; effort?: string }
+			}
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
 			openConversationTabs?: () => ReadonlySet<string>
@@ -3771,8 +3780,10 @@ export class Operator {
 					view.settingsChanged = changed
 				}
 			}
-			if (view.trusted && !status.pal)
+			if (view.trusted && !status.pal) {
 				await this.sendProjectFolders(client, cwd).catch(() => undefined)
+				await this.sendProjectContext(client, view.id).catch(() => undefined)
+			}
 			if (status.pal) {
 				view.palId = status.pal.id
 				view.name = status.pal.name
@@ -3899,6 +3910,34 @@ export class Operator {
 		}
 	}
 	private readonly foldersSent = new Set<string>()
+	private readonly contextSent = new Set<string>()
+	/**
+	 * Tells the engine the project's brief and helper agents choice. An engine that does not know
+	 * the call keeps working without them; a refusal is recorded, never shown.
+	 */
+	private async sendProjectContext(client: RuntimeClient, projectId: string): Promise<void> {
+		const read = this.options.projectContext
+		if (!read || !client.supportsProjectContext()) return
+		const { brief, helper } = read(projectId)
+		if (!brief && !helper && !this.contextSent.has(projectId)) return
+		try {
+			await client.request('namzu/project/context', {
+				...(brief ? { brief } : {}),
+				...(helper ? { helper } : {}),
+			})
+			if (brief || helper) this.contextSent.add(projectId)
+			else this.contextSent.delete(projectId)
+		} catch (error) {
+			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/context', error })
+		}
+	}
+	/** Hands the engine the project's current brief and helper choice: the next conversation reads them. */
+	async applyProjectContext(projectId: unknown): Promise<void> {
+		if (typeof projectId !== 'string') return
+		const project = this.projects.get(projectId)
+		if (!project || !project.view.trusted || project.view.palId) return
+		await this.sendProjectContext(project.client, projectId)
+	}
 	/** Hands the engine the project's current folders: conversations opened from now on reach them. */
 	async applyProjectFolders(projectId: unknown): Promise<void> {
 		const project = this.project(projectId)
@@ -6102,6 +6141,8 @@ export class Operator {
 		if (palId)
 			this.startingPalConversations.set(palId, (this.startingPalConversations.get(palId) ?? 0) + 1)
 		try {
+			// A conversation opened now reads the project's brief and helper choice as they are now.
+			if (!palId) await this.sendProjectContext(project.client, projectId)
 			const result = (await project.client.request('session/new', {
 				cwd: project.view.path,
 			})) as {

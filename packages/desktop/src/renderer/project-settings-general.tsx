@@ -4,6 +4,7 @@ import type { ProviderView } from '../shared/protocol.js'
 import { effortLabel } from './model-choice.js'
 import { ModelPicker } from './model-picker.js'
 import { ProjectIconPicker } from './project-icon-picker.js'
+import { ProjectGroup, ProjectSelect } from './project-settings-group.js'
 import {
 	counterText,
 	cutToLimit,
@@ -11,23 +12,38 @@ import {
 	parseProjectModel,
 } from './project-settings-model.js'
 import type { ProjectSectionProps } from './project-settings-sections.js'
-import { SelectControl } from './settings-row.js'
 import { Button } from './ui/button.js'
 import { useProjectSettings } from './use-project-settings.js'
 
 const EFFORTS = ['low', 'medium', 'high'] as const
 
-/** A model menu for one project: the catalogue the project's engine reads, a pick saves at once. */
+/** The model a conversation starts on when the project chose nothing: what Namzu found and picked. */
+export function effectiveModelName(catalogue: ProviderView): string | undefined {
+	const selected = catalogue.selected
+	if (!selected) return undefined
+	return selected.model ?? catalogue.available.find((item) => item.id === selected.id)?.defaultModel
+}
+
+/**
+ * A model menu for one project: the catalogue the project's engine reads, a pick saves at once.
+ * Its first entry is "Default", which clears the choice; with nothing chosen the button names the
+ * model that is in effect, so it never reads "Choose a model" over a working default.
+ */
 function ProjectModelMenu({
 	projectId,
 	value,
-	label,
+	inheritedName,
+	defaultNote,
 	onPick,
+	onClear,
 }: {
 	projectId: string
 	value?: string
-	label: string
+	/** What is in effect while nothing is chosen here; absent: the app-wide default. */
+	inheritedName?: string
+	defaultNote: string
 	onPick(value: string): void
+	onClear(): void
 }) {
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 	const [catalogue, setCatalogue] = useState<ProviderView>()
@@ -50,11 +66,13 @@ function ProjectModelMenu({
 	if (!catalogue) return <span className="settings-help">Loading models…</span>
 	if (catalogue.available.length === 0)
 		return <span className="settings-help">Connect a provider to choose a model.</span>
+	const inherited = inheritedName ?? effectiveModelName(catalogue)
 	return (
 		<ModelPicker
 			projectId={projectId}
 			providers={catalogue}
-			triggerText={saved ? saved.model : label}
+			triggerText={saved ? saved.model : inherited ? `Default (${inherited})` : 'Default'}
+			auto={{ active: !saved, onSelect: onClear, label: 'Default', note: defaultNote }}
 			choice={saved ?? { provider: catalogue.selected?.id ?? catalogue.available[0].id, model: '' }}
 			disabled={false}
 			onChange={(choice, source) => {
@@ -112,8 +130,7 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 	const archived = settings.archived === true
 	return (
 		<>
-			<section className="project-settings-group" aria-labelledby="ps-name">
-				<h3 id="ps-name">Name and icon</h3>
+			<ProjectGroup id="ps-name" title="Name and icon">
 				<div className="project-settings-name-row">
 					<ProjectIconPicker
 						icon={settings.icon}
@@ -131,9 +148,12 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 						}}
 					/>
 				</div>
-			</section>
-			<section className="project-settings-group" aria-labelledby="ps-brief">
-				<h3 id="ps-brief">What do you want to work on?</h3>
+			</ProjectGroup>
+			<ProjectGroup
+				id="ps-brief"
+				title="What do you want to work on?"
+				description="Every new conversation in this project reads this as background."
+			>
 				<textarea
 					className="settings-config-input project-settings-field"
 					aria-labelledby="ps-brief"
@@ -145,71 +165,66 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 				<span className="project-settings-count">
 					{counterText(shownBrief.length, PROJECT_BRIEF_LIMIT)}
 				</span>
-			</section>
-			<section className="project-settings-group" aria-labelledby="ps-models">
-				<h3 id="ps-models">Models</h3>
-				<p>
-					New conversations in this project start on these. A conversation can still change its own.
-				</p>
+			</ProjectGroup>
+			<ProjectGroup
+				id="ps-models"
+				title="Models"
+				description="New conversations in this project start on the main model. Helper agents is what agents a conversation starts (helpers, teammates, a workflow’s agents) run on when nothing else names one."
+			>
 				<div className="project-settings-line">
 					<span>Main model</span>
-					<div className="project-settings-line">
-						{settings.models?.main && (
-							<Button
-								size="sm"
-								variant="outline"
-								onClick={() => void setModels({ ...settings.models, main: undefined })}
-							>
-								Use the usual
-							</Button>
-						)}
-						<ProjectModelMenu
-							projectId={projectId}
-							label="Choose a model"
-							value={settings.models?.main}
-							onPick={(main) => void setModels({ ...settings.models, main })}
-						/>
-					</div>
+					<ProjectModelMenu
+						projectId={projectId}
+						value={settings.models?.main}
+						defaultNote="The model Namzu starts on"
+						onPick={(main) => void setModels({ ...settings.models, main })}
+						onClear={() => void setModels({ ...settings.models, main: undefined })}
+					/>
 				</div>
 				<div className="project-settings-line">
 					<span>Helper agents</span>
 					<div className="project-settings-line">
 						<ProjectModelMenu
 							projectId={projectId}
-							label="Choose a model"
 							value={helper?.model}
+							inheritedName={parseProjectModel(settings.models?.main)?.model ?? undefined}
+							defaultNote="The conversation’s own model"
 							onPick={(model) =>
 								void setModels({ ...settings.models, helper: { ...helper, model } })
 							}
+							onClear={() => void setModels({ ...settings.models, helper: undefined })}
 						/>
-						<SelectControl
+						<ProjectSelect
 							label="Helper agents effort"
-							value={helper?.effort ?? ''}
+							value={helper?.effort ?? 'default'}
 							disabled={!helper}
+							options={[
+								{ value: 'default', label: 'Default effort' },
+								...EFFORTS.map((level) => ({ value: level, label: effortLabel(level) })),
+							]}
 							onChange={(effort) =>
 								helper &&
 								void setModels({
 									...settings.models,
-									helper: { model: helper.model, ...(effort ? { effort } : {}) },
+									helper: {
+										model: helper.model,
+										...(effort !== 'default' ? { effort } : {}),
+									},
 								})
 							}
-						>
-							<option value="">Default effort</option>
-							{EFFORTS.map((level) => (
-								<option key={level} value={level}>
-									{effortLabel(level)}
-								</option>
-							))}
-						</SelectControl>
+						/>
 					</div>
 				</div>
-			</section>
-			<section className="project-settings-group" aria-labelledby="ps-archive">
-				<div className="project-settings-line">
-					<div>
-						<h3 id="ps-archive">Archive project</h3>
-						<p>Hides the project from the sidebar. Its conversations and files stay.</p>
-					</div>
+			</ProjectGroup>
+			<ProjectGroup
+				id="ps-archive"
+				title={archived ? 'Unarchive project' : 'Archive project'}
+				description={
+					archived
+						? 'This project is archived and hidden from the sidebar. Unarchive it to bring it back.'
+						: 'Hides the project from the sidebar. Its conversations and files stay.'
+				}
+				action={
 					<Button
 						variant="outline"
 						onClick={async () => {
@@ -220,8 +235,8 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 					>
 						{archived ? 'Unarchive' : 'Archive'}
 					</Button>
-				</div>
-			</section>
+				}
+			/>
 			{(problem ?? controls.error) && (
 				<p role="alert" className="settings-error">
 					{problem ?? controls.error}
