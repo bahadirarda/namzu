@@ -17,7 +17,7 @@ afterEach(async () => {
 	for (const dir of folders.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-/** A main checkout with a linked worktree nested inside it, the way `.claude/worktrees` lays it out. */
+/** A main checkout with a linked worktree nested inside it, in a hidden folder under the checkout. */
 async function nested() {
 	const top = await realpath(await mkdtemp(join(tmpdir(), 'namzu-nested-')))
 	folders.push(top)
