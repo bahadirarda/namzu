@@ -1,5 +1,12 @@
 # @namzu/desktop
 
+## 0.8.56
+
+### Patch Changes
+
+- c9f6b8c: Tooltips, menus, popovers, hover cards and selects no longer open under the window's minimize, maximize and close buttons: near the top of the window they open below their trigger instead of being cut off.
+- 0c084bf: Notice toasts now come up centred on the conversation pane (or on the page's own area on Scheduled, Plugins and Settings) instead of at the bottom left, and a wrapped line lines up with the first line's text.
+
 ## 0.8.55
 
 ### Patch Changes
