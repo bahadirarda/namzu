@@ -1305,7 +1305,12 @@ export class Operator {
 				cwd,
 				{
 					...this.command,
-					extraEnv: { ...this.command.extraEnv, NAMZU_DESKTOP_SCHEDULER: '1' },
+					extraEnv: {
+						...this.command.extraEnv,
+						NAMZU_DESKTOP_SCHEDULER: '1',
+						// The app tells the person about each run itself, with an Open action.
+						NAMZU_DESKTOP_NOTICES: '1',
+					},
 				},
 				this.diagnostics,
 			)
@@ -3195,8 +3200,10 @@ export class Operator {
 			event.kind !== 'project-files-changed' &&
 			event.kind !== 'settings' &&
 			event.kind !== 'open-settings' &&
+			event.kind !== 'open-shortcuts' &&
 			event.kind !== 'tab-command' &&
 			event.kind !== 'show-conversation' &&
+			event.kind !== 'scheduled-run-notice' &&
 			event.kind !== 'pending-entry' &&
 			event.kind !== 'folder-chosen' &&
 			event.kind !== 'model-catalogue-updated' &&
@@ -6824,6 +6831,21 @@ export class Operator {
 		if (this.closing || saved === undefined) return
 		const change = homeChange(process.env.NAMZU_HOME, saved)
 		if (change) this.emit({ kind: 'home-notice', text: homeChangeText(change) })
+	}
+
+	/**
+	 * The computer woke or was unlocked: a project whose engine connection was lost while it slept
+	 * is reconnected once, and every window reads its sign-ins again. Nothing is shown as an error.
+	 */
+	async recheckAfterWake(): Promise<void> {
+		if (this.closing) return
+		const lost = [...this.projects.values()].filter(
+			(project) => project.view.status === 'error' && !project.view.missing,
+		)
+		await Promise.all(
+			lost.map((project) => this.reconnectAfterLoss(project.view.id).catch(() => undefined)),
+		)
+		if (!this.closing) this.emit({ kind: 'providers-changed' })
 	}
 
 	private async reconnectAfterLoss(projectId: string): Promise<void> {

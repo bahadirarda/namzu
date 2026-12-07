@@ -36,6 +36,9 @@ export function startDesktopScheduler(config: CommandContext['config']): () => P
 			electron: process.env.ELECTRON_RUN_AS_NODE === '1',
 		}),
 		notify: async (notice) => {
+			// Desktop shows each run's result itself, in the app and as a system notification that
+			// opens the run; a second toast from here would say it twice.
+			if (process.env.NAMZU_DESKTOP_NOTICES === '1') return
 			const result = await sendDesktopNotification(backend, notice)
 			if (result.kind !== 'sent')
 				log.warn('scheduled run notification not shown', {

@@ -841,3 +841,20 @@
 	border-radius: var(--box-stop-radius);
 	background: currentColor;
 }
+
+/* The quiet line above the composer while the network is gone: not an error, nothing to dismiss. */
+.composer-offline {
+	/* The dock is positioned at the bottom of the lane; the line sits clear above its top. */
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(var(--composer-height, 200px) + 4px);
+	z-index: 3;
+	margin: 0;
+	padding: 0 16px;
+	pointer-events: none;
+	text-align: center;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}

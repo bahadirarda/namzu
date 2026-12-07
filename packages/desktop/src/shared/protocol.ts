@@ -65,7 +65,7 @@ import type {
 	SkillScope,
 	SkillStageView,
 } from './customize-protocol.js'
-import type { ProjectDocument } from './document-preview-protocol.js'
+import type { PrintPage, ProjectDocument } from './document-preview-protocol.js'
 import type { DocumentRuntimeRequest, DocumentRuntimeStatus } from './document-runtime-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
@@ -1176,10 +1176,25 @@ export type DesktopEvent = (
 	| { kind: 'project-settings'; projectId: string; settings: ProjectSettings }
 	/** The native menu or a shortcut asked for Settings; only the focused window gets it. */
 	| { kind: 'open-settings'; section?: SettingsSection }
+	/** The Help menu asked for the keyboard shortcuts sheet; only the focused window gets it. */
+	| { kind: 'open-shortcuts' }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
 	| { kind: 'tab-command'; command: TabCommand }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
+	/**
+	 * A scheduled task's run ended or stopped for the person. One per run; the window shows it
+	 * as a notice with an Open action when the run has a conversation, unless that conversation is
+	 * the one in front of the person.
+	 */
+	| {
+			kind: 'scheduled-run-notice'
+			key: string
+			tone: 'finished' | 'failed' | 'needs-you'
+			jobName: string
+			text: string
+			sessionId?: string
+	  }
 	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
 	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
@@ -1331,6 +1346,11 @@ export interface DesktopBoot {
 	 * to every window, including one reloaded after a crash, until a window acknowledges it.
 	 */
 	notice?: { id: string; text: string }
+	/**
+	 * One plain sentence when the app closed unexpectedly last time, with the folder the report
+	 * is in one click away. Acknowledged through the same call as `notice`.
+	 */
+	crashNotice?: { id: string; text: string }
 }
 
 /** What a card shows about a made file besides its name. */
@@ -1383,6 +1403,8 @@ export interface DesktopApi {
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
 	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
 	readProjectDocument?(projectId: string, path: string): Promise<ProjectDocument>
+	/** Opens the system print dialog for a PDF drawn as page pictures; `name` titles the print job. */
+	printDocumentPages?(name: string, pages: PrintPage[]): Promise<void>
 	writeProjectFile?(
 		projectId: string,
 		path: string,
@@ -1418,6 +1440,11 @@ export interface DesktopApi {
 	 * false when they closed the dialog.
 	 */
 	saveSessionOutput?(sessionId: string, path: string): Promise<{ saved: boolean }>
+	/**
+	 * Saves a picture the window shows (a `data:` address of a raster image) where the person
+	 * chooses, in the system's save dialog. `saved` is false when they closed the dialog.
+	 */
+	saveImageCopy?(name: string, dataUrl: string): Promise<{ saved: boolean }>
 	/** Working-tree changes; null when not a git repository, untrusted or unavailable. */
 	projectChanges?(projectId: string): Promise<ProjectChangesView | null>
 	/** Before and after text of one changed file. */
@@ -2210,6 +2237,8 @@ export interface DesktopApi {
 	startNewTrustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out once. */
 	takePendingEntries?(): Promise<{ quickEntries: string[]; voice: boolean }>
+	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
+	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>
 	/** Start a terminal in a project and open it as a tab in the given pane. */
 	openTerminal?(request: TerminalOpenRequest): Promise<TerminalOpenResult>

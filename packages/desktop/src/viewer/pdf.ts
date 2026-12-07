@@ -32,7 +32,16 @@ export async function showPdf(bytes: ArrayBuffer, host: HTMLElement): Promise<st
 	scroller.className = 'pages'
 	const label = document.createElement('span')
 	label.className = 'counter'
-	label.setAttribute('aria-live', 'polite')
+	const pageWord = document.createElement('span')
+	pageWord.textContent = 'Page'
+	const field = document.createElement('input')
+	field.type = 'text'
+	field.inputMode = 'numeric'
+	field.className = 'page-field'
+	field.setAttribute('aria-label', 'Page number')
+	const ofTotal = document.createElement('span')
+	ofTotal.setAttribute('aria-live', 'polite')
+	label.append(pageWord, field, ofTotal)
 	const button = (text: string, name: string) => {
 		const b = document.createElement('button')
 		b.type = 'button'
@@ -44,15 +53,19 @@ export async function showPdf(bytes: ArrayBuffer, host: HTMLElement): Promise<st
 	const next = button('›', 'Next page')
 	const out = button('−', 'Zoom out')
 	const into = button('+', 'Zoom in')
+	const print = button('Print', 'Print this PDF')
+	print.className = 'print-button'
 	const zoomLabel = document.createElement('span')
 	zoomLabel.className = 'zoom'
 	const grow = document.createElement('span')
 	grow.className = 'grow'
-	bar.append(previous, label, next, grow, out, zoomLabel, into)
+	bar.append(previous, label, next, grow, out, zoomLabel, into, print)
 	host.replaceChildren(bar, scroller)
 
 	let zoom = 1
 	let current = 1
+	scroller.tabIndex = 0
+	scroller.setAttribute('aria-label', 'PDF pages')
 	const slots: HTMLDivElement[] = []
 	const drawn = new Map<number, number>()
 	const pages = await Promise.all(
@@ -95,6 +108,30 @@ export async function showPdf(bytes: ArrayBuffer, host: HTMLElement): Promise<st
 			drawn.delete(index)
 		}
 	}
+	/** Every page as a picture at paper sharpness, for the system print dialog. */
+	const pagesForPrint = async () => {
+		const out: { bytes: ArrayBuffer; width: number; height: number }[] = []
+		for (let index = 0; index < total; index += 1) {
+			const page = pages[index]
+			if (!page) continue
+			const natural = page.getViewport({ scale: 1 })
+			// 150 dots per inch: a PDF point is 1/72 inch.
+			const viewport = page.getViewport({ scale: 150 / 72 })
+			const canvas = document.createElement('canvas')
+			canvas.width = Math.floor(viewport.width)
+			canvas.height = Math.floor(viewport.height)
+			const context = canvas.getContext('2d')
+			if (context) {
+				context.fillStyle = '#fff'
+				context.fillRect(0, 0, canvas.width, canvas.height)
+			}
+			await page.render({ canvas, viewport }).promise
+			const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', 0.9))
+			if (!blob) continue
+			out.push({ bytes: await blob.arrayBuffer(), width: natural.width, height: natural.height })
+		}
+		return out
+	}
 	const seen = new IntersectionObserver(
 		(entries) => {
 			for (const entry of entries) {
@@ -112,7 +149,8 @@ export async function showPdf(bytes: ArrayBuffer, host: HTMLElement): Promise<st
 		seen.observe(slot)
 	}
 	const show = () => {
-		label.textContent = `${current} / ${doc.numPages}`
+		if (document.activeElement !== field) field.value = String(current)
+		ofTotal.textContent = `of ${doc.numPages}`
 		zoomLabel.textContent = `${Math.round(zoom * 100)}%`
 		previous.disabled = current <= 1
 		next.disabled = current >= total
@@ -131,6 +169,45 @@ export async function showPdf(bytes: ArrayBuffer, host: HTMLElement): Promise<st
 		slots[current - 1]?.scrollIntoView({ block: 'start' })
 		show()
 	}
+	field.addEventListener('keydown', (event) => {
+		if (event.key !== 'Enter') return
+		const wanted = Number.parseInt(field.value, 10)
+		if (Number.isFinite(wanted)) go(wanted)
+		field.value = String(current)
+		event.preventDefault()
+	})
+	field.addEventListener('focus', () => field.select())
+	field.addEventListener('blur', () => {
+		field.value = String(current)
+	})
+	// PageUp and PageDown move by a page of the document, not by a screen of it.
+	document.addEventListener('keydown', (event) => {
+		if (event.target === field || event.altKey || event.ctrlKey || event.metaKey) return
+		if (event.key !== 'PageDown' && event.key !== 'PageUp') return
+		event.preventDefault()
+		go(current + (event.key === 'PageDown' ? 1 : -1))
+	})
+	print.addEventListener('click', () => {
+		print.disabled = true
+		const idle = print.textContent
+		print.textContent = 'Preparing…'
+		void pagesForPrint()
+			.then(
+				(pages) => {
+					if (pages.length > 0)
+						parent.postMessage(
+							{ type: 'print', pages },
+							'*',
+							pages.map((p) => p.bytes),
+						)
+				},
+				() => undefined,
+			)
+			.finally(() => {
+				print.disabled = false
+				print.textContent = idle
+			})
+	})
 	previous.addEventListener('click', () => go(current - 1))
 	next.addEventListener('click', () => go(current + 1))
 	out.addEventListener('click', () => {

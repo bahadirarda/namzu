@@ -191,3 +191,48 @@ export function keepExtension(picked: string, name: string): string {
 	if (!ext || fileExtension(basename(picked)) !== '') return picked
 	return `${picked.replace(/\.$/, '')}.${ext}`
 }
+
+const IMAGE_DATA_URL =
+	/^data:(image\/(?:png|jpe?g|gif|webp|bmp|avif));base64,([A-Za-z0-9+/]+={0,2})$/i
+/** The largest picture saved from a reply or a message, in bytes. */
+export const MAX_SAVED_IMAGE_BYTES = 64 * 1024 * 1024
+
+/** A save name that is only a file name: no folders, no control characters, never empty. */
+export function safeImageName(name: unknown, mediaType: string): string {
+	const ext = mediaType.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
+	const base =
+		typeof name === 'string'
+			? (name.split(/[\\/]/).pop() ?? '')
+					// biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the point
+					.replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '')
+					.trim()
+					.slice(0, 120)
+			: ''
+	if (!base || base === '.' || base === '..') return `image.${ext}`
+	return fileExtension(base) ? base : `${base}.${ext}`
+}
+
+/**
+ * Saves a picture the window holds as a `data:` address where the person chooses in the system
+ * dialog. Only a raster picture is written, and only to the place the dialog returned.
+ */
+export async function saveImageCopy(
+	name: unknown,
+	dataUrl: unknown,
+	deps: {
+		choose(defaultName: string): Promise<string | undefined>
+		write(target: string, bytes: Buffer): Promise<void>
+	},
+): Promise<{ saved: boolean }> {
+	if (typeof dataUrl !== 'string' || dataUrl.length > MAX_SAVED_IMAGE_BYTES * 1.4)
+		throw new Error('That picture is too large to save.')
+	const match = IMAGE_DATA_URL.exec(dataUrl)
+	if (!match) throw new Error('Namzu can only save a picture from here.')
+	const bytes = Buffer.from(match[2] as string, 'base64')
+	if (bytes.length === 0 || bytes.length > MAX_SAVED_IMAGE_BYTES)
+		throw new Error('That picture is too large to save.')
+	const target = await deps.choose(safeImageName(name, (match[1] as string).toLowerCase()))
+	if (!target) return { saved: false }
+	await deps.write(target, bytes)
+	return { saved: true }
+}

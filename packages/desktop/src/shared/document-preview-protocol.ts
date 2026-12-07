@@ -94,6 +94,13 @@ export type FromViewer =
 	| { type: 'ready' }
 	| { type: 'shown'; summary?: string }
 	| { type: 'failed'; reason: string }
+	| { type: 'print'; pages: PrintPage[] }
+
+/** One page of a PDF as a picture for the print dialog; size is in points (1/72 inch). */
+export type PrintPage = { bytes: ArrayBuffer; width: number; height: number }
+
+export const PRINT_MAX_PAGES = 400
+export const PRINT_MAX_PAGE_BYTES = 12 * 1024 * 1024
 
 export function readFromViewer(value: unknown): FromViewer | undefined {
 	if (typeof value !== 'object' || value === null) return undefined
@@ -104,6 +111,20 @@ export function readFromViewer(value: unknown): FromViewer | undefined {
 			type: 'shown',
 			...(typeof message.summary === 'string' ? { summary: message.summary.slice(0, 200) } : {}),
 		}
+	if (message.type === 'print') {
+		if (!Array.isArray(message.pages) || message.pages.length > PRINT_MAX_PAGES) return undefined
+		const pages: PrintPage[] = []
+		for (const page of message.pages as Record<string, unknown>[]) {
+			if (typeof page !== 'object' || page === null) return undefined
+			const { bytes, width, height } = page
+			if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > PRINT_MAX_PAGE_BYTES)
+				return undefined
+			if (typeof width !== 'number' || typeof height !== 'number') return undefined
+			if (!(width > 0 && width < 20000 && height > 0 && height < 20000)) return undefined
+			pages.push({ bytes, width, height })
+		}
+		return { type: 'print', pages }
+	}
 	if (message.type === 'failed')
 		return {
 			type: 'failed',

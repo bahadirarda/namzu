@@ -432,6 +432,10 @@ diagnostic is written. Only a feed named by the environment (`NAMZU_UPDATE_*`, a
 release yet; there the state stays `idle` as before. Any other failure keeps the quiet "Update check
 failed" behaviour.
 
+### Waking and being offline
+
+When the computer wakes or the screen unlocks (`resume`, `unlock-screen`, one check for the pair, `createWakeRecheck` in `wake.ts`), Namzu reconnects a project whose engine connection was lost while it slept, reads the sign-ins again and checks for updates, all quietly: a waking laptop shows no error banner. The network coming back does the same. While the computer has no network, one quiet line above the message box says "You are offline. Namzu will continue when the connection is back." (`composer-offline`, not an error and nothing to dismiss). A message sent meanwhile stays in the box and goes out by itself, once, when the connection is back; a model that runs on this computer is never held. Proof: `wake.test.ts`, `offline-hold.test.ts`, `e2e/offline-send.test.mjs`. `.changeset/desktop-wake-offline.md`.
+
 ### A second launch while Namzu is already running
 
 Desktop holds one instance per profile. A launch that is refused the single-instance lock writes
@@ -1593,6 +1597,14 @@ A notification holds the project's name as its title and one fixed sentence as i
 
 "Finished" is announced only for a turn that ran *Long response time* seconds or more (30 by default; measured by main from the turn starting to its ending); a turn you just watched end needs no banner. Every end that is not an error counts as finished, including a reply cut short by its length limit, a refusal or a forced finish; only a turn the person stopped is never announced. A failure is announced at any length. A Pal's conversation is background work: it follows the same rule only for "needs your answer" (unlike the icon count, which leaves Pals out), never for finished or failed. A conversation that was already waiting when the window lost focus is not announced again.
 
+### Scheduled-run notices
+
+When a scheduled task ends or stops for the person, Desktop tells them once per run, in the app and as a system notification, with what happened and an **Open** action that shows that run's conversation. The kinds are: finished (also "Finished, but some steps were not allowed to run" when permissions refused calls), stopped (an error, out of time, interrupted, its check did not work, held back by a safety setting), and needs you (a step waited for approval, the approval ran out, the task needs a decision). A run the person stopped, a run still going and a run its gate chose not to start say nothing.
+
+The source is the scheduler's own record, not the engine that ran it: `scheduledRunNotices` in `src/main/scheduled-run-notices.ts` reads `namzu/schedule/jobs` every 30 seconds (each job's `lastRun` and `activeRun`), so a run in Desktop's scheduler and one in the background service are told alike. The first look ever only sets a starting point (`scheduled-run-notices.json` in the app's data folder holds the last time looked and the run ids already told), so old runs are never announced; runs that ended while the app was closed are told in the app at the next start but get no system notification, because the background service already showed one. More than one at once become one line ("3 scheduled tasks have news.") whose Open shows the Scheduled page, because the app shows one notice at a time. A notice sent while a window was still opening waits in main for a minute (`takeScheduledRunNotices`) and is told once. A run that parked for approval is told when it parks and not again when its record ends.
+
+Each kind follows Settings > Notifications: finished follows *Task complete*, stopped follows *Errors*, needs you follows *Permission requests*; a kind set to Off is neither a notice nor a banner. The system notification is quiet while any Namzu window has focus (`SystemNotices.scheduledRun`); the in-app notice is quiet while Namzu has focus on that run's own conversation (`scheduledRunNoticeFor`). Notices that need the person stay until dismissed. Desktop starts its engine with `NAMZU_DESKTOP_NOTICES=1`, so the scheduler's own toast (which names a terminal command) is not shown a second time. Proof: `scheduled-run-notices.test.ts`, `system-notices.test.ts`, `scheduled-run-notice.test.ts`, `e2e/scheduled-run-notices.test.mjs`.
+
 **Settings > Notifications** is its own section (second nav group, after Appearance) with one heading, *On this computer*, because every row is about this computer. Its rows, in order, all in `desktop-settings.json`, read on every event and applied at once:
 
 | Row | Key | Choices (default) |
@@ -2205,6 +2217,24 @@ and the end is written to the diagnostic log as `renderer-hung`; each damaged fi
 once, and told again to a window reloaded before the person dismissed it; the graphics switch
 is saved and applied on the next start. Screenshots are in
 [`research/desktop-recovery-20261108/`](../../research/desktop-recovery-20261108/).
+
+### Crash reports
+
+A native crash (the app's own process, not a window the page lost) leaves a dump. Desktop starts
+Electron's `crashReporter` with `uploadToServer: false`, so nothing is ever sent anywhere, and
+points `crashDumps` at `<app data>/crashes` (`src/main/crash-capture.ts`). At every start, before
+the reporter runs again, dumps older than 30 days are removed, then the oldest until the rest fit
+in 100 MB; only `.dmp` files are touched.
+
+When the last run left a dump the person has not been told about, the window shows one notice:
+"Namzu closed unexpectedly last time. A crash report was saved on this computer. Nothing was sent
+anywhere." with an **Open crash folder** button. It rides in `DesktopBoot.crashNotice`, stays until
+dismissed, and dismissing calls `acknowledgeNotice(id)`, which writes the newest dump's time to
+`crashes/crash-seen.json` so the same crash is not announced again. The folder is also listed as
+**Crash reports** under Settings ▸ About ▸ Data folders, with Open and Copy path.
+
+Proved in `src/main/crash-capture.test.ts`, `src/renderer/startup-notice.test.ts` and
+`e2e/recovery.test.mjs` (a left dump is told once, with the button, and not after a restart).
 
 ## Trust again when automatic settings change
 
@@ -3056,6 +3086,23 @@ its binding and press the new keys. **Clear** unbinds the command, **Reset**
 restores its defaults, and **Reset all shortcuts** restores all in-app
 bindings. Changes apply immediately and are kept across restarts. The
 command palette and menu and tooltip hints use the active bindings.
+
+#### Keyboard shortcuts sheet
+
+`Ctrl+/` (`Cmd+/` on macOS), **Help → Keyboard shortcuts** and the command
+palette's **Keyboard shortcuts** open one dialog (`shortcuts-sheet.tsx`) that
+lists every shortcut in five groups: General, Conversation, Composer,
+Navigation and Panels. A search box matches a name, a group or the keys. The
+rows are built by `shortcutSheet` in `shared/shortcut-sheet.ts` from the same
+`COMMANDS` table and `commandBindings` that bind the keys, with the saved
+overrides applied, plus the pane-focus chords (`PANE_FOCUS_ACTIONS`). Its
+group table is a `Record` over every command id, so a new command without a
+group does not compile. An unbound command reads *Not set*. Keys are written
+per system: `⌃ ⌥ ⇧ ⌘` on macOS, `Ctrl`, `Alt`, `Shift` and `Windows` or `Super`
+elsewhere, with a spoken form for screen readers. A layout that types the slash
+with Shift (Ctrl+Shift+7) also opens it. Escape closes it and stops nothing
+behind it; in a terminal tab the key goes to the program. Proof:
+`shortcut-sheet.test.ts`, `e2e/shortcuts-sheet.test.mjs`.
 
 | Command | Default |
 |---|---|
@@ -4769,7 +4816,7 @@ A command the agent starts in the background, and a monitor it starts to watch a
 
 **The Files pane draws documents.** A Word file (`.docx`), a spreadsheet (`.xlsx`), a presentation (`.pptx`) and a PDF open in the Files pane from the same press on a card, and a `.csv` or `.tsv` file has a **Table** view beside its **Source**. The pane asks the host for the file's bytes (`readProjectDocument`, `src/main/document-preview.ts`), which applies the same confinement as every other project file read (inside the folder after symlinks, never `.git`), refuses a file over 25 MiB, an old or password-protected Office file (`D0CF11E0` header, whatever the name), and a file whose first bytes are not the kind its name says. The refusal is a plain sentence with **Show in folder**, never a path.
 
-- **What each kind shows.** A Word file as laid-out pages shrunk to the pane's width (a plainer view marked "Simplified view" when the pages cannot be laid out). A spreadsheet as the usual read-only grid (`src/viewer/sheet-view.ts`): sheet tabs along the bottom with their full names and a scroll or menu when they overflow, a name box and a formula bar for the selected cell (click or arrow keys, copy works), column letters and row numbers, and the workbook's own fills, fonts, borders, alignment, number and date formats, merged cells, column widths, row heights and frozen panes. The cells are read with SheetJS (`src/viewer/xlsx-reader.ts`), which also reads a workbook whose elements all carry a prefix, as the Open XML SDK writes them; a small overlay reads the style table and the frozen panes by element name. A formula with no stored result is calculated by the grid. The grid draws only the cells in view; a sheet is cut at 50,000 rows, 200 columns or 500,000 cells in all, with a line saying how much more the file has, and a package that unpacks to more than 150 MiB (or any one part over 64 MiB) is refused. In a dark window the grid is dark and the grid's own dark mode adjusts the lightness of the workbook's fills and text colours so they stay readable; charts are drawn over the grid (below); pictures are not. The grid's code loads only when a spreadsheet or a table of delimited text is opened. A presentation as its slides one under another with their text, sizes, bullets, colours, pictures and plain tables, no animations. A PDF as pages with a page counter, previous and next, and zoom. A table of delimited text as the same grid as a spreadsheet.
+- **What each kind shows.** A Word file as laid-out pages shrunk to the pane's width (a plainer view marked "Simplified view" when the pages cannot be laid out). A spreadsheet as the usual read-only grid (`src/viewer/sheet-view.ts`): sheet tabs along the bottom with their full names and a scroll or menu when they overflow, a name box and a formula bar for the selected cell (click or arrow keys, copy works), column letters and row numbers, and the workbook's own fills, fonts, borders, alignment, number and date formats, merged cells, column widths, row heights and frozen panes. The cells are read with SheetJS (`src/viewer/xlsx-reader.ts`), which also reads a workbook whose elements all carry a prefix, as the Open XML SDK writes them; a small overlay reads the style table and the frozen panes by element name. A formula with no stored result is calculated by the grid. The grid draws only the cells in view; a sheet is cut at 50,000 rows, 200 columns or 500,000 cells in all, with a line saying how much more the file has, and a package that unpacks to more than 150 MiB (or any one part over 64 MiB) is refused. In a dark window the grid is dark and the grid's own dark mode adjusts the lightness of the workbook's fills and text colours so they stay readable; charts are drawn over the grid (below); pictures are not. The grid's code loads only when a spreadsheet or a table of delimited text is opened. A presentation as its slides one under another with their text, sizes, bullets, colours, pictures and plain tables, no animations. A PDF as pages with a **Page [n] of M** field (type a number and press Enter to go there), previous and next, PageUp and PageDown (one page each, zoom kept), zoom, and **Print**. Print draws every page as a picture at 150 dots per inch (`pagesForPrint` in `src/viewer/pdf.ts`), the frame sends them to the pane, and the host (`printDocumentPages`, `src/main/document-print.ts`) prints them from a window nobody sees, through the system print dialog; the pictures live in a temporary folder of their own that is removed afterwards. At most 400 pages are drawn or printed. A table of delimited text as the same grid as a spreadsheet.
 - **Charts in a spreadsheet.** SheetJS and the grid's open-source core draw no charts, so `src/viewer/chart-reader.ts` reads the sheet's drawing part (`xl/drawings`) and each chart part (`xl/charts`) with the same package and XML helpers as the rest: the anchor (two-cell, one-cell or absolute), the title, legend position, axis titles and scales, series names and colours (including theme colours with their lightness change), and the values. The values come from the sheet's own cells first and from the copy stored in the chart when a cell has none. `src/viewer/chart-svg.ts` draws them as plain SVG with no library (so no new dependency or licence): column and bar (clustered or stacked, horizontal), line (with markers), area, pie and doughnut (with percent or value labels), scatter, and a bar and line in one chart; 3D variants are drawn flat. `chart-layout.ts` places each chart on its cells from the sheet's column widths and row heights, and `sheet-view.ts` keeps a layer of chart boxes over the cell area that follows the grid's scroll position, zoom and the active sheet. Charts are read-only and do not take the pointer, so the wheel still scrolls the grid. A kind that is not drawn (radar, bubble, stock, surface and the newer chart kinds) shows a plain box with the chart's title and "This chart type is not drawn here. Open the file in a spreadsheet app to see it." instead of vanishing. At most 50 charts per sheet, 64 series per chart and 5,000 points per series are read; a line says how many charts were left out. Text from the file (titles, names, sheet names) keeps its own letters and is escaped before it is drawn. Tests: `src/viewer/charts.test.ts` (fixtures from `src/viewer/__fixtures__/make-charts.mjs`) and `e2e/viewer-charts.test.mjs`.
 - **Where it is drawn.** In a separate page served from its own `namzu-viewer://` address (`src/viewer`, built by `vite.viewer.config.ts` into `dist/viewer-app`), embedded as a frame whose `sandbox` is exactly `allow-scripts`, never `allow-same-origin`. The page's own policy is `default-src 'none'` with `connect-src 'none'`, so a document cannot fetch anything, and the window's policy only gained `frame-src namzu-viewer:`. The pane and the page speak by messages: the page says it is ready, the pane sends the bytes once, and the page answers shown or failed; the pane ignores a message that does not come from its own frame. Everything a document brings (scripts, handlers, outside addresses, forms) is removed after it is drawn, and a picture stays only when its data is in the file.
 - **Limits against a hostile file.** A package with more than 5,000 parts, more than 150 MB unpacked or a part over 20 MB is refused before anything reads it; macros are never run; an address outside the file is never followed.
@@ -6927,9 +6974,15 @@ A file that is not a picture and not plain short text is kept in memory and, whe
 
 Under a reply that could not finish, one muted sentence says what happened and a quiet icon row follows, aligned with the reply's left edge: the time, Copy, Try again and Details. Try again and Details are icon buttons of the same size and spacing as the other message actions, each with a two-line tooltip ("Try again: Ask the same thing again", "Details: Show what went wrong"). Only the latest failed reply can be tried again; on older ones the Try again icon stays in place, dimmed, and its tooltip gives that sentence instead of showing it as loose text.
 
+## Pictures in a reply
+
+A picture in a reply (`![alt](address)`) is drawn in line, up to 360 px high and the width of the reply, in a thin rounded frame (`renderer/reply-picture.tsx`, `renderer/reply-image.ts`). Three kinds of address show: a `data:` address of a raster picture (PNG, JPEG, GIF, WebP, BMP, AVIF; never SVG), and a file the conversation may read, written as a path relative to its folder, an absolute path, a drive path or a `file://` address; the host reads a file through `readSessionOutput`, which refuses a path the conversation did not write and one that leaves its folder. A web address (`http`, `https`) stays a plain note with the alt text, as every web address in a reply does: Namzu loads nothing from the network for a reply, and the page's policy (`img-src 'self' data:`) enforces it. A picture that cannot be read or is too large shows the same note.
+
+Pressing a picture (or Enter on it) opens the picture viewer; Escape closes it and focus returns to the picture. The viewer has a toolbar in the header band: zoom out, the zoom shown as a percent, zoom in, **Fit to window**, **Actual size** (1:1), **Rotate left**, **Rotate right**, **Save a copy** and **Copy image**. It opens fitted (never above the picture's own size). Keys: `+` and `-` zoom, `0` fits, `1` is actual size, `r` rotates right and `Shift+R` left; the mouse wheel zooms, a double press toggles fit and 100 %, and a picture larger than the room is dragged to move it (zoom 10 % to 800 %; the fit follows the turned picture). The same viewer and toolbar serve the pictures of a sent message and the Sources list. **Save a copy** opens the system save dialog (`saveImageCopy`; it writes only a raster `data:` picture, up to 64 MiB, only where the dialog said, under a file name with no folder part) and says "Saved a copy."; **Copy image** puts the picture on the clipboard as PNG and says "Copied the picture." A copied reply still copies a picture as its alt text. Proof: `reply-image.test.ts`, `image-lightbox.test.ts`, `session-output.test.ts`, `e2e/reply-images.test.mjs`.
+
 ## The picture viewer and the window's own buttons
 
-The picture viewer sizes its picture from the window: it keeps clear of the header band (36 px,
+The picture viewer fits its picture into a stage that fills the window inside these margins: it keeps clear of the header band (36 px,
 where the window's own buttons are) above, the pager below and a margin at the sides, so a tall
 picture ends above "1 of N" and a wide one inside the sides, at any window size. The close button
 sits in the header band, left of the window's own buttons (`--frame-controls-inset`, from the
