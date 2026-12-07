@@ -105,7 +105,7 @@ test("the usage limits popover shows each row shape, turns the ring, and never d
 		await expect(usage).toHaveCount(0, { timeout: T });
 		await expect(indicator(w)).toHaveAttribute("data-context-ring", "high", { timeout: T }); // 3.10 of 4.00 is 78%
 
-		// The ring follows the worst window of the provider of the model this conversation uses (OpenAI here): 75 percent
+		// The ring follows the worst window of the provider of the model this conversation uses (the provider in use here): 75 percent
 		// is amber, 90 is red, and a rejected window reads full. Another provider's full window shows in the popover and
 		// does not colour the ring (docs/cli/desktop.md, "The indicator beside the model").
 		const only = (used, extra = {}, provider = { id: "openai", label: "OpenAI" }) => ({

@@ -104,7 +104,7 @@ flow(
 		// The row names no command: it is behind "Install another way", in a dialog, behind "Show the command"
 		// (docs/cli/desktop.md, "The command is only behind Install another way").
 		await expect(help).not.toContainText("curl -fsSL");
-		await help.getByRole("button", { name: /^Install Claude Code another way$/ }).click();
+		await help.getByRole("button", { name: /^Install .+ another way$/ }).click();
 		const dialog = w.page.getByRole("dialog", { name: "Install Claude Code another way" });
 		await dialog.getByRole("button", { name: "Show the command" }).click();
 		await expect(dialog).toContainText("curl -fsSL https://claude.ai/install.sh | bash");
