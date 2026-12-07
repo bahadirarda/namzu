@@ -1521,9 +1521,10 @@ export async function createSubagentRuntime(
 						? 'cancelled'
 						: 'failed',
 			...(shown?.stoppedBy ? { stoppedBy: shown.stoppedBy } : {}),
-			text: formatCompletionNotification([
-				{ ...handle, taskId: publicTaskId(handle.taskId) as TaskId },
-			]),
+			text: formatCompletionNotification(
+				[{ ...handle, taskId: publicTaskId(handle.taskId) as TaskId }],
+				{ titleOf: () => shown?.description },
+			),
 		}
 		for (const listener of [...backgroundCompletionListeners]) listener(completion)
 	}
@@ -2047,6 +2048,7 @@ export async function createSubagentRuntime(
 				signal: childSignal.signal,
 				waitForInbound: opts.resolveWaitForInbound?.(context.turnId),
 				background: run_in_background === true,
+				title: description,
 				...(hooks.cancelCause ? { cancelCause: hooks.cancelCause } : {}),
 				completionInbox,
 				onCreated: (task) => {
@@ -2486,7 +2488,7 @@ export async function createSubagentRuntime(
 				return {
 					success: true,
 					facts,
-					output: `Sub-agent ${agentId} for task ${JSON.stringify(description)} is ${progress} as task ${outcome.handle.taskId}; it has not completed.${workspaceNote(outcome.handle)}${nameNote} ${run_in_background ? 'It runs in the background.' : 'Waiting was released because the operator sent a message.'} Its result will arrive as a task notification.`,
+					output: `Sub-agent ${agentId} for task ${JSON.stringify(description)} is ${progress} as task ${outcome.handle.taskId}; it has not completed. The person sees it titled ${JSON.stringify(description)}; name it that way.${workspaceNote(outcome.handle)}${nameNote} ${run_in_background ? 'It runs in the background.' : 'Waiting was released because the operator sent a message.'} Its result will arrive as a task notification.`,
 					data: {
 						task_id: outcome.handle.taskId,
 						state: outcome.handle.state,
@@ -4672,6 +4674,8 @@ type BlockingAgentTaskInput = {
 	readonly waitForInbound?: (signal: AbortSignal) => Promise<void>
 	readonly background?: boolean
 	readonly completionInbox: CompletionInbox
+	/** The title the person sees for this task; the model is told it in completion notices. */
+	readonly title?: string
 	readonly onCreated: (handle: TaskHandle) => void
 	readonly onSettled: (handle: TaskHandle) => void
 	readonly onFailed: (error: unknown) => void
@@ -4727,7 +4731,7 @@ async function runBlockingAgentTask(
 			signal.throwIfAborted()
 		}
 		input.onCreated(handle)
-		input.completionInbox.launched(handle.taskId)
+		input.completionInbox.launched(handle.taskId, input.title)
 		const completion = gateway.waitForTask(handle.taskId).then(
 			(completed) => {
 				try {

@@ -109,6 +109,8 @@ export interface CompletionInboxOptions {
 export class CompletionInbox {
 	private readonly unheard = new Map<TaskId, TaskHandle>()
 	private readonly claimed = new Set<TaskId>()
+	/** The title the person sees for a launched task, by task id. */
+	private readonly titles = new Map<TaskId, string>()
 	/** Persistence that must settle before an owned result may be delivered. */
 	private readonly deliveryGates = new Map<
 		TaskId,
@@ -289,7 +291,8 @@ export class CompletionInbox {
 	 * property of the implementations here rather than of the `TaskScheduler`
 	 * contract, and `getTask`'s own docs now say so.
 	 */
-	launched(taskId: TaskId): void {
+	launched(taskId: TaskId, title?: string): void {
+		if (title !== undefined && title.trim().length > 0) this.titles.set(taskId, title)
 		if (this.ours.has(taskId)) return
 		this.ours.add(taskId)
 
@@ -391,6 +394,9 @@ export class CompletionInbox {
 		if (this.claimed.has(taskId)) return
 		this.outstanding.add(taskId)
 	}
+
+	/** The visible title recorded when the task was launched, if any. */
+	titleOf = (taskId: TaskId): string | undefined => this.titles.get(taskId)
 
 	/** Whether anything is either waiting to be told or still running. */
 	get hasPendingWork(): boolean {
@@ -748,7 +754,13 @@ function workspaceLines(handle: TaskHandle): string[] {
  * returns immediately for a task that has already finished, where the
  * listing takes only a state filter and could not have been followed.
  */
-export function formatCompletionNotification(handles: readonly TaskHandle[]): string {
+export function formatCompletionNotification(
+	handles: readonly TaskHandle[],
+	options: {
+		/** The title the person sees for a task, when one is known. */
+		readonly titleOf?: (taskId: TaskId) => string | undefined
+	} = {},
+): string {
 	const blocks = handles.map((handle) => {
 		const durationMs = handle.completedAt ? handle.completedAt - handle.createdAt : undefined
 		const turn = handle.result
@@ -793,8 +805,10 @@ export function formatCompletionNotification(handles: readonly TaskHandle[]): st
 					)
 				: '(the task produced no output)'
 
+		const title = options.titleOf?.(handle.taskId)?.replace(/\s+/g, ' ').trim()
 		const lines = [
 			`task_id: ${handle.taskId}`,
+			...(title ? [`title: ${title}`] : []),
 			`agent: ${handle.agentId}`,
 			`state: ${handle.state}`,
 			...(handle.state === 'completed' && turn?.stopReason && turn.stopReason !== 'end_turn'
@@ -824,8 +838,8 @@ export function formatCompletionNotification(handles: readonly TaskHandle[]): st
 
 	const preamble =
 		handles.length === 1
-			? 'A task you launched has finished. This is its result — you were not waiting on it, so it arrives here rather than as a tool result. The user has not seen it; tell them what it found in your next message.'
-			: `${handles.length} tasks you launched have finished. These are their results — you were not waiting on them, so they arrive here rather than as tool results. The user has not seen them; tell them what each found in your next message.`
+			? 'A task you launched has finished. This is its result — you were not waiting on it, so it arrives here rather than as a tool result. The user has not seen it; tell them what it found in your next message. Name it by its title as the person sees it, never by order or id.'
+			: `${handles.length} tasks you launched have finished. These are their results — you were not waiting on them, so they arrive here rather than as tool results. The user has not seen them; tell them what each found in your next message. Name each by its title as the person sees it, never by order or id, and say which finished.`
 
 	return `${preamble}\n\n${blocks.join('\n\n')}`
 }

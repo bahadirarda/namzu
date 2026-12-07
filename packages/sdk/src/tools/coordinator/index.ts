@@ -733,7 +733,7 @@ export function buildCoordinatorTools(opts: CoordinatorToolsOptions): ToolDefini
 			// of them the other's worker output. Said on BOTH paths: the
 			// blocking one needs it too, because the case the inbox exists for
 			// is exactly the blocking launch whose wait was abandoned.
-			completionInbox?.launched(handle.taskId)
+			completionInbox?.launched(handle.taskId, description)
 
 			// ...and whose it is for the READ side too. See `launchedHere`.
 			launchedHere.add(handle.taskId)
@@ -786,7 +786,7 @@ export function buildCoordinatorTools(opts: CoordinatorToolsOptions): ToolDefini
 				return {
 					success: true,
 					facts: delegationFacts(handle, description),
-					output: `Launched ${agent_id} in the background as task ${handle.taskId}. You are not waiting on it: keep working, and its result will arrive as a task notification. To fetch it yourself, call wait_for_task with this task_id.`,
+					output: `Launched ${agent_id} (${JSON.stringify(description)}) in the background as task ${handle.taskId}. You are not waiting on it: keep working, and its result will arrive as a task notification. To fetch it yourself, call wait_for_task with this task_id.`,
 					data: {
 						task_id: handle.taskId,
 						agent_id,
