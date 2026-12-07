@@ -120,7 +120,7 @@ test("give access to a folder: consent, default, ask every time, covered folders
 		await expect(consent).toBeVisible({ timeout: T });
 		await expect(consent).toContainText(field);
 		await expect(consent).toContainText("can read and edit files here and run commands, including in folders inside it");
-		await expect(consent).toContainText("Nothing is sent, merged, pushed, published or deleted without asking");
+		await expect(consent).toContainText("sending, merging, pushing, publishing and deleting still ask you");
 		await expect(consent).toContainText("remove it any time in Project settings, Environment");
 		assert.doesNotMatch(await consent.innerText(), /\bnamzu (?:[a-z-]+ )+--?\w|worktree/i, "no terminal commands, no worktree switch yet");
 		await shot(w, "2-consent-dark");

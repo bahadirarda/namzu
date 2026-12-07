@@ -27,8 +27,9 @@ Three pages of the Project settings dialog. Each acts on one project only.
   the No folder card, see [Projects without a folder](desktop.md#projects-without-a-folder)) opens the folder
   dialog from the main process, so a path never comes from the page, then shows the **consent** for exactly
   that folder: "Give this project access to a folder?", the path, that conversations in the project can read and
-  edit files there and run commands, including in folders inside it, that nothing is sent, merged, pushed,
-  published or deleted without asking and the permission mode still applies, that the folder stays on this
+  edit files there and run commands, including in folders inside it, that the permission mode still decides
+  each edit and command (in the default mode sending, merging, pushing, publishing and deleting still ask; a mode
+  that asks less asks less here too), that the folder stays on this
   computer and the project's own files stay separate, and that it can be removed here any time, which stops work
   started in it. Nothing is given until **Give access**. A drive, the home folder or a system folder is refused
   outright, as is a file, a folder already listed, a folder inside a listed one ("a folder includes the folders
