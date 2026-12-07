@@ -326,6 +326,29 @@ function kindsOfCommand(command: string): AnswerClaimKind[] {
 	return COMMAND_KINDS.filter((k) => k.re.test(command)).map((k) => k.kind)
 }
 
+/** What narrows a run: a path, a file name, or a filter flag. */
+function scopeTokens(command: string): Set<string> {
+	const out = new Set<string>()
+	for (const token of command.split(/\s+/)) {
+		if (
+			/[\\/]/.test(token) ||
+			/\.(?:test|spec)\b|\.(?:[cm]?[jt]sx?|py|rs|go)$/.test(token) ||
+			/^-(?:t|k|m|run)$/.test(token) ||
+			/^--(?:filter|grep|testNamePattern|run|only|bail|shard)\b/.test(token)
+		) {
+			out.add(token)
+		}
+	}
+	return out
+}
+
+/** Whether `later` covers at least what `failed` covered: it is no narrower, so its pass settles the failure. */
+function noNarrower(later: string, failed: string): boolean {
+	const was = scopeTokens(failed)
+	for (const token of scopeTokens(later)) if (!was.has(token)) return false
+	return true
+}
+
 /** The failed check the claim is about, or `undefined` when every failed check is plainly another kind. */
 function failedCheckFor(
 	record: TurnOutcome,
@@ -347,6 +370,10 @@ function failedCheckFor(
 				later.result === 'passed' &&
 				later.fresh !== false &&
 				later.step > c.step &&
+				noNarrower(
+					typeof later.command === 'string' ? later.command : '',
+					String(c.command ?? ''),
+				) &&
 				kindsOfCommand(typeof later.command === 'string' ? later.command : '').some((kind) =>
 					sameKind(kind, claim),
 				),

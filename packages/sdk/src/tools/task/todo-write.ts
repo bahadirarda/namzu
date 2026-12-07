@@ -46,7 +46,17 @@ export function checklistLines(tasks: readonly Task[]): string[] {
 			(a, b) =>
 				(a.at ?? Number.MAX_SAFE_INTEGER) - (b.at ?? Number.MAX_SAFE_INTEGER) || a.index - b.index,
 		)
-	return list.map(({ task }, index) => `${index + 1}. [${task.status}] ${task.subject}`)
+	// A list whose every step is finished is the last request's, not this one's: carried across a
+	// compaction it would read as work still in hand.
+	if (list.length === 0 || list.every(({ task }) => task.status === 'completed')) return []
+	return list.map(({ task }, index) => `${index + 1}. [${task.status}] ${clip(task.subject)}`)
+}
+
+const CHECKLIST_STEP_CHARS = 200
+
+function clip(subject: string): string {
+	const one = subject.replace(/\s+/g, ' ').trim()
+	return one.length > CHECKLIST_STEP_CHARS ? `${one.slice(0, CHECKLIST_STEP_CHARS - 1)}…` : one
 }
 
 /**

@@ -31,6 +31,29 @@ describe('a structured answer after a long run', () => {
 		expect(parseJsonText(text)).toEqual({ ok: true, value: { a: 2 } })
 	})
 
+	it('prefers the candidate the schema accepts over a later example or citation', () => {
+		const accepts = (v: unknown) =>
+			typeof v === 'object' && v !== null && !Array.isArray(v) && 'findings' in v
+		const trailing = `${JSON.stringify(FINDINGS)}\n\nSee [1] for context; use [] when none.`
+		expect(parseJsonText(trailing, accepts)).toEqual({ ok: true, value: FINDINGS })
+		const fenced = `\`\`\`json\n${JSON.stringify(FINDINGS)}\n\`\`\`\nFor example:\n\`\`\`json\n{"note":1}\n\`\`\``
+		expect(parseJsonText(fenced, accepts)).toEqual({ ok: true, value: FINDINGS })
+	})
+
+	it('falls back to the last candidate when none is accepted, so the schema error stays specific', () => {
+		expect(parseJsonText('x {"a":1} y {"b":2}', () => false)).toEqual({
+			ok: true,
+			value: { b: 2 },
+		})
+	})
+
+	it('reads the answer after a stray opening brace in the lead-in', () => {
+		expect(parseJsonText('I open with { as a symbol. {"a":1}')).toEqual({
+			ok: true,
+			value: { a: 1 },
+		})
+	})
+
 	it('still refuses text with no JSON in it', () => {
 		expect(parseJsonText('I could not finish.')).toEqual({ ok: false })
 	})

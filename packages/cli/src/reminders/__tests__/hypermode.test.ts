@@ -2,6 +2,7 @@ import {
 	type Message,
 	createAssistantMessage,
 	createRuntimeContextMessage,
+	createToolMessage,
 	createUserMessage,
 } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
@@ -163,6 +164,21 @@ describe('the one-time workflow reminder after the first edit', () => {
 		expect(text).toContain('kind="hypermode-workflow"')
 		expect(text).toContain('at least two agents')
 		expect(nudge(withSaid(edited, [text as string]))).toEqual([])
+	})
+
+	it('does not count an edit that was refused or failed, since the reminder says it went through', () => {
+		const refused = [
+			createUserMessage('fix it'),
+			createAssistantMessage(null, call('edit')),
+			createToolMessage('Permission denied', 'c-edit', true),
+		]
+		expect(nudge(refused)).toEqual([])
+		const succeeded = [
+			createUserMessage('fix it'),
+			createAssistantMessage(null, call('edit')),
+			createToolMessage('ok', 'c-edit', false),
+		]
+		expect(nudge(succeeded)).toHaveLength(1)
 	})
 
 	it('speaks again in the next turn', () => {

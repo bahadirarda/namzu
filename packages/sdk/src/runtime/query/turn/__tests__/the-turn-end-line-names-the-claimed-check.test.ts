@@ -36,4 +36,20 @@ describe('the turn-end line only contradicts a claim about the kind of check tha
 		const outcome = record([check('pnpm test', 'failed', 1), check('pnpm test', 'passed', 2)])
 		expect(compareAnswerToOutcome('The tests pass.', outcome)).toBeUndefined()
 	})
+
+	it('still speaks when the later pass ran only one file and the failed run was the whole suite', () => {
+		const outcome = record([
+			check('pnpm test', 'failed', 1),
+			check('pnpm vitest run src/a.test.ts', 'passed', 2),
+		])
+		expect(compareAnswerToOutcome('The tests pass.', outcome)?.record).toBe('check-failed')
+	})
+
+	it('stays quiet when a full run passed after a failed single-file run', () => {
+		const outcome = record([
+			check('pnpm vitest run src/a.test.ts', 'failed', 1),
+			check('pnpm test', 'passed', 2),
+		])
+		expect(compareAnswerToOutcome('The tests pass.', outcome)).toBeUndefined()
+	})
 })

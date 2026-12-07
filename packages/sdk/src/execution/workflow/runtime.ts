@@ -541,7 +541,10 @@ export class WorkflowRuntime {
 			}
 			let candidate: unknown = outcome.data
 			if (candidate === undefined) {
-				const parsed = parseJsonText(outcome.text ?? '')
+				const parsed = parseJsonText(
+					outcome.text ?? '',
+					(value) => validateAgainstSchema(value, call.schema) === undefined,
+				)
 				if (!parsed.ok) {
 					return settle(agent, {
 						state: 'error',

@@ -50,4 +50,30 @@ describe('the checklist keeps the order of its last write', () => {
 			'2. [pending] Second',
 		])
 	})
+
+	it('clips a very long step to one short line', async () => {
+		const store = new InMemoryTaskStore()
+		await store.create({
+			sessionId: SESSION,
+			turnId: TURN,
+			subject: `Do this\n${'x'.repeat(5000)}`,
+			metadata: { todoList: true },
+		})
+		const [line] = checklistLines(await store.list({ sessionId: SESSION }))
+		expect(line).not.toContain('\n')
+		expect((line as string).length).toBeLessThan(260)
+	})
+
+	it('carries nothing when every step is finished, since that list belongs to an earlier request', async () => {
+		const store = new InMemoryTaskStore()
+		const task = await store.create({
+			sessionId: SESSION,
+			turnId: TURN,
+			subject: 'Old step',
+			metadata: { todoList: true },
+		})
+		await store.update(task.id, { status: 'in_progress' })
+		await store.update(task.id, { status: 'completed' })
+		expect(checklistLines(await store.list({ sessionId: SESSION }))).toEqual([])
+	})
 })

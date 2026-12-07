@@ -119,14 +119,20 @@ export interface HypermodeWorkflowNudgeInput {
 export function hypermodeWorkflowNudge(input: HypermodeWorkflowNudgeInput): string[] {
 	if (!input.on || !input.toolListed || input.planMode) return []
 	let edited = false
+	// Walking back, a result is met before the call it answers.
+	const failed = new Set<string>()
 	for (let i = input.messages.length - 1; i >= 0; i--) {
 		const message = input.messages[i] as Message
 		if (isOperatorTurn(message)) break
 		if (reminderKindOf(message) === 'hypermode-workflow') return []
+		if (message.role === 'tool') {
+			if (message.isError === true) failed.add(message.toolCallId)
+			continue
+		}
 		if (message.role !== 'assistant') continue
 		for (const call of message.toolCalls ?? []) {
 			if (call.function.name === 'workflow') return []
-			if (EDIT_TOOLS.has(call.function.name)) edited = true
+			if (EDIT_TOOLS.has(call.function.name) && !failed.has(call.id)) edited = true
 		}
 	}
 	return edited ? [frameReminder('hypermode-workflow', WORKFLOW_NUDGE)] : []
