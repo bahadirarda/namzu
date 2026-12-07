@@ -1,5 +1,12 @@
 # @namzu/desktop
 
+## 0.8.62
+
+### Patch Changes
+
+- 97cbcae: The sidebar no longer lists the temporary folders of chats without a project (names like `2026-12-06-5b7949`) under Projects for a moment after Desktop starts. They were listed because the first frame is drawn from the saved project list before any folder is looked at; such a folder is now recognised by its place under Namzu's scratch folder and shown only under Recents as "No project", in every list the window reads. Nothing is deleted or moved.
+- 36abe65: Restarting to update no longer opens an "Installing update" window on an installed copy: Restart waits for an unpacking that is still running, switches at once and shows at most a small "Restarting to update..." line. The update log records the feed line as info and names why an update step failed (network, http, parse, verify, no feed).
+
 ## 0.8.61
 
 ### Patch Changes
