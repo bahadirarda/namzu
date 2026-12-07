@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { threadRowFields, viewOf } from './controller.js'
+import { THREAD_ONLY_PREFIX, threadOnlyRow, threadRowFields, viewOf } from './controller.js'
 import type { ThreadEntry } from './scheduler.js'
 
 const entry = (patch: Partial<ThreadEntry> = {}): ThreadEntry => ({
@@ -53,5 +53,31 @@ describe('the fields a thread adds to its row in the app', () => {
 	it('marks a thread that waits for the person', () => {
 		const e = entry()
 		expect(threadRowFields(e, viewOf(e, 'needs-you', undefined)).needsYou).toBe(true)
+	})
+})
+
+describe('a thread with no conversation in this process', () => {
+	it('is a row of its own that the app can list, hold and resume', () => {
+		const e = entry({ status: 'interrupted', updatedAt: 9 })
+		const row = threadOnlyRow(e, viewOf(e, 'interrupted', 'Interrupted. Resume carries on'))
+		expect(row.sessionId).toBe(`${THREAD_ONLY_PREFIX}fix-footer`)
+		expect(row.status).toBe('running')
+		expect(row.completedAt).toBe(9)
+		expect(row.latestActivity).toBe('Interrupted. Resume carries on')
+		expect(row.threadFields.paused).toBe(true)
+		expect(row.threadFields.thread).toBe(true)
+	})
+
+	it('reads a finished one as completed and a waiting one as not yet run', () => {
+		const done = entry({ status: 'done', result: 'All fixed', updatedAt: 7 })
+		expect(threadOnlyRow(done, viewOf(done, 'done', undefined))).toMatchObject({
+			status: 'completed',
+			completedAt: 7,
+			latestActivity: 'All fixed',
+		})
+		const queued = entry({ status: 'queued' })
+		const row = threadOnlyRow(queued, viewOf(queued, 'queued', 'Waiting for a to finish'))
+		expect(row.status).toBe('queued')
+		expect(row.completedAt).toBeUndefined()
 	})
 })

@@ -147,17 +147,25 @@ import {
 import type { TeamMemberView, TeamTaskView, TeamViewSource } from '../teams/view.js'
 import { ThreadBook } from '../threads/book.js'
 import {
+	THREAD_ONLY_PREFIX,
+	type ThreadOnlyRow,
 	type ThreadRowFields,
 	type ThreadView,
 	type ThreadsController,
 	registerThreadsController,
+	threadOnlyRow,
 	threadRowFields,
 	viewOf,
 } from '../threads/controller.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
 import { normalizeThreadPaths } from '../threads/paths.js'
 import { threadBrief } from '../threads/prompt.js'
-import { NEEDS_OVERVIEW, type ThreadEntry, ThreadScheduler } from '../threads/scheduler.js'
+import {
+	NEEDS_OVERVIEW,
+	type ThreadEntry,
+	ThreadScheduler,
+	isActive,
+} from '../threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../threads/store.js'
 import { type ThreadRow, type ThreadsHost, buildThreadTools } from '../threads/tools.js'
 import { NamzuCliAgent, type NamzuCliAgentConfig, type RunScope } from './NamzuCliAgent.js'
@@ -822,6 +830,10 @@ export interface SubagentRuntime {
 	 * `resumesAt`, `worktree`, `paths`, `effort`, `costUsd`).
 	 */
 	threadFields?(viewId: string): ThreadRowFields | undefined
+	/** Threads of the project that have no conversation in this process: waiting ones, and every one after a restart. */
+	threadsWithoutConversation?(): readonly ThreadOnlyRow[]
+	/** Stop a thread by the name its app row carries; false when it has ended or is unknown. */
+	stopThreadNamed?(name: string): boolean
 	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
 	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
 	/**
@@ -5145,8 +5157,29 @@ export async function createSubagentRuntime(
 			const entry = threadScheduler?.all().find((item) => item.name === teammate.name)
 			return entry ? threadRowFields(entry, threadViewOf(entry)) : undefined
 		},
+		threadsWithoutConversation: () => {
+			const named = new Set<string>()
+			for (const owned of conversations.values())
+				if (owned.teammate) named.add(normalizeAgentName(owned.teammate.name))
+			const project = opts.overview?.of()?.id ?? leadProject?.id
+			return (threadScheduler?.all() ?? [])
+				.filter(
+					(entry) =>
+						!named.has(normalizeAgentName(entry.name)) &&
+						(project === undefined || entry.projectId === project),
+				)
+				.map((entry) => threadOnlyRow(entry, threadViewOf(entry)))
+		},
+		stopThreadNamed: (name) => {
+			const entry = threadScheduler?.get(name)
+			if (!entry || !threadScheduler || !isActive(entry.status)) return false
+			void threadScheduler.stop(name, undefined)
+			return true
+		},
 		setThreadPaused: async (viewId, paused) => {
-			const teammate = conversations.get(viewId)?.teammate
+			const teammate = viewId.startsWith(THREAD_ONLY_PREFIX)
+				? { name: viewId.slice(THREAD_ONLY_PREFIX.length) }
+				: conversations.get(viewId)?.teammate
 			const entry = teammate && threadScheduler?.all().find((item) => item.name === teammate.name)
 			if (!entry || !threadScheduler) return false
 			if (paused) return (await threadScheduler.pause(entry.name)).ok

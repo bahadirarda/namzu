@@ -2946,6 +2946,7 @@ export function createDesktopHostExtensions(
 										...(child.startedAt !== undefined ? { startedAt: child.startedAt } : {}),
 										...(child.completedAt !== undefined ? { completedAt: child.completedAt } : {}),
 										...(child.stoppedBy ? { stoppedBy: child.stoppedBy } : {}),
+										...(child.unopened ? { unopened: true } : {}),
 										...child.threadFields,
 									},
 								]

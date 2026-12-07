@@ -32,7 +32,7 @@ import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
-import type { ThreadRowFields } from '../integrations/threads/controller.js'
+import { THREAD_ONLY_PREFIX, type ThreadRowFields } from '../integrations/threads/controller.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -394,6 +394,8 @@ type AcpLiveSession = Pick<
 	| 'stopJob'
 	| 'stopSubagent'
 	| 'threadFields'
+	| 'threadsWithoutConversation'
+	| 'stopThreadNamed'
 	| 'setThreadPaused'
 	| 'messageSubagent'
 	| 'subagents'
@@ -864,6 +866,8 @@ export interface CliAcpRuntime {
 		stoppedBy?: 'user' | 'parent'
 		/** Set on a project thread: the fields the app's Threads tab reads. */
 		threadFields?: ThreadRowFields
+		/** A thread with no conversation to open (waiting, or from before a restart). */
+		unopened?: boolean
 	}[]
 	stopAgent?(sessionId: string, childSessionId: string): boolean
 	/** Pauses or resumes one project thread of a conversation; false when the child is not a thread. */
@@ -3600,7 +3604,7 @@ export function createCliAcpRuntime(
 		},
 		liveAgents: (sessionId) => {
 			const session = records.get(sessionId)?.session
-			return (
+			const children =
 				session?.subagents
 					?.getSnapshot()
 					.filter((child) => !child.replayed)
@@ -3608,10 +3612,24 @@ export function createCliAcpRuntime(
 						const threadFields = session.threadFields?.(child.viewId)
 						return threadFields ? { ...child, threadFields } : child
 					}) ?? []
-			)
+			// A thread that has no conversation here (waiting, or from before a restart) still shows.
+			const unopened = (session?.threadsWithoutConversation?.() ?? []).map((row) => ({
+				sessionId: row.sessionId,
+				status: row.status,
+				startedAt: row.startedAt,
+				...(row.completedAt !== undefined ? { completedAt: row.completedAt } : {}),
+				...(row.latestActivity !== undefined ? { latestActivity: row.latestActivity } : {}),
+				description: row.description,
+				tokens: row.tokens,
+				threadFields: row.threadFields,
+				unopened: true,
+			}))
+			return [...children, ...unopened]
 		},
 		setThreadPaused: async (sessionId, childSessionId, paused) => {
 			const session = records.get(sessionId)?.session
+			if (childSessionId.startsWith(THREAD_ONLY_PREFIX))
+				return (await session?.setThreadPaused?.(childSessionId, paused)) ?? false
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((row) => !row.replayed && row.sessionId === childSessionId)
@@ -3636,6 +3654,8 @@ export function createCliAcpRuntime(
 			records.get(sessionId)?.session.workflows?.skipAgent(runId, index) ?? false,
 		stopAgent: (sessionId, childSessionId) => {
 			const session = records.get(sessionId)?.session
+			if (childSessionId.startsWith(THREAD_ONLY_PREFIX))
+				return session?.stopThreadNamed?.(childSessionId.slice(THREAD_ONLY_PREFIX.length)) ?? false
 			const child = session?.subagents
 				?.getSnapshot()
 				.find((child) => !child.replayed && child.sessionId === childSessionId)

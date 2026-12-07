@@ -562,7 +562,7 @@ import {
 import { createTeamsHost } from '../integrations/teams/host.js'
 import { teamNameFor } from '../integrations/teams/runner.js'
 import type { TeamViewSource } from '../integrations/teams/view.js'
-import type { ThreadRowFields } from '../integrations/threads/controller.js'
+import type { ThreadOnlyRow, ThreadRowFields } from '../integrations/threads/controller.js'
 import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
 import { overviewPrompt } from '../integrations/threads/prompt.js'
 import { isTrusted } from '../integrations/trust/store.js'
@@ -2117,6 +2117,10 @@ export interface AgentSession {
 	readonly stopSubagent?: (viewId: string) => boolean
 	/** What a project thread adds to its row in the app; absent for a child that is not a thread. */
 	readonly threadFields?: (viewId: string) => ThreadRowFields | undefined
+	/** Threads with no conversation in this process (waiting, or from before a restart): rows of their own. */
+	readonly threadsWithoutConversation?: () => readonly ThreadOnlyRow[]
+	/** Stop a thread by the name its app row carries. */
+	readonly stopThreadNamed?: (name: string) => boolean
 	/** Pause or resume one project thread. False when the child is not a thread or cannot change. */
 	readonly setThreadPaused?: (viewId: string, paused: boolean) => Promise<boolean>
 	/** Cut a working teammate's current turn short; it stays on the team and goes idle. False when it is not working. */
@@ -8143,6 +8147,8 @@ export async function createAgentSession(
 						subagentRuntime?.onBackgroundCompletion(listener) ?? (() => {}),
 					stopSubagent: (viewId: string) => subagentRuntime?.stopChild(viewId) ?? false,
 					threadFields: (viewId: string) => subagentRuntime?.threadFields?.(viewId),
+					threadsWithoutConversation: () => subagentRuntime?.threadsWithoutConversation?.() ?? [],
+					stopThreadNamed: (name: string) => subagentRuntime?.stopThreadNamed?.(name) ?? false,
 					setThreadPaused: async (viewId: string, paused: boolean) =>
 						(await subagentRuntime?.setThreadPaused?.(viewId, paused)) ?? false,
 					interruptTeammate: (viewId: string) =>

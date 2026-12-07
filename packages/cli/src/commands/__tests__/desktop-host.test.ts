@@ -2677,6 +2677,38 @@ it('lists a project thread with the fields the Threads tab reads and pauses it t
 	}
 })
 
+it('lists a thread that has no conversation here as an unopened row', async () => {
+	const owner = Object.assign(runtime(), {
+		liveAgents: () => [
+			{
+				sessionId: 'thread:fix-footer',
+				status: 'running',
+				description: 'Fix the footer',
+				latestActivity: 'Interrupted. Resume carries on',
+				unopened: true,
+				threadFields: { thread: true as const, paused: true, paths: [], costUsd: 0 },
+			},
+		],
+	})
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		const listed = (await host['namzu/agents/list']!({ sessionId })) as {
+			live: Record<string, unknown>[]
+		}
+		expect(listed.live[0]).toMatchObject({
+			sessionId: 'thread:fix-footer',
+			unopened: true,
+			thread: true,
+			paused: true,
+		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('pages a cold shell result by owned turn and UTF-8 byte offset', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)

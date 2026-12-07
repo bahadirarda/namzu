@@ -157,6 +157,53 @@ export interface ThreadRowFields {
 	readonly costUsd: number
 }
 
+/** The prefix of the id a thread without a conversation of its own carries in the app's list. */
+export const THREAD_ONLY_PREFIX = 'thread:'
+
+/**
+ * A thread that has no conversation in this process (it is waiting to start, or the engine restarted
+ * since it ran) still has a record, and the app's list must show it: it reads as a row of its own.
+ */
+export interface ThreadOnlyRow {
+	readonly sessionId: string
+	readonly status: string
+	readonly description: string
+	readonly startedAt: number
+	readonly completedAt?: number
+	readonly latestActivity?: string
+	readonly tokens: number
+	readonly threadFields: ThreadRowFields
+}
+
+export function threadOnlyRow(entry: ThreadEntry, view: ThreadView): ThreadOnlyRow {
+	const ended = view.state === 'done' || view.state === 'failed' || view.state === 'stopped'
+	// Held states (paused, interrupted) end the row's run too: nothing works until Resume.
+	const held = view.state === 'paused' || view.state === 'interrupted'
+	return {
+		sessionId: `${THREAD_ONLY_PREFIX}${entry.name}`,
+		status:
+			view.state === 'done'
+				? 'completed'
+				: view.state === 'failed'
+					? 'failed'
+					: view.state === 'stopped'
+						? 'cancelled'
+						: view.state === 'queued'
+							? 'queued'
+							: 'running',
+		description: entry.title,
+		startedAt: entry.startedAt,
+		...(ended || held ? { completedAt: entry.updatedAt } : {}),
+		...(view.note !== undefined
+			? { latestActivity: view.note }
+			: entry.result !== undefined && ended
+				? { latestActivity: entry.result.slice(0, 240) }
+				: {}),
+		tokens: entry.usage.tokens,
+		threadFields: threadRowFields(entry, view),
+	}
+}
+
 export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRowFields {
 	const limited =
 		view.state === 'waiting-limit' || (view.state === 'queued' && entry.waitReason === 'limit')
@@ -164,7 +211,8 @@ export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRow
 		thread: true,
 		...(view.state === 'needs-you' ? { needsYou: true } : {}),
 		...(view.note !== undefined ? { ask: view.note } : {}),
-		paused: view.state === 'paused',
+		// An interrupted thread waits for the same Resume a held one does.
+		paused: view.state === 'paused' || view.state === 'interrupted',
 		...(limited ? { waitingForLimit: true } : {}),
 		...(limited && entry.resumeAt !== undefined ? { resumesAt: entry.resumeAt } : {}),
 		...(entry.worktree ? { worktree: 'its own worktree' } : {}),
