@@ -184,9 +184,18 @@ export class ProjectRecords {
 		})
 		const list = value ? (value as { projects?: unknown }).projects : undefined
 		if (Array.isArray(list)) {
+			// An older Namzu may have run between two starts and removed a folder project from
+			// projects.json, which it keeps writing; the removal is honoured. A project with no
+			// folder is not in that file and stays. An unreadable file removes nothing.
+			const listed = legacy.paths ? new Set(legacy.paths) : undefined
 			this.projects = list
 				.map(readRecord)
 				.filter((item): item is ProjectRecord => item !== undefined)
+				.filter((item) => {
+					if (!listed || isFolderless(item)) return true
+					const own = workFolderOf(item)
+					return own !== undefined && listed.has(own)
+				})
 			this.migratedNow = false
 			return this.list()
 		}

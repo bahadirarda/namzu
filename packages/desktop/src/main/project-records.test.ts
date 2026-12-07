@@ -104,11 +104,34 @@ describe('the record after the migration', () => {
 		first.load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'id-1' }))
 		expect(first.migratedNow).toBe(true)
 		// The older file changes afterwards: the record wins.
-		writeFileSync(s.projectsFile, JSON.stringify(['/elsewhere']))
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site', '/elsewhere']))
 		const second = s.records()
 		const list = second.load(legacyOf(s.projectsFile, s.accessFile))
 		expect(second.migratedNow).toBe(false)
 		expect(list.map((item) => item.id)).toEqual(['id-1'])
+	})
+	it('a folder project an older Namzu removed does not come back, a folderless one stays', () => {
+		const s = setup()
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site', '/work/api']))
+		const first = s.records()
+		first.load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'a', '/work/api': 'b' }))
+		first.addFolderless({ id: 'f', name: 'Notes', home: s.root })
+		// The person downgrades, removes /work/api there (it rewrites projects.json) and upgrades again.
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		const list = s.records().load(legacyOf(s.projectsFile, s.accessFile))
+		expect(list.map((item) => item.id)).toEqual(['a', 'f'])
+	})
+	it('keeps every record when projects.json is damaged or missing', () => {
+		const s = setup()
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		s.records().load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'a' }))
+		writeFileSync(s.projectsFile, '{ not json')
+		expect(
+			s
+				.records()
+				.load(legacyOf(s.projectsFile, s.accessFile))
+				.map((i) => i.id),
+		).toEqual(['a'])
 	})
 	it('a damaged record is moved aside and rebuilt from the older files', () => {
 		const s = setup()

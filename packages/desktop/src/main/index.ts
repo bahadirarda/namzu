@@ -5239,7 +5239,10 @@ void app
 		// The project record is read, or built from projects.json and project-access.json the
 		// first time; those two files are left as they are.
 		const records = projectRecords.load({
-			paths: legacyPaths,
+			// The whole list: the cap above is for what opens at start, not for what exists.
+			paths: Array.isArray(storedPaths)
+				? storedPaths.filter((path): path is string => typeof path === 'string')
+				: undefined,
 			access: readLegacyAccess(join(app.getPath('userData'), 'project-access.json')),
 			idOf: (path) => operator.savedProjectId(path),
 			nameOf: (path) => projectNameStore.get(path),
