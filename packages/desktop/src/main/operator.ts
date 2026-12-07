@@ -3430,10 +3430,10 @@ export class Operator {
 			...listed,
 			...[...this.missingProjects.values()]
 				.filter((item) => !connected.has(item.id))
-				.map((item) => ({ ...item })),
+				.map((item) => this.asChatWhenScratch({ ...item })),
 			...[...this.expectedProjects.values()]
 				.filter((item) => !known.has(item.path))
-				.map((item) => ({ ...item })),
+				.map((item) => this.asChatWhenScratch({ ...item })),
 		]
 		const rank = (item: ProjectView): number => {
 			const index = this.projectOrder.indexOf(item.id)
@@ -3442,9 +3442,12 @@ export class Operator {
 		return all
 			.map((item, index) => ({ item, index }))
 			.sort((a, b) => rank(a.item) - rank(b.item) || a.index - b.index)
-			.map(({ item }) => this.asChatWhenScratch(item))
+			.map(({ item }) => item)
 	}
-	/** Whatever list a view came from (expected, missing, unopened, live), a chat's own folder is listed as a chat. */
+	/**
+	 * A placeholder (expected or missing) for a chat's own folder is listed as a chat. A live view is
+	 * never changed here: its marker was read, so a folder that only looks like one stays a project.
+	 */
 	private asChatWhenScratch(view: ProjectView): ProjectView {
 		if (view.isChat || view.palId || !isScratchPath(view.path, this.registryDirectory)) return view
 		return { ...view, name: 'Chat', isChat: true, scratch: true }
