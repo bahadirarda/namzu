@@ -26,6 +26,7 @@ import {
 	isEntityId,
 	newPasteNonce,
 	openSessionIndex,
+	resolveWorkflowLimits,
 } from '@namzu/sdk'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
@@ -113,6 +114,13 @@ import {
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
 import { isTrustedAtStateRoot } from '../integrations/trust/store.js'
+import {
+	WORKFLOW_CAPABILITY,
+	WORKFLOW_ENDED_NOTIFICATION,
+	WORKFLOW_WAKE_PREFIX,
+} from '../integrations/workflows/desktop.js'
+import { completionNotice } from '../integrations/workflows/notice.js'
+import type { OrphanNotice } from '../integrations/workflows/orphans.js'
 import { cliLogger } from '../logging.js'
 import { palSessionEnvironment } from '../pals/agent-session.js'
 import { palConversationBinding } from '../pals/conversations.js'
@@ -198,6 +206,11 @@ import { desktopPreferencesBridge } from './desktop-preferences.js'
 import { projectFoldersFor } from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
+import {
+	type DesktopWorkflowRun,
+	buildWorkflowReview,
+	projectWorkflowRun,
+} from './desktop-workflows.js'
 import { resolveAddDirs } from './exec-flags.js'
 import { createHeldNames } from './held-names.js'
 import { withPreviews } from './permission-preview.js'
@@ -374,6 +387,7 @@ type AcpLiveSession = Pick<
 	| 'stopSubagent'
 	| 'messageSubagent'
 	| 'subagents'
+	| 'workflows'
 	| 'monitors'
 	| 'plugins'
 	| 'reasoningEffortLevels'
@@ -475,6 +489,8 @@ interface AcpRuntimeRecord {
 	readonly turnOptions: ReturnType<typeof turnOptionsFromConfig>
 	/** `workflow.enabled: false`: a hypermode asked for in the composer is refused, not sent. */
 	readonly workflowsOff?: true
+	/** What a workflow may start, from the configuration; the review card says it. */
+	readonly workflowLimits: ReturnType<typeof resolveWorkflowLimits>
 	/** Tracks the prompt cache across turns, to shed old tool results once it has lapsed. */
 	readonly staleResults: IdleCompactor
 	/** The skills settings this conversation started with, for the context panel's skill list. */
@@ -488,6 +504,23 @@ interface AcpRuntimeRecord {
 	 * turn runs and cleared when it ends; a change made meanwhile writes `mode`.
 	 */
 	liveMode?: { mode: PermissionMode }
+	/**
+	 * What a workflow run that outlives its turn asks through: the latest turn's own asker and
+	 * mode, kept after that turn ends. A turn stopped or ended makes the asker refuse, and the
+	 * run's agents read that as "no".
+	 */
+	workflowReview?: {
+		readonly ask: NonNullable<NonNullable<SendOptions['workflowReview']>['onPermission']>
+		readonly turn: { mode: PermissionMode }
+	}
+	/** Runs an earlier process left unfinished, found when this conversation opened. */
+	interruptedRuns?: Set<string>
+	/** What the model is told about them once, with the next message; never wakes an idle model. */
+	orphanNotices?: readonly OrphanNotice[]
+	/** How runs that ended are told to the model: one notice each, kept until a turn has had it. */
+	workflowNews?: Map<string, string>
+	/** Settled when the unfinished runs have been marked stopped: a list read waits for it. */
+	workflowRecovery?: Promise<void>
 	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
@@ -503,6 +536,40 @@ interface AcpRuntimeRecord {
  * what the settings shut and the root guard still hold, and the auto mode
  * needs a model it can ask.
  */
+/**
+ * The reviewer a turn hands the kernel for the workflows it may start. Read at each question,
+ * not captured at the start: the run asks through whichever turn of this conversation spoke
+ * last, with that turn's mode, and refuses once the conversation is gone.
+ */
+function workflowReviewerOf(
+	record: AcpRuntimeRecord,
+	isOpen: () => boolean,
+): NonNullable<SendOptions['workflowReview']> {
+	return {
+		onPermission: async (request) => {
+			const review = record.workflowReview
+			if (!review || !isOpen())
+				return { kind: 'reject', feedback: 'The owning conversation changed.' }
+			try {
+				return await review.ask(request)
+			} catch {
+				return {
+					kind: 'reject',
+					feedback: 'The person was not asked: the turn that started this workflow has ended.',
+				}
+			}
+		},
+		currentPermissionMode: () => record.workflowReview?.turn.mode ?? 'prompt',
+	}
+}
+
+/** The run a wake prompt names, or undefined for any other prompt. */
+function wakeRunOf(prompt: string): string | undefined {
+	if (!prompt.startsWith(WORKFLOW_WAKE_PREFIX)) return undefined
+	const id = prompt.slice(WORKFLOW_WAKE_PREFIX.length)
+	return /^w[0-9a-z]{8}$/.test(id) ? id : undefined
+}
+
 function assertModeAllowed(record: AcpRuntimeRecord, mode: PermissionMode): void {
 	const refusal = launchRefusal(mode, { settings: record.permissionSettings })
 	if (refusal) throw new Error(refusal)
@@ -768,6 +835,16 @@ export interface CliAcpRuntime {
 		stoppedBy?: 'user' | 'parent'
 	}[]
 	stopAgent?(sessionId: string, childSessionId: string): boolean
+	/**
+	 * The workflow runs of one conversation, newest first: those going now, then the saved rest,
+	 * as the app draws them. `interrupted` names runs an earlier app left unfinished, read once
+	 * when the conversation opened.
+	 */
+	workflowRuns?(sessionId: string): Promise<readonly DesktopWorkflowRun[] | undefined>
+	/** Stops one run; false when it is not running. What its agents finished is kept. */
+	stopWorkflow?(sessionId: string, runId: string): boolean
+	/** Skips one agent of a running run; false when it is not running. */
+	skipWorkflowAgent?(sessionId: string, runId: string, index: number): boolean
 	/**
 	 * The person writes to one of this conversation's agents: queued into a running one, or a
 	 * finished one starts again. Refuses an agent the person stopped and a saved one.
@@ -1741,6 +1818,7 @@ export function createCliAcpRuntime(
 						: {}),
 					turnOptions: turnOptionsFromConfig(projectCtx.config),
 					...(hypermodeRefusal(projectCtx.config) ? { workflowsOff: true as const } : {}),
+					workflowLimits: resolveWorkflowLimits(projectCtx.config.workflow),
 					staleResults: new IdleCompactor(staleResultsDeps(sessionId)),
 					model:
 						primary.model ??
@@ -1756,6 +1834,32 @@ export function createCliAcpRuntime(
 					throw new Error(`ACP session "${sessionId}" was published by another operation.`)
 				}
 				records.set(sessionId, record)
+				// Runs an earlier app left going are stopped and named now, so the first list the app
+				// reads already says so and the model hears of them with the first message.
+				const recoverable = record.session.workflows
+				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)) {
+					const news = new Map<string, string>()
+					record.workflowNews = news
+					// A run's end is told to the model once, with the turn that has it, and to the app at
+					// once so it can start one for an idle conversation.
+					recoverable.onEnd(({ view }) => {
+						news.set(view.runId, completionNotice(view))
+						runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, {
+							sessionId,
+							runId: view.runId,
+							name: view.name,
+							status: view.status,
+						})
+					})
+				}
+				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
+					record.workflowRecovery = recoverable
+						.recoverUnfinished()
+						.then((notices) => {
+							record.orphanNotices = notices
+							record.interruptedRuns = new Set(notices.flatMap((notice) => notice.runIds))
+						})
+						.catch(() => {})
 				const start = record.session.startApprovedProjectServer
 				if (questionRelay && !palEnvironment && start) {
 					record.stopProjectMcpReview = watchProjectMcpApprovals({
@@ -1913,7 +2017,8 @@ export function createCliAcpRuntime(
 			let liveInbox: LivePromptInbox | undefined
 			let liveTurn: { mode: PermissionMode } | undefined
 			// A conversation with no name is asked for one beside each turn until it has one.
-			if (!repeatFailed && prompt.trim().length > 0) titleFeed?.expect(sessionId, prompt)
+			if (!repeatFailed && prompt.trim().length > 0 && wakeRunOf(prompt) === undefined)
+				titleFeed?.expect(sessionId, prompt)
 			const routedEvent = (event: SessionEvent): void => {
 				if (event.type === 'turn_started') {
 					record.lastTurnId = event.turnId
@@ -1979,6 +2084,15 @@ export function createCliAcpRuntime(
 								call.name === SET_SETTING_TOOL
 									? describeAgentChange(settingsContext(record.cwd), call.input)
 									: undefined,
+							workflow: (call) => {
+								const workflows = record.session.workflows
+								if (!workflows) return undefined
+								return buildWorkflowReview(call.input, {
+									readScript: workflows.readScript,
+									describeResume: workflows.describeResume,
+									limits: record.workflowLimits,
+								})
+							},
 						}),
 					})
 					switch (outcome.kind) {
@@ -1994,7 +2108,23 @@ export function createCliAcpRuntime(
 							}
 					}
 				}
-				const typed = createUserMessage(prompt, attachments)
+				// A turn the app starts for a run that ended carries the run's end as its message, written
+				// here, never the person's words; the app drew no message of theirs for it.
+				const waking = wakeRunOf(prompt)
+				const woken =
+					waking !== undefined && record.workflowNews?.has(waking)
+						? (record.workflowNews.get(waking) as string)
+						: undefined
+				if (waking !== undefined && woken === undefined)
+					throw new Error('That workflow has nothing new to report.')
+				if (waking !== undefined) record.workflowNews?.delete(waking)
+				const typed =
+					woken !== undefined
+						? createUserMessage(woken, undefined, {
+								type: 'runtime-context',
+								kind: 'task-completion',
+							})
+						: createUserMessage(prompt, attachments)
 				// The host checked the ranges against `prompt`; each gets its own nonce, kept
 				// with the message so every request and a resume frame it the same way.
 				const pastedMessage: Message = pasted?.length
@@ -2041,6 +2171,7 @@ export function createCliAcpRuntime(
 				const turn = { mode: settings.permissionMode }
 				liveTurn = turn
 				record.liveMode = turn
+				record.workflowReview = { ask: onPermission, turn }
 				if (!record.ownedPal) {
 					liveInputs.get(sessionId)?.close()
 					liveInbox = new LivePromptInbox(
@@ -2067,6 +2198,16 @@ export function createCliAcpRuntime(
 				// was prompting waits here and rides with this prompt; what the kernel
 				// delivered during an earlier turn was acknowledged and is not here.
 				const monitorSnapshot = record.session.monitors?.peek() ?? { ids: [] }
+				// Runs the last app left unfinished, told to the model once with this message.
+				await record.workflowRecovery
+				const orphans = record.orphanNotices ?? []
+				const hostNotes = [
+					...(monitorSnapshot.text ? [monitorSnapshot.text] : []),
+					...orphans.map((notice) => notice.text),
+					// A run that ended while the model was busy, told with this turn.
+					...[...(record.workflowNews?.values() ?? [])],
+				]
+				const toldRuns = [...(record.workflowNews?.keys() ?? [])]
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
 				if (record.conversations)
@@ -2094,7 +2235,7 @@ export function createCliAcpRuntime(
 							: {}),
 					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
 					// The words the person sent: a target such as +500k is read from these only.
-					typedInput: prompt,
+					typedInput: woken !== undefined ? '' : prompt,
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
 						: {}),
@@ -2112,11 +2253,20 @@ export function createCliAcpRuntime(
 						: {}),
 					signal,
 					onPermission,
+					// The `workflow` tool is offered to an app that says it draws a workflow's review,
+					// run and end (`namzu/workflows`); an older app never gets a tool it cannot show.
+					// A run outlives this turn, so its agents ask through the conversation, not through
+					// this turn's own asker.
+					...(runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
+						? {
+								workflowReview: workflowReviewerOf(record, () => records.get(sessionId) === record),
+							}
+						: {}),
 					// The screen question is the person's yes on its own card, never a standing one;
 					// every other question goes to the app as a card of its own.
 					...onQuestionOf(sessionId, ask, signal),
 					...planOptionsOf(sessionId, record, signal),
-					...(monitorSnapshot.text ? { hostContext: () => [monitorSnapshot.text as string] } : {}),
+					...(hostNotes.length > 0 ? { hostContext: () => hostNotes } : {}),
 					...(inputInbox
 						? {
 								inboundMessages: () => {
@@ -2158,6 +2308,13 @@ export function createCliAcpRuntime(
 				if (signal.aborted) stopReason = 'cancelled'
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
+				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
+				if (stopReason === 'end_turn' && orphans.length > 0 && record.orphanNotices === orphans) {
+					record.orphanNotices = undefined
+					void record.session.workflows
+						?.noticesDelivered(orphans.flatMap((notice) => notice.runIds))
+						.catch(() => {})
+				}
 				if (stopReason === 'error' && settledHistory === undefined && failureMessage)
 					throw new Error(failureMessage)
 				return {
@@ -2168,6 +2325,11 @@ export function createCliAcpRuntime(
 				liveInbox?.close()
 				if (liveTurn && record.liveMode === liveTurn) record.liveMode = undefined
 				if (record.route === routedEvent) record.route = undefined
+				// A run that ended during this turn and was not told yet is said again now that the
+				// conversation is idle, so the app can start the turn that reports it.
+				if (!closed && records.get(sessionId) === record)
+					for (const runId of record.workflowNews?.keys() ?? [])
+						runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
 				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
@@ -3271,6 +3433,23 @@ export function createCliAcpRuntime(
 				.get(sessionId)
 				?.session.subagents?.getSnapshot()
 				.filter((child) => !child.replayed) ?? [],
+		workflowRuns: async (sessionId) => {
+			const record = records.get(sessionId)
+			const source = record?.session.workflows
+			// A conversation with no open engine session has no live runs; the host reads its saved ones.
+			if (!record || !source) return undefined
+			await record.workflowRecovery
+			const rows = record.session.subagents?.getSnapshot() ?? []
+			const sessionOf = (viewId: string) => rows.find((row) => row.viewId === viewId)?.sessionId
+			const interrupted = record.interruptedRuns ?? new Set<string>()
+			return (await source.history()).map((view) =>
+				projectWorkflowRun(view, { sessionOf, interrupted: interrupted.has(view.runId) }),
+			)
+		},
+		stopWorkflow: (sessionId, runId) =>
+			records.get(sessionId)?.session.workflows?.stop(runId) ?? false,
+		skipWorkflowAgent: (sessionId, runId, index) =>
+			records.get(sessionId)?.session.workflows?.skipAgent(runId, index) ?? false,
 		stopAgent: (sessionId, childSessionId) => {
 			const session = records.get(sessionId)?.session
 			const child = session?.subagents

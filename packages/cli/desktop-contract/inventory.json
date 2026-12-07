@@ -20,7 +20,8 @@
       "optionalCapabilities": [
         "namzu/browser-pane",
         "namzu/browser-pane/new-tab",
-        "namzu/schedule-card"
+        "namzu/schedule-card",
+        "namzu/workflows"
       ],
       "clientInfoName": "namzu-desktop"
     },
@@ -233,6 +234,11 @@
     "agentMessage": [
       "namzu/agents/send"
     ],
+    "workflows": [
+      "namzu/workflows/list",
+      "namzu/workflows/stop",
+      "namzu/workflows/skip"
+    ],
     "toolImage": [
       "namzu/tools/image"
     ],
@@ -395,6 +401,10 @@
       {
         "name": "namzu/session/question-closed",
         "from": "cli QUESTION_CLOSED_NOTIFICATION"
+      },
+      {
+        "name": "namzu/workflows/ended",
+        "from": "cli WORKFLOW_ENDED_NOTIFICATION"
       }
     ],
     "requestsFromHost": [
