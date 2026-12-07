@@ -175,36 +175,35 @@ const createNamed = async (w, name) => {
 	await w.page.getByRole("button", { name: "Create project" }).click();
 };
 
-flow("A new project says where it was made and can show it", {}, async (w) => {
+flow("A new project has no folder yet, says so, and keeps its name across a restart", {}, async (w) => {
 	await createNamed(w, "Copenhagen Trip");
-	const notice = w.page.getByText(/Created “Copenhagen Trip” in /);
-	await expect(notice).toBeVisible({ timeout: T });
-	await expect(notice).toContainText("Namzu");
-	await expect(w.page.getByRole("button", { name: "Show in folder" })).toBeVisible();
-	assert.equal(existsSync(join(w.osHome, "Namzu", "Copenhagen Trip")), true);
-	// An empty folder has nothing to explore or review: the starters fit it.
+	await expect(w.page.locator("[data-project-group]").first()).toContainText("Copenhagen Trip", { timeout: T });
+	// Nothing is made in Documents and nothing announces a path: the project has no folder.
+	assert.equal(existsSync(join(w.osHome, "Namzu")), false);
+	await expect(w.page.getByText(/Created “Copenhagen Trip” in /)).toHaveCount(0);
+	const strip = w.page.locator("[data-project-folder-strip]");
+	await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
+	// A project with no folder has no code to explore or review: the starters fit it.
 	const starters = w.page.getByLabel("Ideas to get started");
 	await expect(starters).toBeVisible({ timeout: T });
-	await expect(starters).toContainText("Plan a project");
-	await expect(starters).toContainText("Create a first file");
-	await expect(starters).toContainText("Describe what you want to build");
+	await expect(starters).toContainText("Research a topic");
+	await expect(starters).toContainText("Draft a document");
+	await expect(starters).toContainText("Plan a task");
 	await expect(starters).not.toContainText("Explore this project");
 	await expect(starters).not.toContainText("Review a change");
 	await shot(w, "new-project-made");
-	// A folder Namzu made is renamed with its project, and the name survives a restart.
+	// Renaming it changes the name shown, and the name survives a restart.
 	const group = w.page.locator("[data-project-group]").first();
 	await group.hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const rename = w.page.getByRole("dialog", { name: "Edit project" });
-	await expect(rename).toContainText("The folder is renamed too.");
+	await expect(rename).toBeVisible({ timeout: T });
 	await shot(w, "rename-project");
 	await rename.getByLabel("Project name").fill("Garden plan");
 	await rename.getByRole("button", { name: "Save" }).click();
 	await expect(rename).toHaveCount(0, { timeout: T });
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden plan");
-	// A folder Namzu made is renamed along with the project.
-	await expect.poll(() => existsSync(join(w.osHome, "Namzu", "Garden plan")), { timeout: T }).toBe(true);
 	await relaunch(w);
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden plan", {
 		timeout: T,

@@ -1,4 +1,5 @@
-// Renaming a project that Namzu made renames its folder too: the conversation records follow the
+// Renaming a project whose folder Namzu made (an older install's: a new project has no folder, so the
+// record of such folders is seeded here) renames its folder too: the conversation records follow the
 // folder, the conversation still opens with its history and takes a new message. When something
 // holds the folder (here a test copy's folder rename fails the way an open file does on Windows)
 // only the shown name changes and the person is told why.
@@ -6,9 +7,9 @@
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-project-folder-rename.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, launch, picture, pictureDir, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.PROJECT_RENAME_SHOTS, resolve(repoRoot, "research/project-folder-rename"));
@@ -46,11 +47,15 @@ const shot = async (w, name) => {
 	await picture(w.page, { path: join(SHOTS, `${name}.png`) });
 };
 
+/** The folder an older Namzu made for a project: recorded as Namzu's own, so renaming the project renames it. */
+const namzuMade = (w, name) => {
+	const folder = join(w.userData, "projects", name);
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(w.userData, "project-origins.json"), JSON.stringify({ version: 1, paths: [folder] }));
+	return folder;
+};
 async function createProject(w, name) {
-	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
-	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
-	await w.page.getByLabel("Project name").fill(name);
-	await w.page.getByRole("button", { name: "Create project" }).click();
+	await addExistingFolder(w, join(w.userData, "projects", name));
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
 }
 
@@ -72,9 +77,9 @@ async function renameTo(w, name) {
 	return group;
 }
 
-flow("renaming a Namzu project renames its folder and keeps its conversation", {}, async (w) => {
+flow("renaming a Namzu project renames its folder and keeps its conversation", { seed: (w) => namzuMade(w, "Trip plan") }, async (w) => {
 	await createProject(w, "Trip plan");
-	const oldFolder = join(w.osHome, "Namzu", "Trip plan");
+	const oldFolder = join(w.userData, "projects", "Trip plan");
 	assert.equal(existsSync(oldFolder), true);
 	await send(w, "first message");
 	await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
@@ -83,7 +88,7 @@ flow("renaming a Namzu project renames its folder and keeps its conversation", {
 	assert.equal(before.length, 1, "one project's records");
 	const group = await renameTo(w, "Copenhagen Trip");
 	await expect(group).toContainText("Copenhagen Trip", { timeout: T });
-	const newFolder = join(w.osHome, "Namzu", "Copenhagen Trip");
+	const newFolder = join(w.userData, "projects", "Copenhagen Trip");
 	await expect.poll(() => existsSync(newFolder), { timeout: T }).toBe(true);
 	assert.equal(existsSync(oldFolder), false, "the old folder name is gone");
 	const after = records();
@@ -101,17 +106,17 @@ flow("renaming a Namzu project renames its folder and keeps its conversation", {
 
 flow(
 	"when something holds the folder only the shown name changes, and the person is told",
-	{ env: { NAMZU_E2E_FOLDER_HELD: "1" } },
+	{ env: { NAMZU_E2E_FOLDER_HELD: "1" }, seed: (w) => namzuMade(w, "Trip plan") },
 	async (w) => {
 		await createProject(w, "Trip plan");
-		const folder = join(w.osHome, "Namzu", "Trip plan");
+		const folder = join(w.userData, "projects", "Trip plan");
 		await send(w, "first message");
 		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
 		const group = await renameTo(w, "Copenhagen Trip");
 		await expect(group).toContainText("Copenhagen Trip", { timeout: T });
 		await expect(w.page.getByText(/keeps its name because something is using it/)).toBeVisible({ timeout: T });
 		assert.equal(existsSync(folder), true, "the folder kept its name");
-		assert.equal(existsSync(join(w.osHome, "Namzu", "Copenhagen Trip")), false);
+		assert.equal(existsSync(join(w.userData, "projects", "Copenhagen Trip")), false);
 		await expect(w.page.getByText("Reply first.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await settledAfterRename(w);
 		await shot(w, "rename-held");

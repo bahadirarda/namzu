@@ -88,7 +88,11 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 			<ProjectGroup
 				id="pe-folders"
 				title="Folders Namzu can use without asking"
-				description="Namzu reads and edits these folders in this project without asking each time. This project’s own folder is always included."
+				description={
+					view.folderless
+						? 'Namzu reads and edits these folders in this project without asking each time. This project has no folder yet: until you give it one, conversations work in the project’s own files.'
+						: 'Namzu reads and edits these folders in this project without asking each time. This project’s own folder is always included.'
+				}
 				action={
 					<Button
 						type="button"
@@ -103,7 +107,7 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 			>
 				{view.folders.length === 0 ? (
 					<p className="settings-note" data-project-folders-empty>
-						No other folders yet.
+						{view.folderless ? 'No folder yet.' : 'No other folders yet.'}
 					</p>
 				) : (
 					<ul className="project-folders" aria-label="Folders Namzu can use without asking">

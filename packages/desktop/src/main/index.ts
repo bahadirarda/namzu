@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
-import { readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -185,7 +185,6 @@ import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { nativeFailureBody } from './native-failure.js'
 import { withPackedNativeHelper } from './native-helper.js'
 import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
-import { createNewProject, discardNewProject, initNewProjectGit } from './new-project.js'
 import { OpenIn, systemOpenInHost } from './open-in.js'
 import { Operator } from './operator.js'
 import {
@@ -216,6 +215,13 @@ import { ProjectNameStore } from './project-names.js'
 import { ProjectOriginStore, isNamzuFolder } from './project-origins.js'
 import { ProjectPauseStore } from './project-pause.js'
 import { ProjectPins } from './project-pins.js'
+import {
+	ProjectRecords,
+	RECORDS_FILE,
+	isFolderless,
+	readLegacyAccess,
+	workFolderOf,
+} from './project-records.js'
 import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
 import { ProjectSettingsStore } from './project-settings-store.js'
 import { ProjectUsageStore } from './project-usage.js'
@@ -1219,6 +1225,16 @@ const storageLayout = (): StorageLayout => ({
 /** The folders Namzu made for new projects; only these are renamed with their project. */
 const projectOrigins = new ProjectOriginStore(join(app.getPath('userData'), 'project-origins.json'))
 const projectNameStore = new ProjectNameStore(join(app.getPath('userData'), 'project-names.json'))
+/**
+ * The project record: what projects exist and which folders each has been given. Built from
+ * `projects.json` and `project-access.json` the first time, written beside them (docs/cli/project-state.md).
+ */
+const projectRecords = new ProjectRecords({
+	file: join(app.getPath('userData'), RECORDS_FILE),
+	onError: (error, operation) =>
+		diagnostics.record('ipc_failed', { operation: `projectRecords.${operation}`, error }),
+	onDamaged: (movedAside) => noteDamagedFile('projects', movedAside),
+})
 /** Folders the person chose in the native dialog this run; only these can join a project. */
 const pickedFolders = new Set<string>()
 const projectFolderStore = new ProjectFolderStore(
@@ -1256,6 +1272,7 @@ const projectAccess: ProjectAccess = new ProjectAccess(
 				projectFolderStore.set(root, ordered)
 			},
 		},
+		folderless: (id) => operator.listProjects().some((item) => item.id === id && item.folderless),
 		onError: (error, operation) =>
 			diagnostics.record('ipc_failed', { operation: `projectAccess.${operation}`, error }),
 	},
@@ -1381,6 +1398,7 @@ const operator = new Operator(
 			return settingsStore.get().newConversationModel
 		},
 		projectNames: projectNameStore,
+		projectRecords: { folderlessAt: (path) => projectRecords.byFilesFolder(path) },
 		extraFolders: (path) => projectFolderStore.extra(path),
 		projectContext: (projectId) => {
 			const settings = projectSettingsStore.get(projectId)
@@ -1518,22 +1536,32 @@ const projectPins = new ProjectPins({
 function saveProjects(): void {
 	const file = join(app.getPath('userData'), 'projects.json')
 	const temporary = temporaryPathFor(file)
+	const listed = operator
+		.projectsForWindow()
+		.filter((project) => !project.palId)
+		// A chat's temporary folder is remembered once something was said in it.
+		.filter((project) => !project.scratch || operator.projectHasConversations(project.id))
+	// A project with no folder has none to list: an older Namzu has no place for it, and the
+	// project record carries it.
+	const folderProjects = listed.filter((project) => !project.folderless)
+	// projects.json is still written with the folder projects, so rolling back to an older
+	// Namzu (or deleting the project record) loses nothing.
 	writeFileSync(
 		temporary,
 		JSON.stringify([
 			...new Set(
-				operator
-					.projectsForWindow()
-					.filter((project) => !project.palId)
-					// A chat's temporary folder is remembered once something was said in it.
-					.filter((project) => !project.scratch || operator.projectHasConversations(project.id))
-					// A folder that is gone stays listed (Locate or Remove), so it must come back next launch.
-					.map((project) => project.path),
+				// A folder that is gone stays listed (Locate or Remove), so it must come back next launch.
+				folderProjects.map((project) => project.path),
 			),
 		]),
 		{ mode: 0o600 },
 	)
 	renameResilientSync(temporary, file, { cleanup: true })
+	projectRecords.syncFolderProjects(
+		folderProjects.filter((project) => !project.isChat && !project.scratch),
+	)
+	for (const project of listed)
+		if (project.folderless) projectRecords.rename(project.id, project.name)
 }
 const sidebarSnapshot = new SidebarSnapshotStore(
 	join(app.getPath('userData'), 'sidebar-snapshot.json'),
@@ -3233,6 +3261,8 @@ function register(): void {
 	handleWindow('removeProject', async ({ id: windowId }, id: string) => {
 		const before = operator.listProjects().find((item) => item.id === id)
 		const result = await operator.removeProject(id)
+		// A project with no folder leaves the record; its files stay where they are (Namzu never deletes them).
+		projectRecords.remove(id)
 		// projects.json is read again at startup; a stale path would bring the project back.
 		try {
 			saveProjects()
@@ -3667,41 +3697,35 @@ function register(): void {
 				await saveInstructions(project.path)
 				return nameNewProject(project)
 			}
-			// The row comes back as soon as the folder exists and is registered. `git init` and the
-			// project's engine start behind it; an `updated` connection event says when it is ready.
-			const path = await createNewProject({
-				documents: documentsFolder(),
-				parent: newProjectsFolder().path,
+			// No folder chosen: the project has none. It works in Namzu's own files area for it, under
+			// the Namzu home, and the person gives it folders later. Nothing is made in Documents.
+			// The home is resolved first: the project is opened by its real path, and its record must say the same.
+			await mkdir(namzuHome(), { recursive: true, mode: 0o700 })
+			const record = projectRecords.addFolderless({
 				name: form.name,
-				deferGit: true,
+				home: await realpath(namzuHome()),
 			})
-			let project: ProjectView
-			// Recorded before the project connects, so its view already says Namzu made the folder.
-			const origin = canonicalFolder(path)
+			const filesFolder = record.filesFolder as string
 			try {
-				projectOrigins.add(origin)
-				const git = initNewProjectGit(path)
-				const opened = await operator.openCreatedProject(path, git)
-				project = opened.row
+				await mkdir(filesFolder, { recursive: true, mode: 0o700 })
+				projectNameStore.set(filesFolder, form.name)
+				// Creating it is the consent: a folder Namzu made for the project needs no trust question.
+				const opened = await operator.openCreatedProject(filesFolder)
 				saveProjects()
 				void opened.ready.then(
 					() => saveProjects(),
-					// The row stays, in its error state with Try again; the folder is the person's now.
 					() => undefined,
 				)
+				await saveInstructions(filesFolder)
+				return opened.row.name === form.name
+					? opened.row
+					: operator.renameProject(opened.row.id, form.name)
 			} catch (failure) {
-				// The project never got registered (the host is away, say): do not leave its folder behind.
-				try {
-					projectOrigins.delete(origin)
-				} catch {
-					// A record that cannot be dropped names a folder that is gone; it is never matched again.
-				}
-				await discardNewProject(path)
+				// The project never registered: forget it. Its (empty) files folder is left, never removed.
+				projectRecords.remove(record.id)
+				projectNameStore.set(filesFolder, undefined)
 				throw failure
 			}
-			// Registered now: a failure past this point never removes the folder.
-			await saveInstructions(path)
-			return nameNewProject(project)
 		} finally {
 			newProjectFolders.forget(windowId, chosen)
 		}
@@ -5209,9 +5233,39 @@ void app
 			onDamaged: (movedAside) => noteDamagedFile('projects', movedAside),
 			onUnreadable: (error) => diagnostics.record('project_restore_failed', { error }),
 		})
-		const priorPaths = Array.isArray(storedPaths)
+		const legacyPaths = Array.isArray(storedPaths)
 			? storedPaths.slice(0, 20).filter((path): path is string => typeof path === 'string')
 			: []
+		// The project record is read, or built from projects.json and project-access.json the
+		// first time; those two files are left as they are.
+		const records = projectRecords.load({
+			// The whole list: the cap above is for what opens at start, not for what exists.
+			paths: Array.isArray(storedPaths)
+				? storedPaths.filter((path): path is string => typeof path === 'string')
+				: undefined,
+			access: readLegacyAccess(join(app.getPath('userData'), 'project-access.json')),
+			idOf: (path) => operator.savedProjectId(path),
+			nameOf: (path) => projectNameStore.get(path),
+			extraOf: (path) => projectFolderStore.extra(path),
+		})
+		// A project with no folder has its files area made again if it went missing, so it always opens.
+		for (const record of records)
+			if (isFolderless(record) && record.filesFolder)
+				try {
+					mkdirSync(record.filesFolder, { recursive: true, mode: 0o700 })
+					if (!projectNameStore.get(record.filesFolder))
+						projectNameStore.set(record.filesFolder, record.name)
+				} catch (error) {
+					diagnostics.record('project_restore_failed', { error })
+				}
+		// The record's order first; a path only the older list names (the record was rolled back
+		// and rebuilt, or a chat's folder) follows.
+		const priorPaths = [
+			...new Set([
+				...records.map((record) => workFolderOf(record)).filter((path): path is string => !!path),
+				...legacyPaths,
+			]),
+		]
 		const restorePaths = [
 			...new Set([
 				...operator.restoredProjectPaths(

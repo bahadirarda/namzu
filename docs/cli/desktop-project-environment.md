@@ -28,6 +28,9 @@ Three pages of the Project settings dialog. Each acts on one project only.
   at once for new conversations, and the page says open conversations keep their folders until the engine
   restarts (Advanced, Restart). A listed folder that no longer exists stays on the list, marked "Not
   found", and is left out of the engine's start.
+  A project with no folder (see [Projects without a folder](desktop.md#projects-without-a-folder)) has no
+  project's-own-folder line: the page says "No folder yet." and that conversations work in the project's own
+  files until a folder is added.
   The list is the same one the **Edit project** dialog shows (`project-folders.json`): a folder added on either
   page is on the other, and new conversations reach it at once.
 

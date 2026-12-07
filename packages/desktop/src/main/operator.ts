@@ -933,6 +933,11 @@ export class Operator {
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
 			projectNames?: ProjectNameStore
 			/**
+			 * The project records: a project with no folder of its own is the one whose work folder
+			 * is the files area the record names, and its id is the record's, so it keeps it.
+			 */
+			projectRecords?: { folderlessAt(path: string): { id: string } | undefined }
+			/**
 			 * Lets renaming a project rename its folder too, for a folder Namzu made. Absent: a
 			 * rename changes the shown name only.
 			 */
@@ -3436,6 +3441,7 @@ export class Operator {
 				path,
 				name: scratch ? 'Chat' : (this.options.projectNames?.get(path) ?? basename(path)),
 				...(scratch ? { isChat: true as const, scratch: true as const } : {}),
+				...(this.options.projectRecords?.folderlessAt(path) ? { folderless: true as const } : {}),
 				trusted: false,
 				status: 'connecting',
 				...(palId ? { palId } : {}),
@@ -3610,6 +3616,10 @@ export class Operator {
 			.filter((item) => wanted.has(item.view.id))
 			.map((item) => this.displayConversation(item.view))
 	}
+	/** The id the app's saved state already gave a project path, for the project record's first migration. */
+	savedProjectId(path: string): string | undefined {
+		return this.savedDesktop?.projects.find((item) => item.path === path)?.id
+	}
 	async openChat(): Promise<ProjectView> {
 		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
 		if (!this.registryDirectory)
@@ -3783,12 +3793,14 @@ export class Operator {
 			id:
 				existing?.view.id ??
 				this.relocations.get(cwd) ??
+				this.options.projectRecords?.folderlessAt(cwd)?.id ??
 				this.savedDesktop?.projects.find((item) => item.path === cwd)?.id ??
 				randomUUID(),
 			path: cwd,
 			name: isChat ? 'Chat' : (this.options.projectNames?.get(cwd) ?? basename(cwd)),
 			...(isChat ? { isChat: true } : {}),
 			...(isScratch ? { scratch: true } : {}),
+			...(this.options.projectRecords?.folderlessAt(cwd) ? { folderless: true as const } : {}),
 			...(emptyFolder ? { emptyFolder: true as const } : {}),
 			...(!isChat && this.options.projectFolders?.owns(cwd)
 				? { folderIsNamzus: true as const }

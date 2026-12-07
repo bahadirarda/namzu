@@ -141,6 +141,26 @@ describe('the project brief', () => {
 		expect(durable).not.toContain('BRIEF_MARKER')
 	})
 
+	it('is in each request of the conversation once, and a helper agent it starts does not repeat it', async () => {
+		script({
+			turns: [
+				{ toolCalls: [{ name: 'Agent', args: { description: 'probe', prompt: 'Report done.' } }] },
+				{ text: 'child done' },
+				{ text: 'parent done' },
+			],
+		})
+		const session = await open({ projectBrief: () => 'ONCE_MARKER write the report' })
+		await say(session, 'Start a helper.')
+		const counts = requests.map((request) => stepContext(request).split('Project goal:').length - 1)
+		expect(counts.length).toBeGreaterThanOrEqual(3)
+		// The conversation's own requests carry it exactly once each; the helper's request carries it at most once.
+		for (const [index, count] of counts.entries())
+			expect(count, `request ${index}`).toBeLessThanOrEqual(1)
+		expect(counts[0]).toBe(1)
+		expect(JSON.stringify(requests.map((request) => request.messages))).not.toContain(
+			'ONCE_MARKERONCE_MARKER',
+		)
+	})
 	it('follows a change the app makes between turns, and a cleared brief is gone', async () => {
 		script({ responseText: 'ok' })
 		const holder = createProjectContextHolder()
@@ -151,6 +171,7 @@ describe('the project brief', () => {
 		await say(session, 'Two.')
 		holder.extensions['namzu/project/context']?.({})
 		await say(session, 'Three.')
+		expect(stepContext(requests[0] as ChatCompletionParams)).toContain('Project goal:')
 		expect(stepContext(requests[0] as ChatCompletionParams)).toContain('FIRST_BRIEF')
 		expect(stepContext(requests[1] as ChatCompletionParams)).toContain('SECOND_BRIEF')
 		expect(stepContext(requests[2] as ChatCompletionParams)).not.toContain('BRIEF')
@@ -160,7 +181,7 @@ describe('the project brief', () => {
 		script({ responseText: 'ok' })
 		const session = await open({})
 		await say(session, 'Hello.')
-		expect(stepContext(requests[0] as ChatCompletionParams)).not.toContain('Project brief')
+		expect(stepContext(requests[0] as ChatCompletionParams)).not.toContain('Project goal:')
 	})
 })
 

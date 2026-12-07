@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
 	DEFAULT_HOME_HEADING,
-	createdProjectNotice,
 	homeStarters,
 	newProjectFailure,
 	projectHomeHeading,
@@ -80,30 +79,13 @@ describe('homeStarters', () => {
 	})
 })
 
-describe('createdProjectNotice', () => {
-	it('says where the project lives with the home folder as ~ and the full path for a tooltip', () => {
-		expect(
-			createdProjectNotice({ name: 'New project', path: '/home/me/Documents/Namzu/New project' }),
-		).toEqual({
-			text: 'Created \u201cNew project\u201d in ~/Documents/Namzu.',
-			tooltip: '/home/me/Documents/Namzu',
-		})
-		expect(
-			createdProjectNotice({
-				name: 'New project 2',
-				path: 'C:\\Users\\me\\Documents\\Namzu\\New project 2',
-			}),
-		).toEqual({
-			text: 'Created \u201cNew project 2\u201d in ~/Documents/Namzu.',
-			tooltip: 'C:\\Users\\me\\Documents\\Namzu',
-		})
-	})
-	it('keeps a deep folder on one short line', () => {
-		const { text } = createdProjectNotice({
-			name: 'p',
-			path: '/srv/very/long/folder/names/that/go/on/and/on/forever/and/ever/p',
-		})
-		expect(Array.from(text).length).toBeLessThan(64)
-		expect(text).toContain('\u2026')
+describe('homeStarters for a project with no folder', () => {
+	it('offers work that needs no code, not exploring a folder', () => {
+		expect(homeStarters({ folderless: true })).toEqual([
+			'Research a topic',
+			'Draft a document',
+			'Plan a task',
+		])
+		expect(homeStarters({})[0]).toBe('Explore this project')
 	})
 })
