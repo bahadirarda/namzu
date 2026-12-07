@@ -63,6 +63,8 @@ export interface ProjectAccessView {
 	/** Whether this project's conversations may drive the person's computer. */
 	computer: boolean
 	folders: ProjectAccessFolder[]
+	/** The project has no folder of its own: it works in Namzu's own files for it, so the folders here are all it has. */
+	folderless?: true
 	/** The list changed after the engine of this project started, so it applies after a restart. */
 	restartNeeded?: boolean
 }

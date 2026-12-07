@@ -336,8 +336,8 @@ import {
 	landWithSendHeld,
 	reusableProjectDraft,
 } from './project-draft-reuse.js'
+import { ProjectFolderStrip } from './project-folder-strip.js'
 import {
-	createdProjectNotice,
 	homeStarters,
 	newProjectFailure,
 	projectHomeHeading,
@@ -4268,29 +4268,11 @@ export function App({
 					notify(`“${item.name}” is already in your projects, so it was opened.`)
 					return
 				}
-				// Nothing else says where a project made from scratch lives.
-				if (!input.folders?.length) {
-					const created = createdProjectNotice(item)
-					notify(created.text, {
-						tone: 'success',
-						tooltip: created.tooltip,
-						timeoutMs: 12_000,
-						action: api.openProjectPath
-							? {
-									label: 'Show in folder',
-									onClick: () =>
-										void act(async () => {
-											await api.openProjectPath?.(item.id, '', 'file-manager')
-										}),
-								}
-							: undefined,
-					})
-				}
 			} finally {
 				if (generation === navigation.current) setLoading(false)
 			}
 		},
-		[abandonTabRestore, adoptPicked, landOnProject, api, act],
+		[abandonTabRestore, adoptPicked, landOnProject, api],
 	)
 	const leaveProject = async () => {
 		if (!api.openChat) throw new Error('Restart the desktop app to open a normal conversation.')
@@ -9946,7 +9928,6 @@ export function App({
 						onCreate={submitNewProject}
 						onCancel={closeNewProject}
 						pickFolder={api.pickProjectFolder}
-						location={api.newProjectLocation}
 					/>
 				)}
 				{palsPage && (
@@ -10571,6 +10552,14 @@ export function App({
 								starters={homeStarters(project)}
 								emptyHeading={projectHomeHeading(project)}
 								emptyHeadingParts={projectHomeHeadingParts(project)}
+								homeAside={
+									!project.palId && !project.isChat ? (
+										<ProjectFolderStrip
+											project={project}
+											onOpenSettings={() => openProjectSettings(project.id, 'environment')}
+										/>
+									) : undefined
+								}
 								projectId={project.id}
 								sessionId={sessionId || undefined}
 								projectPath={project.path}

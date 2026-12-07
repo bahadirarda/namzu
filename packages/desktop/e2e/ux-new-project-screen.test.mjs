@@ -1,6 +1,6 @@
 // The new-project screen against the real Electron app, the real CLI host and the scripted model:
 // the sidebar "+" opens a screen in the main area, Create stays off until there is a name, a project
-// made without a folder gets one in Documents/Namzu named after it, a chosen folder is used as it is,
+// made without a folder has none (its own files live under the Namzu home), a chosen folder is used as it is,
 // the instructions are saved, and Escape returns to the view that was open.
 // Pictures (opt in): NEW_PROJECT_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test e2e/ux-new-project-screen.test.mjs
@@ -80,7 +80,7 @@ flow("the sidebar plus opens the screen, Create waits for a name, Escape goes ba
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false, "nothing was made on disk");
 });
 
-flow("a project without a folder gets <projects folder>/<name> and its instructions", {}, async (w) => {
+flow("a project without a folder has no folder and keeps its instructions in its own files", {}, async (w) => {
 	await openScreen(w);
 	await w.page.getByLabel("Project name").fill("Trip: Copenhagen/Malmö");
 	await w.page.getByLabel("What do you want to work on?").fill("Plan a week in Copenhagen.");
@@ -89,21 +89,16 @@ flow("a project without a folder gets <projects folder>/<name> and its instructi
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Trip: Copenhagen/Malmö", {
 		timeout: T,
 	});
-	// A test copy keeps its projects inside its own profile, so nothing reaches the real Documents.
-	const folder = join(w.userData, "projects", "Trip- Copenhagen-Malmö");
-	assert.equal(existsSync(folder), true, "the folder is named after the project, made safe");
-	assert.equal(readFileSync(join(folder, "AGENTS.md"), "utf8"), "Plan a week in Copenhagen.\n");
 	await expect(screen(w)).toHaveCount(0);
-});
-
-flow("a second project with the same name gets a numbered folder", {}, async (w) => {
-	for (const n of [1, 2]) {
-		await openScreen(w);
-		await w.page.getByLabel("Project name").fill("Garden");
-		await create(w).click();
-		await expect(screen(w)).toHaveCount(0, { timeout: T });
-		assert.equal(existsSync(join(w.userData, "projects", n === 1 ? "Garden" : "Garden 2")), true);
-	}
+	// The project's own files are under the Namzu home, never in Documents or the projects folder.
+	const record = JSON.parse(readFileSync(join(w.userData, "project-records.json"), "utf8"));
+	assert.equal(record.projects.length, 1);
+	assert.deepEqual(record.projects[0].folders, []);
+	const files = record.projects[0].filesFolder;
+	assert.ok(files.startsWith(join(w.home, "projects")) && files.endsWith("files"), files);
+	assert.equal(readFileSync(join(files, "AGENTS.md"), "utf8"), "Plan a week in Copenhagen.\n");
+	assert.equal(existsSync(join(w.userData, "projects")), false, "no folder was made for it");
+	assert.equal(existsSync(join(w.osHome, "Namzu")), false);
 });
 
 flow("a folder the person adds is used as it is and keeps its name on disk", {}, async (w) => {
@@ -157,27 +152,10 @@ flow("the screen fits a narrow window and hides the picture", {}, async (w) => {
 	writeFileSync(join(w.root, "ok"), "1");
 });
 
-flow("the form says where the folder will be made, before it is made", {}, async (w) => {
+flow("the form says the project keeps its own files until a folder is added", {}, async (w) => {
 	await openScreen(w);
-	const where = w.page.getByTestId("new-project-location");
-	await expect(where).toContainText(join(w.userData, "projects"), { timeout: T });
-	await expect(where).toContainText("No folder added");
-	await shot(w, "new-project-location");
-	assert.equal(existsSync(join(w.userData, "projects")), false, "nothing is made until Create");
+	await expect(screen(w)).toContainText("No folder yet", { timeout: T });
+	await expect(screen(w)).toContainText("keeps its own files in Namzu");
+	await shot(w, "new-project-no-folder");
+	assert.equal(existsSync(join(w.home, "projects")), false, "nothing is made until Create");
 });
-
-flow(
-	"NAMZU_PROJECTS_DIR moves where new projects go, and the form shows it",
-	{ seed: (w) => { w.env = { NAMZU_PROJECTS_DIR: join(w.root, "company-projects") }; } },
-	async (w) => {
-		await openScreen(w);
-		await expect(w.page.getByTestId("new-project-location")).toContainText(join(w.root, "company-projects"), {
-			timeout: T,
-		});
-		await w.page.getByLabel("Project name").fill("Ledger");
-		await create(w).click();
-		await expect(screen(w)).toHaveCount(0, { timeout: T });
-		assert.equal(existsSync(join(w.root, "company-projects", "Ledger")), true);
-		assert.equal(existsSync(join(w.userData, "projects")), false, "the profile folder was not used");
-	},
-);

@@ -1287,7 +1287,34 @@ A draft belongs to the New conversation it was typed in, never to a pane, a tab 
 
 ### A new project opens at once
 
-**New project** creates the folder (`Documents/Namzu/New project`, numbered when taken) and registers its row before anything slow runs: the sidebar row and the project's home appear straight away, trusted (Desktop made the folder, so creating it is the consent) and connecting. `git init` (given up after 5 seconds, a failure is ignored) and the start of the project's engine run behind the row, in that order, and a connection event tells every window when the project is ready; the first conversation is then made and the screen moves onto it, unless you went elsewhere meanwhile. If the engine cannot start, the row shows the usual error with **Try again**, and the folder is left as it is.
+**New project** with no folder chosen makes a project with no folder (see [Projects without a folder](#projects-without-a-folder)): the project record is written, its own files folder is made under the Namzu home and its row and home appear straight away, trusted (Desktop made the folder, so creating it is the consent) and connecting. The project's engine starts behind the row, and a connection event tells every window when the project is ready; the first conversation is then made and the screen moves onto it, unless you went elsewhere meanwhile. If the engine cannot start, the row shows the usual error with **Try again**, and the folder is left as it is.
+
+### Projects without a folder
+
+A project is a name, an id and a list of folders it was given, not a folder. **New project** with no folder
+makes a project with an empty list. Such a project works in its own files folder,
+`<namzu home>/projects/<name>-<8 hex>/files/` (`filesFolderFor` in `src/main/project-records.ts`; the slug is
+the name's letters and digits plus eight characters of the project id, never a UUID), which Namzu made and
+which holds the project's instructions (`AGENTS.md`) and whatever documents and notes its conversations write.
+Its conversations chat, research, use the web, read and write there and schedule tasks; they cannot change code
+on the computer until the person gives it a folder. They get the project's instructions and brief like any
+project. Every conversation of the project shares that one files folder (the engine binds a project's
+conversations to the folder it runs in), so unlike a chat with no project there is not one temporary folder per
+conversation.
+
+On the project's home, under the heading, a **folder chip** names the project's folder ("No folder yet" for such a
+project, drawn with a dashed edge; a folder project shows its folder's name, and "+2" for two more given
+folders) and opens Project settings, Environment. A project with no folder also shows the **No folder yet**
+card: "Chat, research, web and documents work now, kept in this project's own files. Give access to a folder when
+conversations should change code." with **Give access to a folder**, which for now opens the same folder dialog
+as **Add folder** on the Environment page (the consent step of its own comes later) and so adds the folder to
+the project's list. The card steps aside in a short window, as the starters do, and the starters for such a
+project are Research a topic, Draft a document and Plan a task. The Environment page says "No folder yet." for
+its folder list.
+
+The project list is the **project record**, `project-records.json` in the profile folder; see
+[Project and session state](project-state.md#the-project-record). A removed project leaves the record; its
+files folder stays on disk.
 
 ### Opening a folder
 
@@ -1382,31 +1409,21 @@ Namzu with no third-party marks). The form, top to bottom:
   and added after what an existing file holds, under a blank line, never replacing it; a link in
   the file's place is refused. If the instructions cannot be saved the project is still made and
   the message says so.
-- **Source folders**: **Add** opens the folder picker, and a folder dragged from the file manager onto the
+- **Source folders** (optional; with none the screen says "No folder yet. The project keeps its own files in Namzu, and you can give it a folder later."): **Add** opens the folder picker, and a folder dragged from the file manager onto the
   box is taken too. The box holds one folder today (a new one takes the place of the old); the
   engine has no second folder to record. A folder reaches main only through `pickProjectFolder`
   (the dialog, or a dropped path main checks is a folder), and `createProject` accepts only a folder
   the same window chose that way.
 - an information line saying what a project is for, then **Create project** and **Cancel**.
 
-With no folder, main creates `<projects folder>/<name>` (the projects folder is `Documents/Namzu` unless something below says otherwise): the name made safe for any file
-system (characters a file system refuses and control characters become `-`, runs of spaces
-collapse, trailing dots and spaces go, a Windows device name such as `CON` or `NUL` gets
-" project" after it, at most 60 characters, letters of any alphabet kept, "New project"
-when nothing is left), `<name> 2`, `<name> 3`… when taken (the folder is made without `recursive`, so
-two windows cannot share one; an empty folder, or one holding only a `.git` with no commit, left by a
-create that never registered its project is taken over so the numbering does not skip it, and a
-folder with anything else in it is passed over). It runs `git init` there when git is on the PATH (a missing
-or failing git never fails the creation), trusts it (a folder main created is its own consent) and opens it,
-and a one-line notice says where ("Created “Copenhagen Trip” in ~/Documents/Namzu.", the home folder as
-`~`, a long middle cut with an ellipsis and the full path as the tooltip) with **Show in folder**. The
-name the person typed is what the sidebar shows, even where the folder name was made safe (it is kept like a
-rename). With a folder added, that folder is used as it is: it is never renamed, moved or given a `.git`,
-and it goes through the same consent as **Use an existing folder**, so a folder that needs the person's
-say (a broad one, or one with settings that can run programs) opens the trust dialog over the form and
-the name and instructions are applied once the person answers it. When the project cannot be opened (the engine is away, say), the
-folder main just made is removed again, only while it is still empty or holds a fresh `.git`, so a failed
-create leaves nothing behind and the project list unchanged. A failure shows under the form as "Couldn't
+With no folder, nothing is made in Documents and no folder dialog opens: the project has no folder of its own
+(see [Projects without a folder](#projects-without-a-folder)). The name the person typed is what the sidebar
+shows, and the instructions are written to `AGENTS.md` in the project's own files folder. With a folder added,
+that folder is used as it is: it is never renamed, moved or given a `.git`, and it goes through the same consent
+as **Use an existing folder**, so a folder that needs the person's say (a broad one, or one with settings that
+can run programs) opens the trust dialog over the form and the name and instructions are applied once the person
+answers it. When the project cannot be opened (the engine is away, say), its record is dropped again, so a failed
+create leaves the project list unchanged; the files folder, which is empty, stays. A failure shows under the form as "Couldn't
 create the new project: *message*".
 
 ### The project row: hover card and menu
@@ -1613,7 +1630,7 @@ The host sends the facts on the retry status as `handoff` (`reason`, `tool`, `ca
 
 ### The default projects folder
 
-Where a new project's own folder is made is one answer (`resolveProjectsFolder` in `src/main/projects-folder.ts`), read in this order: the `NAMZU_PROJECTS_DIR` environment variable (a full path; an organisation or a script sets it for every window), the **Default projects folder** setting (Settings > Projects, `projectsFolder` in `desktop-settings.json`, a full folder path, empty keeps the default), a folder named `projects` inside the profile for a test copy (an instance on its own `--user-data-dir`, so a test or portable profile never reaches the real Documents), then `Documents/Namzu`. A relative path is ignored. The same answer feeds the check that Namzu made a folder, so renaming a project still renames a folder made in a custom place. The New project form shows the real path under **Source folders** ("No folder added. Namzu makes one in /path, or drop a folder here."), and nothing is made until **Create project**. There is no managed-config key for it: Desktop reads no managed settings file, so the variable is the administrator's knob.
+Where a new project's own folder is made is one answer (`resolveProjectsFolder` in `src/main/projects-folder.ts`), read in this order: the `NAMZU_PROJECTS_DIR` environment variable (a full path; an organisation or a script sets it for every window), the **Default projects folder** setting (Settings > Projects, `projectsFolder` in `desktop-settings.json`, a full folder path, empty keeps the default), a folder named `projects` inside the profile for a test copy (an instance on its own `--user-data-dir`, so a test or portable profile never reaches the real Documents), then `Documents/Namzu`. A relative path is ignored. The same answer feeds the check that Namzu made a folder, so renaming a project still renames a folder made in a custom place. It applies only where Namzu still makes a folder of its own for a project (a rename follows such a folder; the New project screen no longer makes one, because a project with no folder has none). There is no managed-config key for it: Desktop reads no managed settings file, so the variable is the administrator's knob.
 
 ### Status marks in the sidebar
 
