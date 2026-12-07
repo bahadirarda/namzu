@@ -1,10 +1,16 @@
 .message-actions {
 	display: flex;
 	align-items: center;
-	gap: 0;
+	gap: 2px;
 	width: fit-content;
 	max-width: 100%;
 	min-height: var(--message-footer-row, 24px);
+}
+.message-footer button:not(.message-time) svg,
+.message-actions > button svg,
+.message-copy-button svg {
+	width: 16px;
+	height: 16px;
 }
 .message-actions > button,
 .message-copy-button {
@@ -32,7 +38,7 @@
 	align-items: center;
 	align-self: center;
 	min-height: 24px;
-	margin-inline-end: 4px;
+	margin-inline-end: 6px;
 }
 /* A button's tooltip reads in two lines: the name in bold, then one plain sentence under it. */
 .message-action-tip {
