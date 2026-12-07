@@ -1645,10 +1645,15 @@ export function createCliAcpRuntime(
 								helperModel: () => runtimeOptions.projectContext?.().helper,
 								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
 								projectFolders: () => projectFoldersFor(cwd),
-								// The project's Overview is the one conversation the app named; the setting is read
-								// at every call, so turning it off in Settings stops the thread tools at the next one.
+								// The project's Overview is the one conversation the app named, and the only one offered
+								// the thread tools; the setting is read at every call, so turning it off in Settings stops
+								// them (and the running threads) at the next one.
 								overview: {
-									mountEverywhere: true,
+									// Threads wait out the provider's limit by themselves unless the project says not to.
+									threads: {
+										autoContinue: () => runtimeOptions.projectContext?.().autoContinue !== false,
+										limitResetAt: () => runtimeOptions.projectContext?.().limitResetsAt,
+									},
 									enabled: () => liveConfig().coordinator?.enabled === true,
 									of: () => {
 										const context = runtimeOptions.projectContext?.()

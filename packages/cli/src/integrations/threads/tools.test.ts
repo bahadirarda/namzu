@@ -17,12 +17,14 @@ function fixture(overview: Partial<{ enabled: boolean; project: ProjectRef | und
 	const state = { enabled: true, project: PROJECT as ProjectRef | undefined, ...overview }
 	const rows: ThreadRow[] = []
 	const calls: string[] = []
+	const starts: unknown[] = []
 	const source: OverviewSource = { enabled: () => state.enabled, of: () => state.project }
 	const host: ThreadsHost = {
 		overview: source,
 		list: () => rows,
 		async start(input, project) {
 			calls.push(`start:${input.title}`)
+			starts.push(input)
 			const row: ThreadRow = {
 				name: input.title.toLowerCase().replace(/\W+/gu, '-'),
 				title: input.title,
@@ -37,7 +39,7 @@ function fixture(overview: Partial<{ enabled: boolean; project: ProjectRef | und
 			calls.push(`message:${name}`)
 			return { ok: true }
 		},
-		stop(name) {
+		async stop(name) {
 			calls.push(`stop:${name}`)
 			return { ok: true }
 		},
@@ -50,7 +52,7 @@ function fixture(overview: Partial<{ enabled: boolean; project: ProjectRef | und
 			error?: string
 			data?: Record<string, unknown>
 		}>
-	return { state, rows, calls, run, tools }
+	return { state, rows, calls, starts, run, tools }
 }
 
 describe('the thread tools', () => {
@@ -174,5 +176,53 @@ describe('the thread tools', () => {
 			read_thread: true,
 			stop_thread: false,
 		})
+	})
+
+	it('passes what a thread waits for and the paths it will change to the host, without empty words', async () => {
+		const f = fixture()
+		const result = await f.run('start_thread', {
+			title: 'Second',
+			prompt: 'Go.',
+			after: ['first', '', '  '],
+			paths: ['src', ' '],
+		})
+		expect(result.success, result.error).toBe(true)
+		expect(f.starts[0]).toMatchObject({ after: ['first'], paths: ['src'] })
+	})
+
+	it('says a queued thread is queued, and what it waits for', async () => {
+		const f = fixture()
+		const host = buildThreadTools({
+			overview: { enabled: () => true, of: () => PROJECT },
+			list: () => [],
+			async start(input, project) {
+				return {
+					ok: true,
+					thread: {
+						name: 'later',
+						title: input.title,
+						state: 'queued',
+						projectId: project.id,
+						startedAt: 1,
+						note: 'Waiting for first to finish',
+					},
+				}
+			},
+			async message() {
+				return { ok: true }
+			},
+			async stop() {
+				return { ok: true }
+			},
+		}).find((tool) => tool.name === 'start_thread')
+		const out = (await host?.execute(
+			{ title: 'Later', prompt: 'x', after: ['first'] } as never,
+			context,
+		)) as {
+			output: string
+		}
+		expect(out.output).toContain('is queued')
+		expect(out.output).toContain('Waiting for first to finish')
+		void f
 	})
 })

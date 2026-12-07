@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { ReasoningEffort } from '@namzu/sdk'
+import { threadsControllerFor } from '../integrations/threads/controller.js'
 import { REASONING_EFFORT_LEVELS } from './effort-levels.js'
 
 /** The desktop app tells the engine what a project's settings say about its conversations. */
@@ -27,6 +28,84 @@ export interface ProjectContext {
 	readonly helper?: ProjectHelperChoice
 	/** The one conversation of this project that coordinates it (see `integrations/threads`). */
 	readonly overview?: ProjectOverviewChoice
+	/** The project's switch for threads that continue by themselves after a usage limit lifts; on when absent. */
+	readonly autoContinue?: boolean
+	/** When the provider's usage limit lifts, as the app's usage feed reads it (ms since the epoch); absent when unknown. */
+	readonly limitResetsAt?: number
+}
+
+/** The app reads a project's threads: their rows, whether the project is paused, usage and the threads a helper change leaves behind. */
+export const THREADS_LIST_METHOD = 'namzu/project/threads/list'
+/** The app pauses, resumes, restarts or stops one thread. */
+export const THREADS_CONTROL_METHOD = 'namzu/project/threads/control'
+/** The app pauses or resumes the whole project: a paused project holds every thread and starts nothing new. */
+export const THREADS_PAUSE_METHOD = 'namzu/project/threads/pause'
+/** The app is removing or archiving the project: its threads are stopped first, and the answer names them. */
+export const THREADS_STOP_ALL_METHOD = 'namzu/project/threads/stop-all'
+/** The person answered "Update running threads too?" after the project's helper setting changed. */
+export const THREADS_UPDATE_MODELS_METHOD = 'namzu/project/threads/update-models'
+
+const THREAD_ACTIONS = ['pause', 'resume', 'restart', 'stop'] as const
+
+function controllerFrom(params: Record<string, unknown>) {
+	const projectId = params.projectId
+	if (typeof projectId !== 'string' || projectId.length === 0 || projectId.length > 300)
+		throw new Error('The project is not valid.')
+	return { projectId, controller: threadsControllerFor(projectId) }
+}
+
+/** What a project's threads are right now, for the app's Threads tab and Usage page. */
+const threadsExtensions: Readonly<Record<string, (params: Record<string, unknown>) => unknown>> = {
+	[THREADS_LIST_METHOD]: (params) => {
+		const { projectId, controller } = controllerFrom(params)
+		if (!controller)
+			return {
+				projectId,
+				threads: [],
+				paused: false,
+				stale: [],
+				usage: { tokens: 0, costUsd: 0, turns: 0, threads: 0 },
+			}
+		return {
+			projectId,
+			threads: controller.list(),
+			paused: controller.paused(),
+			stale: controller.staleModelThreads(),
+			usage: controller.usage(),
+		}
+	},
+	[THREADS_CONTROL_METHOD]: async (params) => {
+		const { controller } = controllerFrom(params)
+		const name = params.name
+		const action = params.action
+		if (typeof name !== 'string' || name.length === 0 || name.length > 200)
+			throw new Error('The thread is not valid.')
+		if (!(THREAD_ACTIONS as readonly unknown[]).includes(action))
+			throw new Error('The action is not valid.')
+		if (!controller) return { ok: false, error: 'This project has no threads running here.' }
+		return controller[action as (typeof THREAD_ACTIONS)[number]](name)
+	},
+	[THREADS_PAUSE_METHOD]: async (params) => {
+		const { controller } = controllerFrom(params)
+		if (typeof params.paused !== 'boolean') throw new Error('Say whether to pause or resume.')
+		if (!controller) return { ok: true, held: [] }
+		return { ok: true, held: await controller.setPaused(params.paused) }
+	},
+	[THREADS_STOP_ALL_METHOD]: async (params) => {
+		const { controller } = controllerFrom(params)
+		if (!controller) return { ok: true, stopped: [] }
+		const reason =
+			typeof params.reason === 'string' && params.reason.trim()
+				? params.reason.trim().slice(0, 300)
+				: 'The project was removed, so this thread was stopped.'
+		return { ok: true, stopped: await controller.stopAll(reason) }
+	},
+	[THREADS_UPDATE_MODELS_METHOD]: (params) => {
+		const { controller } = controllerFrom(params)
+		if (typeof params.apply !== 'boolean') throw new Error('Say whether to update the threads.')
+		if (!controller) return { ok: true, updated: [] }
+		return { ok: true, updated: params.apply ? controller.applyHelperModel() : [] }
+	},
 }
 
 /** The app says which granted folder one conversation works in. */
@@ -92,6 +171,7 @@ export function createProjectContextHolder(): ProjectContextHolder {
 		read: () => current,
 		sessionFolder: (sessionId) => folders.get(sessionId),
 		extensions: {
+			...threadsExtensions,
 			[SESSION_FOLDER_METHOD]: (params) => {
 				const sessionId = params.sessionId
 				if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 200)
@@ -116,10 +196,23 @@ export function createProjectContextHolder(): ProjectContextHolder {
 				const brief = readBrief(params.brief)
 				const helper = readHelper(params.helper)
 				const overview = readOverview(params.overview)
+				if (params.autoContinue !== undefined && typeof params.autoContinue !== 'boolean')
+					throw new Error('The auto-continue choice must be true or false.')
+				const resets = params.limitResetsAt
+				if (
+					resets !== undefined &&
+					resets !== null &&
+					(typeof resets !== 'number' || !Number.isFinite(resets) || resets < 0)
+				)
+					throw new Error('The limit reset time is not valid.')
 				current = {
 					...(brief ? { brief } : {}),
 					...(helper ? { helper } : {}),
 					...(overview ? { overview } : {}),
+					...(typeof params.autoContinue === 'boolean'
+						? { autoContinue: params.autoContinue }
+						: {}),
+					...(typeof resets === 'number' ? { limitResetsAt: resets } : {}),
 				}
 				return { ok: true }
 			},

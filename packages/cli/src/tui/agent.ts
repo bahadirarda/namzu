@@ -3037,7 +3037,14 @@ export interface AgentSessionOptions {
 	 * the tools in a conversation that is not an Overview yet (the terminal's `/overview` makes it one
 	 * later); until then each tool refuses with a sentence.
 	 */
-	readonly overview?: OverviewSource & { readonly mountEverywhere?: boolean }
+	readonly overview?: OverviewSource & {
+		readonly mountEverywhere?: boolean
+		/** What the host knows of the provider's limits and of the project's auto-continue switch, for threads. */
+		readonly threads?: {
+			readonly limitResetAt?: () => number | undefined
+			readonly autoContinue?: () => boolean
+		}
+	}
 	/**
 	 * What the person wrote about the project in the desktop app. It rides in every request of
 	 * the conversation as request-only context, never as a message in the history. Read each turn.
@@ -5439,7 +5446,12 @@ export async function createAgentSession(
 			// handed to the background, and a message to that child moves it.
 			...(jobRegistry ? { backgroundJobs: jobRegistry } : {}),
 			...(teamsHost ? { teams: teamsHost } : {}),
-			...(teamsHost && overviewSource ? { overview: overviewSource } : {}),
+			...(teamsHost && overviewSource
+				? {
+						overview: overviewSource,
+						...(overviewSource.threads ? { threads: overviewSource.threads } : {}),
+					}
+				: {}),
 			...(teamsHost && !options.askUser && teamsUnattended ? { unattendedTeams: true } : {}),
 			// An operator is watching: agents run in the background by default and
 			// the turn ends without waiting for them.
@@ -5461,6 +5473,24 @@ export async function createAgentSession(
 					}
 				: {}),
 			...(helperEffort ? { defaultEffort: helperEffort } : {}),
+			// The app may change the project's helper choice while the conversation is open; the launch
+			// environment still outranks it.
+			...(options.helperModel
+				? {
+						helperNow: () => {
+							const now = options.helperModel?.()
+							const name = modelEnvironment.subagentModel ?? now?.model
+							const effort = modelEnvironment.effort ?? now?.effort
+							const target = name
+								? parseSmallModel(name, primary.id, (id) => id in PROVIDER_REGISTRY)
+								: undefined
+							return {
+								...(target ? { model: { provider: target.providerId, model: target.model } } : {}),
+								...(effort ? { effort } : {}),
+							}
+						},
+					}
+				: {}),
 			...(options.compaction?.autoCompactWindowTokens !== undefined ||
 			options.compaction?.autoCompact === false ||
 			options.compaction?.autoCompactPercent !== undefined
