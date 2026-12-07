@@ -22,10 +22,10 @@ export interface EngineUpdatesControls {
 	) => Promise<EngineUpdateResult>
 	/** Installs a program that is not on this computer, in the background. */
 	install: (id: EngineInstallId) => Promise<EngineUpdateResult>
-	/** Opens Settings ▸ Updates in the pane that was focused last. */
-	openUpdates: () => void
+	/** Opens Settings ▸ Programs Namzu works with in the pane that was focused last, on one program's row. */
+	openUpdates: (id?: EngineUpdateId) => void
 	/** A pane that can show Settings says so while it is focused. */
-	registerOpenUpdates: (open: () => void) => () => void
+	registerOpenUpdates: (open: (id?: EngineUpdateId) => void) => () => void
 }
 
 export const EngineUpdatesContext = createContext<EngineUpdatesControls | undefined>(undefined)
@@ -41,8 +41,28 @@ const EMPTY: EngineUpdatesState = { items: [], checking: false }
 export interface EngineUpdatesSink {
 	set: (state: EngineUpdatesState) => void
 	notify: typeof notify
-	/** Opens Settings ▸ Updates; called when the person acts on an announcement. */
-	openUpdates: () => void
+	/** Opens Settings on the program's row; called when the person acts on an announcement. */
+	openUpdates: (id?: EngineUpdateId) => void
+	/** True while a dialog (Settings included) is open: it already shows the row, and a toast would cover it. */
+	dialogOpen?: () => boolean
+	/** Calls back once when no dialog is open any more; returns the function that cancels it. */
+	whenDialogsClose?: (done: () => void) => () => void
+}
+
+/** Whether a modal dialog is on screen right now. */
+export function modalDialogOpen(doc: Document = document): boolean {
+	return doc.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+}
+
+/** Calls `done` once the page has no modal dialog, watching the page for dialogs coming and going. */
+export function watchDialogsClose(done: () => void, doc: Document = document): () => void {
+	const observer = new MutationObserver(() => {
+		if (modalDialogOpen(doc)) return
+		observer.disconnect()
+		done()
+	})
+	observer.observe(doc.body, { childList: true, subtree: true })
+	return () => observer.disconnect()
 }
 
 /**
@@ -60,8 +80,19 @@ export function connectEngineUpdates(
 	if (!api.engineUpdates || !api.onEngineUpdates) return () => undefined
 	let live = true
 	let claiming = false
+	let waiting: (() => void) | undefined
 	const claim = () => {
 		if (!api.claimEngineUpdateAnnouncements || claiming) return
+		// The Programs row in Settings already shows the update; a toast over a dialog would cover its text.
+		// The announcement is not used up: it comes once the dialog is gone.
+		if (sink.dialogOpen?.()) {
+			if (!waiting && sink.whenDialogsClose)
+				waiting = sink.whenDialogsClose(() => {
+					waiting = undefined
+					if (live) claim()
+				})
+			return
+		}
 		claiming = true
 		void api
 			.claimEngineUpdateAnnouncements()
@@ -70,7 +101,11 @@ export function connectEngineUpdates(
 				if (found.length > 0)
 					sink.notify(engineToastText(found), {
 						tone: 'neutral',
-						action: { label: 'Update…', onClick: sink.openUpdates },
+						// The action goes to the row that can run the update, not to the app's own version.
+						action: {
+							label: 'Update…',
+							onClick: () => sink.openUpdates(found[0]?.id),
+						},
 					})
 			})
 			.catch(() => undefined)
@@ -93,6 +128,7 @@ export function connectEngineUpdates(
 		.catch(() => undefined)
 	return () => {
 		live = false
+		waiting?.()
 		stop()
 		stopNotice?.()
 	}
@@ -107,7 +143,7 @@ export function useEngineUpdatesController(
 	report: (failure: unknown) => void,
 ): EngineUpdatesControls | undefined {
 	const [state, setState] = useState<EngineUpdatesState>(EMPTY)
-	const openers = useRef<(() => void)[]>([])
+	const openers = useRef<((id?: EngineUpdateId) => void)[]>([])
 	const supported = Boolean(api?.engineUpdates && api.onEngineUpdates)
 	const reportRef = useRef(report)
 	reportRef.current = report
@@ -116,7 +152,9 @@ export function useEngineUpdatesController(
 		return connectEngineUpdates(api, {
 			set: setState,
 			notify,
-			openUpdates: () => openers.current.at(-1)?.(),
+			openUpdates: (id) => openers.current.at(-1)?.(id),
+			dialogOpen: () => modalDialogOpen(),
+			whenDialogsClose: (done) => watchDialogsClose(done),
 		})
 	}, [api])
 	const check = useCallback(() => {
@@ -148,13 +186,13 @@ export function useEngineUpdatesController(
 		},
 		[api],
 	)
-	const registerOpenUpdates = useCallback((open: () => void) => {
+	const registerOpenUpdates = useCallback((open: (id?: EngineUpdateId) => void) => {
 		openers.current.push(open)
 		return () => {
 			openers.current = openers.current.filter((item) => item !== open)
 		}
 	}, [])
-	const openUpdates = useCallback(() => openers.current.at(-1)?.(), [])
+	const openUpdates = useCallback((id?: EngineUpdateId) => openers.current.at(-1)?.(id), [])
 	return useMemo(
 		() =>
 			supported ? { state, check, update, install, openUpdates, registerOpenUpdates } : undefined,

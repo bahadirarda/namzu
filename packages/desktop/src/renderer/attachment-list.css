@@ -58,6 +58,19 @@
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);
 }
+/* A long name gives up its middle, never its ending: the extension is what tells files apart. */
+.attachment-name > .attachment-name-split {
+	display: flex;
+	overflow: hidden;
+}
+.attachment-name-stem {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.attachment-name-ending {
+	flex: none;
+}
 .attachment-name small {
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);

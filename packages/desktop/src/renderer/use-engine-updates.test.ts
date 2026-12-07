@@ -4,7 +4,7 @@ import type {
 	EngineUpdateNotice,
 	EngineUpdatesState,
 } from '../shared/engine-update-protocol.js'
-import { connectEngineUpdates } from './use-engine-updates.js'
+import { connectEngineUpdates, modalDialogOpen } from './use-engine-updates.js'
 
 const behind: EngineUpdatesState = {
 	checking: false,
@@ -23,7 +23,10 @@ const behind: EngineUpdatesState = {
 }
 const quiet: EngineUpdatesState = { checking: false, items: [] }
 
-function setup(announcements: EngineUpdateAnnouncement[] = []) {
+function setup(
+	announcements: EngineUpdateAnnouncement[] = [],
+	extra: { dialogOpen?: () => boolean; whenDialogsClose?: (done: () => void) => () => void } = {},
+) {
 	let push: (state: EngineUpdatesState) => void = () => undefined
 	let notice: (value: EngineUpdateNotice) => void = () => undefined
 	const stops = { state: vi.fn(), notice: vi.fn() }
@@ -40,7 +43,7 @@ function setup(announcements: EngineUpdateAnnouncement[] = []) {
 		}),
 		claimEngineUpdateAnnouncements: claims,
 	}
-	const sink = { set: vi.fn(), notify: vi.fn(() => 'id'), openUpdates: vi.fn() }
+	const sink = { set: vi.fn(), notify: vi.fn(() => 'id'), openUpdates: vi.fn(), ...extra }
 	const stop = connectEngineUpdates(api, sink)
 	return {
 		api,
@@ -83,6 +86,39 @@ describe('following main’s engine updates', () => {
 		expect(options.action.label).toBe('Update…')
 		options.action.onClick()
 		expect(t.sink.openUpdates).toHaveBeenCalledTimes(1)
+		// It lands on the row of the program that is behind, not on the app's own version.
+		expect(t.sink.openUpdates).toHaveBeenCalledWith('codex-cli')
+	})
+
+	it('holds the announcement while a dialog is open and toasts it once the dialog is gone', async () => {
+		let open = true
+		let closed: () => void = () => undefined
+		const cancel = vi.fn()
+		const t = setup([{ id: 'codex-cli', name: 'Codex CLI', version: '0.162.0' }], {
+			dialogOpen: () => open,
+			whenDialogsClose: (done) => {
+				closed = done
+				return cancel
+			},
+		})
+		t.push(behind)
+		t.push(behind)
+		await flush()
+		expect(t.claims).not.toHaveBeenCalled()
+		expect(t.sink.notify).not.toHaveBeenCalled()
+		open = false
+		closed()
+		await flush()
+		expect(t.claims).toHaveBeenCalledTimes(1)
+		expect(t.sink.notify).toHaveBeenCalledTimes(1)
+	})
+
+	it('stops waiting for a dialog to close when the window stops listening', async () => {
+		const cancel = vi.fn()
+		const t = setup([], { dialogOpen: () => true, whenDialogsClose: () => cancel })
+		t.push(behind)
+		t.stop()
+		expect(cancel).toHaveBeenCalled()
 	})
 
 	it('puts versions found together in one toast so none hides behind another', async () => {
@@ -132,5 +168,17 @@ describe('following main’s engine updates', () => {
 		const sink = { set: vi.fn(), notify: vi.fn(() => 'id'), openUpdates: vi.fn() }
 		expect(() => connectEngineUpdates({}, sink)()).not.toThrow()
 		expect(sink.set).not.toHaveBeenCalled()
+	})
+})
+
+describe('a dialog on screen', () => {
+	it('is told apart from a page with none', () => {
+		const page = (found: boolean) =>
+			({
+				querySelector: (selector: string) =>
+					found && selector.includes('[role="dialog"]') ? {} : null,
+			}) as unknown as Document
+		expect(modalDialogOpen(page(false))).toBe(false)
+		expect(modalDialogOpen(page(true))).toBe(true)
 	})
 })

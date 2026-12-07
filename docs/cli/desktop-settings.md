@@ -240,3 +240,7 @@ setup` put under `~/.namzu/runtimes/python`; `NAMZU_PYTHON_RUNTIME` in the app's
 For the engine it starts, the app sets `NAMZU_PYTHON_RUNTIME` to its own folder when that folder is valid and the
 variable is not already set. Local speech looks for its Python in the same folder first and keeps the older
 `<resources>/python` as a fallback for an install updated in place.
+
+## Default projects folder
+
+**Settings > Projects > Default projects folder** (`projectsFolder`) is where Namzu makes the folder of a new project when you do not pick one. Use a full folder path; empty keeps `Documents/Namzu`. `NAMZU_PROJECTS_DIR` overrides it, and a test copy on its own user-data folder keeps its projects inside that folder. It applies to the next new project. See [Desktop](desktop.md#the-default-projects-folder).

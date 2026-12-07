@@ -271,6 +271,7 @@ const OPERATIONS = new Set([
 	'openChat',
 	'createProject',
 	'pickProjectFolder',
+	'newProjectLocation',
 	'saveProject',
 	'projectFolders',
 	'trustFolder',

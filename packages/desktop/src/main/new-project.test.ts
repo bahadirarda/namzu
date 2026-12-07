@@ -196,3 +196,18 @@ describe('git setup behind the folder', () => {
 		).toBe(false)
 	})
 })
+
+describe('createNewProject in a chosen parent folder', () => {
+	it('makes the project there, not in Documents', async () => {
+		const parent = join(await mkdtemp(join(tmpdir(), 'namzu-parent-')), 'projects')
+		const path = await createNewProject({
+			documents,
+			parent,
+			name: 'Budget',
+			git: async () => undefined,
+		})
+		expect(path).toBe(join(parent, 'Budget'))
+		expect(await readdir(documents)).toEqual([])
+		await rm(join(parent, '..'), { recursive: true, force: true })
+	})
+})

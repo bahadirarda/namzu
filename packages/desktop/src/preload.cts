@@ -300,6 +300,7 @@ const api: DesktopApi = {
 	openChat: () => invoke('openChat'),
 	createProject: (input) => invoke('createProject', input),
 	// A dropped folder's path is read here, where Electron allows it; main checks it is a folder.
+	newProjectLocation: () => invoke('newProjectLocation'),
 	pickProjectFolder: (dropped) =>
 		invoke('pickProjectFolder', dropped ? webUtils.getPathForFile(dropped) : undefined),
 	trustFolder: (token) => invoke('trustFolder', token),

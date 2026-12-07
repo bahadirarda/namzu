@@ -1,10 +1,10 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { writePreferences } from '../../integrations/providers/preferences.js'
+import { preferencesPath, writePreferences } from '../../integrations/providers/preferences.js'
 import { type Sandbox, sandbox } from '../../schedule/__tests__/fixtures.js'
 import { readHistory } from '../../schedule/store/history.js'
-import { listJobs } from '../../schedule/store/jobs.js'
+import { listJobs, readJob } from '../../schedule/store/jobs.js'
 import { createDesktopScheduleActions } from '../desktop-host-schedule-actions.js'
 
 let sb: Sandbox
@@ -14,6 +14,7 @@ let folder: string
 beforeEach(() => {
 	sb = sandbox()
 	pal = false
+	hostModel = undefined
 	folder = join(sb.osHome, 'work')
 	mkdirSync(folder, { recursive: true })
 	vi.stubEnv('NAMZU_HOME', sb.home)
@@ -25,10 +26,12 @@ afterEach(() => {
 	sb.cleanup()
 })
 
+let hostModel: string | undefined
 const create = (params: unknown) =>
-	createDesktopScheduleActions({ pal: () => pal }).methods['namzu/schedule/create'](
-		params as Record<string, unknown>,
-	)
+	createDesktopScheduleActions({
+		pal: () => pal,
+		defaultModel: async () => hostModel,
+	}).methods['namzu/schedule/create'](params as Record<string, unknown>)
 const good = () => ({
 	name: 'morning-briefing',
 	prompt: 'Write a short briefing of what needs my attention today.',
@@ -56,7 +59,7 @@ describe('namzu/schedule/create', () => {
 
 	it("refuses with the engine's own reason, in a line, and creates nothing", async () => {
 		for (const [change, text] of [
-			[{ when: 'whenever' }, /--when|whenever/],
+			[{ when: 'whenever' }, /schedule|whenever/i],
 			[{ name: 'Not A Slug' }, /not a job name/],
 			[{ folder: '/definitely/not/here' }, /./],
 			[{ prompt: '   ' }, /Write what the task should do\./],
@@ -66,8 +69,35 @@ describe('namzu/schedule/create', () => {
 			expect(answer.ok).toBe(false)
 			expect(answer.message).toMatch(text)
 			expect(answer.message).not.toContain('namzu schedule')
+			expect(answer.message).not.toContain('--')
 		}
 		expect(listJobs(sb.paths).jobs).toHaveLength(0)
+	})
+
+	it('uses the service the host is signed in to when the preferences file is empty, and never asks for a flag', async () => {
+		unlinkSync(preferencesPath(sb.home))
+		const noModel = await create(good())
+		expect(noModel.ok).toBe(false)
+		expect(noModel.message).not.toContain('--')
+		expect(noModel.message).toContain('Sign in to a model service')
+		hostModel = 'codex/gpt-5.1-codex'
+		const answer = await create(good())
+		expect(answer.ok).toBe(true)
+		const job = readJob(sb.paths, answer.id as string)
+		expect(job?.model).toEqual({ provider: 'codex', model: 'gpt-5.1-codex' })
+	})
+
+	it('keeps a model the person chose on the form over the host default, and refuses an unknown service in plain words', async () => {
+		hostModel = 'codex/gpt-5.1-codex'
+		const chosen = await create({ ...good(), model: 'deepseek/deepseek-chat' })
+		expect(readJob(sb.paths, chosen.id as string)?.model).toEqual({
+			provider: 'deepseek',
+			model: 'deepseek-chat',
+		})
+		const unknown = await create({ ...good(), name: 'other-task', model: 'nope/x' })
+		expect(unknown.ok).toBe(false)
+		expect(unknown.message).not.toContain('--')
+		await expect(create({ ...good(), model: 5 })).rejects.toThrow('Invalid schedule request.')
 	})
 
 	it('refuses a second task with the same name', async () => {

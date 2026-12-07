@@ -38,6 +38,7 @@ export function ProjectHoverCardView({
 				)}
 			</div>
 			<div className="project-hover-card-chats">{model.chats}</div>
+			{model.attention && <div className="project-hover-card-attention">{model.attention}</div>}
 			{model.path && <div className="project-hover-card-path">{model.path}</div>}
 			{onEdit && (
 				<Button variant="outline" size="xs" className="project-hover-card-edit" onClick={onEdit}>
