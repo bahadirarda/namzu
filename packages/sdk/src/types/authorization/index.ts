@@ -149,6 +149,20 @@ export type AuthorizationRule =
 			 * matched.
 			 */
 			describe?: (call: AuthorizationPredicateCall) => string | null
+			/**
+			 * Makes a `review` this rule returns a question only a person can answer.
+			 *
+			 * An ordinary `review` is lifted by the modes that run without asking
+			 * (`auto`, the classifier) and by a remembered "approve all". A question
+			 * with this set is asked of a person in every mode except `bypass`, which
+			 * answers it itself (a rule that wants `bypass` to leave a call alone
+			 * returns `null` for it, as the CLI's send floor does), and it is not
+			 * covered by any rule that allows the tool, a hook, a skill's grant or a
+			 * remembered answer. Where nobody can be asked (a run without a prompt),
+			 * the call is refused with this sentence, which should say what the
+			 * model can do instead.
+			 */
+			personOnlyAsk?: string
 	  }
 
 /** The call an `AuthorizationRule` of type `predicate` is asked about. */
@@ -240,6 +254,7 @@ const PredicateSchema = z.object({
 			{ message: 'describe must be a function' },
 		)
 		.optional(),
+	personOnlyAsk: z.string().min(1).optional(),
 })
 
 export const AuthorizationRuleSchema = z.discriminatedUnion('type', [

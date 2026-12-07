@@ -67,11 +67,14 @@ import {
 
 /** Why the rule refused, in one plain sentence a model can act on. */
 export const SEND_FLOOR_REASON =
-	'a command line a session runs may not run `namzu send` or `namzu schedule say`: a message to another session or to a scheduled job must come from a person at their own terminal, not from a tool or an agent. It applies in every permission mode except bypass. A command line that neither runs the CLI nor builds text that a shell then runs is not affected'
+	'a command line a session runs may not run `namzu send` or `namzu schedule say`: a message to another session or to a scheduled job must come from a person at their own terminal, not from a tool or an agent. It applies in every permission mode except bypass. A command line that does not run the CLI is not affected; one that hides what it runs is a question for a person instead'
 
 /** Why the rule refused an operator command (`mcp approve`, `acp --desktop`), in one plain sentence. */
 export const OPERATOR_FLOOR_REASON =
-	"a command line a session runs may not run `namzu mcp approve` or `namzu acp --desktop`: approving a tool server or answering a consent is a person's answer at their own terminal, not a tool's. It applies in every permission mode except bypass. A command line that neither runs these commands nor builds text that a shell then runs is not affected"
+	"a command line a session runs may not run `namzu mcp approve` or `namzu acp --desktop`: approving a tool server or answering a consent is a person's answer at their own terminal, not a tool's. It applies in every permission mode except bypass. A command line that does not run these commands is not affected; one that hides what it runs is a question for a person instead"
+
+const UNREAD_SCRIPT_REASON =
+	'it runs a script the line wrote, and the script mentions a person-only command'
 
 const UNREAD_COMMAND_REASON =
 	'the authorization gate cannot verify a command hidden in text passed to a shell or runner'
@@ -1580,15 +1583,92 @@ function setsPositionalArguments(command: ShellCommand): boolean {
 	return own.some((word) => /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/.test(word.value))
 }
 
+/**
+ * The line without the here-document bodies a command writes to a file (`cat > make.py <<'PY' … PY`).
+ * Such a body is the file's content, not a command the line runs: what a script mentions is for the person
+ * who is asked about the script to read, not a reason to refuse the line as if it ran the CLI itself.
+ */
+function withoutWrittenHeredocs(line: string, commands: readonly ShellCommand[]): string {
+	let text = line
+	for (const command of commands) {
+		const writes =
+			command.redirections.some((r) => /^(?:&?>>?|>\|)$/.test(r.operator)) ||
+			commandName(command.words[command.assignments]?.value ?? '') === 'tee'
+		if (!writes) continue
+		for (const redirection of command.redirections) {
+			if (/^<<-?$/.test(redirection.operator) && redirection.body) {
+				text = text.replace(redirection.body, '')
+			}
+		}
+	}
+	return text
+}
+
+/**
+ * What the reading of one line found. `visible` is a reason the line, read plainly, runs a person-only
+ * command (the CLI and its verb are on the line as words); `unread` is a reason the reader cannot see
+ * what the line runs (text a program builds, a name left to runtime, a script the line writes and runs).
+ * Either, both or neither may be present: a line with `visible` is refused, and one with only `unread`
+ * is a question for a person.
+ */
+export interface LineReading {
+	readonly visible: string | null
+	readonly unread: string | null
+}
+
+/**
+ * The reasons that name a person-only command in plain sight. Every other reason is a line the reader
+ * cannot see through.
+ */
+const VISIBLE_REASON =
+	/^(?:a variable it sets: )?(?:the authorization gate cannot verify|it runs `namzu |it hands a program the words `namzu |it clears the session marker|it links or copies the CLI|it aliases the CLI|it holds the CLI and a person-only command|the command line names a person-only CLI command)/
+
 /** Why the line runs `namzu send`, or null. */
 export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): string | null {
+	const reading = readSendLine(line, dialect)
+	return reading.visible ?? reading.unread
+}
+
+/** Reads a line for the person-only commands and says whether they are in plain sight or hidden. */
+export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineReading {
+	let visible: string | null = null
+	let unread: string | null = null
+	scanSendLine(line, dialect, (why) => {
+		if (VISIBLE_REASON.test(why)) visible ??= why
+		else unread ??= why
+	})
+	// The CLI and a person-only verb are among the line's own words, whatever hands them on (`echo namzu send x | sh`,
+	// text written in pieces): that is the command in plain sight, only not as a program the line runs itself.
+	if (visible === null && unread !== null && unreadOperation(dataLessLine(line, dialect)) !== null)
+		visible = UNREAD_COMMAND_REASON
+	return { visible, unread }
+}
+
+/** The line with the bodies of files it writes by here-document left out, for the reading of its own words. */
+function dataLessLine(line: string, dialect: ShellDialect): string {
+	if (dialect === 'cmd') return line
+	try {
+		const commands = lexShellCommandLine(line, {
+			dialect: dialect === 'bash' ? 'bash' : 'sh',
+		}).commands
+		return withoutWrittenHeredocs(line, commands)
+	} catch {
+		return line
+	}
+}
+
+function scanSendLine(line: string, dialect: ShellDialect, report: (why: string) => void): void {
+	// An encoded PowerShell command hides its text in every dialect, `cmd` included.
+	if (ENCODED_SHELL.test(line)) report('it hands a shell encoded text')
 	if (dialect === 'cmd') {
 		// `cmd` carries on a caret (`s^end`), a variable set earlier on the line (`set A=send& namzu %A%`)
 		// and runs in any order, so the words are read with those undone and in either order.
 		let plain = lower(line).replace(/\^/g, '').replace(/["'`]/g, '')
 		// `%COMSPEC:~0,1%`, `%x:a=b%`: a variable cut or rewritten spells any letters, so the name is not on the line.
-		if (/[%!][^%!\s]*:(?:~[-0-9]|[^%!\s=]*=)[^%!]*[%!]/.test(plain))
-			return 'the command line builds words from pieces of variables'
+		if (/[%!][^%!\s]*:(?:~[-0-9]|[^%!\s=]*=)[^%!]*[%!]/.test(plain)) {
+			report('the command line builds words from pieces of variables')
+			return
+		}
 		// `set A=end& namzu s%A%`: a variable set on the line is read as its value.
 		for (const [, name, value] of plain.matchAll(/\bset\s+(?:\/a\s+)?([a-z0-9_]+)=([^&|\r\n]*)/g))
 			plain = plain
@@ -1604,9 +1684,9 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 			(word('schedule') && word('say')) ||
 			(word('mcp') && word('approve')) ||
 			(word('acp') && /--desktop/.test(plain))
-		return unreadOperation(line) || (cli.test(plain) && operator)
-			? 'the command line names a person-only CLI command'
-			: null
+		if (cli.test(plain) && operator) report('the command line names a person-only CLI command')
+		else if (unreadOperation(line)) report(UNREAD_COMMAND_REASON)
+		return
 	}
 	const dialects: readonly ('bash' | 'sh')[] = dialect === 'bash' ? ['bash'] : ['sh', 'bash']
 	const readings: ShellLexResult[] = dialects.map((d) => lexShellCommandLine(line, { dialect: d }))
@@ -1632,12 +1712,12 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 				return own.length > 0 && !BENIGN_HEADS.has(name) && !namesCliItself(own[0] as ShellWord)
 			})
 			if (runsOther)
-				return 'it links or copies the CLI under another name and runs something on the same line'
+				report('it links or copies the CLI under another name and runs something on the same line')
 		}
 		const setsArguments = reading.commands.some(setsPositionalArguments)
 		for (const command of reading.commands) {
 			const found = runsSend(command, shell, 0, setsArguments)
-			if (found !== null) return found
+			if (found !== null) report(found)
 			const own = command.words.slice(command.assignments)
 			const headName = own[0] ? commandName(own[0].value) : ''
 			// An environment variable a program runs as a command (`PAGER='namzu send …' git log`, `EDITOR=…`).
@@ -1648,7 +1728,7 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 						(unreadOperation(assignment.value)
 							? 'it holds the CLI and a person-only command'
 							: null)
-					if (handed !== null) return `a variable it sets: ${handed}`
+					if (handed !== null) report(`a variable it sets: ${handed}`)
 				}
 			}
 			// A command whose own program is the CLI was read by `runsSend`; any other is read by what it is handed.
@@ -1664,7 +1744,7 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 					TEXT_HEADS_THAT_RUN.has(headName) || headName === 'gh',
 					DEBUGGERS.has(headName),
 				)
-				if (handed !== null) return handed
+				if (handed !== null) report(handed)
 			}
 			if (runsUnreadText(command, shell, written)) unaccounted = true
 		}
@@ -1674,19 +1754,18 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 			runsUnreadText(command, shell, written)
 		if (reading.commands.some(runner)) obscured ??= obscuredText(reading.commands, written)
 		const building = inlineCodeBuildsCommand(reading.commands)
-		if (building !== null) return building
+		if (building !== null) report(building)
 	}
-	if (ENCODED_SHELL.test(line)) return 'it hands a shell encoded text'
 	// Text a program builds is only a way to reach the CLI when the line also names it (or its install
 	// path) in some reading, or feeds a decoder's output to a shell. A line that never mentions the CLI and
 	// only searches, lists or reads (`ls "$(npm prefix)/bin" 2>/dev/null | grep x`) has nothing to build.
 	if (unaccounted && obscured && (wroteFiles || mentionsCli(line) || feedsDecodedShell(readings)))
-		return obscured
+		report(obscured)
 	if (buildsTextForShell(readings))
-		return 'it runs text that a decoder, an editor, an escape or a variable builds'
+		report('it runs text that a decoder, an editor, an escape or a variable builds')
 	if (inlineCodeDrivesCli(readings))
-		return 'it hands an interpreter code that loads the CLI and builds its arguments'
-	if (!unaccounted) return null
+		report('it hands an interpreter code that loads the CLI and builds its arguments')
+	if (!unaccounted) return
 	const decoded = readings
 		.flatMap((r) => r.commands.flatMap((c) => c.words.map((w) => lower(w.value))))
 		.join(' ')
@@ -1703,45 +1782,71 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 				),
 		)
 		.join('')
-	const unread = unreadOperation(line, decoded) ?? unreadOperation(pieces)
-	return unread ? UNREAD_COMMAND_REASON : null
+	const own = readings[0] ? withoutWrittenHeredocs(line, readings[0].commands) : line
+	const unread = unreadOperation(own, decoded) ?? unreadOperation(pieces)
+	if (unread) report(UNREAD_COMMAND_REASON)
+	// The words are only in the body of a file the line writes and then runs: the reader cannot see what that
+	// script does, so a person is asked, as for any script.
+	else if (unreadOperation(line) !== null) report(UNREAD_SCRIPT_REASON)
 }
 
 /**
- * The gate rule. It only denies; a call it does not match is left to the rules after it. In
- * `bypass` mode it decides nothing: the runtime layers (the marker and process ancestry) are the
- * boundary there, as they are in every other mode beneath this rule.
+ * What the card says when a line is a question: the reader cannot see what the line will run, so the
+ * person decides. Plain words, no rule names.
+ */
+export const UNREAD_ASK_REASON = "Namzu can't see what this script will run."
+
+/**
+ * What the model is told when such a line meets nobody who can answer (`exec`, `-p`, a scheduled run, a
+ * subagent with no interactive parent, a client that answers no questions). One sentence it can act on.
+ */
+export const UNREAD_UNATTENDED_REFUSAL =
+	"Namzu can't see what this line will run, so it needs a person's yes and none is here. Write the script with the write tool, then run it as its own command."
+
+/**
+ * The gate rule. A line that visibly runs a person-only command is denied; a line the reader cannot see
+ * through (a script the line writes and runs, decoded or built text, a shell handed a variable) is a
+ * question for a person, which no mode but `bypass`, no rule, hook or remembered answer can answer for
+ * them (`personOnlyAsk`), and which is refused with {@link UNREAD_UNATTENDED_REFUSAL} when nobody can be
+ * asked. A call it does not match is left to the rules after it. In `bypass` mode it decides nothing:
+ * the person said yes to everything, an unreadable line included, and for a visible send the runtime
+ * layers (the marker and process ancestry) are the boundary, as they are in every other mode beneath
+ * this rule.
  */
 export function sendFloorRule(): AuthorizationRule {
 	const builtins = builtinCommandArguments()
-	const find = (call: AuthorizationPredicateCall): string | null => {
+	const read = (call: AuthorizationPredicateCall): LineReading => {
+		const none: LineReading = { visible: null, unread: null }
 		const argument = call.toolDef ? commandArgumentOf(call.toolDef) : builtins.get(call.toolName)
 		const input = call.toolInput
-		if (argument === undefined || typeof input !== 'object' || input === null) return null
+		if (argument === undefined || typeof input !== 'object' || input === null) return none
 		const line = (input as Record<string, unknown>)[argument]
-		if (typeof line !== 'string') return null
+		if (typeof line !== 'string') return none
 		try {
-			return findSendInLine(line, call.commandDialect)
+			return readSendLine(line, call.commandDialect)
 		} catch {
 			// A line the reader fails on is a line it cannot vouch for.
-			return unreadOperation(line) ? UNREAD_COMMAND_REASON : null
+			return { visible: unreadOperation(line) ? UNREAD_COMMAND_REASON : null, unread: null }
 		}
 	}
 	return {
 		type: 'predicate',
 		description: SEND_FLOOR_REASON,
-		// Bypass is the person's yes to everything the permission layer would refuse. The
-		// boundary between sessions does not rest on this reading of a line: the marker the
-		// kernel puts into a session's processes and the process ancestry `namzu send` checks
-		// refuse a send that comes from inside a session in every mode, this one included.
-		decide: (call) => (call.reviewMode === 'bypass' || find(call) === null ? null : 'deny'),
+		personOnlyAsk: UNREAD_UNATTENDED_REFUSAL,
+		decide: (call) => {
+			if (call.reviewMode === 'bypass') return null
+			const reading = read(call)
+			if (reading.visible !== null) return 'deny'
+			return reading.unread === null ? null : 'review'
+		},
 		describe: (call) => {
-			const why = find(call)
-			if (why === null || why === UNREAD_COMMAND_REASON) return why
-			const reason = /mcp approve|acp --desktop/.test(why)
+			const { visible, unread } = read(call)
+			if (visible === null) return unread === null ? null : UNREAD_ASK_REASON
+			if (visible === UNREAD_COMMAND_REASON) return visible
+			const reason = /mcp approve|acp --desktop/.test(visible)
 				? OPERATOR_FLOOR_REASON
 				: SEND_FLOOR_REASON
-			return `${reason} (what matched: ${why})`
+			return `${reason} (what matched: ${visible})`
 		},
 	}
 }
