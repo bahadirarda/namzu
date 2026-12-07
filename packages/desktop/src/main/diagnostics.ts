@@ -21,6 +21,7 @@ const EVENTS = {
 	startup_failed: 'Desktop host startup failed',
 	unhandled_error: 'Desktop host reported an unhandled error',
 	shutdown_failed: 'Desktop host shutdown failed',
+	shutdown_timing: 'Desktop shutdown phase finished',
 	restart_failed: 'Windows could not be asked to restart',
 	update_failed: 'Desktop app update failed',
 	ipc_failed: 'Desktop operation failed',
@@ -694,6 +695,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					event === 'update_installer_log' ||
 					event === 'update_failed' ||
 					event === 'update_swap_started' ||
+					event === 'shutdown_timing' ||
 					event === 'update_check' ||
 					event === 'unhandled_error' ||
 					event === 'update_staged') &&
@@ -770,6 +772,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'update_installer_log' ||
 							event === 'update_handover' ||
 							event === 'update_swap_started' ||
+							event === 'shutdown_timing' ||
 							event === 'update_wait' ||
 							event === 'update_staged' ||
 							event === 'update_check' ||

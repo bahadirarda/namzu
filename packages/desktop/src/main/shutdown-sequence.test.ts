@@ -128,4 +128,43 @@ describe('runShutdown', () => {
 		await runShutdown(steps)
 		expect(errors).toHaveLength(1)
 	})
+
+	it('for an update, does not wait for the machine stop at all', async () => {
+		const { steps, log } = build({
+			leaveComputerRunning: true,
+			stopComputer: () => new Promise<void>(() => undefined),
+		})
+		await runShutdown(steps)
+		expect(log).not.toContain('computer:start')
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('reports each phase in order with its own time', async () => {
+		let at = 0
+		const phases: string[] = []
+		const wait = (ms: number) => () =>
+			new Promise<void>((resolve) =>
+				setTimeout(() => {
+					at += ms
+					resolve()
+				}, ms),
+			)
+		const { steps } = build({
+			now: () => at,
+			shutdownTerminals: wait(300),
+			closeRuntimes: wait(700),
+			closeStreams: wait(50),
+			phase: (name, ms) => phases.push(`${name}:${ms}`),
+		})
+		const run = runShutdown(steps)
+		await vi.advanceTimersByTimeAsync(2000)
+		await run
+		expect(phases).toEqual([
+			'terminals:300',
+			'runtimes:700',
+			'streams:50',
+			'machine:0',
+			'total:1050',
+		])
+	})
 })

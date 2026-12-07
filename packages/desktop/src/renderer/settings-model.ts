@@ -276,7 +276,13 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'downloading':
-			return { text: `Downloading the update (${state.percent}%).`, canCheck: false }
+			return {
+				text:
+					state.percent >= 100
+						? 'Preparing the update…'
+						: `Downloading the update (${state.percent}%).`,
+				canCheck: false,
+			}
 		case 'ready':
 			return {
 				text: state.error ?? `Namzu ${state.version} is ready. Restart to update.`,
