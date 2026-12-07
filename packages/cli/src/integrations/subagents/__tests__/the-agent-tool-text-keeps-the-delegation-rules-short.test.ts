@@ -18,7 +18,7 @@ afterEach(() => {
 })
 
 describe('the Agent tool description', () => {
-	it('says to do small work yourself, points explore at locating, and does not repeat the doctrine', async () => {
+	it('says to do small work yourself, points explore at looking things up, and does not repeat the doctrine', async () => {
 		const cwd = mkdtempSync(join(tmpdir(), 'namzu-agent-text-'))
 		dirs.push(cwd)
 		const parent = await subagentParentFixture(cwd)
@@ -32,7 +32,12 @@ describe('the Agent tool description', () => {
 		try {
 			const text = runtime.agentTool.description.toLowerCase()
 			expect(text).toContain('do small work or work with a known target yourself')
-			expect(text).toContain('to locate a small answer')
+			expect(text).toContain('to look something up')
+			// The choice rule: changing, installing, building, running tests is general-purpose.
+			expect(text).toContain('runs commands that only read'.replace('runs', 'run'))
+			expect(text).toContain(
+				'whenever the task must create or change files, install, build, commit, start programs or run tests',
+			)
 			// The mechanics the prompt no longer carries live here: explore, forks, parallel writers.
 			expect(text).toContain('never asks the user for permission')
 			expect(text).toContain('not for reviewing or auditing whole files')

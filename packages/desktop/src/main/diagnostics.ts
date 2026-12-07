@@ -21,6 +21,7 @@ const EVENTS = {
 	startup_failed: 'Desktop host startup failed',
 	unhandled_error: 'Desktop host reported an unhandled error',
 	shutdown_failed: 'Desktop host shutdown failed',
+	shutdown_timing: 'Desktop shutdown phase finished',
 	restart_failed: 'Windows could not be asked to restart',
 	update_failed: 'Desktop app update failed',
 	ipc_failed: 'Desktop operation failed',
@@ -52,6 +53,7 @@ const EVENTS = {
 	update_disabled: 'Desktop updates are off for this copy',
 	update_wait: 'Desktop start waited for an update to finish',
 	update_staged: 'Desktop finished staging a downloaded update',
+	update_check: 'Desktop looked for a new version',
 	process_exit: 'Desktop process ended',
 	update_result: 'Desktop read the line its swap helper left',
 	install_leftover_removed: 'Desktop removed the old install folder an update left behind',
@@ -129,6 +131,13 @@ export interface DesktopDiagnosticContext {
 		| 'renderer-hung'
 		/** A saved file could not be read and was set aside. */
 		| 'file-damaged'
+		/** update_failed: the class of the failure, never a URL or a message. */
+		| 'update-network'
+		| 'update-http'
+		| 'update-parse'
+		| 'update-verify'
+		| 'update-no-feed'
+		| 'update-other'
 }
 export interface DesktopDiagnosticSink {
 	record(event: DesktopDiagnosticEvent, context?: DesktopDiagnosticContext): void
@@ -686,6 +695,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					event === 'update_installer_log' ||
 					event === 'update_failed' ||
 					event === 'update_swap_started' ||
+					event === 'shutdown_timing' ||
+					event === 'update_check' ||
 					event === 'unhandled_error' ||
 					event === 'update_staged') &&
 				typeof context.detail === 'string' &&
@@ -740,6 +751,12 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					'unasked-stop',
 					'renderer-hung',
 					'file-damaged',
+					'update-network',
+					'update-http',
+					'update-parse',
+					'update-verify',
+					'update-no-feed',
+					'update-other',
 				].includes(context.reason)
 			)
 				attributes['namzu.desktop.failure.reason'] = context.reason
@@ -755,8 +772,11 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'update_installer_log' ||
 							event === 'update_handover' ||
 							event === 'update_swap_started' ||
+							event === 'shutdown_timing' ||
 							event === 'update_wait' ||
 							event === 'update_staged' ||
+							event === 'update_check' ||
+							event === 'update_feed_ready' ||
 							event === 'process_exit' ||
 							event === 'update_sessions_checked' ||
 							event === 'engine_ready' ||

@@ -61,4 +61,6 @@ Remaining interface words are rewritten by a text layer that never touches the c
 
 ## What still shows Namzu
 
-The installer name, `Namzu.exe`, Start menu and uninstall entries, the Windows toast header, folder names (`~/.namzu`, the user-data folder), the update feed, engine logs, real command names the agent quotes, the component names in About (command line, engine) and "Built on Namzu".
+The npm package name (`@namzu/cli`) and the update launcher it installs, the self-update folders and temporary names (`.namzu-update`, `.namzu-updates`, `.namzu-stage-<pid>`), the Desktop updater's folder, lock and versioned file names, the update feed (a distribution's own build sets its feed in the packed `app-update.yml`; `packages/desktop/scripts/check-app-update-feed.mjs` fails its pack when it names none), and the installer name, `Namzu.exe`, Start menu and uninstall entries, the Windows toast header, folder names (`~/.namzu`, the user-data folder), engine logs, real command names the agent quotes, the component names in About (command line, engine) and "Built on Namzu".
+
+These are left alone on purpose: a brand pack changes the product name where it is written and the small logo, and nothing that routes an update, names a package or a file. A distribution that needs its own package, folder names or feed builds that into its own packaging.

@@ -109,11 +109,10 @@ import {
 	generateTaskId,
 	generateTurnId,
 	isTerminalAgentTaskState,
-	isTrustedReadOnly,
 	mcpJsonSchemaToZod,
 	openSessionTokenBudget,
+	readOnlyDelegateToolset,
 	requireOpenProject,
-	toToolSourceRef,
 	toolset,
 	wrapUntrusted,
 } from '@namzu/sdk'
@@ -211,13 +210,29 @@ const READ_ONLY_PROMPTS: ReadonlyMap<string, string> = new Map([
 	[PLAN_SUBAGENT, PLAN_PROMPT],
 ])
 
-/** The parent's tools cut to those that declare themselves read-only. */
+/** Words in an explore or plan brief that ask for a change the type cannot make. */
+const READ_ONLY_CHANGE_VERBS =
+	/\b(install|uninstall|npm (?:i|install|run)|pnpm (?:i|install|run)|pip install|run (?:the )?tests?|build|commit|push|create|write|edit|modify|delete|remove|rename|fix|implement|refactor|migrate|deploy|start (?:the )?(?:server|app))\b/i
+
+/**
+ * What the parent is told about a read-only child: its roster is read-only,
+ * and, when the brief reads like a change, that the child will refuse it.
+ * A note, never a block: a brief that says "fix" may still only ask to look.
+ */
+export function readOnlyLaunchNote(
+	subagentType: string | undefined,
+	prompt: string | undefined,
+): string | undefined {
+	if (subagentType === undefined || !READ_ONLY_PROMPTS.has(subagentType)) return undefined
+	const base = `${subagentType} is read-only: it can read and run commands that only read, and refuses anything that changes state.`
+	return READ_ONLY_CHANGE_VERBS.test(prompt ?? '')
+		? `${base} This brief mentions a change; if the task needs one, it will come back unfinished, so relaunch it as general-purpose.`
+		: base
+}
+
+/** The parent's tools cut to those that declare themselves read-only, and the shell for calls that only read. */
 function readOnlyRoster(opts: Pick<SubagentRuntimeOptions, 'buildTools'>): readonly Toolset[] {
-	return opts
-		.buildTools()
-		.map((ts) =>
-			filtered(ts, (tool) => isTrustedReadOnly(tool, undefined, toToolSourceRef(ts.source))),
-		)
+	return opts.buildTools().map(readOnlyDelegateToolset)
 }
 
 /**
@@ -236,11 +251,7 @@ function fileAgentTools(
 		// on (`tools/roster.ts`), so a wide, already-combined toolset would
 		// hand every tool the same umbrella source.
 		const source = definition.readOnly
-			? opts
-					.buildTools()
-					.map((ts) =>
-						filtered(ts, (tool) => isTrustedReadOnly(tool, undefined, toToolSourceRef(ts.source))),
-					)
+			? opts.buildTools().map(readOnlyDelegateToolset)
 			: opts.buildTools()
 		const names = definition.tools
 		const allowed = names ? source.map((ts) => filtered(ts, names)) : source
@@ -2296,9 +2307,9 @@ export async function createSubagentRuntime(
 			opts.backgroundByDefault === true
 				? 'For a request to run multiple independent tasks in parallel, issue all Agent calls together in one response. A blocking Agent call (run_in_background: false) followed by another call runs them sequentially.'
 				: 'For a request to run multiple independent tasks in parallel, issue all Agent calls together in one response, or set run_in_background: true on each launch before waiting. A single blocking Agent call followed by another call runs them sequentially.',
-			'Do small work or work with a known target yourself. Pick `subagent_type: "explore"` to locate a small answer — where is X defined, which files reference Y — it has reading and searching tools only and never asks the user for permission; it is not for reviewing or auditing whole files.',
+			'Do small work or work with a known target yourself. Pick `subagent_type: "explore"` to look something up — where is X defined, which files reference Y, which version of a tool is installed. It can search, read files and run commands that only read (a --version check, git log); it changes nothing, refuses anything else, and never asks the user for permission. It is not for reviewing or auditing whole files.',
 			'Pick `subagent_type: "plan"` when you need a design before changing code — it reads the code the same way and returns a step plan with the files to change and the risks, and cannot edit anything.',
-			'Use the default "general-purpose" when the task must change files or run commands.',
+			'Use the default "general-purpose" whenever the task must create or change files, install, build, commit, start programs or run tests. If unsure, choose general-purpose: explore and plan return an error for anything beyond reading.',
 			'Pick `subagent_type: "fork"` for a side task whose intermediate output you will not need again, such as an open-ended survey or a long search. A fork starts from this conversation, runs on your model with your instructions and the sub-agent tools, and returns one report like any other child, so its `prompt` is only the directive: what to do and where its scope ends. Do not re-explain the background, do not pass model, provider, effort or role, and never write or guess what a fork will find before its report arrives. A fork cannot start forks of its own.',
 			'Set `workspace: "worktree"` when the child needs its own Git checkout. A plain sub-agent starts from this checkout\'s committed HEAD (or `base_ref`); uncommitted parent changes are absent. A checkout where the child changed nothing is removed when it ends; one with changes or commits stays, and its path and branch come back in the result, so report them to the operator.',
 			'Define a specialist inline with `role` — a system prompt describing who the sub-agent is and how to behave (e.g.',
@@ -2365,7 +2376,7 @@ export async function createSubagentRuntime(
 				subagent_type: {
 					type: 'string',
 					enum: [...agentTypeIds, ...refusedTypeIds],
-					description: `"explore" for read-only lookups (find, search, explain); "plan" for a read-only step plan before a change; "general-purpose" (default) when the task changes files or runs commands; "fork" to continue this conversation in a side task.${
+					description: `"explore" for read-only lookups (find, search, explain, a version check); "plan" for a read-only step plan before a change; neither can change anything; "general-purpose" (default) whenever the task creates or changes files, installs, builds, commits, starts programs or runs tests; "fork" to continue this conversation in a side task.${
 						fileAgentSummary.length > 0
 							? ` This project also defines: ${fileAgentSummary}. Prefer a project-defined type when its description fits the task.`
 							: ''
@@ -2467,6 +2478,7 @@ export async function createSubagentRuntime(
 				opts.backgroundByDefault === true
 			const { description } = call
 			const { outcome, agentId } = await launchChild({ ...call, run_in_background }, context)
+			const readOnlyNote = readOnlyLaunchNote(call.subagent_type, call.prompt)
 			const facts = {
 				kind: 'delegate' as const,
 				description: description.slice(0, 240),
@@ -2488,8 +2500,7 @@ export async function createSubagentRuntime(
 				return {
 					success: true,
 					facts,
-					output: `Sub-agent ${agentId} for task ${JSON.stringify(description)} is ${progress} as task ${outcome.handle.taskId}; it has not completed. The person sees it titled ${JSON.stringify(description)}; name it that way.${workspaceNote(outcome.handle)}${nameNote} ${run_in_background ? 'It runs in the background.' : 'Waiting was released because the operator sent a message.'} Its result will arrive as a task notification.`,
-					data: {
+					output: `${readOnlyNote ? `${readOnlyNote} ` : ''}Sub-agent ${agentId} for task ${JSON.stringify(description)} is ${progress} as task ${outcome.handle.taskId}; it has not completed. The person sees it titled ${JSON.stringify(description)}; name it that way.${workspaceNote(outcome.handle)}${nameNote} ${run_in_background ? 'It runs in the background.' : 'Waiting was released because the operator sent a message.'} Its result will arrive as a task notification.`,
 						task_id: outcome.handle.taskId,
 						state: outcome.handle.state,
 						...workspaceData(outcome.handle),
@@ -2499,7 +2510,14 @@ export async function createSubagentRuntime(
 					launched: true,
 				}
 			}
-			return { ...completedAgentResult(outcome.handle, publicTaskId(outcome.handle.taskId)), facts }
+			const done = completedAgentResult(outcome.handle, publicTaskId(outcome.handle.taskId))
+			return {
+				...done,
+				facts,
+				...(readOnlyNote && READ_ONLY_CHANGE_VERBS.test(call.prompt ?? '')
+					? { output: `${readOnlyNote}\n\n${done.output}` }
+					: {}),
+			}
 		},
 	})
 	const launchWorkflowAgent = async (launch: WorkflowAgentLaunch): Promise<WorkflowAgentResult> => {

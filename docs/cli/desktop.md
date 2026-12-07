@@ -366,6 +366,8 @@ newer (downloaded, not installed yet) stays, and so does `installer.exe` beside 
 folder: it is the copy the next differential download is built from. The feed, the channel and the
 file formats are unchanged. A removal is recorded as `update_cache_cleared` with the number of files.
 
+**Restart now is instant.** The ready line is announced only after the downloaded copy is unpacked and verified (`stageDownloaded`); while it unpacks the state is a finished download (100%, "Preparing the update…" in Settings) and the banner stays away, so Restart never waits for an unpack. The shutdown for an update leaves the Pal computer's machine running (a plain quit still stops it, waiting at most 6 s; the next start's idle stopper owns it), and a versioned install skips the survivor sweep (the launcher switches folders and the swap helper ends what is left). Each shutdown phase writes a `shutdown_timing` line (`terminals`, `runtimes`, `streams`, `machine`, `total`, in milliseconds); `update_handover` carries `elapsedMs` for the hand-over preparation.
+
 The installed app updates itself with `electron-updater` (`src/main/updater.ts`), driven
 by a state machine of `disabled | idle | checking | available | downloading | ready | installing | error`.
 It downloads on its own unless **Download updates automatically** is off in Settings (then a
@@ -438,6 +440,19 @@ running instance, which shows and focuses its window and notes that it answered.
 (the running Namzu is stale, hung or closing), the launch records `second_launch_unanswered` and shows
 a native dialog: **End the old Namzu and start** ends only processes of this app run by this user, then
 starts again (`old_instance_ended`); **Cancel** exits. Nothing is ended without that click.
+
+**Versioned install: Restart is a switch, not an install.** The installer-style window ("Installing
+update", "Namzu closes while the update installs") belongs to the older flat install only. A versioned
+install shows the quiet line "Namzu X is ready. Restart to update." (with **Restart now** and
+**Later**) once the new copy is unpacked, and Settings shows the same state. **Restart now** waits for
+an unpacking that is still running, then switches at once and shows no window; only a switch that
+takes longer than a second shows a small "Restarting to update…" line, with no buttons. Quitting with
+a staged update applies it silently on the next start. The update log records `update_feed_ready` at
+info severity, and every `update_failed` carries a reason class (`update-network`, `update-http` with
+the status in the detail, `update-parse`, `update-verify`, `update-no-feed`, `update-other`) and never a
+URL; a feed that cannot be reached also writes its error name and OS code to the swap log. The engine
+after an app update is the bundled one whenever the managed engine is not newer than it (the app was
+updated past it); a managed engine that is newer and compatible stays in use.
 
 Installing is always the person's choice and never interrupts work. **Restart now** runs the
 install gate: it is refused while a turn is running, queued or admitting, a permission is
@@ -2396,6 +2411,15 @@ change keep the shared `chats` folder; nothing is moved or deleted. The model's 
 carries one short block saying it is in a temporary folder made for this chat, that it
 should work in a project folder the person names instead, and that it can offer to copy
 what is worth keeping into a folder the person chooses.
+
+A chat's folder is never a project in any list. The sidebar's first frame is drawn from the saved list
+(`projects.json`) before any folder is read, so the list the window reads classifies a saved path by its
+place alone (`isScratchPath`: a direct child of `scratch/` named like a scratch folder) and marks it `isChat`
+and `scratch` while it waits to reopen, when its folder turns out missing, and in the final list
+(`projectsForWindow`). Such a chat shows only under Recents as "No project", never as a folder row that
+disappears when its conversations load. `projects.json` still lists these folders so the chats restore;
+nothing is deleted. Proof: `e2e/sidebar-scratch-flash.test.mjs` (three chats and one real project, a start whose
+folders are held, every frame sampled).
 
 That folder is the chat's own work folder for the **Files** pane: its files list and open
 as previews, a path the reply or a step names is a link that opens it, and the same
@@ -6922,3 +6946,7 @@ change while a dialog is open keeps them dimmed and closing the last scrim resto
 ## Written and numeric questions
 
 When the agent asks a question with no options, the question card shows a muted line with the agent's title (or the question's short label), the bold question with the pager (chevrons and "2 of 3") and the close, an optional helper line, and a box for the answer. A text question is a multi-line box with the agent's placeholder (**Type your answer** when it sent none): Enter is a new line and Ctrl or Cmd with Enter sends. A number question is a number field with its unit and its range, and a value outside the range cannot be sent. **Skip** and a round button sit at the end: arrow up (**Submit**) on the last question, arrow right (**Next**) on the others, disabled while the box is empty. The code is `renderer/composer-question.tsx`, `renderer/question-card-model.ts` and `shared/question-protocol.ts`.
+
+## Sidebar ordering
+
+A project's conversations and Recents are ordered by last activity, newest first; pinned conversations lead, and equal times put the later id first (`compareConversationOrder`). The time is the saved `updatedAt`, lifted to the window's own stamp when that is later: the stamp is taken when a message is sent or received and when a turn starts or ends, never per streamed token, so the conversation in use moves to the top once and then stays while its reply streams. "Show more" folds the rows after the first five of that order (the open and running ones stay shown). Proof: `src/renderer/conversation-order.test.ts`, `e2e/sidebar-recent-first.test.mjs`.

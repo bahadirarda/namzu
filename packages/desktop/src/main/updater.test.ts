@@ -19,7 +19,9 @@ import {
 	installerCanStage,
 	installerLeftOldFiles,
 	layoutApplyFailed,
+	restartNoticeMs,
 	uiBlockers,
+	updateFailureClass,
 	updateFailureDetail,
 	updateFeedFromEnv,
 } from './updater.js'
@@ -765,8 +767,49 @@ describe('staging the downloaded update', () => {
 		expect(records).toContain('update_staged')
 		expect(stage).toHaveBeenCalledTimes(1)
 		expect(stage).toHaveBeenCalledWith(downloaded.downloadedFile)
-		expect(states).toContainEqual({ status: 'ready', version: '2.0.0', staged: false })
+		// Never announced as ready before it is unpacked.
+		expect(states).not.toContainEqual({ status: 'ready', version: '2.0.0', staged: false })
 		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: true })
+	})
+
+	it('never broadcasts ready before the copy is staged, and then Restart hands over with no delay', async () => {
+		let finish: (o: StageOutcome) => void = () => undefined
+		const stage = vi.fn(
+			(_file: string) =>
+				new Promise<StageOutcome>((resolve) => {
+					finish = resolve
+				}),
+		)
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const quit = vi.fn()
+		const { updater, controller, states } = build({ stage, swap, quit })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(states.some((state) => state.status === 'ready')).toBe(false)
+		expect(controller.state.status).toBe('downloading')
+		await expect(controller.install()).resolves.toEqual({
+			ok: false,
+			error: 'No update is ready to install.',
+		})
+		finish({ ok: true, code: 0 })
+		await vi.advanceTimersByTimeAsync(0)
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: true })
+		// No timer advance: nothing in Restart waits on a fixed delay.
+		await controller.install()
+		expect(swap).toHaveBeenCalledTimes(1)
+		expect(quit).toHaveBeenCalledTimes(1)
+	})
+
+	it('announces ready, unstaged, when unpacking fails', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: false, reason: 'exit', code: 2 }))
+		const { updater, controller, states } = build({ stage })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(states.filter((state) => state.status === 'ready')).toEqual([
+			{ status: 'ready', version: '2.0.0', staged: false },
+		])
 	})
 
 	it('holds the update files from the download until the process ends, for the leftover sweep', async () => {
@@ -1157,5 +1200,125 @@ describe('the versioned layout', () => {
 		const { controller } = await ready({ swap })
 		await controller.beforeQuit()
 		expect(swap).not.toHaveBeenCalled()
+	})
+
+	it('shows no installing state when Restart switches at once', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const { controller, states } = await ready({ swap, quit: () => undefined })
+		await controller.install()
+		await vi.advanceTimersByTimeAsync(restartNoticeMs - 1)
+		expect(states.some((state) => state.status === 'installing')).toBe(false)
+	})
+
+	it('says "restarting" once, and only when the switch takes longer than a moment', async () => {
+		let finish!: () => void
+		const swap = async (): Promise<HandoverResult> => {
+			await new Promise<void>((resolve) => {
+				finish = resolve
+			})
+			return 'started'
+		}
+		const { controller, states } = await ready({ swap, quit: () => undefined })
+		const done = controller.install()
+		await vi.advanceTimersByTimeAsync(restartNoticeMs - 1)
+		expect(states.some((state) => state.status === 'installing')).toBe(false)
+		await vi.advanceTimersByTimeAsync(2)
+		expect(controller.state).toEqual({
+			status: 'installing',
+			version: '2.0.0',
+			phase: 'restarting',
+		})
+		finish()
+		await done
+		expect(states.filter((state) => state.status === 'installing')).toHaveLength(1)
+	})
+
+	it('drops the restarting line when the launcher cannot be started', async () => {
+		const { controller } = await ready({ swap: async () => 'failed', quit: () => undefined })
+		await controller.install()
+		await vi.advanceTimersByTimeAsync(restartNoticeMs * 3)
+		expect(controller.state).toMatchObject({ status: 'ready', error: layoutApplyFailed })
+	})
+
+	it('offers no Restart while the unpacking runs, and switches once it is whole', async () => {
+		let finishStage!: () => void
+		const stage = () =>
+			new Promise<StageOutcome>((resolve) => {
+				finishStage = () => resolve({ ok: true, code: 0 })
+			})
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const made = build({ layout: true, stage, swap, quit: () => undefined })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		await expect(made.controller.install()).resolves.toMatchObject({ ok: false })
+		await vi.advanceTimersByTimeAsync(10)
+		expect(swap).not.toHaveBeenCalled()
+		finishStage()
+		await vi.advanceTimersByTimeAsync(0)
+		await made.controller.install()
+		expect(swap).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('Restart when the unpacking did not finish', () => {
+	const downloaded = { version: '2.0.0', downloadedFile: undefined }
+
+	it('unpacks again on Try again instead of refusing the same way for ever', async () => {
+		let attempt = 0
+		const stage = async (): Promise<StageOutcome> => {
+			attempt += 1
+			return attempt === 1 ? { ok: false, reason: 'exit', code: 1 } : { ok: true, code: 0 }
+		}
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const made = build({ layout: true, stage, swap, quit: () => undefined })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(made.controller.state).toMatchObject({ status: 'ready', staged: false })
+		await expect(made.controller.install()).resolves.toEqual({ ok: true })
+		expect(attempt).toBe(2)
+		expect(swap).toHaveBeenCalledTimes(1)
+	})
+
+	it('says so once when it still cannot unpack, and tries again each time', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: false, reason: 'exit', code: 1 }))
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'missing')
+		const made = build({ layout: true, stage, swap, quit: () => undefined })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		await made.controller.install()
+		expect(made.controller.state).toMatchObject({ status: 'ready', error: layoutApplyFailed })
+		await made.controller.install()
+		expect(stage).toHaveBeenCalledTimes(3)
+	})
+})
+
+describe('the class of an update failure', () => {
+	const coded = (code: string, extra: Record<string, unknown> = {}) =>
+		Object.assign(new Error('x'), { code, ...extra })
+
+	it.each([
+		[coded('ERR_UPDATER_NETWORK'), 'network', undefined],
+		[new Error('net::ERR_NAME_NOT_RESOLVED'), 'network', undefined],
+		[Object.assign(new Error('t'), { name: 'TimeoutError' }), 'network', undefined],
+		[coded('ERR_UPDATER_HTTP', { statusCode: 503 }), 'http', 503],
+		[coded('ERR_UPDATER_FEED'), 'parse', undefined],
+		[coded('ERR_UPDATER_HASH_MISMATCH'), 'verify', undefined],
+		[coded('ERR_UPDATER_SIZE_MISMATCH'), 'verify', undefined],
+		[coded('ERR_UPDATER_NO_FEED'), 'no-feed', undefined],
+		[coded('ERR_UPDATER_CHANNEL_FILE_NOT_FOUND', { statusCode: 404 }), 'no-feed', 404],
+		[new Error('something else'), 'other', undefined],
+		[undefined, 'other', undefined],
+	])('names %#', (error, kind, status) => {
+		const found = updateFailureClass(error)
+		expect(found.kind).toBe(kind)
+		expect(found.status).toBe(status)
+	})
+
+	it('never carries a message, a path or an address', () => {
+		const found = updateFailureClass(new Error('https://example.test/secret C:\\Users\\x'))
+		expect(JSON.stringify(found)).toBe('{"kind":"other"}')
 	})
 })

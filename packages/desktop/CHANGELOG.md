@@ -1,5 +1,38 @@
 # @namzu/desktop
 
+## 0.8.66
+
+### Patch Changes
+
+- 21f71b8: Restart now is instant. "Namzu X is ready. Restart to update." appears only after the new copy is unpacked, so the button never waits for it, and the restart no longer waits for the Pal computer's machine to stop (a stop that could take about 5 seconds) or for a process sweep an installed copy does not need. The log gains a `shutdown_timing` line per shutdown phase.
+
+## 0.8.65
+
+### Patch Changes
+
+- Updated dependencies [8bd418a]
+  - @namzu/sdk@80.1.1
+
+## 0.8.64
+
+### Patch Changes
+
+- 60d3792: The conversation you are working in now leads its project's list and Recents. Sending or receiving a message, or a reply starting or ending, lifts that conversation to the top at once, even when the saved time has not caught up; streamed text does not move rows.
+
+## 0.8.63
+
+### Patch Changes
+
+- Updated dependencies [60332cd]
+  - @namzu/sdk@80.1.0
+
+## 0.8.62
+
+### Patch Changes
+
+- 97cbcae: The sidebar no longer lists the temporary folders of chats without a project (names like `2026-12-06-5b7949`) under Projects for a moment after Desktop starts. They were listed because the first frame is drawn from the saved project list before any folder is looked at; such a folder is now recognised by its place under Namzu's scratch folder and shown only under Recents as "No project", in every list the window reads. Nothing is deleted or moved.
+- 36abe65: Restarting to update no longer opens an "Installing update" window on an installed copy: Restart waits for an unpacking that is still running, switches at once and shows at most a small "Restarting to update..." line. The update log records the feed line as info and names why an update step failed (network, http, parse, verify, no feed).
+
 ## 0.8.61
 
 ### Patch Changes

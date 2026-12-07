@@ -344,7 +344,7 @@ import { type ProjectNameStore, projectNameProblem } from './project-names.js'
 import { outputDocumentPath, readProjectOrOutput } from './project-output-read.js'
 import { parseUntrust, projectBusyReason, withoutProject } from './project-removal.js'
 import { RuntimeClient, type RuntimeCommand } from './rpc-client.js'
-import { createScratchWorkspace, isScratchWorkspace } from './scratch-workspace.js'
+import { createScratchWorkspace, isScratchPath, isScratchWorkspace } from './scratch-workspace.js'
 import {
 	type OutputAccess,
 	type OutputDetail,
@@ -3304,10 +3304,14 @@ export class Operator {
 			const palId = this.savedDesktop?.conversations.find(
 				(item) => item.view.projectId === saved.id && item.view.palId,
 			)?.view.palId
+			// A chat's own folder is never a project: it is told apart by its path before any
+			// folder is read, so the first frame lists it only under Recents.
+			const scratch = isScratchPath(path, this.registryDirectory)
 			this.expectedProjects.set(path, {
 				id: saved.id,
 				path,
-				name: this.options.projectNames?.get(path) ?? basename(path),
+				name: scratch ? 'Chat' : (this.options.projectNames?.get(path) ?? basename(path)),
+				...(scratch ? { isChat: true as const, scratch: true as const } : {}),
 				trusted: false,
 				status: 'connecting',
 				...(palId ? { palId } : {}),
@@ -3453,10 +3457,10 @@ export class Operator {
 			...listed,
 			...[...this.missingProjects.values()]
 				.filter((item) => !connected.has(item.id))
-				.map((item) => ({ ...item })),
+				.map((item) => this.asChatWhenScratch({ ...item })),
 			...[...this.expectedProjects.values()]
 				.filter((item) => !known.has(item.path))
-				.map((item) => ({ ...item })),
+				.map((item) => this.asChatWhenScratch({ ...item })),
 		]
 		const rank = (item: ProjectView): number => {
 			const index = this.projectOrder.indexOf(item.id)
@@ -3466,6 +3470,14 @@ export class Operator {
 			.map((item, index) => ({ item, index }))
 			.sort((a, b) => rank(a.item) - rank(b.item) || a.index - b.index)
 			.map(({ item }) => item)
+	}
+	/**
+	 * A placeholder (expected or missing) for a chat's own folder is listed as a chat. A live view is
+	 * never changed here: its marker was read, so a folder that only looks like one stays a project.
+	 */
+	private asChatWhenScratch(view: ProjectView): ProjectView {
+		if (view.isChat || view.palId || !isScratchPath(view.path, this.registryDirectory)) return view
+		return { ...view, name: 'Chat', isChat: true, scratch: true }
 	}
 	/** Saved views of the given conversations (open tabs), for the pre-paint snapshot. */
 	savedConversationViews(ids: readonly string[]): ConversationView[] {

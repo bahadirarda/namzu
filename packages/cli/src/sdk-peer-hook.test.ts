@@ -91,8 +91,16 @@ describe('the shared SDK for optional packages', () => {
 		)
 	})
 
-	it('names only the browser package', () => {
-		expect([...SDK_PEER_PACKAGES]).toEqual(['@namzu/browser'])
+	it('names only the packages that declare the SDK as a peer', () => {
+		expect([...SDK_PEER_PACKAGES]).toEqual(['@namzu/browser', '@namzu/computer-use'])
+	})
+
+	it('points the computer-use package at the bundle copy of the SDK', () => {
+		const { resolve } = install({ '/nm/@namzu/computer-use/dist/host.js': '@namzu/computer-use' })
+		const next = () => ({ url: 'file:///resolved/@namzu/sdk' })
+		expect(
+			resolve('@namzu/sdk', { parentURL: 'file:///nm/@namzu/computer-use/dist/host.js' }, next).url,
+		).toBe(PEER.href)
 	})
 
 	it('installs nothing where Node has no module hooks, and says why', () => {

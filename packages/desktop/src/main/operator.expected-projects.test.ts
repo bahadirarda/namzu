@@ -1,4 +1,5 @@
 import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
@@ -226,4 +227,46 @@ it('forgets a failed-to-open entry once the same project connects', async () => 
 	expect(unopened.has('project')).toBe(true)
 	await owner.openProject(path)
 	expect(unopened.has('project')).toBe(false)
+})
+
+it('lists a chat folder that is waiting to reopen as a chat, never as a project', async () => {
+	const root = tmpRoot('namzu-expected-scratch-')
+	directories.push(root)
+	const folders = ['2026-12-06-5b7949', '2026-12-07-fab58c'].map((name) =>
+		join(root, 'scratch', name),
+	)
+	const real = join(root, 'a-real-project')
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [
+			...folders.map((path, index) => ({ id: `chat-${index}`, path })),
+			{ id: 'real', path: real },
+		],
+		conversations: [],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env },
+		},
+		() => undefined,
+		root,
+	)
+	owners.push(owner)
+	owner.expectProjects([...folders, real])
+	const listed = owner.projectsForWindow()
+	const shownAsProjects = listed.filter((item) => !item.isChat).map((item) => item.name)
+	expect(shownAsProjects).toEqual(['a-real-project'])
+	expect(listed.filter((item) => item.isChat && item.scratch)).toHaveLength(2)
+	// After the restore gives up on folders that are gone, they are still chats.
+	for (const path of folders) owner.settleExpectedProject(path)
+	expect(
+		owner
+			.projectsForWindow()
+			.filter((item) => !item.isChat)
+			.map((item) => item.name),
+	).toEqual(['a-real-project'])
 })

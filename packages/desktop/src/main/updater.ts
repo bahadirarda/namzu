@@ -72,6 +72,47 @@ export function updateFailureDetail(stage: unknown, error: unknown): string {
 	return parts.join(', ')
 }
 
+/** The class of an update failure, in fixed words for the log: never a URL, a path or a message. */
+export type UpdateFailureClass = 'network' | 'http' | 'parse' | 'verify' | 'no-feed' | 'other'
+
+/**
+ * Which kind of failure an update step ended in. The library and the layout updater both give a
+ * `code` (and a `statusCode` for an answer the server sent); the network errors of the platform
+ * carry a `net::ERR_*` message or an OS code.
+ */
+export function updateFailureClass(error: unknown): { kind: UpdateFailureClass; status?: number } {
+	if (!error || typeof error !== 'object') return { kind: 'other' }
+	const { code, statusCode, name } = error as {
+		code?: unknown
+		statusCode?: unknown
+		name?: unknown
+	}
+	const status =
+		typeof statusCode === 'number' && statusCode >= 100 && statusCode <= 599
+			? statusCode
+			: undefined
+	const text = typeof code === 'string' ? code : ''
+	if (text === 'ERR_UPDATER_NO_FEED' || text === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND')
+		return { kind: 'no-feed', ...(status === undefined ? {} : { status }) }
+	if (text === 'ERR_UPDATER_FEED' || error instanceof SyntaxError) return { kind: 'parse' }
+	if (/^ERR_UPDATER_(HASH_MISMATCH|SIZE_MISMATCH)$/.test(text)) return { kind: 'verify' }
+	if (text === 'ERR_UPDATER_HTTP' || status !== undefined)
+		return { kind: 'http', ...(status === undefined ? {} : { status }) }
+	const message = error instanceof Error ? error.message : ''
+	if (
+		text === 'ERR_UPDATER_NETWORK' ||
+		text === 'ERR_UPDATER_NO_BODY' ||
+		/^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)$/.test(
+			text,
+		) ||
+		/net::ERR_/.test(message) ||
+		name === 'TimeoutError' ||
+		name === 'AbortError'
+	)
+		return { kind: 'network' }
+	return { kind: 'other' }
+}
+
 /**
  * True when the feed answered that it holds no Desktop release yet (no `latest.yml` at the
  * rolling tag, which is what the repository answers before the first release is uploaded).
@@ -117,6 +158,8 @@ export const checkIntervalMs = 4 * 60 * 60_000
 export const idleRetryMs = 3_000
 /** The installer takes over within this long of the hand-over, or the app starts itself again. */
 export const handoverGuardMs = 10_000
+/** A restart that switches the version takes about a second at most; only a slower one shows its line. */
+export const restartNoticeMs = 1_000
 
 /**
  * A feed named in the environment (development and the clean-machine test). An installed build
@@ -264,6 +307,12 @@ export class UpdateController {
 	private downloadedFile?: string
 	private staged = false
 	private staging = false
+	/** The version whose copy is being unpacked before it is announced as ready. */
+	private unpacking?: string
+	private readonly seenFailures = new WeakSet<object>()
+	/** The staging of the downloaded copy while it runs: Restart waits for it instead of racing it. */
+	private stagePromise?: Promise<void>
+	private restartNoticeTimer?: ReturnType<typeof setTimeout>
 	/** namzu-updater is running for the staged copy; the library's install on quit is off. */
 	private helperStarted = false
 	private handoverTimer?: ReturnType<typeof setTimeout>
@@ -390,7 +439,14 @@ export class UpdateController {
 			const version = info.version ?? 'new'
 			this.downloadedFile = info.downloadedFile
 			this.staged = false
-			this.set({ status: 'ready', version, staged: false })
+			// "Ready" is announced only once the copy is unpacked, so Restart is instant whenever it
+			// is offered. While it unpacks the state stays a quiet, finished download.
+			if (this.willStage(version, info.downloadedFile)) {
+				this.unpacking = version
+				this.set({ status: 'downloading', percent: 100, bytesPerSecond: 0 })
+			} else {
+				this.set({ status: 'ready', version, staged: false })
+			}
 			// The library adds its quit handler right after this event, and only when the flag is
 			// on at that moment. Staging has not finished yet, so the flag would be off and the
 			// handler never added: "Later" would never install. The handler reads the flag again
@@ -401,7 +457,9 @@ export class UpdateController {
 				// The flag is only a hint to the library.
 			}
 			void Promise.resolve().then(() => this.syncQuitInstall())
-			void this.stageDownloaded(version)
+			this.stagePromise = this.stageDownloaded(version).finally(() => {
+				this.stagePromise = undefined
+			})
 		}) as never)
 		updater.on('error', ((error: unknown) => this.failed(error)) as never)
 		this.schedule = new UpdateSchedule({
@@ -540,6 +598,7 @@ export class UpdateController {
 
 	dispose(): void {
 		clearTimeout(this.handoverTimer)
+		this.clearRestartNotice()
 		this.schedule?.stop()
 		this.clearIdleTimer()
 	}
@@ -578,6 +637,7 @@ export class UpdateController {
 	 */
 	private async stageDownloaded(version: string): Promise<void> {
 		const file = this.downloadedFile
+		const announce = this.unpacking === version
 		// The layout may find the version already unpacked (no download this run): no file, still staged.
 		if (!this.options.stage || (!file && !this.options.layout) || this.staging) return
 		// An installer that cannot stage would install over the running app: never start it here.
@@ -585,6 +645,7 @@ export class UpdateController {
 			this.options.record('update_staged', {
 				detail: `not staged ${version}: the installer of that release has no stage mode`,
 			})
+			this.finishUnpacking(version, false)
 			return
 		}
 		this.staging = true
@@ -605,6 +666,14 @@ export class UpdateController {
 				),
 			})
 		const state = this.current
+		if (announce && this.unpacking === version && this.downloadedFile === file) {
+			// Nothing newer replaced it meanwhile: the copy is announced now, staged or not.
+			this.options.record('update_staged', {
+				detail: `${outcome.ok ? 'staged' : 'not staged'} ${version}`,
+			})
+			this.finishUnpacking(version, outcome.ok)
+			return
+		}
 		if (state.status !== 'ready' || state.version !== version || this.downloadedFile !== file)
 			return
 		this.staged = outcome.ok
@@ -613,6 +682,24 @@ export class UpdateController {
 			detail: `${outcome.ok ? 'staged' : 'not staged'} ${version}`,
 		})
 		this.set({ ...state, staged: outcome.ok })
+	}
+
+	/** Whether the downloaded copy will be unpacked here (so "ready" waits for it). */
+	private willStage(version: string, file: string | undefined): boolean {
+		if (this.unpacking === version) return true
+		return (
+			!!this.options.stage &&
+			(!!file || !!this.options.layout) &&
+			!this.staging &&
+			installerCanStage(version, this.options.currentVersion)
+		)
+	}
+
+	private finishUnpacking(version: string, staged: boolean): void {
+		if (this.unpacking !== version) return
+		this.unpacking = undefined
+		this.staged = staged
+		this.set({ status: 'ready', version, staged })
 	}
 
 	/** Install on quit is armed only while a staged update is ready and nothing else owns the updater. */
@@ -694,7 +781,12 @@ export class UpdateController {
 		if (this.installing) return { ok: true }
 		this.installing = true
 		this.clearIdleTimer()
-		this.set({ status: 'installing', version, phase: 'preparing' })
+		// A copy still being unpacked is finished first: switching before it is whole would only fail.
+		if (this.options.layout && this.stagePromise) await this.stagePromise
+		// A copy that is not unpacked (the first unpacking failed or never ran) is tried again now;
+		// without this, Try again could only repeat the same refusal.
+		if (this.options.layout && !this.staged) await this.stageDownloaded(version)
+		this.showPhase(version, 'preparing')
 		try {
 			await this.options.shutdown()
 		} catch (error) {
@@ -708,7 +800,7 @@ export class UpdateController {
 			})
 			return { ok: false, error: 'Namzu couldn’t stop, so the update wasn’t installed.' }
 		}
-		this.set({ status: 'installing', version, phase: 'installing' })
+		this.showPhase(version, 'installing')
 		try {
 			await this.options.beforeHandover?.(version)
 		} catch (error) {
@@ -782,6 +874,11 @@ export class UpdateController {
 
 	private failed(error: unknown): void {
 		if (this.fetching) return
+		// The layout updater reports a failure on its event and by throwing: one failure, one record.
+		if (typeof error === 'object' && error !== null) {
+			if (this.seenFailures.has(error)) return
+			this.seenFailures.add(error)
+		}
 		const status = this.current.status
 		if (status === 'installing') {
 			this.installerFailed(error)
@@ -807,7 +904,31 @@ export class UpdateController {
 		this.set({ status: 'error', message: 'Update check failed.' })
 	}
 
+	/**
+	 * What the screens say while Restart works. The installer path says "preparing" and "installing"
+	 * in a dialog; the layout only switches a folder, so it says nothing unless that takes longer
+	 * than a moment, and then one small line.
+	 */
+	private showPhase(version: string, phase: 'preparing' | 'installing'): void {
+		if (!this.options.layout) {
+			this.set({ status: 'installing', version, phase })
+			return
+		}
+		if (phase !== 'preparing' || this.restartNoticeTimer) return
+		this.restartNoticeTimer = setTimeout(() => {
+			this.restartNoticeTimer = undefined
+			if (this.installing) this.set({ status: 'installing', version, phase: 'restarting' })
+		}, restartNoticeMs)
+		this.restartNoticeTimer.unref?.()
+	}
+
+	private clearRestartNotice(): void {
+		clearTimeout(this.restartNoticeTimer)
+		this.restartNoticeTimer = undefined
+	}
+
 	private set(next: UpdateState): void {
+		if (next.status !== 'installing') this.clearRestartNotice()
 		// Every ready state says whether the copy is staged, whoever built it.
 		const state: UpdateState =
 			next.status === 'ready' && next.staged === undefined ? { ...next, staged: this.staged } : next

@@ -276,7 +276,13 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'downloading':
-			return { text: `Downloading the update (${state.percent}%).`, canCheck: false }
+			return {
+				text:
+					state.percent >= 100
+						? 'Preparing the update…'
+						: `Downloading the update (${state.percent}%).`,
+				canCheck: false,
+			}
 		case 'ready':
 			return {
 				text: state.error ?? `Namzu ${state.version} is ready. Restart to update.`,
@@ -284,7 +290,10 @@ export function updateStatusView(state: UpdateState, checked = true): UpdateStat
 				canCheck: false,
 			}
 		case 'installing':
-			return { text: 'Installing the update…', canCheck: false }
+			return {
+				text: state.phase === 'restarting' ? 'Restarting to update…' : 'Installing the update…',
+				canCheck: false,
+			}
 		case 'error':
 			return { text: 'Couldn’t reach the update feed.', action: 'check', canCheck: true }
 	}

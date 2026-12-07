@@ -1,0 +1,91 @@
+name: Guard malicious commands
+
+# Removes a post that tells readers to run a command which downloads and runs
+# code (an obfuscated `iex (irm ...)`, `curl ... | sh`, `mshta http...`, and
+# the like), as spammers leave on new issues. The detector is
+# `.github/scripts/malicious-command-check.mjs`.
+#
+# Not a gate: it is outside ci.yml and release.yml, blocks nothing and
+# publishes nothing. It looks only at authors GitHub calls NONE, FIRST_TIMER or
+# FIRST_TIME_CONTRIBUTOR (and a CONTRIBUTOR's edit that adds such a line).
+# OWNER, MEMBER and COLLABORATOR are never touched.
+#
+# Safety: every trigger here runs from the default branch with the base
+# repository's token, and nothing from the post is checked out or run. The
+# only file fetched is the detector, from the default branch. The post's text
+# is read from the event JSON by that script and never lands in a `run:` line;
+# the step outputs it feeds into the shell are numbers and fixed rule names.
+
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+concurrency:
+  group: guard-malicious-commands-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  guard:
+    name: Check the post for a download-and-run command
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts/malicious-command-check.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Scan
+        id: scan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: node .github/scripts/malicious-command-check.mjs --event "$GITHUB_EVENT_PATH" --event-name "$EVENT_NAME" --output "$GITHUB_OUTPUT"
+
+      - name: Remove the post, answer once, label
+        if: steps.scan.outputs.hit == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KIND: ${{ steps.scan.outputs.kind }}
+          ITEM_ID: ${{ steps.scan.outputs.id }}
+          NUMBER: ${{ steps.scan.outputs.number }}
+        run: |
+          set -eu
+          case "$NUMBER$ITEM_ID" in *[!0-9]*|'') echo "unexpected ids" >&2; exit 1 ;; esac
+          reply='A comment was removed because it asked readers to run a command that downloads and runs code. Never paste commands from issue comments into a terminal.'
+
+          case "$KIND" in
+            issue_comment)
+              gh api -X DELETE "repos/$REPO/issues/comments/$ITEM_ID"
+              ;;
+            review_comment)
+              gh api -X DELETE "repos/$REPO/pulls/comments/$ITEM_ID"
+              ;;
+            issue)
+              gh api -X PATCH "repos/$REPO/issues/$NUMBER" \
+                -f body='Removed: this post told readers to run a command that downloads and runs code.' \
+                -f state=closed -f state_reason=not_planned
+              ;;
+            *)
+              echo "unexpected kind" >&2; exit 1 ;;
+          esac
+
+          gh label create 'security: removed-command' --repo "$REPO" --color B60205 \
+            --description 'A post was removed for telling readers to run a download-and-run command' --force
+          gh api -X POST "repos/$REPO/issues/$NUMBER/labels" -f 'labels[]=security: removed-command'
+          gh api -X POST "repos/$REPO/issues/$NUMBER/comments" -f body="$reply"
+
+          if [ "$KIND" = issue ]; then
+            gh api -X PUT "repos/$REPO/issues/$NUMBER/lock" -f lock_reason=spam
+          fi
