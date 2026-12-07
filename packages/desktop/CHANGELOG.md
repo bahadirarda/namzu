@@ -1,5 +1,13 @@
 # @namzu/desktop
 
+## 0.8.54
+
+### Patch Changes
+
+- 6f823cf: A window whose page has crashed is no longer sent a program-update notice, which wrote an "Error sending from webContents" line to the log each time the window was reloaded.
+- 9f8b8b0: When the engine lists no model service at start (its read of the saved key hit a lock or a scan), Desktop now asks it once to look again and reads the list again, instead of showing "Connect a model to start" for a key that is saved.
+- f08d830: While a program update runs in Settings, the row says "The update is running in the background." when it runs without a terminal tab, which is how Desktop runs it; it said "in its own terminal tab" even when no tab was opened.
+
 ## 0.8.53
 
 ### Patch Changes
