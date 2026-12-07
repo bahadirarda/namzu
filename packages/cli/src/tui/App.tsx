@@ -10321,6 +10321,8 @@ function AppBody({
 			}
 			conversationMutationRef.current = 'new'
 			setConversationMutation('new')
+			// /overview made the conversation that is ending an Overview; the new one is an ordinary conversation.
+			overviewRef.current = false
 
 			const sourceScope = scopeRef.current
 			const sessions = sessionsRef.current
