@@ -695,10 +695,18 @@ export async function* runToolReview(
 				gr.gateResult.matchedRule.type !== 'deny_dangerous_patterns'
 			// A default the host supplied (a site nobody listed) is asked like a written
 			// rule in every mode but bypass, which answers it itself.
+			const matched = gr.gateResult.matchedRule
 			const defaultAsk =
 				ruleAsked &&
-				gr.gateResult.matchedRule?.type === 'argument_pattern' &&
-				gr.gateResult.matchedRule.fallback === true
+				((matched?.type === 'argument_pattern' && matched.fallback === true) ||
+					(matched?.type === 'predicate' &&
+						matched.personOnlyAsk === undefined &&
+						matched.defaultAsk?.({
+							toolName: gr.toolCall.name,
+							toolInput: gr.toolCall.input,
+							toolDef: ctx.tools.get(gr.toolCall.name),
+							commandDialect: dialectFor(gr.toolCall.name).commandDialect ?? 'sh',
+						}) === true))
 			// The floor's question about software that installs and runs: no standing
 			// answer covers it (`mustAskPerson`). Read from the same finding the gate
 			// acted on, so the two cannot disagree.

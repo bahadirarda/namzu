@@ -26,6 +26,7 @@ const needsAPerson = changed.filter((path) => isProtectedPath(path))
 | Export | What it is |
 | --- | --- |
 | `isProtectedPath(path, options?)` | Whether a write to `path` is one of the protected kinds. Pure. |
+| `isPersonOnlyProtectedPath(path, options?)` | Whether a protected write is one only a person may answer even in Auto (credential stores, shell and PowerShell startup files, Namzu's own settings and permission files, skills, git hooks, including a submodule's `.git/modules/<name>/hooks`); every other protected write may be settled by the judge. `options.roots` tells the legacy `<root>/skills` folder from a nested `src/skills`. Pure. Listed in [Permission modes](../cli/permission-modes.md#the-classifier). |
 | `ProtectedPathOptions` | `{ remoteSession?: boolean }`. A remote session does not ask about the authored folders (`skills`, `agents`, `commands`) directly under the first `.namzu`. Default false. |
 | `PROTECTED_DIRECTORIES` | Directory names; any segment matching protects the path. |
 | `PROTECTED_NESTED_DIRECTORIES` | Adjacent segment sequences such as `.config/git`. |

@@ -106,7 +106,7 @@ describe('the composer menus', () => {
 		const short = [
 			'Asks before edits and commands.',
 			'Edits files; asks for commands.',
-			'A second model checks each step.',
+			'Checks each step; asks if risky.',
 		]
 		for (const line of short) {
 			expect(copy).toContain(line)

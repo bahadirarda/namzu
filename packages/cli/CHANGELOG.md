@@ -1,5 +1,24 @@
 # @namzu/cli
 
+## 68.0.0
+
+### Major Changes
+
+- 634532d: Auto mode now asks you less, so a session that relied on Auto asking about a site or a path will see fewer questions. What no longer asks: a default ask such as an unlisted browser site or a new `web_fetch` domain now goes to the judge, and only calls that need a person are shown to you (a batch lists just those). What always asks, never the judge: the person-only list (credential stores, shell and PowerShell startup files, Namzu settings, skills, git hooks and config) and a command line the send floor cannot read. If the judge is unreachable, Auto holds the call and asks after two answers in a row with no verdict. The default judge is now the side model (`smallModel` route) when the session has one, otherwise the session's own model; the new setting `permissions.autoMode.judgeModel: session` keeps the old judge, and `permissions.autoMode.model` still wins. To keep the old behaviour, choose Ask first (`permissions.defaultMode: prompt`) or add explicit `ask` rules. After a turn, one dim line counts what Auto allowed and stopped, and Desktop's Auto row reads "Checks each step; asks if risky."
+
+### Patch Changes
+
+- Updated dependencies [634532d]
+  - @namzu/sdk@80.0.0
+  - @namzu/browser@3.5.0
+  - @namzu/computer-use@4.13.0
+  - @namzu/anthropic@7.3.2
+  - @namzu/http@6.1.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@55.0.0
+
 ## 67.4.0
 
 ### Minor Changes

@@ -26,9 +26,9 @@ import type { AutoModeSettings } from './settings.js'
  *
  * ## The model
  *
- * `permissions.autoMode.model` names it. Left out, the session's own model
- * answers: a check that is cheaper than the work it guards is a check that is
- * easy to talk round, so quality is the default. `smallModel` as the value
+ * `permissions.autoMode.model` names it and wins; `permissions.autoMode.judgeModel` names it
+ * the same way. Left out, the side model answers when the session has one (it is the cheap,
+ * fast second opinion Auto's chip promises), and the session's own model otherwise. `smallModel` as the value
  * means the side model, for an operator who would rather spend less. Anything
  * else is read like `smallModel` itself (`provider/model`, or a bare model of
  * the session's provider).
@@ -50,6 +50,14 @@ import type { AutoModeSettings } from './settings.js'
 
 /** The reserved word for the side model in `permissions.autoMode.model`. */
 export const SMALL_MODEL_KEYWORD = 'smallModel'
+
+/** The word for the conversation's own model in `permissions.autoMode.judgeModel`. */
+export const SESSION_MODEL_KEYWORD = 'session'
+
+/** What names the judge: `model` when set, else `judgeModel`; absent means the default (side model, else session). */
+function judgeNamed(settings: AutoModeSettings | undefined): string | undefined {
+	return settings?.model ?? settings?.judgeModel
+}
 
 export interface ClassifierTarget {
 	readonly providerId: string
@@ -83,6 +91,21 @@ export interface RecentBlock {
 	/** What the call was about, short: the command, the path or the address. */
 	readonly summary: string
 	readonly reason: string
+}
+
+/** What the judge decided for a person, counted for the line shown after a turn. */
+export interface AutoTally {
+	readonly allowed: number
+	readonly stopped: number
+}
+
+/** The one dim line after a turn that Auto decided something for the person, or undefined. */
+export function autoTallyLine(tally: AutoTally): string | undefined {
+	const { allowed, stopped } = tally
+	if (allowed + stopped === 0) return undefined
+	const checked = `Auto mode checked ${allowed + stopped} ${allowed + stopped === 1 ? 'action' : 'actions'}`
+	if (stopped === 0) return `${checked} and allowed ${allowed === 1 ? 'it' : 'all of them'}.`
+	return `${checked}: allowed ${allowed}, stopped ${stopped}. /permissions lists what was stopped.`
 }
 
 /** How many blocked calls are kept; the oldest drop first. */
@@ -137,8 +160,8 @@ export function classifierUnavailableReason(opts: {
 	readonly hasSmallModel: boolean
 }): string | undefined {
 	if (opts.disabled) return 'Auto mode is turned off by permissions.disableAutoMode.'
-	const named = opts.settings?.model
-	if (named === undefined) return undefined
+	const named = judgeNamed(opts.settings)
+	if (named === undefined || named === SESSION_MODEL_KEYWORD) return undefined
 	if (named === SMALL_MODEL_KEYWORD) {
 		return opts.hasSmallModel ? undefined : 'Auto mode has no small model to ask in this session.'
 	}
@@ -174,15 +197,22 @@ function whyUnreachable(error: unknown, model?: string): string {
  * so a model switch mid-session is followed; the block counters belong to the
  * model in use, and start again when it changes.
  */
-export function createSessionClassifier(
-	deps: SessionClassifierDeps,
-): AutoReviewClassifier & { recentBlocks(): readonly RecentBlock[] } {
+export function createSessionClassifier(deps: SessionClassifierDeps): AutoReviewClassifier & {
+	recentBlocks(): readonly RecentBlock[]
+	/** What the judge allowed and stopped since the last call; reading it starts the count again. */
+	takeTally(): AutoTally
+} {
 	const blocks: RecentBlock[] = []
+	let tally: AutoTally = { allowed: 0, stopped: 0 }
 	/** Answers in a row that were no verdict; any real verdict ends the run. */
 	let noVerdict = 0
 	const noVerdictLimit = deps.classifierOptions?.limits?.noVerdict ?? NO_VERDICT_LIMIT
 	/** The decision, marked when it completes a run of answers with no verdict. */
 	const counted = (decision: AutoReviewDecision): AutoReviewDecision => {
+		if (decision.verdict === 'allow') tally = { ...tally, allowed: tally.allowed + 1 }
+		else if (decision.verdict === 'block' && decision.cause === 'rule') {
+			tally = { ...tally, stopped: tally.stopped + 1 }
+		}
 		if (decision.verdict === 'too_long') return decision
 		if (decision.verdict === 'allow' || decision.cause === 'rule') {
 			noVerdict = 0
@@ -211,8 +241,20 @@ export function createSessionClassifier(
 		signal: AbortSignal | undefined,
 	): Promise<ClassifierTarget | undefined> => {
 		const active = deps.active()
-		const named = deps.settings?.model
-		if (named === undefined) return active
+		const named = judgeNamed(deps.settings)
+		if (named === SESSION_MODEL_KEYWORD) return active
+		if (named === undefined) {
+			// The default judge is the side model: cheap and fast, and the session's model stays
+			// free for the work. With no side model, or one that cannot be reached, the session's
+			// own model judges rather than turning every action into a question.
+			try {
+				return (
+					(await deps.smallRoute?.(sessionId, signal ?? new AbortController().signal)) ?? active
+				)
+			} catch {
+				return active
+			}
+		}
 		if (named === SMALL_MODEL_KEYWORD) {
 			return deps.smallRoute?.(sessionId, signal ?? new AbortController().signal)
 		}
@@ -261,7 +303,7 @@ export function createSessionClassifier(
 				}
 				decision = await classifier.review(request)
 			} catch (error) {
-				const model = deps.settings?.model ?? deps.active().model
+				const model = judgeNamed(deps.settings) ?? deps.active().model
 				const why = whyUnreachable(error, model)
 				deps.log?.warn('auto review could not reach the check model', {
 					'namzu.auto_review.failure': why,
@@ -282,6 +324,11 @@ export function createSessionClassifier(
 		},
 		recentBlocks() {
 			return [...blocks]
+		},
+		takeTally() {
+			const taken = tally
+			tally = { allowed: 0, stopped: 0 }
+			return taken
 		},
 		get denials() {
 			return current?.classifier.denials ?? { consecutive: 0, total: 0 }

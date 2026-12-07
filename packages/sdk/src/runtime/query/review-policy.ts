@@ -27,6 +27,7 @@ import { dirname, parse } from 'node:path'
 
 import { allowRuleScope } from '../../authorization/gate.js'
 import { unknownProgramInLine } from '../../authorization/program.js'
+import { isPersonOnlyProtectedPath } from '../../authorization/protected-paths.js'
 import type { ShellWord } from '../../authorization/shell-lexer.js'
 import {
 	type ShellInvocation,
@@ -80,6 +81,12 @@ function classifierRefusal(decision: Extract<AutoReviewDecision, { verdict: 'blo
 	if (decision.cause === 'oversized') return autoReviewOversizedFeedback(decision.reason)
 	return autoReviewUnavailableFeedback(decision.reason)
 }
+
+/**
+ * How many answers with no verdict in a row `classify` holds back, telling the model to try
+ * again, before it asks a person. One failed check says little; a run of them says the check is down.
+ */
+export const AUTO_OUTAGE_ASKS_AFTER = 2
 
 export type ReviewMode =
 	/** Ask a person. The default when a `prompt` is supplied. */
@@ -679,10 +686,22 @@ function isPermissive(mode: ReviewMode): boolean {
 }
 
 /**
+ * Whether a protected write of the call reaches a credential store, a startup file, Namzu's
+ * own settings, a skill or a git hook: the protected writes only a person answers.
+ */
+function writesAPersonOnlyPath(tc: ToolCallSummary, roots: readonly string[]): boolean {
+	return (tc.escalation?.protectedPaths ?? []).some((path) =>
+		isPersonOnlyProtectedPath(path, { roots }),
+	)
+}
+
+/**
  * Whether the call is one a mode that runs without asking still puts to a person.
  *
- * `classify` keeps the wider set: a rule or hook asked for a person, a sandbox
- * escape, a protected write, a catastrophic removal, a check that did not
+ * `classify` keeps the wider set: a rule or hook asked for a person (not a
+ * default the host supplied), a person-only question (the send floor's), a
+ * sandbox escape, a write to a credential store, startup file, Namzu setting,
+ * skill or git hook, a catastrophic removal, a check that did not
  * finish, or a tool that always needs approval. `bypass` keeps only what the
  * person wrote or what cannot be undone: an `ask` rule or a hook's `ask` (not
  * a default the host supplied), a catastrophic removal, a check that did not
@@ -690,7 +709,11 @@ function isPermissive(mode: ReviewMode): boolean {
  * protected write are answered by the mode itself. The dangerous pattern floor
  * and `deny` rules are not here: the gate refuses those first.
  */
-function isBypassImmune(tc: ToolCallSummary, mode: ReviewMode): boolean {
+function isBypassImmune(
+	tc: ToolCallSummary,
+	mode: ReviewMode,
+	roots: readonly string[] = [],
+): boolean {
 	if (mode === 'bypass') {
 		return (
 			(tc.authorization?.askRule === true &&
@@ -701,10 +724,18 @@ function isBypassImmune(tc: ToolCallSummary, mode: ReviewMode): boolean {
 			tc.requiresApproval === true
 		)
 	}
+	// `classify` is the mode the person chose to be asked as little as possible. A question
+	// stays only where no model can settle it: an `ask` rule the person wrote (not a default the
+	// host supplied for a site or a domain nobody listed, which the judge decides), a question
+	// only a person may answer (`personOnly`), a sandbox escape, a write to a credential store,
+	// a startup file, Namzu's own settings, a skill or a git hook, a catastrophic removal, a
+	// check that did not finish, and a tool that always needs approval. Any other protected write
+	// goes to the judge, which reads what the person asked for.
 	return (
-		tc.authorization?.askRule === true ||
+		(tc.authorization?.askRule === true &&
+			(tc.authorization.defaultAsk !== true || tc.authorization.personOnly !== undefined)) ||
 		tc.escalation?.sandboxEscape === true ||
-		(tc.escalation?.protectedPaths?.length ?? 0) > 0 ||
+		writesAPersonOnlyPath(tc, roots) ||
 		tc.escalation?.dangerousRemoval !== undefined ||
 		tc.escalation?.unfinishedCheck !== undefined ||
 		tc.requiresApproval === true
@@ -772,6 +803,7 @@ function immuneRefusal(
 	toolCalls: readonly ToolCallSummary[],
 	escapeConfirmed: boolean,
 	mode: ReviewMode,
+	roots: readonly string[] = [],
 ): string | undefined {
 	// `bypass` answers an escape and a protected write itself.
 	if (
@@ -783,7 +815,11 @@ function immuneRefusal(
 	}
 	if (
 		mode !== 'bypass' &&
-		toolCalls.some((tc) => (tc.escalation?.protectedPaths?.length ?? 0) > 0)
+		toolCalls.some((tc) =>
+			mode === 'classify'
+				? writesAPersonOnlyPath(tc, roots)
+				: (tc.escalation?.protectedPaths?.length ?? 0) > 0,
+		)
 	) {
 		return PROTECTED_PATH_UNATTENDED_REFUSAL
 	}
@@ -1204,6 +1240,8 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 	const safeTools = new Set([...CLASSIFIER_SAFE_TOOLS, ...(options.safeTools ?? [])])
 	/** Set once the classifier has said the conversation is too long, until it judges something. */
 	let transcriptTooLong = false
+	/** Answers in a row that were no verdict; a real verdict (allow or block) ends the run. */
+	let outageRun = 0
 	const toolOf = (name: string) => registry?.get(name) ?? registry?.get(name.toLowerCase())
 	/**
 	 * The working tree's status for a shell call that runs a destructive git
@@ -1560,7 +1598,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					for (const call of request.toolCalls) {
 						if (
 							call.authorization?.decision === 'deny' ||
-							isBypassImmune(call, mode) ||
+							isBypassImmune(call, mode, rootsNow()) ||
 							!(await neverSent(call, request.sessionId))
 						) {
 							kept.push(call)
@@ -1570,7 +1608,8 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 				}
 				for (const tc of live) {
 					// The questions a person must answer are asked of a person, never of a model.
-					if (isBypassImmune(tc, mode) || (await neverSent(tc, request.sessionId))) continue
+					if (isBypassImmune(tc, mode, rootsNow()) || (await neverSent(tc, request.sessionId)))
+						continue
 					const scripts = await launchedScriptsOf(tc, context)
 					const gitStatus = await gitStatusOf(tc, context)
 					const decision = await classifier.review({
@@ -1608,10 +1647,20 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					// does not count toward ending the turn. The host hears why, so it
 					// can say the check is down.
 					if (decision.cause === 'unavailable' || decision.cause === 'unreadable') {
+						outageRun += 1
 						if (prompt) {
-							options.onClassifierFellBack?.({ reason: decision.reason })
-							return askPerson(escapes, await unsettled())
+							// Fail closed first, as the reference does: one answer with no verdict holds
+							// the call back with words that tell the model to try again, and the person
+							// is asked only when the check keeps failing, about the calls it left open.
+							if (outageRun >= AUTO_OUTAGE_ASKS_AFTER) {
+								outageRun = 0
+								options.onClassifierFellBack?.({ reason: decision.reason })
+								return askPerson(escapes, await unsettled())
+							}
+							return { action: 'reject_tools', feedback: classifierRefusal(decision) }
 						}
+					} else if (decision.cause === 'rule') {
+						outageRun = 0
 					}
 					// With nobody to ask, a check that keeps giving no verdict ends the
 					// turn: holding calls back one at a time against it gets nowhere, and
@@ -1637,7 +1686,9 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					return { action: 'reject_tools', feedback: classifierRefusal(decision) }
 				}
 			}
-			if (!live.some((tc) => isBypassImmune(tc, mode))) {
+			// Every call of the batch got a verdict: the check is reachable, the run of outages ends.
+			if (mode === 'classify') outageRun = 0
+			if (!live.some((tc) => isBypassImmune(tc, mode, rootsNow()))) {
 				// `bypass` is the person's yes to leaving the sandbox; the kernel still
 				// wants each escape named by id.
 				return {
@@ -1646,14 +1697,24 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 				}
 			}
 			if (!prompt) {
-				const refusal = immuneRefusal(live, options.unattendedSandboxEscape === 'allow', mode)
+				const refusal = immuneRefusal(
+					live,
+					options.unattendedSandboxEscape === 'allow',
+					mode,
+					rootsNow(),
+				)
 				if (refusal !== undefined) return callRefusal(refusal)
 				return {
 					action: 'approve_tools',
 					...(escapes.length > 0 ? { confirmedEscalations: escapes } : {}),
 				}
 			}
-			return askPerson(escapes)
+			// In `classify` the question is about the calls only a person can answer. The
+			// ones the judge allowed run without being shown again.
+			return askPerson(
+				escapes,
+				mode === 'classify' ? live.filter((tc) => isBypassImmune(tc, mode, rootsNow())) : undefined,
+			)
 		}
 		// A sandbox escape is asked about every time, in every mode that got
 		// this far — `auto` and a remembered "approve all" included, because
