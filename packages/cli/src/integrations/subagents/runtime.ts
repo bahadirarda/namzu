@@ -124,7 +124,10 @@ import {
 	resolveTurnGuards,
 	turnConfigFields,
 } from '../../config/turn-guards.js'
-import { NAMZU_CHILD_WORKING_DOCTRINE } from '../../context/doctrine.js'
+import {
+	NAMZU_CHILD_WORKING_DOCTRINE,
+	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+} from '../../context/doctrine.js'
 import { composeMemoryGuidance } from '../../memory/typed.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
 import { changeDetectorFor } from '../outcome/change-detector.js'
@@ -194,7 +197,11 @@ export const GENERAL_PURPOSE_SUBAGENT = 'general-purpose'
  */
 export const EXPLORE_SUBAGENT = EXPLORE_AGENT_ID
 
-export const EXPLORE_PROMPT = [EXPLORE_AGENT_PROMPT, '', NAMZU_CHILD_WORKING_DOCTRINE].join('\n')
+export const EXPLORE_PROMPT = [
+	EXPLORE_AGENT_PROMPT,
+	'',
+	NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE,
+].join('\n')
 
 /**
  * The read-only planner: the explore roster under a planning brief that asks
@@ -202,7 +209,9 @@ export const EXPLORE_PROMPT = [EXPLORE_AGENT_PROMPT, '', NAMZU_CHILD_WORKING_DOC
  */
 export const PLAN_SUBAGENT = PLAN_AGENT_ID
 
-export const PLAN_PROMPT = [PLAN_AGENT_PROMPT, '', NAMZU_CHILD_WORKING_DOCTRINE].join('\n')
+export const PLAN_PROMPT = [PLAN_AGENT_PROMPT, '', NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE].join(
+	'\n',
+)
 
 /** The built-in types that carry the read-only roster, with the prompt each one starts from. */
 const READ_ONLY_PROMPTS: ReadonlyMap<string, string> = new Map([

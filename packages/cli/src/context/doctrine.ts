@@ -93,6 +93,34 @@ function withChildReport(doctrine: string): string {
 export const NAMZU_CHILD_WORKING_DOCTRINE: string = withChildReport(withoutAsking(WORKING_DOCTRINE))
 
 /**
+ * The rules for a read-only child (explore, plan). The section for work that changes code is
+ * dropped: such a child cannot change anything, and its own prompt says what to do when the
+ * task needs a change. The one rule in it that still applies, the dedicated tools over shell
+ * equivalents, stays under its own heading.
+ */
+const CHANGE_CODE_HEADING = '### When the task is to change code'
+const GIT_HEADING = '### Working with git'
+const DEDICATED_TOOLS_RULE =
+	'- Prefer the dedicated tools over shell equivalents (`read` over `cat`, `grep` over a shell grep, `glob` over `find`, `edit` over `sed -i`, `write` over a redirect); use `bash` for the rest.'
+
+function withoutChangeSection(doctrine: string): string {
+	const from = doctrine.indexOf(CHANGE_CODE_HEADING)
+	const to = doctrine.indexOf(GIT_HEADING)
+	if (
+		from === -1 ||
+		to === -1 ||
+		to < from ||
+		!doctrine.slice(from, to).includes(DEDICATED_TOOLS_RULE)
+	)
+		throw new Error('The working rules no longer have the section for changing code.')
+	return `${doctrine.slice(0, from)}### Using tools\n${DEDICATED_TOOLS_RULE}\n\n${doctrine.slice(to)}`
+}
+
+export const NAMZU_READ_ONLY_CHILD_WORKING_DOCTRINE: string = withoutChangeSection(
+	NAMZU_CHILD_WORKING_DOCTRINE,
+)
+
+/**
  * The working rules without their last rule, the one that closes finished work with what
  * changed, what was verified and what is left (the `closingSummary` setting, off). Cut at the
  * rule's own text, so the rest stays byte for byte what it is with the setting on; the
