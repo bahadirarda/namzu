@@ -1,5 +1,21 @@
 # @namzu/cli
 
+## 68.5.3
+
+### Patch Changes
+
+- 107e877: The `workflow` tool description tells the model to pass the script inline, that an unknown agent option fails the run, and that `parallel()` takes started agent() promises; a failed run that still returned a value shows it in the completion notice beside the failure. Writing a workflow script into the session's own workflows folder no longer asks a protected-file question.
+- Updated dependencies [107e877]
+  - @namzu/sdk@84.0.0
+  - @namzu/browser@3.5.0
+  - @namzu/computer-use@4.13.0
+  - @namzu/anthropic@7.4.0
+  - @namzu/http@6.3.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@59.0.0
+
 ## 68.5.2
 
 ### Patch Changes
