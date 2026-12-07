@@ -4,12 +4,13 @@ import { describe, expect, it } from 'vitest'
 const css = readFileSync(new URL('./image-lightbox.css', import.meta.url), 'utf8')
 
 describe('image viewer layout', () => {
-	it('sizes the picture from the window and keeps clear of the header band and the pager', () => {
+	it('keeps the picture room clear of the header band and the pager', () => {
 		expect(css).toMatch(/--image-lightbox-top:\s*calc\(var\(--frame-header-height\)/)
+		// The picture is fitted by script into the stage, which fills what the padding leaves.
 		expect(css).toMatch(
-			/max-height:\s*calc\(100vh - var\(--image-lightbox-top\) - var\(--image-lightbox-bottom\)\)/,
+			/padding:\s*var\(--image-lightbox-top\) var\(--image-lightbox-side\) var\(--image-lightbox-bottom\)/,
 		)
-		expect(css).toMatch(/max-width:\s*calc\(100vw - 2 \* var\(--image-lightbox-side\)\)/)
+		expect(css).toMatch(/\.image-lightbox-stage \{[^}]*width:\s*100%[^}]*height:\s*100%/s)
 		expect(css).not.toMatch(/960px/)
 	})
 

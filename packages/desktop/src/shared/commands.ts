@@ -51,6 +51,19 @@ export const COMMANDS = {
 		windowAlternates: ['Ctrl+O', 'Super+O', 'Ctrl+Super+O'],
 		logicalDefault: true,
 	},
+	'shortcuts-sheet': {
+		...command('Show keyboard shortcuts', 'Window', ['Primary+/']),
+		// Some layouts type the slash with Shift held (Ctrl+Shift+7).
+		windowAlternates: [
+			'Ctrl+/',
+			'Super+/',
+			'Ctrl+Super+/',
+			'Ctrl+Shift+/',
+			'Shift+Super+/',
+			'Ctrl+Shift+Super+/',
+		],
+		logicalDefault: true,
+	},
 	'open-support-logs': command('Open support logs', 'Window', ['Primary+Shift+L'], true),
 	'dismiss-or-cancel': command('Dismiss or stop reply', 'Window', ['Escape']),
 	'edit-queued': command('Edit queued message', 'Window', ['Alt+Up']),

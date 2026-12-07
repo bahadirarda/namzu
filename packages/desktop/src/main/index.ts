@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
+import { realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -16,6 +16,7 @@ import {
 	WebContentsView,
 	app,
 	clipboard,
+	crashReporter,
 	dialog,
 	globalShortcut,
 	ipcMain,
@@ -131,6 +132,7 @@ import {
 	observeRendererConsole,
 	watchEventLoop,
 } from './diagnostics.js'
+import { printDocumentPages } from './document-print.js'
 import { DocumentRuntimeKeeper, withDocumentRuntime } from './document-runtime.js'
 import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
@@ -248,9 +250,10 @@ import {
 	runScheduleDaemon,
 	scheduleDaemonCommand,
 } from './schedule-launcher.js'
+import { PendingRunNotices, ScheduledRunNotices, groupNotices } from './scheduled-run-notices.js'
 import { sweepScratchFolders } from './scratch-cleanup.js'
 import { createSessionEndFlush } from './session-end.js'
-import { keepExtension, saveDialogFilters } from './session-output.js'
+import { keepExtension, saveDialogFilters, saveImageCopy } from './session-output.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 import { ShortcutController } from './shortcut-controller.js'
 import { runShutdown } from './shutdown-sequence.js'
@@ -276,6 +279,7 @@ import {
 import { type StorageLayout, clearStorage, measureStorage } from './storage-usage.js'
 import { installStreamRendererPolicy, withStreamRendererPort } from './stream-renderer-policy.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
+import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import { SystemNotices } from './system-notices.js'
 import { SHOW_TABS_MENU_ID, commandMenuKeys, showTabsMenuItem, tabMenuItems } from './tab-menu.js'
 import { TerminalHostClient } from './terminal-client.js'
@@ -324,6 +328,7 @@ import { UserMcpServers } from './user-mcp-servers.js'
 import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
 import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceInputManager } from './voice-input.js'
+import { createWakeRecheck } from './wake.js'
 import {
 	WINDOW_CAPTION_FILL,
 	resolveWindowAppearance,
@@ -448,6 +453,25 @@ Object.assign(
 	}),
 )
 const diagnostics = new DesktopDiagnostics(app.getPath('userData'))
+// Native crash dumps stay on this computer, in the app's data folder; nothing is uploaded. What
+// the last run left is looked at first, then pruned by age and size, then the reporter starts.
+const crashDirectory = join(app.getPath('userData'), CRASH_FOLDER)
+const crashNotices = new CrashNotices(crashDirectory)
+try {
+	mkdirSync(crashDirectory, { recursive: true })
+	crashNotices.scan()
+	pruneCrashDumps(crashDirectory, CRASH_LIMITS)
+	app.setPath('crashDumps', crashDirectory)
+	crashReporter.start({
+		productName: 'Namzu',
+		submitURL: '',
+		uploadToServer: false,
+		compress: true,
+		extra: { version: app.getVersion() },
+	})
+} catch (error) {
+	diagnostics.record('ipc_failed', { operation: 'crashCapture', error })
+}
 // A main process that could not run a timer for a quarter of a second froze the window: say so in the log.
 watchEventLoop(diagnostics)
 // An instance on its own user-data folder is a test copy: its window title and tray tooltip say so.
@@ -1024,7 +1048,7 @@ function showConversationFromNotice(sessionId: string): void {
 	const open = new Map(windows.entries())
 	// A click normally arrives with no window focused, so prefer a window that already has the
 	// conversation as a tab, then the focused one, then any.
-	const holder = windowsHoldingTab(workspace.snapshot(), sessionId)
+	const holder = (sessionId ? windowsHoldingTab(workspace.snapshot(), sessionId) : [])
 		.map((windowId) => open.get(windowId))
 		.find((window) => window && !window.isDestroyed())
 	const target =
@@ -1038,6 +1062,8 @@ function showConversationFromNotice(sessionId: string): void {
 	if (target.isMinimized()) target.restore()
 	target.show()
 	target.focus()
+	// A scheduled run with no conversation only brings a window forward.
+	if (!sessionId) return
 	try {
 		target.webContents.send('namzu:event', { kind: 'show-conversation', sessionId })
 	} catch (error) {
@@ -1099,6 +1125,78 @@ const notices = new SystemNotices({
 	projectName: (id): string | undefined => operator.projectNameOf(id),
 	open: (id) => showConversationFromNotice(id),
 })
+// What a scheduled task's run leaves in the scheduler's records becomes one notice per run: the
+// app's own scheduler and the background service write the same records. Looked at every half
+// minute while the app is open, and once at start for runs that ended while it was closed.
+const SCHEDULED_NOTICE_LOOK_MS = 30_000
+const pendingRunNotices = new PendingRunNotices<
+	Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>
+>()
+function startScheduledRunNotices(): void {
+	const launchedAt = Date.now()
+	const file = join(app.getPath('userData'), 'scheduled-run-notices.json')
+	const watcher = new ScheduledRunNotices({
+		jobs: async () => (await operator.scheduleJobs())?.jobs ?? null,
+		load: () => {
+			try {
+				const saved: unknown = JSON.parse(readFileSync(file, 'utf8'))
+				const record = saved as { mark?: unknown; seen?: unknown }
+				if (typeof record.mark !== 'number' || !Array.isArray(record.seen)) return undefined
+				return {
+					mark: record.mark,
+					seen: record.seen.filter((item): item is string => typeof item === 'string'),
+				}
+			} catch {
+				return undefined
+			}
+		},
+		save: (memory) => {
+			try {
+				writeFileSync(file, JSON.stringify(memory), { mode: 0o600 })
+			} catch (error) {
+				diagnostics.record('ipc_failed', { operation: 'scheduledRunNotices.save', error })
+			}
+		},
+		now: () => Date.now(),
+		deliver: (found) => {
+			const settings = settingsStore.get()
+			for (const notice of groupNotices(found)) {
+				// Settings > Notifications: a kind set to Off is neither a banner nor a notice here.
+				const level =
+					notice.kind === 'needs-you'
+						? settings.notifyPermission
+						: notice.kind === 'failed'
+							? settings.notifyError
+							: settings.notifyTaskComplete
+				if (level === 'off') continue
+				const event = {
+					kind: 'scheduled-run-notice' as const,
+					key: notice.key,
+					tone: notice.kind,
+					jobName: notice.jobName,
+					text: notice.text,
+					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+				}
+				// Also kept for a window that is still opening and so misses the event.
+				pendingRunNotices.add(event, Date.now())
+				windows.fanout(event, (error) => diagnostics.record('renderer_failed', { error }))
+				// A run that ended while the app was closed was already told by the background service.
+				if (notice.at < launchedAt) continue
+				notices.scheduledRun({
+					key: notice.key,
+					kind: notice.kind,
+					title: notice.jobName || 'Scheduled tasks',
+					body: notice.text,
+					...(notice.sessionId ? { sessionId: notice.sessionId } : {}),
+				})
+			}
+		},
+	})
+	const look = () => void watcher.check()
+	look()
+	const timer = setInterval(look, SCHEDULED_NOTICE_LOOK_MS)
+	timer.unref()
+}
 const folderTrustGuard = createFolderTrustGuard({
 	store: new TrustedFolderStore(join(app.getPath('userData'), 'trusted-folders.json'), {
 		onError: (error, operation) =>
@@ -1954,12 +2052,14 @@ const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
 	diagnostics: diagnostics.directory,
+	crashes: crashDirectory,
 	speech: join(app.getPath('userData'), 'local-speech'),
 })
 const FOLDER_LABELS: Record<DataFolderKind, string> = {
 	app: 'Desktop app data',
 	namzu: 'Namzu home (conversations and trusted folders)',
 	diagnostics: 'Diagnostic logs',
+	crashes: 'Crash reports',
 	speech: 'Downloaded voice',
 }
 function desktopInfo(): DesktopInfo {
@@ -2298,6 +2398,7 @@ function register(): void {
 				collapsedSections: operator.sidebarCollapsed(),
 				sidebarFilter: operator.sidebarFilter(),
 				notice,
+				...(crashNotices.current() ? { crashNotice: crashNotices.current() } : {}),
 			} satisfies DesktopBoot
 		} catch (error) {
 			diagnostics.record('ipc_failed', { operation: 'boot', error })
@@ -2389,6 +2490,7 @@ function register(): void {
 	})
 	handle('startNewTrustedFolders', () => engineTrustList.startNewList())
 	handle('takePendingEntries', () => pendingEntries.take())
+	handle('takeScheduledRunNotices', () => pendingRunNotices.take(Date.now()))
 	ipcMain.on(QUICK_ENTRY_SUBMIT, (event, text: unknown) => {
 		if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents) return
 		const kept = typeof text === 'string' && pendingEntries.addLine(text)
@@ -2962,6 +3064,7 @@ function register(): void {
 	handle('acknowledgeNotice', (id: unknown) => {
 		const damagedAcknowledged = damagedNotices.acknowledge(id)
 		if (id === 'safe-start' || damagedAcknowledged) safeStartNoticePending = false
+		crashNotices.acknowledge(id)
 	})
 	handle('setSidebarSnapshot', (value: unknown) => {
 		if (!sidebarSnapshot.set(value)) throw new Error('Invalid sidebar snapshot.')
@@ -3229,6 +3332,7 @@ function register(): void {
 	handle('readProjectDocument', (id: string, path: string) =>
 		operator.readProjectDocument(id, path),
 	)
+	handle('printDocumentPages', (name: unknown, pages: unknown) => printDocumentPages(name, pages))
 	handle('readSessionOutput', (id: string, path: string) => operator.readSessionOutput(id, path))
 	handleWindow('browserPane', ({ id }, sessionId: string, request: BrowserPaneRequest) => {
 		const host = browserPanes.get(id)
@@ -3275,6 +3379,23 @@ function register(): void {
 			const target = keepExtension(picked.filePath, defaultName)
 			lastSaveFolder = dirname(target)
 			return target
+		}),
+	)
+	handleWindow('saveImageCopy', ({ window }, name: unknown, dataUrl: unknown) =>
+		saveImageCopy(name, dataUrl, {
+			choose: async (defaultName) => {
+				if (!window) return undefined
+				const picked = await dialog.showSaveDialog(window, {
+					title: 'Save a copy',
+					defaultPath: join(lastSaveFolder ?? app.getPath('downloads'), defaultName),
+					filters: saveDialogFilters(defaultName),
+				})
+				if (picked.canceled || !picked.filePath) return undefined
+				const target = keepExtension(picked.filePath, defaultName)
+				lastSaveFolder = dirname(target)
+				return target
+			},
+			write: (target, bytes) => writeFile(target, bytes),
 		}),
 	)
 	handle('resolveProjectLinks', (id: string, refs: string[]) =>
@@ -4867,6 +4988,15 @@ void app
 							{
 								...commandMenuKeys(
 									process.platform,
+									'shortcuts-sheet',
+									'Keyboard shortcuts',
+									shortcuts,
+								),
+								click: () => sendToFocusedWindow({ kind: 'open-shortcuts' }),
+							},
+							{
+								...commandMenuKeys(
+									process.platform,
 									'open-support-logs',
 									'Open support logs',
 									shortcuts,
@@ -4906,6 +5036,10 @@ void app
 		app.on('browser-window-focus', () => nudgeUpdateChecks('focus'))
 		powerMonitor.on('resume', () => nudgeUpdateChecks('resume'))
 		powerMonitor.on('unlock-screen', () => nudgeUpdateChecks('resume'))
+		// Waking or unlocking rechecks the engine connections and sign-ins, once and quietly.
+		const recheckOnWake = createWakeRecheck({ recheck: () => operator.recheckAfterWake() })
+		powerMonitor.on('resume', recheckOnWake)
+		powerMonitor.on('unlock-screen', recheckOnWake)
 		const stopWatchingNetwork = watchNetwork({
 			isOnline: () => net.isOnline(),
 			every: (ms, run) => {
@@ -4913,10 +5047,14 @@ void app
 				timer.unref()
 				return () => clearInterval(timer)
 			},
-			onReturn: () => nudgeUpdateChecks('online'),
+			onReturn: () => {
+				nudgeUpdateChecks('online')
+				void operator.recheckAfterWake()
+			},
 		})
 		app.once('will-quit', stopWatchingNetwork)
 		whenFirstScreenDone(() => {
+			startScheduledRunNotices()
 			palComputerIdle.start()
 			engineUpdates.start()
 			documentRuntime.start()

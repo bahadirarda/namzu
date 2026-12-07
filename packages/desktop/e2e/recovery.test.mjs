@@ -4,7 +4,7 @@
 // Nothing here waits on the wall clock: each step awaits the state it needs (the Playwright
 // auto-waiting `expect`, or `expect.poll` on a fact read from the main process).
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { join, resolve } from "node:path";
@@ -13,7 +13,7 @@ import { createWorld, dispose, expect, freezeApp, launch, pictureFromBase64, rel
 
 const T = 60000;
 
-const SHOTS = resolve(repoRoot, "research/desktop-recovery-20261108");
+const SHOTS = process.env.NAMZU_E2E_SHOTS ?? resolve(repoRoot, "research/desktop-recovery-20261108");
 
 function flow(name, options, body) {
 	test(name, { timeout: 300000 }, async () => {
@@ -306,6 +306,28 @@ flow("a window that stops answering is ended after the grace period and reloaded
 	// Namzu ends the stuck process itself after its grace period, then reloads.
 	await expect.poll(async () => (await seen(w)).gone.length, { timeout: 120000 }).toBe(1);
 	await appIsBack(w);
+});
+
+const CRASHED = "document.body.innerText.includes('closed unexpectedly last time')";
+flow("a crash report left by the last run is told once, with the folder one click away, and never uploaded", {
+	seed: (w) => {
+		mkdirSync(join(w.userData, "crashes", "completed"), { recursive: true });
+		writeFileSync(join(w.userData, "crashes", "completed", "last-run.dmp"), "MDMP");
+	},
+}, async (w) => {
+	await launch(w);
+	await appIsBack(w);
+	await until(w, CRASHED);
+	assert.match(await evalIn(w, "document.body.innerText"), /Nothing was sent anywhere/);
+	assert.equal(await evalIn(w, "[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Open crash folder')"), true);
+	await shoot(w, "notice-crash-report");
+	// Dismissing acknowledges: the next start says nothing.
+	await evalIn(w, "document.querySelector('button[aria-label=\"Dismiss notification\"]').click()");
+	await until(w, `!(${CRASHED})`);
+	await relaunch(w);
+	await appIsBack(w);
+	assert.equal(await w.page.evaluate(() => window.namzu.boot?.crashNotice ?? null), null);
+	assert.equal(existsSync(join(w.userData, "crashes")), true);
 });
 
 const FILES = ["desktop-settings.json", "workspace-layout.json", "projects.json"];

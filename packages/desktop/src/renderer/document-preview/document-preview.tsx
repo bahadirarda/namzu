@@ -106,6 +106,9 @@ export function DocumentPreview({
 				}
 				// The frame has no origin of its own, so the only target it can be named by is '*'.
 				frame.current?.contentWindow?.postMessage(open, '*', [copy])
+			} else if (message.type === 'print') {
+				// The system dialog is the host's; a failed print is its own plain message there.
+				void api.printDocumentPages?.(state.name, message.pages)?.catch(() => undefined)
 			} else if (message.type === 'shown')
 				setShown({ state: 'shown', ...(message.summary ? { summary: message.summary } : {}) })
 			else
@@ -116,7 +119,7 @@ export function DocumentPreview({
 		}
 		window.addEventListener('message', listener)
 		return () => window.removeEventListener('message', listener)
-	}, [state, dark])
+	}, [state, dark, api])
 
 	if (state.status === 'loading') return <p className="file-view-note">Opening {nameOf(path)}…</p>
 	if (state.status === 'refused') return <Fallback reason={state.reason} onFolder={onFolder} />

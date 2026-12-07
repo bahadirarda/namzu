@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.70
+
+### Patch Changes
+
+- a701de3: If Namzu closes unexpectedly, the next start tells you once and offers Open crash folder. The crash report stays on your computer in the Namzu data folder (old ones are cleared after 30 days or 100 MB), nothing is sent anywhere, and Settings ▸ About lists the folder as Crash reports.
+- 1a06d21: A PDF in the document viewer now shows "Page N of M" with a page number you can type, moves one page with PageUp and PageDown (keeping your zoom), and has a Print button that opens the system print dialog.
+- 4c69ac2: Pictures in a reply now show in line and open large when you press them. The viewer can zoom (buttons, the + and - keys, the mouse wheel, Fit and 1:1), rotate, save a copy and copy the image. Pictures from the web still show only their description.
+- 9c0de27: Namzu now tells you when a scheduled task finishes, stops with an error, skips a step that needs your approval or is held back by a safety setting. You get one notice in the app and one system notification per run, each with an Open button that shows that run. Nothing appears while you are looking at that conversation, and Settings > Notifications decides which kinds you see.
+- 50e7721: Ctrl+/ (Cmd+/ on a Mac), the Help menu and the command palette now open one Keyboard shortcuts sheet. It lists every shortcut by group (General, Conversation, Composer, Navigation, Panels), can be searched by name or by key, writes keys the way your system does, and shows the shortcuts you changed in Settings.
+- b2ea794: A waking laptop no longer shows errors: waking or unlocking rechecks the engine connections and sign-ins quietly. With no network, a quiet line above the message box says "You are offline. Namzu will continue when the connection is back.", and a message you send is held and goes out when the connection returns.
+
 ## 0.8.69
 
 ### Patch Changes
