@@ -348,6 +348,8 @@ newer (downloaded, not installed yet) stays, and so does `installer.exe` beside 
 folder: it is the copy the next differential download is built from. The feed, the channel and the
 file formats are unchanged. A removal is recorded as `update_cache_cleared` with the number of files.
 
+**Restart now is instant.** The ready line is announced only after the downloaded copy is unpacked and verified (`stageDownloaded`); while it unpacks the state is a finished download (100%, "Preparing the update…" in Settings) and the banner stays away, so Restart never waits for an unpack. The shutdown for an update leaves the Pal computer's machine running (a plain quit still stops it, waiting at most 6 s; the next start's idle stopper owns it), and a versioned install skips the survivor sweep (the launcher switches folders and the swap helper ends what is left). Each shutdown phase writes a `shutdown_timing` line (`terminals`, `runtimes`, `streams`, `machine`, `total`, in milliseconds); `update_handover` carries `elapsedMs` for the hand-over preparation.
+
 The installed app updates itself with `electron-updater` (`src/main/updater.ts`), driven
 by a state machine of `disabled | idle | checking | available | downloading | ready | installing | error`.
 It downloads on its own unless **Download updates automatically** is off in Settings (then a

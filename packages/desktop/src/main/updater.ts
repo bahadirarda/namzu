@@ -307,6 +307,8 @@ export class UpdateController {
 	private downloadedFile?: string
 	private staged = false
 	private staging = false
+	/** The version whose copy is being unpacked before it is announced as ready. */
+	private unpacking?: string
 	private readonly seenFailures = new WeakSet<object>()
 	/** The staging of the downloaded copy while it runs: Restart waits for it instead of racing it. */
 	private stagePromise?: Promise<void>
@@ -437,7 +439,14 @@ export class UpdateController {
 			const version = info.version ?? 'new'
 			this.downloadedFile = info.downloadedFile
 			this.staged = false
-			this.set({ status: 'ready', version, staged: false })
+			// "Ready" is announced only once the copy is unpacked, so Restart is instant whenever it
+			// is offered. While it unpacks the state stays a quiet, finished download.
+			if (this.willStage(version, info.downloadedFile)) {
+				this.unpacking = version
+				this.set({ status: 'downloading', percent: 100, bytesPerSecond: 0 })
+			} else {
+				this.set({ status: 'ready', version, staged: false })
+			}
 			// The library adds its quit handler right after this event, and only when the flag is
 			// on at that moment. Staging has not finished yet, so the flag would be off and the
 			// handler never added: "Later" would never install. The handler reads the flag again
@@ -628,6 +637,7 @@ export class UpdateController {
 	 */
 	private async stageDownloaded(version: string): Promise<void> {
 		const file = this.downloadedFile
+		const announce = this.unpacking === version
 		// The layout may find the version already unpacked (no download this run): no file, still staged.
 		if (!this.options.stage || (!file && !this.options.layout) || this.staging) return
 		// An installer that cannot stage would install over the running app: never start it here.
@@ -635,6 +645,7 @@ export class UpdateController {
 			this.options.record('update_staged', {
 				detail: `not staged ${version}: the installer of that release has no stage mode`,
 			})
+			this.finishUnpacking(version, false)
 			return
 		}
 		this.staging = true
@@ -655,6 +666,14 @@ export class UpdateController {
 				),
 			})
 		const state = this.current
+		if (announce && this.unpacking === version && this.downloadedFile === file) {
+			// Nothing newer replaced it meanwhile: the copy is announced now, staged or not.
+			this.options.record('update_staged', {
+				detail: `${outcome.ok ? 'staged' : 'not staged'} ${version}`,
+			})
+			this.finishUnpacking(version, outcome.ok)
+			return
+		}
 		if (state.status !== 'ready' || state.version !== version || this.downloadedFile !== file)
 			return
 		this.staged = outcome.ok
@@ -663,6 +682,24 @@ export class UpdateController {
 			detail: `${outcome.ok ? 'staged' : 'not staged'} ${version}`,
 		})
 		this.set({ ...state, staged: outcome.ok })
+	}
+
+	/** Whether the downloaded copy will be unpacked here (so "ready" waits for it). */
+	private willStage(version: string, file: string | undefined): boolean {
+		if (this.unpacking === version) return true
+		return (
+			!!this.options.stage &&
+			(!!file || !!this.options.layout) &&
+			!this.staging &&
+			installerCanStage(version, this.options.currentVersion)
+		)
+	}
+
+	private finishUnpacking(version: string, staged: boolean): void {
+		if (this.unpacking !== version) return
+		this.unpacking = undefined
+		this.staged = staged
+		this.set({ status: 'ready', version, staged })
 	}
 
 	/** Install on quit is armed only while a staged update is ready and nothing else owns the updater. */

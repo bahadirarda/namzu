@@ -767,8 +767,49 @@ describe('staging the downloaded update', () => {
 		expect(records).toContain('update_staged')
 		expect(stage).toHaveBeenCalledTimes(1)
 		expect(stage).toHaveBeenCalledWith(downloaded.downloadedFile)
-		expect(states).toContainEqual({ status: 'ready', version: '2.0.0', staged: false })
+		// Never announced as ready before it is unpacked.
+		expect(states).not.toContainEqual({ status: 'ready', version: '2.0.0', staged: false })
 		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: true })
+	})
+
+	it('never broadcasts ready before the copy is staged, and then Restart hands over with no delay', async () => {
+		let finish: (o: StageOutcome) => void = () => undefined
+		const stage = vi.fn(
+			(_file: string) =>
+				new Promise<StageOutcome>((resolve) => {
+					finish = resolve
+				}),
+		)
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const quit = vi.fn()
+		const { updater, controller, states } = build({ stage, swap, quit })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(states.some((state) => state.status === 'ready')).toBe(false)
+		expect(controller.state.status).toBe('downloading')
+		await expect(controller.install()).resolves.toEqual({
+			ok: false,
+			error: 'No update is ready to install.',
+		})
+		finish({ ok: true, code: 0 })
+		await vi.advanceTimersByTimeAsync(0)
+		expect(controller.state).toEqual({ status: 'ready', version: '2.0.0', staged: true })
+		// No timer advance: nothing in Restart waits on a fixed delay.
+		await controller.install()
+		expect(swap).toHaveBeenCalledTimes(1)
+		expect(quit).toHaveBeenCalledTimes(1)
+	})
+
+	it('announces ready, unstaged, when unpacking fails', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: false, reason: 'exit', code: 2 }))
+		const { updater, controller, states } = build({ stage })
+		controller.start()
+		updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(states.filter((state) => state.status === 'ready')).toEqual([
+			{ status: 'ready', version: '2.0.0', staged: false },
+		])
 	})
 
 	it('holds the update files from the download until the process ends, for the leftover sweep', async () => {
@@ -1199,7 +1240,7 @@ describe('the versioned layout', () => {
 		expect(controller.state).toMatchObject({ status: 'ready', error: layoutApplyFailed })
 	})
 
-	it('waits for the unpacking that is still running instead of switching to a half copy', async () => {
+	it('offers no Restart while the unpacking runs, and switches once it is whole', async () => {
 		let finishStage!: () => void
 		const stage = () =>
 			new Promise<StageOutcome>((resolve) => {
@@ -1210,11 +1251,12 @@ describe('the versioned layout', () => {
 		made.controller.start()
 		made.updater.emit('update-downloaded', downloaded)
 		await vi.advanceTimersByTimeAsync(0)
-		const done = made.controller.install()
+		await expect(made.controller.install()).resolves.toMatchObject({ ok: false })
 		await vi.advanceTimersByTimeAsync(10)
 		expect(swap).not.toHaveBeenCalled()
 		finishStage()
-		await done
+		await vi.advanceTimersByTimeAsync(0)
+		await made.controller.install()
 		expect(swap).toHaveBeenCalledTimes(1)
 	})
 })

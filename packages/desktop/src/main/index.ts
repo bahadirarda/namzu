@@ -4244,7 +4244,7 @@ const updates = new UpdateController({
 		updates.retainWindows(windows.entries().map(([id]) => id))
 		return operator.updateBlockers()
 	},
-	shutdown,
+	shutdown: () => shutdown(true),
 	// Unpacks the downloaded update beside the install while the app runs; only an installed Windows copy.
 	stage: layoutRuntime
 		? () => layoutRuntime.updater.stage()
@@ -4299,8 +4299,11 @@ const updates = new UpdateController({
 			join(updateAttemptDir, 'update-snapshot'),
 		)
 		// The installer replaces files under the install folder; a helper holding one open fails it.
+		// The versioned layout never replaces files under a running folder (the launcher switches to
+		// the new folder), so it has nothing to wait for here; the swap helper ends what is left.
+		const sweepBegan = Date.now()
 		const sweep =
-			process.platform === 'win32'
+			process.platform === 'win32' && !layoutRuntime
 				? await sweepSurvivors({
 						list: windowsSurvivorList(process.resourcesPath, process.pid),
 						kill: windowsKill,
@@ -4311,6 +4314,7 @@ const updates = new UpdateController({
 			sessionsBefore: sessions,
 			survivors: sweep.survivors.length,
 			killed: sweep.killed.length,
+			elapsedMs: Date.now() - sweepBegan,
 		})
 	},
 	relaunch: () => {
@@ -4552,7 +4556,7 @@ const flushForSessionEnd = createSessionEndFlush({
 })
 let shutdownRun: Promise<void> | undefined
 /** Our graceful stop, shared by every way out: a normal quit and an app update. */
-function shutdown(): Promise<void> {
+function shutdown(forUpdate = false): Promise<void> {
 	if (stopped) return Promise.resolve()
 	recordOnce('quit_requested')
 	if (shutdownRun) return shutdownRun
@@ -4584,6 +4588,9 @@ function shutdown(): Promise<void> {
 		disposeSpeech: () => localSpeech.dispose(),
 		disposeListening: () => localListening.dispose(),
 		stopComputer: () => palComputerIdle.stopForQuit(),
+		leaveComputerRunning: forUpdate,
+		phase: (name, ms) =>
+			diagnostics.record('shutdown_timing', { detail: `${name} ${Math.round(ms)} ms` }),
 		closeStreams: () => streamProxy.shutdown(),
 		record: (error) => diagnostics.record('shutdown_failed', { error }),
 		after: (ms, run) => {

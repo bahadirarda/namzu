@@ -23,32 +23,57 @@ export interface ShutdownSteps {
 	record: (error: unknown) => void
 	/** Runs `run` after `ms`; returns the way to cancel it. */
 	after: (ms: number, run: () => void) => () => void
+	/**
+	 * An app update follows: the Pal computer's machine is left running (the next start's idle
+	 * stopper owns it) instead of being waited for. A plain quit still stops it.
+	 */
+	leaveComputerRunning?: boolean
+	/** How long each phase took, in order; for the log. */
+	phase?: (name: ShutdownPhase, ms: number) => void
+	now?: () => number
 }
+
+export type ShutdownPhase = 'terminals' | 'runtimes' | 'streams' | 'machine' | 'total'
 
 /** The most quitting waits for the machine stop; it goes on without it after this. */
 export const COMPUTER_STOP_CAP_MS = 6000
 
 /** Runs the steps; rejects with the first failure that matters (a runtime that did not stop). */
 export async function runShutdown(steps: ShutdownSteps): Promise<void> {
+	const now = steps.now ?? Date.now
+	const began = now()
+	let mark = began
+	const lap = (name: ShutdownPhase) => {
+		const at = now()
+		steps.phase?.(name, at - mark)
+		mark = at
+	}
 	await Promise.all(
 		[steps.stopListening, steps.shutdownTerminals].map((step) =>
 			step().catch((error: unknown) => steps.record(error)),
 		),
 	)
+	lap('terminals')
 	let cancel: (() => void) | undefined
-	const computer = new Promise<void>((resolve) => {
-		cancel = steps.after(COMPUTER_STOP_CAP_MS, resolve)
-		steps
-			.stopComputer()
-			.catch((error: unknown) => steps.record(error))
-			.then(resolve)
-	}).finally(() => cancel?.())
+	const computer = steps.leaveComputerRunning
+		? Promise.resolve()
+		: new Promise<void>((resolve) => {
+				cancel = steps.after(COMPUTER_STOP_CAP_MS, resolve)
+				steps
+					.stopComputer()
+					.catch((error: unknown) => steps.record(error))
+					.then(resolve)
+			}).finally(() => cancel?.())
 	const released = Promise.allSettled([steps.disposeSpeech(), steps.disposeListening()])
 	const [runtimes] = await Promise.allSettled([steps.closeRuntimes()])
+	lap('runtimes')
 	// Only after the runtimes: they let go of the live viewers while they end.
 	const [streams] = await Promise.allSettled([steps.closeStreams()])
+	lap('streams')
 	const required = [runtimes, ...(await released), streams]
 	await computer
+	lap('machine')
+	steps.phase?.('total', now() - began)
 	const failed = required.find((result) => result.status === 'rejected')
 	if (failed?.status === 'rejected') throw failed.reason
 }
