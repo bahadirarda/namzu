@@ -2,13 +2,13 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateBlocker, UpdateState } from '../shared/update-protocol.js'
 import type { HandoverResult } from './update-handover.js'
+import { nudgeMinAgeMs, pollIntervalMs } from './update-schedule.js'
 import type { StageOutcome } from './update-stage.js'
 import {
 	type AutoUpdaterLike,
 	UpdateController,
 	type UpdateFeed,
 	bakedFeedDeclared,
-	checkIntervalMs,
 	compareVersions,
 	feedHasNoRelease,
 	feedUnreachable,
@@ -144,7 +144,7 @@ describe('configuration', () => {
 	it('does nothing when disabled', async () => {
 		const { updater, controller } = build({ enabled: false })
 		controller.start()
-		await vi.advanceTimersByTimeAsync(checkIntervalMs * 2)
+		await vi.advanceTimersByTimeAsync(pollIntervalMs * 2)
 		expect(updater.checks).toBe(0)
 		expect(controller.state).toEqual({ status: 'disabled' })
 	})
@@ -203,18 +203,77 @@ describe('configuration', () => {
 })
 
 describe('schedule', () => {
-	it('checks once after 30 seconds and then every four hours', async () => {
+	it('checks once after 30 seconds and then every 15 minutes', async () => {
 		const { updater, controller } = build()
 		controller.start()
 		await vi.advanceTimersByTimeAsync(firstCheckDelayMs - 1)
 		expect(updater.checks).toBe(0)
 		await vi.advanceTimersByTimeAsync(1)
 		expect(updater.checks).toBe(1)
-		await vi.advanceTimersByTimeAsync(checkIntervalMs)
+		await vi.advanceTimersByTimeAsync(pollIntervalMs)
 		expect(updater.checks).toBe(2)
 		controller.dispose()
-		await vi.advanceTimersByTimeAsync(checkIntervalMs)
+		await vi.advanceTimersByTimeAsync(pollIntervalMs)
 		expect(updater.checks).toBe(2)
+	})
+
+	it('checks on a focus, wake or network nudge once the last check is five minutes old', async () => {
+		const { updater, controller } = build()
+		controller.start()
+		controller.nudge('focus')
+		await vi.advanceTimersByTimeAsync(firstCheckDelayMs)
+		expect(updater.checks).toBe(1)
+		controller.nudge('focus')
+		await vi.advanceTimersByTimeAsync(nudgeMinAgeMs - 1)
+		controller.nudge('resume')
+		expect(updater.checks).toBe(1)
+		await vi.advanceTimersByTimeAsync(1)
+		controller.nudge('online')
+		await vi.advanceTimersByTimeAsync(0)
+		expect(updater.checks).toBe(2)
+		controller.dispose()
+	})
+
+	it('backs off after a failed scheduled check and says how each check went', async () => {
+		const { updater, controller, records } = build()
+		updater.checkResult = async () => {
+			throw Object.assign(new Error('x'), { code: 'ERR_UPDATER_NETWORK' })
+		}
+		controller.start()
+		await vi.advanceTimersByTimeAsync(firstCheckDelayMs)
+		expect(updater.checks).toBe(1)
+		await vi.advanceTimersByTimeAsync(2 * 60_000 - 1)
+		expect(updater.checks).toBe(1)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(updater.checks).toBe(2)
+		expect(records.filter((r) => r === 'update_check')).toHaveLength(2)
+		controller.dispose()
+	})
+
+	it('does not show "checking" for a scheduled check that finds nothing', async () => {
+		const { updater, controller, states } = build()
+		updater.checkResult = async () => {
+			updater.emit('checking-for-update')
+			updater.emit('update-not-available')
+		}
+		controller.start()
+		await vi.advanceTimersByTimeAsync(firstCheckDelayMs)
+		expect(updater.checks).toBe(1)
+		expect(states.some((s) => s.status === 'checking')).toBe(false)
+		controller.dispose()
+	})
+
+	it('shows the ready notice at once when a scheduled check finds an update', async () => {
+		const { updater, controller, states } = build()
+		updater.checkResult = async () => {
+			updater.emit('checking-for-update')
+			updater.emit('update-available', { version: '9.9.9' })
+			updater.emit('update-downloaded', { version: '9.9.9' })
+		}
+		controller.start()
+		await vi.advanceTimersByTimeAsync(firstCheckDelayMs)
+		expect(states.at(-1)).toMatchObject({ status: 'ready', version: '9.9.9' })
+		controller.dispose()
 	})
 
 	it('does not check while a download or a ready update owns the updater', async () => {
@@ -296,7 +355,7 @@ describe('states', () => {
 			message: 'Update check failed.',
 		})
 		expect(JSON.stringify(controller.state)).not.toContain('secret')
-		expect(records).toEqual(['update_failed'])
+		expect(records.filter((r) => r === 'update_failed')).toEqual(['update_failed'])
 		updater.checkResult = async () => undefined
 		updater.emit('checking-for-update')
 		expect(controller.state.status).toBe('checking')

@@ -7,6 +7,12 @@ import {
 	isUpdateUiBusy,
 } from '../shared/update-protocol.js'
 import type { HandoverResult } from './update-handover.js'
+import {
+	type CheckReport,
+	type CheckTrigger,
+	UpdateSchedule,
+	firstCheckDelayMs,
+} from './update-schedule.js'
 import type { StageOutcome } from './update-stage.js'
 
 /**
@@ -102,7 +108,11 @@ export type UpdateFeed =
 
 const OWN_REPOSITORIES = ['bahadirarda/namzu', 'cogitave/namzu']
 
-export const firstCheckDelayMs = 30_000
+export { firstCheckDelayMs }
+/**
+ * How long a registry answer for the programs Namzu works with stays fresh (engine-updates.ts). The
+ * app's own checks do not use it: they run on the schedule in update-schedule.ts.
+ */
 export const checkIntervalMs = 4 * 60 * 60_000
 export const idleRetryMs = 3_000
 /** The installer takes over within this long of the hand-over, or the app starts itself again. */
@@ -238,8 +248,9 @@ export interface UpdateControllerOptions {
 export class UpdateController {
 	private current: UpdateState
 	private readonly reports = new Map<string, UpdateUiBusy>()
-	private firstCheck?: ReturnType<typeof setTimeout>
-	private interval?: ReturnType<typeof setInterval>
+	private schedule?: UpdateSchedule
+	/** A scheduled check runs without showing "checking" in the screens. */
+	private quiet = false
 	private idleTimer?: ReturnType<typeof setTimeout>
 	private installing = false
 	private started = false
@@ -342,6 +353,7 @@ export class UpdateController {
 			updater.setFeedURL(feed)
 		}
 		updater.on('checking-for-update', () => {
+			if (this.current.status === 'idle' && this.quiet) return
 			if (this.current.status === 'idle' || this.current.status === 'error')
 				this.set({ status: 'checking' })
 		})
@@ -390,23 +402,63 @@ export class UpdateController {
 			void this.stageDownloaded(version)
 		}) as never)
 		updater.on('error', ((error: unknown) => this.failed(error)) as never)
-		this.firstCheck = setTimeout(() => void this.check(), firstCheckDelayMs)
-		this.firstCheck.unref?.()
-		this.interval = setInterval(() => void this.check(), checkIntervalMs)
-		this.interval.unref?.()
+		this.schedule = new UpdateSchedule({
+			clock: {
+				now: () => (this.options.now ?? Date.now)(),
+				after: (ms, run) => {
+					const timer = setTimeout(run, ms)
+					timer.unref?.()
+					return () => clearTimeout(timer)
+				},
+			},
+			run: (trigger) => this.scheduledCheck(trigger),
+			record: (detail) => this.options.record('update_check', { detail }),
+		})
+		this.schedule.start()
 	}
 
-	/** Manual or scheduled check. Skipped while a download or install owns the updater. */
-	async check(): Promise<void> {
-		if (!this.options.enabled) return
+	/**
+	 * The app has a reason to look again (the window gained focus, the machine woke, the network
+	 * came back). The schedule decides whether the last check is old enough.
+	 */
+	nudge(trigger: 'focus' | 'resume' | 'online'): void {
+		this.schedule?.nudge(trigger)
+	}
+
+	private async scheduledCheck(_trigger: CheckTrigger): Promise<CheckReport> {
+		this.quiet = true
+		try {
+			return await this.checkOnce()
+		} finally {
+			this.quiet = false
+		}
+	}
+
+	/** One look at the feed, and how it went in a few fixed words. */
+	private async checkOnce(): Promise<CheckReport> {
+		if (!this.options.enabled) return { outcome: 'skipped', detail: 'updates are off' }
 		const status = this.current.status
-		if (status === 'checking' || status === 'downloading' || status === 'installing') return
-		if (status === 'ready' || status === 'available') return
+		if (status !== 'idle' && status !== 'error')
+			return { outcome: 'skipped', detail: `nothing to check while ${status}` }
+		let thrown: unknown
 		try {
 			await this.options.updater().checkForUpdates()
 		} catch (error) {
+			thrown = error
 			this.failed(error)
 		}
+		const after = (this.current as UpdateState).status
+		if (after === 'error')
+			return { outcome: 'error', detail: updateFailureDetail('check', thrown) || 'check failed' }
+		if (after === 'downloading' || after === 'available' || after === 'ready')
+			return { outcome: 'ok', detail: 'newer version found' }
+		return { outcome: 'ok', detail: 'no newer version' }
+	}
+
+	/** Manual check (Settings). Skipped while a download or install owns the updater. */
+	async check(): Promise<void> {
+		const report = await this.checkOnce()
+		if (report.outcome !== 'skipped') this.schedule?.noteManual(report)
 	}
 
 	/** The renderer's own facts for one window; the latest report replaces the last. */
@@ -482,8 +534,7 @@ export class UpdateController {
 
 	dispose(): void {
 		clearTimeout(this.handoverTimer)
-		clearTimeout(this.firstCheck)
-		clearInterval(this.interval)
+		this.schedule?.stop()
 		this.clearIdleTimer()
 	}
 

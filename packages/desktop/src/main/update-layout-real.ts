@@ -18,9 +18,22 @@ export function realLayoutDeps(
 } {
 	return {
 		...input,
-		fetchText: async (url) => {
-			const response = await fetch(url, { signal: AbortSignal.timeout(feedTimeoutMs) })
-			return { status: response.status, text: response.status === 200 ? await response.text() : '' }
+		fetchText: async (url, headers) => {
+			// Redirects are followed (the release asset address redirects to the file store); the
+			// conditional headers go along, so an unchanged file answers 304.
+			const response = await fetch(url, {
+				headers,
+				signal: AbortSignal.timeout(feedTimeoutMs),
+			})
+			if (response.status !== 200) return { status: response.status, text: '' }
+			const etag = response.headers.get('etag')
+			const lastModified = response.headers.get('last-modified')
+			return {
+				status: 200,
+				text: await response.text(),
+				...(etag ? { etag } : {}),
+				...(lastModified ? { lastModified } : {}),
+			}
 		},
 		download: {
 			fetch: (url, init) => fetch(url, init),

@@ -5,6 +5,7 @@ import type {
 	EngineVersions,
 } from '../../shared/engine-delivery-protocol.js'
 import type { HostLauncher, HostRun, SpawnSpec } from '../host-launcher.js'
+import { type CheckReport, UpdateSchedule } from '../update-schedule.js'
 import { type CheckDeps, type CheckResult, runCheck, singleFlight } from './check.js'
 import { type KernelManager, type ResolvedKernel, startWithFallback } from './manager.js'
 import { versionFolder } from './state.js'
@@ -17,8 +18,10 @@ import { buildEngineView } from './view.js'
  * in; this file holds no timer and opens no socket of its own.
  */
 
-export const FIRST_CHECK_DELAY_MS = 30_000
-export const CHECK_INTERVAL_MS = 4 * 60 * 60_000
+export {
+	firstCheckDelayMs as FIRST_CHECK_DELAY_MS,
+	pollIntervalMs as CHECK_INTERVAL_MS,
+} from '../update-schedule.js'
 
 export interface DeliveryClock {
 	now(): number
@@ -58,7 +61,7 @@ export class EngineDelivery {
 	/** Stops the check that runs now, when the setting is turned off or the app quits. */
 	private abort: AbortController | undefined
 	private inflight: Promise<CheckResult> | undefined
-	private cancel: (() => void)[] = []
+	private schedule?: UpdateSchedule
 	private readonly flight: () => Promise<CheckResult>
 	private versions = new Map<string, EngineVersions>()
 
@@ -104,20 +107,41 @@ export class EngineDelivery {
 			.catch(() => undefined)
 	}
 
-	/** First check shortly after launch, then on a fixed interval. */
+	/** First check shortly after launch, then every 15 minutes, backing off on failures. */
 	start(): void {
-		if (this.cancel.length > 0) return
-		const run = () => void this.check().catch(() => undefined)
-		this.cancel.push(
-			this.deps.clock.after(this.deps.firstCheckDelayMs ?? FIRST_CHECK_DELAY_MS, run),
-			this.deps.clock.every(this.deps.intervalMs ?? CHECK_INTERVAL_MS, run),
-		)
+		if (this.schedule) return
+		this.schedule = new UpdateSchedule({
+			clock: this.deps.clock,
+			firstDelayMs: this.deps.firstCheckDelayMs,
+			pollMs: this.deps.intervalMs,
+			run: async (): Promise<CheckReport> => {
+				const result = await this.check().catch(
+					(): CheckResult => ({
+						kind: 'failed',
+						stage: 'fetch',
+						message: 'check threw',
+					}),
+				)
+				return result.kind === 'failed'
+					? { outcome: 'error', detail: `engine check failed at ${result.stage}` }
+					: result.kind === 'skipped'
+						? { outcome: 'skipped', detail: `engine check skipped (${result.reason})` }
+						: { outcome: 'ok', detail: `engine check ${result.kind}` }
+			},
+			record: (detail) => this.deps.log('schedule', { detail }),
+		})
+		this.schedule.start()
+	}
+
+	/** The window gained focus, the machine woke or the network came back. */
+	nudge(trigger: 'focus' | 'resume' | 'online'): void {
+		this.schedule?.nudge(trigger)
 	}
 
 	/** Stops the schedule and any check that runs. The log is flushed with `flushLog`. */
 	stop(): void {
-		for (const cancel of this.cancel) cancel()
-		this.cancel = []
+		this.schedule?.stop()
+		this.schedule = undefined
 		this.abort?.abort()
 	}
 

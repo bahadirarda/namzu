@@ -306,6 +306,7 @@ import { detectLayout, launcherPath } from './update-layout.js'
 import { probeLock, updateLockPath, waitWhileUpdating } from './update-lock.js'
 import { showUpdateNotice } from './update-notice-window.js'
 import { consumeUpdateResult } from './update-result.js'
+import { watchNetwork } from './update-schedule.js'
 import { runStage } from './update-stage.js'
 import { clearInstalledPending } from './updater-cache.js'
 import {
@@ -4813,6 +4814,24 @@ void app
 		register()
 		updates.start()
 		settleUpdateAttempt()
+		// A release is noticed soon after the window is looked at, the machine wakes or the network
+		// returns; the schedule checks only when the last check is older than five minutes.
+		const nudgeUpdateChecks = (trigger: 'focus' | 'resume' | 'online'): void => {
+			updates.nudge(trigger)
+			engineDelivery?.nudge(trigger)
+		}
+		app.on('browser-window-focus', () => nudgeUpdateChecks('focus'))
+		powerMonitor.on('resume', () => nudgeUpdateChecks('resume'))
+		powerMonitor.on('unlock-screen', () => nudgeUpdateChecks('resume'))
+		watchNetwork({
+			isOnline: () => net.isOnline(),
+			every: (ms, run) => {
+				const timer = setInterval(run, ms)
+				timer.unref()
+				return () => clearInterval(timer)
+			},
+			onReturn: () => nudgeUpdateChecks('online'),
+		})
 		whenFirstScreenDone(() => {
 			palComputerIdle.start()
 			engineUpdates.start()

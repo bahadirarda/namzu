@@ -350,9 +350,21 @@ It downloads on its own unless **Download updates automatically** is off in Sett
 found update is `available`: the dot on the Settings gear (in the sidebar foot, or in the rail while the sidebar is collapsed; the gear then opens Settings ▸ Updates) leads to **Download**, and nothing is
 fetched until it is pressed; turning the setting back on takes an offered update at once),
 never installs on quit (`autoInstallOnAppQuit` is off) and never
-downgrades. The first check is 30 seconds after launch and then every four hours; a failed
-check is quiet (a diagnostic, and **Check for updates** stays in Settings ▸ Updates, never a
-dialog).
+downgrades. The first check is 30 seconds after launch and then every 15 minutes while the app runs.
+A check of an unchanged feed is one conditional request (`If-None-Match`, else `If-Modified-Since`,
+with the validators the last full answer carried; redirects to the release file store are followed),
+which answers 304 and costs a few hundred bytes; a changed feed is read in full and a newer version
+downloads and stages in the background at once, and the ready line ("Namzu X is ready. Restart to
+update.") shows as soon as it is ready. The window gaining focus, the machine waking or unlocking
+(`resume`, `unlock-screen`) and the network coming back also check, when the last check is at least
+five minutes old; a check never starts less than a minute after another. A failed check backs off
+(2, 4, 8, 16 and 32 minutes, then every hour) until one succeeds, and focus or wake checks wait it
+out. A scheduled check does not show "Checking" in the screens; a failed one is quiet (a diagnostic,
+and **Check for updates** stays in Settings ▸ Updates, never a dialog). Each check writes one
+`update_check` line to the diagnostics (what asked, how it ended, when the next is due; never an
+address). The engine's own signed feed (the `kernel-latest` check) runs on the same schedule and
+writes the same line to its log; the programs below (Codex, Claude Code, Namzu CLI) keep their own
+four-hour registry check. The intervals are the constants in `update-schedule.ts`.
 
 An installed build reads its feed from `resources/app-update.yml`, which `electron-builder` writes
 from the `publish` block of `electron-builder.yml`: the generic provider on
