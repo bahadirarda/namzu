@@ -42,9 +42,34 @@ hypermode is off, the opt-in rule in the tool description applies again.
 - **Common single-phase shapes.** Understand: parallel readers, each returning a structured map of one
   area. Design: a judge panel and a scored synthesis. Review: pick the dimensions, find per dimension,
   verify each finding adversarially. Research: a multi-modal sweep, a deep read of the best sources, a
-  synthesis. Migrate: discover the sites, change each in its own agent, verify the result.
+  synthesis. Migrate: discover the sites, change each in its own agent on files no other agent touches,
+  verify the result.
 - **Several in sequence.** For larger work run one workflow per phase and read each result before you
   decide the next. You stay in the loop, and each run is one well-scoped fan-out.
+
+## The shape of a script
+
+Two stages per module, no barrier between them: a reader finds defects, then independent refuters check each
+finding. While one module's findings are being checked, another module is still being read.
+
+```js
+export const meta = {
+  name: "review-modules",
+  description: "Review each module for defects and check every finding",
+  phases: [{ title: "Review", detail: "one reader per module" }, { title: "Verify", detail: "three refuters per finding" }],
+}
+const results = await pipeline(
+  args.modules,
+  (m) => agent("Review " + m + " for defects.", { label: "review:" + m, phase: "Review", schema: FINDINGS }),
+  (r, m) => parallel(r.findings.map((f, i) => () =>
+    agent("Try to refute: " + f.title + ". Answer refuted if unsure.", { label: "verify:" + m + ":" + i, phase: "Verify", schema: VERDICT })
+      .then((v) => ({ ...f, verdict: v })))),
+)
+return results.flat().filter((f) => f && f.verdict && !f.verdict.refuted)
+```
+
+`args` is real JSON: pass `{"modules":["a","b"]}`, not a string holding a JSON list. A list sent as a string
+reaches the script as one string, and `args.modules.map` throws.
 
 ## Pipeline by default
 
@@ -58,6 +83,23 @@ is still being found. Use it unless you need a barrier. A barrier (finish a whol
 
 Smell test: if stage two for item A is just as valid without stage one for item B, a barrier only waits.
 When in doubt, pipeline.
+
+Smell test in code. This waits for every item before it starts any check:
+
+```js
+const found = await parallel(items.map((x) => () => agent(find(x), { schema: FINDINGS })))
+const checked = await parallel(found.filter(Boolean).flatMap((r) => r.findings).map((f) => () => agent(check(f), { schema: VERDICT })))
+```
+
+Nothing in it needs the whole list, so make the second step a stage of `pipeline` instead. A real barrier
+(dedup before you pay for checks) looks like this:
+
+```js
+const found = await parallel(items.map((x) => () => agent(find(x), { label: "find:" + x, schema: FINDINGS })))
+const unique = [...new Map(found.filter(Boolean).flatMap((r) => r.findings).map((f) => [f.file + ":" + f.line, f])).values()]
+log("checking " + unique.length + " unique findings")
+const verdicts = await parallel(unique.map((f, i) => () => agent(check(f), { label: "check:" + i, schema: VERDICT })))
+```
 
 ## Structured results, merged in code
 
@@ -86,6 +128,37 @@ Use the ones the task needs; skip them for trivial or already verified work.
   normal job); a plain counter misses the tail. Dedup each round against everything seen so far, not only
   against what was confirmed, or a finding a judge rejected comes back next round. Bound the loop with a
   hard round cap and with `budget`.
+  Until a count is reached, with a hard round cap (`agent()` throws once the token target is spent, so
+  catch it):
+  ```js
+  const found = []
+  for (let round = 0; round < 8 && found.length < 20; round++) {
+    try {
+      const r = await parallel([1, 2, 3].map((n) => () => agent(prompt(round, n), { label: "find:" + round + ":" + n, schema: FINDINGS })))
+      found.push(...r.filter(Boolean).flatMap((x) => x.findings))
+    } catch (e) { log("stopped at round " + round + ": " + e.message); break }
+  }
+  ```
+  Until the budget is used, the same loop with `for (let round = 0; round < 8 && budget.total && budget.remaining() > 50_000; round++)`.
+  Dedup against everything seen, not only what was confirmed. A composed example, finders then a
+  three-lens panel, stopping after two dry rounds:
+  ```js
+  const seen = new Set(), confirmed = []
+  let dry = 0
+  for (let round = 0; round < 6 && dry < 2; round++) {
+    const r = await parallel(areas.map((a) => () => agent("Find defects in " + a, { label: "find:" + a + ":" + round, schema: FINDINGS })))
+    const fresh = r.filter(Boolean).flatMap((x) => x.findings).filter((f) => !seen.has(f.id))
+    fresh.forEach((f) => seen.add(f.id))
+    log("round " + round + ": " + fresh.length + " new, " + seen.size + " seen")
+    dry = fresh.length === 0 ? dry + 1 : 0
+    const panels = await parallel(fresh.map((f) => () => parallel(["correctness", "security", "does it reproduce"].map((lens) => () =>
+      agent("Judge from the " + lens + " lens, refute if unsure: " + f.title, { label: "judge:" + f.id + ":" + lens, schema: VERDICT })))))
+    fresh.forEach((f, i) => { if (panels[i] && panels[i].filter((v) => v && !v.refuted).length >= 2) confirmed.push(f) })
+  }
+  return { confirmed, seen: seen.size }
+  ```
+  These are starting points: tournament brackets, self-repair loops (fix, re-check, fix again, with a
+  cap) and staged escalation (a cheap pass first, a deeper one only on what it flags) are fair game.
 - **Multi-modal sweep.** Several agents search the same space in different ways (by container, by
   content, by entity, by time). Each is blind to what the others surface, which is the point.
 - **Completeness critic.** A last agent asks what is missing: a mode not run, a claim not verified, a
@@ -100,6 +173,9 @@ Use the ones the task needs; skip them for trivial or already verified work.
   stages when the model supports it, and a higher effort only for the hardest verify and judge stages.
 - **Concurrency and size.** Agents beyond the concurrency cap queue; at most 1000 start per run, and the run
   reports any it did not start. Give every loop a hard iteration cap.
+- **No isolation yet.** Agents that edit files at the same time share one working tree. Give parallel writers
+  files no other agent touches, or let one agent write at a time and have a read-only stage check the
+  result afterwards. A migration with overlapping files is not a parallel job.
 - **Resume.** Call `workflow` again with `{scriptPath, resumeFromRunId}`: agents whose prompt and options
   are unchanged return their saved results, and the first one that differs runs again with everything
   after it. Read `journal.jsonl` before you diagnose an empty result; saved results can be empty.

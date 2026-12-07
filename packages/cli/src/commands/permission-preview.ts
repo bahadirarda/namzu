@@ -111,6 +111,11 @@ export async function withPreviews(
 		readonly settingChange?: (
 			call: CallLike,
 		) => { setting: string; from: string; to: string } | undefined
+		/**
+		 * What the review card of a workflow start shows (its name, phases and script), read once on
+		 * the engine so the window never parses a script.
+		 */
+		readonly workflow?: (call: CallLike) => unknown
 	} = {},
 ) {
 	return Promise.all(
@@ -124,7 +129,15 @@ export async function withPreviews(
 					return undefined
 				}
 			})()
+			const workflow = (() => {
+				try {
+					return call.name === 'workflow' ? options.workflow?.(call) : undefined
+				} catch {
+					return undefined
+				}
+			})()
 			return {
+				...(workflow ? { workflow } : {}),
 				...(settingChange ? { settingChange } : {}),
 				...(computer && (computer.app || computer.consequence) ? { computer } : {}),
 				id: call.id,

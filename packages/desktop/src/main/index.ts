@@ -231,6 +231,7 @@ import {
 	DESKTOP_BROWSER_PANE_CAPABILITY,
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
 import { restoreProjects } from './restore-projects.js'
 import type { RuntimeCommand } from './rpc-client.js'
@@ -904,6 +905,8 @@ const command: RuntimeCommand = {
 			: []),
 		// This app draws the card for a job the model proposes.
 		DESKTOP_SCHEDULE_CARD_CAPABILITY,
+		// This app draws a workflow's review, run card, task row and end line.
+		DESKTOP_WORKFLOWS_CAPABILITY,
 		PLAN_APPROVAL_CAPABILITY,
 	],
 	...(engineDelivery ? { launcher: engineDelivery.launcher() } : {}),
@@ -2056,6 +2059,7 @@ function register(): void {
 		['answerQuestion', 0],
 		['revokeComputerApp', 0],
 		['stopJob', 0],
+		['skipWorkflowAgent', 0],
 		['renameConversation', 0],
 		['setConversationPinned', 0],
 		['forkConversation', 0],
@@ -3781,6 +3785,9 @@ function register(): void {
 		operator.contextUsage(id, detail),
 	)
 	handle('stopJob', (id: string, job: string) => operator.stopJob(id, job))
+	handle('skipWorkflowAgent', (id: string, runId: string, index: number) =>
+		operator.skipWorkflowAgent(id, runId, index),
+	)
 }
 // The development and unpacked app have no embedded executable icon; an installed build does, and
 // ships no build/ folder, so this is then undefined and the executable's own icon is used.

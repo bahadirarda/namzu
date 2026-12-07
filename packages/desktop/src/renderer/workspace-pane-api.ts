@@ -449,6 +449,11 @@ export function createWorkspacePaneApi(
 				[owner],
 			),
 		stopJob: (owner, jobId) => invoke(() => base.stopJob(owner, jobId), [owner]),
+		skipWorkflowAgent: (owner, runId, index) =>
+			invoke(
+				() => base.skipWorkflowAgent?.(owner, runId, index) ?? Promise.resolve({ skipped: false }),
+				[owner],
+			),
 		createPal: (input) => invoke(() => base.createPal(input), [], { global: true }),
 		updatePal: (id, revision, changes) =>
 			invoke(() => base.updatePal(id, revision, changes), [], { global: true }),

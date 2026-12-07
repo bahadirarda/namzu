@@ -49,6 +49,10 @@ import { USAGE_NOTIFICATION } from './commands/desktop-usage-feed.js'
 import { readPalComputerBundle } from './computer/bundle.js'
 import { COMPUTER_HELP, runComputerCommand } from './computer/run.js'
 import { DESKTOP_CONTRACT } from './desktop-contract.js'
+import {
+	WORKFLOW_CAPABILITY,
+	WORKFLOW_ENDED_NOTIFICATION,
+} from './integrations/workflows/desktop.js'
 import { createPalInboxStarter } from './pals/inbox-start.js'
 import { PERMISSION_MODE_NAMES } from './permissions/mode-names.js'
 import { SCHEDULE_CARD_CAPABILITY } from './schedule/review-card.js'
@@ -305,6 +309,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli TITLE_NOTIFICATION': TITLE_NOTIFICATION,
 			'cli QUESTION_NOTIFICATION': QUESTION_NOTIFICATION,
 			'cli QUESTION_CLOSED_NOTIFICATION': QUESTION_CLOSED_NOTIFICATION,
+			'cli WORKFLOW_ENDED_NOTIFICATION': WORKFLOW_ENDED_NOTIFICATION,
 			'cli LIMITS_NOTIFICATION': LIMITS_NOTIFICATION,
 			'cli TERMINAL_NOTIFICATIONS.data': TERMINAL_NOTIFICATIONS.data,
 			'cli TERMINAL_NOTIFICATIONS.exit': TERMINAL_NOTIFICATIONS.exit,
@@ -330,6 +335,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			BROWSER_PANE_CAPABILITY,
 			BROWSER_PANE_NEW_TAB_CAPABILITY,
 			SCHEDULE_CARD_CAPABILITY,
+			WORKFLOW_CAPABILITY,
 		])
 		expect(inventory.optionalGroups.agentBrowserPane?.sort()).toEqual(
 			[BROWSER_PANE_METHODS.event, BROWSER_PANE_METHODS.state].sort(),

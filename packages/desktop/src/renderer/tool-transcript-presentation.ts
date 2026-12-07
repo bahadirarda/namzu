@@ -5,6 +5,7 @@ import { receiptCounts, receiptOf } from './changes-totals.js'
 import type { ShellCellData } from './shell-cell.js'
 import { humanBytes } from './tool-output.js'
 import { baseName } from './turn-changes.js'
+import { workflowLaunchOf, workflowRowParts } from './workflow-launch.js'
 
 export type ToolTranscriptState =
 	| 'waiting'
@@ -27,6 +28,7 @@ export type ActionKind =
 	| 'web'
 	| 'lookup'
 	| 'skill'
+	| 'workflow'
 	| 'image'
 	| 'other'
 
@@ -748,6 +750,42 @@ function imageLabel(state: ToolTranscriptState): string {
 
 const PAL_MESSAGE_TOOL = 'send_pal_message'
 const SKILL_TOOL = 'skill'
+const WORKFLOW_TOOL = 'workflow'
+
+/** A call to the `workflow` tool: its own row in the reply, with the run's card under it once it started. */
+export function isWorkflowTool(tool: Pick<ProjectedToolCall, 'title'> | undefined): boolean {
+	return tool?.title === WORKFLOW_TOOL
+}
+
+/**
+ * The run a `workflow` call started, from the engine's label for its result; the name from the
+ * call's own words (what the model said it is for) before it did. Undefined for another tool.
+ */
+export function workflowOfTool(
+	tool: ProjectedToolCall,
+): { runId?: string; name?: string; described?: string } | undefined {
+	if (!isWorkflowTool(tool)) return undefined
+	// Live, the result is the receipt's own text; the receipt's first line names the run.
+	const result =
+		tool.view.kind === 'generic'
+			? tool.view.label
+			: tool.view.kind === 'terminal'
+				? firstLine(tool.view.output)
+				: undefined
+	const launched = workflowLaunchOf(result)
+	// A saved conversation keeps the call's words as the result's label.
+	const call =
+		tool.callView?.kind === 'generic'
+			? firstLine(tool.callView.label)
+			: tool.view.kind === 'generic'
+				? firstLine(tool.view.label)
+				: ''
+	const described = /^Workflow\((.*)\)$/.exec(call)?.[1]?.trim()
+	return {
+		...(launched ? { runId: launched.runId, name: launched.name } : {}),
+		...(described ? { described } : {}),
+	}
+}
 
 /**
  * The skill a load call names, or undefined for the call that lists skills. A skill that came
@@ -956,6 +994,7 @@ export function toolTranscriptPresentation(
 	const explored = exploration(tool)
 	const palName = palMessageName(tool)
 	const skill = skillNameOf(tool)
+	const workflow = workflowOfTool(tool)
 	const asked = tool.title === QUESTION_TOOL
 	// What the tool reported as fields; before it finished, what the call was about. A call that
 	// failed without reporting anything never started, so it did not go to the background either.
@@ -965,7 +1004,13 @@ export function toolTranscriptPresentation(
 		!palName && !skill && !asked && !observed && view.kind !== 'diff' && facts
 			? factsRow(tool, state, facts, call)
 			: undefined
-	if (
+	if (workflow) {
+		// The row says what happened to the workflow in two parts; its card, not a receipt, is the detail.
+		kind = 'workflow'
+		subagent = workflowRowParts(state, workflow.name ?? workflow.described)
+		label = subagent.title ? `${subagent.verb} ${subagent.title}` : subagent.verb
+		detailView = undefined
+	} else if (
 		tool.facts?.kind === 'delegate' ||
 		tool.childSessionId ||
 		((tool.title === 'Agent' || tool.title === 'create_task') && state === 'running')

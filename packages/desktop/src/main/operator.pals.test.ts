@@ -66,6 +66,9 @@ vi.mock('./rpc-client.js', async () => {
 			supportsTurnRetry() {
 				return false
 			}
+			supportsWorkflows() {
+				return false
+			}
 			supportsTasks() {
 				return false
 			}

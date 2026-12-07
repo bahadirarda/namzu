@@ -54,6 +54,7 @@ import type {
 	ProjectGitView,
 	ProjectView,
 	ProviderView,
+	WorkflowRunView,
 } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
@@ -395,6 +396,7 @@ import {
 	signInTerminalRequest,
 } from './terminal-request.js'
 import type { ThreadRowActions } from './thread-card.js'
+import { isWorkflowTool } from './tool-transcript-presentation.js'
 import { CONTINUE_STOPPED_PROMPT, turnEndTime } from './transcript-layout.js'
 import { Transcript } from './transcript.js'
 import { TurnRecovery, recoveryKey } from './turn-recovery.js'
@@ -435,6 +437,8 @@ import { viewState } from './view-state.js'
 import { VoiceInputStatus, VoiceMicButton, micAvailable } from './voice-input-ui.js'
 import { WindowDropOverlay } from './window-drop-overlay.js'
 import { WindowTitlebar } from './window-titlebar.js'
+import { WorkflowActionsContext } from './workflow-run-card.js'
+import { continueMessage } from './workflow-run-model.js'
 import {
 	WorkspaceBreadcrumb,
 	WorkspaceBreadcrumbItem,
@@ -2117,7 +2121,10 @@ export function App({
 	const hasBackgroundCommand = useMemo(
 		() =>
 			Object.values(thread.tools).some(
-				(tool) => tool.facts?.kind === 'command' && tool.facts.background === true,
+				(tool) =>
+					(tool.facts?.kind === 'command' && tool.facts.background === true) ||
+					// A workflow runs in the background too: its card reads the run while it goes.
+					isWorkflowTool(tool),
 			),
 		[thread.tools],
 	)
@@ -3409,7 +3416,7 @@ export function App({
 						showError(failure, 'update the conversation')
 				})
 			}
-			if (event.kind === 'prompt')
+			if (event.kind === 'prompt' && !event.wake)
 				setConversations((all) =>
 					all.map((item) =>
 						item.id === id && item.title === 'New conversation'
@@ -7314,6 +7321,37 @@ export function App({
 		transcriptScroll.pinNow()
 	}
 
+	/** What a workflow's card and its row may do: stop the run, or pick a stopped one up again. */
+	const workflowActions = {
+		stop: (runId: string) => {
+			const owner = sessionId
+			const generation = navigation.current
+			const refresh = refreshJobs.current
+			return act(() =>
+				runJobAction(owner, generation, async () => {
+					await api.stopJob(owner, runId)
+					await refresh?.()
+				}),
+			)
+		},
+		skipAgent: (runId: string, index: number) => {
+			const owner = sessionId
+			const generation = navigation.current
+			const refresh = refreshJobs.current
+			return act(() =>
+				runJobAction(owner, generation, async () => {
+					await api.skipWorkflowAgent?.(owner, runId, index)
+					await refresh?.()
+				}),
+			)
+		},
+		continueRun: (run: WorkflowRunView) => {
+			void retryReply(continueMessage(run)).catch((failure) =>
+				showError(failure, 'continue the workflow'),
+			)
+		},
+	}
+
 	// The pane's strip in order (terminals included) and the tab in front.
 	const stripIds = terminalGroup ? terminalGroup.order : group.tabs
 	const frontTabId = activeTerminal?.id ?? (group.activeTabId || sessionId)
@@ -8251,6 +8289,17 @@ export function App({
 						focus={tasksFocus}
 						onRead={(job) => api.readJob(sessionId, job.id)}
 						onStop={stopJob}
+						workflow={{
+							stop: workflowActions.stop,
+							skipAgent: workflowActions.skipAgent,
+							continueRun: workflowActions.continueRun,
+							...(delegationActions
+								? {
+										openAgent: (child: string, label: string) =>
+											delegationActions.open(child, label),
+									}
+								: {}),
+						}}
 					/>
 				),
 			}
@@ -10041,94 +10090,96 @@ export function App({
 											<ProjectFilesContext.Provider value={projectFiles}>
 												<BackgroundWorkContext.Provider value={openBackgroundWork}>
 													<BackgroundJobsContext.Provider value={backgroundJobs}>
-														<PalStartContext.Provider value={palStartControls}>
-															<OutputCardsContext.Provider value={outputCardsValue}>
-																<Transcript
-																	key={sessionId || 'blank'}
-																	thread={thread}
-																	delegation={delegationActions}
-																	sessionId={sessionId || undefined}
-																	pending={pendingMessages(thread)}
-																	pendingActions={pendingActions}
-																	pendingEditing={
-																		pendingEditing?.sessionId === sessionId
-																			? pendingEditing.id
-																			: null
-																	}
-																	onPendingEditingChange={onPendingEditingChange}
-																	animate={!historyPending && !restoringTabs}
-																	workDisclosures={
-																		workDisclosureView.sessionId === sessionId
-																			? workDisclosureView.choices
-																			: undefined
-																	}
-																	onWorkDisclosureChange={(key, open) =>
-																		onWorkDisclosureChange(sessionId, key, open)
-																	}
-																	onOpenTurnChanges={(path, turn) => {
-																		focusChangesFile(path, turn)
-																		openPane('changes')
-																	}}
-																	onOpenChangedFile={projectFiles ? openChangedFile : undefined}
-																	onOpenPalInbox={openPalInbox}
-																	onCopySummary={(text) =>
-																		void copyToClipboard(text, 'Summary copied.').catch(() =>
-																			notify('Copy is unavailable.', { tone: 'error' }),
-																		)
-																	}
-																	onOpenTasks={() => {
-																		openSessionPane()
-																	}}
-																	onUndoTurn={
-																		api.undoPreview && api.undoTurn
-																			? (turnId) => setUndoingTurn({ sessionId, turnId })
-																			: undefined
-																	}
-																	onRedoTurn={
-																		canRedo && api.undoPreview && api.undoTurn
-																			? (turnId) =>
-																					setUndoingTurn({ sessionId, turnId, redo: true })
-																			: undefined
-																	}
-																	undoKept={undoKept}
-																	projectRoot={project?.path}
-																	closedWhileRunning={conversation?.closedWhileRunning === true}
-																	onContinueStopped={
-																		conversation?.closedWhileRunning === true &&
-																		!thread.running &&
-																		!loading &&
-																		!restoringTabs &&
-																		!frozen &&
-																		project?.trusted &&
-																		project.status === 'ready' &&
-																		choice.provider &&
-																		providerReady
-																			? () => void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
-																			: undefined
-																	}
-																	stopShownBelow={stopShownBelow}
-																	renderPromptAction={renderPromptAction}
-																	renderUnsentAction={renderUnsentAction}
-																	renderMessageAction={(message, key) => (
-																		<MessageActions
-																			text={message.text}
-																			onRetry={
-																				retryable && retryable.reply === message
-																					? () => void act(() => retryReply(retryable.prompt))
-																					: undefined
-																			}
-																		>
-																			{renderReplyBranch?.(message)}
-																			<LocalSpeechReadAloud
-																				speech={speech}
-																				messageId={key}
+														<WorkflowActionsContext.Provider value={workflowActions}>
+															<PalStartContext.Provider value={palStartControls}>
+																<OutputCardsContext.Provider value={outputCardsValue}>
+																	<Transcript
+																		key={sessionId || 'blank'}
+																		thread={thread}
+																		delegation={delegationActions}
+																		sessionId={sessionId || undefined}
+																		pending={pendingMessages(thread)}
+																		pendingActions={pendingActions}
+																		pendingEditing={
+																			pendingEditing?.sessionId === sessionId
+																				? pendingEditing.id
+																				: null
+																		}
+																		onPendingEditingChange={onPendingEditingChange}
+																		animate={!historyPending && !restoringTabs}
+																		workDisclosures={
+																			workDisclosureView.sessionId === sessionId
+																				? workDisclosureView.choices
+																				: undefined
+																		}
+																		onWorkDisclosureChange={(key, open) =>
+																			onWorkDisclosureChange(sessionId, key, open)
+																		}
+																		onOpenTurnChanges={(path, turn) => {
+																			focusChangesFile(path, turn)
+																			openPane('changes')
+																		}}
+																		onOpenChangedFile={projectFiles ? openChangedFile : undefined}
+																		onOpenPalInbox={openPalInbox}
+																		onCopySummary={(text) =>
+																			void copyToClipboard(text, 'Summary copied.').catch(() =>
+																				notify('Copy is unavailable.', { tone: 'error' }),
+																			)
+																		}
+																		onOpenTasks={() => {
+																			openSessionPane()
+																		}}
+																		onUndoTurn={
+																			api.undoPreview && api.undoTurn
+																				? (turnId) => setUndoingTurn({ sessionId, turnId })
+																				: undefined
+																		}
+																		onRedoTurn={
+																			canRedo && api.undoPreview && api.undoTurn
+																				? (turnId) =>
+																						setUndoingTurn({ sessionId, turnId, redo: true })
+																				: undefined
+																		}
+																		undoKept={undoKept}
+																		projectRoot={project?.path}
+																		closedWhileRunning={conversation?.closedWhileRunning === true}
+																		onContinueStopped={
+																			conversation?.closedWhileRunning === true &&
+																			!thread.running &&
+																			!loading &&
+																			!restoringTabs &&
+																			!frozen &&
+																			project?.trusted &&
+																			project.status === 'ready' &&
+																			choice.provider &&
+																			providerReady
+																				? () => void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
+																				: undefined
+																		}
+																		stopShownBelow={stopShownBelow}
+																		renderPromptAction={renderPromptAction}
+																		renderUnsentAction={renderUnsentAction}
+																		renderMessageAction={(message, key) => (
+																			<MessageActions
 																				text={message.text}
-																			/>
-																		</MessageActions>
-																	)}
-																/>
-															</OutputCardsContext.Provider>
-														</PalStartContext.Provider>
+																				onRetry={
+																					retryable && retryable.reply === message
+																						? () => void act(() => retryReply(retryable.prompt))
+																						: undefined
+																				}
+																			>
+																				{renderReplyBranch?.(message)}
+																				<LocalSpeechReadAloud
+																					speech={speech}
+																					messageId={key}
+																					text={message.text}
+																				/>
+																			</MessageActions>
+																		)}
+																	/>
+																</OutputCardsContext.Provider>
+															</PalStartContext.Provider>
+														</WorkflowActionsContext.Provider>
 													</BackgroundJobsContext.Provider>
 												</BackgroundWorkContext.Provider>
 											</ProjectFilesContext.Provider>

@@ -100,6 +100,11 @@ export class RuntimeClient extends EventEmitter {
 	private agents = false
 	/** The engine takes a message the person writes to one of its agents. */
 	agentMessage = false
+	/** The engine lists, stops and skips workflow runs. */
+	private workflows = false
+	supportsWorkflows(): boolean {
+		return this.workflows
+	}
 	supportsAgents(): boolean {
 		return this.agents
 	}
@@ -606,6 +611,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnRewind = offers('turnRewind')
 		this.agents = offers('agents')
 		this.agentMessage = offers('agentMessage')
+		this.workflows = offers('workflows')
 		this.toolOutput = offers('toolOutput')
 		this.toolImage = offers('toolImage')
 		this.attachmentImage = offers('attachmentImage')

@@ -1,0 +1,22 @@
+/**
+ * What the desktop app tells the engine at `initialize` when it draws a workflow: the review
+ * before a run starts, the run's card, its row among the background tasks and the line when it
+ * ends. An engine that does not see this name never offers the `workflow` tool to that app, so
+ * an older app is never handed a run it cannot show.
+ */
+export const WORKFLOW_CAPABILITY = 'namzu/workflows'
+
+/**
+ * Told to the app when a run ends (`{ sessionId, runId, name, status }`). The app starts a turn
+ * for an idle conversation, so the model can report the result; for a busy one the news waits for
+ * the next message and the engine says it again when the turn ends.
+ */
+export const WORKFLOW_ENDED_NOTIFICATION = 'namzu/workflows/ended'
+
+/**
+ * The text of the prompt the app sends to start that turn: this mark and a run id. The engine
+ * writes the turn's message itself, from the run's end, and the app shows no message of the
+ * person's for it. A prompt with this mark is only ever read for a run whose end is waiting to be
+ * told; it grants nothing the end notice does not.
+ */
+export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'

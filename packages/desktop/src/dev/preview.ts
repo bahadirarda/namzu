@@ -1668,6 +1668,7 @@ const api: DesktopApi = {
 	},
 	readJob: async () => nativeOnly('Reading a background process'),
 	stopJob: async () => nativeOnly('Stopping a background process'),
+	skipWorkflowAgent: async () => ({ skipped: false }),
 	updateState: async () => updateStateValue,
 	updateInfo: async () => ({ currentVersion: '0.1.0', lastCheckedAt }),
 	checkForUpdate: async () => {
