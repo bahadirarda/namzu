@@ -1272,6 +1272,26 @@ function namesCliItself(word: ShellWord): boolean {
 }
 
 /**
+ * Whether a word of a link or copy names the CLI. The same reading as {@link namesCliItself} except two
+ * things that are not the CLI: a path into another `@namzu/<pkg>` (a literal package name, no glob, no
+ * `..`), and a `$NAMZU_*` variable standing as a directory ahead of a literal file name
+ * (`"$NAMZU_SCRATCH/out.ts"`). A variable that is the last part of the word (`$NAMZU_BIN`,
+ * `$NAMZU_BIN/*`, `$NAMZU_BIN/.`) can hold the CLI and still counts.
+ */
+function namesCliForAlias(word: ShellWord): boolean {
+	let value = word.value
+	if (!/\.\.(?:[/\\]|$)/.test(value)) {
+		value = value.replace(/@namzu([/\\])(?!cli(?![a-z0-9_]))[a-z0-9_.-]+(?=[/\\]|$)/gi, '@pkg$1pkg')
+		value = value.replace(
+			/(\$(?:\{NAMZU_[A-Z0-9_]*\}|NAMZU_[A-Z0-9_]*))(?=[/\\](?!\.{1,2}(?:[/\\]|$))[^/\\*?[]+(?:[/\\]|$))/g,
+			'$VAR',
+		)
+	}
+	if (value === word.value) return namesCliItself(word)
+	return namesCliItself({ ...word, value, expands: word.expands && /[$`]/.test(value) })
+}
+
+/**
  * The line as text a program may be handed: lower-cased, with quotes and expansion marks dropped, once
  * as written, once with `\n`, `\r` and `\t` read as spaces (`printf 'a\nnamzu send'` holds a newline, not
  * an `n`) and once without backslashes (`na\mzu`, an escape only the inner shell undoes).
@@ -1702,7 +1722,8 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 			const own = command.words.slice(command.assignments)
 			const name = own[0] ? commandName(own[0].value) : ''
 			return (
-				['ln', 'link', 'cp', 'install', 'hash'].includes(name) && own.slice(1).some(namesCliItself)
+				['ln', 'link', 'cp', 'install', 'hash'].includes(name) &&
+				own.slice(1).some(namesCliForAlias)
 			)
 		})
 		if (aliasing) {
