@@ -891,6 +891,7 @@ const api: DesktopApi = {
 				path: '/sample/home/.namzu',
 			},
 			{ kind: 'diagnostics', label: 'Diagnostic logs', path: '/sample/appdata/Namzu/logs' },
+			{ kind: 'crashes', label: 'Crash reports', path: '/sample/appdata/Namzu/crashes' },
 			{ kind: 'speech', label: 'Voice files', path: '/sample/appdata/Namzu/local-speech' },
 		],
 	}),

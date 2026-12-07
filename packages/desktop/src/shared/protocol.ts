@@ -65,7 +65,7 @@ import type {
 	SkillScope,
 	SkillStageView,
 } from './customize-protocol.js'
-import type { ProjectDocument } from './document-preview-protocol.js'
+import type { PrintPage, ProjectDocument } from './document-preview-protocol.js'
 import type { DocumentRuntimeRequest, DocumentRuntimeStatus } from './document-runtime-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
@@ -137,7 +137,7 @@ import type {
 	SettingsChangeResult,
 	SettingsSection,
 } from './settings-protocol.js'
-import type { SidebarFilter, SidebarSectionId } from './sidebar-sections.js'
+import type { SidebarFilter, SidebarSectionId, SidebarView } from './sidebar-sections.js'
 import type { SidebarSnapshot } from './sidebar-snapshot.js'
 import type { SignInStart, SignInStatus } from './sign-in-protocol.js'
 import type { TerminalTabView } from './terminal-tabs.js'
@@ -456,6 +456,11 @@ export interface ConversationView {
 	 * reads this instead of a thread it does not have.
 	 */
 	replied?: true
+	/**
+	 * A short next message the small model proposed after the last reply, until the person's next
+	 * message. Kept with the conversation so it is still there when it is opened again.
+	 */
+	promptSuggestion?: string
 }
 /** Repository facts for a trusted project; `branch` is null on a detached head. */
 /** The pull request of a project's branch, when the machine can say; otherwise there is nothing to show. */
@@ -487,6 +492,8 @@ export interface McpServerView {
 	fingerprint?: string
 	/** Only on a plugin's `waiting` server: the environment variables its headers will send. */
 	sends?: string[]
+	/** The names of the variables or headers it is given; never their values. */
+	variables?: string[]
 }
 export interface McpServersView {
 	actionsSupported?: boolean
@@ -1176,10 +1183,25 @@ export type DesktopEvent = (
 	| { kind: 'project-settings'; projectId: string; settings: ProjectSettings }
 	/** The native menu or a shortcut asked for Settings; only the focused window gets it. */
 	| { kind: 'open-settings'; section?: SettingsSection }
+	/** The Help menu asked for the keyboard shortcuts sheet; only the focused window gets it. */
+	| { kind: 'open-shortcuts' }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
 	| { kind: 'tab-command'; command: TabCommand }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
+	/**
+	 * A scheduled task's run ended or stopped for the person. One per run; the window shows it
+	 * as a notice with an Open action when the run has a conversation, unless that conversation is
+	 * the one in front of the person.
+	 */
+	| {
+			kind: 'scheduled-run-notice'
+			key: string
+			tone: 'finished' | 'failed' | 'needs-you'
+			jobName: string
+			text: string
+			sessionId?: string
+	  }
 	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
 	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
@@ -1326,11 +1348,17 @@ export interface DesktopBoot {
 	/** The sections the person folded, so the first frame already shows them folded. */
 	collapsedSections?: SidebarSectionId[]
 	sidebarFilter?: SidebarFilter
+	sidebarView?: SidebarView
 	/**
 	 * One plain sentence about files this start set aside because they were damaged. It is handed
 	 * to every window, including one reloaded after a crash, until a window acknowledges it.
 	 */
 	notice?: { id: string; text: string }
+	/**
+	 * One plain sentence when the app closed unexpectedly last time, with the folder the report
+	 * is in one click away. Acknowledged through the same call as `notice`.
+	 */
+	crashNotice?: { id: string; text: string }
 }
 
 /** What a card shows about a made file besides its name. */
@@ -1383,6 +1411,8 @@ export interface DesktopApi {
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
 	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
 	readProjectDocument?(projectId: string, path: string): Promise<ProjectDocument>
+	/** Opens the system print dialog for a PDF drawn as page pictures; `name` titles the print job. */
+	printDocumentPages?(name: string, pages: PrintPage[]): Promise<void>
 	writeProjectFile?(
 		projectId: string,
 		path: string,
@@ -1418,6 +1448,11 @@ export interface DesktopApi {
 	 * false when they closed the dialog.
 	 */
 	saveSessionOutput?(sessionId: string, path: string): Promise<{ saved: boolean }>
+	/**
+	 * Saves a picture the window shows (a `data:` address of a raster image) where the person
+	 * chooses, in the system's save dialog. `saved` is false when they closed the dialog.
+	 */
+	saveImageCopy?(name: string, dataUrl: string): Promise<{ saved: boolean }>
 	/** Working-tree changes; null when not a git repository, untrusted or unavailable. */
 	projectChanges?(projectId: string): Promise<ProjectChangesView | null>
 	/** Before and after text of one changed file. */
@@ -1731,6 +1766,8 @@ export interface DesktopApi {
 	pals(): Promise<PalView[]>
 	/** The Recents filter the person chose; kept by main across restarts. */
 	setSidebarFilter?(filter: SidebarFilter): Promise<void>
+	/** How the sidebar is grouped and sorted; kept by main across restarts. */
+	setSidebarView?(view: SidebarView): Promise<SidebarView>
 	/** Sidebar sections the person folded away; kept by main across restarts. */
 	sidebarCollapsed?(): Promise<SidebarSectionId[]>
 	setSidebarSectionCollapsed?(id: SidebarSectionId, collapsed: boolean): Promise<SidebarSectionId[]>
@@ -2174,6 +2211,28 @@ export interface DesktopApi {
 	/** The shells a plain terminal tab can open on this machine, for the setting. */
 	/** What the system says about the rows it applies (start at sign-in, tray, metered connection). */
 	osState?(): Promise<import('./os-state.js').OsState>
+	/** Export your data: what a date range would hold. Reads names and sizes only. */
+	exportPreview?(
+		range: import('./export-protocol.js').ExportRange,
+	): Promise<import('./export-protocol.js').ExportPreview>
+	/**
+	 * Asks where to save in a native dialog, then writes the zip. Nothing is written before a place
+	 * is chosen; a cancel leaves nothing behind. Progress arrives through `onExportProgress`.
+	 */
+	exportRun?(
+		range: import('./export-protocol.js').ExportRange,
+	): Promise<import('./export-protocol.js').ExportOutcome>
+	/** Stops the export under way; it answers `cancelled` and leaves no file. */
+	exportCancel?(): Promise<void>
+	/** Shows a file this app just wrote in the file manager. Any other path is refused. */
+	exportShow?(path: string): Promise<void>
+	onExportProgress?(
+		listener: (progress: import('./export-protocol.js').ExportProgress) => void,
+	): () => void
+	/** Opens one tool server's log in the system's default app. The window names the server, never a path. */
+	revealToolServerLog?(name: string): Promise<void>
+	/** Shows the settings file that holds the tool servers in the file manager, creating it first when it is missing. */
+	revealToolServerConfig?(): Promise<void>
 	/** How much space Namzu uses on this computer, by part. */
 	storageUsage?(): Promise<import('./storage-protocol.js').StorageReport>
 	/** Empties one part that is safe to clear (logs, caches) and answers the new sizes. */
@@ -2210,6 +2269,8 @@ export interface DesktopApi {
 	startNewTrustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out once. */
 	takePendingEntries?(): Promise<{ quickEntries: string[]; voice: boolean }>
+	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
+	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>
 	/** Start a terminal in a project and open it as a tab in the given pane. */
 	openTerminal?(request: TerminalOpenRequest): Promise<TerminalOpenResult>

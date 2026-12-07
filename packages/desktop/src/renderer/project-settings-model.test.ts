@@ -60,11 +60,12 @@ it('turns the assist box off for a paused or archived project, an empty text or 
 	expect(memoryAssistState({ ...base, text: '  ' }).canSend).toBe(false)
 	expect(memoryAssistState({ ...base, busy: true }).canSend).toBe(false)
 })
-it('registers the five sections in order and falls back to General for an unknown id', () => {
+it('registers the six sections in order and falls back to General for an unknown id', () => {
 	expect(PROJECT_SETTINGS_SECTIONS.map((item) => item.id)).toEqual([
 		'general',
 		'memory',
 		'environment',
+		'schedules',
 		'usage',
 		'advanced',
 	])

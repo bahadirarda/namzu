@@ -88,3 +88,23 @@ describe('what the page may send back', () => {
 		).toHaveLength(300)
 	})
 })
+
+describe('the print message from the viewer page', () => {
+	const page = { bytes: new ArrayBuffer(8), width: 612, height: 792 }
+	it('passes pages with a size', () => {
+		expect(readFromViewer({ type: 'print', pages: [page] })).toEqual({
+			type: 'print',
+			pages: [page],
+		})
+	})
+	it('drops a message that is not a list of sized pictures', () => {
+		expect(readFromViewer({ type: 'print', pages: 'x' })).toBeUndefined()
+		expect(
+			readFromViewer({ type: 'print', pages: [{ bytes: 'x', width: 1, height: 1 }] }),
+		).toBeUndefined()
+		expect(readFromViewer({ type: 'print', pages: [{ ...page, width: -1 }] })).toBeUndefined()
+		expect(
+			readFromViewer({ type: 'print', pages: Array.from({ length: 401 }, () => page) }),
+		).toBeUndefined()
+	})
+})

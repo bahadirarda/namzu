@@ -21,6 +21,7 @@ import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
+import { OFFLINE_LINE, holdsSend, releaseHeld } from '../shared/offline-hold.js'
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
@@ -359,12 +360,14 @@ import { retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
+import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
 import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
 import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-model.js'
 import { SettingsDialog } from './settings-page.js'
+import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
 import {
@@ -432,6 +435,7 @@ import { useEngineUpdates } from './use-engine-updates.js'
 import { useLocalListening } from './use-local-listening.js'
 import { useLocalSpeech } from './use-local-speech.js'
 import { useMcpServers } from './use-mcp-servers.js'
+import { useOnline } from './use-online.js'
 import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
@@ -1063,6 +1067,7 @@ export function App({
 			document.activeElement instanceof HTMLElement ? document.activeElement : null
 		setCommandOpen(true)
 	}, [])
+	const [shortcutsOpen, setShortcutsOpen] = useState(false)
 	const refreshCommands = useCallback(() => {
 		if (!api) return
 		const generation = ++commandRead.current
@@ -1145,6 +1150,8 @@ export function App({
 	const setAppearance = onAppearanceChange
 	/** The task the Scheduled page opens as soon as its list has it (the created card's link). */
 	const [scheduledFocus, setScheduledFocus] = useState<string>()
+	// The project whose tasks the Scheduled page opens on, when a project's Schedules asked for it.
+	const [scheduledProject, setScheduledProject] = useState<string>()
 	const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
 	const [settingsFocus, setSettingsFocus] = useState<string>()
 	// Counts every ask to open Settings, so a repeated ask for the same row still reaches the dialog.
@@ -1314,6 +1321,7 @@ export function App({
 	const input = useRef<HTMLTextAreaElement>(null)
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
+	const toldRunNotices = useRef(new Set<string>())
 	const transcript = useRef<HTMLDivElement>(null)
 	const follow = useRef(true)
 	// Where the reader stopped is kept with the rest of the conversation's view, so a restart
@@ -1455,6 +1463,8 @@ export function App({
 		setSectionCollapsed,
 		filter,
 		setRecentsFilter,
+		view: sidebarView,
+		setRecentsView,
 	} = useSidebarSections(api)
 	const { ids: unreadConversations, set: setConversationUnread } = useConversationUnread(api)
 	const [unreadPals, setUnreadPals] = useState<ReadonlySet<string>>(() => new Set())
@@ -3057,6 +3067,36 @@ export function App({
 			setError('Open Namzu using the desktop application.')
 			return
 		}
+		// A notice sent while this window was still opening is waiting in main; one live and one
+		// waiting for the same run are told once.
+		const showRunNotice = (event: Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>) => {
+			if (toldRunNotices.current.has(event.key)) return
+			toldRunNotices.current.add(event.key)
+			const shown = scheduledRunNoticeFor(event, {
+				focused: context.current.focused,
+				activeSession: activeSession.current,
+			})
+			if (!shown) return
+			const target = event.sessionId
+			notify(shown.message, {
+				tone: shown.tone,
+				timeoutMs: shown.timeoutMs,
+				action: {
+					label: 'Open',
+					// A run with no conversation, or several at once, opens the Scheduled page.
+					onClick: () =>
+						target
+							? setNoticeConversation(target)
+							: window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: {} })),
+				},
+			})
+		}
+		void api.takeScheduledRunNotices?.().then(
+			(waiting) => {
+				for (const event of waiting ?? []) showRunNotice(event)
+			},
+			() => undefined,
+		)
 		return api.onEvent((event: DesktopEvent) => {
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
 			if (event.kind === 'pending-entry') {
@@ -3141,6 +3181,14 @@ export function App({
 			if (event.kind === 'show-conversation') {
 				// Acted on by the effect below, which waits for the list and the window when it must.
 				setNoticeConversation(event.sessionId)
+				return
+			}
+			if (event.kind === 'scheduled-run-notice') {
+				showRunNotice(event)
+				return
+			}
+			if (event.kind === 'open-shortcuts') {
+				if (context.current.focused && !context.current.frozen) setShortcutsOpen(true)
 				return
 			}
 			if (event.kind === 'open-settings') {
@@ -6645,8 +6693,12 @@ export function App({
 		window.addEventListener(NEW_PLUGIN_EVENT, startPlugin)
 		// The created-task card's link: the Scheduled page, on that task.
 		const openTask = (event: Event) => {
-			const name = (event as CustomEvent<{ name?: unknown }>).detail?.name
+			const detail = (event as CustomEvent<{ name?: unknown; projectId?: unknown }>).detail
+			const name = detail?.name
 			setScheduledFocus(typeof name === 'string' && name ? name : undefined)
+			setScheduledProject(
+				typeof detail?.projectId === 'string' && detail.projectId ? detail.projectId : undefined,
+			)
 			openScheduledRef.current()
 		}
 		window.addEventListener(OPEN_SKILLS_EVENT, openSkills)
@@ -7032,6 +7084,11 @@ export function App({
 		if (activeSession.current === from) putMessageBack(restored.text)
 		await attached.reload(from)
 	}
+	const online = useOnline()
+	const [heldSend, setHeldSend] = useState<string | undefined>()
+	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
+		async () => undefined,
+	)
 	const send = async (delivery: 'current' | 'queue' = 'current') => {
 		if (context.current.frozen) return
 		if (cliSurface) {
@@ -7062,6 +7119,16 @@ export function App({
 			attached.isBusy(draftOwner)
 		)
 			return
+		// No connection: the message stays in the box and goes out by itself when it is back.
+		if (
+			holdsSend({
+				online,
+				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
+			})
+		) {
+			setHeldSend(draftOwner)
+			return
+		}
 		const owner = draftOwner
 		const prompt = draft
 		const attachmentIds = attached.get(owner).map((file) => file.id)
@@ -7198,6 +7265,16 @@ export function App({
 		}
 	}
 
+	latestSend.current = send
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
+	useEffect(() => {
+		const step = releaseHeld({ online, held: heldSend, draftOwner })
+		if (step === 'send') {
+			setHeldSend(undefined)
+			void act(() => latestSend.current())
+		}
+	}, [online, heldSend, draftOwner])
+
 	// Quick Entry: a line typed into the global box starts a new conversation with that text, in the
 	// project the last conversation used, or on Home. The steps wait for each render in between.
 	const [quickEntry, setQuickEntry] = useState<{
@@ -7206,8 +7283,6 @@ export function App({
 	} | null>(null)
 	const quickQueue = useRef<string[]>([])
 	const voiceRequested = useRef(false)
-	const sendRef = useRef(send)
-	sendRef.current = send
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
 	const startNextQuickEntry = useCallback(() => {
@@ -7281,7 +7356,7 @@ export function App({
 			)
 				return
 			setQuickEntry(null)
-			void act(() => sendRef.current())
+			void act(() => latestSend.current())
 		}
 	}, [
 		quickEntry,
@@ -7570,12 +7645,18 @@ export function App({
 				commandPressed(id, event, macPlatform, commandShortcuts)
 			if (pressed('command-palette')) {
 				event.preventDefault()
+				setShortcutsOpen(false)
 				if (commandOpen) setCommandOpen(false)
 				else openCommands()
 				return
 			}
+			if (pressed('shortcuts-sheet') && !commandOpen && !creatingPal && !editingPal) {
+				event.preventDefault()
+				setShortcutsOpen((open) => !open)
+				return
+			}
 			// Modal dismissal must never become a cancellation of the underlying turn.
-			if (commandOpen || creatingPal || editingPal) return
+			if (commandOpen || creatingPal || editingPal || shortcutsOpen) return
 			const paneFocus = paneFocusChord(event, macPlatform)
 			if (
 				paneFocus &&
@@ -7667,6 +7748,7 @@ export function App({
 		openProject,
 		editQueued,
 		commandOpen,
+		shortcutsOpen,
 		creatingPal,
 		editingPal,
 		openCommands,
@@ -7997,6 +8079,14 @@ export function App({
 				settingsRoute('general'),
 			],
 			onAction: () => openSettings(),
+		},
+		{
+			id: 'shortcuts-sheet',
+			label: 'Keyboard shortcuts',
+			group: 'Actions',
+			shortcut: paletteKeys('shortcuts-sheet'),
+			keywords: ['keys', 'hotkeys', 'cheat sheet', 'keybindings'],
+			onAction: () => setShortcutsOpen(true),
 		},
 		{
 			id: 'create-project',
@@ -9255,6 +9345,13 @@ export function App({
 							onQueryChange={conversationSearch.onQueryChange}
 							textMatches={conversationSearch.matches}
 						/>
+						<ShortcutsSheet
+							open={shortcutsOpen}
+							onOpenChange={setShortcutsOpen}
+							overrides={commandShortcuts}
+							platform={sheetPlatform(navigator.platform)}
+							fallbackFocusRef={input}
+						/>
 						<WindowTitlebar
 							appearance={appearance}
 							onBack={() => void act(() => navigateHistory(-1))}
@@ -9315,6 +9412,8 @@ export function App({
 							collapsedSections={collapsedSections}
 							filter={filter}
 							onFilterChange={setRecentsFilter}
+							view={sidebarView}
+							onViewChange={setRecentsView}
 							onBatch={runSidebarBatch}
 							onSectionCollapsedChange={setSectionCollapsed}
 							initialExpandedProjects={initialExpanded}
@@ -9726,6 +9825,8 @@ export function App({
 							.map((item) => ({ path: item.path, name: item.name, projectId: item.id }))}
 						{...(project?.path ? { defaultFolder: project.path } : {})}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
+						{...(scheduledProject ? { projectId: scheduledProject } : {})}
+						onProjectHandled={() => setScheduledProject(undefined)}
 						onFocusHandled={() => setScheduledFocus(undefined)}
 						onCreateWithNamzu={(request) => {
 							pendingSeed.current = request ?? NEW_SCHEDULE_PROMPT
@@ -10286,6 +10387,7 @@ export function App({
 									<ArrowDown aria-hidden="true" />
 								</Button>
 							)}
+							{!online && <output className="composer-offline">{OFFLINE_LINE}</output>}
 							<Composer
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
@@ -10297,6 +10399,7 @@ export function App({
 								}
 								toolServers={plusServers}
 								variant={pal ? 'pal' : 'default'}
+								suggestion={pal ? undefined : conversation?.promptSuggestion}
 								surface={surfaceControl}
 								pluginsSupported={!pal}
 								toolsAvailable={palCanWork}

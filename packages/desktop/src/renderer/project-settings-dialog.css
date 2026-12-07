@@ -245,3 +245,71 @@
 		flex-basis: 100%;
 	}
 }
+
+/* Project settings, Schedules. */
+.project-schedules-list {
+	display: flex;
+	flex-direction: column;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.project-schedules-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	min-width: 0;
+	padding: 10px 0;
+	border-top: 1px solid var(--border);
+}
+.project-schedules-row:first-child {
+	border-top: 0;
+}
+.project-schedules-main {
+	display: flex;
+	flex: 1 1 auto;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.project-schedules-main:focus-visible {
+	outline: 2px solid transparent;
+	outline-offset: 2px;
+	box-shadow: var(--focus-ring);
+	border-radius: var(--radius-control);
+}
+.project-schedules-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: var(--weight-control);
+}
+.project-schedules-when {
+	flex-basis: 100%;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	overflow-wrap: anywhere;
+}
+.project-schedules-controls {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 8px;
+}
+.project-schedules-error {
+	margin: 0;
+	color: var(--error);
+}
+.project-schedules-foot {
+	margin: 8px 0 0;
+}

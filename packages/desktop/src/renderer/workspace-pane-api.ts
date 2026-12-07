@@ -82,6 +82,7 @@ export function createWorkspacePaneApi(
 		projectFileIndex,
 		readProjectFile,
 		readProjectDocument,
+		printDocumentPages,
 		writeProjectFile,
 		readSessionOutput,
 		openSessionOutput,
@@ -558,6 +559,9 @@ export function createWorkspacePaneApi(
 			? {
 					readProjectDocument: (id, path) => invoke(() => readProjectDocument(id, path), []),
 				}
+			: {}),
+		...(printDocumentPages
+			? { printDocumentPages: (name, pages) => invoke(() => printDocumentPages(name, pages), []) }
 			: {}),
 		...(writeProjectFile
 			? {

@@ -35,4 +35,27 @@ describe('showStartupNotice', () => {
 		})
 		expect(() => shown[0]?.onClose?.()).not.toThrow()
 	})
+
+	it('offers the crash folder with the crash sentence and acknowledges it on close', () => {
+		const acknowledgeNotice = vi.fn(async () => undefined)
+		const openDataFolder = vi.fn(async () => undefined)
+		const shown: { text: string; options: NotifyOptions }[] = []
+		showStartupNotice(
+			{
+				boot: { crashNotice: { id: 'c1', text: 'Closed unexpectedly.' } },
+				acknowledgeNotice,
+				openDataFolder,
+			},
+			(text, options) => {
+				shown.push({ text, options })
+				return 'n'
+			},
+		)
+		expect(shown).toHaveLength(1)
+		expect(shown[0]?.options.action?.label).toBe('Open crash folder')
+		shown[0]?.options.action?.onClick()
+		expect(openDataFolder).toHaveBeenCalledWith('crashes')
+		shown[0]?.options.onClose?.()
+		expect(acknowledgeNotice).toHaveBeenCalledWith('c1')
+	})
 })

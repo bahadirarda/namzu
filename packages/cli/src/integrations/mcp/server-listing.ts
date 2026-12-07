@@ -33,6 +33,8 @@ export interface McpServerRow {
 	readonly detail?: string
 	/** Only on `waiting`: what an approval is bound to. It comes back with the approval. */
 	readonly fingerprint?: string
+	/** The names of the variables (a program) or headers (an address) it is given. Never their values. */
+	readonly variables?: readonly string[]
 	/** Only on a plugin's `waiting` server: the environment variables its headers will send. */
 	readonly sends?: readonly string[]
 }
@@ -54,6 +56,13 @@ export interface LiveMcpStatus {
 
 const ONE_LINE = /[\r\n\t]+/g
 const clip = (value: string, max: number) => value.replace(ONE_LINE, ' ').trim().slice(0, max)
+
+/** The names, never the values, of the variables or headers a server is configured with. */
+function variableNamesOf(name: string, spec: unknown): readonly string[] {
+	const summary = summarizeUserMcpServer({ name, spec })
+	const names = summary.transport === 'http' ? summary.headerNames : summary.envNames
+	return [...new Set(names ?? [])].slice(0, 20).map((entry) => clip(entry, 64))
+}
 
 function detailOf(name: string, spec: unknown): string | undefined {
 	const summary = summarizeUserMcpServer({ name, spec })
@@ -120,6 +129,7 @@ export function listMcpServers(options: {
 					: 'this-project'
 	for (const [name, spec] of Object.entries(effective)) {
 		const detail = detailOf(name, spec)
+		const variables = variableNamesOf(name, spec)
 		const failure = failures.get(name)
 		const row: McpServerRow = {
 			name,
@@ -127,6 +137,7 @@ export function listMcpServers(options: {
 			state: failure !== undefined ? 'failed' : connected.has(name) ? 'connected' : 'idle',
 			...(failure !== undefined ? { reason: clip(failure, 300) } : {}),
 			...(detail ? { detail } : {}),
+			...(variables.length > 0 ? { variables } : {}),
 		}
 		rows.push(options.decorate?.(row, spec as McpServerSpec) ?? row)
 	}

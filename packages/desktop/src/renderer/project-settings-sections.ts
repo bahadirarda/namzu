@@ -3,9 +3,16 @@ import { ProjectSettingsAdvanced } from './project-settings-advanced.js'
 import { ProjectSettingsEnvironment } from './project-settings-environment.js'
 import { ProjectSettingsGeneral } from './project-settings-general.js'
 import { ProjectSettingsMemory } from './project-settings-memory.js'
+import { ProjectSettingsSchedules } from './project-settings-schedules.js'
 import { ProjectSettingsUsage } from './project-settings-usage.js'
 
-export type ProjectSettingsSectionId = 'general' | 'memory' | 'environment' | 'usage' | 'advanced'
+export type ProjectSettingsSectionId =
+	| 'general'
+	| 'memory'
+	| 'environment'
+	| 'schedules'
+	| 'usage'
+	| 'advanced'
 
 export interface ProjectSectionProps {
 	projectId: string
@@ -25,8 +32,9 @@ export const PROJECT_SETTINGS_SECTIONS: readonly ProjectSettingsSection[] = [
 	{ id: 'general', label: 'General', order: 0, Component: ProjectSettingsGeneral },
 	{ id: 'memory', label: 'Memory', order: 1, Component: ProjectSettingsMemory },
 	{ id: 'environment', label: 'Environment', order: 2, Component: ProjectSettingsEnvironment },
-	{ id: 'usage', label: 'Usage', order: 3, Component: ProjectSettingsUsage },
-	{ id: 'advanced', label: 'Advanced', order: 4, Component: ProjectSettingsAdvanced },
+	{ id: 'schedules', label: 'Schedules', order: 3, Component: ProjectSettingsSchedules },
+	{ id: 'usage', label: 'Usage', order: 4, Component: ProjectSettingsUsage },
+	{ id: 'advanced', label: 'Advanced', order: 5, Component: ProjectSettingsAdvanced },
 ]
 
 /** An unknown id (an older link, a typo) opens the first section. */

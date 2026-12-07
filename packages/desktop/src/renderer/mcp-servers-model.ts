@@ -45,6 +45,8 @@ export function mcpRowActions(
 ) {
 	const failed = server.state === 'failed'
 	return {
+		/** Every server has a log to open: what it printed and why it could not start. */
+		logs: true,
 		signIn: failed && server.needsAuthorization === true,
 		test: failed,
 		retry: failed,
@@ -64,6 +66,8 @@ export interface McpServerRowView {
 	detail?: string
 	/** Why it failed, in the engine's own words. */
 	reason?: string
+	/** The names of the variables or headers it is given, as one line. Never their values. */
+	variables?: string
 }
 
 export function mcpServerRowView(server: McpServerView): McpServerRowView {
@@ -81,8 +85,26 @@ export function mcpServerRowView(server: McpServerView): McpServerRowView {
 		...((server.state === 'failed' || server.state === 'needs-setup') && server.reason
 			? { reason: server.reason }
 			: {}),
+		...(server.variables && server.variables.length > 0
+			? { variables: variablesLine(server.variables) }
+			: {}),
 	}
 }
+
+/** The variable or header names a server is given, for one line under it: names only. */
+export function variablesLine(names: readonly string[]): string {
+	const shown = names.slice(0, 6)
+	const more = names.length - shown.length
+	return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+}
+
+/** The words of the log and settings-file buttons. */
+export const VIEW_LOGS = 'View logs'
+export const EDIT_CONFIG = 'Edit config'
+export const NO_TOOL_SERVERS = 'No servers added'
+/** Said when a log or the settings file could not be opened and the engine gave no reason. */
+export const LOG_NOT_OPENED = 'The log could not be opened. Try again.'
+export const CONFIG_NOT_OPENED = 'The settings file could not be shown. Try again.'
 
 /** The servers waiting on a yes, each with what the approval is bound to. */
 export function waitingServers(view: McpServersView | undefined) {

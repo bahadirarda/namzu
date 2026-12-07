@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { BrowserPaneState } from './shared/browser-pane.js'
 import type { EngineDeliveryView } from './shared/engine-delivery-protocol.js'
 import type { EngineUpdateNotice, EngineUpdatesState } from './shared/engine-update-protocol.js'
+import type { ExportProgress } from './shared/export-protocol.js'
 import type { LocalListeningEvent } from './shared/local-listening-protocol.js'
 import type { LocalSpeechEvent } from './shared/local-speech-protocol.js'
 import type { PalComputerSetupState } from './shared/pal-computer-setup.js'
@@ -232,6 +233,7 @@ const api: DesktopApi = {
 	projects: () => invoke('projects'),
 	pals: () => invoke('pals'),
 	setSidebarFilter: (filter) => invoke('setSidebarFilter', filter),
+	setSidebarView: (view) => invoke('setSidebarView', view),
 	sidebarCollapsed: () => invoke('sidebarCollapsed'),
 	setSidebarSectionCollapsed: (id, collapsed) =>
 		invoke('setSidebarSectionCollapsed', id, collapsed),
@@ -362,6 +364,7 @@ const api: DesktopApi = {
 	writeProjectFile: (id, path, contents, revision) =>
 		invoke('writeProjectFile', id, path, contents, revision),
 	readProjectDocument: (id, path) => invoke('readProjectDocument', id, path),
+	printDocumentPages: (name, pages) => invoke('printDocumentPages', name, pages),
 	readSessionOutput: (id, path) => invoke('readSessionOutput', id, path),
 	browserPane: (id, request) => invoke('browserPane', id, request),
 	keepAwake: (id, on) => invoke('keepAwake', id, on),
@@ -374,6 +377,7 @@ const api: DesktopApi = {
 	describeSessionOutputs: (id, paths) => invoke('describeSessionOutputs', id, paths),
 	madeSessionFiles: (id) => invoke('madeSessionFiles', id),
 	saveSessionOutput: (id, path) => invoke('saveSessionOutput', id, path),
+	saveImageCopy: (name, dataUrl) => invoke('saveImageCopy', name, dataUrl),
 	resolveProjectLinks: (id, refs) => invoke('resolveProjectLinks', id, refs),
 	openProjectPath: (id, path, target, line) => invoke('openProjectPath', id, path, target, line),
 	projectEditors: () => invoke('projectEditors'),
@@ -450,6 +454,17 @@ const api: DesktopApi = {
 	terminals: () => invoke('terminals'),
 	terminalAvailability: (projectId) => invoke('terminalAvailability', projectId),
 	osState: () => invoke('osState'),
+	exportPreview: (range) => invoke('exportPreview', range),
+	exportRun: (range) => invoke('exportRun', range),
+	exportCancel: () => invoke('exportCancel'),
+	exportShow: (path) => invoke('exportShow', path),
+	onExportProgress: (listener) => {
+		const handler = (_event: unknown, progress: ExportProgress) => listener(progress)
+		ipcRenderer.on('namzu:export-progress', handler)
+		return () => ipcRenderer.removeListener('namzu:export-progress', handler)
+	},
+	revealToolServerLog: (name) => invoke('revealToolServerLog', name),
+	revealToolServerConfig: () => invoke('revealToolServerConfig'),
 	storageUsage: () => invoke('storageUsage'),
 	projectUsage: (id) => invoke('projectUsage', id),
 	projectAccess: (id) => invoke('projectAccess', id),
@@ -464,6 +479,7 @@ const api: DesktopApi = {
 	removeTrustedFolder: (path) => invoke('removeTrustedFolder', path),
 	startNewTrustedFolders: () => invoke('startNewTrustedFolders'),
 	takePendingEntries: () => invoke('takePendingEntries'),
+	takeScheduledRunNotices: () => invoke('takeScheduledRunNotices'),
 	terminalShells: () => invoke('terminalShells'),
 	openTerminal: (request) => invoke('openTerminal', request),
 	attachTerminal: (tabId, viewerId, options) => invoke('attachTerminal', tabId, viewerId, options),

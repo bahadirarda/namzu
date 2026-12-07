@@ -205,6 +205,7 @@ const OPERATIONS = new Set([
 	'pals',
 	'sidebarCollapsed',
 	'setSidebarFilter',
+	'setSidebarView',
 	'setSidebarSectionCollapsed',
 	'setSidebarSnapshot',
 	'setTranscriptSnapshot',

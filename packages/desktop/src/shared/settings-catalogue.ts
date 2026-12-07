@@ -502,6 +502,25 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['space', 'disk', 'size', 'clear', 'cache', 'logs', 'free up', 'manage'],
 	},
 	{
+		id: 'export-data',
+		owner: 'view',
+		label: 'Export',
+		description: 'Save your Namzu chats and files from this computer as a zip file.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: [
+			'export',
+			'backup',
+			'save',
+			'download',
+			'zip',
+			'chats',
+			'conversations',
+			'data',
+			'copy',
+		],
+	},
+	{
 		id: 'trusted-folders',
 		owner: 'view',
 		label: 'Trusted folders',
@@ -1491,7 +1510,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Data folders',
 		description:
-			'Logs and the downloaded voice are safe to delete. The Namzu home folder holds your work, so keep it.',
+			'Logs, crash reports and the downloaded voice are safe to delete. The Namzu home folder holds your work, so keep it.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1500,6 +1519,8 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 			'finder',
 			'logs',
 			'diagnostics',
+			'crash',
+			'crash reports',
 			'storage',
 			'open',
 		],

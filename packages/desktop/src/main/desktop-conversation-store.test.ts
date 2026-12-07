@@ -598,6 +598,38 @@ it('remembers the Recents filter with folds and tolerates unknown filters', () =
 	expect(reopened?.conversations).toEqual(snapshot().conversations)
 })
 
+it('remembers the Group and sort choices and drops the ones it does not know', () => {
+	const dir = directory()
+	const store = new DesktopConversationStore(dir)
+	const chosen = {
+		groupBy: 'folder',
+		sortBy: 'name',
+		ascending: true,
+		showEmptyFolders: false,
+	} as const
+	store.write({ ...snapshot(), sidebarView: chosen })
+	expect(new DesktopConversationStore(dir).read()?.sidebarView).toEqual(chosen)
+	const file = join(dir, 'desktop-conversations.json')
+	const saved = JSON.parse(readFileSync(file, 'utf8'))
+	writeFileSync(file, JSON.stringify({ ...saved, sidebarView: { ...chosen, sortBy: 'bogus' } }))
+	expect(new DesktopConversationStore(dir).read()?.sidebarView).toEqual({
+		...chosen,
+		sortBy: 'updated',
+	})
+	// Defaults are not written at all.
+	store.write({
+		...snapshot(),
+		sidebarView: {
+			...chosen,
+			groupBy: 'date',
+			sortBy: 'updated',
+			ascending: false,
+			showEmptyFolders: true,
+		},
+	})
+	expect(JSON.parse(readFileSync(file, 'utf8')).sidebarView).toBeUndefined()
+})
+
 it('persists local titles and skips malformed titles without losing the rest of the snapshot', () => {
 	const root = directory()
 	const store = new DesktopConversationStore(root)
@@ -617,4 +649,24 @@ it('persists local titles and skips malformed titles without losing the rest of 
 	expect(store.read()).toEqual({ ...active, conversationTitles })
 	writeFileSync(path, JSON.stringify({ ...metadata, conversationTitles: ['future format'] }))
 	expect(store.read()).toEqual(active)
+})
+
+describe('a suggested next message', () => {
+	it('is saved with the conversation and read back', () => {
+		const saved = snapshot()
+		const first = saved.conversations[0]
+		if (!first) throw new Error('fixture has no conversation')
+		first.view.promptSuggestion = 'Run the tests too'
+		const read = parseDesktopConversationSnapshot(JSON.parse(JSON.stringify(saved)))
+		expect(read?.conversations[0]?.view.promptSuggestion).toBe('Run the tests too')
+	})
+
+	it('is never kept when it is not text', () => {
+		const saved = JSON.parse(JSON.stringify(snapshot()))
+		saved.conversations[0].view.promptSuggestion = 7
+		const read = parseDesktopConversationSnapshot(saved)
+		expect(
+			read?.conversations.some((item) => item.view.promptSuggestion !== undefined) ?? false,
+		).toBe(false)
+	})
 })

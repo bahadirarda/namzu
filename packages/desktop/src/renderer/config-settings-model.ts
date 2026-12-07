@@ -201,6 +201,7 @@ export function restartBadge(
 ): { text: string; sentence: string } | undefined {
 	if (descriptor.appliesWhen !== 'next-start' && descriptor.appliesWhen !== 'next-launch')
 		return undefined
+	if (descriptor.path === 'promptSuggestions') return undefined
 	return { text: 'After restart', sentence: appliesLine(descriptor) }
 }
 
@@ -215,6 +216,8 @@ const APPLIES_TEXT: Record<NonNullable<ConfigSettingDescriptor['appliesWhen']>, 
 /** The sentence about when a change reaches the work; empty from an engine that does not say. */
 export function appliesLine(descriptor: ConfigSettingDescriptor): string {
 	if (!descriptor.appliesWhen) return ''
+	// The terminal app reads this once at start; the Desktop host reads it before each suggestion.
+	if (descriptor.path === 'promptSuggestions') return APPLIES_TEXT['next-turn']
 	// The terminal app's own rows say which program restarts, as the engine does in its list.
 	if (
 		descriptor.appliesWhen === 'next-start' &&

@@ -1178,6 +1178,18 @@ input.settings-config-number {
 .mcp-server-reason {
 	color: var(--foreground);
 }
+.mcp-server-logs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 2px;
+}
+.mcp-server-logs output {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
 .settings-badge[data-tone="connected"] {
 	color: var(--foreground);
 }

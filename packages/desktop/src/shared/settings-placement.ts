@@ -371,13 +371,18 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Voice', ids: ['voice-consent', 'voice', 'voice-input'] },
 		{
 			heading: 'System',
-			ids: ['hardware-acceleration', 'system-tray', 'virtualize-conversations', 'schedule-background'],
+			ids: [
+				'hardware-acceleration',
+				'system-tray',
+				'virtualize-conversations',
+				'schedule-background',
+			],
 		},
 		{
 			heading: 'Namzu engine',
 			ids: ['engine-delivery', 'keep-engine', 'always-use-bundled-node'],
 		},
-		{ heading: 'Storage', ids: ['storage'] },
+		{ heading: 'Storage', ids: ['storage', 'export-data'] },
 	],
 	about: [
 		{ heading: 'About Namzu', ids: ['about'] },

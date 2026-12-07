@@ -139,3 +139,28 @@ it('under the managed customisation lock lists no server of the person or the pr
 		recordCustomisationLock(undefined)
 	}
 })
+
+it('lists the names of a server’s variables and headers, never a value', async () => {
+	writeFileSync(
+		join(home, 'config.yaml'),
+		[
+			'mcpServers:',
+			'  notes:',
+			'    command: notes-server',
+			'    env:',
+			'      API_KEY: sk-live-do-not-show-0001',
+			'      REGION: eu',
+			'  web:',
+			'    url: https://tools.example.com/mcp',
+			'    headers:',
+			'      X-Team: do-not-show-team-0002',
+			'',
+		].join('\n'),
+	)
+	const listing = await listAllMcpServers({ cwd, live, plugins: { enabled: false } })
+	const notes = listing.servers.find((row) => row.name === 'notes')
+	const web = listing.servers.find((row) => row.name === 'web')
+	expect(notes?.variables).toEqual(['API_KEY', 'REGION'])
+	expect(web?.variables).toEqual(['X-Team'])
+	expect(JSON.stringify(listing)).not.toMatch(/do-not-show|sk-live/)
+})

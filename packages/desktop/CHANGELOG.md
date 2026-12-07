@@ -1,5 +1,31 @@
 # @namzu/desktop
 
+## 0.8.72
+
+### Patch Changes
+
+- 8058700: The installer now carries the zip library that Export everything needs. The 0.8.71 installer failed its pack check for want of it and was never published.
+
+## 0.8.71
+
+### Patch Changes
+
+- 5a00f74: Tool servers now have View logs and Edit config in Settings, and Settings > Desktop app has an Export row that saves your chats and plans as a zip file after you choose where.
+- 138dfde: Project settings has a Schedules section with the scheduled tasks that work in the project's folder, and a New scheduled task that starts in that folder. The Scheduled page has a project choice (All projects, each project, No project).
+- 9515fef: After Namzu replies, the empty message box shows a short suggested next message in dimmed text. Press the right arrow (the left arrow in right-to-left text) to use it, or Tab when no reply is running; typing, Escape or sending drops it. It is on by default and can be turned off in Settings under Your Namzu, Prompt suggestions. It adds one small request to your usage per reply and sends only your last message and the reply.
+- 697606c: The Recents heading has a Group and sort menu: group by date, folder or not at all, sort by last updated, date created or name, ascending or descending, show or hide empty folders, and reset to defaults. The defaults are today's look and the choice is kept across restarts.
+
+## 0.8.70
+
+### Patch Changes
+
+- a701de3: If Namzu closes unexpectedly, the next start tells you once and offers Open crash folder. The crash report stays on your computer in the Namzu data folder (old ones are cleared after 30 days or 100 MB), nothing is sent anywhere, and Settings ▸ About lists the folder as Crash reports.
+- 1a06d21: A PDF in the document viewer now shows "Page N of M" with a page number you can type, moves one page with PageUp and PageDown (keeping your zoom), and has a Print button that opens the system print dialog.
+- 4c69ac2: Pictures in a reply now show in line and open large when you press them. The viewer can zoom (buttons, the + and - keys, the mouse wheel, Fit and 1:1), rotate, save a copy and copy the image. Pictures from the web still show only their description.
+- 9c0de27: Namzu now tells you when a scheduled task finishes, stops with an error, skips a step that needs your approval or is held back by a safety setting. You get one notice in the app and one system notification per run, each with an Open button that shows that run. Nothing appears while you are looking at that conversation, and Settings > Notifications decides which kinds you see.
+- 50e7721: Ctrl+/ (Cmd+/ on a Mac), the Help menu and the command palette now open one Keyboard shortcuts sheet. It lists every shortcut by group (General, Conversation, Composer, Navigation, Panels), can be searched by name or by key, writes keys the way your system does, and shows the shortcuts you changed in Settings.
+- b2ea794: A waking laptop no longer shows errors: waking or unlocking rechecks the engine connections and sign-ins quietly. With no network, a quiet line above the message box says "You are offline. Namzu will continue when the connection is back.", and a message you send is held and goes out when the connection returns.
+
 ## 0.8.69
 
 ### Patch Changes

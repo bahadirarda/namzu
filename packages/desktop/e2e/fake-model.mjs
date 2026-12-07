@@ -13,7 +13,7 @@ import { failureHeaders } from "./fake-failure.mjs";
 
 export async function startFakeModel(rules = [], options = {}) {
 	const requests = [];
-	/** The small side requests the host made: `{ kind: "history" | "title" | "commit", request }`. */
+	/** The small side requests the host made: `{ kind: "history" | "title" | "commit" | "suggestion", request }`. */
 	const sideRequests = [];
 	/** The kernel's once-only check before a turn that changed files ends: the requests that carried it. */
 	const auditRequests = [];
@@ -60,7 +60,7 @@ export async function startFakeModel(rules = [], options = {}) {
 			const side = sideKind(parsed.messages ?? []);
 			// The history lookup is answered apart only for a flow that asks (`answerHistory`): older flows
 			// count and index the requests they saw, and keep seeing it as before.
-			if (side && (side === "title" || side === "commit" || options.answerHistory)) {
+			if (side && (side === "title" || side === "commit" || side === "suggestion" || options.answerHistory)) {
 				sideRequests.push({ kind: side, request: parsed });
 				const answer = sideAnswer(side, options);
 				if (answer.status) {
@@ -171,10 +171,15 @@ function sideKind(messages) {
 	if (all.includes("Resolve a conversation-history search query")) return "history";
 	if (all.includes("You name a conversation so a person can pick it out")) return "title";
 	if (all.includes("You write a Git commit message")) return "commit";
+	// The next-message suggestion after a reply: never the answer of a rule written for the person's prompt.
+	if (all.includes("Predict the one short message the person would most likely type next")) return "suggestion";
 	return undefined;
 }
 
 function sideAnswer(kind, options) {
+	// A flow that does not script a suggestion gets a refusal, so no suggestion is shown.
+	if (kind === "suggestion")
+		return options.promptSuggestion === undefined ? { status: 400, message: "No suggestion is scripted." } : { text: options.promptSuggestion };
 	// A flow that does not script a commit message gets a refusal, so the plain message is the one shown.
 	if (kind === "commit")
 		return options.commitMessage === undefined ? { status: 400, message: "No commit message is scripted." } : { text: options.commitMessage };
