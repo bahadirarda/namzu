@@ -251,6 +251,8 @@ export class UpdateController {
 	private schedule?: UpdateSchedule
 	/** A scheduled check runs without showing "checking" in the screens. */
 	private quiet = false
+	/** One look at the feed at a time: a Settings check during a quiet scheduled one is skipped. */
+	private looking = false
 	private idleTimer?: ReturnType<typeof setTimeout>
 	private installing = false
 	private started = false
@@ -440,12 +442,16 @@ export class UpdateController {
 		const status = this.current.status
 		if (status !== 'idle' && status !== 'error')
 			return { outcome: 'skipped', detail: `nothing to check while ${status}` }
+		if (this.looking) return { outcome: 'skipped', detail: 'a check is already running' }
+		this.looking = true
 		let thrown: unknown
 		try {
 			await this.options.updater().checkForUpdates()
 		} catch (error) {
 			thrown = error
 			this.failed(error)
+		} finally {
+			this.looking = false
 		}
 		const after = (this.current as UpdateState).status
 		if (after === 'error')

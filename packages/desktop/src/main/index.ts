@@ -4823,7 +4823,7 @@ void app
 		app.on('browser-window-focus', () => nudgeUpdateChecks('focus'))
 		powerMonitor.on('resume', () => nudgeUpdateChecks('resume'))
 		powerMonitor.on('unlock-screen', () => nudgeUpdateChecks('resume'))
-		watchNetwork({
+		const stopWatchingNetwork = watchNetwork({
 			isOnline: () => net.isOnline(),
 			every: (ms, run) => {
 				const timer = setInterval(run, ms)
@@ -4832,6 +4832,7 @@ void app
 			},
 			onReturn: () => nudgeUpdateChecks('online'),
 		})
+		app.once('will-quit', stopWatchingNetwork)
 		whenFirstScreenDone(() => {
 			palComputerIdle.start()
 			engineUpdates.start()
