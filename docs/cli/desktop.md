@@ -1978,8 +1978,9 @@ When a saved tab's project failed to open, the app selects that project, so its 
 again** is shown rather than a banner over another project; the tab restore runs again only after a
 reconnect that returned `ready`.
 
-**An engine stops answering.** Choose **Restart engine** in the project’s actions menu or on the
-notice shown when an engine request times out. If a reply is still running or a permission request
+**An engine stops answering.** Choose **Restart engine** in the project’s actions menu. An engine that
+says nothing at all for a request's whole wait is restarted by itself, with no notice to press (see
+[a slow or stuck engine](#a-slow-or-stuck-engine)). If a reply is still running or a permission request
 is waiting for an answer, Namzu asks before stopping that work. **Keep working** cancels the
 restart. Only that project’s engine restarts, and its saved conversations remain available.
 
