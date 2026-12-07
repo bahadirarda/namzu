@@ -10,7 +10,7 @@ generated: { by: "claude-sonnet-5", at: "2026-12-07" }
 
 # Project Overview and threads
 
-A project can have an **Overview**: one long-lived conversation that coordinates the project. You hand it one thing or a list; it answers quick questions itself and starts a **thread** for each independent piece of work, runs them side by side, and tells you as each one finishes, fails or needs you. A thread is an ordinary conversation attached to the project. This page covers phase 1: the setting, the Overview, the thread tools and their refusals, the prompt, and the two places it shows (the Desktop row and the terminal's `/overview`). The Threads tab, the Context tab and the cards are later phases.
+A project can have an **Overview**: one long-lived conversation that coordinates the project. You hand it one thing or a list; it answers quick questions itself and starts a **thread** for each independent piece of work, runs them side by side, and tells you as each one finishes, fails or needs you. A thread is an ordinary conversation attached to the project. This page covers the setting, the Overview, the thread tools and their refusals, the prompt, and the places it shows: the Desktop row and panel (Threads and Context tabs) and the terminal's `/overview`.
 
 ## Turning it on
 
@@ -66,9 +66,20 @@ A thread runs on the [teammates](teams.md) machinery: its own conversation, mail
 - The team's file carries the project's id (`project`), and every thread the tools list carries it too.
 - A thread's result (what it said when its piece of work ended) is kept for `read_thread`; the Overview also hears it finish, like any background agent.
 
-## Left out in this phase
+## The Desktop panel
+
+With the setting on, an open Overview has a side panel in the session pane's place (it opens with the conversation, and closing it is remembered), with two tabs. With the setting off none of this shows.
+
+- **Header.** Beside the Overview's name a folder chip says what the project can reach: `2 folders`, the folder's name, or a dashed `No folder yet`. Clicking it opens the Context tab.
+- **Empty Overview.** A heading (`Welcome to <project>`), what the Overview does, three starters (a project with no folder offers Plan a task, Research a topic and What can you do?, one with a folder offers Explore this project, Review a change and Plan a task), and an empty Threads tab (`No threads yet. Ask for some work and it will show up here.`).
+- **Threads tab.** Cards grouped **Needs you**, **Working** and **Done**, each with a state dot, title, time since it started (it stops counting when it ends), the step it is on (the engine's own line about the work, never a bare status word), a state tag (`Working`, `Waiting for your answer`, `Paused`, `Waiting for the limit` or `Continues Wed 2:00 PM`, `Done`, `Failed`, `Stopped`), tags for its worktree and declared files, its model and effort and its tokens. Failed threads sit under Needs you. The foot says how many run (`1 running`), never a quota. Clicking a card opens that thread's transcript in the side panel, with a box to write to it and a way back; **Stop** ends a working thread; **Pause** and **Resume** show only for a thread whose row carries a `paused` state. The project's **Overview** row in the sidebar says `N running` while threads work.
+- **Context tab.** The **Instructions** card (`AGENTS.md`, first lines, opens Project settings, Memory), the **Memory** card (how many notes, read by every thread), and **Folders Namzu can use**: each folder with its path, **Default** or **Project folder**, **Allow** for one that needs approval again and **Remove** (with the same confirmation as the Environment page); **Give access to a folder** runs the same folder dialog and consent as the chip and the Environment page. A project with no folder shows the dashed **No folder yet** card instead of a list.
+
+The tab reads the Overview's live agents every two seconds through `namzu/agents/list` (the rows' `sessionId`, `status`, `activity`, `title`, `model`, `tokens`, `startedAt`, `completedAt`); `stop` uses `namzu/agents/stop`. A row the engine marks with `thread: true` is a thread and, once any row is marked, unmarked rows (other helpers) are left out; with no mark every row of an Overview is a thread. Every other field is optional and shown only when present, so the panel and the engine can land in either order: `needsYou` and `ask`, `paused`, `waitingForLimit` and `resumesAt` (ms since the epoch), `worktree`, `paths`, `effort`. The pause and resume calls (`setThreadPaused`) are declared in the app's interface and have no engine method yet.
+
+## Left out
 
 - Threads are not resumable after the program restarts, as teammates are not; the list of threads is that of the running conversation.
-- The Threads tab, the Context tab, cards for starting and finishing threads and the thread rows in the sidebar (phase 2).
+- Cards inside the Overview's transcript for starting and finishing threads, thread rows under the project in the sidebar, a thread as a conversation tab of its own (it opens in the side panel), the project's files list and drop zone in the Context tab, and search and filter in the Threads tab.
 - Declared paths with a worktree for each thread, waiting for a usage limit and continuing when it resets, pausing the coordinator with the project (phase 3).
 - A coordinator model and effort of its own, scheduling from the Overview, the first-turn suggestions (phase 4).

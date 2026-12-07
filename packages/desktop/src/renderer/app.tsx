@@ -1,5 +1,4 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { scriptFilePath } from './approval-card-model.js'
 import { ArrowDown, MessageSquare, Minus } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
@@ -36,6 +35,7 @@ import {
 	archiveProjectChatsCopy,
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
+import { overviewGreeting, overviewStarters } from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
 	ChatMessage,
@@ -69,8 +69,8 @@ import type { UpdateState } from '../shared/update-protocol.js'
 import {
 	BackgroundJobsContext,
 	BackgroundWorkContext,
-	OpenMemoryContext,
 	type DelegationActions,
+	OpenMemoryContext,
 } from './activity-actions.js'
 import {
 	ADD_PROJECT_LABEL,
@@ -78,6 +78,7 @@ import {
 	NEW_PROJECT_LABEL,
 	USE_EXISTING_FOLDER_LABEL,
 } from './add-project-menu.js'
+import { scriptFilePath } from './approval-card-model.js'
 import {
 	type ArchiveBatch,
 	addToArchiveBatch,
@@ -276,6 +277,8 @@ import {
 	outputOpensInBrowser,
 	outputToOpen,
 } from './outputs-model.js'
+import { OverviewHeaderChip } from './overview-header-chip.js'
+import { useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
 import { PalCommunicationDialog, type PalSettingsTab } from './pal-communication-dialog.js'
 import {
@@ -348,6 +351,8 @@ import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
+import { usePollThreadCounts } from './project-thread-counts.js'
+import { ProjectThreadsPanel } from './project-threads-panel.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
@@ -393,7 +398,6 @@ import {
 	settleLaunchSeed,
 	sidebarSeed,
 } from './startup-restore.js'
-import { useOverviewSetting } from './overview-setting.js'
 import { useStatusMarksSetting } from './status-marks.js'
 import { type StopRequests, clearStop, isStopping, requestStop } from './stop-request.js'
 import { SubagentChip } from './subagent-chip.js'
@@ -1384,6 +1388,28 @@ export function App({
 		}) === 'restore'
 	const openErrorStage = stage === 'error'
 	const conversation = conversations.find((item) => item.id === sessionId)
+	// The Overview of a project: with the setting on it gets the Threads and Context panel.
+	const overviewOn = useOverviewOn()
+	const overviewHere = overviewOn && conversation?.overview === true && Boolean(api.listAgents)
+	const [overviewTab, setOverviewTab] = useState<{ tab: 'threads' | 'context'; nonce: number }>({
+		tab: 'threads',
+		nonce: 0,
+	})
+	const overviews = useMemo(
+		() =>
+			conversations
+				.filter((item) => item.overview === true)
+				.map((item) => ({ projectId: item.projectId, id: item.id })),
+		[conversations],
+	)
+	usePollThreadCounts(api, overviews, overviewOn)
+	// An Overview opens with its panel showing, once for each conversation; closing it is remembered.
+	const panelShownFor = useRef(new Set<string>())
+	useEffect(() => {
+		if (!overviewHere || !sessionId || panelShownFor.current.has(sessionId)) return
+		panelShownFor.current.add(sessionId)
+		setSessionPanelOpen(true)
+	}, [overviewHere, sessionId, setSessionPanelOpen])
 	const speech = useLocalSpeech(api, sessionId || undefined)
 	const historyPending = historyDisplay?.sessionId === sessionId && !!historyDisplay.pending
 	const thread = historyPending ? emptyThread() : (threads[sessionId] ?? emptyThread())
@@ -2117,6 +2143,7 @@ export function App({
 	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
 	// layout once it has a message. An old conversation whose history is still loading keeps its layout.
 	const panesNeedSession = !(
+		overviewHere ||
 		historyPending ||
 		thread.messages.length > 0 ||
 		thread.running ||
@@ -9714,25 +9741,36 @@ export function App({
 							}
 							actions={
 								conversation && !activeTerminal ? (
-									<ConversationActionsMenu
-										input={conversationActionInput(conversation)}
-										mac={macPlatform}
-										busy={loading || harnessBusy || frozen}
-										label={`More options for ${barTitle}`}
-										align="start"
-										trigger={
-											<Button
-												type="button"
-												variant="ghost-muted"
-												size="icon-xs"
-												className="conversation-bar-chevron"
-												aria-label={`More options for ${barTitle}`}
-											>
-												<ChevronDownIcon className="size-4" aria-hidden="true" />
-											</Button>
-										}
-										onAction={(id, trigger) => runConversationAction(id, conversation, trigger)}
-									/>
+									<>
+										{overviewHere && project && (
+											<OverviewHeaderChip
+												project={project}
+												onOpen={() => {
+													setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
+													setSessionPanelOpen(true)
+												}}
+											/>
+										)}
+										<ConversationActionsMenu
+											input={conversationActionInput(conversation)}
+											mac={macPlatform}
+											busy={loading || harnessBusy || frozen}
+											label={`More options for ${barTitle}`}
+											align="start"
+											trigger={
+												<Button
+													type="button"
+													variant="ghost-muted"
+													size="icon-xs"
+													className="conversation-bar-chevron"
+													aria-label={`More options for ${barTitle}`}
+												>
+													<ChevronDownIcon className="size-4" aria-hidden="true" />
+												</Button>
+											}
+											onAction={(id, trigger) => runConversationAction(id, conversation, trigger)}
+										/>
+									</>
 								) : undefined
 							}
 						>
@@ -10360,101 +10398,102 @@ export function App({
 															: null
 													}
 												>
-												<BackgroundWorkContext.Provider value={openBackgroundWork}>
-													<BackgroundJobsContext.Provider value={backgroundJobs}>
-														<WorkflowActionsContext.Provider value={workflowActions}>
-															<PalStartContext.Provider value={palStartControls}>
-																<OutputCardsContext.Provider value={outputCardsValue}>
-																	<Transcript
-																		key={sessionId || 'blank'}
-																		thread={thread}
-																		delegation={delegationActions}
-																		sessionId={sessionId || undefined}
-																		pending={pendingMessages(thread)}
-																		pendingActions={pendingActions}
-																		pendingEditing={
-																			pendingEditing?.sessionId === sessionId
-																				? pendingEditing.id
-																				: null
-																		}
-																		onPendingEditingChange={onPendingEditingChange}
-																		animate={!historyPending && !restoringTabs}
-																		workDisclosures={
-																			workDisclosureView.sessionId === sessionId
-																				? workDisclosureView.choices
-																				: undefined
-																		}
-																		onWorkDisclosureChange={(key, open) =>
-																			onWorkDisclosureChange(sessionId, key, open)
-																		}
-																		onOpenTurnChanges={(path, turn) => {
-																			focusChangesFile(path, turn)
-																			openPane('changes')
-																		}}
-																		onOpenChangedFile={projectFiles ? openChangedFile : undefined}
-																		onOpenPalInbox={openPalInbox}
-																		onCopySummary={(text) =>
-																			void copyToClipboard(text, 'Summary copied.').catch(() =>
-																				notify('Copy is unavailable.', { tone: 'error' }),
-																			)
-																		}
-																		onOpenTasks={() => {
-																			openSessionPane()
-																		}}
-																		onUndoTurn={
-																			api.undoPreview && api.undoTurn
-																				? (turnId) => setUndoingTurn({ sessionId, turnId })
-																				: undefined
-																		}
-																		onRedoTurn={
-																			canRedo && api.undoPreview && api.undoTurn
-																				? (turnId) =>
-																						setUndoingTurn({ sessionId, turnId, redo: true })
-																				: undefined
-																		}
-																		undoKept={undoKept}
-																		projectRoot={project?.path}
-																		closedWhileRunning={conversation?.closedWhileRunning === true}
-																		onContinueStopped={
-																			conversation?.closedWhileRunning === true &&
-																			!thread.running &&
-																			!loading &&
-																			!restoringTabs &&
-																			!frozen &&
-																			project?.trusted &&
-																			project.status === 'ready' &&
-																			choice.provider &&
-																			providerReady
-																				? () => void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
-																				: undefined
-																		}
-																		stopShownBelow={stopShownBelow}
-																		renderPromptAction={renderPromptAction}
-																		renderUnsentAction={renderUnsentAction}
-																		renderMessageAction={(message, key) => (
-																			<MessageActions
-																				text={message.text}
-																				citations={message.citations}
-																				onRetry={
-																					retryable && retryable.reply === message
-																						? () => void act(() => retryReply(retryable.prompt))
-																						: undefined
-																				}
-																			>
-																				{renderReplyBranch?.(message)}
-																				<LocalSpeechReadAloud
-																					speech={speech}
-																					messageId={key}
+													<BackgroundWorkContext.Provider value={openBackgroundWork}>
+														<BackgroundJobsContext.Provider value={backgroundJobs}>
+															<WorkflowActionsContext.Provider value={workflowActions}>
+																<PalStartContext.Provider value={palStartControls}>
+																	<OutputCardsContext.Provider value={outputCardsValue}>
+																		<Transcript
+																			key={sessionId || 'blank'}
+																			thread={thread}
+																			delegation={delegationActions}
+																			sessionId={sessionId || undefined}
+																			pending={pendingMessages(thread)}
+																			pendingActions={pendingActions}
+																			pendingEditing={
+																				pendingEditing?.sessionId === sessionId
+																					? pendingEditing.id
+																					: null
+																			}
+																			onPendingEditingChange={onPendingEditingChange}
+																			animate={!historyPending && !restoringTabs}
+																			workDisclosures={
+																				workDisclosureView.sessionId === sessionId
+																					? workDisclosureView.choices
+																					: undefined
+																			}
+																			onWorkDisclosureChange={(key, open) =>
+																				onWorkDisclosureChange(sessionId, key, open)
+																			}
+																			onOpenTurnChanges={(path, turn) => {
+																				focusChangesFile(path, turn)
+																				openPane('changes')
+																			}}
+																			onOpenChangedFile={projectFiles ? openChangedFile : undefined}
+																			onOpenPalInbox={openPalInbox}
+																			onCopySummary={(text) =>
+																				void copyToClipboard(text, 'Summary copied.').catch(() =>
+																					notify('Copy is unavailable.', { tone: 'error' }),
+																				)
+																			}
+																			onOpenTasks={() => {
+																				openSessionPane()
+																			}}
+																			onUndoTurn={
+																				api.undoPreview && api.undoTurn
+																					? (turnId) => setUndoingTurn({ sessionId, turnId })
+																					: undefined
+																			}
+																			onRedoTurn={
+																				canRedo && api.undoPreview && api.undoTurn
+																					? (turnId) =>
+																							setUndoingTurn({ sessionId, turnId, redo: true })
+																					: undefined
+																			}
+																			undoKept={undoKept}
+																			projectRoot={project?.path}
+																			closedWhileRunning={conversation?.closedWhileRunning === true}
+																			onContinueStopped={
+																				conversation?.closedWhileRunning === true &&
+																				!thread.running &&
+																				!loading &&
+																				!restoringTabs &&
+																				!frozen &&
+																				project?.trusted &&
+																				project.status === 'ready' &&
+																				choice.provider &&
+																				providerReady
+																					? () =>
+																							void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
+																					: undefined
+																			}
+																			stopShownBelow={stopShownBelow}
+																			renderPromptAction={renderPromptAction}
+																			renderUnsentAction={renderUnsentAction}
+																			renderMessageAction={(message, key) => (
+																				<MessageActions
 																					text={message.text}
-																				/>
-																			</MessageActions>
-																		)}
-																	/>
-																</OutputCardsContext.Provider>
-															</PalStartContext.Provider>
-														</WorkflowActionsContext.Provider>
-													</BackgroundJobsContext.Provider>
-												</BackgroundWorkContext.Provider>
+																					citations={message.citations}
+																					onRetry={
+																						retryable && retryable.reply === message
+																							? () => void act(() => retryReply(retryable.prompt))
+																							: undefined
+																					}
+																				>
+																					{renderReplyBranch?.(message)}
+																					<LocalSpeechReadAloud
+																						speech={speech}
+																						messageId={key}
+																						text={message.text}
+																					/>
+																				</MessageActions>
+																			)}
+																		/>
+																	</OutputCardsContext.Provider>
+																</PalStartContext.Provider>
+															</WorkflowActionsContext.Provider>
+														</BackgroundJobsContext.Provider>
+													</BackgroundWorkContext.Provider>
 												</OpenMemoryContext.Provider>
 											</ProjectFilesContext.Provider>
 										</ProviderNameContext.Provider>
@@ -10605,11 +10644,27 @@ export function App({
 									return delivered
 								}}
 								projectName={project.name}
-								starters={homeStarters(project)}
-								emptyHeading={projectHomeHeading(project)}
-								emptyHeadingParts={projectHomeHeadingParts(project)}
+								starters={
+									overviewHere
+										? overviewStarters(project.folderless === true)
+										: homeStarters(project)
+								}
+								emptyHeading={
+									overviewHere ? `Welcome to ${project.name}` : projectHomeHeading(project)
+								}
+								emptyHeadingParts={
+									overviewHere
+										? { before: 'Welcome to ', name: project.name, after: '' }
+										: projectHomeHeadingParts(project)
+								}
 								homeAside={
-									!project.palId && !project.isChat ? (
+									overviewHere ? (
+										<div className="overview-greeting" data-overview-greeting>
+											{overviewGreeting().map((line) => (
+												<p key={line}>{line}</p>
+											))}
+										</div>
+									) : !project.palId && !project.isChat ? (
 										<ProjectFolderStrip
 											project={project}
 											onOpenSettings={() => openProjectSettings(project.id, 'environment')}
@@ -10891,6 +10946,16 @@ export function App({
 										const row = agentChoices.find((choice) => choice.child === child)
 										setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Subagent' })
 									}}
+								/>
+							) : overviewHere && project && sessionId ? (
+								<ProjectThreadsPanel
+									key={`${sessionId}:${overviewTab.nonce}`}
+									api={api}
+									project={project}
+									overviewId={sessionId}
+									initialTab={overviewTab.tab}
+									onClose={() => setSessionPanelOpen(false)}
+									onOpenThread={(child, label) => setAgentPane({ owner: sessionId, child, label })}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel

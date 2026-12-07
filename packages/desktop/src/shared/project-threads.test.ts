@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest'
+import {
+	elapsedWords,
+	limitWords,
+	runningThreads,
+	threadRows,
+	threadsIn,
+	tokenWords,
+} from './project-threads.js'
+import type { LiveAgentActivity } from './protocol.js'
+
+const row = (over: Partial<LiveAgentActivity>): LiveAgentActivity => ({
+	sessionId: 'a',
+	status: 'working',
+	running: true,
+	title: 'Speed up search',
+	...over,
+})
+
+describe('threadRows', () => {
+	it('maps the engine status to a state and a group', () => {
+		const rows = threadRows([
+			row({ sessionId: 'a' }),
+			row({ sessionId: 'b', status: 'completed', running: false }),
+			row({ sessionId: 'c', status: 'failed', running: false }),
+			row({ sessionId: 'd', status: 'cancelled', running: false }),
+			row({ sessionId: 'e', needsYou: true, ask: 'Both?' }),
+			row({ sessionId: 'f', waitingForLimit: true }),
+		])
+		expect(rows.map((r) => [r.id, r.status, r.group])).toEqual([
+			['a', 'working', 'working'],
+			['b', 'done', 'done'],
+			['c', 'failed', 'needs-you'],
+			['d', 'stopped', 'done'],
+			['e', 'needs-you', 'needs-you'],
+			['f', 'waiting-limit', 'working'],
+		])
+		expect(rows[4]?.step).toBe('Both?')
+	})
+	it('lists every row when none is marked, and only threads when some are', () => {
+		const plain = [row({ sessionId: 'a' }), row({ sessionId: 'b' })]
+		expect(threadRows(plain)).toHaveLength(2)
+		expect(
+			threadRows([
+				row({ sessionId: 'a', thread: true }),
+				row({ sessionId: 'b', thread: false }),
+			]).map((r) => r.id),
+		).toEqual(['a'])
+	})
+	it('shows a row once and skips one with no conversation yet', () => {
+		expect(
+			threadRows([row({}), row({}), row({ sessionId: undefined, toolUseId: 't' })]),
+		).toHaveLength(1)
+	})
+	it('offers pause only when the engine sent a pause state', () => {
+		expect(threadRows([row({})])[0]?.pausable).toBe(false)
+		expect(threadRows([row({ paused: false })])[0]?.pausable).toBe(true)
+		expect(threadRows([row({ paused: true })])[0]?.status).toBe('paused')
+	})
+	it('counts what runs, not what is paused or done', () => {
+		const rows = threadRows([
+			row({ sessionId: 'a' }),
+			row({ sessionId: 'b', paused: true }),
+			row({ sessionId: 'c', status: 'completed', running: false }),
+		])
+		expect(runningThreads(rows)).toBe(1)
+		expect(threadsIn(rows, 'done').map((r) => r.id)).toEqual(['c'])
+	})
+})
+
+describe('words', () => {
+	it('reads elapsed time and tokens', () => {
+		const r = threadRows([row({ startedAt: 1000 })])[0]
+		if (!r) throw new Error('row')
+		expect(elapsedWords(r, 1000 + 42_000)).toBe('42s')
+		expect(elapsedWords(r, 1000 + 6 * 60_000)).toBe('6 min')
+		expect(elapsedWords(r, 1000 + 65 * 60_000)).toBe('1 h 5 min')
+		expect(tokenWords(41_200)).toBe('41.2K tokens')
+		expect(tokenWords(undefined)).toBeUndefined()
+	})
+	it('says when a limited thread continues, or plainly that it waits', () => {
+		const waiting = threadRows([row({ waitingForLimit: true })])[0]
+		if (!waiting) throw new Error('row')
+		expect(limitWords(waiting)).toBe('Waiting for the limit')
+		expect(limitWords({ ...waiting, resumesAt: Date.UTC(2026, 11, 9, 14, 0) }, 'en-US')).toMatch(
+			/^Continues /,
+		)
+	})
+})
+
+describe('step', () => {
+	it('keeps a real line about the work and drops a bare status word', () => {
+		expect(threadRows([row({ activity: 'Adding an index' })])[0]?.step).toBe('Adding an index')
+		expect(threadRows([row({ activity: 'Completed' })])[0]?.step).toBeUndefined()
+	})
+})

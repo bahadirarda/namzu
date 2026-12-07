@@ -1,0 +1,211 @@
+// The Overview's Threads and Context tabs, in the real Electron app, the real CLI host and the scripted model.
+// An empty Overview greets and offers starters, with an empty Threads tab. Asked for three pieces of work it
+// starts three threads; the tab lists them by state with their step, time and actions; one opens in the
+// side panel, one is stopped; the project's row says how many run; the Context tab shows the project with
+// no folder, then with one given from the tab. Pictures at 1280 and 900, light and dark.
+// Pictures (opt in): THREADS_SHOTS=<folder>.
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-threads.test.mjs
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { createWorld, dispose, expect, launch, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
+
+const T = 90_000;
+const SHOTS = pictureDir(process.env.THREADS_SHOTS, resolve(repoRoot, "research/project-threads"));
+
+const settled = (w) =>
+	w.page.evaluate(async () => {
+		const ending = document
+			.getAnimations()
+			.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+		await Promise.all(ending.map((a) => a.finished.catch(() => undefined)));
+		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+	});
+const shot = async (w, name) => {
+	await settled(w);
+	await picture(w.page, { path: join(SHOTS, `${name}.png`) });
+};
+async function resize(w, width, height) {
+	await w.app.evaluate(
+		({ BrowserWindow }, size) => {
+			for (const win of BrowserWindow.getAllWindows()) win.setSize(size.width, size.height);
+		},
+		{ width, height },
+	);
+	await expect.poll(() => w.page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(width);
+}
+async function setAppearance(w, value) {
+	await w.page.evaluate((next) => {
+		localStorage.setItem("namzu.appearance", next);
+		window.dispatchEvent(new StorageEvent("storage", { key: "namzu.appearance", newValue: next }));
+	}, value);
+	await expect(w.page.locator("html")).toHaveClass(value === "dark" ? /dark/ : /^(?!.*dark)/);
+}
+const pick = (w, folder) =>
+	w.app.evaluate((_e, path) => {
+		globalThis.__e2eDialog.open = [path];
+	}, folder);
+
+async function createFolderless(w, name) {
+	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
+	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+	await w.page.getByLabel("Project name").fill(name);
+	await w.page.getByRole("button", { name: "Create project" }).click();
+	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
+}
+
+/** The teams the engine keeps while the Overview is open, as written to disk. */
+function teams(w) {
+	const root = join(w.home, "teams");
+	if (!existsSync(root)) return [];
+	return readdirSync(root)
+		.map((name) => join(root, name, "config.json"))
+		.filter((file) => existsSync(file))
+		.map((file) => JSON.parse(readFileSync(file, "utf8")));
+}
+
+const rules = [
+	{
+		match: /three threads for the garden/i,
+		steps: [
+			{ tool: "start_thread", args: { title: "Weed the beds", prompt: "Weeding thread brief: pull the weeds from the front beds." } },
+			{ tool: "start_thread", args: { title: "Water the herbs", prompt: "Watering thread brief: water the herbs on the sill." } },
+			{ tool: "start_thread", args: { title: "Compost the clippings", prompt: "Compost thread brief: turn the compost heap." } },
+			{ text: "Started three threads: weeding, watering and composting." },
+		],
+	},
+	{ match: /Weeding thread brief/, steps: [{ text: "The beds are weeded." }] },
+	{ match: /Watering thread brief/, steps: [{ text: "The herbs are watered." }] },
+	{ match: /Compost thread brief/, steps: [{ hold: "compost", text: "The heap is turned." }] },
+];
+
+const seedOn = (w) => {
+	mkdirSync(w.home, { recursive: true });
+	writeFileSync(join(w.home, "config.yaml"), "coordinator:\n  enabled: true\n");
+};
+
+const wide = (w) => w.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+test("the Overview greets, starts three threads, lists them, opens one, stops one, and shows the project's context", { timeout: 600_000 }, async () => {
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOn, env: { NAMZU_NETWORK: "off" } });
+	const field = join(w.root, "field");
+	mkdirSync(field, { recursive: true });
+	let failed = true;
+	try {
+		await launch(w);
+		await createFolderless(w, "Garden");
+		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
+		const group = w.page.locator("[data-project-group]").first();
+		await group.getByRole("button", { name: "Overview", exact: true }).click();
+		const panel = w.page.locator("[data-project-threads-panel]");
+		const composer = w.page.getByRole("textbox", { name: "Message Namzu" });
+		await expect(composer).toBeEnabled({ timeout: T });
+
+		// Mockup 1: a greeting, starters, a folder chip that says there is none, and an empty Threads tab.
+		await expect(w.page.locator("[data-overview-greeting]")).toContainText("Give me one thing or a whole list");
+		await expect(w.page.getByRole("heading", { name: "Welcome to Garden" })).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Research a topic" })).toBeVisible();
+		await expect(w.page.locator("[data-overview-folder-chip]")).toContainText("No folder yet");
+		await expect(panel.locator("[data-threads-empty]")).toContainText("No threads yet. Ask for some work and it will show up here.", { timeout: T });
+		await shot(w, "1-empty-overview");
+
+		// Three pieces of work, three threads. One "Allow for this conversation" covers all three.
+		await expect
+			.poll(
+				async () => {
+					await composer.fill("Please run three threads for the garden.");
+					return await w.page.getByRole("button", { name: "Send message" }).count();
+				},
+				{ timeout: T },
+			)
+			.toBeGreaterThan(0);
+		await w.page.getByRole("button", { name: "Send message" }).click();
+		await w.page.getByRole("button", { name: "Allow for this conversation" }).click({ timeout: T });
+		await expect(w.page.getByText("Started three threads: weeding, watering and composting.", { exact: true }).first()).toBeVisible({ timeout: T });
+
+		// The Threads tab lists them: the held one is working, the other two are done.
+		await expect(panel.locator("[data-thread-id]")).toHaveCount(3, { timeout: T });
+		const card = (title) => panel.locator("[data-thread-id]").filter({ hasText: title });
+		await expect(card("Compost the clippings")).toHaveAttribute("data-thread-status", "working", { timeout: T });
+		await expect(card("Weed the beds")).toHaveAttribute("data-thread-status", "done", { timeout: T });
+		await expect(card("Water the herbs")).toHaveAttribute("data-thread-status", "done", { timeout: T });
+		await expect(panel.locator('[data-thread-group="working"]')).toContainText("Working · 1");
+		await expect(panel.locator('[data-thread-group="done"]')).toContainText("Done · 2");
+		await expect(panel.locator("[data-threads-foot]")).toHaveText("1 running");
+		// The project's row says how many run.
+		await expect(group.getByRole("button", { name: "Overview", exact: true })).toContainText("1 running", { timeout: T });
+		await shot(w, "2-three-threads");
+
+		// A thread opens in the side panel with its own transcript; the Threads tab is one click back.
+		await card("Weed the beds").getByRole("button", { name: "Open thread Weed the beds" }).click();
+		await expect(w.page.getByText("Weeding thread brief", { exact: false }).first()).toBeVisible({ timeout: T });
+		await shot(w, "3-thread-open");
+		await w.page.getByRole("button", { name: /Back|Close/ }).first().click();
+		await expect(panel).toBeVisible({ timeout: T });
+
+		// Stopping the working one ends it: it moves to Done as Stopped and the count drops.
+		await card("Compost the clippings").getByRole("button", { name: "Stop Compost the clippings" }).click();
+		await expect(card("Compost the clippings")).toHaveAttribute("data-thread-status", "stopped", { timeout: T });
+		await expect(panel.locator("[data-threads-foot]")).toHaveText("0 running", { timeout: T });
+		await expect(group.getByRole("button", { name: "Overview", exact: true })).not.toContainText("running", { timeout: T });
+		w.model.release("compost");
+
+		// Context, mockup 3b: the project has no folder yet.
+		await panel.getByRole("tab", { name: "Context" }).click();
+		const context = panel.locator("[data-project-context]");
+		await expect(context.locator("[data-context-card='instructions']")).toBeVisible({ timeout: T });
+		await expect(context.locator("[data-context-card='memory']")).toContainText("notes", { timeout: T });
+		await expect(context.locator("[data-context-no-folder]")).toContainText("Give access to a folder when threads should change code");
+		await shot(w, "4-context-no-folder");
+
+		// Mockup 3: a folder given from the tab, with the same consent, shows in the list and in the header chip.
+		await pick(w, field);
+		await context.getByRole("button", { name: "Give access to a folder" }).click();
+		const consent = w.page.getByRole("dialog", { name: "Give this project access to a folder?" });
+		await expect(consent).toBeVisible({ timeout: T });
+		await consent.getByRole("button", { name: "Give access" }).click();
+		await expect(context.locator(".context-folders")).toContainText("field", { timeout: T });
+		await expect(w.page.locator("[data-overview-folder-chip]")).toContainText("field", { timeout: T });
+		await expect(context.locator("[data-context-no-folder]")).toHaveCount(0);
+		await shot(w, "5-context-folder");
+
+		for (const width of [1280, 900]) {
+			await resize(w, width, 820);
+			for (const scheme of ["dark", "light"]) {
+				await setAppearance(w, scheme);
+				await panel.getByRole("tab", { name: "Threads" }).click();
+				await settled(w);
+				assert.ok((await wide(w)) <= 0, `nothing scrolls sideways at ${width}px`);
+				await shot(w, `threads-${width}-${scheme}`);
+				await panel.getByRole("tab", { name: "Context" }).click();
+				await settled(w);
+				assert.ok((await wide(w)) <= 0, `nothing scrolls sideways at ${width}px`);
+				await shot(w, `context-${width}-${scheme}`);
+			}
+		}
+		assert.deepEqual(w.faults, []);
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("with the setting off there is no panel, no greeting and no folder chip in the header", { timeout: 300_000 }, async () => {
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, env: { NAMZU_NETWORK: "off" } });
+	let failed = true;
+	try {
+		await launch(w);
+		await createFolderless(w, "Garden");
+		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
+		await expect(w.page.getByRole("heading", { name: "What should we work on in Garden?" })).toBeVisible({ timeout: T });
+		await settled(w);
+		assert.equal(await w.page.locator("[data-project-threads-panel]").count(), 0);
+		assert.equal(await w.page.locator("[data-overview-greeting]").count(), 0);
+		assert.equal(await w.page.locator("[data-overview-folder-chip]").count(), 0);
+		assert.deepEqual(w.faults, []);
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
