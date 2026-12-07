@@ -12,6 +12,7 @@ import { PAL_COMMUNICATION_METHODS } from './pal-communication.js'
 export const OPTIONAL_EXTENSION_GROUPS = {
 	tasks: ['namzu/tasks/list'],
 	agents: ['namzu/agents/list', 'namzu/agents/read', 'namzu/agents/stop'],
+	agentPause: ['namzu/agents/pause'],
 	agentMessage: ['namzu/agents/send'],
 	workflows: ['namzu/workflows/list', 'namzu/workflows/stop', 'namzu/workflows/skip'],
 	palCommunication: PAL_COMMUNICATION_METHODS,

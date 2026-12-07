@@ -7,6 +7,7 @@ import {
 	type ThreadRow,
 	elapsedWords,
 	limitWords,
+	runningThreads,
 	threadRows,
 	threadsIn,
 	tokenWords,
@@ -187,7 +188,7 @@ function ThreadsTab({
 				{known ? NO_THREADS_TEXT : 'Reading…'}
 			</p>
 		)
-	const running = rows.filter((row) => row.running && row.status !== 'paused').length
+	const running = runningThreads(rows)
 	return (
 		<div className="project-threads-list">
 			{GROUP_ORDER.map((group) => {
@@ -255,8 +256,9 @@ function ThreadCard({
 			<button
 				type="button"
 				className="thread-row-main"
-				onClick={onOpen}
-				aria-label={`Open thread ${row.title}`}
+				onClick={row.openable ? onOpen : undefined}
+				aria-disabled={row.openable ? undefined : true}
+				aria-label={row.openable ? `Open thread ${row.title}` : row.title}
 			>
 				<span className="thread-row-top">
 					<span className="thread-row-dot" aria-hidden="true" />
@@ -292,6 +294,18 @@ function ThreadCard({
 						onClick={() => onPause(true)}
 					>
 						Pause
+					</Button>
+				)}
+				{canPause && row.status === 'waiting-limit' && row.resumesAt === undefined && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={busy}
+						aria-label={`Continue ${row.title}`}
+						onClick={() => onPause(false)}
+					>
+						Continue
 					</Button>
 				)}
 				{canPause && row.status === 'paused' && (

@@ -1441,6 +1441,7 @@ const operator = new Operator(
 			const helper = settings.models?.helper
 			return {
 				...(settings.brief ? { brief: settings.brief } : {}),
+				...(settings.autoContinue === false ? { autoContinue: false } : {}),
 				...(helper?.model
 					? { helper: { model: helper.model, ...(helper.effort ? { effort: helper.effort } : {}) } }
 					: {}),
@@ -2184,6 +2185,7 @@ function register(): void {
 		['listAgents', 0],
 		['readAgent', 0],
 		['stopAgent', 0],
+		['setThreadPaused', 0],
 		['agentMessageSupport', 0],
 		['sendAgent', 0],
 		['contextUsage', 0],
@@ -4112,6 +4114,9 @@ function register(): void {
 		operator.readAgent(id, child, cursor),
 	)
 	handle('stopAgent', (id: string, child: string) => operator.stopAgent(id, child))
+	handle('setThreadPaused', (id: string, child: string, paused: boolean) =>
+		operator.setThreadPaused(id, child, paused),
+	)
 	handle('agentMessageSupport', (id: string) => operator.agentMessageSupport(id))
 	handle('sendAgent', (id: string, child: string, message: string) =>
 		operator.sendAgent(id, child, message),

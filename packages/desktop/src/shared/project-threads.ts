@@ -33,6 +33,8 @@ export interface ThreadRow {
 	resumesAt?: number
 	/** True when the engine sent a pause state, so a pause or resume button makes sense. */
 	pausable: boolean
+	/** False for a thread that has no conversation to show yet: its card has nothing to open. */
+	openable: boolean
 	running: boolean
 }
 
@@ -115,6 +117,7 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 			paths: row.paths ?? [],
 			...(row.resumesAt !== undefined ? { resumesAt: row.resumesAt } : {}),
 			pausable: row.paused !== undefined,
+			openable: row.unopened !== true,
 			running: row.running,
 		})
 	}
@@ -130,7 +133,9 @@ export function threadsIn(rows: readonly ThreadRow[], group: ThreadGroup): Threa
 
 /** How many threads are going right now: the number the project's row in the sidebar carries. */
 export function runningThreads(rows: readonly ThreadRow[]): number {
-	return rows.filter((row) => row.running && row.status !== 'paused').length
+	return rows.filter(
+		(row) => row.running && (row.status === 'working' || row.status === 'needs-you'),
+	).length
 }
 
 /** Time a thread has been at it, as the card shows it: "42s", "6 min", "1 h 5 min". */

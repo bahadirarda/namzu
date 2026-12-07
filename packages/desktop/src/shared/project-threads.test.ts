@@ -57,6 +57,15 @@ describe('threadRows', () => {
 		expect(threadRows([row({ paused: false })])[0]?.pausable).toBe(true)
 		expect(threadRows([row({ paused: true })])[0]?.status).toBe('paused')
 	})
+	it('does not count a thread that waits for the limit or has not started as running', () => {
+		const rows = threadRows([
+			row({ sessionId: 'a' }),
+			row({ sessionId: 'b', waitingForLimit: true }),
+			row({ sessionId: 'c', status: 'queued', unopened: true }),
+		])
+		expect(runningThreads(rows)).toBe(1)
+		expect(rows.map((r) => r.openable)).toEqual([true, true, false])
+	})
 	it('counts what runs, not what is paused or done', () => {
 		const rows = threadRows([
 			row({ sessionId: 'a' }),

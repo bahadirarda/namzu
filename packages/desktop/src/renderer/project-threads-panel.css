@@ -106,6 +106,11 @@
 .thread-row-main:hover {
 	background: var(--accent);
 }
+.thread-row-main[aria-disabled="true"],
+.thread-row-main[aria-disabled="true"]:hover {
+	background: transparent;
+	cursor: default;
+}
 .thread-row-main:focus-visible {
 	outline: 2px solid transparent;
 	box-shadow: var(--focus-ring-inset, var(--focus-ring));

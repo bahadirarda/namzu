@@ -440,6 +440,7 @@ const api: DesktopApi = {
 	agentSupport: (id) => invoke('agentSupport', id),
 	readAgent: (id, child, cursor) => invoke('readAgent', id, child, cursor),
 	stopAgent: (id, child) => invoke('stopAgent', id, child),
+	setThreadPaused: (id, child, paused) => invoke('setThreadPaused', id, child, paused),
 	agentMessageSupport: (id) => invoke('agentMessageSupport', id),
 	sendAgent: (id, child, message) => invoke('sendAgent', id, child, message),
 	readJob: (id, job) => invoke('readJob', id, job),
