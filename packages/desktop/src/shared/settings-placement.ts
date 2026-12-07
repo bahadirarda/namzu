@@ -49,6 +49,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 	],
 	general: [
 		{ heading: 'When Namzu starts', ids: GENERAL_WHEN },
+		{ heading: 'Conversations', ids: ['confirm-move-conversation'] },
 		{ heading: 'Region', paths: ['language', 'timeZone', 'timeFormat'] },
 	],
 	appearance: [

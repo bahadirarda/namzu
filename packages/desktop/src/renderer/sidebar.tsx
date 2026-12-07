@@ -156,6 +156,7 @@ export function Sidebar({
 	view = DEFAULT_SIDEBAR_VIEW,
 	onViewChange,
 	onBatch,
+	onMove,
 	pals,
 	terminals = [],
 	activeTerminalId,
@@ -226,6 +227,8 @@ export function Sidebar({
 	view?: SidebarView
 	onViewChange?: (view: SidebarView) => void
 	onBatch?: (action: ConversationBatchAction, rows: ConversationView[]) => Promise<void>
+	/** Opens the project picker for the selected rows; resolves true once they moved, so the selection clears. */
+	onMove?: (rows: ConversationView[]) => Promise<boolean>
 	pals?: ReactNode
 	/** Open terminal tabs; each is listed under its project with a terminal mark. */
 	terminals?: readonly TerminalTabView[]
@@ -379,6 +382,15 @@ export function Sidebar({
 		try {
 			await onBatch(action, selected)
 			clearSelection()
+		} finally {
+			setBatchBusy(false)
+		}
+	}
+	const runMove = async () => {
+		if (!onMove || batchBusy || selected.length === 0) return
+		setBatchBusy(true)
+		try {
+			if (await onMove(selected)) clearSelection()
 		} finally {
 			setBatchBusy(false)
 		}
@@ -861,6 +873,16 @@ export function Sidebar({
 										}
 									>
 										{selected.every((row) => row.pinned) ? 'Unpin' : 'Pin'}
+									</Button>
+								)}
+								{onMove && (
+									<Button
+										size="xs"
+										aria-label="Move to project"
+										disabled={batchBusy}
+										onClick={() => void runMove()}
+									>
+										Move
 									</Button>
 								)}
 								{rowActions?.archive && archive && (

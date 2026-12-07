@@ -55,9 +55,11 @@ import {
 	closeSessions,
 	conversationLogPath,
 	deleteArchivedConversation,
+	discardConversation,
 	displayTitleOf,
 	forkConversation,
 	forkConversationBeforeUser,
+	forkConversationInto,
 	hasReply,
 	listArchived,
 	listRecent,
@@ -2335,6 +2337,64 @@ export function createDesktopHostExtensions(
 				const fork = await forkConversation(state, id)
 				return { id: fork.id, title: fork.title }
 			})
+		},
+		/**
+		 * Moves a settled conversation to another project's folder: its history is copied there under
+		 * a new id with the same name, then the original is archived (kept, never deleted). If the
+		 * original cannot be archived the copy is removed again, so a failure changes nothing.
+		 */
+		'namzu/conversations/move': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId' && key !== 'targetCwd') ||
+				typeof params.targetCwd !== 'string' ||
+				!params.targetCwd.trim() ||
+				params.targetCwd.length > 8192
+			)
+				throw new Error('Invalid conversation move request.')
+			const home = resolveNamzuHome()
+			if (pal() || palAtWorkspace(params.targetCwd, home))
+				throw new Error('A Pal conversation cannot be moved.')
+			const target = canonicalProjectPath(params.targetCwd)
+			if (target === cwd) throw new Error('This conversation is already in that project.')
+			if (!isTrustedAtStateRoot(target, home))
+				throw new Error('Trust the other project’s folder before moving a conversation there.')
+			const moved = await withState(async (state) => {
+				const id = asSessionId(await ownedSessionIn(params, state))
+				const facts = await readConversationFacts(state, id)
+				if (!facts) throw new Error('This conversation has no verified session header.')
+				if (facts.archived) throw new Error('An archived conversation cannot be moved.')
+				if (facts.activeTurn)
+					throw new Error('Wait for the current reply to finish before moving this conversation.')
+				const jobs = runtime.jobs(id)
+				if (
+					!Array.isArray(jobs) ||
+					jobs.some((job) => job.status === 'running' || job.recoveryRequired)
+				)
+					throw new Error('Stop this conversation’s background work before moving it.')
+				const destination = await openSessions(target, { stateRoot: state.root })
+				try {
+					const copy = await forkConversationInto(state, destination, id, { keepTitle: true })
+					return { id: copy.id, title: copy.title, from: id, destination }
+				} catch (error) {
+					closeSessions(destination)
+					throw error
+				}
+			})
+			try {
+				await archiveConversationById(moved.from)
+			} catch (error) {
+				try {
+					await discardConversation(moved.destination, moved.id)
+				} finally {
+					closeSessions(moved.destination)
+				}
+				throw error
+			}
+			closeSessions(moved.destination)
+			return { id: moved.id, title: moved.title }
 		},
 		'namzu/conversations/markdown': async (params: Record<string, unknown>) => {
 			if (
