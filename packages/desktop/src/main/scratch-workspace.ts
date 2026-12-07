@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
@@ -130,4 +131,22 @@ export async function isScratchWorkspace(path: string, userData?: string): Promi
 	} catch {
 		return false
 	}
+}
+
+/**
+ * Whether a saved path is shaped like one of this app's chat folders: a direct child of the
+ * scratch folder under the app's data folder, named as `scratchFolderName` names them. It reads
+ * no file, so it can classify a saved path before its folder has been looked at (the first
+ * frame of the sidebar); `isScratchWorkspace` still decides what earns trust.
+ */
+export function isScratchPath(path: string, userData?: string): boolean {
+	if (!userData || !NAME.test(basename(path))) return false
+	const parent = dirname(path)
+	const roots = [join(userData, SCRATCH_DIRECTORY)]
+	try {
+		roots.push(join(realpathSync(userData), SCRATCH_DIRECTORY))
+	} catch {
+		// The data folder is not there yet: only its own spelling counts.
+	}
+	return roots.some((root) => samePath(parent, root))
 }

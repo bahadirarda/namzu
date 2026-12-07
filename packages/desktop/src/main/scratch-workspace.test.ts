@@ -132,3 +132,15 @@ it('refuses a marker that is a link, has a second link, or a folder that is a li
 	)
 	expect(await isScratchWorkspace(join(userData, 'scratch', name), userData)).toBe(false)
 })
+
+it('tells a chat folder by its path alone, before any folder is read', async () => {
+	const { isScratchPath } = await import('./scratch-workspace.js')
+	const userData = await directory()
+	const inside = join(userData, 'scratch', '2026-12-06-5b7949')
+	expect(isScratchPath(inside, userData)).toBe(true)
+	expect(isScratchPath(inside)).toBe(false)
+	expect(isScratchPath(join(userData, 'scratch', 'notes'), userData)).toBe(false)
+	expect(isScratchPath(join(userData, 'other', '2026-12-06-5b7949'), userData)).toBe(false)
+	expect(isScratchPath(join(userData, 'scratch', 'x', '2026-12-06-5b7949'), userData)).toBe(false)
+	expect(isScratchPath(join(userData, '2026-12-06-5b7949'), userData)).toBe(false)
+})
