@@ -1,0 +1,98 @@
+.shortcuts-sheet-head {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: var(--palette-input-top) var(--palette-side) 0;
+}
+.shortcuts-sheet-title {
+	margin: 0;
+	font-size: var(--text-interface);
+	font-weight: var(--weight-strong);
+	color: var(--foreground);
+}
+.shortcuts-sheet-search {
+	flex: none;
+	padding: 8px var(--palette-side) 4px;
+	border-bottom: 1px solid var(--border);
+}
+.shortcuts-sheet-input {
+	width: 100%;
+	box-sizing: border-box;
+}
+.shortcuts-sheet-list {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scrollbar-color: var(--app-scrollbar-thumb) transparent;
+	padding: 12px var(--palette-list-inset) 8px;
+}
+.shortcuts-sheet-group + .shortcuts-sheet-group {
+	margin-top: 16px;
+}
+.shortcuts-sheet-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	min-height: 32px;
+	padding: 4px var(--palette-row-inset);
+	border-radius: var(--palette-row-radius);
+}
+.shortcuts-sheet-row:hover {
+	background: var(--sidebar-row-hover);
+}
+.shortcuts-sheet-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.shortcuts-sheet-chords {
+	display: flex;
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 4px 10px;
+	max-width: 55%;
+}
+.shortcuts-sheet-chord,
+.shortcuts-sheet-keys {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+}
+.shortcuts-sheet-chord kbd {
+	box-sizing: border-box;
+	min-width: var(--palette-key-height);
+	height: var(--palette-key-height);
+	padding: 0 5px;
+	text-align: center;
+	white-space: nowrap;
+	border: 1px solid var(--border);
+	border-radius: var(--palette-key-radius);
+	color: var(--muted-foreground);
+	font: inherit;
+	font-variant-ligatures: none;
+	font-size: var(--text-caption);
+	line-height: calc(var(--palette-key-height) - 2px);
+}
+.shortcuts-sheet-unset,
+.shortcuts-sheet-empty {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.shortcuts-sheet-empty {
+	padding: 28px 16px;
+	text-align: center;
+	font-size: var(--text-small);
+}
+.shortcuts-sheet .command-palette-footer {
+	justify-content: space-between;
+}

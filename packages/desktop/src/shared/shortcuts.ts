@@ -145,6 +145,7 @@ const COMMAND_CODES: Readonly<Record<string, string>> = {
 	Backslash: '\\',
 	Comma: ',',
 	Semicolon: ';',
+	Slash: '/',
 	Enter: 'Enter',
 	Escape: 'Escape',
 }
