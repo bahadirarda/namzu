@@ -1644,6 +1644,7 @@ export function createCliAcpRuntime(
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
 								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
+								projectFolders: () => projectFoldersFor(cwd),
 							}
 						: {}),
 					// What a background command did between prompts rides with the next prompt, as a monitor's events do.

@@ -32,6 +32,28 @@ export interface SessionDirectories {
 	}>
 }
 
+/**
+ * Takes out of a session's directories the folders the desktop app gave it and has since taken
+ * away, so an open conversation stops reaching them at its next turn. A folder the person added
+ * themselves (`/add dir`, `--add-dir`) is not in `given` and stays. Never adds one: a new folder
+ * reaches the conversations opened after it. Returns what it removed.
+ */
+export function dropRevokedProjectFolders(
+	directories: string[],
+	given: Set<string>,
+	live: readonly string[],
+): string[] {
+	const removed: string[] = []
+	for (const path of [...given]) {
+		if (live.includes(path)) continue
+		given.delete(path)
+		const at = directories.indexOf(path)
+		if (at >= 0) directories.splice(at, 1)
+		removed.push(path)
+	}
+	return removed
+}
+
 /** True when `candidate` is `root` or below it. */
 function isInside(root: string, candidate: string): boolean {
 	const rel = relative(root, candidate)

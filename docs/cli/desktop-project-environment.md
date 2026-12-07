@@ -41,8 +41,9 @@ Three pages of the Project settings dialog. Each acts on one project only.
   and forget it, and the page says how many were running. A listed folder that no longer exists stays on the
   list, marked "Not found", and is left out of the engine's start.
   The list reaches the project's engine as `--add-dir` when the engine starts; a change made after that is
-  handed to the engine at once for new conversations, and the page says open conversations keep their folders
-  until the engine restarts (Advanced, Restart). A folder only removes the question "may I use this folder": it
+  handed to the engine at once for new conversations. A folder taken away (or "Your computer" turned off) also
+  leaves conversations that are already open at their next message; a folder added later reaches them after
+  the engine restarts (Advanced, Restart), and the page says so. A folder only removes the question "may I use this folder": it
   is read, edit and run-commands access (there is no read-only grant), the conversation's permission mode still
   decides each tool.
   A project with no folder (see [Projects without a folder](desktop.md#projects-without-a-folder)) has no
