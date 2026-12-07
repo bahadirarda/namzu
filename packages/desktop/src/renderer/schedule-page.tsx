@@ -60,6 +60,14 @@ import {
 	statusChip,
 } from './schedule-model.js'
 import {
+	ALL_PROJECTS_LABEL,
+	NO_PROJECT_LABEL,
+	type ProjectScope,
+	jobsInScope,
+	scopeLabel,
+	validScope,
+} from './schedule-project.js'
+import {
 	type ConfirmReview,
 	confirmScheduleJob,
 	createScheduleJob,
@@ -115,6 +123,8 @@ export function SchedulePage({
 	api,
 	folders = [],
 	defaultFolder,
+	projectId: requestedProject,
+	onProjectHandled,
 	onCreateWithNamzu,
 	onOpenSession,
 	focusName,
@@ -125,6 +135,10 @@ export function SchedulePage({
 	folders?: readonly ScheduleFolder[]
 	/** The folder the form starts on (the open project), when there is one. */
 	defaultFolder?: string
+	/** A project whose tasks the page starts on, when something asked for them (a project's Schedules). */
+	projectId?: string
+	/** Called once the page has taken `projectId`, so a later visit starts on every project. */
+	onProjectHandled?: () => void
 	/** A task to open as soon as the list has it (the "created" card's link). */
 	focusName?: string
 	onFocusHandled?: () => void
@@ -140,6 +154,26 @@ export function SchedulePage({
 	const [searching, setSearching] = useState(false)
 	const [filter, setFilter] = useState<ScheduleFilter>('all')
 	const [sort, setSort] = useState<ScheduleSort>('next-run')
+	const projectRefs = useMemo(
+		() =>
+			folders.flatMap((item) =>
+				item.projectId ? [{ id: item.projectId, path: item.path, name: item.name }] : [],
+			),
+		[folders],
+	)
+	const [scope, setScope] = useState<ProjectScope>(() =>
+		requestedProject ? { projectId: requestedProject } : 'all',
+	)
+	useEffect(() => {
+		if (!requestedProject) return
+		setScope({ projectId: requestedProject })
+		onProjectHandled?.()
+	}, [requestedProject, onProjectHandled])
+	const activeScope = validScope(scope, projectRefs)
+	const scopedProject =
+		typeof activeScope === 'object'
+			? projectRefs.find((item) => item.id === activeScope.projectId)
+			: undefined
 	const [showCompleted, setShowCompleted] = useState(false)
 	const [confirming, setConfirming] = useState<ScheduleJobSummaryAnswer>()
 	const [creating, setCreating] = useState(false)
@@ -209,7 +243,8 @@ export function SchedulePage({
 		)
 	}
 
-	const view = listView(jobs, { query, filter, sort, showCompleted })
+	const scopedJobs = jobsInScope(jobs, projectRefs, activeScope)
+	const view = listView(scopedJobs, { query, filter, sort, showCompleted })
 	const service = serviceLine(schedule.service, jobs)
 	const [serviceBusy, setServiceBusy] = useState(false)
 	const changeService = async (enabled: boolean, repair = false) => {
@@ -268,6 +303,41 @@ export function SchedulePage({
 								</Tabs.List>
 							</Tabs.Root>
 							<div className="schedule-tools" data-audit-row>
+								{projectRefs.length > 0 && (
+									<Menu.Root>
+										<Menu.Trigger
+											className="schedule-project-filter"
+											aria-label={`Project: ${scopeLabel(activeScope, projectRefs)}`}
+											data-active={activeScope !== 'all' || undefined}
+										>
+											<span className="schedule-project-filter-name">
+												{scopeLabel(activeScope, projectRefs)}
+											</span>
+											<ChevronDownIcon aria-hidden="true" />
+										</Menu.Trigger>
+										<MenuPopup
+											label="Project"
+											items={[
+												{
+													label: ALL_PROJECTS_LABEL,
+													checked: activeScope === 'all',
+													onSelect: () => setScope('all'),
+												},
+												...projectRefs.map((item) => ({
+													label: item.name,
+													checked:
+														typeof activeScope === 'object' && activeScope.projectId === item.id,
+													onSelect: () => setScope({ projectId: item.id }),
+												})),
+												{
+													label: NO_PROJECT_LABEL,
+													checked: activeScope === 'none',
+													onSelect: () => setScope('none'),
+												},
+											]}
+										/>
+									</Menu.Root>
+								)}
 								{searching ? (
 									<div className="customize-search schedule-search">
 										<SearchIcon aria-hidden="true" />
@@ -346,7 +416,15 @@ export function SchedulePage({
 									<MenuPopup
 										label="New task"
 										items={[
-											{ label: 'Create with Namzu', onSelect: () => onCreateWithNamzu() },
+											{
+												label: 'Create with Namzu',
+												onSelect: () =>
+													onCreateWithNamzu(
+														scopedProject
+															? `Set up a scheduled task that works in the folder ${scopedProject.path}. Ask me what it should do and when it should run, then set it up so I can confirm it.`
+															: undefined,
+													),
+											},
 											{ label: 'Set up manually', onSelect: () => setCreating(true) },
 										]}
 									/>
@@ -401,6 +479,24 @@ export function SchedulePage({
 							<p className="schedule-quiet">Reading your scheduled tasks…</p>
 						) : jobs.length === 0 ? (
 							<Empty onCreate={() => setCreating(true)} onUse={useTemplate} />
+						) : scopedJobs.length === 0 ? (
+							<div className="schedule-empty" data-schedule-scope-empty>
+								<TimerIcon className="schedule-stopwatch" aria-hidden="true" />
+								<p>
+									{scopedProject
+										? 'No scheduled tasks in this project'
+										: 'No scheduled tasks without a project'}
+								</p>
+								{scopedProject && (
+									<button
+										type="button"
+										className="schedule-secondary"
+										onClick={() => setCreating(true)}
+									>
+										New scheduled task
+									</button>
+								)}
+							</div>
 						) : view.rows.length === 0 && view.hidden === 0 ? (
 							<p className="schedule-quiet">No task matches.</p>
 						) : (
@@ -462,7 +558,11 @@ export function SchedulePage({
 				<CreateDialog
 					api={api}
 					folders={folders}
-					{...(defaultFolder ? { defaultFolder } : {})}
+					{...(scopedProject
+						? { defaultFolder: scopedProject.path, lockFolder: true }
+						: defaultFolder
+							? { defaultFolder }
+							: {})}
 					returnFocus={() => returnTo.current}
 					onClose={() => setCreating(false)}
 					onCreated={(id) => {
@@ -499,7 +599,7 @@ export function SchedulePage({
 	)
 }
 
-function ChipView({ chip }: { chip: Chip }) {
+export function ChipView({ chip }: { chip: Chip }) {
 	return (
 		<span className="schedule-chip" data-tone={chip.tone} title={chip.title}>
 			{chip.label}
@@ -533,7 +633,7 @@ function tileTone(job: ScheduleJobSummaryAnswer): string {
 	return 'plain'
 }
 
-function Switch({
+export function Switch({
 	on,
 	disabled,
 	label,
@@ -740,10 +840,11 @@ const FOLDER_OTHER = '__other__'
  * task the terminal's add command does, through the engine, and the task then waits in the usual
  * confirmation dialog, so nothing runs until the person has read what it will do.
  */
-function CreateDialog({
+export function CreateDialog({
 	api,
 	folders,
 	defaultFolder,
+	lockFolder = false,
 	onClose,
 	onCreated,
 	returnFocus,
@@ -751,6 +852,8 @@ function CreateDialog({
 	api: Bridge
 	folders: readonly ScheduleFolder[]
 	defaultFolder?: string
+	/** The task belongs to the project of `defaultFolder`: the folder is shown, not chosen. */
+	lockFolder?: boolean
 	onClose: () => void
 	onCreated: (id: string) => void
 	returnFocus: () => HTMLElement | null
@@ -933,18 +1036,31 @@ function CreateDialog({
 									<small>Minute, hour, day, month, weekday.</small>
 								</label>
 							)}
-							<label className="schedule-field">
-								<span>Folder</span>
-								<select value={folder} onChange={(event) => void chooseFolder(event.target.value)}>
-									{options.length === 0 && <option value="">No folder yet</option>}
-									{options.map((item) => (
-										<option key={item.path} value={item.path}>
-											{item.name}
-										</option>
-									))}
-									{api.pickFolder && <option value={FOLDER_OTHER}>Choose another folder…</option>}
-								</select>
-							</label>
+							{lockFolder ? (
+								<div className="schedule-field" data-schedule-locked-folder>
+									<span>Folder</span>
+									<p className="schedule-locked-folder">
+										{options.find((item) => item.path === folder)?.name ?? tidyFolder(folder)}
+										<small>{tidyFolder(folder) === folder ? '' : folder}</small>
+									</p>
+								</div>
+							) : (
+								<label className="schedule-field">
+									<span>Folder</span>
+									<select
+										value={folder}
+										onChange={(event) => void chooseFolder(event.target.value)}
+									>
+										{options.length === 0 && <option value="">No folder yet</option>}
+										{options.map((item) => (
+											<option key={item.path} value={item.path}>
+												{item.name}
+											</option>
+										))}
+										{api.pickFolder && <option value={FOLDER_OTHER}>Choose another folder…</option>}
+									</select>
+								</label>
+							)}
 							{services.length > 0 && (
 								<label className="schedule-field">
 									<span>Model</span>
