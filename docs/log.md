@@ -2,6 +2,7 @@
 
 ## 2026-12-08
 - **Update** [Permission layers](cli/permission-layers.md): the send floor's check for a copy or link of the CLI no longer counts a path into another `@namzu/<package>` or a `NAMZU_*` variable that is only the folder ahead of a literal file name as naming the CLI. Proof: `send-floor-alias-check-names-the-cli.test.ts`. `.changeset/cli-send-floor-alias-check.md`.
+- **Update** [The bash tool](sdk/bash-tool.md#a-command-has-no-input): on macOS and Linux too the `bash` tool's spawn sets `GIT_EDITOR=true`, so a bare `git commit` or `git rebase --continue` no longer opens an editor and hangs. `.changeset/sdk-shell-git-editor-posix.md`.
 
 ## 2026-12-07
 - **Update** [Project settings, Environment](cli/desktop-project-environment.md): the folder consent and the page no longer promise more asking than the permission mode gives; a removed folder leaves open conversations at their next message; an older Namzu's removed folder or switched-off computer stays off after the upgrade.

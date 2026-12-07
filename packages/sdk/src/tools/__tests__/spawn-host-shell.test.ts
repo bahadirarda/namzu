@@ -156,6 +156,7 @@ describe('spawnHostShell', () => {
 		expect(spawnImpl).toHaveBeenCalledWith('/usr/bin/bash', ['-c', 'ls'], {
 			cwd: '/w',
 			env: {
+				GIT_EDITOR: 'true',
 				KEEP: '1',
 				NAMZU_STARTED_BY_SESSION: '1',
 				PYTHONIOENCODING: 'utf-8:surrogateescape',
@@ -180,6 +181,7 @@ describe('spawnHostShell', () => {
 		expect(spawnImpl).toHaveBeenCalledWith('/usr/bin/bash', ['-c', 'ls'], {
 			cwd: '/w',
 			env: {
+				GIT_EDITOR: 'true',
 				KEEP: '1',
 				NAMZU_STARTED_BY_SESSION: '1',
 				PYTHONIOENCODING: 'utf-8:surrogateescape',
