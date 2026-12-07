@@ -21,6 +21,7 @@ import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { NewProjectInput } from '../shared/new-project-form.js'
+import { OFFLINE_LINE, holdsSend, releaseHeld } from '../shared/offline-hold.js'
 import { isAbsoluteOutputPath, outputToProjectPath, tidyOutputPath } from '../shared/output-path.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import {
@@ -434,6 +435,7 @@ import { useEngineUpdates } from './use-engine-updates.js'
 import { useLocalListening } from './use-local-listening.js'
 import { useLocalSpeech } from './use-local-speech.js'
 import { useMcpServers } from './use-mcp-servers.js'
+import { useOnline } from './use-online.js'
 import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
@@ -7074,6 +7076,11 @@ export function App({
 		if (activeSession.current === from) putMessageBack(restored.text)
 		await attached.reload(from)
 	}
+	const online = useOnline()
+	const [heldSend, setHeldSend] = useState<string | undefined>()
+	const latestSend = useRef<(delivery?: 'current' | 'queue') => Promise<void>>(
+		async () => undefined,
+	)
 	const send = async (delivery: 'current' | 'queue' = 'current') => {
 		if (context.current.frozen) return
 		if (cliSurface) {
@@ -7104,6 +7111,16 @@ export function App({
 			attached.isBusy(draftOwner)
 		)
 			return
+		// No connection: the message stays in the box and goes out by itself when it is back.
+		if (
+			holdsSend({
+				online,
+				providerVia: activeProviders.available.find((item) => item.id === choice.provider)?.via,
+			})
+		) {
+			setHeldSend(draftOwner)
+			return
+		}
 		const owner = draftOwner
 		const prompt = draft
 		const attachmentIds = attached.get(owner).map((file) => file.id)
@@ -7240,6 +7257,16 @@ export function App({
 		}
 	}
 
+	latestSend.current = send
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `act` is a fresh closure each render; the send itself is read through latestSend.
+	useEffect(() => {
+		const step = releaseHeld({ online, held: heldSend, draftOwner })
+		if (step === 'send') {
+			setHeldSend(undefined)
+			void act(() => latestSend.current())
+		}
+	}, [online, heldSend, draftOwner])
+
 	// Quick Entry: a line typed into the global box starts a new conversation with that text, in the
 	// project the last conversation used, or on Home. The steps wait for each render in between.
 	const [quickEntry, setQuickEntry] = useState<{
@@ -7248,8 +7275,6 @@ export function App({
 	} | null>(null)
 	const quickQueue = useRef<string[]>([])
 	const voiceRequested = useRef(false)
-	const sendRef = useRef(send)
-	sendRef.current = send
 	const voiceRef = useRef({ voice, listening, hasConversation: Boolean(sessionId) })
 	voiceRef.current = { voice, listening, hasConversation: Boolean(sessionId) }
 	const startNextQuickEntry = useCallback(() => {
@@ -7323,7 +7348,7 @@ export function App({
 			)
 				return
 			setQuickEntry(null)
-			void act(() => sendRef.current())
+			void act(() => latestSend.current())
 		}
 	}, [
 		quickEntry,
@@ -10350,6 +10375,7 @@ export function App({
 									<ArrowDown aria-hidden="true" />
 								</Button>
 							)}
+							{!online && <output className="composer-offline">{OFFLINE_LINE}</output>}
 							<Composer
 								modelMenuRequest={modelMenuRequest}
 								slashHandlers={slashHandlers}
