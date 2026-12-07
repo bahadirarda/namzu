@@ -49,6 +49,16 @@ const invoke = (name: string, ...args: unknown[]) =>
 			throw clean(error)
 		},
 	)
+/** One synchronous read of whether the window opens on the first-run page. Any failure reads as no. */
+function readFirstRun(): DesktopApi['firstRun'] {
+	if (location.protocol === 'data:') return { show: false }
+	try {
+		const value = ipcRenderer.sendSync('namzu:firstRun') as { show?: unknown } | null
+		return { show: value?.show === true }
+	} catch {
+		return { show: false }
+	}
+}
 /** One synchronous read so the first render knows the saved layout; any failure falls back to the async path. */
 function readBoot(): DesktopBoot | undefined {
 	// The recovery card is an inline page with no app behind it; main would refuse the read.
@@ -75,6 +85,7 @@ function readViewState(): Record<string, string> | undefined {
 const api: DesktopApi = {
 	boot: readBoot(),
 	brand: readBrand(),
+	firstRun: readFirstRun(),
 	viewState: {
 		snapshot: readViewState(),
 		importLegacy: (entries) => {
@@ -286,6 +297,9 @@ const api: DesktopApi = {
 	openPalComputerStream: (id, generation) => invoke('openPalComputerStream', id, generation),
 	closePalComputerStream: (id) => invoke('closePalComputerStream', id),
 	humanComputer: () => invoke('humanComputer'),
+	finishFirstRun: (outcome) => invoke('finishFirstRun', outcome),
+	scanProjects: () => invoke('scanProjects'),
+	trustScannedFolders: (paths) => invoke('trustScannedFolders', paths),
 	takeOverPalComputer: (id, generation) => invoke('takeOverPalComputer', id, generation),
 	returnPalComputerControl: (id, generation) => invoke('returnPalComputerControl', id, generation),
 	palComputerInput: (id, generation, input) => invoke('palComputerInput', id, generation, input),
