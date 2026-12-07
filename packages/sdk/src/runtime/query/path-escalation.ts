@@ -21,7 +21,7 @@
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
 
-import { isProtectedPath } from '../../authorization/protected-paths.js'
+import { isPersonOnlyProtectedPath, isProtectedPath } from '../../authorization/protected-paths.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
 import { dangerousRemoval } from '../../authorization/removal.js'
 import type { ShellDialect } from '../../authorization/shell-lexer.js'
@@ -129,17 +129,30 @@ export function protectedRoots(roots: readonly string[]): string[] {
 		.filter((base) => isProtectedPath(base) && !isManagedWorktreeRoot(base))
 }
 
-/** A write is protected when its spelling, or the place a link leads to, is. */
-async function isProtectedWrite(
+/**
+ * The protected names a write reaches: the path as spelled when its spelling is
+ * protected, and the place a link leads to when that is protected. A plain
+ * name that leads into `~/.ssh` is reported by where it leads, because the
+ * person-only check reads names, not links.
+ */
+async function protectedWriteAt(
 	spelled: string,
 	absolute: string,
 	roots: readonly string[],
-): Promise<boolean> {
-	if (isProtectedPath(isAbsolute(spelled) ? protectedScope(absolute, roots) : spelled)) return true
-	if (isProtectedPath(protectedScope(absolute, roots))) return true
+): Promise<readonly string[]> {
+	const found: string[] = []
+	if (
+		isProtectedPath(isAbsolute(spelled) ? protectedScope(absolute, roots) : spelled) ||
+		isProtectedPath(protectedScope(absolute, roots))
+	) {
+		found.push(absolute)
+	}
 	const real = await canonicalize(absolute)
 	const realRoots = await Promise.all(roots.map((root) => canonicalize(resolve(root))))
-	return isProtectedPath(protectedScope(real, [...roots, ...realRoots]))
+	if (isProtectedPath(protectedScope(real, [...roots, ...realRoots])) && !found.includes(real)) {
+		found.push(real)
+	}
+	return found
 }
 
 /** `{a,b}` with plain comma lists, one level at a time, bounded. */
@@ -282,8 +295,66 @@ export async function declaredWriteEscalation(
 	if (first === undefined || value === '') return undefined
 	const spelled = expandHomePath(value)
 	const absolute = resolve(first, spelled)
-	if (await isProtectedWrite(spelled, absolute, roots)) return absolute
+	const reached = await protectedWriteAt(spelled, absolute, roots)
+	// A link that leads to a person-only place is reported by where it leads.
+	if (reached.length > 0) {
+		return reached.find((path) => isPersonOnlyProtectedPath(path, { roots })) ?? reached[0]
+	}
 	return topLevel ? topLevelEntryChange(absolute, 'write', homedir()) : undefined
+}
+
+/** Programs that run the script text they are given, which the path reader cannot see into. */
+const SCRIPT_PROGRAMS =
+	/^(?:powershell|pwsh|cmd)(?:\.exe)?$|^(?:python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)(?:\.exe)?$/i
+/** A word of a script that writes, copies, moves or opens for write. */
+const SCRIPT_WRITE =
+	/set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|clear-content|tee-object|writealltext|writealllines|appendalltext|writefile|appendfile|copyfile|rename|\bwrite|\bcopy|\bmove|\bmv\b|\bcp\b|\becho\b|>/i
+
+/**
+ * Whether a script calls `open(path, mode)` with a mode that is not a plain read. `open(path)` and
+ * `open(path, 'r')` read, which is not a write to the place named; a mode held in a variable is
+ * read as a write, since the text cannot say.
+ */
+function opensForWrite(text: string): boolean {
+	for (const match of text.matchAll(/\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]([^)]*)\)/gi)) {
+		const args = match[1] ?? ''
+		const comma = args.indexOf(',')
+		if (comma < 0) continue
+		const mode = args.slice(comma + 1).trim()
+		if (!/^(?:mode\s*=\s*)?['"]r[bt]?['"]\s*(?:,|$)/.test(mode)) return true
+	}
+	return false
+}
+
+/**
+ * The person-only places a script handed to an interpreter names (`powershell -Command
+ * 'Set-Content ~/.ssh/config x'`, `python -c "open('.bashrc','a')"`). The path reader cannot read
+ * a script, so a script that both writes and names such a place is reported as writing it:
+ * where Auto mode would otherwise have the judge guess at what the text does.
+ */
+function scriptedPersonOnlyPaths(
+	program: string,
+	args: readonly { readonly value: string }[],
+	home: string,
+	roots: readonly string[],
+): string[] {
+	if (!SCRIPT_PROGRAMS.test(program.replace(/^.*[\\/]/, ''))) return []
+	const found: string[] = []
+	for (const arg of args) {
+		if (!SCRIPT_WRITE.test(arg.value) && !opensForWrite(arg.value)) continue
+		if (/\$(?:\{)?profile\b/i.test(arg.value)) {
+			found.push(resolve(home, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1'))
+		}
+		for (const word of arg.value.split(/["'\s;,=()|<>&]+/)) {
+			if (word === '' || !/[\\/.]/.test(word)) continue
+			const spelled = expandHomePath(
+				word.replace(/^\$(?:env:)?(?:\{)?(?:HOME|USERPROFILE)(?:\})?/i, '~'),
+			)
+			if (isPersonOnlyProtectedPath(spelled, { roots }))
+				found.push(resolve(roots[0] ?? home, spelled))
+		}
+	}
+	return found
 }
 
 /** What a shell line reaches. */
@@ -321,6 +392,21 @@ export async function shellEscalations(
 		isReadOnlyCommandLine(line, dialect)
 	const pwdHeld =
 		readOnlyWithPwd && (PLAIN_DIRECTORY.test(cwd) || !hasUnquotedWorkingDirectory(line))
+	const movedTo: string[] = []
+	if (cwd !== undefined) {
+		let here = cwd
+		for (const invocation of reading.invocations) {
+			if (invocation.program !== 'cd' && invocation.program !== 'pushd') continue
+			const target = invocation.args.find(
+				(arg) => arg.value !== '--' && !/^-[LPe@]+$/.test(arg.value),
+			)
+			if (target === undefined) continue
+			const settled = settle(target.value, home, scratch, undefined)
+			if (!('path' in settled)) break
+			here = resolve(here, settled.path)
+			movedTo.push(here)
+		}
+	}
 	if (cwd !== undefined) {
 		// A link made earlier in this very line leads somewhere that cannot be
 		// read before the line runs: `ln -s /etc l && cd l && echo x > passwd`
@@ -356,13 +442,17 @@ export async function shellEscalations(
 						? resolve(cwd, use.directory.relative)
 						: undefined
 				if (moved !== undefined) starts.push(moved)
+				// After a `cd` to an absolute or `~` place the reader only knows the shell
+				// moved; the places the line's own `cd`s name are every directory a relative
+				// write may land in, so each is checked as a start.
+				if (use.directory !== undefined && 'unknown' in use.directory) starts.push(...movedTo)
 				const absolutes = isAbsolute(base)
 					? [resolve(base)]
 					: starts.map((from) => resolve(from, base))
 				if (use.access === 'write') {
 					for (const candidate of absolutes) {
-						if (await isProtectedWrite(spelled, candidate, context.roots))
-							protectedPaths.add(candidate)
+						const reached = await protectedWriteAt(spelled, candidate, context.roots)
+						if (reached.length > 0) for (const path of reached) protectedPaths.add(path)
 						else if (
 							context.topLevel === true &&
 							'path' in settled &&
@@ -412,6 +502,15 @@ export async function shellEscalations(
 				}
 			}
 		}
+	}
+	for (const invocation of reading.invocations) {
+		for (const found of scriptedPersonOnlyPaths(
+			invocation.program,
+			invocation.args,
+			home,
+			context.roots,
+		))
+			protectedPaths.add(found)
 	}
 	if (context.topLevel === true) {
 		for (const entry of topLevelEntriesOfMovers(reading, {

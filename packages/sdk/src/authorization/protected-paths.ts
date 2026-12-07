@@ -251,9 +251,10 @@ const PERSON_ONLY_NESTED: readonly (readonly string[])[] = [
 	['.config', 'glab-cli'],
 	['.config', 'gcloud'],
 	['.agents', 'skills'],
-	['.git', 'hooks'],
-	['.git', 'config'],
 ].map((sequence) => sequence.map(fold))
+
+/** Names below `.git` whose write plants a hook or points git at one. */
+const GIT_PERSON_ONLY = new Set(['hooks', 'config', 'config.worktree'])
 
 /** File names with the same standing: shell and PowerShell startup, tokens, Namzu's own files, skills and hook runners. */
 const PERSON_ONLY_FILE_NAMES = new Set(
@@ -317,6 +318,14 @@ export function isPersonOnlyProtectedPath(
 			if (sequence.every((name, offset) => segments[start + offset] === name)) return true
 		}
 	}
+	// A repository's hooks and config sit at `.git/hooks` and `.git/config`, and a submodule's
+	// or linked worktree's one level further down (`.git/modules/<name>/hooks`).
+	if (
+		segments.some(
+			(name, at) => name === '.git' && segments.slice(at + 1).some((n) => GIT_PERSON_ONLY.has(n)),
+		)
+	)
+		return true
 	const last = segments[segments.length - 1]
 	if (last !== undefined && PERSON_ONLY_FILE_NAMES.has(last)) return true
 	for (const root of options.roots ?? []) {
