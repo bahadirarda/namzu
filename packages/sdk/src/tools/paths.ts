@@ -95,13 +95,17 @@ export function toolRoots(context: {
 	const here = effectiveBashWorkingDirectory(context.sessionId, context.workingDirectory, {
 		sandboxed: context.sandbox !== undefined,
 	})
-	return [
-		...(here === context.workingDirectory ? [] : [here]),
+	const rest = [
 		context.workingDirectory,
 		...(context.additionalDirectories ?? []),
 		...(context.approvedPaths ?? []),
 		...(process.env[GUARD_TEMP_DIR_ENV] === '1' ? [] : [tmpdir()]),
 	]
+	// The carried directory is where relative paths start, never a grant of its
+	// own: one approved `cd` into a folder, or a directory since removed from
+	// the session, must not leave the file tools reaching it on later turns.
+	if (here === context.workingDirectory || !rest.some((root) => isWithin(root, here))) return rest
+	return [here, ...rest]
 }
 
 /** Match the resolved spelling of one host-supplied absolute filename. */
