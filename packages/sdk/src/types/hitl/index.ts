@@ -359,6 +359,14 @@ export interface ToolCallSummary {
 		 */
 		installs?: true
 		/**
+		 * The review is a question only a person can answer, put by a predicate rule that
+		 * set `personOnlyAsk`. The value is what the model is told when nobody can be asked.
+		 * Every mode but `bypass` asks it (the classifier's mode included), no rule, hook,
+		 * skill grant, remembered answer or "approve all" covers it, and with nobody to ask
+		 * the call is refused.
+		 */
+		personOnly?: string
+		/**
 		 * How wide the `allow` rule that settled this call is. `tool` means the
 		 * rule names the whole tool, a category, a tier or a source, or its
 		 * pattern matches every input; `pattern` means it matches some inputs

@@ -229,13 +229,35 @@ It reads the line with the SDK's shell reader ([How command lines are read](../s
 - the CLI's entry script through a runtime: `node packages/cli/dist/bin.js send …` (`bin`, `bin.js`, `bin.mjs`, `bin.cjs`), and the package by name: `npx @namzu/cli@latest send …`, `pnpm dlx @namzu/cli send …`;
 - behind a wrapper: `env`, `env -i`, `setsid` and `setsid -f`, `nohup`, `timeout`, `nice`, `sudo`, `xargs`, `find -exec`, `command`; the whole command is scanned, not only its head;
 - a program name that expands (`$(command -v namzu) send …`, `$A $B …`) followed by a literal `send` or by another expanding word, and a subcommand that expands (`namzu $SUB …`);
-- a line the reader cannot account for (an opaque construct, `eval`, a shell reading a script or standard input, an interpreter given the text, `xargs`) whose text holds the CLI and then `send`.
+- a line the reader cannot account for (an opaque construct, `eval`, a shell reading a script or standard input, an interpreter given the text, `xargs`) whose own words hold the CLI and then `send` (`echo namzu send a b | sh`).
+
+A line that only hides what it runs, with no such words of its own, is not refused: see [A line the reader cannot see through is a question](#a-line-the-reader-cannot-see-through-is-a-question).
 
 It leaves `node packages/cli/dist/bin.js peers send` to the same rules as the direct peer command. When it refuses because a shell or runner receives text it cannot verify, the error names that limitation.
 
 It does not refuse `namzu peers send` (the agent-to-agent channel, which says what it is on the receiving side), other `namzu` subcommands, or a command that only prints or searches for the words (`echo`, `printf`, `grep`, `rg`, `cat`, `git`, `ls` …).
 
 **What the reader cannot see through**, said exactly: a script or program whose contents the line only runs (`sh ./run.sh` when the file says `namzu send`); a name assembled from pieces that never stand together in the line (`eval "n=nam; ${n}zu se''nd"`); a copy or a link of the CLI under another name (`ln -s "$(command -v namzu)" ./x && ./x send …`); text a program builds and runs by itself; and any tool whose argument is not a command line (the rule reads the command argument of tools that declare one). The kernel's other two layers cover those: the environment marker `NAMZU_STARTED_BY_SESSION` that `namzu send` refuses on, and process ancestry. What is left after all three is written on [Watching a session](watching-a-session.md#not-from-a-tool-or-an-agent).
+
+## A line the reader cannot see through is a question
+
+The floor separates two things. A line that **visibly** runs a person-only command (the CLI and its verb are among the line's own words, or handed to a shell, a runner or a wrapper) is refused in every mode, as above. A line the reader **cannot see through** is not refused: it is a question for a person. These are a script the line writes and then runs (a here-document written to a file and run with `python` on the same line), text a decoder or an escape builds and a shell runs, a shell or `eval` handed a variable, a program name left to the runtime. The words inside a here-document written to a file are the file's content, not a command the line runs, so a sample sheet that happens to say "Namzu" and "send" is a script to ask about, not a `namzu send`.
+
+The card says, in plain words, "Namzu can't see what this script will run." and shows the command. The question is **person-only**: it is built with the predicate rule's `personOnlyAsk` (SDK, `AuthorizationRule`), which sets `authorization.personOnly` on the call the review policy sees. No mode answers it for the person, and nothing standing answers it either:
+
+| Mode (CLI name, kernel name) | Unreadable line |
+| --- | --- |
+| Ask first (`prompt`) | Asks; no "approve all", allow rule, hook allow, skill grant or remembered answer covers it |
+| Accept edits (`accept-edits`) | Asks, same |
+| Auto (`auto`, the kernel's `classify`) | Asks a person; the classifier is not consulted for it |
+| Plan (`plan`) | Refused, as every call that would change anything |
+| Strict (`strict`, `dontAsk`) | Refused, nothing outside the rules runs |
+| The kernel's own `auto` (what a run with nobody to ask uses) | Asks when a person can be asked, refused otherwise |
+| Full access (`bypass`) | Runs without asking, like any command, in a headless run started in Full access too |
+
+No "don't ask again" is offered for it, and no answer is remembered for the same text: Namzu keeps no per-command memory for a question that must be put every time. Where nobody can be asked (`exec` and `-p` outside Full access, a scheduled run, an autodev run, a sub-agent with no interactive parent, a client that answers no questions) the call is refused and the model is told one sentence: "Namzu can't see what this line will run, so it needs a person's yes and none is here. Write the script with the write tool, then run it as its own command." The same advice is the bash tool's description. A script written with the `write` tool and run as its own command is an ordinary command and is decided by the usual layers.
+
+A card reads `authorization.reason` (the plain sentence above) and `authorization.personOnly` (present when the question is person-only), both on the call in the approval request.
 
 ## What bypass lifts
 
@@ -250,6 +272,7 @@ It does not refuse `namzu peers send` (the agent-to-agent channel, which says wh
 | A catastrophic removal, a check that did not finish, a tool's own `requiresApproval` | Asks; refused when nobody can be asked |
 | A write to a protected path, a top-level entry of the home folder or the root, a sandbox escape, the first look at the screen | Lifted |
 | The send floor (`namzu send`, `namzu mcp approve`, `namzu acp --desktop`) | Decides nothing; the session marker and process ancestry check the same send at runtime in every mode |
+| A line the send floor cannot read (a script written and run on one line, built text) | Runs without asking: Full access is the person's yes to everything |
 | `permissions.outsideRoot: refuse`, `sandbox.allowEscape: false`, `disableBypassMode` | Hold: they are settings you wrote |
 
 ## Upgrading

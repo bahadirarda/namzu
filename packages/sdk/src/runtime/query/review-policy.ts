@@ -639,12 +639,21 @@ function reachesAFloor(tc: ToolCallSummary): boolean {
 	return (
 		(tc.escalation?.protectedPaths?.length ?? 0) > 0 ||
 		tc.escalation?.dangerousRemoval !== undefined ||
-		tc.escalation?.unfinishedCheck !== undefined
+		tc.escalation?.unfinishedCheck !== undefined ||
+		tc.authorization?.personOnly !== undefined
 	)
+}
+
+/** The sentence a call that only a person may answer carries for the model, when nobody can be asked. */
+function personOnlyRefusal(toolCalls: readonly ToolCallSummary[]): string | undefined {
+	return toolCalls.find((tc) => tc.authorization?.personOnly !== undefined)?.authorization
+		?.personOnly
 }
 
 /** The refusal for a batch that reaches a floor and cannot be asked about it. */
 function floorRefusal(toolCalls: readonly ToolCallSummary[]): string {
+	const personOnly = personOnlyRefusal(toolCalls)
+	if (personOnly !== undefined) return personOnly
 	if (toolCalls.some((tc) => (tc.escalation?.protectedPaths?.length ?? 0) > 0)) {
 		return PROTECTED_PATH_UNATTENDED_REFUSAL
 	}
@@ -684,7 +693,9 @@ function isPermissive(mode: ReviewMode): boolean {
 function isBypassImmune(tc: ToolCallSummary, mode: ReviewMode): boolean {
 	if (mode === 'bypass') {
 		return (
-			(tc.authorization?.askRule === true && tc.authorization.defaultAsk !== true) ||
+			(tc.authorization?.askRule === true &&
+				tc.authorization.defaultAsk !== true &&
+				tc.authorization.personOnly === undefined) ||
 			tc.escalation?.dangerousRemoval !== undefined ||
 			tc.escalation?.unfinishedCheck !== undefined ||
 			tc.requiresApproval === true
@@ -709,6 +720,7 @@ export interface MustAskCall {
 		readonly askRule?: boolean
 		readonly defaultAsk?: boolean
 		readonly installs?: boolean
+		readonly personOnly?: string
 	}
 	readonly hookPermission?: { readonly decision?: string }
 }
@@ -737,7 +749,8 @@ export function mustAskPerson(call: MustAskCall, mode?: ReviewMode): boolean {
 			| undefined
 		return (
 			((call.authorization?.askRule === true || call.authorization?.explicitReview === true) &&
-				call.authorization.defaultAsk !== true) ||
+				call.authorization.defaultAsk !== true &&
+				call.authorization.personOnly === undefined) ||
 			escalation?.dangerousRemoval !== undefined ||
 			escalation?.unfinishedCheck !== undefined ||
 			call.requiresApproval === true ||
@@ -782,6 +795,10 @@ function immuneRefusal(
 	}
 	if (toolCalls.some((tc) => tc.requiresApproval === true)) {
 		return REQUIRES_APPROVAL_UNATTENDED_REFUSAL
+	}
+	if (mode !== 'bypass') {
+		const personOnly = personOnlyRefusal(toolCalls)
+		if (personOnly !== undefined) return personOnly
 	}
 	if (toolCalls.some((tc) => tc.authorization?.askRule === true)) return ASK_RULE_UNATTENDED_REFUSAL
 	return undefined
