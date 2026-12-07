@@ -556,6 +556,12 @@ export function checkedProjectChanges(value: unknown): ProjectChangesView | null
 }
 
 /** One control-character filter for titles and git strings: C0, DEL and C1. */
+/** A provider status answer that lists no provider at all. */
+function isEmptyProviderList(value: unknown): boolean {
+	const available = (value as { available?: unknown } | null)?.available
+	return Array.isArray(available) && available.length === 0
+}
+
 function withoutControls(value: string): string {
 	return Array.from(value)
 		.filter((character) => {
@@ -7004,6 +7010,8 @@ export class Operator {
 			}),
 		)
 	}
+	/** Engines whose first empty provider list was already followed by a look-again request. */
+	private readonly emptyProviderListSeen = new WeakSet<RuntimeClient>()
 	/**
 	 * A provider read. An engine that answers "not configured" may have looked at its credential
 	 * files at a bad moment (a restart reads them while other processes write them); it keeps that
@@ -7016,7 +7024,24 @@ export class Operator {
 		params: Record<string, unknown>,
 	): Promise<unknown> {
 		try {
-			return await project.client.request(method, params)
+			const answer = await project.client.request(method, params)
+			// With no free models any more, a list with nothing in it is what an engine answers when it
+			// could not read the saved key at a bad moment (a lock, a scan). The first such answer of an
+			// engine is followed, quietly and once, by a request to look again and the same read; the
+			// second answer is the real one.
+			if (
+				method !== 'namzu/providers/status' ||
+				!isEmptyProviderList(answer) ||
+				this.emptyProviderListSeen.has(project.client)
+			)
+				return answer
+			this.emptyProviderListSeen.add(project.client)
+			try {
+				await project.client.request('namzu/providers/refresh', {}, 10_000)
+				return await project.client.request(method, params)
+			} catch {
+				return answer
+			}
 		} catch (error) {
 			const text = error instanceof Error ? error.message : String(error)
 			if (!/provider.*not configured|sign-in could not be read right now/i.test(text)) throw error
