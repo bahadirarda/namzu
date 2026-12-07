@@ -405,14 +405,15 @@ flow("times read one way, the composer's edge is solid, and the Changes panel do
 	await openProject(w);
 	await send(w, "hello");
 	await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
-	// The day header and the message footers use one clock style, and the footer has no seconds.
+	// A message's time reads as a relative word, never a clock (docs/cli/desktop.md, "A message's time reads Just now ..."),
+	// and its accessible name keeps the full time in the same clock style as the day header.
 	const header = (await w.page.locator(".transcript time").first().textContent()) ?? "";
 	const footer = (await w.page.locator(".message-time").first().textContent()) ?? "";
+	const label = (await w.page.locator(".message-time").first().getAttribute("aria-label")) ?? "";
 	const twelveHour = (text) => /\b(AM|PM)\b/iu.test(text);
-	assert.equal(twelveHour(header), twelveHour(footer), `header "${header}" and footer "${footer}" agree on 12 or 24 hours`);
-	assert.doesNotMatch(footer, /:\d{2}:\d{2}/, `the footer "${footer}" shows no seconds`);
-	const label = await w.page.locator(".message-time").first().getAttribute("aria-label");
-	assert.match(label ?? "", /^(Sent at|Received at) /);
+	assert.match(footer, /^(Just now|Past hour|Today|Yesterday|Past week|Past month|Past year)$/u, `the footer "${footer}" is a relative word`);
+	assert.equal(twelveHour(header), twelveHour(label), `header "${header}" and the full time "${label}" agree on 12 or 24 hours`);
+	assert.match(label, /^(Sent at|Received at) /);
 
 	// A long reply never shows through under the composer: the dock's own edge is a 24px fade into the page colour.
 	await send(w, "long please");
