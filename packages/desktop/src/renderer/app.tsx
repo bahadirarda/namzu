@@ -1,4 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
+import { scriptFilePath } from './approval-card-model.js'
 import { ArrowDown, MessageSquare, Minus } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
@@ -10287,6 +10288,11 @@ export function App({
 								permissions={thread.permissions}
 								palNames={palNames}
 								palRunning={palRunning}
+								onOpenScript={(script) => {
+									const path = scriptFilePath(thread.tools, script)
+									if (path) openOutputBeside(path)
+									else announce('That script is not saved where it can be opened.')
+								}}
 								onApproval={async (permission, response) => {
 									// The card stays usable when the answer did not get through.
 									let delivered = false
