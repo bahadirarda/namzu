@@ -352,3 +352,14 @@
 .overview-greeting p {
 	margin: 0;
 }
+
+/* A narrow window gives the Overview's name the room: the folder chip keeps its icon and its tooltip. */
+@media (max-width: 1000px) {
+	.overview-header-chip {
+		flex-shrink: 0;
+		padding-inline: 6px;
+	}
+	.overview-header-chip .project-folder-chip-label {
+		display: none;
+	}
+}
