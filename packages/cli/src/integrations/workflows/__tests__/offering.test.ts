@@ -83,7 +83,8 @@ describe('the opt-in rule the model reads', () => {
 			'work alone only on a conversational or trivial turn',
 		)
 		expect(WORKFLOW_TOOL_DESCRIPTION).not.toContain('you ask one question first')
-		expect(WORKFLOW_TOOL_DESCRIPTION).toContain('saved workflow')
+		expect(WORKFLOW_TOOL_DESCRIPTION).toContain('script file of an earlier run')
+		expect(WORKFLOW_TOOL_DESCRIPTION).not.toContain('saved workflow')
 	})
 
 	it('offers a third path for a task that did not opt in: say what a workflow would cost and ask', () => {
@@ -230,6 +231,26 @@ describe('how the model is handed the authoring guidance', () => {
 			'utf8',
 		)
 		expect(file.endsWith(`${WORKFLOW_AUTHORING_GUIDANCE}\n`)).toBe(true)
+	})
+
+	it('teaches the pipeline shape, the barrier and loop code, and what the engine cannot do', () => {
+		for (const needle of [
+			'## The shape of a script',
+			'await pipeline(',
+			'Smell test in code',
+			'unique findings',
+			'dry < 2',
+			'budget.remaining() > 50_000',
+			'tournament brackets',
+			'not a string holding a JSON list',
+			'**No isolation yet.**',
+			'files no other agent touches',
+		])
+			expect(WORKFLOW_AUTHORING_GUIDANCE).toContain(needle)
+		expect(WORKFLOW_AUTHORING_GUIDANCE).not.toContain("isolation: 'worktree'")
+		expect(WORKFLOW_TOOL_DESCRIPTION).toContain('pipeline(args.modules')
+		expect(WORKFLOW_TOOL_DESCRIPTION).toContain('there is no isolation')
+		expect(WORKFLOW_TOOL_DESCRIPTION).toContain('not a string holding one')
 	})
 
 	it('covers every authoring point', () => {

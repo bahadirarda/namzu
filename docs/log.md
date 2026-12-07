@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-07
+- **Update** [Workflows](cli/workflows.md#not-in-this-version): the `workflow-authoring` guidance and the tool text now carry a two-stage `pipeline` script, the barrier smell test and a barrier-correct dedup in code, loop-until-count and loop-until-budget loops, a composed review loop, a warning that `args` is real JSON, and the no-isolation caveat for parallel writers; the opt-in no longer names a saved workflow. `.changeset/workflow-authoring-shapes.md`.
 - **Update** [Desktop](cli/desktop.md): notice toasts are centred on the conversation pane, or on the page's own area where there is no box, and a wrapped line starts under the first line's text instead of under the dot. `.changeset/desktop-toast-centre.md`.
 - **Update** [Desktop](cli/desktop.md): tooltips, menus, popovers, hover cards and selects keep out of the header band, so none opens under the window's minimize, maximize and close buttons (a tooltip that would open upward into the band opens below its trigger). `.changeset/desktop-floating-window-controls.md`.
 - **Update** [Desktop](cli/desktop.md#app-updates) and [Releasing](cli/releasing.md#desktop-installer): the packed `resources/app-update.yml` is written from the `publish` block and checked in the app folder, the app archive and the install smoke; a versioned install with no feed in the file falls back to the built-in feed instead of disabling updates. `.changeset/desktop-update-feed.md`.

@@ -651,3 +651,5 @@ Stopping a run or skipping an agent cancels a model request that may not have re
 ## Not in this version
 
 Named workflows, nested `workflow()`, worktree isolation per agent, and a pause key.
+
+Because there is no isolation, agents that edit files at the same time share one working tree. The authoring guidance tells the model to give parallel writers files no other agent touches, or to let one agent write at a time.
