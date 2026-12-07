@@ -2082,6 +2082,9 @@ export function createCliAcpRuntime(
 			// `record.route` never holds `onEvent` itself anymore.
 			let liveInbox: LivePromptInbox | undefined
 			let liveTurn: { mode: PermissionMode } | undefined
+			// A wake turn that did not reach its end (Stop, an error) does not ask for another at once:
+			// that would start the same turn again the moment the person stopped it.
+			let jobWakeSettled = prompt !== WORK_WAKE_PREFIX
 			// A conversation with no name is asked for one beside each turn until it has one.
 			if (
 				!repeatFailed &&
@@ -2388,6 +2391,7 @@ export function createCliAcpRuntime(
 					}
 				}
 				if (signal.aborted) stopReason = 'cancelled'
+				if (stopReason === 'end_turn') jobWakeSettled = true
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
 				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
@@ -2413,7 +2417,12 @@ export function createCliAcpRuntime(
 					for (const runId of record.workflowNews?.keys() ?? [])
 						runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
 					// Background commands that ended in the tail of this turn, which it did not carry.
-					if (record.stopJobNews && record.session.monitors?.wakes())
+					if (
+						record.stopJobNews &&
+						jobWakeSettled &&
+						!request.signal?.aborted &&
+						record.session.monitors?.wakes()
+					)
 						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
 				}
 				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
