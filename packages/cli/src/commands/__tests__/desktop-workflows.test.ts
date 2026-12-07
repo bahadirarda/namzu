@@ -134,6 +134,8 @@ describe('a run as the app reads it', () => {
 		expect(projectWorkflowRun(stopped).resumable).toBe(true)
 		expect(projectWorkflowRun(stopped, { interrupted: true }).interrupted).toBe(true)
 		expect(projectWorkflowRun(view({ status: 'stopped' })).resumable).toBe(false)
+		// A run read back from the saved journal has no journal path of its own and says so itself.
+		expect(projectWorkflowRun(view({ status: 'stopped', resumable: 'yes' })).resumable).toBe(true)
 		expect(
 			projectWorkflowRun(view({ status: 'stopped', journalPath: '/x', resumable: 'legacy' }))
 				.resumable,

@@ -133,8 +133,8 @@ export function projectWorkflowRun(
 		resumable:
 			view.status !== 'running' &&
 			view.status !== 'completed' &&
-			view.journalPath !== undefined &&
-			view.resumable !== 'legacy',
+			// A live run knows its journal; one read back from the saved journal says so itself.
+			(view.journalPath !== undefined ? view.resumable !== 'legacy' : view.resumable === 'yes'),
 		phases,
 		agents,
 	}
