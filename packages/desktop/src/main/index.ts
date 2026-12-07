@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
@@ -44,6 +45,7 @@ import { ExpectedHostAnswer, answerExpected } from '../shared/expected-host-answ
 import { exportFileName, isExportRange } from '../shared/export-protocol.js'
 import { readBounds, readExtensionId, readPageId, readTheme } from '../shared/extension-ui.js'
 import { EXTENSION_BRIDGE_METHODS } from '../shared/extensions-view.js'
+import type { TrustScannedResult } from '../shared/first-run-protocol.js'
 import { type OsState, trayName } from '../shared/os-state.js'
 import type {
 	PalPermissionChange,
@@ -153,6 +155,7 @@ import { isQuitRefusal } from './expected-close.js'
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
 import { externalSourceUrl } from './external-url.js'
+import { FirstRunStore, firstRunShows } from './first-run.js'
 import {
 	FolderAccessTokens,
 	canonicalFolder,
@@ -226,6 +229,7 @@ import {
 	workFolderOf,
 } from './project-records.js'
 import { ProjectRenameJournal, recoverProjectRename } from './project-rename-journal.js'
+import { scanProjects } from './project-scan.js'
 import { ProjectSettingsStore } from './project-settings-store.js'
 import { ProjectUsageStore } from './project-usage.js'
 import { ProjectWatch } from './project-watch.js'
@@ -1654,6 +1658,10 @@ let viewStateOrigin: string | undefined
 /** Windows created by this app start that have not read their pre-paint snapshot yet. */
 const launchWindows = new Set<string>()
 let refreshCommandMenu: (() => void) | undefined
+/** Whether the first-run page has been through (`first-run.json`). */
+const firstRunStore = new FirstRunStore(join(app.getPath('userData'), 'first-run.json'))
+/** True while a window is on the first-run page; it has no workspace to acknowledge a close. */
+let firstRunPending: boolean | undefined
 const settingsStore = new DesktopSettingsStore({
 	file: join(app.getPath('userData'), 'desktop-settings.json'),
 	onChange: (settings, previous) => {
@@ -2298,6 +2306,7 @@ function register(): void {
 		'openChat',
 		'createProject',
 		'trustFolder',
+		'trustScannedFolders',
 		'reconnectProject',
 		'restartProject',
 		'trustProject',
@@ -2497,6 +2506,24 @@ function register(): void {
 		} catch {
 			event.returnValue = null
 		}
+	})
+	// Whether the window opens on the first-run page. Decided once, before the first paint, so the
+	// normal start never flashes; a profile already in use is marked finished here without a page.
+	ipcMain.on('namzu:firstRun', (event) => {
+		try {
+			windows.authenticate(event, page)
+			firstRunPending ??= firstRunShows(firstRunStore, app.getPath('userData'))
+			event.returnValue = { show: firstRunPending }
+		} catch {
+			event.returnValue = { show: false }
+		}
+	})
+	handle('finishFirstRun', (outcome: unknown) => {
+		if (outcome !== 'started' && outcome !== 'skipped')
+			throw new Error('Invalid first-run outcome.')
+		firstRunStore.finish(outcome)
+		firstRunPending = false
+		return { show: false }
 	})
 	ipcMain.on('namzu:viewState', (event) => {
 		event.returnValue = viewStateOwner(event) ? viewState.snapshot() : null
@@ -3864,6 +3891,79 @@ function register(): void {
 		}
 		return project.name === asked.name ? project : operator.renameProject(project.id, asked.name)
 	})
+	// The first-run page's folder search. What it found stays here, per window, so adding folders
+	// accepts only paths the search itself returned.
+	const scannedFolders = new Map<string, Set<string>>()
+	const scanning = new Set<string>()
+	handleWindow('scanProjects', async ({ id: windowId }) => {
+		if (scanning.has(windowId)) throw new ExpectedHostAnswer('Still looking for your folders.')
+		scanning.add(windowId)
+		try {
+			const home = homedir()
+			const result = await scanProjects({
+				platform: process.platform,
+				home,
+				env: process.env,
+				own: [
+					app.getPath('userData'),
+					process.env.NAMZU_HOME || join(home, '.namzu'),
+					app.getPath('appData'),
+				],
+				tmp: [tmpdir(), '/tmp', '/var/tmp'],
+				now: () => Date.now(),
+			})
+			scannedFolders.set(windowId, new Set(result.folders.map((folder) => folder.path)))
+			return result
+		} finally {
+			scanning.delete(windowId)
+		}
+	})
+	handleWindow('trustScannedFolders', async ({ id: windowId }, asked: unknown) => {
+		const offered = scannedFolders.get(windowId)
+		if (!Array.isArray(asked) || asked.length > 100 || !offered)
+			throw new ExpectedHostAnswer('Look for your folders again, then choose which to add.')
+		const results: TrustScannedResult['results'] = []
+		for (const path of asked) {
+			// A path the search did not return is never added on the window's word.
+			if (typeof path !== 'string' || !offered.has(path)) {
+				results.push({ path: String(path), status: 'failed' })
+				continue
+			}
+			results.push({ path, status: await addScannedFolder(windowId, path) })
+		}
+		saveProjects()
+		return { results } satisfies TrustScannedResult
+	})
+	/**
+	 * Adds one folder the person ticked and confirmed. A folder that is broad, or that would start
+	 * something by itself, is not added here: it needs the folder dialog's closer look.
+	 */
+	const addScannedFolder = async (
+		windowId: string,
+		path: string,
+	): Promise<TrustScannedResult['results'][number]['status']> => {
+		try {
+			const project = await folderAccess.picked(windowId, path)
+			if (project.alreadyAdded) return 'already'
+			const token = project.trustCheck?.token
+			if (!token) {
+				// Not asked about trust by the engine's own list: only a plain, trusted project is done.
+				return project.trusted && !project.pending && !project.broadFolder && !project.riskySettings
+					? 'added'
+					: 'review'
+			}
+			const check = await folderAccess.check(windowId, token)
+			if (check.broadFolder || check.failed || check.incomplete || check.found.length > 0) {
+				folderAccess.cancel(windowId, token)
+				return 'review'
+			}
+			await folderAccess.admit(windowId, token)
+			return 'added'
+		} catch (failure) {
+			diagnostics.record('ipc_failed', { operation: 'trustScannedFolders', error: failure })
+			return 'failed'
+		}
+	}
 	handle('reconnectProject', (id: string) => operator.reconnect(id))
 	handleWindow('restartProject', async ({ window }, id: string) => {
 		const result = await operator.restart(id)
@@ -4381,7 +4481,7 @@ async function createWindow(
 		viewState.flush()
 		// A window showing the recovery card, or whose process is gone, has no page to acknowledge
 		// the close, so waiting for one would leave it open for half a minute.
-		if (recovery.cardShowing || window.webContents.isCrashed()) {
+		if (recovery.cardShowing || window.webContents.isCrashed() || firstRunPending === true) {
 			workspace.abortTransfers(windowId)
 			finishWindowClose(windowId, window)
 			return
