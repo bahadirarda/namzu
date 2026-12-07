@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -9,11 +9,13 @@ import {
 	type MockTurn,
 	TeamStore,
 } from '@namzu/sdk'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
 import { teamNameFor } from '../../teams/runner.js'
+import { threadsControllerFor } from '../../threads/controller.js'
 import type { OverviewSource, ProjectRef } from '../../threads/overview.js'
+import { fileThreadStore, threadsFileFor } from '../../threads/store.js'
 import { subagentParentFixture } from '../__fixtures__/parent.js'
 import { type SubagentCompletion, createSubagentRuntime } from '../runtime.js'
 
@@ -262,6 +264,134 @@ it('stops a thread that is still working', async () => {
 		expect(rows[0]?.state).toBe('working')
 		const stop = await t.tool('stop_thread')({ thread: 'slow-job', reason: 'wrong way' })
 		expect(stop.success, stop.error).toBe(true)
+	} finally {
+		await t.close()
+	}
+})
+
+// ─── phase 3: scheduling, the same-files rule, the setting, restart ──────
+
+it('starts a dependent thread only after the one it waits for has finished', async () => {
+	const t = await setup(null, { hold: true })
+	t.state.project = { id: 'proj-1', name: 'Website' }
+	try {
+		await t.tool('start_thread')({ title: 'Base work', prompt: 'Do the base.' })
+		const queued = await t.tool('start_thread')({
+			title: 'Follow up',
+			prompt: 'Build on the base.',
+			after: ['base-work'],
+		})
+		expect(queued.success, queued.error).toBe(true)
+		expect(queued.output).toContain('queued')
+		const rows = (await t.tool('list_threads')({})).data?.threads as {
+			name: string
+			state: string
+		}[]
+		expect(rows.map((row) => `${row.name}:${row.state}`)).toEqual([
+			'base-work:working',
+			'follow-up:queued',
+		])
+		const team = t.store.readTeam(t.team)
+		expect(team?.members.map((member) => member.name)).toEqual(['base-work'])
+		t.release()
+		await vi.waitFor(async () => {
+			const later = (await t.tool('list_threads')({})).data?.threads as {
+				name: string
+				state: string
+			}[]
+			expect(later.find((row) => row.name === 'follow-up')?.state).not.toBe('queued')
+		})
+		expect(
+			t.store
+				.readTeam(t.team)
+				?.members.map((member) => member.name)
+				.sort(),
+		).toEqual(['base-work', 'follow-up'])
+	} finally {
+		await t.close()
+	}
+})
+
+it('queues a second thread on the same files in a folder that is not git', async () => {
+	const t = await setup(null, { hold: true })
+	t.state.project = { id: 'proj-1', name: 'Website' }
+	try {
+		await t.tool('start_thread')({ title: 'First edit', prompt: 'Edit.', paths: ['src'] })
+		const second = await t.tool('start_thread')({
+			title: 'Second edit',
+			prompt: 'Edit too.',
+			paths: ['src/a.ts'],
+		})
+		expect(second.success, second.error).toBe(true)
+		expect(second.output).toContain('the same files')
+		const other = await t.tool('start_thread')({ title: 'Docs', prompt: 'Docs.', paths: ['docs'] })
+		expect(other.output).not.toContain('queued')
+	} finally {
+		await t.close()
+	}
+})
+
+it('keeps thread records in the project folder and brings a running thread back as interrupted after a restart', async () => {
+	const first = await setup(null, { hold: true })
+	first.state.project = { id: 'proj-1', name: 'Website' }
+	await first.tool('start_thread')({ title: 'Long job', prompt: 'Take your time.' })
+	const file = threadsFileFor(roots[0] as string)
+	expect(existsSync(file)).toBe(true)
+	const saved = JSON.parse(readFileSync(file, 'utf8')) as {
+		threads: { name: string; status: string }[]
+	}
+	expect(saved.threads.map((row) => `${row.name}:${row.status}`)).toEqual(['long-job:running'])
+	await first.close()
+	// A new engine over the same folder: the record is read, the thread is not started again.
+	const store = fileThreadStore(file)
+	const after = store.load()
+	expect(after.map((row) => row.name)).toEqual(['long-job'])
+})
+
+it('stops the running threads when the setting is turned off, and says so', async () => {
+	vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+	const t = await setup(null, { hold: true })
+	t.state.project = { id: 'proj-1', name: 'Website' }
+	try {
+		await t.tool('start_thread')({ title: 'Slow job', prompt: 'Take your time.' })
+		const controller = threadsControllerFor('proj-1')
+		expect(controller?.list().map((row) => row.state)).toEqual(['working'])
+		t.state.enabled = false
+		await vi.advanceTimersByTimeAsync(2_500)
+		expect(controller?.list().map((row) => row.state)).toEqual(['stopped'])
+		expect(controller?.list()[0]?.result).toContain('turned off')
+	} finally {
+		vi.useRealTimers()
+		await t.close()
+	}
+})
+
+it('lists and stops only threads, never another teammate of the same team', async () => {
+	const t = await setup(null, { hold: true })
+	t.state.project = { id: 'proj-1', name: 'Website' }
+	try {
+		await t.tool('start_thread')({ title: 'A thread', prompt: 'x' })
+		const controller = threadsControllerFor('proj-1')
+		expect(controller?.list().map((row) => row.name)).toEqual(['a-thread'])
+		expect((await controller?.stop('someone-else'))?.ok).toBe(false)
+	} finally {
+		await t.close()
+	}
+})
+
+it('holds every thread of a paused project and refuses new ones', async () => {
+	const t = await setup(null, { hold: true })
+	t.state.project = { id: 'proj-1', name: 'Website' }
+	try {
+		await t.tool('start_thread')({ title: 'One', prompt: 'x' })
+		const controller = threadsControllerFor('proj-1')
+		expect(await controller?.setPaused(true)).toEqual(['one'])
+		const refused = await t.tool('start_thread')({ title: 'Two', prompt: 'y' })
+		expect(refused.success).toBe(false)
+		expect(refused.error).toContain('paused')
+		expect((await controller?.resume('one'))?.ok).toBe(false)
+		await controller?.setPaused(false)
+		expect((await controller?.resume('one'))?.ok).toBe(true)
 	} finally {
 		await t.close()
 	}

@@ -1,8 +1,23 @@
 import { type ToolContext, type ToolDefinition, defineTool, mcpJsonSchemaToZod } from '@namzu/sdk'
 import { type OverviewSource, type ProjectRef, overviewGate } from './overview.js'
 
-/** `needs-you`: it asked a question or sent a plan that waits for the person. `done`: its piece of work ended and it waits for more. */
-export type ThreadState = 'working' | 'needs-you' | 'done' | 'stopped'
+/**
+ * `queued`: not started, waiting for the threads it needs, for files another thread is changing, or for
+ * the provider's limit. `needs-you`: it asked a question or sent a plan that waits for the person.
+ * `done`: its piece of work ended and it waits for more. `paused`: the person held it.
+ * `waiting-limit`: stopped on the provider's usage limit; continues when it lifts. `interrupted`: it was
+ * working when the engine restarted. `failed` and `stopped` have ended for good.
+ */
+export type ThreadState =
+	| 'queued'
+	| 'working'
+	| 'needs-you'
+	| 'done'
+	| 'paused'
+	| 'waiting-limit'
+	| 'interrupted'
+	| 'failed'
+	| 'stopped'
 
 export interface ThreadRow {
 	/** What every thread tool calls it by. */
@@ -13,6 +28,8 @@ export interface ThreadRow {
 	readonly startedAt: number
 	/** What it last said when a piece of its work ended, or why it failed. */
 	readonly result?: string
+	/** The wait in words, for a thread that is not working. */
+	readonly note?: string
 }
 
 type Done<T = unknown> =
@@ -23,7 +40,15 @@ type Done<T = unknown> =
 export interface ThreadsHost {
 	readonly overview: OverviewSource
 	start(
-		input: { readonly title: string; readonly prompt: string; readonly model?: string },
+		input: {
+			readonly title: string
+			readonly prompt: string
+			readonly model?: string
+			/** Names of threads that must finish before this one starts. */
+			readonly after?: readonly string[]
+			/** The files or folders this thread will change. */
+			readonly paths?: readonly string[]
+		},
 		project: ProjectRef,
 		context: ToolContext,
 	): Promise<Done<{ readonly thread: ThreadRow }>>
@@ -31,18 +56,25 @@ export interface ThreadsHost {
 	/** Every thread of the project, oldest first. */
 	list(): readonly ThreadRow[]
 	/** Stops a thread that is working or waiting for the person; the host's answer is the sentence for one that is not. */
-	stop(name: string, reason: string | undefined): Done
+	stop(name: string, reason: string | undefined): Promise<Done>
+	/** Called at the start of every tool call: the host keeps the conversation's context for starts that happen later. */
+	touch?(context: ToolContext): void
 }
 
 const STATE_WORDS: Readonly<Record<ThreadState, string>> = {
+	queued: 'waiting to start',
 	working: 'working',
 	'needs-you': 'needs the person',
 	done: 'finished its piece of work',
+	paused: 'paused by the person',
+	'waiting-limit': 'waiting for the provider’s limit',
+	interrupted: 'interrupted',
+	failed: 'failed',
 	stopped: 'stopped',
 }
 
 export function threadLine(row: ThreadRow): string {
-	return `${row.name} (${row.title}): ${STATE_WORDS[row.state]}`
+	return `${row.name} (${row.title}): ${row.note ?? STATE_WORDS[row.state]}`
 }
 
 const fail = (error: string) => ({ success: false as const, output: '', error })
@@ -67,7 +99,7 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 	const startThread = defineTool({
 		name: 'start_thread',
 		description:
-			'Start a thread: a piece of this project’s work that runs in the background in a conversation of its own, beside the others. Give it a short title and a brief that stands alone (what to do, which files or folders are its own, what to report). It returns at once; its result reaches you when it finishes. Threads do not share files: never start two on the same files at once.',
+			'Start a thread: a piece of this project’s work that runs in the background in a conversation of its own, beside the others. Give it a short title and a brief that stands alone (what to do, which files or folders are its own, what to report). It returns at once; its result reaches you when it finishes. Name the files or folders it will change in `paths`: threads whose paths meet never change the same files at once (the later one gets a worktree of its own in a Git folder, or waits in another). A thread that needs another’s result names it in `after` and starts when that one has finished; all others start at once, there is no limit on how many. If the provider’s limit is reached, threads wait and continue by themselves.',
 		inputSchema: mcpJsonSchemaToZod({
 			type: 'object',
 			properties: {
@@ -85,7 +117,21 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 				},
 				model: {
 					type: 'string',
-					description: 'Optional: a model for this thread, when it should differ from yours.',
+					description:
+						'Optional: a model for this thread. Leave it out to follow the project’s setting for threads.',
+				},
+				after: {
+					type: 'array',
+					items: { type: 'string' },
+					maxItems: 50,
+					description: 'Optional: names of threads that must finish before this one starts.',
+				},
+				paths: {
+					type: 'array',
+					items: { type: 'string', maxLength: 500 },
+					maxItems: 50,
+					description:
+						'Optional: the files or folders (relative to the project folder) this thread will change. Leave it out for a thread that only reads or researches.',
 				},
 			},
 			required: ['title', 'prompt'],
@@ -97,11 +143,20 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 		async execute(input, context) {
 			const gate = overviewGate(host.overview)
 			if (!gate.ok) return fail(gate.reason)
-			const { title, prompt, model } = input as {
+			host.touch?.(context)
+			const { title, prompt, model, after, paths } = input as {
 				title?: unknown
 				prompt?: unknown
 				model?: unknown
+				after?: unknown
+				paths?: unknown
 			}
+			const listOf = (value: unknown): string[] | undefined =>
+				Array.isArray(value)
+					? value.filter(
+							(item): item is string => typeof item === 'string' && item.trim().length > 0,
+						)
+					: undefined
 			const cleanTitle = named(title)
 			if (!cleanTitle) return fail('A thread needs a title.')
 			if (typeof prompt !== 'string' || prompt.trim().length === 0)
@@ -111,6 +166,8 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 					title: cleanTitle,
 					prompt,
 					...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}),
+					...(listOf(after)?.length ? { after: listOf(after) } : {}),
+					...(listOf(paths)?.length ? { paths: listOf(paths) } : {}),
 				},
 				gate.project,
 				context,
@@ -118,7 +175,10 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 			if (!started.ok) return fail(started.error)
 			return {
 				success: true,
-				output: `Thread "${started.thread.name}" started (${started.thread.title}). It works in the background and reports when it finishes. Give it more with message_thread, look at all of them with list_threads.`,
+				output:
+					started.thread.state === 'queued'
+						? `Thread "${started.thread.name}" is queued (${started.thread.title}): ${started.thread.note ?? 'it waits to start'}. It starts by itself; look at all of them with list_threads.`
+						: `Thread "${started.thread.name}" started (${started.thread.title}). It works in the background and reports when it finishes. Give it more with message_thread, look at all of them with list_threads.`,
 				data: {
 					thread: started.thread.name,
 					title: started.thread.title,
@@ -147,6 +207,7 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 		async execute(input, context) {
 			const gate = overviewGate(host.overview)
 			if (!gate.ok) return fail(gate.reason)
+			host.touch?.(context)
 			const { thread, message } = input as { thread?: unknown; message?: unknown }
 			const name = named(thread)
 			if (!name) return fail('Say which thread: its name from list_threads.')
@@ -172,7 +233,7 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 	const listThreads = defineTool({
 		name: 'list_threads',
 		description:
-			'List this project’s threads with their state: working, needs the person, finished, or stopped.',
+			'List this project’s threads with their state: waiting to start (and for what), working, needs the person, finished, paused, waiting for the provider’s limit, interrupted, failed or stopped.',
 		inputSchema: mcpJsonSchemaToZod({
 			type: 'object',
 			properties: {},
@@ -182,9 +243,10 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 		readOnly: true,
 		concurrencySafe: true,
 		timeoutMs: 10_000,
-		async execute() {
+		async execute(_input, context) {
 			const gate = overviewGate(host.overview)
 			if (!gate.ok) return fail(gate.reason)
+			host.touch?.(context)
 			const rows = host.list()
 			return {
 				success: true,
@@ -199,6 +261,7 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 						title: row.title,
 						state: row.state,
 						projectId: row.projectId,
+						...(row.note !== undefined ? { note: row.note } : {}),
 					})),
 				},
 			}
@@ -219,9 +282,10 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 		readOnly: true,
 		concurrencySafe: true,
 		timeoutMs: 10_000,
-		async execute(input) {
+		async execute(input, context) {
 			const gate = overviewGate(host.overview)
 			if (!gate.ok) return fail(gate.reason)
+			host.touch?.(context)
 			const name = named((input as { thread?: unknown }).thread)
 			if (!name) return fail('Say which thread: its name from list_threads.')
 			const row = host.list().find((item) => item.name === name)
@@ -254,20 +318,21 @@ export function buildThreadTools(host: ThreadsHost): readonly ToolDefinition[] {
 		...common,
 		readOnly: false,
 		timeoutMs: 10_000,
-		async execute(input) {
+		async execute(input, context) {
 			const gate = overviewGate(host.overview)
 			if (!gate.ok) return fail(gate.reason)
+			host.touch?.(context)
 			const { thread, reason } = input as { thread?: unknown; reason?: unknown }
 			const name = named(thread)
 			if (!name) return fail('Say which thread: its name from list_threads.')
 			const row = host.list().find((item) => item.name === name)
 			if (!row)
 				return fail(`There is no thread called "${name}" in this project. list_threads shows them.`)
-			if (row.state === 'done' || row.state === 'stopped')
+			if (row.state === 'done' || row.state === 'stopped' || row.state === 'failed')
 				return fail(
-					`Thread "${name}" has already ${row.state === 'done' ? 'finished its piece of work' : 'been stopped'}, so there is nothing to stop.${row.state === 'done' ? ' message_thread gives it more work.' : ''}`,
+					`Thread "${name}" has already ${row.state === 'done' ? 'finished its piece of work' : row.state === 'failed' ? 'failed' : 'been stopped'}, so there is nothing to stop.${row.state === 'done' ? ' message_thread gives it more work.' : ''}`,
 				)
-			const stopped = host.stop(
+			const stopped = await host.stop(
 				name,
 				typeof reason === 'string' && reason.trim() ? reason.trim() : undefined,
 			)

@@ -2625,6 +2625,90 @@ it('passes the person\u2019s message to an agent through the engine and says why
 	}
 })
 
+it('lists a project thread with the fields the Threads tab reads and pauses it through the engine', async () => {
+	const child = generateSessionId()
+	const setThreadPaused = vi.fn(async (_id: string, _child: string, paused: boolean) => paused)
+	const owner = Object.assign(runtime(), {
+		setThreadPaused,
+		liveAgents: () => [
+			{
+				sessionId: child,
+				status: 'working',
+				description: 'Fix the footer',
+				threadFields: {
+					thread: true as const,
+					paused: false,
+					waitingForLimit: true,
+					resumesAt: 5000,
+					worktree: 'its own worktree',
+					paths: ['src/footer.ts'],
+					costUsd: 0.25,
+				},
+			},
+			{ sessionId: generateSessionId(), status: 'working', description: 'A plain helper' },
+		],
+	})
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		const listed = (await host['namzu/agents/list']!({ sessionId })) as {
+			live: Record<string, unknown>[]
+		}
+		expect(listed.live[0]).toMatchObject({
+			thread: true,
+			paused: false,
+			waitingForLimit: true,
+			resumesAt: 5000,
+			worktree: 'its own worktree',
+			paths: ['src/footer.ts'],
+		})
+		expect(listed.live[1]?.thread).toBeUndefined()
+		await expect(
+			host['namzu/agents/pause']!({ sessionId, childSessionId: child, paused: true }),
+		).resolves.toEqual({ changed: true, paused: true })
+		expect(setThreadPaused).toHaveBeenCalledWith(sessionId, child, true)
+		expect(() =>
+			host['namzu/agents/pause']!({ sessionId, childSessionId: child, paused: 'yes' }),
+		).rejects.toThrow('pause or resume')
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('lists a thread that has no conversation here as an unopened row', async () => {
+	const owner = Object.assign(runtime(), {
+		liveAgents: () => [
+			{
+				sessionId: 'thread:fix-footer',
+				status: 'running',
+				description: 'Fix the footer',
+				latestActivity: 'Interrupted. Resume carries on',
+				unopened: true,
+				threadFields: { thread: true as const, paused: true, paths: [], costUsd: 0 },
+			},
+		],
+	})
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		const listed = (await host['namzu/agents/list']!({ sessionId })) as {
+			live: Record<string, unknown>[]
+		}
+		expect(listed.live[0]).toMatchObject({
+			sessionId: 'thread:fix-footer',
+			unopened: true,
+			thread: true,
+			paused: true,
+		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('pages a cold shell result by owned turn and UTF-8 byte offset', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)

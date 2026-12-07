@@ -562,6 +562,7 @@ import {
 import { createTeamsHost } from '../integrations/teams/host.js'
 import { teamNameFor } from '../integrations/teams/runner.js'
 import type { TeamViewSource } from '../integrations/teams/view.js'
+import type { ThreadOnlyRow, ThreadRowFields } from '../integrations/threads/controller.js'
 import { type OverviewSource, overviewGate } from '../integrations/threads/overview.js'
 import { overviewPrompt } from '../integrations/threads/prompt.js'
 import { isTrusted } from '../integrations/trust/store.js'
@@ -2114,6 +2115,14 @@ export interface AgentSession {
 	) => Promise<SubagentMessageReceipt>
 	/** Stop one running child from the agents rail; false when it is not ours or already ended. */
 	readonly stopSubagent?: (viewId: string) => boolean
+	/** What a project thread adds to its row in the app; absent for a child that is not a thread. */
+	readonly threadFields?: (viewId: string) => ThreadRowFields | undefined
+	/** Threads with no conversation in this process (waiting, or from before a restart): rows of their own. */
+	readonly threadsWithoutConversation?: () => readonly ThreadOnlyRow[]
+	/** Stop a thread by the name its app row carries. */
+	readonly stopThreadNamed?: (name: string) => boolean
+	/** Pause or resume one project thread. False when the child is not a thread or cannot change. */
+	readonly setThreadPaused?: (viewId: string, paused: boolean) => Promise<boolean>
 	/** Cut a working teammate's current turn short; it stays on the team and goes idle. False when it is not working. */
 	readonly interruptTeammate?: (viewId: string) => boolean
 	/**
@@ -3037,7 +3046,14 @@ export interface AgentSessionOptions {
 	 * the tools in a conversation that is not an Overview yet (the terminal's `/overview` makes it one
 	 * later); until then each tool refuses with a sentence.
 	 */
-	readonly overview?: OverviewSource & { readonly mountEverywhere?: boolean }
+	readonly overview?: OverviewSource & {
+		readonly mountEverywhere?: boolean
+		/** What the host knows of the provider's limits and of the project's auto-continue switch, for threads. */
+		readonly threads?: {
+			readonly limitResetAt?: () => number | undefined
+			readonly autoContinue?: () => boolean
+		}
+	}
 	/**
 	 * What the person wrote about the project in the desktop app. It rides in every request of
 	 * the conversation as request-only context, never as a message in the history. Read each turn.
@@ -5439,7 +5455,12 @@ export async function createAgentSession(
 			// handed to the background, and a message to that child moves it.
 			...(jobRegistry ? { backgroundJobs: jobRegistry } : {}),
 			...(teamsHost ? { teams: teamsHost } : {}),
-			...(teamsHost && overviewSource ? { overview: overviewSource } : {}),
+			...(teamsHost && overviewSource
+				? {
+						overview: overviewSource,
+						...(overviewSource.threads ? { threads: overviewSource.threads } : {}),
+					}
+				: {}),
 			...(teamsHost && !options.askUser && teamsUnattended ? { unattendedTeams: true } : {}),
 			// An operator is watching: agents run in the background by default and
 			// the turn ends without waiting for them.
@@ -5461,6 +5482,24 @@ export async function createAgentSession(
 					}
 				: {}),
 			...(helperEffort ? { defaultEffort: helperEffort } : {}),
+			// The app may change the project's helper choice while the conversation is open; the launch
+			// environment still outranks it.
+			...(options.helperModel
+				? {
+						helperNow: () => {
+							const now = options.helperModel?.()
+							const name = modelEnvironment.subagentModel ?? now?.model
+							const effort = modelEnvironment.effort ?? now?.effort
+							const target = name
+								? parseSmallModel(name, primary.id, (id) => id in PROVIDER_REGISTRY)
+								: undefined
+							return {
+								...(target ? { model: { provider: target.providerId, model: target.model } } : {}),
+								...(effort ? { effort } : {}),
+							}
+						},
+					}
+				: {}),
 			...(options.compaction?.autoCompactWindowTokens !== undefined ||
 			options.compaction?.autoCompact === false ||
 			options.compaction?.autoCompactPercent !== undefined
@@ -8107,6 +8146,11 @@ export async function createAgentSession(
 					onSubagentCompletion: (listener: (completion: SubagentCompletion) => void) =>
 						subagentRuntime?.onBackgroundCompletion(listener) ?? (() => {}),
 					stopSubagent: (viewId: string) => subagentRuntime?.stopChild(viewId) ?? false,
+					threadFields: (viewId: string) => subagentRuntime?.threadFields?.(viewId),
+					threadsWithoutConversation: () => subagentRuntime?.threadsWithoutConversation?.() ?? [],
+					stopThreadNamed: (name: string) => subagentRuntime?.stopThreadNamed?.(name) ?? false,
+					setThreadPaused: async (viewId: string, paused: boolean) =>
+						(await subagentRuntime?.setThreadPaused?.(viewId, paused)) ?? false,
 					interruptTeammate: (viewId: string) =>
 						subagentRuntime?.interruptTeammate(viewId) ?? false,
 					teammateAsking: (request) => subagentRuntime?.teammateAsking(request),
