@@ -16,6 +16,7 @@ import type { ThreadState } from '../shared/projection.js'
 import type { DesktopApi, SessionOutputDetail } from '../shared/protocol.js'
 import { copyPlainText } from './copy-button.js'
 import { FileTypeIcon } from './file-panel/file-icons.js'
+import { MENU_OFFSET } from './menu-metrics.js'
 import { ActionTip } from './message-actions.js'
 import {
 	type ChipPlacement,
@@ -457,7 +458,7 @@ export function OutputChip({ card, ctx }: { card: OutputCard; ctx: OutputCardsCo
 							collisionPadding={FLOATING_PADDING}
 							className="conversation-actions-positioner"
 							align="end"
-							sideOffset={4}
+							sideOffset={MENU_OFFSET}
 						>
 							<Menu.Popup
 								className="conversation-actions-popup"
