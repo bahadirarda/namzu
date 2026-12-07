@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-07
+- **Update** [Desktop](cli/desktop.md#app-updates): a release is noticed within minutes. The app's feed (`latest.json`) and the engine's signed feed are checked every 15 minutes with conditional requests (a 304 for an unchanged feed), also when the window gains focus, the machine wakes or unlocks or the network returns (if the last check is five minutes old), with a back-off of up to an hour after failures and a one-minute floor between checks. `.changeset/desktop-update-checks-sooner.md`.
 - **Update** [Desktop](cli/desktop.md): notice toasts are centred on the conversation pane, or on the page's own area where there is no box, and a wrapped line starts under the first line's text instead of under the dot. `.changeset/desktop-toast-centre.md`.
 - **Update** [Desktop](cli/desktop.md): tooltips, menus, popovers, hover cards and selects keep out of the header band, so none opens under the window's minimize, maximize and close buttons (a tooltip that would open upward into the band opens below its trigger). `.changeset/desktop-floating-window-controls.md`.
 - **Update** [Desktop](cli/desktop.md#app-updates) and [Releasing](cli/releasing.md#desktop-installer): the packed `resources/app-update.yml` is written from the `publish` block and checked in the app folder, the app archive and the install smoke; a versioned install with no feed in the file falls back to the built-in feed instead of disabling updates. `.changeset/desktop-update-feed.md`.

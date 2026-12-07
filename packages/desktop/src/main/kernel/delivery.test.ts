@@ -139,14 +139,14 @@ function delivery(
 }
 
 describe('when the app checks', () => {
-	it('first 30 seconds after launch, then every 4 hours, one at a time', async () => {
+	it('first 30 seconds after launch, then every 15 minutes, one at a time', async () => {
 		const h = await harness()
 		const feed = makeFeed()
 		release(h, feed, '51.1.0')
 		const d = delivery(h, feed)
 		d.engine.start()
 		expect(d.afters.map((timer) => timer.ms)).toEqual([30_000])
-		expect(d.everys.map((timer) => timer.ms)).toEqual([4 * 60 * 60_000])
+		expect(d.everys).toEqual([])
 		// Nothing is asked before the first timer fires.
 		expect(feed.requests).toEqual([])
 		d.afters[0]?.run()
@@ -155,9 +155,9 @@ describe('when the app checks', () => {
 			'kernel-latest.json',
 			'kernel-latest.json.sig',
 		])
-		d.everys[0]?.run()
-		await d.engine.check()
-		expect(feed.requests).toHaveLength(4)
+		// The schedule then waits one poll interval (15 minutes) for the next look.
+		for (let i = 0; i < 50; i++) await Promise.resolve()
+		expect(d.afters.map((timer) => timer.ms).at(-1)).toBe(15 * 60_000)
 	})
 
 	it('runs a second call while one is running as that same check', async () => {
@@ -260,10 +260,8 @@ describe('when the app checks', () => {
 		d.engine.start()
 		d.engine.start()
 		expect(d.afters).toHaveLength(1)
-		expect(d.everys).toHaveLength(1)
 		d.engine.stop()
 		expect(d.afters[0]?.live).toBe(false)
-		expect(d.everys[0]?.live).toBe(false)
 	})
 
 	it('makes no request at all with the setting off, with an override, or with no key', async () => {
