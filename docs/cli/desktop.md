@@ -35,6 +35,14 @@ The panel can be opened again after restarting Desktop; a saved agent shows its 
 
 Wire: `namzu/agents/list` rows carry `title`, `model`, `tokens`, `toolCalls`, `startedAt`, `completedAt` and `stoppedBy`; `namzu/agents/read` adds `task` (the first message, up to 16000 characters, first page only), `model`, `status`, `startedAt`, `runStartedAt` and `activeBeforeMs` (only for a continued agent), `completedAt`, `stoppedBy`, `stats` and `replayed`; `namzu/agents/send` `{ sessionId, childSessionId, message }` (1 to 16000 characters) answers `{ accepted, kind: 'queued' | 'started' }` or refuses with the engine's own sentence. `send` is the optional group `agentMessage`, apart from `agents`, so an older engine still opens the panel.
 
+## Transcript details
+
+- **Stop is not a failure.** A command stopped with **Stop** reads **Stopped while running. It may have finished.** and is not counted as failed in the turn's header; a file you sent with a turn that was admitted does not come back into the message box (an unsent message still does).
+- **Approval card for a script.** A command that runs a script (`python3 make_report.py`) shows what it is for as the headline (the call's description), the command in its block, **Open script**, and the line "This runs a script, make_report.py. What it will create or change can't be shown here." There is no Timeout row. A question that only you can answer says "Namzu can't see what this script will run."
+- **A refused command row** keeps its copy button in the row; the command sits in an expandable block under the title.
+- **Notifications say words.** A reply's system notification drops Markdown marks (emphasis, code, headings, list markers, links, quotes, tables) before the 80-character cut (`shared/plain-text.ts`); markup only gives the fixed sentence.
+- **A note saved to memory** is a row, **Saved a note: <title>**, with **Open** (the Memory page), never "Ran a command". Updating and deleting read **Updated a note** and **Removed a note**. In the Memory dialog **Find conversations that mention this** lists earlier conversations that mention the note, and the delete confirmation says earlier conversations are not changed and may still be found. The model is told to say where an answer from memory or an earlier conversation came from.
+
 ## Workflows
 
 The model can run a workflow in Desktop as it does in the terminal. A card asks before it starts (**Start workflow** or **Don’t start**), the call reads **Ran workflow <name>** with a compact card under it (name, `Workflow · N agents · time`, one dot per agent, **Stop**), the run is listed under **Background tasks** with its phases and an Agent / Time table, and one quiet line says when it ended. After a restart a stopped run offers **Continue it**. The full description, the wire and the rules are in [Workflows in the CLI](workflows.md#in-the-desktop-app).

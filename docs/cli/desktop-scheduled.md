@@ -79,6 +79,8 @@ nothing runs in the background yet. `namzu/schedule/service` adds `reason` to th
 installed and silent: on Windows it asks Task Scheduler for the task's last result and words it (for example "Windows
 refused to start it (access denied)"); other systems say nothing and the line leaves the reason out.
 
+Background runs are on by default: the first time the list shows an active task (a task you created or one that was already switched on), Desktop installs the service once per run of the app, unless you turned **Also run tasks when Namzu is closed** off (`scheduleBackground` in the Desktop settings). A test copy of the app never installs an operating-system service on its own. If the service cannot start, the page says so in the line above.
+
 The button does what its label says, checked. `namzu/schedule/service/set` with `enabled: true` installs the service and
 then waits up to 15 seconds for the daemon's first heartbeat (a standby beat counts). If none arrives, it removes the
 task again (jobs and history stay) and answers `ok: false` with "Background runs could not be started: <why>. Tasks
