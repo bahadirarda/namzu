@@ -4,6 +4,7 @@ import { type ComponentType, type ReactNode, type SVGProps, useEffect, useRef } 
 import { CheckIcon, MoreHorizontalIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** The small pieces the Customize page is drawn from: menus, chips, tiles and the header row. */
 
@@ -51,6 +52,7 @@ export function MenuPopup({
 	return (
 		<Menu.Portal>
 			<Menu.Positioner
+				collisionPadding={FLOATING_PADDING}
 				className="z-(--z-popover) outline-none"
 				align={align}
 				sideOffset={MENU_OFFSET}

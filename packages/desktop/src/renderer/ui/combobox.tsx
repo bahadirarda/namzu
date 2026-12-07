@@ -6,6 +6,7 @@ import { ChevronsUpDownIcon, SearchIcon, XIcon } from '../icons.js'
 
 import { cn } from '../lib/utils.js'
 import { MENU_OFFSET } from '../menu-metrics.js'
+import { FLOATING_PADDING } from './floating.js'
 import { Input } from './input.js'
 import { ScrollArea } from './scroll-area.js'
 
@@ -157,6 +158,7 @@ function ComboboxPopup({
 	return (
 		<ComboboxPrimitive.Portal>
 			<ComboboxPrimitive.Positioner
+				collisionPadding={FLOATING_PADDING}
 				align={align}
 				alignOffset={alignOffset}
 				anchor={anchor}

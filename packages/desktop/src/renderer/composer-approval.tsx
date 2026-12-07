@@ -51,6 +51,7 @@ import {
 import { displayPath } from './path-display.js'
 import './conversation-actions-menu.css'
 import './composer-approval.css'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** The document's own theme class: the card sits outside the app's appearance state. */
 const readDark = () =>
@@ -497,7 +498,12 @@ export function ComposerApproval({
 				<MoreHorizontalIcon aria-hidden="true" />
 			</Menu.Trigger>
 			<Menu.Portal>
-				<Menu.Positioner className="conversation-actions-positioner" sideOffset={4} align="end">
+				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+					sideOffset={4}
+					align="end"
+				>
 					<Menu.Popup
 						className="conversation-actions-popup approval-menu"
 						aria-label="More about this request"
@@ -840,6 +846,7 @@ export function ComposerApproval({
 											</Menu.Trigger>
 											<Menu.Portal>
 												<Menu.Positioner
+													collisionPadding={FLOATING_PADDING}
 													className="conversation-actions-positioner"
 													sideOffset={4}
 													align="end"

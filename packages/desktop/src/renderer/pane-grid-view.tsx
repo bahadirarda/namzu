@@ -38,6 +38,7 @@ import { PaneMenuItemsContext } from './pane-menu-context.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './pane-grid.css'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** The one word each pane goes by: its title, its button's name and its tooltip. */
 export const PANE_LABEL: Record<GridKind, string> = {
@@ -206,6 +207,7 @@ function TileMenu({
 			</Tooltip>
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					align="end"
 					sideOffset={MENU_OFFSET}

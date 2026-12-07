@@ -52,6 +52,7 @@ import {
 import './computer-workspace-toolbar.css'
 import './conversation-tabs.css'
 import { MENU_OFFSET } from './menu-metrics.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** Terminal tabs that share the strip with the conversations. */
 export interface ConversationTabTerminals {
@@ -180,7 +181,11 @@ function NewTabContextMenu({
 		<ContextMenu.Root>
 			<ContextMenu.Trigger render={children} />
 			<ContextMenu.Portal>
-				<ContextMenu.Positioner className="conversation-actions-positioner" sideOffset={2}>
+				<ContextMenu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+					sideOffset={2}
+				>
 					<ContextMenu.Popup className="conversation-actions-popup" aria-label="New tab">
 						{groups.map((group, index) => (
 							<Fragment key={group[0]?.id}>
@@ -231,6 +236,7 @@ function NewTabMenuButton({ menu, busy }: { menu: ConversationTabsNewMenu; busy:
 			</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					align="end"
 					sideOffset={MENU_OFFSET}
@@ -730,6 +736,7 @@ export function ConversationTabs({
 						</Menu.Trigger>
 						<Menu.Portal>
 							<Menu.Positioner
+								collisionPadding={FLOATING_PADDING}
 								className="conversation-actions-positioner"
 								align="end"
 								sideOffset={MENU_OFFSET}

@@ -2,6 +2,7 @@ import { Menu } from '@base-ui/react/menu'
 import { useState } from 'react'
 import type { ProjectCompareReply } from '../../shared/protocol.js'
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon } from '../icons.js'
+import { FLOATING_PADDING } from '../ui/floating.js'
 import {
 	type BaseContext,
 	type ChangesBase,
@@ -77,7 +78,12 @@ export function BaseMenu({
 				<ChevronDownIcon className="changes-chip-chevron" aria-hidden="true" />
 			</Menu.Trigger>
 			<Menu.Portal>
-				<Menu.Positioner className="conversation-actions-positioner" align="start" sideOffset={6}>
+				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+					align="start"
+					sideOffset={6}
+				>
 					<Menu.Popup
 						className="conversation-actions-popup changes-base-popup"
 						aria-label="Diff scope"
@@ -115,6 +121,7 @@ export function BaseMenu({
 									</Menu.SubmenuTrigger>
 									<Menu.Portal>
 										<Menu.Positioner
+											collisionPadding={FLOATING_PADDING}
 											className="conversation-actions-positioner"
 											sideOffset={6}
 											alignOffset={-6}

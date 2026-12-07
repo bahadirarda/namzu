@@ -3,6 +3,7 @@ import { Globe } from 'lucide-react'
 import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { isHtmlPage } from '../outputs-model.js'
 import '../conversation-actions-menu.css'
+import { FLOATING_PADDING } from '../ui/floating.js'
 import { FileTypeIcon } from './file-icons.js'
 import { type ResolvedRefs, pathCandidates } from './project-refs.js'
 
@@ -76,7 +77,10 @@ export function ProjectFileLink({
 		<ContextMenu.Root>
 			<ContextMenu.Trigger render={link} />
 			<ContextMenu.Portal>
-				<ContextMenu.Positioner className="conversation-actions-positioner">
+				<ContextMenu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+				>
 					<ContextMenu.Popup className="conversation-actions-popup" aria-label="File actions">
 						<ContextMenu.Item
 							className="conversation-actions-item"
