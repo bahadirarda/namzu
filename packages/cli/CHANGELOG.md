@@ -1,5 +1,19 @@
 # @namzu/cli
 
+## 68.1.0
+
+### Minor Changes
+
+- 8bd418a: A `customEndpoints` entry accepts `streamUsage: false` for a server that refuses `stream_options` on streamed requests (default unchanged). The CLI also points `@namzu/computer-use`'s `@namzu/sdk` import at the SDK it carries, as it already did for `@namzu/browser`, so the package no longer loads a second copy of the SDK (Node 22.15 and later; nothing to change).
+
+### Patch Changes
+
+- ade0baa: The `document` skill no longer lets a pivot request end as pasted constants. It tells the model that `xlsxwriter` and `openpyxl` cannot create a PivotTable, to build each pivot-style summary from `SUMIFS`, `COUNTIFS` or `AVERAGEIFS` formulas over the data table (with the computed value stored), to say plainly that the result is a formula summary and not a PivotTable, and to read the file back and check that the summary range holds formulas and no constants. Nothing for you to change.
+- Updated dependencies [8bd418a]
+- Updated dependencies [8bd418a]
+  - @namzu/http@6.2.0
+  - @namzu/sdk@80.1.1
+
 ## 68.0.1
 
 ### Patch Changes
