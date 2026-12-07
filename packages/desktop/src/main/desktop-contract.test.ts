@@ -10,6 +10,7 @@ import { TERMINAL_NOTIFICATIONS } from '../shared/terminal-protocol.js'
 import { buildEngineLaunch, namzuPermissionArgument } from '../shared/terminal-tabs.js'
 import { TITLE_NOTIFICATION } from '../shared/title-protocol.js'
 import { USAGE_NOTIFICATION } from '../shared/usage-protocol.js'
+import { WORKFLOW_ENDED_NOTIFICATION } from '../shared/workflow-protocol.js'
 import { AGENT_PANE_REQUESTS } from './agent-pane-acp.js'
 import { OPTIONAL_EXTENSION_GROUPS } from './extension-groups.js'
 import { KERNEL_CONTRACT_RANGE } from './kernel/keys.js'
@@ -19,6 +20,7 @@ import {
 	DESKTOP_CLIENT_CAPABILITIES,
 	DESKTOP_CLIENT_NAME,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
+	DESKTOP_WORKFLOWS_CAPABILITY,
 	REQUIRED_EXTENSIONS,
 	desktopInitializeParams,
 } from './required-extensions.js'
@@ -106,12 +108,14 @@ describe('the app against the desktop contract inventory', () => {
 			DESKTOP_BROWSER_PANE_CAPABILITY,
 			DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 			DESKTOP_SCHEDULE_CARD_CAPABILITY,
+			DESKTOP_WORKFLOWS_CAPABILITY,
 		]).toEqual(inventory.initialize.client.optionalCapabilities)
 		expect(
 			desktopInitializeParams('1.2.3', [
 				DESKTOP_BROWSER_PANE_CAPABILITY,
 				DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 				DESKTOP_SCHEDULE_CARD_CAPABILITY,
+				DESKTOP_WORKFLOWS_CAPABILITY,
 			]).capabilities,
 		).toEqual([
 			...inventory.initialize.client.capabilities,
@@ -192,6 +196,7 @@ describe('the app against the desktop contract inventory', () => {
 			LIMITS_NOTIFICATION,
 			QUESTION_NOTIFICATION,
 			QUESTION_CLOSED_NOTIFICATION,
+			WORKFLOW_ENDED_NOTIFICATION,
 			TERMINAL_NOTIFICATIONS.data,
 			TERMINAL_NOTIFICATIONS.exit,
 			// The requests the engine sends for the agent's tab in the Browser pane.

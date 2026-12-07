@@ -1,4 +1,4 @@
-import type { PermissionResponse, PermissionView } from './protocol.js'
+import type { PermissionResponse, PermissionView, WorkflowReviewView } from './protocol.js'
 
 /** What a person can type to redirect the agent; the card keeps its own prefix inside this. */
 export const PERMISSION_FEEDBACK_MAX = 4_000
@@ -15,6 +15,60 @@ function readSettingChange(
 	const from = text(value.from, 700)
 	const to = text(value.to, 700)
 	return setting && from && to ? { setting, from, to } : undefined
+}
+
+/** The review of a workflow start, bounded; one that is not in this shape is drawn as any other call. */
+function readWorkflowReview(value: unknown): WorkflowReviewView | undefined {
+	if (!record(value) || typeof value.script !== 'string' || value.script.length > 300_000)
+		return undefined
+	const limits = record(value.limits) ? value.limits : undefined
+	const concurrency = limits?.concurrency
+	const agents = limits?.agents
+	if (typeof concurrency !== 'number' || typeof agents !== 'number') return undefined
+	const phases = (Array.isArray(value.phases) ? value.phases : [])
+		.slice(0, 40)
+		.flatMap((phase: unknown) => {
+			if (!record(phase)) return []
+			const title = text(phase.title, 200)
+			const detail = text(phase.detail, 400)
+			return title ? [{ title, ...(detail ? { detail } : {}) }] : []
+		})
+	const name = text(value.name, 200)
+	const description = text(value.description, 600)
+	const unreadable = text(value.unreadable, 400)
+	const shownAs = text(value.shownAs, 300)
+	const resume = record(value.resume) ? value.resume : undefined
+	const count = (item: unknown) =>
+		typeof item === 'number' && Number.isFinite(item) && item >= 0 ? Math.floor(item) : 0
+	return {
+		...(name ? { name } : {}),
+		...(description ? { description } : {}),
+		...(unreadable ? { unreadable } : {}),
+		phases,
+		limits: { concurrency: count(concurrency), agents: count(agents) },
+		...(shownAs ? { shownAs } : {}),
+		script: value.script,
+		...(value.scriptCut === true ? { scriptCut: true as const } : {}),
+		...(resume
+			? {
+					resume: {
+						resumable: resume.resumable === true,
+						reused: count(resume.reused),
+						unfinished: count(resume.unfinished),
+						failed: count(resume.failed),
+						...(typeof resume.scriptChanged === 'boolean'
+							? { scriptChanged: resume.scriptChanged }
+							: {}),
+						problems: (Array.isArray(resume.problems) ? resume.problems : [])
+							.slice(0, 4)
+							.flatMap((problem: unknown) => {
+								const said = text(problem, 400)
+								return said ? [said] : []
+							}),
+					},
+				}
+			: {}),
+	}
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -103,6 +157,8 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 		if (computer) call.computer = computer
 		const settingChange = readSettingChange(raw.settingChange)
 		if (settingChange) call.settingChange = settingChange
+		const workflow = readWorkflowReview(raw.workflow)
+		if (workflow) call.workflow = workflow
 		const preview = raw.preview
 		if (
 			record(preview) &&

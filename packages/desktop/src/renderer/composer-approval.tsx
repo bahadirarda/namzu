@@ -49,6 +49,7 @@ import {
 	TriangleAlertIcon,
 } from './icons.js'
 import { displayPath } from './path-display.js'
+import { WorkflowReviewBody } from './workflow-review-body.js'
 import './conversation-actions-menu.css'
 import './composer-approval.css'
 import { FLOATING_PADDING } from './ui/floating.js'
@@ -716,6 +717,7 @@ export function ComposerApproval({
 						)}
 					</p>
 				)}
+				{model.workflow && <WorkflowReviewBody review={model.workflow} />}
 				{model.kind === 'other' && model.entries.length > 0 && (
 					<dl className="approval-entries">
 						{model.entries.map((entry) => (
@@ -812,13 +814,15 @@ export function ComposerApproval({
 									aria-keyshortcuts="Escape"
 									onClick={reject}
 								>
-									{appAccess
-										? browserApp
-											? 'Not now'
-											: 'Deny'
-										: screenMoment
-											? 'Not now'
-											: 'Reject'}
+									{model.workflow
+										? 'Don’t start'
+										: appAccess
+											? browserApp
+												? 'Not now'
+												: 'Deny'
+											: screenMoment
+												? 'Not now'
+												: 'Reject'}
 									<span className="approval-key" aria-hidden="true">
 										Esc
 									</span>
@@ -913,15 +917,19 @@ export function ComposerApproval({
 									aria-keyshortcuts="Control+Enter"
 									onClick={accept}
 								>
-									{appAccess
-										? browserApp
-											? 'Allow for this conversation'
-											: 'Allow'
-										: screenMoment
-											? screenMoment.browser
+									{model.workflow
+										? model.workflow.resume
+											? 'Continue workflow'
+											: 'Start workflow'
+										: appAccess
+											? browserApp
 												? 'Allow for this conversation'
-												: 'Allow this app'
-											: 'Accept'}
+												: 'Allow'
+											: screenMoment
+												? screenMoment.browser
+													? 'Allow for this conversation'
+													: 'Allow this app'
+												: 'Accept'}
 									<span className="approval-key" aria-hidden="true">
 										{macKeys ? '⌘↵' : acceptShortcut}
 									</span>

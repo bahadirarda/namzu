@@ -46,6 +46,8 @@ export interface TurnState {
 	/** Durable runtime duration, distinct from Desktop host admission/settlement clocks. */
 	recordedDurationMs?: number
 	turnId?: string
+	/** The workflow run this turn was started to report: the turn opens with that run's end line. */
+	wakeRunId?: string
 	stopReason?: string
 	error?: string
 	reason?: string
@@ -740,7 +742,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		// A message sent again replaces its unsent copy: the copy was never part of the conversation.
 		const resent = event.repeatFailed ? thread : withoutUnsent(thread, event.prompt)
 		return {
-			...(event.repeatFailed
+			...(event.repeatFailed || event.wake
 				? thread
 				: appendMessage(resent, turn, {
 						role: 'user',
@@ -754,7 +756,10 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 			liveInputs: [],
 			turns: {
 				...thread.turns,
-				[turn]: at === undefined ? {} : { startedAt: at },
+				[turn]: {
+					...(at === undefined ? {} : { startedAt: at }),
+					...(event.wakeRun ? { wakeRunId: event.wakeRun } : {}),
+				},
 			},
 			error: undefined,
 			stopReason: undefined,

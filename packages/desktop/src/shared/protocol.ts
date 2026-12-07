@@ -756,11 +756,81 @@ export interface JobView {
 	/** Safe registry diagnostic; never the process provider's raw error. */
 	stopError?: string
 	/** A monitor watches a command's output and reports each line; it is not a shell the person runs. */
-	kind?: 'monitor'
+	kind?: 'monitor' | 'workflow'
 	/** What a monitor watches, in the model's words; the row shows it as the label. */
 	description?: string
+	/** A workflow run: its phases and agents, for the row that draws it. Only on `kind: 'workflow'`. */
+	workflow?: WorkflowRunView
 	/** Why a monitor ended without being stopped by the person. */
 	stopReason?: 'expired' | 'too_much_output' | 'stopped'
+}
+export type WorkflowAgentState = 'queued' | 'running' | 'done' | 'failed' | 'skipped'
+export type WorkflowRunState = 'running' | 'completed' | 'failed' | 'stopped'
+/** One agent of a workflow run, as the card and the Background tasks table draw it. */
+export interface WorkflowAgentView {
+	index: number
+	label: string
+	status: WorkflowAgentState
+	/** The number of the phase it belongs to, when it has one. */
+	phase?: number
+	startedAt?: number
+	finishedAt?: number
+	tokens: number
+	error?: string
+	/** The agent's own conversation, which the agent panel opens. */
+	sessionId?: string
+}
+export interface WorkflowPhaseView {
+	index: number
+	title: string
+	detail?: string
+	done: number
+	total: number
+	failed: number
+	running: number
+}
+/** A workflow run: what the engine knows, cut down to what the window draws. */
+export interface WorkflowRunView {
+	runId: string
+	name: string
+	description: string
+	status: WorkflowRunState
+	startedAt: number
+	endedAt?: number
+	elapsedMs: number
+	tokens: number
+	/** How many agents the run has, which can be more than `agents` lists. */
+	agentCount: number
+	error?: string
+	pass?: number
+	/** A stopped or failed run whose finished agents a new run can reuse. */
+	resumable: boolean
+	/** The run was cut short when the app last closed. */
+	interrupted?: boolean
+	phases: WorkflowPhaseView[]
+	agents: WorkflowAgentView[]
+}
+/** What the card before a workflow starts shows: its name, purpose, steps and limits, and the script. */
+export interface WorkflowReviewView {
+	name?: string
+	description?: string
+	/** Why the name could not be read, in a sentence. */
+	unreadable?: string
+	phases: { title: string; detail?: string }[]
+	limits: { concurrency: number; agents: number }
+	/** The one-line summary the model gave the call, when it says something the purpose does not. */
+	shownAs?: string
+	script: string
+	scriptCut?: true
+	/** A call that continues an earlier run says what it reuses. */
+	resume?: {
+		resumable: boolean
+		reused: number
+		unfinished: number
+		failed: number
+		scriptChanged?: boolean
+		problems: string[]
+	}
 }
 export interface QueuedMessageView {
 	id: string
@@ -808,6 +878,8 @@ export interface PermissionView {
 		 * new value in the words Settings uses. The card shows these instead of the call's input.
 		 */
 		settingChange?: { setting: string; from: string; to: string }
+		/** For a workflow start: what the review card shows, read by the engine from the script. */
+		workflow?: WorkflowReviewView
 	}[]
 	/**
 	 * Set by this application on a request that asks whether Namzu may use these applications in
@@ -995,6 +1067,10 @@ export type DesktopEvent = (
 			sessionId: string
 			prompt: string
 			repeatFailed?: true
+			/** The app started this turn itself (a workflow run ended): it opens a turn and draws no message of the person's. */
+			wake?: true
+			/** The run whose end the wake turn reports, so the turn opens with the end line. */
+			wakeRun?: string
 			messageId?: string
 			attachments?: AttachmentView[]
 	  }
@@ -2052,6 +2128,8 @@ export interface DesktopApi {
 		jobId: string,
 	): Promise<{ output: string; truncated?: boolean; size?: number }>
 	stopJob(sessionId: string, jobId: string): Promise<void>
+	/** Skips one agent of a running run. */
+	skipWorkflowAgent?(sessionId: string, runId: string, index: number): Promise<{ skipped: boolean }>
 	/** App updates. Absent in a preview that has no updater. */
 	updateState?(): Promise<UpdateState>
 	updateInfo?(): Promise<UpdateInfo>

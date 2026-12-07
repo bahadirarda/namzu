@@ -78,6 +78,7 @@ import { AttentionFlags, TurnOutcomeLine, visibleOutcome } from './turn-outcome-
 import { TurnRecovery } from './turn-recovery.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
+import { WorkflowEndLine } from './workflow-run-card.js'
 import { type WorkDisclosureChoices, workDisclosureKey } from './workspace-presentation.js'
 import './transcript-motion.css'
 import './transcript-rhythm.css'
@@ -916,6 +917,7 @@ const TurnGroupView = memo(function TurnGroupView({
 					data-transcript-live={live ? '' : undefined}
 					data-transcript-deferred={deferred && !live ? '' : undefined}
 				>
+					{turn?.wakeRunId && <WorkflowEndLine runId={turn.wakeRunId} />}
 					{group.segments.map((segment, index) => (
 						<Fragment
 							key={

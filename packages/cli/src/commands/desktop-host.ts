@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
 	type AcpSessionPromptParams,
 	type AcpSessionPromptResult,
@@ -86,6 +87,7 @@ import {
 	trustDir,
 	untrustDir,
 } from '../integrations/trust/store.js'
+import { listWorkflowRuns } from '../integrations/workflows/history.js'
 import {
 	claimPalConversation,
 	listPalConversations,
@@ -147,6 +149,7 @@ import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.
 import { setProjectFolders } from './desktop-project-folders.js'
 import { storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
+import { projectWorkflowRun } from './desktop-workflows.js'
 
 /** What a damaged trusted folders list refusal tells a Desktop user to do. */
 const DESKTOP_NEW_TRUST_LIST =
@@ -996,6 +999,13 @@ function historyWork(
 		turns: selectedTurns,
 		tools,
 	}
+}
+
+/** A run's id as the engine mints it: `w` and eight base-36 characters. */
+function workflowRunId(params: Record<string, unknown>): string {
+	const id = params.runId
+	if (typeof id !== 'string' || !/^w[0-9a-z]{8}$/.test(id)) throw new Error('Invalid workflow run.')
+	return id
 }
 
 export function createDesktopHostExtensions(
@@ -2919,6 +2929,34 @@ export function createDesktopHostExtensions(
 			withAgents(params, 'stop', async (id) => ({
 				stopped: runtime.stopAgent?.(id, text(params, 'childSessionId')) ?? false,
 			})),
+		// Workflow runs: read like background jobs, stopped by the person's own click.
+		'namzu/workflows/list': async (params: Record<string, unknown>) => {
+			const id = await ownedReadSession(params)
+			const open = await runtime.workflowRuns?.(id)
+			if (open) return { runs: open }
+			// No engine session is open for this conversation (the app was just started): its
+			// saved runs are read from their journals, and one that never finished says so.
+			return withReadScope(async (state) => ({
+				runs: (
+					await listWorkflowRuns(
+						join(state.paths.sessionDir({ sessionId: asSessionId(id) }), 'runs'),
+					).catch(() => [])
+				).map((view) => projectWorkflowRun(view)),
+			}))
+		},
+		'namzu/workflows/stop': async (params: Record<string, unknown>) => ({
+			stopped: runtime.stopWorkflow?.(await ownedSession(params), workflowRunId(params)) ?? false,
+		}),
+		'namzu/workflows/skip': async (params: Record<string, unknown>) => {
+			const index = params.index
+			if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 1)
+				throw new Error('Invalid agent.')
+			return {
+				skipped:
+					runtime.skipWorkflowAgent?.(await ownedSession(params), workflowRunId(params), index) ??
+					false,
+			}
+		},
 		'namzu/jobs/list': async (params: Record<string, unknown>) =>
 			runtime.jobs(await ownedReadSession(params)),
 		'namzu/jobs/read': async (params: Record<string, unknown>) =>

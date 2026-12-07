@@ -1,0 +1,360 @@
+/*
+ * A workflow on screen: the card under its row in the transcript, its row among the Background
+ * tasks, the body of the card before it starts, and the quiet line when it ends. Flat, in the
+ * sizes the Background tasks pane and the transcript already use.
+ */
+
+/* The card under "Ran workflow <name>". */
+.wf-card-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 6px 0 4px;
+}
+.wf-card {
+	position: relative;
+	display: flex;
+	align-items: flex-start;
+	width: min(100%, 360px);
+	border-radius: var(--control-radius);
+	background: var(--accent);
+}
+.wf-card-open {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 4px;
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 10px 12px;
+	border: 0;
+	border-radius: var(--control-radius);
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	text-align: left;
+	cursor: pointer;
+	outline: none;
+}
+.wf-card-open:disabled {
+	cursor: default;
+}
+.wf-card-open:focus-visible {
+	box-shadow: var(--focus-ring);
+}
+.wf-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.wf-card-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.wf-card-chevron {
+	width: 12px;
+	height: 12px;
+	margin-inline-start: auto;
+	flex: none;
+	color: var(--muted-foreground);
+}
+.wf-card-line {
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	color: var(--muted-foreground);
+	font-variant-numeric: tabular-nums;
+}
+.wf-card-outcome {
+	color: var(--foreground);
+}
+.wf-card[data-status="failed"] .wf-card-outcome {
+	color: var(--error-foreground);
+}
+.wf-card-stop {
+	margin: 6px 6px 0 0;
+	flex: none;
+}
+
+/* The dots: one per agent. */
+.wf-dots {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 3px;
+	min-height: 8px;
+}
+.wf-dot {
+	box-sizing: border-box;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	border: 1px solid var(--muted-foreground);
+	background: transparent;
+}
+.wf-dot[data-kind="done"] {
+	border-color: var(--primary);
+	background: var(--primary);
+}
+.wf-dot[data-kind="running"] {
+	border-color: var(--primary);
+	background: color-mix(in srgb, var(--primary) 40%, transparent);
+	animation: wf-pulse 1.4s ease-in-out infinite;
+}
+.wf-dot[data-kind="failed"] {
+	border-color: var(--error-foreground);
+	background: var(--error-foreground);
+}
+.wf-dot[data-kind="skipped"] {
+	border-color: var(--muted-foreground);
+	background: var(--muted-foreground);
+	opacity: 0.5;
+}
+@keyframes wf-pulse {
+	50% {
+		opacity: 0.45;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion="full"]) .wf-dot[data-kind="running"] {
+		animation: none;
+	}
+}
+.wf-bar {
+	display: block;
+	width: 100%;
+	height: 4px;
+	border-radius: 2px;
+	background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+	overflow: hidden;
+}
+.wf-bar-fill {
+	display: block;
+	height: 100%;
+	background: var(--primary);
+}
+
+/* A quiet line: the end, a restart. */
+.wf-end,
+.wf-note {
+	margin: 0;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	color: var(--muted-foreground);
+	overflow-wrap: anywhere;
+}
+.wf-link {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+.wf-link:focus-visible {
+	box-shadow: var(--focus-ring);
+	border-radius: 2px;
+	outline: none;
+}
+
+/* Its row among the Background tasks. */
+.wf-task-heading {
+	align-items: flex-start;
+}
+.wf-task-trigger {
+	padding-block: 4px;
+}
+.wf-task-text {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.wf-task-top {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.wf-task-sub {
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	color: var(--muted-foreground);
+}
+.wf-task-caption {
+	padding-top: 6px;
+}
+.wf-task-heading .task-stop,
+.wf-task-heading .task-stop-slot {
+	margin-top: 2px;
+}
+.wf-task-note {
+	margin-left: 8px;
+}
+.wf-detail {
+	margin: 2px 8px 8px 8px;
+	padding-top: 6px;
+	border-top: 1px solid var(--border);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.wf-detail-error {
+	margin: 0 0 6px;
+	color: var(--error-foreground);
+	overflow-wrap: anywhere;
+}
+.wf-detail-more {
+	margin: 4px 0 0;
+	color: var(--muted-foreground);
+}
+.wf-phase + .wf-phase {
+	margin-top: 8px;
+}
+.wf-phase-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin: 0 0 2px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	font-weight: var(--weight-control);
+	color: var(--foreground);
+}
+.wf-phase-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.wf-phase-count {
+	flex: none;
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+	color: var(--muted-foreground);
+}
+.wf-phase-count[data-failed] {
+	color: var(--error-foreground);
+}
+.wf-table {
+	width: 100%;
+	border-collapse: collapse;
+	table-layout: fixed;
+}
+.wf-table th {
+	padding: 2px 0 2px 20px;
+	font-weight: 400;
+	text-align: left;
+	color: var(--muted-foreground);
+}
+.wf-table td {
+	padding: 2px 0;
+	vertical-align: baseline;
+}
+.wf-time-col {
+	width: 96px;
+	text-align: right !important;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+	color: var(--muted-foreground);
+}
+.wf-agent {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.wf-agent-mark {
+	width: 12px;
+	height: 12px;
+	flex: none;
+	color: var(--muted-foreground);
+}
+.wf-agent-mark[data-kind="failed"] {
+	color: var(--error-foreground);
+}
+.wf-agent-open,
+.wf-agent-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--foreground);
+}
+.wf-agent-open {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.wf-agent-open:hover {
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.wf-agent-open:focus-visible {
+	box-shadow: var(--focus-ring);
+	border-radius: 2px;
+	outline: none;
+}
+.wf-skip {
+	margin-inline-end: 8px;
+	color: var(--muted-foreground);
+}
+
+/* The card before a workflow starts. */
+.wf-review {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.wf-review-name {
+	margin: 0;
+	font-family: var(--font-mono);
+	color: var(--foreground);
+	overflow-wrap: anywhere;
+}
+.wf-review-purpose {
+	margin: 0;
+	color: var(--foreground);
+	overflow-wrap: anywhere;
+}
+.wf-review-steps {
+	margin: 0;
+	padding-inline-start: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.wf-review-step-title {
+	color: var(--foreground);
+}
+.wf-review-step-detail {
+	color: var(--muted-foreground);
+}
+.wf-review-script summary {
+	cursor: pointer;
+	color: var(--muted-foreground);
+	width: fit-content;
+}
+.wf-review-code {
+	max-height: 220px;
+	margin: 6px 0 0;
+	padding: 8px;
+	overflow: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--control-radius);
+	background: var(--background);
+	font-family: var(--font-mono);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	white-space: pre;
+	tab-size: 2;
+}

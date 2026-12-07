@@ -267,6 +267,20 @@ export function createWorkflowHost(options: WorkflowHostOptions): WorkflowHost {
 			label: `Workflow(${describeWorkflowCall(input as Partial<WorkflowToolInput>)})`,
 			presentation: 'activity' as const,
 		}),
+		// A run that started in the background is named once, in the words of its receipt, for a
+		// window that draws it as a card; the model reads the whole receipt and the terminal its own
+		// rows. The id is not shown to a person: it only ties the row to its run.
+		presentResult: (_input: unknown, result) => {
+			const data = result.data as { run_id?: unknown; name?: unknown } | undefined
+			if (!result.success || typeof data?.run_id !== 'string' || typeof data.name !== 'string')
+				return undefined
+			return {
+				kind: 'generic' as const,
+				label: `Workflow ${JSON.stringify(data.name)} started in the background as ${data.run_id}`,
+				presentation: 'activity' as const,
+				visibility: 'hidden' as const,
+			}
+		},
 		category: 'custom',
 		permissions: [],
 		readOnly: false,

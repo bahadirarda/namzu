@@ -7,6 +7,7 @@ import {
 	type ActionKind,
 	type ToolTranscriptState,
 	isDelegateTool,
+	isWorkflowTool,
 } from './tool-transcript-presentation.js'
 
 export interface TranscriptSegment {
@@ -111,6 +112,12 @@ function categoryPhrase(
 			'waiting for delegated work',
 			(n) => `delegated ${n} tasks`,
 			(n) => `waiting for ${n} delegated tasks`,
+		],
+		workflow: [
+			'ran a workflow',
+			'starting a workflow',
+			(n) => `ran ${n} workflows`,
+			(n) => `starting ${n} workflows`,
 		],
 		create: [
 			'created a file',
@@ -321,7 +328,12 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 				if (!tool) continue
 				// A saved skill or a created task is a card the person should see, so it stays out of the folded work.
 				// A subagent the reply started is a row of its own in the reply, as the person reads it, not a fold.
-				if (savedSkillOfTool(tool) || scheduleCreatedOfTool(tool) || isDelegateTool(tool)) {
+				if (
+					savedSkillOfTool(tool) ||
+					scheduleCreatedOfTool(tool) ||
+					isDelegateTool(tool) ||
+					isWorkflowTool(tool)
+				) {
 					if (work.length || user.length) append()
 					segments.push({ user: [], activity: [], answer: [entry] })
 					continue

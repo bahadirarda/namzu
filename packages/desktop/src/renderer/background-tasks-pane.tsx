@@ -13,6 +13,7 @@ import { ChevronRightIcon, ListTodoIcon, TrashIcon } from './icons.js'
 import { type JobOutput, JobRow } from './job-row.js'
 import { Button } from './ui/button.js'
 import { viewState } from './view-state.js'
+import { type WorkflowRowActions, WorkflowTaskRow } from './workflow-task-row.js'
 import './background-tasks.css'
 
 /** Where the pane should look when it opens: one task, or the Finished section. */
@@ -138,6 +139,8 @@ export interface BackgroundTasksPaneProps {
 	focus?: TasksFocus | undefined
 	onRead: (job: JobView) => Promise<JobOutput | undefined>
 	onStop: (job: JobView) => Promise<unknown>
+	/** What a workflow run's row may do; without it a run is not drawn as one. */
+	workflow?: WorkflowRowActions | undefined
 }
 
 /** Running, then Finished: one row per task, each opening to its live output. */
@@ -148,6 +151,7 @@ export function BackgroundTasksPane({
 	focus,
 	onRead,
 	onStop,
+	workflow,
 }: BackgroundTasksPaneProps) {
 	const { running, finished } = choices.sections
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -170,25 +174,43 @@ export function BackgroundTasksPane({
 		return () => cancelAnimationFrame(frame)
 	}, [focus?.nonce])
 
-	const row = (job: JobView) => (
-		<li key={job.id}>
-			<JobRow
-				job={job}
-				now={now}
-				open={open.has(job.id)}
-				onOpenChange={(next) =>
-					setOpen((value) => {
-						const copy = new Set(value)
-						if (next) copy.add(job.id)
-						else copy.delete(job.id)
-						return copy
-					})
-				}
-				onRead={() => onRead(job)}
-				onStop={() => onStop(job)}
-			/>
-		</li>
-	)
+	const setOpenFor = (job: JobView) => (next: boolean) =>
+		setOpen((value) => {
+			const copy = new Set(value)
+			if (next) copy.add(job.id)
+			else copy.delete(job.id)
+			return copy
+		})
+	const row = (job: JobView) =>
+		job.kind === 'workflow' && workflow ? (
+			<li key={job.id}>
+				<WorkflowTaskRow
+					job={job}
+					now={now}
+					open={open.has(job.id)}
+					onOpenChange={setOpenFor(job)}
+					actions={workflow}
+				/>
+			</li>
+		) : (
+			<li key={job.id}>
+				<JobRow
+					job={job}
+					now={now}
+					open={open.has(job.id)}
+					onOpenChange={(next) =>
+						setOpen((value) => {
+							const copy = new Set(value)
+							if (next) copy.add(job.id)
+							else copy.delete(job.id)
+							return copy
+						})
+					}
+					onRead={() => onRead(job)}
+					onStop={() => onStop(job)}
+				/>
+			</li>
+		)
 	if (running.length === 0 && finished.length === 0) {
 		return (
 			<div className="tasks-pane" ref={root} data-testid="tasks-pane">
