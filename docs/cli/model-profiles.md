@@ -143,6 +143,31 @@ save it in the private credential store. The credential is bound to the
 endpoint name, URL, wire format and header names. Enter it again after
 changing any of those fields. URLs with user information, queries or fragments
 are refused.
+An endpoint cannot always say how large its models' context window is, and
+compaction starts relative to that window. Namzu reads it, in this order:
+`contextWindow` on the endpoint, the endpoint's own model list
+(`GET <baseUrl>/models`, when it states `context_length`, `context_window`,
+`max_model_len` or `max_input_tokens`), Namzu's built-in list of known models,
+then 128,000 tokens. State it when you know it. `contextWindow` is a token
+count from 1,000 to 100,000,000, applied to every model of the endpoint, or a
+count per listed model id:
+
+```yaml
+customEndpoints:
+  - name: Local model server
+    baseUrl: http://127.0.0.1:8000/v1
+    wireKind: chat-completions
+    models:
+      - local-model
+      - big-model
+    contextWindow:
+      local-model: 131072
+      big-model: 1000000
+```
+
+`/context` shows the window in use and where it came from. A window set with
+`compaction.contextWindowTokens` outranks all of these.
+
 The HTTP driver uses `allowRedirects: false` to keep these requests at the
 configured destination and `includeErrorDetails: false` to omit remote error
 details from diagnostics.

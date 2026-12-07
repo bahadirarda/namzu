@@ -247,6 +247,7 @@ function EndpointDialog({
 				field('wireKind') === 'messages' ? ('messages' as const) : ('chat-completions' as const),
 			models,
 			headerNames: lines('headers'),
+			...keptContextWindow(current?.contextWindow, models),
 		}
 		void save(
 			current
@@ -316,4 +317,17 @@ function EndpointDialog({
 			</div>
 		</SettingsDialog>
 	)
+}
+
+/** The context window written in the settings file, kept through an edit (per-model entries only for models still listed). */
+function keptContextWindow(
+	stated: number | Record<string, number> | undefined,
+	models: readonly string[],
+): { contextWindow?: number | Record<string, number> } {
+	if (stated === undefined) return {}
+	if (typeof stated === 'number') return { contextWindow: stated }
+	const kept = Object.fromEntries(
+		Object.entries(stated).filter(([model]) => models.includes(model)),
+	)
+	return Object.keys(kept).length > 0 ? { contextWindow: kept } : {}
 }

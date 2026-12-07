@@ -369,6 +369,12 @@ const KNOWN_TOOL_ADVICE: Record<
 export interface BuildViewInput {
 	readonly breakdown: ContextBreakdown
 	readonly windowSource: 'auto' | 'config' | 'default'
+	/**
+	 * Where the window number came from, when the caller knows: the provider's own answer, Namzu's
+	 * built-in list of models, a setting, or a guess. Shown so nobody has to wonder why compaction
+	 * starts where it does.
+	 */
+	readonly windowOrigin?: 'config' | 'provider' | 'model-table' | 'default'
 	/** The auto-compact window that was asked for and then capped to the model's own window. */
 	readonly windowRequested?: number
 	readonly autoCompact: boolean
@@ -387,7 +393,20 @@ export interface BuildViewInput {
  * that replaces it. (`NAMZU_AUTO_COMPACT_WINDOW` is not named: it can only lower a window.)
  */
 export function windowGuessLine(windowTokens: number): string {
-	return `The window for this model is a guess (${formatTokens(windowTokens)} tokens). Set the real one with compaction.contextWindowTokens in your settings.`
+	return `The window for this model is a guess (${formatTokens(windowTokens)} tokens). Set the real one with contextWindow on the custom endpoint, or compaction.contextWindowTokens in your settings.`
+}
+
+function windowOriginWords(origin: NonNullable<BuildViewInput['windowOrigin']>): string {
+	switch (origin) {
+		case 'config':
+			return 'set in your settings'
+		case 'provider':
+			return 'reported by the provider'
+		case 'model-table':
+			return "from Namzu's built-in list for this model; for a custom endpoint, set contextWindow"
+		case 'default':
+			return 'a guess; set contextWindow on the custom endpoint'
+	}
 }
 
 /** Assemble the whole view and its plain-text twin. */
@@ -416,10 +435,17 @@ export function buildContextView(input: BuildViewInput): ContextView {
 						label: 'Auto-compact window: ',
 						value:
 							input.windowSource === 'default'
-								? `${formatTokens(window)} tokens (a guess: this model's window is not known; set compaction.contextWindowTokens)`
+								? `${formatTokens(window)} tokens (a guess: this model's window is not known; set contextWindow on the custom endpoint or compaction.contextWindowTokens)`
 								: `${formatTokens(window)} tokens`,
 					}
 				: undefined
+	const originNote =
+		windowNote === undefined && input.windowOrigin !== undefined
+			? {
+					label: 'Context window: ',
+					value: `${formatTokens(window)} tokens (${windowOriginWords(input.windowOrigin)})`,
+				}
+			: undefined
 	const cells = buildGridCells(breakdown.categories, window, input.terminalColumns)
 	const legend = buildLegend(breakdown)
 	const suggestions = buildSuggestions({
@@ -432,11 +458,13 @@ export function buildContextView(input: BuildViewInput): ContextView {
 	if (input.model) lines.push(input.model)
 	lines.push(usage, '', 'Estimated usage by category')
 	for (const line of legend) lines.push(`${line.glyph} ${line.name}: ${line.value}`)
-	if (windowNote) lines.push('', `${windowNote.label}${windowNote.value}`)
+	const shownWindowNote = windowNote ?? originNote
+	if (shownWindowNote) lines.push('', `${shownWindowNote.label}${shownWindowNote.value}`)
 	const cacheNote = input.cacheLifetime
 		? { label: 'Prompt cache lifetime: ', value: input.cacheLifetime }
 		: undefined
-	if (cacheNote) lines.push(...(windowNote ? [] : ['']), `${cacheNote.label}${cacheNote.value}`)
+	if (cacheNote)
+		lines.push(...(shownWindowNote ? [] : ['']), `${cacheNote.label}${cacheNote.value}`)
 	for (const section of input.sections) {
 		lines.push('', `${section.title} · ${section.hint}`)
 		for (const group of section.groups) {
@@ -459,7 +487,7 @@ export function buildContextView(input: BuildViewInput): ContextView {
 		cells,
 		usage,
 		legend,
-		...(windowNote ? { windowNote } : {}),
+		...(shownWindowNote ? { windowNote: shownWindowNote } : {}),
 		...(cacheNote ? { cacheNote } : {}),
 		sections: input.sections,
 		suggestions,

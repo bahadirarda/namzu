@@ -40,6 +40,17 @@ export interface HttpConfig {
 	 */
 	vision?: boolean | readonly string[]
 	/**
+	 * The context window, in tokens, of the models behind this endpoint.
+	 *
+	 * An endpoint rarely says how large a model's window is, so Namzu reads it
+	 * from the endpoint's own model list when that list states it, then from its
+	 * built-in list of known models. State it here when you know it: a number
+	 * applies to every model this endpoint serves, an object names it per model
+	 * id (`{ 'my-model': 262144 }`; a name matches the id with or without a
+	 * `:tag`). What you state outranks everything Namzu would otherwise read.
+	 */
+	contextWindow?: number | Readonly<Record<string, number>>
+	/**
 	 * Ask a streamed OpenAI-dialect reply to end with a usage frame
 	 * (`stream_options: { include_usage: true }`). Default: true. Set `false` for an
 	 * endpoint that refuses fields it does not know (some catalog routes do): the field

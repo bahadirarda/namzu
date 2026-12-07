@@ -38,20 +38,40 @@ describe('the hand table for DeepSeek ids', () => {
 		'deepseek-v4-pro-distill-qwen-32b',
 		'deepseek/deepseek-v4-pro-distill',
 		'deepseek-flash-lite:free',
-	])('keeps %s, a derivative, at 64k', (id) => {
-		expect(lookupContextWindow(id)).toBe(64_000)
+	])('keeps %s, a derivative, off the 1M window', (id) => {
+		expect(lookupContextWindow(id)).toBe(128_000)
 	})
 
 	it('never over-estimates a DeepSeek id it does not name', () => {
 		// A gateway derivative of the family: the parent's window is not a given.
-		expect(lookupContextWindow('deepseek-v4.1-flash-uncensored')).toBe(64_000)
-		expect(lookupContextWindow('deepseek-v5-preview')).toBe(64_000)
+		expect(lookupContextWindow('deepseek-v4.1-flash-uncensored')).toBe(128_000)
+		expect(lookupContextWindow('deepseek-v5-preview')).toBe(128_000)
 	})
 
-	it('keeps the old window for ids that predate the 1M generation', () => {
-		expect(lookupContextWindow('deepseek-chat')).toBe(64_000)
-		expect(lookupContextWindow('deepseek-r1-distill-llama-70b')).toBe(64_000)
+	it('gives ids that predate the 1M generation the 128k the V3.x line documents', () => {
+		expect(lookupContextWindow('deepseek-chat')).toBe(128_000)
+		expect(lookupContextWindow('deepseek-r1-distill-llama-70b')).toBe(128_000)
 	})
+})
+
+describe('a revision of the 1M generation is recognised by its shape', () => {
+	it.each([
+		'deepseek-v4.2-flash',
+		'deepseek-v4.9-pro',
+		'deepseek-flash-latest',
+		'~deepseek/deepseek-flash-latest',
+		'deepseek/deepseek-v4.3-flash-20261101',
+		'deepseek-v4-pro-latest',
+	])('puts %s on 1M without a row of its own', (id) => {
+		expect(lookupContextWindow(id)).toBe(1_000_000)
+	})
+
+	it.each(['deepseek-v5-flash', 'deepseek-v4.1-flash-lite', 'deepseek-flash-distill'])(
+		'does not stretch to %s',
+		(id) => {
+			expect(lookupContextWindow(id)).toBe(128_000)
+		},
+	)
 })
 
 describe('the ids a gateway lists for the current generation', () => {
