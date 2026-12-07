@@ -38,6 +38,8 @@ export interface SchedulePaths {
 	readonly daemonLog: string
 	readonly endpoint: string
 	readonly heartbeat: string
+	/** Written by a daemon that waits behind the app's own scheduler; the app's beat never overwrites it. */
+	readonly standbyHeartbeat: string
 	readonly service: string
 	readonly seen: string
 	readonly daemonEnv: string
@@ -69,6 +71,7 @@ export function schedulePaths(home: string): SchedulePaths {
 		daemonLog: join(daemon, 'log'),
 		endpoint: join(daemon, 'endpoint.json'),
 		heartbeat: join(daemon, 'heartbeat.json'),
+		standbyHeartbeat: join(daemon, 'standby-heartbeat.json'),
 		service: join(root, 'service.json'),
 		seen: join(root, 'seen.json'),
 		daemonEnv: join(root, 'daemon.env'),

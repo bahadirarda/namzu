@@ -1039,6 +1039,17 @@ export function createDesktopHostExtensions(
 	const scheduleActions = createDesktopScheduleActions({
 		pal: () => Boolean(pal()),
 		config: () => loadConfig({ cwd }),
+		// A task made by hand uses what new conversations open on, not only the saved preferences file.
+		defaultModel: async () => {
+			const status = (await runtime.providerStatus()) as {
+				selected?: { id?: unknown; model?: unknown } | null
+			} | null
+			const chosen = status?.selected
+			if (!chosen || typeof chosen.id !== 'string') return undefined
+			return typeof chosen.model === 'string' && chosen.model
+				? `${chosen.id}/${chosen.model}`
+				: chosen.id
+		},
 	})
 	const pluginActions = createDesktopPluginActions({
 		cwd,

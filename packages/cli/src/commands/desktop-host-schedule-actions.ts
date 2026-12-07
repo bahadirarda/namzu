@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import type { NamzuCliConfig } from '../config/schema.js'
+import { PROVIDER_REGISTRY } from '../integrations/providers/index.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import type { Formatter } from '../output/formatter.js'
 import { JobRequestError, buildJob, confirmJob } from '../schedule/build.js'
@@ -95,6 +96,11 @@ interface ActionDeps {
 	daemonCameUp?: (paths: SchedulePaths, since: number) => Promise<boolean>
 	/** Why the installed service is not running (tests); default asks the system's task list. */
 	reason?: (paths: SchedulePaths) => Promise<string | undefined>
+	/**
+	 * The model new conversations open on (the host's saved choice, or the service it found on its
+	 * own), as `provider/model`. A task made by hand with no model of its own takes this one.
+	 */
+	defaultModel?: () => Promise<string | undefined>
 }
 
 /**
@@ -111,7 +117,14 @@ export function withoutCommands(message: string): string {
 			/ Run it from a terminal: namzu schedule run .*$/s,
 			' Use “Also run tasks when Namzu is closed” on this page, then try again.',
 		)
+		.replace(
+			/; pass --model <provider>\/<model> or pick one in namzu first/g,
+			'. Sign in to a model service in Namzu first, then try again',
+		)
 		.replace(/ follow it with `namzu schedule history [^`]*`\./g, ' its runs show on this page.')
+		.replace(/(^|\s)--when:/g, '$1The schedule:')
+		.replace(/(^|\s)--watch:/g, '$1The watch:')
+		.replace(/(^|\s)--model\b/g, '$1the model')
 }
 
 /** The preview as a person in Desktop reads it: the one terminal command it names is dropped, its sentence stays. */
@@ -236,7 +249,7 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 						} catch {}
 						return answer({
 							ok: false,
-							message: `Background runs could not be started${reason ? `: ${reason}` : ''}. Tasks still run while Namzu is open.`,
+							message: `Background runs could not be started: ${reason ?? 'the system did not start the background service in time'}. Tasks still run while Namzu is open.`,
 						})
 					}
 				}
@@ -261,7 +274,7 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 				if (deps.pal()) throw new Error('Pals do not change the host schedule.')
 				if (!params || typeof params !== 'object' || Array.isArray(params))
 					throw new Error('Invalid schedule request.')
-				const allowed = ['name', 'prompt', 'when', 'folder', 'access']
+				const allowed = ['name', 'prompt', 'when', 'folder', 'access', 'model']
 				if (Object.keys(params).some((key) => !allowed.includes(key)))
 					throw new Error('Invalid schedule request.')
 				const { name, prompt, when, folder, access } = params
@@ -272,6 +285,9 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 					typeof folder !== 'string' ||
 					!(SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(access)
 				)
+					throw new Error('Invalid schedule request.')
+				const { model } = params
+				if (model !== undefined && (typeof model !== 'string' || model.length > 200))
 					throw new Error('Invalid schedule request.')
 				if (name.length > 64 || when.length > 200 || prompt.length > 8_000)
 					throw new Error('Invalid schedule request.')
@@ -285,12 +301,26 @@ export function createDesktopScheduleActions(deps: ActionDeps) {
 					if (!prompt.trim()) return refuse('Write what the task should do.')
 					if (!isAbsolute(folder)) return refuse('Choose a folder for the task to work in.')
 					const now = new Date()
+					// The task's model: the one chosen on the form, else the one new conversations open on
+					// (a subscription sign-in counts), else the saved preferences file.
+					let jobModel = typeof model === 'string' && model.trim() ? model.trim() : undefined
+					if (!jobModel) {
+						try {
+							const chosen = await deps.defaultModel?.()
+							// A service the schedule cannot pin falls through to the preferences file.
+							jobModel =
+								chosen && (chosen.split('/')[0] ?? '') in PROVIDER_REGISTRY ? chosen : undefined
+						} catch {
+							jobModel = undefined
+						}
+					}
 					const built = buildJob(
 						{
 							name,
 							prompt,
 							when,
 							folder,
+							...(jobModel ? { model: jobModel } : {}),
 							permissions: { preset: access as 'read-only' | 'edit-in-folder', unmatched: 'park' },
 							createdBy: { surface: 'tool' },
 						},

@@ -102,4 +102,34 @@ describe('waiting for the daemon after an install', () => {
 		writeFileSync(sb.paths.heartbeat, JSON.stringify({ at: new Date(clock).toISOString() }))
 		expect(await daemonCameUp(sb.paths, 2_000, () => clock, sleep, NOW)).toBe(true)
 	})
+
+	it('counts a standby daemon (waiting for the app to close) as started', async () => {
+		let clock = NOW
+		const sleep = async (ms: number) => {
+			clock += ms
+		}
+		mkdirSync(sb.paths.daemon, { recursive: true })
+		writeFileSync(sb.paths.standbyHeartbeat, JSON.stringify({ at: new Date(clock).toISOString() }))
+		expect(await daemonCameUp(sb.paths, 2_000, () => clock, sleep, NOW)).toBe(true)
+	})
+
+	it('answers running and waiting while only the standby daemon has written, the app owning the home', async () => {
+		mkdirSync(sb.paths.daemon, { recursive: true })
+		writeFileSync(sb.paths.service, manifest('windows-task'))
+		// The app's own beat is ignored; the standby daemon's counts.
+		writeFileSync(
+			sb.paths.heartbeat,
+			JSON.stringify({ desktop: true, at: new Date(NOW).toISOString() }),
+		)
+		writeFileSync(
+			sb.paths.standbyHeartbeat,
+			JSON.stringify({ at: new Date(NOW - 1_000).toISOString() }),
+		)
+		const methods = createDesktopScheduleMethods({
+			pal: () => false,
+			now: () => NOW,
+		}).methods
+		const answer = await methods['namzu/schedule/service']()
+		expect(answer).toMatchObject({ status: 'running', installed: true, waiting: true })
+	})
 })

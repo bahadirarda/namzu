@@ -141,6 +141,8 @@ export interface ScheduleServiceAnswer {
 	heartbeatAt?: string
 	/** Why an installed service is not running, in plain words, when the system says. */
 	reason?: string
+	/** True when the service is installed and waiting for the app to close (the app runs the tasks until then). */
+	waiting?: boolean
 }
 
 export const SCHEDULE_METHODS = {
@@ -514,6 +516,7 @@ export function readScheduleService(value: unknown): ScheduleServiceAnswer | und
 	return {
 		v: 1,
 		status: r.status as ScheduleServiceStatus,
+		...(r.waiting === true ? { waiting: true } : {}),
 		installed: r.installed === true,
 		...(platform ? { platform } : {}),
 		...(name ? { name } : {}),
@@ -552,6 +555,8 @@ export interface ScheduleCreateRequest {
 	/** An absolute folder the task works in. */
 	folder: string
 	access: ScheduleCreateAccess
+	/** `provider/model`; absent: the model new conversations open on. */
+	model?: string
 }
 
 /** True for a request the engine will take; the app checks before it sends anything. */
@@ -559,7 +564,9 @@ export function isScheduleCreateRequest(value: unknown): value is ScheduleCreate
 	const r = record(value)
 	if (
 		!r ||
-		Object.keys(r).some((key) => !['name', 'prompt', 'when', 'folder', 'access'].includes(key))
+		Object.keys(r).some(
+			(key) => !['name', 'prompt', 'when', 'folder', 'access', 'model'].includes(key),
+		)
 	)
 		return false
 	return (
@@ -575,7 +582,8 @@ export function isScheduleCreateRequest(value: unknown): value is ScheduleCreate
 		typeof r.folder === 'string' &&
 		r.folder.length > 0 &&
 		r.folder.length <= 1_024 &&
-		(SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(r.access)
+		(SCHEDULE_CREATE_ACCESS as readonly unknown[]).includes(r.access) &&
+		(r.model === undefined || (typeof r.model === 'string' && r.model.length <= 200))
 	)
 }
 
