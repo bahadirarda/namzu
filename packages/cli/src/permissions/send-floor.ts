@@ -1066,15 +1066,87 @@ const FIND_ACTIONS = /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/
 
 /**
  * Whether a command only looks at files and prints what it finds: `find` with no action that runs or
- * writes, `du` and `file`. Listing what a move left behind (`mv a d/ && find . -type f | sort`) is how
+ * writes, `du`, `file` and `tar` with no option that names a program. Listing what a move left behind (`mv a d/ && find . -type f | sort`) is how
  * a task is checked; it runs nothing the line wrote.
  */
 function readsOnly(name: string, words: readonly ShellWord[]): boolean {
 	if (name === 'du' || name === 'file') {
 		return !words.some((word) => /^--(?:files0-from|magic-file|compile)/.test(word.value))
 	}
+	if (name === 'tar') {
+		// Unpacking or listing an archive runs nothing, unless an option names a program tar then runs.
+		return !words.some(
+			(word, index) =>
+				/^--(?:to-command|checkpoint-action|use-compress-program|rmt-command|rsh-command|info-script|new-volume-script)/.test(
+					word.value,
+				) ||
+				(/^-?[a-zA-Z]+$/.test(word.value) &&
+					(word.value.startsWith('-') || index === 1) &&
+					/[IF]/.test(word.value)),
+		)
+	}
 	if (name !== 'find') return false
 	return !words.some((word) => FIND_ACTIONS.test(word.value) || word.expands)
+}
+
+/**
+ * A compiler run that only reads the files it is handed: `tsc`, bare or through `npx` or `pnpm exec`.
+ * It type-checks text and prints diagnostics; it runs none of it. The line must not have written a
+ * program named like the compiler or into the places the compiler is found.
+ */
+function compilesOnly(words: readonly ShellWord[], written: ReadonlySet<string>): boolean {
+	let at = 0
+	const first = words[0]
+	if (!first || first.expands) return false
+	const launcher = commandName(first.value)
+	if (launcher === 'npx') {
+		at = 1
+		while (words[at]?.value.startsWith('-')) {
+			if (/^(?:-p|--package|-c|--call|--shell-auto-fallback)(?:=|$)/.test(words[at]?.value ?? ''))
+				return false
+			at++
+		}
+	} else if (launcher === 'pnpm' && words[1]?.value === 'exec' && !words[1].expands) {
+		at = 2
+	} else if (launcher !== 'tsc') {
+		return false
+	}
+	const tool = words[at]
+	if (!tool || tool.expands || commandName(tool.value) !== 'tsc' || tool.value.includes('/'))
+		return false
+	return ![...written].some(
+		(entry) =>
+			entry === 'tsc' ||
+			/^path:(?:.*[/\\])?(?:tsc|typescript)(?:[/\\]|$)/.test(entry) ||
+			/^path:.*node_modules[/\\]\.bin/.test(entry),
+	)
+}
+
+/**
+ * Whether a word an interpreter is handed names a file the line wrote. A bare word or a path is read
+ * part by part, as before. A scoped module specifier (`@scope/pkg/sub`) is one name: it reaches a
+ * written file only when the line also wrote text (a redirection, `tee`, `dd`) and a written path holds
+ * the package. A copy alone brings in files the line did not author.
+ */
+function namesWrittenFile(value: string, written: ReadonlySet<string>): boolean {
+	const authored = written.has('text:')
+	const tokens = lower(value).split(/[=:\s,'"();{}`]+/)
+	return tokens.some((token) => {
+		if (token === '') return false
+		const scoped = /^(@[a-z0-9_.-]+\/[a-z0-9_.-]+)(?:\/[^/\s]+)*$/.exec(token)
+		if (scoped?.[1]) {
+			if (!authored) return false
+			const pkg = scoped[1]
+			return [...written].some(
+				(entry) =>
+					entry.startsWith('path:') &&
+					(entry.endsWith(`/${pkg}`) ||
+						entry.includes(`/${pkg}/`) ||
+						entry.startsWith(`path:${pkg}`)),
+			)
+		}
+		return token.split('/').some((part) => part !== '' && written.has(part))
+	})
 }
 
 /** Whether a command runs text the reader did not read as commands. */
@@ -1093,6 +1165,8 @@ function runsUnreadText(
 			(PURE_FILTERS.has(name) &&
 				!words.some((word) => /^--(?:compress-program|files0-from|pre)/.test(word.value))) ||
 			readsOnly(name, words)
+		// A compiler that only reads the files it is handed (`npx tsc --noEmit f.ts`) runs none of them.
+		if (compilesOnly(words, written)) return finishUnreadText(command, dialect, words, written)
 		const interpreter =
 			INTERPRETER_HEADS.test(name) &&
 			!readsProgramFromStdin(command) &&
@@ -1100,11 +1174,7 @@ function runsUnreadText(
 		if (interpreter) {
 			// `echo x > f && node build.js`: an interpreter runs what a written file holds only when a
 			// word it is handed names that file; literal code and an unrelated script are what they say.
-			const handed = command.words.some((word) =>
-				lower(word.value)
-					.split(/[=/:\s,'"()]+/)
-					.some((part) => part !== '' && written.has(part)),
-			)
+			const handed = command.words.some((word) => namesWrittenFile(word.value, written))
 			if (handed) return true
 			// Nothing a written file holds reaches it; the code it is handed is read by `inlineCodeBuildsCommand`.
 			return false
@@ -1122,6 +1192,16 @@ function runsUnreadText(
 			if (handed || hooks) return true
 		}
 	}
+	return finishUnreadText(command, dialect, words, written)
+}
+
+/** The rest of {@link runsUnreadText}: what the command is, whatever the line wrote. */
+function finishUnreadText(
+	command: ShellCommand,
+	dialect: 'sh' | 'bash',
+	words: readonly ShellWord[],
+	written: ReadonlySet<string>,
+): boolean {
 	const [head, script, subcommand, action] = words
 	// A literal Node entry script receives the peer command as argv.
 	if (
@@ -1163,26 +1243,38 @@ function runsUnreadText(
 /** The base names of the files a line's own commands write: a redirection target, a `tee` word, the last word of a copy. */
 function writtenNames(commands: readonly ShellCommand[]): Set<string> {
 	const names = new Set<string>()
-	const add = (word: ShellWord | undefined) => {
+	const add = (word: ShellWord | undefined): boolean => {
 		// A redirection to the null device or a standard stream (`2>/dev/null`) writes no file a later command could run.
-		if (word && /^\/dev\/(?:null|stdout|stderr|tty|fd\/\d+)$/.test(word.value)) return
+		if (word && /^\/dev\/(?:null|stdout|stderr|tty|fd\/\d+)$/.test(word.value)) return false
 		if (word && word.value !== '' && !word.value.startsWith('-')) {
 			names.add(commandName(word.value))
 			// The path kept whole, for the hook and startup-file reading in `runsUnreadText`.
 			names.add(`path:${lower(word.value)}`)
+			return true
 		}
+		return false
+	}
+	// `text:` marks a line that authored text (a redirection, `tee`, `dd`), as against one that only copied files.
+	const addText = (word: ShellWord | undefined) => {
+		if (add(word)) names.add('text:')
 	}
 	for (const command of commands) {
 		for (const redirection of command.redirections) {
-			if (/^(?:&?>>?|>\||<>)$/.test(redirection.operator)) add(redirection.target)
+			if (/^(?:&?>>?|>\||<>)$/.test(redirection.operator)) {
+				addText(redirection.target)
+			}
 		}
 		const own = command.words.slice(command.assignments)
 		const head = own[0] ? commandName(own[0].value) : ''
-		if (head === 'tee') for (const word of own.slice(1)) add(word)
+		if (head === 'tee') {
+			for (const word of own.slice(1)) addText(word)
+		}
 		if (['cp', 'mv', 'ln', 'install', 'link'].includes(head)) add(own[own.length - 1])
 		if (head === 'dd')
 			for (const word of own.slice(1))
-				if (word.value.startsWith('of=')) add({ ...word, value: word.value.slice(3) })
+				if (word.value.startsWith('of=')) {
+					addText({ ...word, value: word.value.slice(3) })
+				}
 	}
 	return names
 }
