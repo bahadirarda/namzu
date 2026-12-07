@@ -49,6 +49,14 @@ order: the configured `contextWindowTokens`, then the number the driver reports,
 then the table of known model-name prefixes, then a 128,000-token guess. The
 result carries `source` (`config`, `provider`, `model-table` or `default`).
 
+The HTTP driver (`HttpProvider`, which a custom endpoint uses) reports the window
+its config states (`contextWindow`, a number or a number per model id), else the
+one its `GET <baseURL>/models` listing states for the model (read once, five-second
+bound, never fatal, a failure not remembered). The table's DeepSeek rows: a named
+or plain-revision 1M id (`deepseek-v4.2-flash`, `deepseek-flash-latest`, with an
+optional date) is 1,000,000; every other `deepseek*` id is 128,000; `qwen*` is
+131,072.
+
 The subscription driver (`CodexProvider`) reports a window and a compaction
 limit from the account's model listing (`GET /models?client_version=<x.y.z>`,
 the path and query the backend's own client sends). The listing is read once per
@@ -85,7 +93,7 @@ states is not guessed at by name: its window is the 128,000 default, with the no
 below.
 
 A model that falls to the 128,000 guess is said so once: `/context` reads "a
-guess: this model's window is not known; set compaction.contextWindowTokens",
+guess: this model's window is not known; set contextWindow on the custom endpoint or compaction.contextWindowTokens",
 and the transcript says it once per session. `NAMZU_AUTO_COMPACT_WINDOW` is not
 the fix: it can only lower a window. To keep a window that was guessed before
 this change, set `compaction.contextWindowTokens` to
@@ -110,7 +118,14 @@ automatic-summary window and at least 20,000 output tokens, the derived summary
 trigger is 753,432 tokens. Salience eviction may still begin earlier at its
 soft target. Omitting the setting preserves the existing trigger.
 
-`resolveTriggerThreshold` accepts the optional window as its fourth argument.
+`resolveTriggerThreshold` accepts the optional window as its fourth argument and,
+as its fifth, the fixed prompt in tokens (system prompt and tool definitions,
+which no summary can shrink). With it, the derived trigger is at least the fixed
+prompt plus half of the window left after it, capped at the window less the
+output reserve: a 64,000-token window with a 23,000-token fixed prompt starts at
+43,500 tokens instead of 32,000. A pass that has just run is not repeated until
+the conversation has grown by 5% of the window; a pass the provider forced by
+rejecting the prompt is never held back.
 
 `parseAutoCompactWindow(text)` reads a written size the way people write one: a
 plain number (`200000`) or one with a `k` or `m` suffix (`786k`, `1m`, `1.5m`).

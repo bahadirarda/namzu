@@ -135,3 +135,37 @@ export function compactionBreaker(ctx: IterationContext): CompactionBreaker | un
 	}
 	return breaker
 }
+
+/**
+ * After a pass the conversation must grow by this share of the window before
+ * the next automatic pass. A trigger that sits close above what a pass leaves
+ * behind (a small window, or a prompt that is mostly fixed) otherwise fires
+ * again after one file read, and each pass sheds less than the one before.
+ */
+export const COMPACTION_COOLDOWN_WINDOW_FRACTION = 0.05
+
+/** Every message counted, host reminders and recorded context included: they come back after a pass and are growth. */
+function allTokens(messages: readonly Message[]): number {
+	return messages.reduce((total, message) => total + estimateMessageTokens(message), 0)
+}
+
+const settled = new WeakMap<object, number>()
+
+/** A pass finished; remember how large the conversation was when it did. */
+export function noteCompactionDone(ctx: IterationContext, messages: readonly Message[]): void {
+	settled.set(ctx.recorder, allTokens(messages))
+}
+
+/**
+ * Whether the conversation has not yet grown enough since the last pass of this
+ * turn to make another worth running. Both sides use the same estimator on the
+ * messages alone, never a provider count against an estimate. A turn the provider forces
+ * to compact (an overflow) is not held back by this.
+ */
+export function compactionCoolingDown(ctx: IterationContext, windowTokens: number): boolean {
+	const after = settled.get(ctx.recorder)
+	if (after === undefined) return false
+	return (
+		allTokens(ctx.recorder.messages) < after + windowTokens * COMPACTION_COOLDOWN_WINDOW_FRACTION
+	)
+}

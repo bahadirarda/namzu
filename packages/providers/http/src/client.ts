@@ -603,6 +603,66 @@ function streamCutShort(): ProviderRequestError {
 	})
 }
 
+/** The id with a `:tag` (`:free`, `:latest`) removed. */
+function bareModelId(model: string): string {
+	const colon = model.indexOf(':')
+	return colon === -1 ? model : model.slice(0, colon)
+}
+
+function usableWindow(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1_000
+		? value
+		: undefined
+}
+
+/** The window a config states for `model`, or `undefined` when it states none. */
+function statedContextWindow(
+	stated: HttpConfig['contextWindow'],
+	model: string,
+): number | undefined {
+	if (stated === undefined) return undefined
+	if (typeof stated === 'number') return usableWindow(stated)
+	return usableWindow(stated[model] ?? stated[bareModelId(model)])
+}
+
+/**
+ * The windows an endpoint's model list states, by model id. Endpoints name the
+ * field differently: `context_length` (OpenRouter, Together), `context_window`,
+ * `max_model_len` (vLLM), `max_input_tokens` (Anthropic), `n_ctx_train`
+ * (llama.cpp). A model that states none is simply absent.
+ */
+export function parseListedWindows(body: unknown): Map<string, number> {
+	const windows = new Map<string, number>()
+	const data =
+		body && typeof body === 'object' ? (body as { data?: unknown; models?: unknown }) : undefined
+	const entries = Array.isArray(data?.data)
+		? data.data
+		: Array.isArray(data?.models)
+			? data.models
+			: []
+	for (const entry of entries) {
+		if (!entry || typeof entry !== 'object') continue
+		const item = entry as Record<string, unknown>
+		const id = typeof item.id === 'string' ? item.id : undefined
+		if (!id) continue
+		const meta =
+			item.meta && typeof item.meta === 'object' ? (item.meta as Record<string, unknown>) : {}
+		const top =
+			item.top_provider && typeof item.top_provider === 'object'
+				? (item.top_provider as Record<string, unknown>)
+				: {}
+		const window =
+			usableWindow(item.context_length) ??
+			usableWindow(item.context_window) ??
+			usableWindow(item.max_model_len) ??
+			usableWindow(item.max_input_tokens) ??
+			usableWindow(top.context_length) ??
+			usableWindow(meta.n_ctx_train)
+		if (window !== undefined) windows.set(id, window)
+	}
+	return windows
+}
+
 export class HttpProvider implements LLMProvider {
 	readonly id = 'http'
 	readonly name = 'HTTP'
@@ -1059,6 +1119,48 @@ export class HttpProvider implements LLMProvider {
 			await reader.cancel().catch(() => {})
 			reader.releaseLock()
 		}
+	}
+
+	/**
+	 * The context window of `model`, in tokens, or `undefined` when nothing
+	 * states it (the SDK's own list of known models then answers).
+	 *
+	 * Ranked: the window the config states for the model, then what this
+	 * endpoint's own model list (`GET <baseURL>/models`) says about it. The list
+	 * is read with the same credential and the same redirect rule as a chat
+	 * request, once per provider; a failed read is not remembered, and never
+	 * fails a turn.
+	 */
+	async resolveContextWindow(model: string, signal?: AbortSignal): Promise<number | undefined> {
+		const stated = statedContextWindow(this.config.contextWindow, model)
+		if (stated !== undefined) return stated
+		if (signal?.aborted) return undefined
+		let windows = this.listedWindows
+		if (!windows) {
+			try {
+				windows = await this.readListedWindows(signal)
+			} catch {
+				signal?.throwIfAborted()
+				return undefined
+			}
+		}
+		return windows.get(model) ?? windows.get(bareModelId(model))
+	}
+
+	private listedWindows?: Map<string, number>
+
+	private async readListedWindows(signal?: AbortSignal): Promise<Map<string, number>> {
+		const deadline = AbortSignal.timeout(5000)
+		const response = await fetch(joinUrl(this.config.baseURL, '/models'), {
+			method: 'GET',
+			...(this.config.allowRedirects === false ? { redirect: 'error' } : {}),
+			headers: this.getHeaders(),
+			signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+		})
+		if (!response.ok) throw new Error(`model list: ${response.status}`)
+		const windows = parseListedWindows(await response.json())
+		this.listedWindows = windows
+		return windows
 	}
 
 	async listModels(): Promise<ModelInfo[]> {

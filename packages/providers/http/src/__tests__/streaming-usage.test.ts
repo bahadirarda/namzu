@@ -43,7 +43,9 @@ it.each([
 		expect(turn.status).toBe('completed')
 		expect(output).toBe('Hello')
 		expect(turn.tokenUsage).toMatchObject({ promptTokens: 5, completionTokens: 2, totalTokens: 7 })
-		expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({
+		// The first request is the model list the window is read from; the chat request follows.
+		const chat = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/chat/completions'))
+		expect(JSON.parse(String(chat?.[1]?.body))).toMatchObject({
 			stream: true,
 			stream_options: { include_usage: true },
 		})

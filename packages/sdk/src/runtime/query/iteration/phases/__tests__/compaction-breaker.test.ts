@@ -94,17 +94,23 @@ describe('compaction that keeps refilling stops the turn', () => {
 				reducer: () => state.ctx.recorder.messages.slice(1) as Message[],
 			})
 			state.ctx = made.ctx
+			let passes = 0
 			for (let iteration = 1; iteration <= 6; iteration++) {
 				made.recorder.currentIteration = iteration
 				const before = estimateMessagesTokens(made.recorder.messages)
 				await runCompactionCheck(made.ctx)
 				const after = estimateMessagesTokens(made.recorder.messages)
+				// Without growth since the last pass there is nothing new to
+				// shed, so no second pass runs (the cooldown after a pass).
+				if (after === before) continue
+				passes++
 				expect(after).toBeLessThan(before)
 				// Every reduction still leaves pressure above the trigger (10 tokens).
 				expect(after).toBeGreaterThan(10)
 				if (tail > 0) made.recorder.messages.push(user('x'.repeat(tail)))
 			}
-			expect(made.calls()).toBe(6)
+			expect(made.calls()).toBe(passes)
+			expect(passes).toBe(tail > 0 ? 6 : 1)
 			expect(compactionBreaker(made.ctx)?.stop).toBeUndefined()
 			expect(causes(made.events)).toEqual([])
 		},
