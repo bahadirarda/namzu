@@ -278,6 +278,11 @@ import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-
 import type { UpdateBlocker } from '../shared/update-protocol.js'
 import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js'
 import {
+	WORKFLOW_ENDED_NOTIFICATION,
+	WORKFLOW_WAKE_PREFIX,
+	readWorkflowEnded,
+} from '../shared/workflow-protocol.js'
+import {
 	type AgentPaneRelayLike,
 	isAgentPaneRequest,
 	paneNotification,
@@ -362,6 +367,7 @@ import {
 } from './turn-ledger.js'
 import { readUnreadFile, writeUnreadFile } from './unread-file.js'
 import { mcpServerActionName } from './user-mcp-servers.js'
+import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
 
 /** The engine's answer to a load of a conversation it already holds on this connection. */
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
@@ -455,6 +461,8 @@ interface ConversationRecord {
 	client: RuntimeClient
 	executionRevision?: number
 	runSettled?: Promise<void>
+	/** The settings of the last message the person sent: a turn started for a finished workflow keeps them. */
+	lastSendOptions?: NonNullable<PendingMessage['options']>
 	/** Waits for an in-flight Send now handoff before reconciling receipts. */
 	takingInCall?: Promise<boolean>
 	liveInputCalls?: Set<Promise<unknown>>
@@ -1100,7 +1108,18 @@ export class Operator {
 			(!session.view.harness || session.view.harness === 'namzu')
 		this.backgroundWork.observe(
 			owner,
-			() => client.request('namzu/jobs/list', { sessionId: runtimeSessionId }, 8_000),
+			async () => {
+				const jobs = await client.request('namzu/jobs/list', { sessionId: runtimeSessionId }, 8_000)
+				if (!client.supportsWorkflows() || !Array.isArray(jobs)) return jobs
+				// A workflow run going on counts as background work, like a shell job does.
+				const reply = (await client
+					.request('namzu/workflows/list', { sessionId: runtimeSessionId }, 8_000)
+					.catch(() => undefined)) as { runs?: unknown } | undefined
+				const going = (Array.isArray(reply?.runs) ? reply.runs : []).filter(
+					(run: { status?: unknown }) => run?.status === 'running',
+				)
+				return [...jobs, ...going.map(() => ({ status: 'running' }))]
+			},
 			current,
 		)
 	}
@@ -9193,13 +9212,14 @@ export class Operator {
 		void running.then(clear, clear)
 	}
 	private async run(session: Conversation, item: PendingMessage): Promise<void> {
-		const { prompt, files, options, pasted, repeatFailed } = item
+		const { prompt, files, options, pasted, repeatFailed, wake } = item
+		if (!wake && options) session.lastSendOptions = options
 		const hadPrompted =
 			session.hasPrompted &&
 			(!session.view.palId ||
 				session.projection.messages.some((message) => message.role === 'user' && !message.unsent))
 		session.turn.submit()
-		if (session.view.title === 'New conversation') {
+		if (!wake && session.view.title === 'New conversation') {
 			session.view.title = (prompt.trim() || files.map((file) => file.view.name).join(', ')).slice(
 				0,
 				80,
@@ -9207,14 +9227,16 @@ export class Operator {
 			session.promptTitle = session.view.title
 		}
 		const messageId = `live:${randomUUID()}`
-		this.emit({
-			kind: 'prompt',
-			sessionId: session.view.id,
-			prompt,
-			...(repeatFailed ? { repeatFailed } : {}),
-			messageId,
-			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
-		})
+		// A turn started for a finished workflow has no message of the person's to draw.
+		if (!wake)
+			this.emit({
+				kind: 'prompt',
+				sessionId: session.view.id,
+				prompt,
+				...(repeatFailed ? { repeatFailed } : {}),
+				messageId,
+				...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
+			})
 		this.state(session)
 		let completed = false
 		let failed = false
@@ -9304,7 +9326,9 @@ export class Operator {
 				})
 			// The engine says the prompt failed before its turn started: no message or turn was
 			// recorded. The bubble stays, marked unsent, and the text goes back to an empty box.
-			if (!repeatFailed && wasNotSent(error)) {
+			if (wake) {
+				// A turn nobody asked for says nothing when it did not start: the news was told already.
+			} else if (!repeatFailed && wasNotSent(error)) {
 				notSent = true
 				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
 				this.state(session, notSentText(error))
@@ -10084,6 +10108,38 @@ export class Operator {
 			// Which phase a marketplace or plugin step the person started is in. One that does not read is dropped.
 			const progress = readOpProgress(frame.params)
 			if (progress) this.emit({ kind: 'op-progress', ...progress })
+		} else if (frame.method === WORKFLOW_ENDED_NOTIFICATION) {
+			// A run ended. An idle conversation gets the turn that reports it, with no message of the
+			// person's; a busy one is told with its next turn and the engine says this again then.
+			const notice = readWorkflowEnded(frame.params)
+			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
+			if (
+				notice &&
+				session &&
+				project.client.supportsWorkflows() &&
+				!session.view.palId &&
+				(!session.view.harness || session.view.harness === 'namzu') &&
+				!session.running &&
+				!session.admitting &&
+				session.queue.length === 0 &&
+				!this.closing
+			) {
+				// The mode is the one the person has chosen now, not the one the last message was sent
+				// with: a person who went from Full access back to asking must not be skipped past.
+				const mode = session.draftSettings?.options?.permissionMode
+				const options = session.lastSendOptions
+				this.startRun(session, {
+					id: randomUUID(),
+					createdAt: Date.now(),
+					prompt: `${WORKFLOW_WAKE_PREFIX}${notice.runId}`,
+					files: [],
+					draftRevision: session.draftRevision ?? 0,
+					wake: true,
+					...(options || mode !== undefined
+						? { options: { ...options, ...(mode !== undefined ? { permissionMode: mode } : {}) } }
+						: {}),
+				})
+			}
 		} else if (frame.method === TITLE_NOTIFICATION) {
 			// The name the model gave a conversation. It replaces the words of the first message only
 			// while the title is still those words: a name the person typed is never overwritten.
@@ -10315,11 +10371,17 @@ export class Operator {
 	async jobs(sessionId: string): Promise<unknown> {
 		const session = this.session(sessionId)
 		if (session.projection.messages.length === 0 && !session.running) return []
-		return jobRows(
+		const rows = jobRows(
 			await session.client.request('namzu/jobs/list', {
 				sessionId: session.runtimeSessionId,
 			}),
 		)
+		if (!session.client.supportsWorkflows()) return rows
+		// A workflow run is background work too: it is listed with the jobs and clears with them.
+		const runs = await session.client
+			.request('namzu/workflows/list', { sessionId: session.runtimeSessionId })
+			.catch(() => undefined)
+		return [...rows, ...workflowJobRows(runs)]
 	}
 	/**
 	 * Where a conversation's window goes, from the engine that serves it. Null when the engine has
@@ -10387,6 +10449,23 @@ export class Operator {
 			message,
 		})) as { accepted: boolean; kind: 'queued' | 'started' }
 	}
+	async skipWorkflowAgent(
+		sessionId: string,
+		runId: string,
+		index: number,
+	): Promise<{ skipped: boolean }> {
+		const session = this.session(sessionId)
+		if (typeof runId !== 'string' || !/^w[0-9a-z]{8}$/.test(runId))
+			throw new Error('Invalid workflow run.')
+		if (!Number.isSafeInteger(index) || index < 1) throw new Error('Invalid agent.')
+		if (!session.client.supportsWorkflows()) return { skipped: false }
+		const reply = (await session.client.request('namzu/workflows/skip', {
+			sessionId: session.runtimeSessionId,
+			runId,
+			index,
+		})) as { skipped?: unknown }
+		return { skipped: reply?.skipped === true }
+	}
 	async readJob(sessionId: string, jobId: string): Promise<unknown> {
 		const session = this.session(sessionId)
 		if (typeof jobId !== 'string' || jobId.length > 400) throw new Error('Invalid job.')
@@ -10402,6 +10481,16 @@ export class Operator {
 	async stopJob(sessionId: string, jobId: string): Promise<void> {
 		const session = this.session(sessionId)
 		if (typeof jobId !== 'string' || jobId.length > 400) throw new Error('Invalid job.')
+		// A workflow run is stopped by its own request; what its agents finished is kept.
+		if (isWorkflowRunId(jobId) && session.client.supportsWorkflows()) {
+			await session.client.request('namzu/workflows/stop', {
+				sessionId: session.runtimeSessionId,
+				runId: jobId,
+			})
+			this.backgroundWork.invalidate(sessionId)
+			this.trackBackgroundWork(sessionId)
+			return
+		}
 		await session.client.request('namzu/jobs/stop', {
 			sessionId: session.runtimeSessionId,
 			jobId,

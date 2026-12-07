@@ -9,6 +9,8 @@ import type { AdmittedAttachment } from './attachments.js'
 
 export interface PendingMessage {
 	repeatFailed?: true
+	/** A turn the app starts for a workflow run that ended: no message of the person's is drawn for it. */
+	wake?: true
 	createdAt: number
 	id: string
 	prompt: string

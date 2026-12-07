@@ -1,0 +1,21 @@
+/**
+ * The two words of a workflow run's end that the app and the engine must agree on. The engine says
+ * a run ended; the app, when the conversation is idle, starts the turn that reports it by sending
+ * this prompt: the mark and the run's id. The engine writes that turn's message itself.
+ */
+export const WORKFLOW_ENDED_NOTIFICATION = 'namzu/workflows/ended'
+export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'
+
+export interface WorkflowEndedNotice {
+	sessionId: string
+	runId: string
+}
+
+/** A notice that reads; anything else is dropped. */
+export function readWorkflowEnded(value: unknown): WorkflowEndedNotice | undefined {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+	const { sessionId, runId } = value as Record<string, unknown>
+	return typeof sessionId === 'string' && typeof runId === 'string' && /^w[0-9a-z]{8}$/.test(runId)
+		? { sessionId, runId }
+		: undefined
+}

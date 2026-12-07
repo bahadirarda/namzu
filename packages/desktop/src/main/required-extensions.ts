@@ -38,6 +38,14 @@ export const DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY = 'namzu/browser-pane/new-t
  */
 export const DESKTOP_SCHEDULE_CARD_CAPABILITY = 'namzu/schedule-card'
 
+/**
+ * Named at `initialize` by every app that can draw a workflow: the review before a run starts, the
+ * run's card, its row among the background tasks and the line when it ends. An engine that does not
+ * see it never offers the model the `workflow` tool, so an older app is never handed a run it
+ * cannot show.
+ */
+export const DESKTOP_WORKFLOWS_CAPABILITY = 'namzu/workflows'
+
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {
 		protocolVersion: 1,

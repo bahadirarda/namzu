@@ -438,6 +438,7 @@ const api: DesktopApi = {
 	readJob: (id, job) => invoke('readJob', id, job),
 	contextUsage: (id, detail) => invoke('contextUsage', id, detail),
 	stopJob: (id, job) => invoke('stopJob', id, job),
+	skipWorkflowAgent: (id, runId, index) => invoke('skipWorkflowAgent', id, runId, index),
 	updateState: () => invoke('updateState'),
 	updateInfo: () => invoke('updateInfo'),
 	checkForUpdate: () => invoke('checkForUpdate'),
