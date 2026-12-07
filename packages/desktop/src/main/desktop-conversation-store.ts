@@ -67,6 +67,8 @@ export interface SavedLastModel {
 	provider: string
 	model: string
 	label?: string
+	/** The reasoning effort last chosen with this model; a new conversation starts with it. */
+	effort?: string
 }
 
 const MAX_FILE_BYTES = 48 * 1024 * 1024
@@ -227,6 +229,11 @@ function conversation(input: unknown): SavedDesktopConversation {
 	}
 	return result
 }
+function effort(input: unknown): string {
+	const value = string(input, 20)
+	if (!EFFORTS.includes(value)) throw new Error('Invalid saved reasoning effort.')
+	return value
+}
 function lastModels(input: unknown): Record<string, SavedLastModel> {
 	if (!input || typeof input !== 'object' || Array.isArray(input))
 		throw new Error('Invalid saved last models.')
@@ -234,13 +241,14 @@ function lastModels(input: unknown): Record<string, SavedLastModel> {
 	if (entries.length > 32) throw new Error('Invalid saved last models.')
 	return Object.fromEntries(
 		entries.map(([engine, value]) => {
-			const item = record(value, ['provider', 'model', 'label'])
+			const item = record(value, ['provider', 'model', 'label', 'effort'])
 			return [
 				string(engine, 64),
 				{
 					provider: string(item.provider, 400),
 					model: string(item.model, 400),
 					...(item.label === undefined ? {} : { label: string(item.label, 400, false) }),
+					...(item.effort === undefined ? {} : { effort: effort(item.effort) }),
 				},
 			]
 		}),
