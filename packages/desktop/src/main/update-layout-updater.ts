@@ -28,7 +28,11 @@ export interface LayoutUpdaterDeps {
 	/** The folder URL of the feed, from `app-update.yml` or the environment; undefined means no feed. */
 	feedBase: () => string | undefined
 	resourcesPath: string
-	fetchText: (url: string) => Promise<{ status: number; text: string }>
+	/**
+	 * Reads a small text file, following redirects (the release asset address redirects to the file
+	 * store). `headers` carries the conditional request; a 304 answers with no text.
+	 */
+	fetchText: (url: string, headers?: Record<string, string>) => Promise<FeedAnswer>
 	download: DownloadDeps
 	readFile: (path: string) => string | undefined
 	exists: (path: string) => boolean
@@ -36,6 +40,21 @@ export interface LayoutUpdaterDeps {
 	record?: (line: string) => void
 	/** The scratch folder helper commands run in (never the install folder). */
 	cwd: string
+}
+
+export interface FeedAnswer {
+	status: number
+	text: string
+	/** The validators the server sent with a 200, kept for the next conditional request. */
+	etag?: string
+	lastModified?: string
+}
+
+/** The last feed the server sent in full, and what proves it unchanged. */
+interface CachedFeed {
+	feed: LatestFeed
+	etag?: string
+	lastModified?: string
 }
 
 type Listener = (...args: unknown[]) => void
@@ -64,6 +83,7 @@ export class LayoutUpdater implements AutoUpdaterLike {
 	private readonly listeners = new Map<string, Listener[]>()
 	private base?: string
 	private latest?: LatestFeed
+	private cached?: CachedFeed
 	private downloading?: Promise<void>
 
 	constructor(private readonly deps: LayoutUpdaterDeps) {}
@@ -95,18 +115,37 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		this.emit('checking-for-update')
 		const base = this.base ?? this.deps.feedBase()
 		if (!base) throw this.fail(new UpdaterError('no feed', 'ERR_UPDATER_NO_FEED'))
-		let answer: { status: number; text: string }
+		// A feed the server has already sent in full is asked about again with its validators: an
+		// unchanged file answers 304 and costs a few hundred bytes.
+		const cached = this.cached
+		const conditional: Record<string, string> = {}
+		if (cached?.etag) conditional['If-None-Match'] = cached.etag
+		else if (cached?.lastModified) conditional['If-Modified-Since'] = cached.lastModified
+		let answer: FeedAnswer
 		try {
-			answer = await this.deps.fetchText(latestJsonUrl(base))
+			answer = await this.deps.fetchText(latestJsonUrl(base), conditional)
 		} catch {
 			throw this.fail(new UpdaterError('feed unreachable', 'ERR_UPDATER_NETWORK'))
 		}
 		if (answer.status === 404)
 			throw this.fail(new UpdaterError('no feed file', 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND', 404))
-		if (answer.status !== 200)
-			throw this.fail(new UpdaterError('feed error', 'ERR_UPDATER_HTTP', answer.status))
-		const feed = parseLatestJson(answer.text)
-		if (!feed) throw this.fail(new UpdaterError('feed unreadable', 'ERR_UPDATER_FEED'))
+		let feed: LatestFeed | undefined
+		if (answer.status === 304 && cached) {
+			// The same file as last time: judged again below, because an earlier failure to download
+			// it is still to be retried.
+			this.deps.record?.(`feed not modified (${cached.feed.version})`)
+			feed = cached.feed
+		} else {
+			if (answer.status !== 200)
+				throw this.fail(new UpdaterError('feed error', 'ERR_UPDATER_HTTP', answer.status))
+			feed = parseLatestJson(answer.text)
+			if (!feed) throw this.fail(new UpdaterError('feed unreadable', 'ERR_UPDATER_FEED'))
+			this.cached = {
+				feed,
+				...(answer.etag ? { etag: answer.etag } : {}),
+				...(answer.lastModified ? { lastModified: answer.lastModified } : {}),
+			}
+		}
 		this.base = base
 		if (!this.offerable(feed.version)) {
 			this.emit('update-not-available', { version: feed.version })

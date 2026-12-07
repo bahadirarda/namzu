@@ -135,3 +135,66 @@ describe('the layout updater', () => {
 		expect(() => make().updater.quitAndInstall()).toThrow()
 	})
 })
+
+describe('the layout updater checks the feed conditionally', () => {
+	function conditional(answers: Array<{ status: number; text?: string; etag?: string }>) {
+		const sent: Array<Record<string, string> | undefined> = []
+		const { updater, events } = make()
+		const deps = (updater as unknown as { deps: LayoutUpdaterDeps }).deps
+		deps.fetchText = async (_url, headers) => {
+			sent.push(headers)
+			const answer = answers.shift() ?? { status: 304 }
+			return {
+				status: answer.status,
+				text: answer.text ?? '',
+				...(answer.etag ? { etag: answer.etag } : {}),
+			}
+		}
+		return { updater, events, sent }
+	}
+
+	it('sends no validators the first time and If-None-Match afterwards', async () => {
+		const { updater, sent } = conditional([
+			{ status: 200, text: feedText('0.8.47'), etag: '"abc"' },
+			{ status: 304 },
+		])
+		await updater.checkForUpdates()
+		await updater.checkForUpdates()
+		expect(sent).toEqual([{}, { 'If-None-Match': '"abc"' }])
+	})
+
+	it('answers a 304 for a current feed as up to date', async () => {
+		const { updater, events } = conditional([
+			{ status: 200, text: feedText('0.8.47'), etag: '"abc"' },
+			{ status: 304 },
+		])
+		await updater.checkForUpdates()
+		await updater.checkForUpdates()
+		expect(events.filter((e) => e.startsWith('update-not-available'))).toHaveLength(2)
+	})
+
+	it('still offers a newer cached feed after a 304', async () => {
+		const { updater, events } = conditional([
+			{ status: 200, text: feedText('0.8.48'), etag: '"abc"' },
+			{ status: 304 },
+		])
+		await updater.checkForUpdates()
+		await updater.checkForUpdates()
+		expect(events.filter((e) => e === 'update-available:0.8.48')).toHaveLength(2)
+	})
+
+	it('takes a changed feed from a 200', async () => {
+		const { updater, events } = conditional([
+			{ status: 200, text: feedText('0.8.47'), etag: '"abc"' },
+			{ status: 200, text: feedText('0.8.49'), etag: '"def"' },
+		])
+		await updater.checkForUpdates()
+		await updater.checkForUpdates()
+		expect(events).toContain('update-available:0.8.49')
+	})
+
+	it('treats an unexpected 304 with nothing cached as a feed error', async () => {
+		const { updater } = conditional([{ status: 304 }])
+		await expect(updater.checkForUpdates()).rejects.toMatchObject({ code: 'ERR_UPDATER_HTTP' })
+	})
+})
