@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 
 import { cn } from '../lib/utils.js'
 import { MENU_OFFSET } from '../menu-metrics.js'
+import { floatingPadding } from './floating.js'
 
 const PopoverCreateHandle = PopoverPrimitive.createHandle
 
@@ -87,7 +88,7 @@ function PopoverPopup({
 	align = 'center',
 	sideOffset = MENU_OFFSET,
 	alignOffset = 0,
-	collisionPadding = POPOVER_COLLISION_PADDING,
+	collisionPadding = floatingPadding(POPOVER_COLLISION_PADDING),
 	collisionAvoidance = POPOVER_COLLISION_AVOIDANCE,
 	tooltipStyle = false,
 	keepMounted = false,

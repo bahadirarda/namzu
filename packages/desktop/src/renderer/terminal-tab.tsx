@@ -15,6 +15,7 @@ import {
 	terminalStatusText,
 } from './terminal-pane.js'
 import { Button } from './ui/button.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 import {
 	WORKSPACE_TAB_DRAG_MIME,
 	createWorkspaceTabDrag,
@@ -168,6 +169,7 @@ export function TerminalStripTab({
 					</Menu.Trigger>
 					<Menu.Portal>
 						<Menu.Positioner
+							collisionPadding={FLOATING_PADDING}
 							className="conversation-actions-positioner"
 							align="end"
 							sideOffset={MENU_OFFSET}

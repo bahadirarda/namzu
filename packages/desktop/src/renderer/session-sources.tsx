@@ -9,6 +9,7 @@ import { CopyIcon, EyeIcon, FileTextIcon, MoreHorizontalIcon } from './icons.js'
 import { ImageLightbox } from './image-lightbox.js'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** The pictures among the sources, newest first, that the viewer pages through as one set. */
 export function pictureSet(sources: readonly ConversationSource[]): AttachmentView[] {
@@ -123,6 +124,7 @@ function SourceRow({
 					</Menu.Trigger>
 					<Menu.Portal>
 						<Menu.Positioner
+							collisionPadding={FLOATING_PADDING}
 							className="conversation-actions-positioner"
 							align="end"
 							sideOffset={MENU_OFFSET}

@@ -30,6 +30,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import { acceleratorLabel } from './window-menu-labels.js'
 import './conversation-bar.css'
 import { MENU_OFFSET } from './menu-metrics.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** The name of the changes button: it says the count, so a number is never the only signal. */
 export function changesButtonLabel(count: number, added = 0, removed = 0): string {
@@ -172,6 +173,7 @@ function DraftsControl({
 			</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					align="end"
 					sideOffset={MENU_OFFSET}
@@ -496,6 +498,7 @@ function ViewOptionsMenu({
 			</PaneButtonTip>
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					align="end"
 					sideOffset={MENU_OFFSET}

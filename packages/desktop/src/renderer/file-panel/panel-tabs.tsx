@@ -19,6 +19,7 @@ import {
 	XIcon,
 } from '../icons.js'
 import { Button } from '../ui/button.js'
+import { FLOATING_PADDING } from '../ui/floating.js'
 import { FileTypeIcon } from './file-icons.js'
 import {
 	type PanelTab,
@@ -289,6 +290,7 @@ export function PanelTabStrip({
 					</Menu.Trigger>
 					<Menu.Portal>
 						<Menu.Positioner
+							collisionPadding={FLOATING_PADDING}
 							className="conversation-actions-positioner"
 							align="start"
 							sideOffset={6}

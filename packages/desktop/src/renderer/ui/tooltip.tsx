@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 
 import { cn } from '../lib/utils.js'
+import { FLOATING_PADDING } from './floating.js'
 
 const TooltipProvider = TooltipPrimitive.Provider
 
@@ -112,6 +113,7 @@ function TooltipPopup({
 	return (
 		<TooltipPrimitive.Portal>
 			<TooltipPrimitive.Positioner
+				collisionPadding={FLOATING_PADDING}
 				align={align}
 				anchor={anchor}
 				className="pointer-events-none z-(--z-tooltip) h-(--positioner-height) w-(--positioner-width) max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none"

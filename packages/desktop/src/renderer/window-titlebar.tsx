@@ -19,6 +19,7 @@ import {
 } from './icons.js'
 import { plainErrorText } from './plain-error.js'
 import { Button } from './ui/button.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 import { acceleratorLabel, guessChromePlatform } from './window-menu-labels.js'
 import { watchScrims } from './window-scrim.js'
 
@@ -362,7 +363,12 @@ function ApplicationMenu({
 				<MenuIcon aria-hidden="true" />
 			</Menu.Trigger>
 			<Menu.Portal>
-				<Menu.Positioner className="z-(--z-popover) outline-none" align="start" sideOffset={4}>
+				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="z-(--z-popover) outline-none"
+					align="start"
+					sideOffset={4}
+				>
 					<Menu.Popup
 						className={POPUP}
 						aria-label="Menu"
@@ -381,6 +387,7 @@ function ApplicationMenu({
 									</Menu.SubmenuTrigger>
 									<Menu.Portal>
 										<Menu.Positioner
+											collisionPadding={FLOATING_PADDING}
 											className="z-(--z-popover) outline-none"
 											side="right"
 											align="start"

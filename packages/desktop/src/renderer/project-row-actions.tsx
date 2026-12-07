@@ -20,6 +20,7 @@ import {
 	projectMenuEntries,
 	projectMenuKeyFor,
 } from './project-row-model.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** What a project row can do. Removal is last, and only here: never a one-click button on the row. */
 export interface ProjectRowActions {
@@ -146,7 +147,11 @@ export function ProjectContextMenu({
 		>
 			<ContextMenu.Trigger render={render}>{children}</ContextMenu.Trigger>
 			<ContextMenu.Portal>
-				<ContextMenu.Positioner className="conversation-actions-positioner" sideOffset={2}>
+				<ContextMenu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+					sideOffset={2}
+				>
 					<ContextMenu.Popup
 						className="conversation-actions-popup"
 						aria-label={label}
@@ -197,6 +202,7 @@ export function ProjectMoreMenu({
 			</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					align="end"
 					sideOffset={MENU_OFFSET}
