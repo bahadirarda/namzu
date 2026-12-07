@@ -193,6 +193,8 @@ export interface ScheduleServiceAnswer {
 	heartbeatAt?: string
 	/** Why an installed service is not running, in plain words, when the system's task list says. */
 	reason?: string
+	/** True when the service is installed and waiting for the app to close (the app runs the tasks until then). */
+	waiting?: boolean
 }
 
 export interface ScheduleHostDeps {
@@ -472,6 +474,16 @@ export function scheduleHeartbeatAt(paths: SchedulePaths): string | undefined {
 	}
 }
 
+/** The time a daemon waiting behind the app's own scheduler last said it was alive, from its own file. */
+export function scheduleStandbyAt(paths: SchedulePaths): string | undefined {
+	try {
+		const beat = JSON.parse(readFileSync(paths.standbyHeartbeat, 'utf8')) as { at?: unknown }
+		return typeof beat.at === 'string' && !Number.isNaN(Date.parse(beat.at)) ? beat.at : undefined
+	} catch {
+		return undefined
+	}
+}
+
 export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 	const now = deps.now ?? Date.now
 	const paths = () => {
@@ -574,8 +586,14 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 				} catch {
 					manifest = undefined
 				}
-				const beat = scheduleHeartbeatAt(at)
-				const fresh = beat !== undefined && now() - Date.parse(beat) < SCHEDULE_HEARTBEAT_FRESH_MS
+				const ownBeat = scheduleHeartbeatAt(at)
+				const ownFresh =
+					ownBeat !== undefined && now() - Date.parse(ownBeat) < SCHEDULE_HEARTBEAT_FRESH_MS
+				const standbyBeat = ownFresh ? undefined : scheduleStandbyAt(at)
+				const waiting =
+					standbyBeat !== undefined && now() - Date.parse(standbyBeat) < SCHEDULE_HEARTBEAT_FRESH_MS
+				const beat = ownFresh ? ownBeat : waiting ? standbyBeat : ownBeat
+				const fresh = ownFresh || waiting
 				const status = fresh ? 'running' : manifest ? 'installed' : 'not-installed'
 				let reason: string | undefined
 				if (status === 'installed') {
@@ -591,6 +609,7 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 					installed: manifest !== undefined,
 					...(manifest ? { platform: manifest.platform, name: line(manifest.name, 100) } : {}),
 					...(beat ? { heartbeatAt: beat } : {}),
+					...(waiting ? { waiting: true } : {}),
 					...(reason ? { reason: line(reason, 200) } : {}),
 				}
 			},

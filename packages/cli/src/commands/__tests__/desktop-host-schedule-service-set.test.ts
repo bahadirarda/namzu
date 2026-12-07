@@ -59,12 +59,19 @@ describe('namzu/schedule/service/set', () => {
 		expect(service.uninstall.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['--keep-data']))
 	})
 
-	it('still answers without a reason when the system gives none', async () => {
+	it('still answers with a plain reason when the system gives none, with no command-line text', async () => {
 		came = false
 		const answer = await set({ enabled: true })
 		expect(answer.message).toBe(
-			'Background runs could not be started. Tasks still run while Namzu is open.',
+			'Background runs could not be started: the system did not start the background service in time. Tasks still run while Namzu is open.',
 		)
+		expect(answer.message).not.toContain('--')
+	})
+
+	it('keeps an installed, waiting task: a daemon that waits for the app counts as started', async () => {
+		came = true
+		expect((await set({ enabled: true })).ok).toBe(true)
+		expect(service.uninstall).not.toHaveBeenCalled()
 	})
 
 	it('repairs from nothing: removes, installs again and checks the daemon', async () => {

@@ -6,7 +6,7 @@
  * standby and takeover, and draining for an upgrade.
  */
 
-import { readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { DiskSessionLeaseStore, NOOP_LOGGER } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildJob, confirmJob } from '../build.js'
@@ -500,6 +500,14 @@ describe('one owner', () => {
 			bDone = b.run()
 			await vi.waitFor(() => expect(b.standby).toBe(true), { timeout: 5_000, interval: 20 })
 			expect(a.standby).toBe(false)
+			// The waiting daemon says it is alive in its own file, not in the owner's heartbeat.
+			await vi.waitFor(() => expect(existsSync(sb.paths.standbyHeartbeat)).toBe(true), {
+				timeout: 5_000,
+				interval: 20,
+			})
+			expect(JSON.parse(readFileSync(sb.paths.standbyHeartbeat, 'utf8'))).toMatchObject({
+				standby: true,
+			})
 			a.stop()
 			expect(await aDone).toBe(0)
 			await vi.waitFor(() => expect(b.lease).not.toBeNull(), { timeout: 5_000, interval: 20 })

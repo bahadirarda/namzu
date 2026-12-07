@@ -362,8 +362,28 @@ export class ScheduleDaemon {
 				announced = true
 				this.#o.log.info('scheduler on standby', { 'namzu.schedule.epoch': this.#o.epoch })
 			}
+			this.#standbyHeartbeat()
 			await this.#sleep(this.#o.standbyPollMs ?? LEASE_RENEW_MS)
 		}
+	}
+
+	/**
+	 * A daemon waiting behind the app's own scheduler says it is alive, in a file of its own: the
+	 * app writes the main heartbeat file, so sharing it would erase the word of either side.
+	 */
+	#standbyHeartbeat(): void {
+		if (this.#o.desktop) return
+		try {
+			writeJsonAtomic(this.#o.paths.standbyHeartbeat, {
+				v: 1,
+				kind: 'schedule-heartbeat',
+				at: new Date(this.#now()).toISOString(),
+				pid: process.pid,
+				epoch: this.#o.epoch,
+				version: this.#o.version,
+				standby: true,
+			})
+		} catch {}
 	}
 
 	async #own(): Promise<'standby' | 'stopped'> {
