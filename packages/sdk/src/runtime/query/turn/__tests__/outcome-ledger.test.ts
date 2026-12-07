@@ -189,6 +189,22 @@ describe('the outcome of a turn, by its own calls', () => {
 		expect(outcome?.verdict).toBe('failing')
 	})
 
+	it('a check a rule or the auto mode stopped never ran, so it is not a failed one', async () => {
+		const outcome = await turn(new OutcomeLedger(), [
+			[edit('a.ts')],
+			[
+				{
+					toolName: 'bash',
+					input: { command: 'pnpm test' },
+					isError: true,
+					facts: { kind: 'failure', reason: 'blocked', subject: 'bash' },
+				},
+			],
+		])
+		expect(outcome?.verdict).not.toBe('failing')
+		expect(outcome?.checks[0]?.result).toBe('unsettled')
+	})
+
 	it('a refused check is a failed one', async () => {
 		const outcome = await turn(new OutcomeLedger(), [
 			[edit('a.ts')],

@@ -21,8 +21,32 @@ const todoItem = z.object({
 
 export type TodoItem = z.infer<typeof todoItem>
 
+/** Where a step stands in the list as last written; the store's own order is creation time, which a renamed step breaks. */
+export const TODO_POSITION = 'todoPosition'
+
 function isTodoTask(task: Task): boolean {
 	return task.metadata?.[TODO_LIST_MARK] === true
+}
+
+function positionOf(task: Task): number | undefined {
+	const at = task.metadata?.[TODO_POSITION]
+	return typeof at === 'number' ? at : undefined
+}
+
+/**
+ * The checklist `todo_write` keeps, in the order of its last write, as
+ * `N. [status] step` lines. A step renamed since is a new task in the store,
+ * so the order comes from the position each write records, not from creation.
+ */
+export function checklistLines(tasks: readonly Task[]): string[] {
+	const list = tasks
+		.filter(isTodoTask)
+		.map((task, index) => ({ task, index, at: positionOf(task) }))
+		.sort(
+			(a, b) =>
+				(a.at ?? Number.MAX_SAFE_INTEGER) - (b.at ?? Number.MAX_SAFE_INTEGER) || a.index - b.index,
+		)
+	return list.map(({ task }, index) => `${index + 1}. [${task.status}] ${task.subject}`)
 }
 
 /**
@@ -68,7 +92,7 @@ export function buildTodoWriteTool(
 			let created = 0
 			let changed = 0
 			const kept: Task[] = []
-			for (const item of todos) {
+			for (const [position, item] of todos.entries()) {
 				// A closed step never reopens within its turn; a later turn that repeats its words as an open step is a new step.
 				const match = existing.find(
 					(task) =>
@@ -84,7 +108,7 @@ export function buildTodoWriteTool(
 						turnId: scope.turnId,
 						subject: item.content,
 						activeForm: item.activeForm,
-						metadata: { [TODO_LIST_MARK]: true },
+						metadata: { [TODO_LIST_MARK]: true, [TODO_POSITION]: position },
 					})
 					created++
 					// A new item can start in any state; the store moves it forward from pending.
@@ -97,13 +121,18 @@ export function buildTodoWriteTool(
 				}
 				taken.add(match.id)
 				const wordsChanged = (item.activeForm ?? match.activeForm) !== match.activeForm
+				const moved = positionOf(match) !== position
 				const updated =
 					item.status !== match.status || wordsChanged
 						? await taskStore.update(match.id, {
 								status: item.status as TaskStatus,
 								...(item.activeForm === undefined ? {} : { activeForm: item.activeForm }),
+								...(moved ? { metadata: { [TODO_POSITION]: position } } : {}),
 							})
-						: await taskStore.update(match.id, {})
+						: await taskStore.update(
+								match.id,
+								moved ? { metadata: { [TODO_POSITION]: position } } : {},
+							)
 				if (updated && (updated.status !== match.status || wordsChanged)) changed++
 				kept.push(updated ?? match)
 			}

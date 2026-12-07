@@ -53,7 +53,7 @@ import { CHARS_PER_TOKEN } from '../../../../constants/limits.js'
 import { NAMZU } from '../../../../constants/telemetry/index.js'
 import { invariants } from '../../../../invariants/index.js'
 import { resolveTaskModel } from '../../../../model-router/task-router.js'
-import { TODO_LIST_MARK } from '../../../../tools/task/todo-write.js'
+import { checklistLines } from '../../../../tools/task/todo-write.js'
 import {
 	type Message,
 	createTurnContextEntry,
@@ -227,9 +227,7 @@ async function readChecklistLines(ctx: IterationContext): Promise<string[]> {
 	if (!ctx.taskStore) return []
 	try {
 		const tasks = await ctx.taskStore.list({ sessionId: ctx.recorder.sessionId })
-		return tasks
-			.filter((t) => t.metadata?.[TODO_LIST_MARK] === true)
-			.map((t, index) => `${index + 1}. [${t.status}] ${t.subject}`)
+		return checklistLines(tasks)
 	} catch {
 		return []
 	}

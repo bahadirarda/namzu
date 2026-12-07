@@ -284,6 +284,7 @@ export {
 	buildTaskTools,
 	buildTaskUpdateTool,
 	buildTodoWriteTool,
+	checklistLines,
 	plainTaskReceipt,
 } from './tools/task/index.js'
 export { buildAdvisoryTools } from './tools/advisory/index.js'

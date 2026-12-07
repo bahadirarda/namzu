@@ -200,6 +200,7 @@ import {
 	buildMemoryTools,
 	buildSessionGoalTools,
 	builtinCommandArguments,
+	checklistLines,
 	compactNow,
 	compactRegion,
 	compactSession,
@@ -7634,12 +7635,7 @@ export async function createAgentSession(
 				// model is not left to rewrite it from a stale summary.
 				const checklist = await taskStoreFor(scope)
 					.list({ sessionId })
-					.then((tasks) =>
-						tasks
-							// The mark `todo_write` puts on the tasks it keeps.
-							.filter((task) => task.metadata?.todoList === true)
-							.map((task, index) => `${index + 1}. [${task.status}] ${task.subject}`),
-					)
+					.then((tasks) => checklistLines(tasks))
 					.catch(() => [] as string[])
 				const common = {
 					config: compactionConfigFor(options.compaction),

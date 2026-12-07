@@ -288,9 +288,21 @@ If the person interrupts the turn while the call waits, it lets go and the run
 
 `wait_for_task` is for tasks that `Agent` launched. Given a workflow run id (`w`
 and eight letters or digits) it answers in words that a workflow run is not a task
-and that its end arrives as one message, so the model ends its turn or does other
-work. It does not wait for the run: the completion message is the only delivery,
-and it is never delivered twice.
+and that it runs in the background and its result arrives as a new turn when it
+ends, so the model ends its turn now or keeps working on something that does not
+repeat what the run does; it names `agent_task_list` with the run id for a
+progress read. The workflow start result says the same in one sentence. It does
+not wait for the run: the completion message is the only delivery, and it is never
+delivered twice.
+
+Under hypermode, wording alone did not move a smaller model to a workflow before
+the work, so the first `edit`, `write` or `notebook_edit` of a turn with no
+`workflow` call yet still runs, and the next request carries one short reminder
+(`hypermode-workflow`): hypermode is on, start a workflow with at least two agents
+(one doing, one checking) for the rest of the task. It speaks once per turn, never
+blocks, and never in plan mode, without the `workflow` tool, or in a sub-agent or
+workflow agent (only the person's own turn feeds it). A shell command is not
+counted, because the executor cannot tell whether it changes files.
 
 ## What the person sees
 

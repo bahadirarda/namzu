@@ -336,7 +336,21 @@ function failedCheckFor(
 	if (failed.length === 0) return {}
 	const related = failed.filter((c) => {
 		const kinds = kindsOfCommand(typeof c.command === 'string' ? c.command : '')
-		return claim === 'checks' || kinds.length === 0 || kinds.some((kind) => sameKind(kind, claim))
+		if (claim === 'checks') return true
+		// A failed check of a named other kind (a lint run) says nothing about a claim about tests;
+		// one of no known kind may be the check the claim is about.
+		if (kinds.length > 0 && !kinds.some((kind) => sameKind(kind, claim))) return false
+		// A later run of the same kind that passed on the same files settles it.
+		return !checks.some(
+			(later) =>
+				kinds.length > 0 &&
+				later.result === 'passed' &&
+				later.fresh !== false &&
+				later.step > c.step &&
+				kindsOfCommand(typeof later.command === 'string' ? later.command : '').some((kind) =>
+					sameKind(kind, claim),
+				),
+		)
 	})
 	if (related.length === 0) return undefined
 	const only = related.length === 1 ? related[0]?.command : undefined
