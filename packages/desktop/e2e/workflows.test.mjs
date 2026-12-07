@@ -49,7 +49,7 @@ return answer`
 const rules = [
 	{
 		match: /run a workflow to check things/i,
-		steps: [{ tool: 'workflow', args: { script: CHECK } }, { text: 'The check is running in the background.' }],
+		steps: [{ tool: 'search_tools', args: { query: 'select:workflow' } }, { tool: 'workflow', args: { script: CHECK } }, { text: 'The check is running in the background.' }],
 	},
 	{ match: /AGENT-SCAN alpha/, steps: [{ text: 'alpha is fine' }] },
 	{ match: /AGENT-SCAN beta/, steps: [{ text: 'beta is fine' }] },
@@ -58,12 +58,12 @@ const rules = [
 	{ match: /Workflow "check-three"/, steps: [{ text: 'The check finished: both areas are fine.' }] },
 	{
 		match: /run a second workflow that waits/i,
-		steps: [{ tool: 'workflow', args: { script: WAIT('wait-two') } }, { text: 'The second run is waiting.' }],
+		steps: [{ tool: 'search_tools', args: { query: 'select:workflow' } }, { tool: 'workflow', args: { script: WAIT('wait-two') } }, { text: 'The second run is waiting.' }],
 	},
 	{ match: /AGENT-HOLD wait-two/, steps: [{ hold: 'never', text: 'late' }] },
 	{
 		match: /run a third workflow that waits/i,
-		steps: [{ tool: 'workflow', args: { script: WAIT('wait-three') } }, { text: 'The third run is waiting.' }],
+		steps: [{ tool: 'search_tools', args: { query: 'select:workflow' } }, { tool: 'workflow', args: { script: WAIT('wait-three') } }, { text: 'The third run is waiting.' }],
 	},
 	{ match: /AGENT-HOLD wait-three/, steps: [{ hold: 'never', text: 'late' }] },
 	{ match: /Continue the workflow/, steps: [{ text: 'I would continue it.' }] },
@@ -92,7 +92,7 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 	const card = approval(w)
 	await expect(card.getByRole('heading', { name: 'Start a workflow?' })).toBeVisible({ timeout: T })
 	await expect(card.getByText('check-three', { exact: true })).toBeVisible()
-	await expect(card.getByText('Check two areas, then write one summary')).toBeVisible()
+	await expect(card.locator('.wf-review-purpose')).toHaveText('Check two areas, then write one summary')
 	await expect(card.getByText('Scan', { exact: true })).toBeVisible()
 	await expect(card.getByText(/Up to \d+ agents? at a time, \d+ in all\./)).toBeVisible()
 	await expect(card.getByText(/runs in the background/)).toBeVisible()
@@ -136,7 +136,15 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 	await expect(detail.getByText('1/1')).toBeVisible()
 	await expect(detail.getByRole('columnheader', { name: 'Agent' }).first()).toBeVisible()
 	await audit(w, 'tasks pane')
+	// The pane slides in and the row opens with an animation: the picture is taken once both are still.
+	await w.page.waitForTimeout(800)
 	await shot(w, '4-background-tasks')
+	// A narrow window (900 px): the card, the pane and the table stay whole.
+	await w.page.setViewportSize({ width: 900, height: 700 })
+	await w.page.waitForTimeout(500)
+	await audit(w, 'narrow window')
+	await shot(w, '4b-background-tasks-900')
+	await w.page.setViewportSize({ width: 1280, height: 820 })
 
 	// An agent opens its own transcript in the agent panel.
 	await detail.getByRole('button', { name: 'scan:alpha' }).click()
@@ -161,6 +169,7 @@ flow('a run left going when the app closes offers Continue after the restart', a
 	await send(w, 'Please run a third workflow that waits')
 	await approval(w).getByRole('button', { name: 'Start workflow' }).click({ timeout: T })
 	await expect(w.page.getByTestId('workflow-card')).toBeVisible({ timeout: T })
+	await expect(w.page.getByText('The third run is waiting.')).toBeVisible({ timeout: T })
 	await relaunch(w)
 	const note = w.page.getByTestId('workflow-interrupted')
 	await expect(note).toContainText('was stopped when Namzu closed', { timeout: T })
