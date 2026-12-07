@@ -48,6 +48,8 @@ export interface TurnState {
 	turnId?: string
 	/** The workflow run this turn was started to report: the turn opens with that run's end line. */
 	wakeRunId?: string
+	/** The app started this turn itself, for background work that ended: it has no message of the person's. */
+	wake?: true
 	stopReason?: string
 	error?: string
 	reason?: string
@@ -759,6 +761,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				[turn]: {
 					...(at === undefined ? {} : { startedAt: at }),
 					...(event.wakeRun ? { wakeRunId: event.wakeRun } : {}),
+					...(event.wake ? { wake: true as const } : {}),
 				},
 			},
 			error: undefined,

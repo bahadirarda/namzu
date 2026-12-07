@@ -2128,6 +2128,14 @@ export function App({
 			),
 		[thread.tools],
 	)
+	// A new background command is a new job: it is read at once, so its row knows it runs.
+	const backgroundCommandCount = useMemo(
+		() =>
+			Object.values(thread.tools).filter(
+				(tool) => tool.facts?.kind === 'command' && tool.facts.background === true,
+			).length,
+		[thread.tools],
+	)
 	const jobsWanted =
 		sessionPanelOpen ||
 		tasksPaneOpen ||
@@ -3551,6 +3559,14 @@ export function App({
 			poll.stop()
 		}
 	}, [sessionId, palConversation, api, historyPending, restoringTabs, jobsWanted])
+	// A turn begins or ends, or a background command starts: the list is read now, not at the next
+	// poll. Work that ended is what woke a turn, and a reply that names it finds it finished.
+	const jobsTurn = thread.turn
+	const jobsRunningTurn = thread.running
+	// biome-ignore lint/correctness/useExhaustiveDependencies: these values are the triggers
+	useEffect(() => {
+		void refreshJobs.current?.()
+	}, [jobsTurn, jobsRunningTurn, backgroundCommandCount])
 	// With nothing polling, one read when a conversation opens (after a restart too) is enough for the
 	// tasks button to know whether the conversation has any tasks.
 	useEffect(() => {

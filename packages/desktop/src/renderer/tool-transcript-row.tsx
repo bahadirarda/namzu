@@ -1,8 +1,17 @@
 import { type ReactNode, useContext, useState } from 'react'
 import type { ThreadState } from '../shared/projection.js'
-import { ActivityActionsContext, fullPath, openAction, openTarget } from './activity-actions.js'
+import {
+	ActivityActionsContext,
+	BackgroundJobsContext,
+	BackgroundWorkContext,
+	fullPath,
+	openAction,
+	openTarget,
+} from './activity-actions.js'
+import { backgroundNote } from './background-tasks-model.js'
 import { ComputerFrameThumb, ToolImageAttachment } from './computer-frame-thumb.js'
 import { CopyButton } from './copy-button.js'
+import { RowAction } from './finished-work-row.js'
 import {
 	ChevronRightIcon,
 	FileTextIcon,
@@ -106,24 +115,6 @@ function SubagentWords({ verb, title }: { verb: string; title?: string }) {
 	)
 }
 
-/** The row in the reply where a subagent's result came back to the conversation; it opens that agent's panel. */
-export function SubagentReportRow({
-	title,
-	open,
-}: {
-	title: string
-	open: () => void
-}) {
-	return (
-		<div className="tool tool-kind-delegate tool-subagent-report completed">
-			<button type="button" className="tool-trigger" onClick={open}>
-				<SubagentWords verb="Report from subagent" title={title} />
-				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-			</button>
-		</div>
-	)
-}
-
 /** The duration rides the tooltip a row already has, so a sighted reader sees it too. */
 function withTook(text: string, took: string | undefined): string {
 	return took ? `${text} · ${took}` : text
@@ -143,6 +134,8 @@ export function ToolTranscriptRow({
 	quiet?: boolean
 }) {
 	const actions = useContext(ActivityActionsContext)
+	const openBackground = useContext(BackgroundWorkContext)
+	const backgroundJobs = useContext(BackgroundJobsContext)
 	const delegation = actions?.delegation
 	const [stopping, setStopping] = useState(false)
 	const [focused, setFocused] = useState(false)
@@ -355,6 +348,8 @@ export function ToolTranscriptRow({
 					text
 				)}
 				{canStop && <LoaderCircleIcon className="tool-delegate-spinner" aria-hidden="true" />}
+				{/* In a group of rows the way to the agent is a word, not a chevron that shows on hover. */}
+				{child && delegation && quiet && <span className="row-action-word">Open</span>}
 				{child && delegation && (
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
 				)}
@@ -443,6 +438,37 @@ export function ToolTranscriptRow({
 					</p>
 				)}
 			</Collapsible>
+		)
+	// In a group of rows a background command's output is one action on the row, in the pane that
+	// lists the tasks: "View live output" while the job runs, "Open" once it ended. A job nobody can
+	// read the output of, or a window with no such pane, has no action.
+	const groupJob =
+		quiet && shell?.background && shell.jobId && openBackground
+			? { id: shell.jobId, job: backgroundJobs?.jobs.find((row) => row.id === shell.jobId) }
+			: undefined
+	if (groupJob && shell)
+		return (
+			<div {...props} data-group-row="command" data-job-state={groupJob.job?.status}>
+				<div className="tool-trigger tool-summary" {...focusProps}>
+					<span className="group-row-title">{main ?? label}</span>
+					{/* What the job is doing, for a screen reader: the row itself says it with its action. */}
+					<span className="transcript-visually-hidden">{backgroundNote(groupJob.job).text}</span>
+					{trailing}
+					<RowAction
+						// Until the jobs have been read, a job that was just handed over is taken to be running.
+						label={
+							groupJob.job
+								? groupJob.job.status === 'running'
+									? 'View live output'
+									: 'Open'
+								: backgroundJobs?.known
+									? 'Open'
+									: 'View live output'
+						}
+						onClick={() => openBackground?.({ id: groupJob.id })}
+					/>
+				</div>
+			</div>
 		)
 	if (shell || liveOutput || !expandable)
 		return (

@@ -515,7 +515,11 @@ function commandRow(
 ): FactsRow {
 	const shown = command ? shortCommand(command) : ''
 	const finished = state === 'completed' || state === 'failed'
-	const named = finished ? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120) : ''
+	// A step is titled with what the model said it is for, while it runs as well as after: the live
+	// line and the group's rows name it, never its raw command. A request waiting for an answer keeps
+	// the command, because that is what the person is deciding on.
+	const named =
+		finished || state === 'running' ? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120) : ''
 	const main = named || (shown ? `${commandVerb(state)} ${shown}` : commandLabel(state))
 	// A command that ran and failed says so beside its name; a refused or stopped one is its own state.
 	// With typed facts the cell under the row says how it ended, once; the headline does not repeat it.

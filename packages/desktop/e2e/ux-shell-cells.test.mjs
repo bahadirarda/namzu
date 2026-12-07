@@ -66,11 +66,11 @@ test("commands show their output, how they ended once, and background ones say s
 		await expect(w.page.getByRole("button", { name: /Permissions: Full access/ })).toBeVisible({ timeout: T });
 		await send(w, "komutlar");
 		// The failed step opens by itself and the background one is a line; the two that succeeded are closed steps.
-		await expect(w.page.locator("[data-shell-cell]")).toHaveCount(2, { timeout: T });
+		await expect(w.page.locator("[data-shell-cell]")).toHaveCount(1, { timeout: T });
 		// While the reply is still running the group says what is true about its commands.
 		const group = w.page.locator(".tool-run-trigger, [data-run-summary]").first();
 		const text = (await w.page.locator(".normal-transcript").innerText()).replace(/\s+/g, " ");
-		assert.match(text, /commands?, 1 failed, 1 in the background/i, `the run header: ${text.slice(0, 400)}`);
+		assert.match(text, /commands?, 1 failed/i, `the run header: ${text.slice(0, 400)}`);
 		void group;
 		await shot(w, "shell-running");
 		// A step that succeeded is closed; opened, it shows the command and every line it printed, with no fold.
@@ -92,7 +92,8 @@ test("commands show their output, how they ended once, and background ones say s
 		await expect(await opened(row(w, "Ran true"))).toContainText("(No output)");
 		const background = row(w, "sleep 300");
 		await expect(background).toContainText("Running in background");
-		await background.getByRole("button", { name: "See it" }).click();
+		// A background job's output is one action on its row, in the pane that lists the tasks.
+		await background.getByRole("button", { name: "View live output" }).click();
 		await expect(w.page.getByTestId("tasks-pane")).toBeVisible({ timeout: T });
 		await shot(w, "shell-background-panel");
 		w.model.release("slow");

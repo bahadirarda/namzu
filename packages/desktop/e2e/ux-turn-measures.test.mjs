@@ -365,7 +365,8 @@ flow(
 		near(m.trigger.y - m.bubble.bottom, 34, "34 under the message");
 		near(m.liveMark.w, 14, "the live mark is 14 wide");
 		assert.equal(m.chevronColor, m.muted, "the chevron is muted");
-		assert.equal(m.elapsedColor, m.muted, "so is the time");
+		// A line that has just begun says no time: the clock shows after ten seconds (unit-tested, no wait here).
+		assert.equal(m.elapsedColor, null, "no time yet on a line that has just begun");
 		assert.equal(m.labelColor, m.muted, "and the label");
 		assert.equal(m.planBox, null, "no plan, no box");
 		w.model.release("noplan");

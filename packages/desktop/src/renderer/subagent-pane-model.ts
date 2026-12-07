@@ -1,7 +1,5 @@
 import type { ThreadState } from '../shared/projection.js'
 import type { AgentTranscriptPage, LiveAgentActivity } from '../shared/protocol.js'
-import { isDelegateTool } from './tool-transcript-presentation.js'
-import type { TranscriptTurn } from './transcript-layout.js'
 
 /** 41200 reads as "41.2K"; below a thousand the number stands as it is. */
 export function formatTokens(count: number): string {
@@ -80,54 +78,6 @@ export function steady(
 	)
 		return page
 	return { ...page, messages: old.messages, work: old.work }
-}
-
-/**
- * Where a finished subagent's result came back to the conversation: the first reply line the
- * conversation wrote after the agent ended gets a "Report from subagent" row above it. Keyed by
- * the message's index; an agent still working, or one whose end this conversation has not seen
- * (a saved record), has no row.
- */
-export function reportRowsBefore(
-	thread: ThreadState,
-	group: Pick<TranscriptTurn, 'segments'>,
-	live: ReadonlyMap<string, LiveAgentActivity> | undefined,
-): Map<number, { child: string; title: string }[]> {
-	const rows = new Map<number, { child: string; title: string }[]>()
-	if (!live) return rows
-	const ordered = group.segments.flatMap((segment) => [
-		...segment.user.map((entry) => ({ entry, answer: false })),
-		...segment.activity.map((entry) => ({ entry, answer: false })),
-		...segment.answer.map((entry) => ({ entry, answer: true })),
-	])
-	ordered.forEach(({ entry }, position) => {
-		if (entry.kind !== 'tool') return
-		const tool = thread.tools[entry.id]
-		if (!tool || !isDelegateTool(tool)) return
-		const recorded =
-			tool.childSessionId ??
-			(tool.facts?.kind === 'delegate' ? tool.facts.childSessionId : undefined)
-		const agent = recorded ? live.get(`session:${recorded}`) : live.get(`tool:${tool.toolCallId}`)
-		const child = agent?.sessionId ?? recorded
-		if (!agent || agent.running || agent.completedAt === undefined || !child) return
-		for (const later of ordered.slice(position + 1)) {
-			if (!later.answer || later.entry.kind !== 'message') continue
-			const message = thread.messages[later.entry.index]
-			if (message?.role !== 'assistant' || !message.text.trim()) continue
-			if ((message.time?.at ?? 0) < agent.completedAt) continue
-			const found = rows.get(later.entry.index) ?? []
-			found.push({
-				child,
-				title:
-					agent.title ??
-					(tool.facts?.kind === 'delegate' ? tool.facts.description : undefined) ??
-					'Subagent',
-			})
-			rows.set(later.entry.index, found)
-			return
-		}
-	})
-	return rows
 }
 
 /** A page that is still being written reads as a reply in progress: no failure, the working line on. */

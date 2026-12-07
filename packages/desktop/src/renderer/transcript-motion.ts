@@ -222,9 +222,27 @@ export function liveStep(
 	const entry = liveStepEntry(thread, entries)
 	const presentation =
 		entry?.kind === 'tool' ? toolTranscriptPresentation(thread, entry.id) : undefined
-	if (presentation?.state === 'waiting' || presentation?.state === 'running')
-		return { label: presentation.label, state: presentation.state }
+	if (
+		presentation?.state === 'waiting' ||
+		presentation?.state === 'running' ||
+		(presentation && isRunningSubagent(presentation))
+	)
+		// A subagent is named by its title alone: the group's rows say the same and the header is the title.
+		return {
+			label:
+				(presentation.kind === 'delegate' ? presentation.subagent?.title : undefined) ??
+				presentation.label,
+			state: presentation.state === 'waiting' ? 'waiting' : 'running',
+		}
 	return undefined
+}
+
+/** A call that started a subagent is done at once; the agent it started may still be working. */
+function isRunningSubagent(presentation: {
+	kind: string
+	subagent?: { verb: string }
+}): boolean {
+	return presentation.kind === 'delegate' && presentation.subagent?.verb === 'Running subagent'
 }
 
 /** The action row the live header names: the newest one that is waiting or running. */
@@ -232,8 +250,10 @@ function liveStepEntry(thread: ThreadState, entries: TimelineEntry[]): TimelineE
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index]
 		if (entry?.kind !== 'tool' || isToolLoadEntry(thread, entry)) continue
-		const state = toolTranscriptPresentation(thread, entry.id)?.state
+		const presentation = toolTranscriptPresentation(thread, entry.id)
+		const state = presentation?.state
 		if (state === 'waiting' || state === 'running') return entry
+		if (presentation && isRunningSubagent(presentation)) return entry
 	}
 	return undefined
 }
@@ -285,6 +305,27 @@ export function turnStepCount(thread: ThreadState, turn: number): number {
 }
 
 /**
+ * What a turn's work was, in the words of a group of steps ("Ran 2 subagents, ran 3 commands").
+ * A refused action did not happen: the flag on the line says so, the sentence does not count it.
+ * Empty when the turn took no action.
+ */
+export function turnSentence(thread: ThreadState, turn: number): string {
+	const actions = thread.timeline.flatMap((entry) => {
+		if (
+			entry.turn !== turn ||
+			entry.kind !== 'tool' ||
+			isTaskEntry(thread, entry) ||
+			isToolLoadEntry(thread, entry)
+		)
+			return []
+		const presentation = toolTranscriptPresentation(thread, entry.id)
+		if (!presentation || presentation.state === 'declined') return []
+		return [runActionOf(presentation)]
+	})
+	return actions.length ? actionRunLabel(actions, false) : ''
+}
+
+/**
  * The fold's name for a finished turn. A turn that ended well and did something is named by what
  * the work was, in the words a group of steps uses ("Searched, read a file, and 2 more"), with the
  * time after it ("... · 36s"). Anything else keeps the plain form: the outcome, the time, the count.
@@ -301,20 +342,7 @@ export function foldParts(
 	const completed =
 		!(turn === thread.turn && thread.error) && transcriptOutcome(outcomeReason) === 'completed'
 	if (completed) {
-		// A refused action did not happen: the flag on the line says so, the sentence does not count it.
-		const actions = thread.timeline.flatMap((entry) => {
-			if (
-				entry.turn !== turn ||
-				entry.kind !== 'tool' ||
-				isTaskEntry(thread, entry) ||
-				isToolLoadEntry(thread, entry)
-			)
-				return []
-			const presentation = toolTranscriptPresentation(thread, entry.id)
-			if (!presentation || presentation.state === 'declined') return []
-			return [runActionOf(presentation)]
-		})
-		const text = actions.length ? actionRunLabel(actions, false) : ''
+		const text = turnSentence(thread, turn)
 		if (text) {
 			const milliseconds = turnDurationMs(thread, turn)
 			const took =
