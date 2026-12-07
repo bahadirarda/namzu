@@ -163,6 +163,12 @@ export type AuthorizationRule =
 			 * model can do instead.
 			 */
 			personOnlyAsk?: string
+			/**
+			 * For a `review` this rule returned: whether it is a default the host
+			 * supplied (an unlisted site) rather than something a person wrote. Auto
+			 * hands a default to the judge; every mode but bypass still asks it.
+			 */
+			defaultAsk?: (call: AuthorizationPredicateCall) => boolean
 	  }
 
 /** The call an `AuthorizationRule` of type `predicate` is asked about. */
@@ -255,6 +261,11 @@ const PredicateSchema = z.object({
 		)
 		.optional(),
 	personOnlyAsk: z.string().min(1).optional(),
+	defaultAsk: z
+		.custom<(call: AuthorizationPredicateCall) => boolean>((value) => typeof value === 'function', {
+			message: 'defaultAsk must be a function',
+		})
+		.optional(),
 })
 
 export const AuthorizationRuleSchema = z.discriminatedUnion('type', [

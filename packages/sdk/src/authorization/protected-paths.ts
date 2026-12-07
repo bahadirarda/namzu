@@ -76,6 +76,10 @@ export const PROTECTED_FILE_NAMES: readonly string[] = [
 	'.bash_login',
 	'.bash_aliases',
 	'.bash_logout',
+	// PowerShell runs a profile script at the start of every session.
+	'profile.ps1',
+	'Microsoft.PowerShell_profile.ps1',
+	'Microsoft.VSCode_profile.ps1',
 	'.envrc',
 	'.ripgreprc',
 	'.mcp.json',
@@ -228,4 +232,108 @@ export function isProtectedPath(path: string, options: ProtectedPathOptions = {}
 	if (last === undefined || last === '' || !FILE_NAMES.has(last)) return false
 	// A skill file inside an excused authored folder is the point of the excuse.
 	return !(excused && last === SKILL_FILE)
+}
+
+/**
+ * Directory names whose content stays a question for a person even where a mode
+ * hands the other protected writes to a model: credential stores, Namzu's own
+ * state (settings, permission files, authored skills, agents and commands) and
+ * git hook runners.
+ */
+const PERSON_ONLY_DIRECTORIES = new Set(
+	['.ssh', '.aws', '.azure', '.gnupg', '.kube', '.docker', '.namzu', '.husky'].map(fold),
+)
+
+/** Adjacent directory names with the same standing. */
+const PERSON_ONLY_NESTED: readonly (readonly string[])[] = [
+	['.config', 'git'],
+	['.config', 'gh'],
+	['.config', 'glab-cli'],
+	['.config', 'gcloud'],
+	['.agents', 'skills'],
+].map((sequence) => sequence.map(fold))
+
+/** Names below `.git` whose write plants a hook or points git at one. */
+const GIT_PERSON_ONLY = new Set(['hooks', 'config', 'config.worktree'])
+
+/** File names with the same standing: shell and PowerShell startup, tokens, Namzu's own files, skills and hook runners. */
+const PERSON_ONLY_FILE_NAMES = new Set(
+	[
+		'.bashrc',
+		'.bash_profile',
+		'.zshrc',
+		'.zprofile',
+		'.profile',
+		'.zshenv',
+		'.zlogin',
+		'.zlogout',
+		'.bash_login',
+		'.bash_aliases',
+		'.bash_logout',
+		'.envrc',
+		'profile.ps1',
+		'Microsoft.PowerShell_profile.ps1',
+		'Microsoft.VSCode_profile.ps1',
+		'.gitconfig',
+		'.npmrc',
+		'.yarnrc',
+		'.yarnrc.yml',
+		'.mcp.json',
+		'namzu.config.json',
+		'namzu.config.local.json',
+		'goal-gate-approvals.json',
+		'SKILL.md',
+		'.pre-commit-config.yaml',
+		'lefthook.yml',
+		'.lefthook.yml',
+		'lefthook.yaml',
+		'.lefthook.yaml',
+	].map(fold),
+)
+
+export interface PersonOnlyPathOptions {
+	/** The working roots, so the legacy `<root>/skills` folder is told from a nested `src/skills`. */
+	readonly roots?: readonly string[]
+}
+
+/**
+ * Whether a write to `path` is a protected write only a person may answer: it
+ * reaches a credential store (`~/.ssh`, `~/.aws`, `.azure`, `.gnupg`, `.kube`,
+ * `.docker`, the `gh`, `glab-cli` and `gcloud` config folders, `.npmrc`), a file the shell,
+ * PowerShell or the directory hook (`.envrc`) runs at start, Namzu's own settings
+ * and permission files (`.namzu`, `namzu.config*.json`, `.mcp.json`, the
+ * goal-gate approvals), a skill (`SKILL.md`, a skill folder), or a git hook or
+ * the git config that can point at one. Every other protected write may be
+ * settled by Auto mode's judge. Asked of the paths a call's escalation lists as
+ * protected. Pure, like {@link isProtectedPath}.
+ */
+export function isPersonOnlyProtectedPath(
+	path: string,
+	options: PersonOnlyPathOptions = {},
+): boolean {
+	const segments = path.split(/[\\/]+/).map(fold)
+	if (segments.some((segment) => PERSON_ONLY_DIRECTORIES.has(segment))) return true
+	for (const sequence of PERSON_ONLY_NESTED) {
+		for (let start = 0; start + sequence.length <= segments.length; start += 1) {
+			if (sequence.every((name, offset) => segments[start + offset] === name)) return true
+		}
+	}
+	// A repository's hooks and config sit at `.git/hooks` and `.git/config`, and a submodule's
+	// or linked worktree's one level further down (`.git/modules/<name>/hooks`).
+	if (
+		segments.some(
+			(name, at) => name === '.git' && segments.slice(at + 1).some((n) => GIT_PERSON_ONLY.has(n)),
+		)
+	)
+		return true
+	const last = segments[segments.length - 1]
+	if (last !== undefined && PERSON_ONLY_FILE_NAMES.has(last)) return true
+	for (const root of options.roots ?? []) {
+		const rootSegments = root.split(/[\\/]+/).filter((segment) => segment !== '')
+		const own = segments.filter((segment) => segment !== '')
+		if (own.length <= rootSegments.length + 1) continue
+		if (!rootSegments.every((name, index) => fold(name) === own[index])) continue
+		if (ROOT_DIRECTORIES.has(own[rootSegments.length] as string)) return true
+	}
+	return false
 }

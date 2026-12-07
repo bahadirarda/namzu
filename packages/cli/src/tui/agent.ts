@@ -622,6 +622,7 @@ import {
 } from '../memory/typed.js'
 import { MemoryUsage } from '../memory/usage.js'
 import {
+	type AutoTally,
 	type RecentBlock,
 	classifierUnavailableReason,
 	createSessionClassifier,
@@ -1717,6 +1718,8 @@ export interface AgentSession {
 		readonly reason?: string
 		/** Calls the auto mode refused in this session, newest first. */
 		readonly recentBlocks?: () => readonly RecentBlock[]
+		/** What the judge allowed and stopped since last asked; asking starts the count again. */
+		readonly takeTally?: () => AutoTally
 	}
 	/**
 	 * What the sandbox enforces for this session.
@@ -7568,6 +7571,7 @@ export async function createAgentSession(
 			available: sessionClassifier !== undefined,
 			...(autoModeReason !== undefined ? { reason: autoModeReason } : {}),
 			...(sessionClassifier ? { recentBlocks: () => sessionClassifier.recentBlocks() } : {}),
+			...(sessionClassifier ? { takeTally: () => sessionClassifier.takeTally() } : {}),
 		},
 		sandbox: {
 			unconfined: sandbox.unconfined,

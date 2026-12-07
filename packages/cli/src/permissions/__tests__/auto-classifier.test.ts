@@ -405,14 +405,19 @@ describe('saying why the check could not be completed', () => {
 			prompt,
 			onClassifierFellBack: fellBack,
 		})
-		const decision = await inTurn(() =>
-			handler({
-				type: 'tool_review',
-				sessionId: SESSION,
-				turnId: TURN,
-				toolCalls: [bash],
-			} as never),
-		)
+		const once = () =>
+			inTurn(() =>
+				handler({
+					type: 'tool_review',
+					sessionId: SESSION,
+					turnId: TURN,
+					toolCalls: [bash],
+				} as never),
+			)
+		// The first answer with no verdict fails closed; the person is asked on the second in a row.
+		expect(await once()).toMatchObject({ action: 'reject_tools' })
+		expect(prompt).not.toHaveBeenCalled()
+		const decision = await once()
 		expect(prompt).toHaveBeenCalledTimes(1)
 		expect(decision).toMatchObject({ action: 'approve_tools' })
 		expect(fellBack).toHaveBeenCalledWith({
@@ -439,5 +444,44 @@ describe('saying why the check could not be completed', () => {
 			action: 'reject_tools',
 			feedback: expect.stringContaining('no credential for the check model'),
 		})
+	})
+})
+
+describe('the judge model', () => {
+	it('defaults to the side model, falls back to the session model, and lets autoMode.model win', async () => {
+		const asked: string[] = []
+		const make = (
+			settings: Record<string, string> | undefined,
+			small?: () => Promise<never> | Promise<{ providerId: string; model: string }>,
+		) =>
+			createSessionClassifier({
+				settings: settings as never,
+				active: () => ({ providerId: 'p', model: 'session-model' }),
+				isKnownProvider: () => true,
+				providerFor: async (_s, target) => {
+					asked.push(`${target.providerId}/${target.model}`)
+					throw new Error('stop here')
+				},
+				...(small ? { smallRoute: small as never } : {}),
+			})
+		const run = async (c: ReturnType<typeof make>) => {
+			await inTurn(() => c.review(request as never))
+		}
+		await run(make(undefined, async () => ({ providerId: 'p', model: 'side' })))
+		await run(make(undefined))
+		await run(
+			make(undefined, async () => {
+				throw new Error('no route')
+			}),
+		)
+		await run(make({ judgeModel: 'session' }, async () => ({ providerId: 'p', model: 'side' })))
+		await run(make({ judgeModel: 'p/judge', model: 'p/explicit' }))
+		expect(asked).toEqual([
+			'p/side',
+			'p/session-model',
+			'p/session-model',
+			'p/session-model',
+			'p/explicit',
+		])
 	})
 })

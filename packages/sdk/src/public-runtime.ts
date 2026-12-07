@@ -1371,6 +1371,7 @@ export { isReadOnlyCommandLine } from './authorization/readonly-commands.js'
 // environment and copies the file changes back asks it here, with the same
 // name lists and the same path folding the kernel uses.
 export {
+	isPersonOnlyProtectedPath,
 	isProtectedPath,
 	PROJECT_DIRECTORY_AUTHORED_FOLDERS,
 	PROTECTED_DIRECTORIES,
@@ -1378,7 +1379,10 @@ export {
 	PROTECTED_NESTED_DIRECTORIES,
 	PROTECTED_ROOT_DIRECTORIES,
 } from './authorization/protected-paths.js'
-export type { ProtectedPathOptions } from './authorization/protected-paths.js'
+export type {
+	PersonOnlyPathOptions,
+	ProtectedPathOptions,
+} from './authorization/protected-paths.js'
 
 // Where a command line actually execs a program — unwrapping `sudo`, `env`,
 // `nice`, `timeout` and the rest of a re-exec chain with their own real
@@ -1888,6 +1892,7 @@ export {
 	ACCEPT_EDITS_SHELL_COMMANDS,
 	ACCEPT_EDITS_TOOLS,
 	ASK_RULE_UNATTENDED_REFUSAL,
+	AUTO_OUTAGE_ASKS_AFTER,
 	CLASSIFIER_SAFE_TOOLS,
 	CLASSIFIER_TRANSCRIPT_TOO_LONG_FEEDBACK,
 	CLASSIFY_NESTED_REFUSAL,

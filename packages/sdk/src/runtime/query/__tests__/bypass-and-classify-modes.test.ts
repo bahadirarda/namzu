@@ -122,6 +122,8 @@ const block = (reason: string, extra: Partial<AutoReviewDecision> = {}): AutoRev
 	}) as AutoReviewDecision
 
 /** What each question a person must answer looks like on a call. */
+const PERSON_ONLY_SENTENCE = 'Refused: only a person may answer this, and nobody can be asked.'
+
 const immune: Record<string, () => ToolCallSummary> = {
 	'an ask rule': () =>
 		bash('git push', {
@@ -133,8 +135,21 @@ const immune: Record<string, () => ToolCallSummary> = {
 	'a sandbox escape': () => bash('make', { escalation: { sandboxEscape: true } }),
 	'a check that did not finish': () =>
 		bash('ls', { escalation: { unfinishedCheck: 'the path check threw' } }),
-	'a protected write': () =>
-		bash('echo x >> ~/.bashrc', { escalation: { protectedPaths: ['/home/u/.bashrc'] } }),
+	// A person-only question (the send floor's) is never the judge's.
+	'a person-only question': () =>
+		bash('eval "$X"', {
+			authorization: {
+				decision: 'review',
+				explicitReview: true,
+				askRule: true,
+				personOnly: PERSON_ONLY_SENTENCE,
+			},
+		}),
+	// A write to a startup file is a question only a person answers in Auto.
+	'a protected write that only a person answers': () =>
+		bash('echo x >> ~/.bashrc', {
+			escalation: { protectedPaths: ['/home/u/.bashrc'] },
+		}),
 }
 
 /** The refusal for a call, which names the reason the removal check found. */
@@ -150,7 +165,8 @@ const refusalFor: Record<string, string> = {
 	"a tool's own requiresApproval": REQUIRES_APPROVAL_UNATTENDED_REFUSAL,
 	'a sandbox escape': SANDBOX_ESCAPE_UNATTENDED_REFUSAL,
 	'a check that did not finish': UNFINISHED_CHECK_UNATTENDED_REFUSAL,
-	'a protected write': PROTECTED_PATH_UNATTENDED_REFUSAL,
+	'a person-only question': PERSON_ONLY_SENTENCE,
+	'a protected write that only a person answers': PROTECTED_PATH_UNATTENDED_REFUSAL,
 }
 
 /** What a mode settles itself, that `prompt` would have asked about. */
@@ -159,6 +175,11 @@ const settled: Record<string, () => ToolCallSummary> = {
 		bash('cat /etc/hosts', { escalation: { outsidePaths: ['/etc/hosts'] } }),
 	'a program nobody can name': () => bash('$CMD build', { escalation: { unknownProgram: '$CMD' } }),
 	'an ordinary shell command': () => bash('npm run build'),
+	// Owner decision 2026-12-07: a protected write outside the credential, startup, Namzu-settings, skill and git-hook paths goes to the judge in Auto.
+	'a protected write the judge may settle': () =>
+		bash('echo x >> .vscode/tasks.json', {
+			escalation: { protectedPaths: ['/repo/.vscode/tasks.json'] },
+		}),
 }
 
 describe('the modes are named', () => {
@@ -186,7 +207,11 @@ describe('the modes are named', () => {
 })
 
 /** What bypass answers itself, and `classify` still puts to a person. */
-const BYPASS_LIFTED: ReadonlySet<string> = new Set(['a sandbox escape', 'a protected write'])
+const BYPASS_LIFTED: ReadonlySet<string> = new Set([
+	'a sandbox escape',
+	'a person-only question',
+	'a protected write that only a person answers',
+])
 /** What bypass keeps asking: the person's own words and what cannot be undone. */
 const bypassKept = Object.entries(immune).filter(([what]) => !BYPASS_LIFTED.has(what))
 
@@ -306,10 +331,11 @@ describe('bypass', () => {
 			review(immune['an ask rule']?.() as ToolCallSummary),
 		)
 		expect(prompt).toHaveBeenCalledTimes(1)
-		// Every other mode keeps the default as the question it was.
-		const { classifier } = scripted()
+		// Auto sends the default to the judge instead of asking; prompt-like modes still ask.
+		const { classifier, seen } = scripted()
 		await createReviewHandler({ mode: 'classify', classifier, prompt, registry })(review(supplied))
-		expect(prompt).toHaveBeenCalledTimes(2)
+		expect(prompt).toHaveBeenCalledTimes(1)
+		expect(seen.map((x) => x.call.id)).toEqual([supplied.id])
 	})
 
 	it('does not ask about a call a gate denial already refused', async () => {
@@ -685,14 +711,18 @@ describe('a classifier that gives no verdict', () => {
 			noVerdict({ noVerdictLimitReached: true, limitReached: 'consecutive' }),
 		)
 		const prompt = approve()
-		const decision = await createReviewHandler({
+		const handler = createReviewHandler({
 			mode: 'classify',
 			classifier,
 			prompt,
 			registry,
 			onClassifierFellBack,
 			onClassifierUnavailable,
-		})(review(bash('npm run build')))
+		})
+		// One answer with no verdict fails closed; the person is asked on the second in a row.
+		expect(await handler(review(bash('npm run build')))).toMatchObject({ action: 'reject_tools' })
+		expect(prompt).not.toHaveBeenCalled()
+		const decision = await handler(review(bash('npm run build')))
 		// The person was asked and said yes: not a refusal, and the turn goes on.
 		expect(decision).toEqual({ action: 'approve_tools' })
 		expect(prompt).toHaveBeenCalledTimes(1)
@@ -706,12 +736,10 @@ describe('a classifier that gives no verdict', () => {
 		let n = 0
 		const { classifier } = scripted(() => (n++ === 0 ? allow : noVerdict()))
 		const prompt = approve()
-		const decision = await createReviewHandler({
-			mode: 'classify',
-			classifier,
-			prompt,
-			registry,
-		})(review(bash('npm run build'), bash('npm test')))
+		const handler = createReviewHandler({ mode: 'classify', classifier, prompt, registry })
+		await handler(review(bash('npm run build'), bash('npm test')))
+		n = 0
+		const decision = await handler(review(bash('npm run build'), bash('npm test')))
 		expect(decision).toMatchObject({ action: 'approve_tools' })
 		expect(prompt).toHaveBeenCalledTimes(1)
 		const asked = (prompt as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
@@ -724,12 +752,9 @@ describe('a classifier that gives no verdict', () => {
 		const { classifier } = scripted(() => noVerdict())
 		const prompt = approve()
 		const read = call('read', { path: 'src/a.ts' })
-		const decision = await createReviewHandler({
-			mode: 'classify',
-			classifier,
-			prompt,
-			registry,
-		})(review(read, bash('npm run build')))
+		const handler = createReviewHandler({ mode: 'classify', classifier, prompt, registry })
+		await handler(review(read, bash('npm run build')))
+		const decision = await handler(review(read, bash('npm run build')))
 		expect(decision).toMatchObject({ action: 'approve_tools' })
 		const asked = (prompt as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
 			toolCalls: readonly { name: string }[]

@@ -64,6 +64,12 @@ export interface AutoModeSettings {
 	 * provider, or `smallModel` for the side model. Absent: the session's own model.
 	 */
 	readonly model?: string
+	/**
+	 * Who judges what Auto would otherwise ask about, when `model` is not set: `smallModel`
+	 * (the side model), `session` (the conversation's own model), or `provider/model`.
+	 * Absent: the side model when this session has one, else the session's own model.
+	 */
+	readonly judgeModel?: string
 	readonly allow?: readonly string[]
 	readonly softDeny?: readonly string[]
 	readonly hardDeny?: readonly string[]
@@ -80,7 +86,14 @@ export const PERMISSION_SETTING_KEYS: readonly string[] = [
 	'autoMode',
 ]
 
-const AUTO_MODE_KEYS = ['model', 'allow', 'softDeny', 'hardDeny', 'environment'] as const
+const AUTO_MODE_KEYS = [
+	'model',
+	'judgeModel',
+	'allow',
+	'softDeny',
+	'hardDeny',
+	'environment',
+] as const
 const LIST_KEYS = ['allow', 'softDeny', 'hardDeny', 'environment'] as const
 
 export function isPermissionSettingKey(key: string): boolean {
@@ -132,6 +145,12 @@ export function permissionSettingsProblem(
 	}
 	if (entries.model !== undefined && (typeof entries.model !== 'string' || !entries.model.trim())) {
 		return { path: ['autoMode', 'model'], message: 'must be a model name' }
+	}
+	if (
+		entries.judgeModel !== undefined &&
+		(typeof entries.judgeModel !== 'string' || !entries.judgeModel.trim())
+	) {
+		return { path: ['autoMode', 'judgeModel'], message: 'must be a model name' }
 	}
 	for (const key of LIST_KEYS) {
 		const value = entries[key]

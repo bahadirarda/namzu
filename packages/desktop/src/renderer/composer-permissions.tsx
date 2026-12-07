@@ -80,7 +80,7 @@ const rowCopy: Record<
 	classify: {
 		namzu: {
 			label: 'Auto',
-			description: 'A second model checks each step.',
+			description: 'Checks each step; asks if risky.',
 		},
 		'codex-cli': undefined,
 		'claude-code': undefined,

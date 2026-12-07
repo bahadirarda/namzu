@@ -60,6 +60,15 @@ export function createLivePermissionRules(options: {
 			return result.matchedRule !== null && result.decision === decision ? decision : null
 		},
 		describe: (call) => evaluate(call).reason,
+		// An unlisted site the host asks about by default is not a rule anyone wrote.
+		...(decision === 'review'
+			? {
+					defaultAsk: (call: Parameters<typeof evaluate>[0]) => {
+						const matched = evaluate(call).matchedRule
+						return matched?.type === 'argument_pattern' && matched.fallback === true
+					},
+				}
+			: {}),
 	}))
 	return {
 		rules,
