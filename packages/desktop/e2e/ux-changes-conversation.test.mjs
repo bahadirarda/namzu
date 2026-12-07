@@ -39,17 +39,22 @@ async function choose(page, name) {
 }
 
 async function compareMenu(page) {
+	// A popup closed by the step before leaves with an animation and stays in the page until it is done; a
+	// search box on its way out is not the submenu this call opens, so it waits for every menu to be gone.
+	await expect(page.getByRole('menu')).toHaveCount(0, { timeout: T })
 	await chip(page).click({ timeout: T })
-	// The submenu opens from a highlighted item; on a loaded machine the first ArrowRight can land
-	// before the menu has highlighted it, so the key is sent again until the submenu's search shows.
 	const item = page.getByRole('menuitem', { name: /^Compare against/ })
 	const search = page.getByRole('textbox', { name: 'Search branches and commits' })
 	await expect(item).toBeVisible({ timeout: T })
+	// The submenu opens from a highlighted item, and on a loaded machine the first ArrowRight can land before
+	// the menu has highlighted it. The key is sent again only while the item says its submenu is closed: a
+	// second key on a submenu that is still opening would move focus out of it and close it.
 	await expect(async () => {
-		if (await search.isVisible()) return
-		await item.focus()
-		await item.press('ArrowRight')
-		await expect(search).toBeVisible({ timeout: 1000 })
+		if ((await item.getAttribute('aria-expanded')) !== 'true') {
+			await item.focus()
+			await item.press('ArrowRight')
+		}
+		await expect(search).toBeVisible({ timeout: 5000 })
 	}).toPass({ timeout: T })
 }
 
