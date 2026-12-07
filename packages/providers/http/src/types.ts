@@ -39,6 +39,14 @@ export interface HttpConfig {
 	 * images. Works on both dialects.
 	 */
 	vision?: boolean | readonly string[]
+	/**
+	 * Ask a streamed OpenAI-dialect reply to end with a usage frame
+	 * (`stream_options: { include_usage: true }`). Default: true. Set `false` for an
+	 * endpoint that refuses fields it does not know (some catalog routes do): the field
+	 * is left out, usage is read from a final chunk when the server sends one, and
+	 * otherwise none is reported. The anthropic dialect always reports usage.
+	 */
+	streamUsage?: boolean
 	/** Whether requests may follow redirects. Default: true. */
 	allowRedirects?: boolean
 	/** Whether a remote response may contribute details to errors. Default: true. */
