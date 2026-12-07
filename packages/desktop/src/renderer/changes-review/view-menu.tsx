@@ -1,6 +1,7 @@
 import { Menu } from '@base-ui/react/menu'
 import { CheckIcon, ChevronRightIcon, MoreHorizontalIcon } from '../icons.js'
 import { usePaneMenuItems } from '../pane-menu-context.js'
+import { FLOATING_PADDING, floatingPadding } from '../ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip.js'
 import { MenuLabel } from './menu-parts.js'
 import { type ChangesDisplay, LIST_FIT_WIDTH, type ListPosition } from './settings.js'
@@ -73,7 +74,7 @@ export function ViewMenu({
 					className="conversation-actions-positioner"
 					align="end"
 					sideOffset={6}
-					collisionPadding={8}
+					collisionPadding={floatingPadding(8)}
 				>
 					<Menu.Popup
 						className="conversation-actions-popup changes-more-popup"
@@ -98,6 +99,7 @@ export function ViewMenu({
 										</Menu.SubmenuTrigger>
 										<Menu.Portal>
 											<Menu.Positioner
+												collisionPadding={FLOATING_PADDING}
 												className="conversation-actions-positioner"
 												sideOffset={6}
 												alignOffset={-6}

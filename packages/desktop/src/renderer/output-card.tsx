@@ -33,6 +33,7 @@ import type { TurnChanges } from './turn-changes.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './conversation-actions-menu.css'
 import './output-card.css'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** What the cards need from the app: the host calls, the conversation, and where a card leads. */
 export interface OutputCardsContextValue {
@@ -452,7 +453,12 @@ export function OutputChip({ card, ctx }: { card: OutputCard; ctx: OutputCardsCo
 						</TooltipPopup>
 					</Tooltip>
 					<Menu.Portal>
-						<Menu.Positioner className="conversation-actions-positioner" align="end" sideOffset={4}>
+						<Menu.Positioner
+							collisionPadding={FLOATING_PADDING}
+							className="conversation-actions-positioner"
+							align="end"
+							sideOffset={4}
+						>
 							<Menu.Popup
 								className="conversation-actions-popup"
 								aria-label={`${card.name} actions`}
@@ -482,7 +488,10 @@ export function OutputChip({ card, ctx }: { card: OutputCard; ctx: OutputCardsCo
 				{row}
 			</ContextMenu.Trigger>
 			<ContextMenu.Portal>
-				<ContextMenu.Positioner className="conversation-actions-positioner">
+				<ContextMenu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+				>
 					<ContextMenu.Popup
 						className="conversation-actions-popup"
 						aria-label={`${card.name} actions`}

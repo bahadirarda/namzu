@@ -11,6 +11,7 @@ import {
 	FolderOpenIcon,
 	MoreHorizontalIcon,
 } from '../icons.js'
+import { FLOATING_PADDING } from '../ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from '../ui/tooltip.js'
 import { type DiffBody, FileBody, patchOf } from './diff-pane.js'
 import { filePathParts } from './file-path-parts.js'
@@ -70,7 +71,12 @@ function FileMenu({
 				<TooltipPopup side="bottom">More actions</TooltipPopup>
 			</Tooltip>
 			<Menu.Portal>
-				<Menu.Positioner className="conversation-actions-positioner" align="end" sideOffset={6}>
+				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+					align="end"
+					sideOffset={6}
+				>
 					<Menu.Popup className="conversation-actions-popup" aria-label="File actions">
 						{actions.onOpenInEditor && (
 							<Menu.Item

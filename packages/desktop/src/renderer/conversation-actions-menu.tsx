@@ -42,6 +42,7 @@ import {
 } from './icons.js'
 import './conversation-actions-menu.css'
 import { MENU_OFFSET } from './menu-metrics.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 const ICONS: Record<ConversationIconId, IconComponent> = {
 	rename: PencilIcon,
@@ -109,6 +110,7 @@ function EntryItem({
 				</Menu.SubmenuTrigger>
 				<Menu.Portal>
 					<Menu.Positioner
+						collisionPadding={FLOATING_PADDING}
 						className="conversation-actions-positioner"
 						sideOffset={MENU_OFFSET}
 						alignOffset={-6}
@@ -203,7 +205,11 @@ export function ConversationContextMenu({
 		>
 			<ContextMenu.Trigger render={render}>{children}</ContextMenu.Trigger>
 			<ContextMenu.Portal>
-				<ContextMenu.Positioner className="conversation-actions-positioner" sideOffset={2}>
+				<ContextMenu.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+					sideOffset={2}
+				>
 					<ContextMenu.Popup
 						className="conversation-actions-popup"
 						aria-label={label}
@@ -281,6 +287,7 @@ export function ConversationActionsMenu({
 			/>
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					align={align}
 					sideOffset={MENU_OFFSET}

@@ -5,6 +5,7 @@ import type { DesktopApi } from '../../shared/protocol.js'
 import '../conversation-actions-menu.css'
 import { ChevronDownIcon, FolderIcon, TerminalIcon } from '../icons.js'
 import { Button } from '../ui/button.js'
+import { FLOATING_PADDING } from '../ui/floating.js'
 import { CodeIcon, VsCodeIcon } from './file-icons.js'
 
 export type Editor = { id: 'vscode' | 'cursor'; label: string }
@@ -106,7 +107,12 @@ export function OpenInButton({
 					<ChevronDownIcon className="size-3.5" aria-hidden="true" />
 				</Menu.Trigger>
 				<Menu.Portal>
-					<Menu.Positioner className="conversation-actions-positioner" align="end" sideOffset={6}>
+					<Menu.Positioner
+						collisionPadding={FLOATING_PADDING}
+						className="conversation-actions-positioner"
+						align="end"
+						sideOffset={6}
+					>
 						<Menu.Popup className="conversation-actions-popup" aria-label="Open file">
 							{onOpenInBrowser && (
 								<Menu.Item className="conversation-actions-item" onClick={onOpenInBrowser}>
