@@ -227,3 +227,48 @@ describe('the helper agents choice', () => {
 		)
 	})
 })
+
+describe('the folder the app chose for a conversation', () => {
+	it('rides in each request of that conversation, as context and not as history', async () => {
+		script({ responseText: 'ok' })
+		const holder = createProjectContextHolder()
+		holder.extensions['namzu/project/session-folder']?.({
+			sessionId: 'one',
+			folder: '/work/api-server',
+		})
+		const session = await open({ projectFolder: () => holder.sessionFolder('one') })
+		const durable = await say(session, 'Hello there.')
+		const context = stepContext(requests[0] as ChatCompletionParams)
+		expect(context).toContain('Work folder:')
+		expect(context).toContain('/work/api-server')
+		expect(durable).not.toContain('/work/api-server')
+	})
+
+	it('is another conversation’s own, and a cleared choice is gone', () => {
+		const holder = createProjectContextHolder()
+		holder.extensions['namzu/project/session-folder']?.({ sessionId: 'a', folder: '/work/a' })
+		holder.extensions['namzu/project/session-folder']?.({ sessionId: 'b', folder: '/work/b' })
+		expect(holder.sessionFolder('a')).toBe('/work/a')
+		expect(holder.sessionFolder('b')).toBe('/work/b')
+		holder.extensions['namzu/project/session-folder']?.({ sessionId: 'a' })
+		expect(holder.sessionFolder('a')).toBeUndefined()
+		expect(holder.sessionFolder('b')).toBe('/work/b')
+	})
+
+	it('refuses a folder that is not an absolute path', () => {
+		const holder = createProjectContextHolder()
+		expect(() =>
+			holder.extensions['namzu/project/session-folder']?.({ sessionId: 'a', folder: 'relative' }),
+		).toThrow(/absolute/)
+		expect(() =>
+			holder.extensions['namzu/project/session-folder']?.({ folder: '/work/a' }),
+		).toThrow(/not valid/)
+	})
+
+	it('adds nothing when no folder was chosen', async () => {
+		script({ responseText: 'ok' })
+		const session = await open({ projectFolder: () => undefined })
+		await say(session, 'Hello.')
+		expect(stepContext(requests[0] as ChatCompletionParams)).not.toContain('Work folder:')
+	})
+})

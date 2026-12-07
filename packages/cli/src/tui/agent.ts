@@ -281,7 +281,7 @@ import {
 	withCheckpoints,
 	withWorkspaceCheckpoints,
 } from '../checkpoints/wrap.js'
-import { projectBriefPrompt } from '../commands/desktop-project-context.js'
+import { projectBriefPrompt, sessionFolderPrompt } from '../commands/desktop-project-context.js'
 import { createAgentSettingsTools } from '../config/agent-settings-tools.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
 import { takeConfigWarnings } from '../config/load.js'
@@ -3029,6 +3029,11 @@ export interface AgentSessionOptions {
 	 */
 	readonly projectBrief?: () => string | undefined
 	/**
+	 * The folder, out of the ones the project was given, this conversation was set to work in.
+	 * Request-only context like the brief. Read each turn.
+	 */
+	readonly projectFolder?: () => string | undefined
+	/**
 	 * The model and effort the project gives to agents this conversation starts (the Agent tool,
 	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
 	 * the launch environment (`NAMZU_SUBAGENT_MODEL`, `NAMZU_EFFORT_LEVEL`) wins over it.
@@ -4527,7 +4532,11 @@ export async function createAgentSession(
 			: []
 	// The project brief the desktop app holds, said again in every request and kept out of the history.
 	const projectBriefSteps = (): PrepareStep[] =>
-		extraContextSteps(projectBriefPrompt(options.projectBrief?.()))
+		extraContextSteps(
+			[projectBriefPrompt(options.projectBrief?.()), sessionFolderPrompt(options.projectFolder?.())]
+				.filter(Boolean)
+				.join('\n\n') || undefined,
+		)
 	// Package presence is not tool reachability. The CLI used to probe and
 	// report @namzu/computer-use without ever constructing its host or mounting
 	// SDK's computer_use definition, so even an installed, healthy package was

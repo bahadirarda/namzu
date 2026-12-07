@@ -1081,6 +1081,8 @@ export interface CliAcpRuntimeOptions {
 	 * bare `namzu acp` client.
 	 */
 	readonly projectContext?: () => ProjectContext
+	/** The folder the app chose for one conversation, out of the folders the project was given. */
+	readonly sessionFolder?: (sessionId: string) => string | undefined
 }
 
 export function createCliAcpRuntime(
@@ -1641,6 +1643,7 @@ export function createCliAcpRuntime(
 						? {
 								projectBrief: () => runtimeOptions.projectContext?.().brief,
 								helperModel: () => runtimeOptions.projectContext?.().helper,
+								projectFolder: () => runtimeOptions.sessionFolder?.(target.sessionId),
 							}
 						: {}),
 					// What a background command did between prompts rides with the next prompt, as a monitor's events do.
@@ -3867,7 +3870,12 @@ export async function runAcpCommand(
 	const runtime = withCliHarnesses(
 		createCliAcpRuntime(ctx, DEFAULT_RUNTIME_DEPS, {
 			addDirs,
-			...(projectContext ? { projectContext: () => projectContext.read() } : {}),
+			...(projectContext
+				? {
+						projectContext: () => projectContext.read(),
+						sessionFolder: (sessionId: string) => projectContext.sessionFolder(sessionId),
+					}
+				: {}),
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
 			...(paneLink ? { browserPane: paneLink } : {}),
