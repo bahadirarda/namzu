@@ -2,6 +2,7 @@ import { Check, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ProjectUsageView } from '../shared/project-usage-protocol.js'
 import { plainErrorText } from './plain-error.js'
+import { ProjectGroup } from './project-settings-group.js'
 import { projectUsageModel } from './project-usage-model.js'
 import { Button } from './ui/button.js'
 import './project-settings-environment.css'
@@ -40,27 +41,32 @@ export function ProjectSettingsUsage({ projectId }: { projectId: string }) {
 	const model = projectUsageModel(view)
 	return (
 		<div className="project-usage" data-project-usage>
-			<section aria-label="Tokens">
-				<div className="project-usage-total">
-					<h3>Tokens</h3>
-					<span className="project-usage-number" data-usage-total={model.total}>
-						{model.totalText}
-					</span>
-					<Button
-						type="button"
-						variant="ghost-muted"
-						size="icon-xs"
-						aria-label={copied ? 'Copied' : 'Copy the total'}
-						onClick={() => {
-							void navigator.clipboard
-								?.writeText(String(model.total))
-								.then(() => setCopied(true))
-								.catch(() => {})
-						}}
-					>
-						{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-					</Button>
-				</div>
+			<ProjectGroup
+				id="pu-tokens"
+				title="Tokens"
+				description="What this project’s conversations have used."
+				action={
+					<div className="project-usage-total">
+						<span className="project-usage-number" data-usage-total={model.total}>
+							{model.totalText}
+						</span>
+						<Button
+							type="button"
+							variant="ghost-muted"
+							size="icon-xs"
+							aria-label={copied ? 'Copied' : 'Copy the total'}
+							onClick={() => {
+								void navigator.clipboard
+									?.writeText(String(model.total))
+									.then(() => setCopied(true))
+									.catch(() => {})
+							}}
+						>
+							{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+						</Button>
+					</div>
+				}
+			>
 				<div
 					className="project-usage-bar"
 					role="img"
@@ -86,42 +92,44 @@ export function ProjectSettingsUsage({ projectId }: { projectId: string }) {
 						</li>
 					))}
 				</ul>
-			</section>
-			{model.empty ? (
-				<p className="settings-note">
-					Nothing has been counted yet. Usage appears here after a conversation in this project
-					finishes a reply.
-				</p>
-			) : (
-				<table className="project-usage-table">
-					<thead>
-						<tr>
-							<th scope="col">Conversations</th>
-							<th scope="col">Made</th>
-							<th scope="col" className="project-usage-num">
-								Tokens
-							</th>
-							<th scope="col" className="project-usage-num">
-								Share
-							</th>
-						</tr>
-					</thead>
-					<tbody>
-						{model.rows.map((row) => (
-							<tr key={row.id}>
-								<td className="project-usage-title" title={row.title}>
-									{row.title}
-								</td>
-								<td>{row.made}</td>
-								<td className="project-usage-num">{row.tokens}</td>
-								<td className="project-usage-num">{row.share}</td>
+			</ProjectGroup>
+			<ProjectGroup id="pu-conversations" title="By conversation">
+				{model.empty ? (
+					<div className="project-settings-empty" data-project-usage-empty>
+						<strong>Nothing counted yet</strong>
+						<span>Usage appears here after a conversation in this project finishes a reply.</span>
+					</div>
+				) : (
+					<table className="project-usage-table">
+						<thead>
+							<tr>
+								<th scope="col">Conversations</th>
+								<th scope="col">Made</th>
+								<th scope="col" className="project-usage-num">
+									Tokens
+								</th>
+								<th scope="col" className="project-usage-num">
+									Share
+								</th>
 							</tr>
-						))}
-					</tbody>
-				</table>
-			)}
-			<p className="settings-note">Totals don’t include turns still in progress.</p>
-			{model.unreadableNote && <p className="settings-note">{model.unreadableNote}</p>}
+						</thead>
+						<tbody>
+							{model.rows.map((row) => (
+								<tr key={row.id}>
+									<td className="project-usage-title" title={row.title}>
+										{row.title}
+									</td>
+									<td>{row.made}</td>
+									<td className="project-usage-num">{row.tokens}</td>
+									<td className="project-usage-num">{row.share}</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
+				)}
+				<p className="project-settings-status">Totals don’t include turns still in progress.</p>
+				{model.unreadableNote && <p className="project-settings-status">{model.unreadableNote}</p>}
+			</ProjectGroup>
 		</div>
 	)
 }

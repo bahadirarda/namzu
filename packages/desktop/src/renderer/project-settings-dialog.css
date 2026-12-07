@@ -45,7 +45,7 @@
 	overflow-y: auto;
 }
 .project-settings-heading {
-	margin: 0 0 var(--dialog-gap);
+	margin: 0 0 4px;
 	font-size: var(--text-reading);
 	font-weight: var(--weight-strong);
 }
@@ -59,13 +59,54 @@
 .project-settings-group:first-of-type {
 	border-top: 0;
 }
-.project-settings-group > h3 {
+.project-settings-group h3 {
 	margin: 0;
 	font-size: var(--text-interface);
 	font-weight: var(--weight-strong);
 }
-.project-settings-group > p {
+.project-settings-group p {
 	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+}
+.project-settings-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+/* A heading that follows content in the same group (Memory files): the same gap as between groups. */
+.project-settings-group h3.project-settings-subheading {
+	margin-top: 10px;
+}
+.project-settings-select {
+	min-width: 6rem;
+	width: auto;
+}
+.project-settings-status {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+}
+/* Nothing to show yet: one quiet panel, centred, instead of a heading and a void. */
+.project-settings-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	min-height: 9rem;
+	padding: 20px;
+	border: 1px dashed var(--border);
+	border-radius: var(--dialog-button-radius);
+	text-align: center;
+}
+.project-settings-empty strong {
+	font-size: var(--text-interface);
+	font-weight: var(--weight-strong);
+}
+.project-settings-empty span {
+	max-width: 24rem;
 	color: var(--muted-foreground);
 	font-size: var(--text-interface);
 }
@@ -78,14 +119,33 @@
 .project-settings-line > :first-child {
 	min-width: 0;
 }
+/* Icon and name are one field: the icon sits inside the same outline as the name. */
 .project-settings-name-row {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 4px;
+	height: 2.25rem;
+	padding: 0 4px;
+	border: 1px solid var(--border);
+	border-radius: var(--dialog-button-radius);
+	background: var(--background);
 }
-.project-settings-name-row > input {
+.project-settings-name-row:focus-within {
+	border-color: var(--field-focus-border);
+}
+.project-settings-name-row > input.settings-config-input {
 	flex: 1;
 	min-width: 0;
+	height: 100%;
+	min-height: 0;
+	padding: 0 6px;
+	border: 0;
+	border-left: 1px solid var(--border);
+	border-radius: 0;
+	background: none;
+}
+.project-settings-name-row > input.settings-config-input:focus-visible {
+	outline: none;
 }
 .project-settings-field {
 	width: 100%;
@@ -102,12 +162,15 @@
 .project-icon-button {
 	display: inline-grid;
 	place-items: center;
-	width: 2.25rem;
-	height: 2.25rem;
-	border: 1px solid var(--border);
+	width: 1.75rem;
+	height: 1.75rem;
+	border: 0;
 	border-radius: var(--dialog-button-radius);
 	background: none;
 	cursor: pointer;
+}
+.project-icon-button:hover {
+	background: var(--accent);
 }
 .project-icon-grid {
 	margin: 0 0 6px;
@@ -162,8 +225,6 @@
 .project-memory-assist {
 	display: flex;
 	gap: 8px;
-	margin-top: auto;
-	padding-top: 14px;
 }
 .project-memory-assist > input {
 	flex: 1;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { plainErrorText } from './plain-error.js'
+import { ProjectGroup } from './project-settings-group.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
-import { Row } from './settings-row.js'
 import { Button } from './ui/button.js'
 import './project-settings-environment.css'
 
@@ -72,58 +72,60 @@ export function ProjectSettingsAdvanced({ projectId }: { projectId: string }) {
 					{error}
 				</p>
 			)}
-			<Row
-				id="project-pause"
-				label={paused ? 'Resume project' : 'Pause project'}
+			<ProjectGroup
+				id="pa-pause"
+				title={paused ? 'Resume project' : 'Pause project'}
 				description={
 					paused
 						? 'This project is paused. Namzu is not working here until you resume.'
 						: 'Take a break or save usage. Namzu stops working here until you resume.'
 				}
-			>
-				{paused ? (
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						disabled={busy}
-						onClick={() =>
-							void change(api?.resumeProject?.bind(api, projectId), 'resume the project')
-						}
-					>
-						Resume
-					</Button>
-				) : (
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						disabled={busy || paused === undefined}
-						onClick={() => setAsking(true)}
-					>
-						Pause
-					</Button>
-				)}
-			</Row>
-			<Row
-				id="project-restart"
-				label="Restart Namzu"
+				action={
+					paused ? (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={busy}
+							onClick={() =>
+								void change(api?.resumeProject?.bind(api, projectId), 'resume the project')
+							}
+						>
+							Resume
+						</Button>
+					) : (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={busy || paused === undefined}
+							onClick={() => setAsking(true)}
+						>
+							Pause
+						</Button>
+					)
+				}
+			/>
+			<ProjectGroup
+				id="pa-restart"
+				title="Restart Namzu"
 				description={
 					paused
 						? 'Resume the project first.'
 						: 'Try this if Namzu stops responding in this project.'
 				}
-			>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					disabled={busy || paused !== false}
-					onClick={() => setAskingRestart(true)}
-				>
-					Restart
-				</Button>
-			</Row>
+				action={
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={busy || paused !== false}
+						onClick={() => setAskingRestart(true)}
+					>
+						Restart
+					</Button>
+				}
+			/>
 			{askingRestart && (
 				<SettingsConfirmDialog
 					copy={RESTART_COPY}

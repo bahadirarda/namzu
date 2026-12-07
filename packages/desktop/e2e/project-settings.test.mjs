@@ -39,9 +39,12 @@ test("Project settings: General saves, Memory writes the instructions and asks N
 		await page.keyboard.press("Escape");
 		await expect(dialog).toBeVisible();
 		await picture(page, { path: join(shots, "general.png") });
-		await dialog.getByRole("button", { name: /Choose a model/ }).first().click();
+		// Nothing chosen: the button names the model in effect, with a Default entry that clears a choice.
+		const mainModel = dialog.getByRole("button", { name: /^Default \(/ }).first();
+		await expect(mainModel).toBeVisible();
+		await mainModel.click();
 		await page.getByRole("radio", { name: new RegExp(second) }).click();
-		await expect(dialog.getByRole("button", { name: /Use the usual/ })).toBeVisible();
+		await expect(dialog.getByRole("button", { name: new RegExp(`^${second}$`) }).first()).toBeVisible();
 
 		// A new conversation starts on the project's main model (checked before any turn runs).
 		await page.keyboard.press("Escape");

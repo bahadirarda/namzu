@@ -68,6 +68,16 @@ import './model-picker.css'
 import { MENU_OFFSET } from './menu-metrics.js'
 
 export type { ModelChoice }
+/**
+ * The row first in the list that stands for "no pick of my own". It reads Auto in the composer; a
+ * place that has a plain default instead (a project's models) names it and says what it means.
+ */
+export type ModelPickerAuto = {
+	active: boolean
+	onSelect: () => void
+	label?: string
+	note?: string
+}
 type Provider = ProviderView['available'][number]
 type Catalogue = {
 	loading: boolean
@@ -234,7 +244,7 @@ export function ModelPicker({
 	 * Present when Auto is offered. It sits first in the list; choosing a model by hand turns it
 	 * off, choosing it turns it on. `active` makes the trigger read "Auto".
 	 */
-	auto?: { active: boolean; onSelect: () => void }
+	auto?: ModelPickerAuto
 	projectId: string
 	sessionId?: string
 	loadCatalogue?: (provider: string) => Promise<ModelCatalogueView>
@@ -623,7 +633,7 @@ export function ModelPicker({
 										personalEngine={personalModels ? (catalogueHarnessScope ?? engine) : undefined}
 										onChoose={choose}
 										disabled={disabled}
-										auto={auto && { active: auto.active, onSelect: chooseAuto }}
+										auto={auto && { ...auto, onSelect: chooseAuto }}
 									/>
 									{/* The control belongs to the model in use; beside another provider's list it would read as theirs, so it is left out. */}
 									{(onEffortChange || hypermode) &&
@@ -800,7 +810,7 @@ function ModelBrowser({
 	personalEngine?: string
 	disabled: boolean
 	/** The Auto row, first in the list, when Auto is offered. */
-	auto?: { active: boolean; onSelect: () => void }
+	auto?: ModelPickerAuto
 }) {
 	const [catalogues, setCatalogues] = useState<Record<string, Catalogue>>({})
 	const inFlight = useRef(new Set<string>())
@@ -1429,41 +1439,45 @@ function ModelBrowser({
 							// Arrow keys only move the highlight; a choice is made by click, Enter or Space.
 							onValueChange={() => {}}
 						>
-							{auto && foldedIncludes(`${AUTO_LABEL} ${AUTO_NOTE}`, query.trim()) && (
-								<Radio.Root
-									data-number={++rowNumber <= 9 ? rowNumber : undefined}
-									value={AUTO_KEY}
-									nativeButton
-									render={<button type="button" />}
-									className="model-picker-row"
-									aria-label={`${AUTO_LABEL}, ${AUTO_NOTE.toLowerCase()}`}
-									onClick={(event) => {
-										event.preventDefault()
-										auto.onSelect()
-									}}
-									onKeyDown={(event) => {
-										if (commitsOnKey(event.key)) {
+							{auto &&
+								foldedIncludes(
+									`${auto.label ?? AUTO_LABEL} ${auto.note ?? AUTO_NOTE}`,
+									query.trim(),
+								) && (
+									<Radio.Root
+										data-number={++rowNumber <= 9 ? rowNumber : undefined}
+										value={AUTO_KEY}
+										nativeButton
+										render={<button type="button" />}
+										className="model-picker-row"
+										aria-label={`${auto.label ?? AUTO_LABEL}, ${(auto.note ?? AUTO_NOTE).toLowerCase()}`}
+										onClick={(event) => {
 											event.preventDefault()
 											auto.onSelect()
-										}
-									}}
-								>
-									<span className="model-picker-name">
-										<span>{AUTO_LABEL}</span>
-										<small>{AUTO_NOTE}</small>
-									</span>
-									<span className="model-picker-selection" aria-hidden="true">
-										<Radio.Indicator className="model-picker-checked">
-											<CheckIcon aria-hidden="true" />
-										</Radio.Indicator>
-									</span>
-									{rowNumber <= 9 && (
-										<span className="model-picker-number" aria-hidden="true">
-											{rowNumber}
+										}}
+										onKeyDown={(event) => {
+											if (commitsOnKey(event.key)) {
+												event.preventDefault()
+												auto.onSelect()
+											}
+										}}
+									>
+										<span className="model-picker-name">
+											<span>{auto.label ?? AUTO_LABEL}</span>
+											<small>{auto.note ?? AUTO_NOTE}</small>
 										</span>
-									)}
-								</Radio.Root>
-							)}
+										<span className="model-picker-selection" aria-hidden="true">
+											<Radio.Indicator className="model-picker-checked">
+												<CheckIcon aria-hidden="true" />
+											</Radio.Indicator>
+										</span>
+										{rowNumber <= 9 && (
+											<span className="model-picker-number" aria-hidden="true">
+												{rowNumber}
+											</span>
+										)}
+									</Radio.Root>
+								)}
 							{renderRemembered('Favourites', sections.favourites)}
 							{renderRemembered('Recent', sections.recent)}
 							{selectedRow && renderModel(selectedRow)}

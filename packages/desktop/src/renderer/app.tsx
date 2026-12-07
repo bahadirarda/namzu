@@ -333,6 +333,7 @@ import {
 } from './project-home.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
+import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
 import { wslStoppedHint } from './provider-connections-model.js'
@@ -8465,6 +8466,11 @@ export function App({
 								}),
 					}}
 					started={startedConversation && !pageOpen}
+					projectSettings={
+						project && !project.isChat && !project.palId && !project.missing
+							? { onOpen: () => openProjectSettings(project.id) }
+							: undefined
+					}
 					changes={{ files: totals.files, added: totals.added, removed: totals.removed }}
 					tasks={{
 						show: showTasksButton(visibleJobs.length, paneOpen.tasks),

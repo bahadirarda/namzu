@@ -40,15 +40,31 @@ set to `null` is cleared; an unknown key or a value of the wrong shape is refuse
 - **Name and icon.** The name is the project's name (the same rename the sidebar does); the icon is one
   of ten glyphs in one of nine colours.
 - **What do you want to work on?** A note of up to 8,000 characters (`brief`). A paste over the limit is
-  cut, and the counter shows `n / 8,000`. It is stored with the project and shown here; it is not yet
-  added to a conversation's first message.
+  cut, and the counter shows `n / 8,000`. It is stored with the project, and the app tells the engine
+  (`namzu/project/context`) whenever it changes and before each new conversation. The engine adds it
+  to every request of a project conversation as request-only context under a "Project brief" heading:
+  the model reads it, it is not a message you sent, and it is not kept in the conversation's history.
+  A change applies from the next turn. A Pal and a no-project chat never get one.
 - **Models.** **Main model** is the model a new conversation in this project starts on (`models.main`,
   saved as `provider/model`). It is read only when a new draft is made, so a running conversation
   never changes, and the conversation's own picker still overrides it. A model that is gone falls back
-  to the app-wide choice. **Helper agents** stores a model and an effort for helper agents; the
-  setting is kept and shown, and nothing reads it yet.
+  to the app-wide choice. Each picker's first entry is **Default**, which clears the choice; while
+  nothing is chosen the button names the model in effect (`Default (<model>)`). **Helper agents** is
+  the model and effort of the agents a conversation starts (the `Agent` tool, teammates, a workflow's
+  agents) when the call names none; an agent file that pins a model, or a call that names one, wins.
+  It is read as a conversation opens, so it applies to conversations opened or reopened after the
+  change; `NAMZU_SUBAGENT_MODEL` and `NAMZU_EFFORT_LEVEL` in the engine's launch environment win over it.
 - **Archive project.** Hides the project from the sidebar; conversations and files stay. The project
-  that is open stays visible while it is open.
+  that is open stays visible while it is open. For an archived project this row reads **Unarchive
+  project** with an **Unarchive** button.
+
+All five pages are built from the same groups (a bold heading, a muted line, the control at the right,
+a divider between groups), and a short choice (Environment's computer switch, the helper effort) uses
+the drop-down of the rest of Settings, never a native select. The name and the icon are one field.
+Usage with nothing counted shows one panel, "Nothing counted yet".
+
+**The gear.** A settings gear first in the header row of a project conversation (the project home
+included) opens this dialog, the same as **Project settings** in the project's menu.
 
 ## Memory
 
@@ -76,5 +92,5 @@ set to `null` is cleared; an unknown key or a value of the wrong shape is refuse
 - **Cloud environment, repositories in every thread, debug access, sidebar sections.** Namzu runs no
   cloud environment, clones nothing per conversation, has no safe project-to-project read and no user
   sidebar sections.
-- **Unarchive.** There is no list of archived projects yet; the project stays reachable while it is the
-  open one, and Project settings > General > **Unarchive** restores it.
+- **A list of archived projects.** There is none yet; the project stays reachable while it is the open
+  one, and Project settings > General > **Unarchive** restores it.

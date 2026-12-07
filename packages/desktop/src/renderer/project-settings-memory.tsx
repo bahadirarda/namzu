@@ -7,6 +7,7 @@ import {
 } from '../shared/project-settings-protocol.js'
 import { MemoryDialog } from './memory-section.js'
 import { plainErrorText } from './plain-error.js'
+import { ProjectGroup } from './project-settings-group.js'
 import {
 	counterText,
 	cutToLimit,
@@ -93,9 +94,11 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 	}
 	return (
 		<>
-			<section className="project-settings-group" aria-labelledby="pm-instructions">
-				<h3 id="pm-instructions">Project instructions</h3>
-				<p>Instructions and rules you write that every new conversation reads and follows.</p>
+			<ProjectGroup
+				id="pm-instructions"
+				title="Project instructions"
+				description="Instructions and rules you write that every new conversation reads and follows."
+			>
 				<textarea
 					className="settings-config-input project-settings-field"
 					aria-labelledby="pm-instructions"
@@ -115,23 +118,25 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 					<p>The instructions file is a link or a folder, so it can only be changed by hand.</p>
 				)}
 				<output aria-live="polite">{saved ? 'Saved' : ''}</output>
-			</section>
-			<section className="project-settings-group" aria-labelledby="pm-auto">
-				<h3 id="pm-auto">Auto memory</h3>
-				<p>Notes Namzu writes itself as it works in this project.</p>
-				{memory.supported && rows.index.count > 0 && (
+			</ProjectGroup>
+			<ProjectGroup
+				id="pm-auto"
+				title="Auto memory"
+				description="Notes Namzu writes itself as it works in this project."
+			>
+				{memory.supported && (
 					<div className="project-memory-row">
 						<div>
 							<strong>Read every conversation</strong>
 							<small>
 								MEMORY.md · {projectName ?? 'This project'} · {rows.index.count}{' '}
-								{rows.index.count === 1 ? 'note' : 'notes'} ·{' '}
-								{updatedText(rows.index.updatedAt, now.current)}
+								{rows.index.count === 1 ? 'note' : 'notes'}
+								{rows.index.count > 0 ? ` · ${updatedText(rows.index.updatedAt, now.current)}` : ''}
 							</small>
 						</div>
 					</div>
 				)}
-				<h3>Memory files</h3>
+				<h3 className="project-settings-subheading">Memory files</h3>
 				{!memory.supported ? (
 					<p>This version of Namzu cannot show saved memory here.</p>
 				) : memory.loading ? (
@@ -152,33 +157,33 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 					))
 				)}
 				{open && <MemoryDialog memory={{ ...memory, setOpen }} projectName={projectName} />}
-			</section>
+				<form
+					className="project-memory-assist"
+					onSubmit={(event) => {
+						event.preventDefault()
+						void sendAsk()
+					}}
+				>
+					<input
+						className="settings-config-input"
+						aria-label="Tell Namzu what to change or remove"
+						placeholder="Tell Namzu what to change or remove"
+						value={ask}
+						maxLength={PROJECT_MEMORY_ASSIST_LIMIT}
+						disabled={gate.reason !== undefined}
+						title={gate.reason}
+						onChange={(event) => setAsk(event.target.value)}
+					/>
+					<Button type="submit" variant="outline" aria-label="Send" disabled={!gate.canSend}>
+						Send
+					</Button>
+				</form>
+			</ProjectGroup>
 			{problem && (
 				<p role="alert" className="settings-error">
 					{problem}
 				</p>
 			)}
-			<form
-				className="project-memory-assist"
-				onSubmit={(event) => {
-					event.preventDefault()
-					void sendAsk()
-				}}
-			>
-				<input
-					className="settings-config-input"
-					aria-label="Tell Namzu what to change or remove"
-					placeholder="Tell Namzu what to change or remove"
-					value={ask}
-					maxLength={PROJECT_MEMORY_ASSIST_LIMIT}
-					disabled={gate.reason !== undefined}
-					title={gate.reason}
-					onChange={(event) => setAsk(event.target.value)}
-				/>
-				<Button type="submit" aria-label="Send" disabled={!gate.canSend}>
-					Send
-				</Button>
-			</form>
 		</>
 	)
 }
