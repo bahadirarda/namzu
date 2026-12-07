@@ -1253,6 +1253,16 @@ const operator = new Operator(
 		},
 		projectNames: projectNameStore,
 		extraFolders: (path) => projectFolderStore.extra(path),
+		projectContext: (projectId) => {
+			const settings = projectSettingsStore.get(projectId)
+			const helper = settings.models?.helper
+			return {
+				...(settings.brief ? { brief: settings.brief } : {}),
+				...(helper?.model
+					? { helper: { model: helper.model, ...(helper.effort ? { effort: helper.effort } : {}) } }
+					: {}),
+			}
+		},
 		// A folder Namzu made is renamed with its project; one the person chose never is.
 		projectFolders: {
 			owns: (path) =>
@@ -1491,10 +1501,13 @@ const settingsStore = new DesktopSettingsStore({
 })
 const projectSettingsStore = new ProjectSettingsStore({
 	file: join(app.getPath('userData'), 'project-settings.json'),
-	onChange: (projectId, settings) =>
+	onChange: (projectId, settings) => {
 		windows.fanout({ kind: 'project-settings', projectId, settings }, (error) =>
 			diagnostics.record('renderer_failed', { error }),
-		),
+		)
+		// The engine reads the brief and the helper agents choice from the app, so it is told at once.
+		void operator.applyProjectContext(projectId).catch(() => undefined)
+	},
 	onError: (error, operation) =>
 		diagnostics.record('ipc_failed', {
 			operation: operation === 'read' ? 'projectSettings' : 'updateProjectSettings',
