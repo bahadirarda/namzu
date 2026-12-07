@@ -138,11 +138,44 @@ test("documents open beside the conversation drawn as documents", { timeout: 280
 		await shot(w, "pptx");
 
 		await shown("sample.pdf");
-		await expect(viewer().locator(".counter")).toHaveText("1 / 2");
+		const pageField = viewer().getByRole("textbox", { name: "Page number" });
+		await expect(pageField).toHaveValue("1");
+		await expect(viewer().locator(".counter")).toContainText("of 2");
 		await expect.poll(async () => viewer().evaluate(() => document.querySelector(".page canvas")?.width ?? 0), { timeout: T }).toBeGreaterThan(0);
 		await shot(w, "pdf");
 		await viewer().getByRole("button", { name: "Next page" }).click();
-		await expect(viewer().locator(".counter")).toHaveText("2 / 2");
+		await expect(pageField).toHaveValue("2");
+		await viewer().getByRole("button", { name: "Previous page" }).click();
+		await expect(pageField).toHaveValue("1");
+		// A page number typed into the field and confirmed with Enter moves there.
+		await pageField.fill("2");
+		await pageField.press("Enter");
+		await expect.poll(() => viewer().evaluate(() => document.querySelector(".page:nth-child(2)").getBoundingClientRect().top - document.querySelector(".pages").getBoundingClientRect().top), { timeout: T }).toBeLessThan(40);
+		await shot(w, "pdf-page-2");
+		// PageUp and PageDown move by one page and keep the zoom.
+		await viewer().getByRole("button", { name: "Zoom in" }).click();
+		await viewer().locator(".pages").click({ position: { x: 5, y: 5 } });
+		await w.page.keyboard.press("PageUp");
+		await expect(pageField).toHaveValue("1");
+		await w.page.keyboard.press("PageDown");
+		await expect(pageField).toHaveValue("2");
+		await expect(viewer().locator(".zoom")).toHaveText("125%");
+		await shot(w, "pdf-zoomed");
+		// Print hands one picture per page to the system dialog; the dialog itself is stood in for here.
+		await w.app.evaluate(({ BrowserWindow }) => {
+			const proto = Object.getPrototypeOf(BrowserWindow.getAllWindows()[0].webContents);
+			globalThis.__printed = undefined;
+			proto.print = function (_options, done) {
+				this.executeJavaScript("document.images.length").then((count) => {
+					globalThis.__printed = count;
+					done(true, "");
+				});
+			};
+		});
+		await viewer().getByRole("button", { name: "Print this PDF" }).click();
+		await expect.poll(() => w.app.evaluate(() => globalThis.__printed), { timeout: T }).toBe(2);
+		await expect(viewer().getByRole("button", { name: "Print this PDF" })).toBeEnabled();
+		await shot(w, "pdf-after-print");
 
 		await shown("sample.csv");
 		await gridUp("Sheet 1");

@@ -362,6 +362,7 @@ const api: DesktopApi = {
 	writeProjectFile: (id, path, contents, revision) =>
 		invoke('writeProjectFile', id, path, contents, revision),
 	readProjectDocument: (id, path) => invoke('readProjectDocument', id, path),
+	printDocumentPages: (name, pages) => invoke('printDocumentPages', name, pages),
 	readSessionOutput: (id, path) => invoke('readSessionOutput', id, path),
 	browserPane: (id, request) => invoke('browserPane', id, request),
 	keepAwake: (id, on) => invoke('keepAwake', id, on),

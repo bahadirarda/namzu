@@ -65,7 +65,7 @@ import type {
 	SkillScope,
 	SkillStageView,
 } from './customize-protocol.js'
-import type { ProjectDocument } from './document-preview-protocol.js'
+import type { PrintPage, ProjectDocument } from './document-preview-protocol.js'
 import type { DocumentRuntimeRequest, DocumentRuntimeStatus } from './document-runtime-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
 import type {
@@ -1403,6 +1403,8 @@ export interface DesktopApi {
 	readProjectFile?(projectId: string, path: string): Promise<ProjectFileContent>
 	/** A document (pdf, docx, xlsx, pptx, csv) of the project as bytes, or a plain reason it is not shown. */
 	readProjectDocument?(projectId: string, path: string): Promise<ProjectDocument>
+	/** Opens the system print dialog for a PDF drawn as page pictures; `name` titles the print job. */
+	printDocumentPages?(name: string, pages: PrintPage[]): Promise<void>
 	writeProjectFile?(
 		projectId: string,
 		path: string,

@@ -132,6 +132,7 @@ import {
 	observeRendererConsole,
 	watchEventLoop,
 } from './diagnostics.js'
+import { printDocumentPages } from './document-print.js'
 import { DocumentRuntimeKeeper, withDocumentRuntime } from './document-runtime.js'
 import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
@@ -3331,6 +3332,7 @@ function register(): void {
 	handle('readProjectDocument', (id: string, path: string) =>
 		operator.readProjectDocument(id, path),
 	)
+	handle('printDocumentPages', (name: unknown, pages: unknown) => printDocumentPages(name, pages))
 	handle('readSessionOutput', (id: string, path: string) => operator.readSessionOutput(id, path))
 	handleWindow('browserPane', ({ id }, sessionId: string, request: BrowserPaneRequest) => {
 		const host = browserPanes.get(id)
