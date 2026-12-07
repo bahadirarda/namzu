@@ -20,9 +20,15 @@ serde_json.workspace = true
 windows-core = "0.61"
 windows = { version = "0.61", features = [
     "Foundation",
+    "Foundation_Collections",
+    "Globalization",
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

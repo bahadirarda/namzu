@@ -1011,8 +1011,10 @@ export type DesktopEvent = (
 	| {
 			kind: 'activity'
 			sessionId: string
-			phase: 'model' | 'computer-start' | 'preparing'
+			phase: 'model' | 'computer-start' | 'computer-paused' | 'preparing'
 			at: number
+			/** With `computer-paused`: the plain words that say why Namzu waits (one source, the engine's). */
+			line?: string
 	  }
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }

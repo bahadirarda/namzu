@@ -616,6 +616,7 @@ import {
 	estimateHistoryTokens,
 } from './compaction-rows.js'
 import { type ComputerRunState, computerRunLabel } from './computer-run-row.js'
+import { createComputerRunSignal, osRunNotifier } from './computer-run-signal.js'
 import { approvalIsDeliberate } from './consent-timing.js'
 import { windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
@@ -2849,6 +2850,28 @@ function AppBody({
 	const [compacting, setCompacting] = useState(false)
 	// Whether a computer-use run is going on, from the host's run scope.
 	const [computerRun, setComputerRun] = useState<ComputerRunState>('idle')
+	// The plain words for a run held because the person is using the computer, while it is.
+	const [computerPause, setComputerPause] = useState<string | undefined>(undefined)
+	// The signal for a terminal with no window of ours: the title, one notice at the start, a bell
+	// and one notice when a run is held. It follows `computerUse.screenSignal` at every event, and
+	// speaks only to the terminal this process owns (never a test harness or an embedded pane).
+	const [computerUsing, setComputerUsing] = useState(false)
+	const computerSignalRef = useRef<ReturnType<typeof createComputerRunSignal> | undefined>(
+		undefined,
+	)
+	computerSignalRef.current ??= createComputerRunSignal({
+		enabled: () => ctxRef.current?.readComputerScreenSignal?.() !== false,
+		notify: (() => {
+			const send = osRunNotifier()
+			return (title, body) => {
+				if (stdout === process.stdout && process.stdout.isTTY) send(title, body)
+			}
+		})(),
+		bell: () => {
+			if (stdout === process.stdout && process.stdout.isTTY) stdout.write('\x07')
+		},
+		onChange: setComputerUsing,
+	})
 	// A summary is being written inside a running reply (the clearing pass was
 	// not enough), so the live area says so until the pass ends.
 	const [summarising, setSummarising] = useState(false)
@@ -7833,8 +7856,17 @@ function AppBody({
 								}),
 							),
 							// The working row says "Using your computer" for the whole run.
-							onComputerRunState: (_sessionId: string, state: ComputerRunState) =>
-								setComputerRun(state),
+							onComputerRunState: (_sessionId: string, state: ComputerRunState) => {
+								setComputerRun(state)
+								computerSignalRef.current?.state(state)
+								if (state === 'idle') setComputerPause(undefined)
+							},
+							// The person's own use of the computer holds the run: said in plain words on
+							// the working row, with a bell and one notice, and taken away when it goes on.
+							onComputerPause: (_sessionId: string, line: string | undefined) => {
+								setComputerPause(line)
+								if (line) computerSignalRef.current?.paused()
+							},
 							// The terminal is watched live: the quiet-stretch nudge, unless the
 							// config turned it off.
 							...(() => {
@@ -10586,6 +10618,7 @@ function AppBody({
 		...conversationNames,
 		busy: titleWorking && !underMultiplexer(process.env),
 		frame: titleFrame,
+		computer: computerUsing,
 	})
 	// Only the terminal this process is attached to has a title of ours to set; an
 	// embedding that renders to another stream (a test harness, a pane) is left alone.
@@ -21304,8 +21337,8 @@ function AppBody({
 									compact={compactWork}
 									{...(compacting || summarising
 										? { activityLabel: COMPACTING_LABEL }
-										: computerRunLabel(computerRun)
-											? { activityLabel: computerRunLabel(computerRun) }
+										: computerRunLabel(computerRun, computerPause)
+											? { activityLabel: computerRunLabel(computerRun, computerPause) }
 											: workingStepLabel
 												? { activityLabel: workingStepLabel }
 												: {})}

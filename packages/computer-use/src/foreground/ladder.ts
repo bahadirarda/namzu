@@ -432,6 +432,17 @@ export class ForegroundLadder {
 		}
 	}
 
+	/**
+	 * Whether the person's keyboard and mouse can be watched on this desktop. When not, background
+	 * actions go without waiting (`quietFor` answers `unseen`), and the reason is what the person is told.
+	 */
+	async canSeePerson(): Promise<
+		{ readonly ok: true } | { readonly ok: false; readonly reason: string }
+	> {
+		const monitor = await this.ensureMonitor()
+		return monitor.ok ? { ok: true } : { ok: false, reason: monitor.reason }
+	}
+
 	/** The model's turn ended or was interrupted: nothing stays watched or held. */
 	async endTurn(): Promise<void> {
 		this.denied.clear()

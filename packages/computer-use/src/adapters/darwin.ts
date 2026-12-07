@@ -21,6 +21,8 @@ import type {
 	WindowScreenshotResult,
 } from '@namzu/sdk'
 import type { MacA11yHandle } from '../a11y/macos.js'
+import type { ForegroundLadder } from '../foreground/ladder.js'
+import { holdForPerson } from '../foreground/quiet.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
 import { MacAxSurface, type PickFileResult } from './darwin-ax.js'
 import { ActionCapabilityError, type Adapter, AdapterUnavailableError } from './types.js'
@@ -198,6 +200,8 @@ async function probe(): Promise<ProbeResult> {
 export interface DarwinAdapterOptions {
 	/** The accessibility helper; absent, windows, the tree and scroll are not offered. */
 	readonly ax?: MacA11yHandle
+	/** The ladder that watches the person: a window action or a control press waits while they work in that window. */
+	readonly foreground?: ForegroundLadder
 	/** For tests: pixels per point instead of the display's. */
 	readonly scale?: () => Promise<number>
 }
@@ -289,6 +293,12 @@ export class DarwinAdapter implements Adapter {
 					host: options.ax.host,
 					scale: adapterScale ?? (async () => (await readMainDisplay()).scaleFactor),
 					keyEvent: keyEventOf,
+					...(options.foreground
+						? {
+								quiet: (windowId: string, app: string) =>
+									holdForPerson(options.foreground, { hwnd: windowId, app }),
+							}
+						: {}),
 				})
 				const perms = await options.ax.host.permissions().catch(() => undefined)
 				if (perms && perms.steps.length > 0)

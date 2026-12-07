@@ -4,7 +4,7 @@
 // session, so the Accessibility and Screen Recording permissions belong to "Namzu Helper" and
 // not to a terminal or to sshd. It answers JSON lines over a unix socket (mode 0600, owner only):
 //
-//   permissions, windows, displays, snapshot, seq, wait_change, identity, resolve, act,
+//   permissions, windows, displays, presence, snapshot, seq, wait_change, identity, resolve, act,
 //   focus, capture_window, scroll, selfcheck, quit (ends the connection), shutdown (ends the app)
 //
 // Every request is {"id": n, "cmd": "...", ...}; every reply is {"id": n, "ok": true, ...} or
@@ -277,6 +277,77 @@ func windowsReply() -> Json {
         ])
     }
     return ["windows": list]
+}
+
+// MARK: - The person's own use (idle time, Escape, the window in front)
+
+/// Counts presses of Escape by reading the keyboard's state every 20 ms. It installs no event tap, so
+/// it needs no Input Monitoring permission, and it sees only the person's keys: input posted to one
+/// process by this helper never reaches the session's key state.
+final class EscapeWatcher {
+    private let lock = NSLock()
+    private var presses = 0
+    private var started = false
+
+    var count: Int { lock.lock(); defer { lock.unlock() }; return presses }
+
+    func start() {
+        lock.lock()
+        if started { lock.unlock(); return }
+        started = true
+        lock.unlock()
+        let thread = Thread { [self] in
+            var wasDown = false
+            while true {
+                let down = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53))
+                if down && !wasDown {
+                    lock.lock(); presses += 1; lock.unlock()
+                }
+                wasDown = down
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+        }
+        thread.name = "namzu-escape-watch"
+        thread.qualityOfService = .utility
+        thread.start()
+    }
+}
+
+let escapeWatcher = EscapeWatcher()
+
+/// Seconds since the person last used the keyboard, the mouse or a trackpad, from the HID counters.
+func secondsSincePersonInput() -> Double {
+    let kinds: [CGEventType] = [
+        .keyDown, .flagsChanged, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+        .leftMouseDragged, .rightMouseDragged, .scrollWheel,
+    ]
+    var least = Double.greatestFiniteMagnitude
+    for kind in kinds {
+        let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
+        if seconds >= 0 && seconds < least { least = seconds }
+    }
+    return least
+}
+
+/// What the host needs to tell whether the person is working in a window: idle milliseconds, Escape
+/// presses since the first call, the window in front and the pointer (physical pixels). Nothing is sent
+/// to any window.
+func presenceReply() -> Json {
+    escapeWatcher.start()
+    let idle = secondsSincePersonInput()
+    var out: Json = [
+        "idleMs": idle >= Double(Int.max) / 1000 ? Int(Int32.max) : Int((idle * 1000).rounded()),
+        "escapes": escapeWatcher.count,
+    ]
+    if let pid = frontmostPid(), let id = focusedWindowId(pid: pid) {
+        let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
+        out["front"] = ["windowId": id, "pid": Int(pid), "app": name] as Json
+    }
+    if let here = CGEvent(source: nil)?.location {
+        let scale = mainScale()
+        out["cursor"] = ["x": Int((here.x * scale).rounded()), "y": Int((here.y * scale).rounded())] as Json
+    }
+    return out
 }
 
 func displaysReply() -> Json {
@@ -1567,6 +1638,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "permissions": return permissionsReply(prompt: (req["prompt"] as? Bool) == true)
     case "windows": return windowsReply()
     case "displays": return displaysReply()
+    case "presence": return presenceReply()
     case "snapshot": return try snapshotReply(req)
     case "seq": return try seqReply(req)
     case "wait_change": return try waitReply(req)

@@ -23,6 +23,7 @@ mod glow;
 mod hooks;
 mod hub;
 mod monitor;
+mod ocr;
 mod presence;
 mod proc;
 mod sendinput;
@@ -1239,6 +1240,7 @@ impl Backend for WinBackend {
             "act",
             "input",
             "capture",
+            "ocr",
             "foreground",
             "lease",
             "monitor",
@@ -1391,6 +1393,16 @@ impl Backend for WinBackend {
                     timeout,
                     SharedResponder::new(responder),
                     move |i| i.capture(&r),
+                );
+            }
+            Request::Ocr(r) => {
+                let timeout = r.timeout_ms();
+                submit(
+                    inner,
+                    id,
+                    timeout,
+                    SharedResponder::new(responder),
+                    move |_| ocr::read(&r).map(ReplyBody::Ocr),
                 );
             }
             Request::ForegroundGet(r) => {

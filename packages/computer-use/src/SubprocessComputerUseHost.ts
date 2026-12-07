@@ -13,6 +13,7 @@ import type {
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowCaptureOptions,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -24,6 +25,9 @@ import {
 	createMacA11yHost,
 	createWindowsA11yHost,
 } from './a11y/index.js'
+import { a11yDisabledByEnv } from './a11y/windows.js'
+import { raiseX11Window } from './adapters/linux-atspi/raise.js'
+import { AtspiSurface, atspiAvailable } from './adapters/linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './adapters/types.js'
 import type { Win32AdapterOptions } from './adapters/win32.js'
 import { detectDisplayServer } from './detect/index.js'
@@ -40,8 +44,13 @@ import {
 	type ForegroundPolicy,
 	type LadderTiming,
 	type PauseState,
+	createLinuxForegroundLadder,
+	createMacProbe,
+	createUnixForegroundLadder,
 	createWindowsForegroundLadder,
 } from './foreground/index.js'
+import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
+import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
 import {
 	type Presence,
 	type RunEndReason,
@@ -51,7 +60,7 @@ import {
 	screenSignalDisabledByEnv,
 } from './presence/index.js'
 import { TrailRecorder, type TrailRecorderOptions } from './trail/index.js'
-import { CallAbortedError, inCallScope } from './util/call-scope.js'
+import { CallAbortedError, abortable, inCallScope, markSent } from './util/call-scope.js'
 import { SpawnError } from './util/spawn.js'
 import { timeStage, withTiming } from './util/stage-timing.js'
 
@@ -87,6 +96,15 @@ export interface ComputerUseBackendNotice {
 }
 
 export interface SubprocessComputerUseHostOptions {
+	/**
+	 * Text marks for windows that have no accessibility tree: the text in a
+	 * window picture is read on this machine (Windows.Media.Ocr through the
+	 * native helper, Apple Vision on macOS, tesseract when it is installed) and
+	 * numbered. On by default wherever an engine exists; `false` turns it off,
+	 * as does `NAMZU_COMPUTER_USE_OCR=off`. A ready engine replaces the one
+	 * found on this machine (for tests).
+	 */
+	readonly ocr?: boolean | OcrEngine
 	readonly onBackend?: (notice: ComputerUseBackendNotice) => void
 
 	readonly env?: NodeJS.ProcessEnv
@@ -142,6 +160,12 @@ export interface SubprocessComputerUseHostOptions {
 	 * false` or `NAMZU_COMPUTER_USE_A11Y=off` turns it off. A ready handle replaces the real one (for tests).
 	 */
 	readonly macHelper?: MacA11yHandle
+	/**
+	 * Linux windows and controls through AT-SPI: on by default where python3 can bind it and the
+	 * accessibility bus answers. `false` turns it off, as does `NAMZU_COMPUTER_USE_A11Y=off`. A ready
+	 * surface replaces the one built for this machine (for tests).
+	 */
+	readonly atspi?: false | AtspiSurface
 	/**
 	 * How long the host may sit unused before it lets go of what its adapter keeps running (on Windows
 	 * the cua-driver process and the cursor overlay it draws). The next call starts it again. Without
@@ -220,6 +244,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	/** Whether a computer-use run is going on; the glow and the pill follow it. */
 	readonly run = new RunScope()
 	private a11y: AccessibilityBackend | undefined
+	private ocrEngine: OcrEngine | undefined
 	private macHelper: MacA11yHandle | undefined
 	private readonly trailRecorder: TrailRecorder | undefined
 	private idleTimer: NodeJS.Timeout | undefined
@@ -290,6 +315,30 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 	}
 
+	/**
+	 * Finds the text engine this machine has and, when there is one and the adapter can capture a
+	 * window, says so in the capabilities. Never fails the host: no engine is only no marks.
+	 */
+	private async prepareOcr(adapter: Adapter): Promise<void> {
+		const option = this.options.ocr
+		if (option === false || adapter.capabilities.windowCapture !== true || !adapter.captureWindow)
+			return
+		try {
+			this.ocrEngine =
+				typeof option === 'object'
+					? option
+					: await resolveOcrEngine({
+							platform: this.options.platform ?? process.platform,
+							env: this.options.env ?? process.env,
+							...(isHelperOcr(this.a11y) ? { helper: this.a11y } : {}),
+						})
+		} catch {
+			this.ocrEngine = undefined
+		}
+		if (this.ocrEngine)
+			this._capabilities = Object.freeze({ ...adapter.capabilities, ocrMarks: true })
+	}
+
 	private announceBackend(adapter: Adapter): void {
 		if (this.announcedBackend) return
 		this.announcedBackend = true
@@ -311,6 +360,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	async initialize(): Promise<void> {
 		if (this.adapter) {
+			await this.prepareOcr(this.adapter)
 			this.announceBackend(this.adapter)
 			return
 		}
@@ -359,6 +409,41 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					...(this.options.windows?.onNotice ? { onNotice: this.options.windows.onNotice } : {}),
 				})
 		}
+		const watch = {
+			...(this.options.env !== undefined ? { env: this.options.env } : {}),
+			...(this.options.foreground?.approve ? { approve: this.options.foreground.approve } : {}),
+			...(this.options.foreground?.session ? { session: this.options.foreground.session } : {}),
+			...(this.options.foreground?.timing ? { timing: this.options.foreground.timing } : {}),
+			...(this.options.foreground?.onPause ? { onPause: this.options.foreground.onPause } : {}),
+			...(this.options.foreground?.resumeOnNewTurn ? { resumeOnNewTurn: true } : {}),
+			...(this.options.foreground?.policy ? { policy: this.options.foreground.policy } : {}),
+		}
+		// The ladder on a Mac watches the person through the helper app; no helper, no watching.
+		if (!this.ladder && displayServer === 'darwin' && this.macHelper) {
+			const helper = this.macHelper
+			this.ladder = createUnixForegroundLadder(() => createMacProbe(helper.host), watch)
+		}
+		let atspi: AtspiSurface | undefined
+		if (displayServer === 'x11' || displayServer === 'wayland') {
+			// The surface needs the ladder to wait for the person, and the ladder asks the surface which
+			// application is in front where the display server will not say.
+			const env = this.options.env ?? process.env
+			if (!this.ladder)
+				this.ladder = createLinuxForegroundLadder({
+					...watch,
+					displayServer,
+					activePid: () => atspi?.activePid() ?? Promise.resolve(undefined),
+				})
+			if (this.options.atspi !== false && this.options.a11y !== false && !a11yDisabledByEnv(env)) {
+				const surface =
+					this.options.atspi ??
+					new AtspiSurface({
+						ladder: this.ladder,
+						...(displayServer === 'x11' ? { raise: raiseX11Window } : {}),
+					})
+				if (this.options.atspi || (await atspiAvailable())) atspi = surface
+			}
+		}
 		const adapter = await loadAdapter(
 			displayServer,
 			this.options,
@@ -366,6 +451,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			this.presence,
 			this.a11y,
 			this.macHelper,
+			atspi,
 		)
 		// Loading an adapter proves its tools exist on PATH, not that a desktop
 		// answers. A WSL process finds PowerShell and still may have no
@@ -388,8 +474,27 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 		this.adapter = adapter
 		this._capabilities = adapter.capabilities
+		await this.prepareOcr(adapter)
 		this.armIdleRelease()
 		this.announceBackend(adapter)
+		this.sayWhenPersonIsUnseen()
+	}
+
+	/**
+	 * Where Namzu acts in the background beside the person (Linux, macOS) but cannot read their idle
+	 * time, it cannot wait for them: the person is told once, in the plain sentence, and the reason
+	 * follows for whoever has to fix it.
+	 */
+	private sayWhenPersonIsUnseen(): void {
+		const server = this._capabilities.displayServer
+		const ladder = this.ladder
+		if (!ladder || (server !== 'x11' && server !== 'wayland' && server !== 'darwin')) return
+		void ladder
+			.canSeePerson()
+			.then((seen) => {
+				if (!seen.ok) this.options.windows?.onNotice?.(seen.reason)
+			})
+			.catch(() => undefined)
 	}
 
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
@@ -441,10 +546,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				try {
 					const result =
 						action.type === 'cursor_position'
-							? await adapter.execute(action)
+							? await stoppable(adapter, action.type, false, () => adapter.execute(action))
 							: await timeStage(
 									action.type === 'screenshot' ? 'capture_encode' : 'input_delivery',
-									() => adapter.execute(action),
+									() => stoppable(adapter, action.type, !read, () => adapter.execute(action)),
 								)
 					if (action.type === 'screenshot') await this.notCapturedLocked()
 					return result
@@ -519,7 +624,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/** Window-local PNG and input, only when the selected adapter supports both. */
-	async captureWindow(id: string, signal?: AbortSignal): Promise<WindowScreenshotResult> {
+	async captureWindow(
+		id: string,
+		signal?: AbortSignal,
+		options?: WindowCaptureOptions,
+	): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureWindow) throw unsupported('captureWindow', this._capabilities.displayServer)
 		const shot = await this.scoped(signal, async () => {
@@ -532,7 +641,42 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		})
 		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
 		this.trailRecorder?.capture(shot.window, shot.data)
-		return shot
+		return options?.marks ? this.withMarks(shot, signal) : shot
+	}
+
+	/**
+	 * The picture with its text numbered. The capture token is the shot's own, so a click on a
+	 * mark goes through the same checks as any click on this picture. An engine that cannot read
+	 * leaves the picture as it was and says why, in words, instead of failing the capture.
+	 */
+	private async withMarks(
+		shot: WindowScreenshotResult,
+		signal: AbortSignal | undefined,
+	): Promise<WindowScreenshotResult> {
+		const engine = this.ocrEngine
+		if (!engine)
+			return {
+				...shot,
+				marksNote: 'this machine has no text engine, so the window is shown without numbers.',
+			}
+		try {
+			const marked = await timeStage('capture_encode', () =>
+				markWindowPicture(engine, shot.data, signal),
+			)
+			return {
+				...shot,
+				data: marked.data,
+				marks: marked.marks,
+				marksDrawn: marked.drawn,
+				...(marked.omitted > 0 ? { marksOmitted: marked.omitted } : {}),
+			}
+		} catch (error) {
+			if (signal?.aborted) throw error
+			return {
+				...shot,
+				marksNote: 'the text could not be read this time, so the window is shown without numbers.',
+			}
+		}
 	}
 
 	async executeWindow(
@@ -579,7 +723,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					}
 				try {
 					return await timeStage('input_delivery', () =>
-						(adapter.executeWindow as NonNullable<Adapter['executeWindow']>)(captureId, action),
+						stoppable(adapter, action.type, true, () =>
+							(adapter.executeWindow as NonNullable<Adapter['executeWindow']>)(captureId, action),
+						),
 					)
 				} catch (error) {
 					if (error instanceof SpawnError && UNSAFE_TO_REPLAY_AFTER_START.has(action.type))
@@ -684,7 +830,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					}
 				try {
 					return await timeStage('input_delivery', () =>
-						(adapter.uiAct as NonNullable<Adapter['uiAct']>)(ref, action, value),
+						stoppable(adapter, 'ui_act', true, () =>
+							(adapter.uiAct as NonNullable<Adapter['uiAct']>)(ref, action, value),
+						),
 					)
 				} catch (error) {
 					if (error instanceof SpawnError)
@@ -855,6 +1003,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 }
 
+/**
+ * Waits for one adapter call, but not past the call's own life: when Escape (or a stop) aborts the
+ * call while the adapter is still working, the host stops waiting at once and answers with what is
+ * known. An adapter that stops its own work in flight (`cancelsInFlight`) is left alone. For
+ * the others the work finishes by itself, so a call that changes the desktop is marked as possibly
+ * sent: the answer then says the action may have happened, never that it did not.
+ */
+function stoppable<T>(
+	adapter: Adapter,
+	name: string,
+	changesDesktop: boolean,
+	run: () => Promise<T>,
+): Promise<T> {
+	if (adapter.cancelsInFlight) return run()
+	if (changesDesktop) markSent()
+	return abortable(name, run())
+}
+
 /** What a cancelled call that changes the desktop tells the model. */
 function abortedDelivery(sent: boolean): WindowInputResult {
 	return sent
@@ -884,19 +1050,23 @@ async function loadAdapter(
 	presence: Presence | undefined,
 	a11y: AccessibilityBackend | undefined,
 	macHelper: MacA11yHandle | undefined,
+	atspi: AtspiSurface | undefined,
 ): Promise<Adapter> {
 	switch (displayServer) {
 		case 'darwin': {
 			const { DarwinAdapter } = await import('./adapters/darwin.js')
-			return DarwinAdapter.create(macHelper ? { ax: macHelper } : {})
+			return DarwinAdapter.create({
+				...(macHelper ? { ax: macHelper } : {}),
+				...(ladder ? { foreground: ladder } : {}),
+			})
 		}
 		case 'x11': {
 			const { LinuxX11Adapter } = await import('./adapters/linux-x11.js')
-			return LinuxX11Adapter.create()
+			return LinuxX11Adapter.create(atspi ? { atspi } : {})
 		}
 		case 'wayland': {
 			const { LinuxWaylandAdapter } = await import('./adapters/linux-wayland.js')
-			return LinuxWaylandAdapter.create()
+			return LinuxWaylandAdapter.create(atspi ? { atspi } : {})
 		}
 		case 'win32': {
 			const { Win32Adapter } = await import('./adapters/win32.js')
@@ -914,4 +1084,12 @@ async function loadAdapter(
 				`SubprocessComputerUseHost: no adapter available for displayServer="${displayServer}" yet`,
 			)
 	}
+}
+
+function isHelperOcr(value: unknown): value is HelperOcr {
+	return (
+		typeof value === 'object' &&
+		value !== null &&
+		typeof (value as { ocrFile?: unknown }).ocrFile === 'function'
+	)
 }

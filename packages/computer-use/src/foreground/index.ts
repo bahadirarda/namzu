@@ -48,3 +48,16 @@ export {
 	windowsPathFor,
 } from './windows.js'
 export type { WindowsLadderOptions } from './windows.js'
+export { UnixInputMonitor } from './unix-monitor.js'
+export type { UnixDesktopProbe, UnixDesktopReading } from './unix-monitor.js'
+export {
+	cannotSeeInputReason,
+	createLinuxProbe,
+	parseIdleMillis,
+	parseMouseLocation,
+	parseMutterIdle,
+} from './linux-probes.js'
+export { createMacProbe } from './mac-probe.js'
+export { holdForPerson } from './quiet.js'
+export { createLinuxForegroundLadder, createUnixForegroundLadder } from './unix.js'
+export type { UnixLadderOptions } from './unix.js'

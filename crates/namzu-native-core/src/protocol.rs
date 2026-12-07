@@ -16,6 +16,7 @@ use crate::input::{InputReply, InputRequest};
 use crate::monitor::{
     MonitorPollReply, MonitorPollRequest, MonitorStartReply, MonitorStartRequest,
 };
+use crate::ocr::{OcrReply, OcrRequest};
 use crate::presence::{
     PresenceActReply, PresenceActRequest, PresenceGlowOnRequest, PresenceGlowReply,
 };
@@ -37,7 +38,7 @@ pub const LEGACY_PROTOCOL: &str = "namzu-win/1";
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// Every `op` a request may carry, in the order the design lists them.
-pub const OPS: [&str; 28] = [
+pub const OPS: [&str; 29] = [
     "hello",
     "windows",
     "displays",
@@ -49,6 +50,7 @@ pub const OPS: [&str; 28] = [
     "act",
     "input",
     "capture",
+    "ocr",
     "foreground.get",
     "foreground.set",
     "lease.begin",
@@ -470,6 +472,7 @@ pub enum Request {
     Act(ActRequest),
     Input(InputRequest),
     Capture(CaptureRequest),
+    Ocr(OcrRequest),
     #[serde(rename = "foreground.get")]
     ForegroundGet(ForegroundGetRequest),
     #[serde(rename = "foreground.set")]
@@ -518,6 +521,7 @@ pub enum Op {
     Act,
     Input,
     Capture,
+    Ocr,
     ForegroundGet,
     ForegroundSet,
     LeaseBegin,
@@ -551,6 +555,7 @@ impl Op {
             Op::Act => "act",
             Op::Input => "input",
             Op::Capture => "capture",
+            Op::Ocr => "ocr",
             Op::ForegroundGet => "foreground.get",
             Op::ForegroundSet => "foreground.set",
             Op::LeaseBegin => "lease.begin",
@@ -584,6 +589,7 @@ impl Op {
             "act" => Op::Act,
             "input" => Op::Input,
             "capture" => Op::Capture,
+            "ocr" => Op::Ocr,
             "foreground.get" => Op::ForegroundGet,
             "foreground.set" => Op::ForegroundSet,
             "lease.begin" => Op::LeaseBegin,
@@ -620,6 +626,7 @@ impl Request {
             Request::Act(_) => Op::Act,
             Request::Input(_) => Op::Input,
             Request::Capture(_) => Op::Capture,
+            Request::Ocr(_) => Op::Ocr,
             Request::ForegroundGet(_) => Op::ForegroundGet,
             Request::ForegroundSet(_) => Op::ForegroundSet,
             Request::LeaseBegin(_) => Op::LeaseBegin,
@@ -923,6 +930,7 @@ pub enum ReplyBody {
     Act(ActReply),
     Input(InputReply),
     Capture(CaptureReply),
+    Ocr(OcrReply),
     /// `foreground.get`.
     ForegroundGet(ForegroundState),
     ForegroundSet(ForegroundSetReply),
@@ -1042,6 +1050,7 @@ pub fn encode_reply(id: u64, reply: &Result<ReplyBody, WireError>) -> String {
                 ReplyBody::Act(b) => serde_json::to_value(b),
                 ReplyBody::Input(b) => serde_json::to_value(b),
                 ReplyBody::Capture(b) => serde_json::to_value(b),
+                ReplyBody::Ocr(b) => serde_json::to_value(b),
                 ReplyBody::ForegroundGet(b) => serde_json::to_value(b),
                 ReplyBody::ForegroundSet(b) => serde_json::to_value(b),
                 ReplyBody::LeaseBegin(b) => serde_json::to_value(b),
@@ -1097,6 +1106,7 @@ pub fn decode_reply(
         Op::Act => serde_json::from_value(payload).map(ReplyBody::Act),
         Op::Input => serde_json::from_value(payload).map(ReplyBody::Input),
         Op::Capture => serde_json::from_value(payload).map(ReplyBody::Capture),
+        Op::Ocr => serde_json::from_value(payload).map(ReplyBody::Ocr),
         Op::ForegroundGet => serde_json::from_value(payload).map(ReplyBody::ForegroundGet),
         Op::ForegroundSet => serde_json::from_value(payload).map(ReplyBody::ForegroundSet),
         Op::LeaseBegin => serde_json::from_value(payload).map(ReplyBody::LeaseBegin),
