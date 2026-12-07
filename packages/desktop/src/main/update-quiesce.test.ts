@@ -112,6 +112,7 @@ describe('ending what the app owns, bounded', () => {
 			killed: 0,
 			waitedMs: 0,
 			serviceSeen: false,
+			serviceEnded: false,
 		})
 		expect(m.kill).not.toHaveBeenCalled()
 	})
@@ -304,6 +305,65 @@ describe('a real outside holder', () => {
 		gone = true
 		await vi.advanceTimersByTimeAsync(500)
 		await expect(done).resolves.toMatchObject({ holders: [], serviceSeen: true })
+	})
+})
+
+describe('what a crash or an outside holder must not leave behind', () => {
+	beforeEach(() => vi.useFakeTimers())
+	afterEach(() => vi.useRealTimers())
+	const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+
+	it('tells the app the service is running before anything is ended, so a crash mid-step still restarts it', async () => {
+		const order: string[] = []
+		let gone = false
+		const done = quiesceInstall({
+			root,
+			ownPid: APP,
+			table: async () =>
+				gone ? [] : [proc(300, 4, launcher), proc(301, 300, app, 'schedule service daemon')],
+			kill: async () => {
+				order.push('kill')
+				gone = true
+			},
+			sleep,
+			onServiceSeen: () => order.push('seen'),
+		})
+		await vi.advanceTimersByTimeAsync(10_000)
+		await done
+		expect(order).toEqual(['seen', 'kill'])
+	})
+
+	it('says the service was ended only when it is gone at the end', async () => {
+		let gone = false
+		const ended = quiesceInstall({
+			root,
+			ownPid: APP,
+			table: async () =>
+				gone ? [] : [proc(300, 4, launcher), proc(301, 300, app, 'schedule service daemon')],
+			kill: async () => {
+				gone = true
+			},
+			sleep,
+		})
+		await vi.advanceTimersByTimeAsync(10_000)
+		await expect(ended).resolves.toMatchObject({ serviceSeen: true, serviceEnded: true })
+		const outside = await quiesceInstall({
+			root,
+			ownPid: APP,
+			table: async () => [
+				proc(300, 4, launcher),
+				proc(301, 300, app, 'schedule service daemon'),
+				proc(400, 4, app),
+			],
+			kill: async () => undefined,
+			sleep,
+		})
+		expect(outside).toMatchObject({ serviceSeen: true, serviceEnded: false })
+	})
+
+	it('reads a process list that starts with a byte order mark', () => {
+		const rows = parseProcessTable(`\uFEFF7264\t4\t${app}\tx\n12\t1\t${app}\ty\n`)
+		expect(rows.map((r) => r.pid)).toEqual([7264, 12])
 	})
 })
 

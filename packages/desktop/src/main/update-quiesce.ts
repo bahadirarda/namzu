@@ -110,6 +110,8 @@ export interface QuiesceDeps {
 	/** How long after it was ended by force. */
 	forceMs?: number
 	pollMs?: number
+	/** Called once, the first time the service is seen and before anything is ended. */
+	onServiceSeen?: () => void
 }
 
 export interface QuiesceResult {
@@ -120,6 +122,8 @@ export interface QuiesceResult {
 	waitedMs: number
 	/** The background service of this install was running at some point of the step. */
 	serviceSeen: boolean
+	/** The service was seen and is gone at the end: only then does it need to be started again. */
+	serviceEnded: boolean
 }
 
 /** The longest the whole step can wait: grace plus force. */
@@ -145,7 +149,10 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 	let serviceSeen = false
 	let now = await read()
 	const look = (): void => {
-		if (now.owned.some((h) => h.role === 'service')) serviceSeen = true
+		if (now.owned.some((h) => h.role === 'service') && !serviceSeen) {
+			serviceSeen = true
+			deps.onServiceSeen?.()
+		}
 	}
 	look()
 	// Something the app did not start holds the install, so the switch is refused whatever the
@@ -179,6 +186,7 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 		killed,
 		waitedMs: waited,
 		serviceSeen,
+		serviceEnded: serviceSeen && !now.owned.some((h) => h.role === 'service'),
 	}
 }
 
@@ -304,7 +312,7 @@ export function windowsProcessTable(): () => Promise<ProcInfo[]> {
 
 export function parseProcessTable(text: string): ProcInfo[] {
 	const rows: ProcInfo[] = []
-	for (const line of text.split(/\r?\n/)) {
+	for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
 		const [pid, ppid, image, ...rest] = line.split('\t')
 		const id = Number.parseInt(pid ?? '', 10)
 		if (!Number.isInteger(id) || id <= 0 || !image) continue

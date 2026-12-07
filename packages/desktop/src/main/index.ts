@@ -4656,18 +4656,22 @@ const updates = new UpdateController({
 					kill: windowsKill,
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
+					// Before anything is ended: an app ended mid-step must still leave a note that
+					// says the service was on.
+					onServiceSeen: () =>
+						writeHandoverNote(installRoot, { now: Date.now(), service: true, home: namzuHome() }),
 				})
 				diagnostics.record('update_handover', {
 					survivors: result.holders.length,
 					killed: result.killed,
 					elapsedMs: Date.now() - began,
 				})
-				handoverServiceWasOn = result.serviceSeen
+				handoverServiceWasOn = result.serviceEnded
 				// The note's bound starts again from the switch itself, and says whether the
 				// launcher starts the service once the new version is up.
 				writeHandoverNote(installRoot, {
 					now: Date.now(),
-					service: result.serviceSeen,
+					service: result.serviceEnded,
 					home: namzuHome(),
 				})
 				return result
