@@ -199,7 +199,9 @@ const WINDOWS: ReadonlyArray<readonly [prefix: string, tokens: number]> = [
 	// Open weights, common local sizes
 	['llama-3.3', 128_000],
 	['llama-3.1', 128_000],
-	['qwen', 32_768],
+	// Qwen2.5 documents 32k, every Qwen3 generation 128k or more; the modern ids are the ones
+	// people run, and 32k made a custom endpoint compact on nearly every turn.
+	['qwen', 131_072],
 	['mistral-large', 128_000],
 	['mixtral', 32_768],
 	// The current DeepSeek models document a 1M window
@@ -207,11 +209,14 @@ const WINDOWS: ReadonlyArray<readonly [prefix: string, tokens: number]> = [
 	// gateway can serve a derivative under a name that merely starts like one
 	// (a fine-tune, a distill), and nothing says it keeps the parent's window.
 	// Over-estimating ends a turn on a provider rejection; under-estimating
-	// costs a summary. So an id not named here falls to the bare `deepseek`
-	// row below, the 64k the older ids (chat, reasoner, R1 distills) had. Listed
-	// ids are matched whole (see `DEEPSEEK_ONE_MILLION_IDS`), never by
+	// costs a summary. So an id that is neither listed nor a plain revision of
+	// the 1M generation (see `isDeepseekOneMillionId`) falls to the bare
+	// `deepseek` row below: 128k, what the V3.x line and its R1 distills
+	// document. 64k was the first V3 window and, assumed for a model that has
+	// far more, made a custom endpoint compact at 32k tokens, a few file reads
+	// above what Namzu sends on its own. Ids are matched whole, never by
 	// substring.
-	['deepseek', 64_000],
+	['deepseek', 128_000],
 ]
 
 /** DeepSeek ids documented at a 1M window; matched exactly, not by substring. */
@@ -227,6 +232,19 @@ const DEEPSEEK_ONE_MILLION_IDS: ReadonlySet<string> = new Set([
 	'deepseek-v4-flash-0731',
 	'deepseek-v4-pro-0813',
 ])
+
+/**
+ * A plain revision of the 1M generation: `deepseek-v4-flash`, `deepseek-v4.2-pro`,
+ * `deepseek-flash-latest`, with an optional date snapshot (`-0731`, `-20261101`). The family and
+ * the tier are named, so a derivative (`-lite`, `-distill`, `-vision`, `-uncensored`) never
+ * matches and a next generation (`v5`) is a new row, not an assumption.
+ */
+const DEEPSEEK_ONE_MILLION_PATTERN =
+	/^deepseek-(?:v4(?:\.\d+)?-)?(?:flash|pro)(?:-latest)?(?:-\d{4,8})?$/
+
+function isDeepseekOneMillionId(bareName: string): boolean {
+	return DEEPSEEK_ONE_MILLION_IDS.has(bareName) || DEEPSEEK_ONE_MILLION_PATTERN.test(bareName)
+}
 
 /** The id with a gateway prefix (`deepseek/`) and a `:tag` (`:free`) removed. */
 function bareModelName(id: string): string {
@@ -257,7 +275,7 @@ export function lookupContextWindow(model: string | undefined): number | undefin
 function lookupBareContextWindow(model: string | undefined): number | undefined {
 	if (!model) return undefined
 	const id = stripModelWindowSuffix(model).toLowerCase()
-	if (DEEPSEEK_ONE_MILLION_IDS.has(bareModelName(id))) return ONE_MILLION_WINDOW_TOKENS
+	if (isDeepseekOneMillionId(bareModelName(id))) return ONE_MILLION_WINDOW_TOKENS
 	for (const [prefix, tokens] of SORTED) {
 		if (id.includes(prefix)) return tokens
 	}
@@ -311,6 +329,12 @@ export function resolveTriggerThreshold(
 	windowTokens: number,
 	maxOutputTokens?: number,
 	autoCompactWindowTokens?: number,
+	/**
+	 * What Namzu sends on every call whatever the conversation holds: the
+	 * system prompt and the tool definitions. Compaction cannot shed it, so on
+	 * a small window it decides how much room the conversation has.
+	 */
+	fixedTokens?: number,
 ): number {
 	if (
 		autoCompactWindowTokens !== undefined &&
@@ -319,7 +343,11 @@ export function resolveTriggerThreshold(
 		throw new RangeError('autoCompactWindowTokens must be a positive safe integer.')
 	if (autoCompactWindowTokens !== undefined && windowTokens > 0) {
 		const window = Math.min(windowTokens, autoCompactWindowTokens)
-		return (resolveTriggerThreshold(configured, window, maxOutputTokens) * window) / windowTokens
+		return (
+			(resolveTriggerThreshold(configured, window, maxOutputTokens, undefined, fixedTokens) *
+				window) /
+			windowTokens
+		)
 	}
 	if (configured !== undefined) return configured
 	if (!(windowTokens > 0)) return MIN_DERIVED_TRIGGER_FRACTION
@@ -330,7 +358,19 @@ export function resolveTriggerThreshold(
 		TRIGGER_OUTPUT_RESERVE_CAP_TOKENS,
 	)
 	const fraction = (windowTokens - reserve - TRIGGER_BUFFER_TOKENS) / windowTokens
-	return Math.min(1, Math.max(MIN_DERIVED_TRIGGER_FRACTION, fraction))
+	const derived = Math.min(1, Math.max(MIN_DERIVED_TRIGGER_FRACTION, fraction))
+	if (fixedTokens === undefined || !(fixedTokens > 0)) return derived
+	// The prompt Namzu sends on every call is not history: a summary cannot make
+	// it smaller. When it is a large share of the window the conversation has
+	// only the rest, and a trigger at half the window leaves a few thousand
+	// tokens of conversation before the next pass, which sheds about as little.
+	// Keep half of what is left after the fixed prompt for the conversation, but
+	// never past the room the reply needs.
+	const fixed = Math.min(fixedTokens, windowTokens)
+	const conversationFloor =
+		(fixed + (windowTokens - fixed) * MIN_DERIVED_TRIGGER_FRACTION) / windowTokens
+	const replyCeiling = (windowTokens - reserve) / windowTokens
+	return Math.max(derived, Math.min(conversationFloor, replyCeiling))
 }
 
 export interface ResolvedContextWindow {
