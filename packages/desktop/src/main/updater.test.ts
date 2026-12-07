@@ -1219,6 +1219,40 @@ describe('the versioned layout', () => {
 	})
 })
 
+describe('Restart when the unpacking did not finish', () => {
+	const downloaded = { version: '2.0.0', downloadedFile: undefined }
+
+	it('unpacks again on Try again instead of refusing the same way for ever', async () => {
+		let attempt = 0
+		const stage = async (): Promise<StageOutcome> => {
+			attempt += 1
+			return attempt === 1 ? { ok: false, reason: 'exit', code: 1 } : { ok: true, code: 0 }
+		}
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const made = build({ layout: true, stage, swap, quit: () => undefined })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(made.controller.state).toMatchObject({ status: 'ready', staged: false })
+		await expect(made.controller.install()).resolves.toEqual({ ok: true })
+		expect(attempt).toBe(2)
+		expect(swap).toHaveBeenCalledTimes(1)
+	})
+
+	it('says so once when it still cannot unpack, and tries again each time', async () => {
+		const stage = vi.fn(async (): Promise<StageOutcome> => ({ ok: false, reason: 'exit', code: 1 }))
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'missing')
+		const made = build({ layout: true, stage, swap, quit: () => undefined })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		await made.controller.install()
+		expect(made.controller.state).toMatchObject({ status: 'ready', error: layoutApplyFailed })
+		await made.controller.install()
+		expect(stage).toHaveBeenCalledTimes(3)
+	})
+})
+
 describe('the class of an update failure', () => {
 	const coded = (code: string, extra: Record<string, unknown> = {}) =>
 		Object.assign(new Error('x'), { code, ...extra })

@@ -52,6 +52,7 @@ const EVENTS = {
 	update_disabled: 'Desktop updates are off for this copy',
 	update_wait: 'Desktop start waited for an update to finish',
 	update_staged: 'Desktop finished staging a downloaded update',
+	update_check: 'Desktop looked for a new version',
 	process_exit: 'Desktop process ended',
 	update_result: 'Desktop read the line its swap helper left',
 	install_leftover_removed: 'Desktop removed the old install folder an update left behind',
@@ -693,6 +694,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 					event === 'update_installer_log' ||
 					event === 'update_failed' ||
 					event === 'update_swap_started' ||
+					event === 'update_check' ||
 					event === 'unhandled_error' ||
 					event === 'update_staged') &&
 				typeof context.detail === 'string' &&
@@ -770,6 +772,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'update_swap_started' ||
 							event === 'update_wait' ||
 							event === 'update_staged' ||
+							event === 'update_check' ||
 							event === 'update_feed_ready' ||
 							event === 'process_exit' ||
 							event === 'update_sessions_checked' ||

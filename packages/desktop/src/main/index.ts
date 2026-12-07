@@ -4322,8 +4322,8 @@ const updates = new UpdateController({
 			if (!window.isDestroyed()) window.webContents.send('namzu:update-state', state)
 	},
 	record: (event, details) =>
-		event === 'update_staged'
-			? diagnostics.record('update_staged', {
+		event === 'update_staged' || event === 'update_check'
+			? diagnostics.record(event, {
 					detail: typeof details?.detail === 'string' ? details.detail : undefined,
 				})
 			: diagnostics.record('update_failed', {

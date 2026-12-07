@@ -307,6 +307,7 @@ export class UpdateController {
 	private downloadedFile?: string
 	private staged = false
 	private staging = false
+	private readonly seenFailures = new WeakSet<object>()
 	/** The staging of the downloaded copy while it runs: Restart waits for it instead of racing it. */
 	private stagePromise?: Promise<void>
 	private restartNoticeTimer?: ReturnType<typeof setTimeout>
@@ -745,6 +746,9 @@ export class UpdateController {
 		this.clearIdleTimer()
 		// A copy still being unpacked is finished first: switching before it is whole would only fail.
 		if (this.options.layout && this.stagePromise) await this.stagePromise
+		// A copy that is not unpacked (the first unpacking failed or never ran) is tried again now;
+		// without this, Try again could only repeat the same refusal.
+		if (this.options.layout && !this.staged) await this.stageDownloaded(version)
 		this.showPhase(version, 'preparing')
 		try {
 			await this.options.shutdown()
@@ -833,6 +837,11 @@ export class UpdateController {
 
 	private failed(error: unknown): void {
 		if (this.fetching) return
+		// The layout updater reports a failure on its event and by throwing: one failure, one record.
+		if (typeof error === 'object' && error !== null) {
+			if (this.seenFailures.has(error)) return
+			this.seenFailures.add(error)
+		}
 		const status = this.current.status
 		if (status === 'installing') {
 			this.installerFailed(error)
