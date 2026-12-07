@@ -253,7 +253,7 @@ function withLegacyNotices(record: Record<string, unknown>): Record<string, unkn
 export { SETTINGS_SECTIONS, isSettingsSection, type SettingsSection }
 
 /** The folders a person may open from About. Main resolves the kind to a path. */
-export type DataFolderKind = 'app' | 'namzu' | 'diagnostics' | 'speech'
+export type DataFolderKind = 'app' | 'namzu' | 'diagnostics' | 'crashes' | 'speech'
 
 export interface DesktopInfo {
 	version: string

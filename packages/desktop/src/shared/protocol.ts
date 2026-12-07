@@ -1346,6 +1346,11 @@ export interface DesktopBoot {
 	 * to every window, including one reloaded after a crash, until a window acknowledges it.
 	 */
 	notice?: { id: string; text: string }
+	/**
+	 * One plain sentence when the app closed unexpectedly last time, with the folder the report
+	 * is in one click away. Acknowledged through the same call as `notice`.
+	 */
+	crashNotice?: { id: string; text: string }
 }
 
 /** What a card shows about a made file besides its name. */
