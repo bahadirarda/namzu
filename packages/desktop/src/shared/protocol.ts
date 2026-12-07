@@ -2179,6 +2179,15 @@ export interface DesktopApi {
 		cursor?: number,
 	): Promise<AgentTranscriptPage>
 	stopAgent?(sessionId: string, childSessionId: string): Promise<{ stopped: boolean }>
+	/**
+	 * Pauses or resumes one thread of a project's Overview. Absent until the engine can pause one: the
+	 * Threads tab offers Pause and Resume only for a row that carries a `paused` state and a window that has this.
+	 */
+	setThreadPaused?(
+		sessionId: string,
+		childSessionId: string,
+		paused: boolean,
+	): Promise<{ paused: boolean }>
 	/** Whether the engine takes a message the person writes to one of its agents. */
 	agentMessageSupport?(sessionId: string): Promise<boolean>
 	/** The person writes to an agent: queued into a running one, or a finished one starts again. */
@@ -2387,6 +2396,27 @@ export interface LiveAgentActivity {
 	startedAt?: number
 	completedAt?: number
 	stoppedBy?: 'user' | 'parent'
+	/**
+	 * What a project's Overview adds to a thread row. Every field is optional: an engine that does
+	 * not send one leaves the row without it, and the Threads tab shows what it has.
+	 */
+	/** The row is a thread of the project, not another helper the conversation started. */
+	thread?: boolean
+	/** The thread asked the person something and waits; `ask` says what. */
+	needsYou?: boolean
+	ask?: string
+	/** The thread is paused by the person; it can be resumed. */
+	paused?: boolean
+	/** The thread stopped on the provider's limit and continues by itself at `resumesAt` (ms since the epoch), when that is known. */
+	waitingForLimit?: boolean
+	resumesAt?: number
+	/** The thread has no conversation to open yet (it waits to start, or it is from before the engine restarted). */
+	unopened?: boolean
+	/** The folder copy or branch the thread works in, and the files it said it would change. */
+	worktree?: string
+	paths?: string[]
+	/** Effort the thread runs with. */
+	effort?: string
 }
 
 export interface SavedToolOutput {
