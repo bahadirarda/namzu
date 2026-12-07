@@ -359,6 +359,7 @@ import { retryableReply } from './retry-reply.js'
 import { NEW_SCHEDULE_PROMPT } from './schedule-model.js'
 import { OPEN_SCHEDULED_EVENT } from './schedule-open.js'
 import { SchedulePage } from './schedule-page.js'
+import { scheduledRunNoticeFor } from './scheduled-run-notice.js'
 import { readSessionPanelOpen, writeSessionPanelOpen } from './session-panel-state.js'
 import { SessionPanel } from './session-panel.js'
 import { transcriptChipFor } from './session-sources.js'
@@ -1314,6 +1315,7 @@ export function App({
 	const input = useRef<HTMLTextAreaElement>(null)
 	// Reads what a global shortcut left for this window (Quick Entry lines, a voice request).
 	const pullPendingRef = useRef<() => void>(() => undefined)
+	const toldRunNotices = useRef(new Set<string>())
 	const transcript = useRef<HTMLDivElement>(null)
 	const follow = useRef(true)
 	// Where the reader stopped is kept with the rest of the conversation's view, so a restart
@@ -3057,6 +3059,36 @@ export function App({
 			setError('Open Namzu using the desktop application.')
 			return
 		}
+		// A notice sent while this window was still opening is waiting in main; one live and one
+		// waiting for the same run are told once.
+		const showRunNotice = (event: Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>) => {
+			if (toldRunNotices.current.has(event.key)) return
+			toldRunNotices.current.add(event.key)
+			const shown = scheduledRunNoticeFor(event, {
+				focused: context.current.focused,
+				activeSession: activeSession.current,
+			})
+			if (!shown) return
+			const target = event.sessionId
+			notify(shown.message, {
+				tone: shown.tone,
+				timeoutMs: shown.timeoutMs,
+				action: {
+					label: 'Open',
+					// A run with no conversation, or several at once, opens the Scheduled page.
+					onClick: () =>
+						target
+							? setNoticeConversation(target)
+							: window.dispatchEvent(new CustomEvent(OPEN_SCHEDULED_EVENT, { detail: {} })),
+				},
+			})
+		}
+		void api.takeScheduledRunNotices?.().then(
+			(waiting) => {
+				for (const event of waiting ?? []) showRunNotice(event)
+			},
+			() => undefined,
+		)
 		return api.onEvent((event: DesktopEvent) => {
 			if (event.kind === 'workspace' || event.kind === 'project-files-changed') return
 			if (event.kind === 'pending-entry') {
@@ -3141,6 +3173,10 @@ export function App({
 			if (event.kind === 'show-conversation') {
 				// Acted on by the effect below, which waits for the list and the window when it must.
 				setNoticeConversation(event.sessionId)
+				return
+			}
+			if (event.kind === 'scheduled-run-notice') {
+				showRunNotice(event)
 				return
 			}
 			if (event.kind === 'open-settings') {

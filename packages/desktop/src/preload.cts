@@ -464,6 +464,7 @@ const api: DesktopApi = {
 	removeTrustedFolder: (path) => invoke('removeTrustedFolder', path),
 	startNewTrustedFolders: () => invoke('startNewTrustedFolders'),
 	takePendingEntries: () => invoke('takePendingEntries'),
+	takeScheduledRunNotices: () => invoke('takeScheduledRunNotices'),
 	terminalShells: () => invoke('terminalShells'),
 	openTerminal: (request) => invoke('openTerminal', request),
 	attachTerminal: (tabId, viewerId, options) => invoke('attachTerminal', tabId, viewerId, options),

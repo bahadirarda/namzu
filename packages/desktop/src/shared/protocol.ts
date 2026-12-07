@@ -1180,6 +1180,19 @@ export type DesktopEvent = (
 	| { kind: 'tab-command'; command: TabCommand }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
 	| { kind: 'show-conversation'; sessionId: string }
+	/**
+	 * A scheduled task's run ended or stopped for the person. One per run; the window shows it
+	 * as a notice with an Open action when the run has a conversation, unless that conversation is
+	 * the one in front of the person.
+	 */
+	| {
+			kind: 'scheduled-run-notice'
+			key: string
+			tone: 'finished' | 'failed' | 'needs-you'
+			jobName: string
+			text: string
+			sessionId?: string
+	  }
 	/** A global shortcut left something for the window to pick up (`takePendingEntries`). */
 	| { kind: 'pending-entry' }
 	/** The folder chooser returned a folder: what follows is the app's own work, so the screen shows it is busy. */
@@ -2210,6 +2223,8 @@ export interface DesktopApi {
 	startNewTrustedFolders?(): Promise<import('./storage-protocol.js').TrustedFoldersView>
 	/** What global shortcuts left for a window: Quick Entry lines and a voice request. Each is handed out once. */
 	takePendingEntries?(): Promise<{ quickEntries: string[]; voice: boolean }>
+	/** Scheduled-run notices sent while the window was still opening; each is handed out once, and only for a minute. */
+	takeScheduledRunNotices?(): Promise<Extract<DesktopEvent, { kind: 'scheduled-run-notice' }>[]>
 	terminalShells?(): Promise<TerminalShellChoice[]>
 	/** Start a terminal in a project and open it as a tab in the given pane. */
 	openTerminal?(request: TerminalOpenRequest): Promise<TerminalOpenResult>

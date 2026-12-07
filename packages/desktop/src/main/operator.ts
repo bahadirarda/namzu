@@ -1305,7 +1305,12 @@ export class Operator {
 				cwd,
 				{
 					...this.command,
-					extraEnv: { ...this.command.extraEnv, NAMZU_DESKTOP_SCHEDULER: '1' },
+					extraEnv: {
+						...this.command.extraEnv,
+						NAMZU_DESKTOP_SCHEDULER: '1',
+						// The app tells the person about each run itself, with an Open action.
+						NAMZU_DESKTOP_NOTICES: '1',
+					},
 				},
 				this.diagnostics,
 			)
@@ -3197,6 +3202,7 @@ export class Operator {
 			event.kind !== 'open-settings' &&
 			event.kind !== 'tab-command' &&
 			event.kind !== 'show-conversation' &&
+			event.kind !== 'scheduled-run-notice' &&
 			event.kind !== 'pending-entry' &&
 			event.kind !== 'folder-chosen' &&
 			event.kind !== 'model-catalogue-updated' &&
