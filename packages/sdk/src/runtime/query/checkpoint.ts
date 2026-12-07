@@ -21,6 +21,7 @@ import {
 	createRuntimeContextMessage,
 } from '../../types/message/index.js'
 import { escapeNoticeFrame } from '../../types/message/notice-frame.js'
+import type { ActorRef } from '../../types/session/actor.js'
 import { CHECKPOINT_DOCUMENT_VERSION, type Checkpoint } from '../../types/session/checkpoint.js'
 import type { CheckpointListEntry } from '../../types/session/fork.js'
 import type { SessionRecord } from '../../types/session/records.js'
@@ -249,6 +250,21 @@ export async function listExpiredParks(
  * tenant decisions are attributed under. A {@link TurnRecorder} is one.
  */
 export type CheckpointRecords = Pick<TurnRecorder, 'log' | 'appendRecord' | 'flush' | 'tenantId'>
+
+/**
+ * The decision as it is journaled, and the person who gave it when one did.
+ * Only a `user` actor counts: the field is how a host says a person answered,
+ * so nothing else may claim to be one.
+ */
+function withoutAnswerer(decision: HITLResumeDecision): {
+	decision: HITLResumeDecision
+	person?: Extract<ActorRef, { kind: 'user' }>
+} {
+	if (!('answeredBy' in decision)) return { decision }
+	const { answeredBy, ...rest } = decision
+	const person = answeredBy?.kind === 'user' ? answeredBy : undefined
+	return { decision: rest as HITLResumeDecision, ...(person ? { person } : {}) }
+}
 
 /** Who answered a decision the turn itself carried out. */
 function resolver(recorder: CheckpointRecords) {
@@ -616,12 +632,14 @@ export class CheckpointManager {
 	): Promise<RecordedPark | null> {
 		const park = await this.openPark(checkpointId)
 		if (!park) return null
+		const { decision: recorded, person } = withoutAnswerer(decision)
 		await this.recorder.appendRecord({
 			type: 'decision_resolved',
 			turnId: this.scope.turnId,
 			decisionId: park.decisionId,
-			decision,
-			resolvedBy: resolver(this.recorder),
+			decision: recorded,
+			// A person's answer is theirs; a policy, a recovery or a supersede is the system's.
+			resolvedBy: person ?? resolver(this.recorder),
 		})
 		return park
 	}

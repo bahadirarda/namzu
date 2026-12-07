@@ -111,6 +111,7 @@ import {
 	titlesOf,
 } from '../integrations/sessions/store.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
+import { localUserActor } from '../integrations/state/local-user.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
 import { isTrustedAtStateRoot } from '../integrations/trust/store.js'
 import { cliLogger } from '../logging.js'
@@ -456,6 +457,14 @@ function staleResultsDeps(sessionId: string): IdleCompactorDeps {
 		hasBackgroundWork: () => false,
 		compact: async () => false,
 	}
+}
+
+/** The person at this machine, for the journal, once the session has a state root to keep the id in. */
+function personOf(record: AcpRuntimeRecord) {
+	const conversations = record.conversations
+	return conversations === undefined
+		? undefined
+		: localUserActor(conversations.root, conversations.tenantId)
 }
 
 interface AcpRuntimeRecord {
@@ -1981,16 +1990,20 @@ export function createCliAcpRuntime(
 									: undefined,
 						}),
 					})
+					// The person who answered the card is the one the journal names.
+					const answeredBy = personOf(record)
+					const by = answeredBy ? { answeredBy } : {}
 					switch (outcome.kind) {
 						case 'approve':
-							return { kind: 'approve' as const }
+							return { kind: 'approve' as const, ...by }
 						case 'approve_all':
-							return { kind: 'approve-all' as const }
+							return { kind: 'approve-all' as const, ...by }
 						case 'reject':
 							return {
 								kind: 'reject' as const,
 								...(outcome.feedback ? { feedback: outcome.feedback } : {}),
 								...(outcome.declined ? { declined: outcome.declined } : {}),
+								...by,
 							}
 					}
 				}
@@ -2285,12 +2298,15 @@ export function createCliAcpRuntime(
 										: undefined,
 							}),
 						})
-						if (outcome.kind === 'approve_all') return { kind: 'approve-all' }
-						if (outcome.kind === 'approve') return { kind: 'approve' }
+						const answeredBy = personOf(record)
+						const by = answeredBy ? { answeredBy } : {}
+						if (outcome.kind === 'approve_all') return { kind: 'approve-all', ...by }
+						if (outcome.kind === 'approve') return { kind: 'approve', ...by }
 						return {
 							kind: 'reject',
 							...(outcome.feedback ? { feedback: outcome.feedback } : {}),
 							...(outcome.declined ? { declined: outcome.declined } : {}),
+							...by,
 						}
 					},
 				})) {

@@ -284,7 +284,7 @@ bytes and hashes and are not reclassified from their text. See
 | `checkpoint_written` | `checkpointId`, `iteration`, `throughSeq`, `throughSha256`, `path`, `docSha256` |
 | `checkpoint_pruned` | `checkpointIds` |
 | `decision_requested` | `decisionId`, `checkpointId`, `request` (what the human is shown; `perCall: true` when it asks about some calls of a batch, see [asking one call at a time](review-policy.md#asking-one-call-at-a-time)), `deadlineAt?` |
-| `decision_resolved` | `decisionId`, `decision`, `resolvedBy` |
+| `decision_resolved` | `decisionId`, `decision`, `resolvedBy` (the person's `user` actor when a host's answer names one through `answeredBy` on `approve_tools`, `reject_tools` or `modify_tools`, which the journal takes off the decision; otherwise `system` with role `sys_approval_policy`, so a policy, a recovery and a supersede keep it; a `user` actor may carry `displayName?`) |
 | `decision_expired` | `decisionId` |
 | `compaction` | `compactionId`, `strategy`, `trigger` (`auto`/`manual`/`idle`; `idle` is a host compacting an unused conversation before its prompt cache lapses; a pass that installed a summary written ahead of time says `auto` here and `prepared` in `compaction_measured`), `replacesSeqRange`, `summary` (messages, or a spill), `keptMessageIds`, `pinned?`, `tokensBefore`, `tokensAfter` (the context's size in estimated tokens before and after the pass; `0` only when the writer measured nothing) |
 | `child_session_ended` | `childSessionId`, `status`, `stopReason?`, `resultMessageId?`, `usage`, `cost`; `turnId` optional (below) |
