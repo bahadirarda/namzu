@@ -5420,8 +5420,16 @@ export class Operator {
 		const answer = readScheduleJobs(reply)
 		if (!answer)
 			throw new Error('Namzu answered the scheduled jobs question in a way this app cannot read.')
+		// The first task that is switched on turns background runs on, once per run of the app, unless
+		// the person turned them off. The page reads the service afterwards and says plainly if it could
+		// not start; nothing here waits for it.
+		if (!this.backgroundRunsTried && answer.jobs.some((job) => job.state === 'active')) {
+			this.backgroundRunsTried = true
+			void this.startBackgroundRuns(client).catch(() => undefined)
+		}
 		return answer
 	}
+	private backgroundRunsTried = false
 	async scheduleJob(id: unknown): Promise<ScheduleJobAnswer | null> {
 		if (!isScheduleJobId(id)) throw new Error('Invalid job id.')
 		const client = await this.scheduleClient()
@@ -5496,9 +5504,6 @@ export class Operator {
 		if (!client.supportsScheduleCreate()) return null
 		const answer = readScheduleCreate(await client.request(SCHEDULE_CREATE_METHOD, { ...request }))
 		if (!answer) throw new Error('Namzu answered the new task in a way this app cannot read.')
-		// The first task turns background runs on, once, unless the person turned them off. The page
-		// reads the service afterwards and says plainly if it could not start.
-		if (answer.ok) await this.startBackgroundRuns(client).catch(() => undefined)
 		return answer
 	}
 	private async startBackgroundRuns(client: RuntimeClient): Promise<void> {

@@ -67,7 +67,7 @@
 }
 .tool > .collapsible-panel > .command-input[data-blocked-command],
 .tool [data-blocked-command] {
-	margin: 4px 0 8px var(--tool-indent, 20px);
+	margin: 4px 12px 8px var(--tool-indent, 20px);
 }
 .command-input[data-blocked-command] .command-input-text {
 	padding-right: 12px;
