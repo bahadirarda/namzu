@@ -45,8 +45,12 @@ export const CHANGED_FILE_CONTEXT_LINES = 8
 export const CHANGED_FILE_MAX_CHARS = 8192
 /** Most characters of complete reminders per request, including names, frames and separators. */
 export const CHANGED_FILES_TOTAL_MAX_CHARS = 16384
-/** A diff that takes longer than this is not shown; the notice then says to read the file. */
-const DIFF_TIMEOUT_MS = 2000
+/**
+ * Most edits (inserted plus removed lines) the line diff searches for. The bound is on work, not on
+ * the clock, so a loaded machine and an idle one show the same text. A change past it is shown as
+ * one replaced block by {@link replacedBlock}.
+ */
+const DIFF_MAX_EDIT_LENGTH = 400
 
 const SECRET_NAME =
 	/^(\.env(\..*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|credentials(\..*)?)$/i
@@ -56,6 +60,29 @@ const SECRET_EXTENSION = /\.(pem|key|p12|pfx|keystore|jks)$/i
 export function keepsContentOut(path: string): boolean {
 	const name = basename(path)
 	return SECRET_NAME.test(name) || SECRET_EXTENSION.test(name)
+}
+
+/**
+ * The new-side lines from the first to the last one that differs, with the usual context, numbered
+ * as in the diff. Used when the change is too large for the line diff's search bound.
+ */
+function replacedBlock(before: string, after: string): string {
+	const a = before.split('\n')
+	const b = after.split('\n')
+	let head = 0
+	while (head < a.length && head < b.length && a[head] === b[head]) head++
+	let tail = 0
+	while (
+		tail < a.length - head &&
+		tail < b.length - head &&
+		a[a.length - 1 - tail] === b[b.length - 1 - tail]
+	)
+		tail++
+	const from = Math.max(0, head - CHANGED_FILE_CONTEXT_LINES)
+	const to = Math.min(b.length, b.length - tail + CHANGED_FILE_CONTEXT_LINES)
+	const rows: string[] = []
+	for (let i = from; i < to; i++) rows.push(`${String(i + 1).padStart(6)}→${b[i]}`)
+	return rows.join('\n')
 }
 
 /**
@@ -73,21 +100,23 @@ export function changedSnippet(
 	if (limit === 0) return ''
 	const patch = structuredPatch('a', 'a', before, after, undefined, undefined, {
 		context: CHANGED_FILE_CONTEXT_LINES,
-		timeout: DIFF_TIMEOUT_MS,
+		maxEditLength: DIFF_MAX_EDIT_LENGTH,
 	})
-	if (patch === undefined) return ''
-	const parts = patch.hunks.map((hunk) => {
-		let line = hunk.newStart
-		const rows: string[] = []
-		for (const row of hunk.lines) {
-			if (row.startsWith('\\') || row.startsWith('-')) continue
-			// Same shape as the read tool's numbered lines: right-aligned number, then an
-			// arrow, so a tab in the file's own indentation is never mistaken for it.
-			rows.push(`${String(line).padStart(6)}→${row.slice(1)}`)
-			line++
-		}
-		return rows.join('\n')
-	})
+	const parts =
+		patch === undefined
+			? [replacedBlock(before, after)]
+			: patch.hunks.map((hunk) => {
+					let line = hunk.newStart
+					const rows: string[] = []
+					for (const row of hunk.lines) {
+						if (row.startsWith('\\') || row.startsWith('-')) continue
+						// Same shape as the read tool's numbered lines: right-aligned number, then an
+						// arrow, so a tab in the file's own indentation is never mistaken for it.
+						rows.push(`${String(line).padStart(6)}→${row.slice(1)}`)
+						line++
+					}
+					return rows.join('\n')
+				})
 	const text = parts.join('\n...\n')
 	if (text.length <= limit) return text
 	const marker = '\n... [more lines not shown; read the file for the rest] ...'

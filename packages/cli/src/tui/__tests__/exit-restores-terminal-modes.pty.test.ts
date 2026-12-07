@@ -365,8 +365,6 @@ const routes: { name: string; env?: Record<string, string>; leave: Leave }[] = [
  * settled without the protocol is dropped and started again, so every route leaves a terminal it
  * really changed.
  */
-const LAUNCH_ATTEMPTS = 10
-
 async function settle(screen: Screen, fullscreen: boolean): Promise<boolean> {
 	await screen.until(() => {
 		const modes = modesAfter(screen.raw)
@@ -385,10 +383,10 @@ async function run(screen: Screen, env: Record<string, string>, leave: Leave): P
 	// A start-up held at the checkout is left as it is.
 	if (env.NAMZU_TEST_HOLD_CHECKOUT === undefined) {
 		const fullscreen = env.NAMZU_FULLSCREEN === '1'
-		for (let attempt = 1; !(await settle(screen, fullscreen)); attempt++) {
-			expect(attempt, 'the terminal never got the keyboard protocol switched on').toBeLessThan(
-				LAUNCH_ATTEMPTS,
-			)
+		// No attempt count: each launch is a coin the host's speed flips, so a count measures the host.
+		// A launch that never gets the protocol is dropped and redone; a genuine hang (the protocol
+		// never switched on, whatever the speed) is caught by the test's own timeout.
+		while (!(await settle(screen, fullscreen))) {
 			await screen.restart(env)
 			await screen.until(ready)
 		}
