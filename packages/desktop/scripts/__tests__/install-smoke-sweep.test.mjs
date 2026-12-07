@@ -59,3 +59,10 @@ test('the holder-service scenario names a missing smoke hook instead of failing 
 	assert.match(part.slice(0, 1800), /no smoke hook in this build/)
 	assert.match(part.slice(0, 2400), /still saw an app of the old version/)
 })
+
+test('the smoke names the main app without matching the background service or a node-mode job', () => {
+	const part = smoke.slice(smoke.indexOf('function Get-Main'))
+	const body = part.slice(0, part.indexOf('\n}'))
+	assert.match(body, /-notmatch 'schedule'/)
+	assert.ok(body.includes("-notmatch '(^|\\s)-e\\s'"))
+})

@@ -145,9 +145,10 @@ function Get-DisplayVersion() {
 	return [string](Get-ItemProperty -LiteralPath $entry.PSPath).DisplayVersion
 }
 # The main process of a version: its program path, no --type=.
+# The window's own process: not a helper, not the hidden schedule service, not a node-mode job started beside it.
 function Get-Main([string]$Version) {
 	@(Get-CimInstance Win32_Process -Filter "Name = 'Namzu-app.exe'" -ErrorAction SilentlyContinue |
-		Where-Object { $_.ExecutablePath -eq (App-Exe $Version) -and $_.CommandLine -and $_.CommandLine -notmatch '--type=' }) | Select-Object -First 1
+		Where-Object { $_.ExecutablePath -eq (App-Exe $Version) -and $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch 'schedule' -and $_.CommandLine -notmatch '(^|\s)-e\s' }) | Select-Object -First 1
 }
 function Get-InstallProcesses() {
 	@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installDir + '\', [StringComparison]::OrdinalIgnoreCase) })
