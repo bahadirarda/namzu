@@ -29,7 +29,7 @@ afterEach(async () => {
 
 /** A provider whose second model offers fewer levels than the first. */
 class NarrowMenu extends MockLLMProvider {
-	override reasoningEffortLevelsFor(model: string): readonly ReasoningEffort[] | undefined {
+	reasoningEffortLevelsFor(model: string): readonly ReasoningEffort[] | undefined {
 		return model === 'mock-2' ? ['low', 'medium'] : undefined
 	}
 }
