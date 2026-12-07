@@ -151,6 +151,7 @@ describe('the project brief', () => {
 		await say(session, 'Two.')
 		holder.extensions['namzu/project/context']?.({})
 		await say(session, 'Three.')
+		expect(stepContext(requests[0] as ChatCompletionParams)).toContain('Project goal:')
 		expect(stepContext(requests[0] as ChatCompletionParams)).toContain('FIRST_BRIEF')
 		expect(stepContext(requests[1] as ChatCompletionParams)).toContain('SECOND_BRIEF')
 		expect(stepContext(requests[2] as ChatCompletionParams)).not.toContain('BRIEF')
@@ -160,7 +161,7 @@ describe('the project brief', () => {
 		script({ responseText: 'ok' })
 		const session = await open({})
 		await say(session, 'Hello.')
-		expect(stepContext(requests[0] as ChatCompletionParams)).not.toContain('Project brief')
+		expect(stepContext(requests[0] as ChatCompletionParams)).not.toContain('Project goal:')
 	})
 })
 
