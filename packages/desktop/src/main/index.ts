@@ -4303,7 +4303,10 @@ function updateTerminalProject(preferred: string | undefined): string {
 function sendToWindow(windowId: string | undefined, channel: string, payload: unknown): void {
 	const only = windowId ? windows.entries().filter(([id]) => id === windowId) : []
 	for (const [, window] of only.length ? only : windows.entries())
-		if (!window.isDestroyed()) window.webContents.send(channel, payload)
+		// A window whose page crashed has nothing to read it: Electron logs an error for a send to its disposed frame,
+		// and the reload that follows asks for the state again.
+		if (!window.isDestroyed() && !window.webContents.isCrashed())
+			window.webContents.send(channel, payload)
 }
 const engineFirstCheck = Number(process.env.NAMZU_ENGINE_FIRST_CHECK_MS)
 // The Python the app carries for documents: checked once in the background, never in a turn's way.
