@@ -1,5 +1,25 @@
 # @namzu/cli
 
+## 68.3.0
+
+### Minor Changes
+
+- cffab25: A custom endpoint can state the context window of its models: `contextWindow` in a `customEndpoints` entry takes one token count for every model it lists, or a count per listed model id (1,000 to 100,000,000). Without it Namzu reads the window from the endpoint's own model list, then from its built-in list of models, then assumes 128,000. `/context` now says where the window came from (settings, the provider, Namzu's built-in list, or a guess) and what sets it on a custom endpoint. Editing an endpoint in Desktop keeps a `contextWindow` written in the settings file.
+
+### Patch Changes
+
+- Updated dependencies [cffab25]
+- Updated dependencies [cffab25]
+  - @namzu/http@6.3.0
+  - @namzu/sdk@82.0.0
+  - @namzu/browser@3.5.0
+  - @namzu/computer-use@4.13.0
+  - @namzu/anthropic@7.3.2
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@57.0.0
+
 ## 68.2.1
 
 ### Patch Changes

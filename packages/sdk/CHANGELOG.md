@@ -1,5 +1,11 @@
 # Changelog
 
+## 82.0.0
+
+### Major Changes
+
+- cffab25: Compaction no longer starts constantly on a model Namzu has no exact row for. Changed defaults, each one a larger window than before: a DeepSeek id that is not a named or plain revision of the 1M generation now resolves to 128,000 tokens (it was 64,000), `qwen*` ids to 131,072 (they were 32,768), and the derived summary trigger now leaves room for the prompt Namzu sends on every call (system prompt and tool definitions): it is never below that fixed prompt plus half of the window left after it, and never past the room the reply needs. A window under about 100,000 tokens with a large fixed prompt used to start a pass after a few thousand tokens of conversation; it now starts after a few times that. Plain revisions of the 1M generation (`deepseek-v4.2-flash`, `deepseek-flash-latest`, a dated snapshot) resolve to 1,000,000 by their shape; a derivative (`-lite`, `-distill`, `-vision`) and a next generation do not. A pass is also not repeated until the conversation has grown by 5% of the window, unless the provider forced it by rejecting the prompt. `resolveTriggerThreshold` takes an optional fifth argument, the fixed prompt in tokens. To keep the old window of an id, set `compaction.contextWindowTokens` (for example `64000`); a host that set `triggerThreshold` is unaffected.
+
 ## 81.0.0
 
 ### Major Changes

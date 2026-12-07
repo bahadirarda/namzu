@@ -1,5 +1,14 @@
 # @namzu/desktop
 
+## 0.8.69
+
+### Patch Changes
+
+- cffab25: Changing a custom endpoint in Settings keeps the `contextWindow` written for it in the settings file.
+- Updated dependencies [cffab25]
+  - @namzu/sdk@82.0.0
+  - @namzu/computer-use@4.13.0
+
 ## 0.8.68
 
 ### Patch Changes
