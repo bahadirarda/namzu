@@ -44,7 +44,9 @@ describe('the row for a workflow call', () => {
 		expect(
 			workflowLaunchOf('Workflow "smoke-test" started in the background as w1a2b3c4d'),
 		).toEqual({ name: 'smoke-test', runId: 'w1a2b3c4d' })
-		expect(workflowLaunchOf('Workflow "smoke-test" started in the background as w1a2b3c4d.')).toEqual({
+		expect(
+			workflowLaunchOf('Workflow "smoke-test" started in the background as w1a2b3c4d.'),
+		).toEqual({
 			name: 'smoke-test',
 			runId: 'w1a2b3c4d',
 		})

@@ -113,7 +113,14 @@ export function createSavedAgentHistory(scope: SavedChildScope): SavedAgentHisto
 					scope.paths.subagentMeta(scope.session, childSessionId),
 					scope.session.sessionId,
 				)
-				if (!own || !(await access(logPath).then(() => true, () => false))) throw error
+				if (
+					!own ||
+					!(await access(logPath).then(
+						() => true,
+						() => false,
+					))
+				)
+					throw error
 				return { logPath }
 			})
 			const log = DiskSessionLog.at(scope.paths, {
