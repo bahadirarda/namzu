@@ -1210,11 +1210,12 @@ export function isReadOnlyCommandLine(
 			if (!isAbsolute(folder) && directory === undefined) return false;
 			const target = physicalPath(directory ?? folder, folder);
 			if (bareRepositoryIndicator(target) !== undefined) return false;
-			if (
-				target !== physicalPath(directory ?? folder, ".") &&
-				plantedRepositoryIn(target)
-			) {
-				return false;
+			const here = physicalPath(directory ?? folder, ".");
+			if (target !== here) {
+				const inside = target.startsWith(here === "/" ? here : `${here}/`);
+				if (plantedRepositoryIn(target, inside ? here : undefined)) {
+					return false;
+				}
 			}
 		}
 	}

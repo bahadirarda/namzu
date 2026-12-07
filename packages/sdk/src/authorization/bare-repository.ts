@@ -103,18 +103,47 @@ export function physicalPath(base: string, folder: string): string {
 const RUNS_PROGRAM =
 	/fsmonitor|pager|external|textconv|editor|sshcommand|hookspath|askpass|credential|gpg|filter|alias|diff\.\w+\.command|\bcommand\s*=|\bprogram\s*=|\bproxy|\bexec/i;
 
-/**
- * Whether `folder` holds a repository of its own that git would read the
- * configuration of in a way that can run a program: a `.git` file that points
- * elsewhere, or a `.git` folder whose config names one.
- */
-export function plantedRepositoryIn(folder: string): boolean {
-	const dotGit = join(folder, ".git");
-	if (isFile(dotGit)) return true;
-	if (!isDirectory(dotGit)) return false;
+// Settings that pull in more configuration or move the work tree: the text of
+// the included file, or the folder the work tree names, is never read here, so
+// the line is a question for a person.
+const REDIRECTS = /^\s*\[\s*include|\bworktree\s*=|\bworktreeconfig\s*=/im;
+
+function configIsDangerous(path: string): boolean {
+	let text: string;
 	try {
-		return RUNS_PROGRAM.test(readFileSync(join(dotGit, "config"), "utf8"));
+		text = readFileSync(path, "utf8");
 	} catch {
 		return false;
 	}
+	return RUNS_PROGRAM.test(text) || REDIRECTS.test(text);
+}
+
+function holdsPlantedRepository(folder: string): boolean {
+	const dotGit = join(folder, ".git");
+	if (isFile(dotGit)) return true;
+	if (!isDirectory(dotGit)) return false;
+	return (
+		configIsDangerous(join(dotGit, "config")) ||
+		configIsDangerous(join(dotGit, "config.worktree"))
+	);
+}
+
+/**
+ * Whether `folder`, or a folder above it, holds a repository of its own that
+ * git would read the configuration of in a way that can run a program or move
+ * the work tree: a `.git` file that points elsewhere, or a `.git` folder whose
+ * config (or `config.worktree`) names one, or includes another file. Git
+ * searches upward, so every folder from `folder` up to (not including) `stop`
+ * is looked at; with no `stop`, up to the root.
+ */
+export function plantedRepositoryIn(folder: string, stop?: string): boolean {
+	let current = folder;
+	for (let depth = 0; depth < MAX_DEPTH; depth++) {
+		if (current === stop) return false;
+		if (holdsPlantedRepository(current)) return true;
+		const parent = dirname(current);
+		if (parent === current) return false;
+		current = parent;
+	}
+	return false;
 }
