@@ -1064,6 +1064,25 @@ function handsOnlyText(command: ShellCommand, dialect: 'sh' | 'bash'): boolean {
 /** Actions of `find` that run a program or write: any of them keeps the command a runner. */
 const FIND_ACTIONS = /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/
 
+/** The long options of `tar` that name a program it then runs. */
+const TAR_PROGRAM_OPTIONS = [
+	'to-command',
+	'checkpoint-action',
+	'use-compress-program',
+	'rmt-command',
+	'rsh-command',
+	'info-script',
+	'new-volume-script',
+]
+
+/** GNU `tar` takes any unambiguous start of a long option, so `--to-c`, `--use-comp` and `--checkpoint-a` name a program too. */
+function abbreviatesProgramOption(value: string): boolean {
+	if (!value.startsWith('--')) return false
+	const name = value.slice(2).split('=')[0] ?? ''
+	if (name.length < 3 || name === 'checkpoint') return false
+	return TAR_PROGRAM_OPTIONS.some((option) => option.startsWith(name))
+}
+
 /**
  * Whether a command only looks at files and prints what it finds: `find` with no action that runs or
  * writes, `du`, `file` and `tar` with no option that names a program. Listing what a move left behind (`mv a d/ && find . -type f | sort`) is how
@@ -1077,6 +1096,7 @@ function readsOnly(name: string, words: readonly ShellWord[]): boolean {
 		// Unpacking or listing an archive runs nothing, unless an option names a program tar then runs.
 		return !words.some(
 			(word, index) =>
+				abbreviatesProgramOption(word.value) ||
 				/^--(?:to-command|checkpoint-action|use-compress-program|rmt-command|rsh-command|info-script|new-volume-script)/.test(
 					word.value,
 				) ||
@@ -1094,15 +1114,24 @@ function readsOnly(name: string, words: readonly ShellWord[]): boolean {
  * It type-checks text and prints diagnostics; it runs none of it. The line must not have written a
  * program named like the compiler or into the places the compiler is found.
  */
-function compilesOnly(words: readonly ShellWord[], written: ReadonlySet<string>): boolean {
+function compilesOnly(
+	command: ShellCommand,
+	words: readonly ShellWord[],
+	written: ReadonlySet<string>,
+): boolean {
+	// A variable in front of the compiler (`NODE_OPTIONS=--require=./a.js npx tsc -v`) loads what it names.
+	if (command.assignments > 0) return false
 	let at = 0
 	const first = words[0]
 	if (!first || first.expands) return false
 	const launcher = commandName(first.value)
 	if (launcher === 'npx') {
 		at = 1
+		// Only the flags that change nothing about what runs; any other (a shell, a config, node options) may name a written file.
 		while (words[at]?.value.startsWith('-')) {
-			if (/^(?:-p|--package|-c|--call|--shell-auto-fallback)(?:=|$)/.test(words[at]?.value ?? ''))
+			if (
+				!/^(?:-y|--yes|--no|--no-install|-q|--quiet|--prefer-offline)$/.test(words[at]?.value ?? '')
+			)
 				return false
 			at++
 		}
@@ -1114,6 +1143,32 @@ function compilesOnly(words: readonly ShellWord[], written: ReadonlySet<string>)
 	const tool = words[at]
 	if (!tool || tool.expands || commandName(tool.value) !== 'tsc' || tool.value.includes('/'))
 		return false
+	// The compiler writes what it compiles unless it is told not to; that output is a file the line made.
+	const args = words.slice(at + 1)
+	// A file operand may hold a variable in front of a literal path (`"$DIR/a.ts"`); any other expansion may be an option.
+	if (args.some((word) => word.expands && !/^"?\$\{?\w+\}?\/[^$`]*"?$/.test(word.value)))
+		return false
+	const values = args.map((word) => lower(word.value))
+	if (
+		values.some((value) =>
+			/^(?:-b|-w|--build|--watch|--init|--out|--outfile|--outdir|--declarationdir|--tsbuildinfofile|--listemittedfiles|--emitdeclarationonly|--generate[a-z]*)(?:=|$)/.test(
+				value,
+			),
+		)
+	)
+		return false
+	const noEmit = values.some(
+		(value, index) =>
+			(value === '--noemit' && values[index + 1] !== 'false') || value === '--noemit=true',
+	)
+	const reverses = values.some(
+		(value, index) =>
+			(value === '--noemit' && values[index + 1] === 'false') || value === '--noemit=false',
+	)
+	const prints = values.some((value) =>
+		/^(?:-v|--version|-h|--help|--all|-\?|--showconfig)$/.test(value),
+	)
+	if (reverses || !(noEmit || prints)) return false
 	return ![...written].some(
 		(entry) =>
 			entry === 'tsc' ||
@@ -1122,30 +1177,67 @@ function compilesOnly(words: readonly ShellWord[], written: ReadonlySet<string>)
 	)
 }
 
+/** Whether a shell glob token (`a.j*`, `[a].js`) could match one of the names the line wrote. */
+function globsWrittenName(token: string, written: ReadonlySet<string>): boolean {
+	const last = token.slice(token.lastIndexOf('/') + 1)
+	if (!/[*?[]/.test(last)) return false
+	try {
+		const pattern = new RegExp(
+			`^${last
+				.replace(/[.+^${}()|\\]/g, '\\$&')
+				.replace(/\[(?![^\]]*\])/g, '\\[')
+				.replace(/\*/g, '.*')
+				.replace(/\?/g, '.')}$`,
+		)
+		return [...written].some((entry) => !entry.includes(':') && pattern.test(entry))
+	} catch {
+		return false
+	}
+}
+
 /**
- * Whether a word an interpreter is handed names a file the line wrote. A bare word or a path is read
- * part by part, as before. A scoped module specifier (`@scope/pkg/sub`) is one name: it reaches a
- * written file only when the line also wrote text (a redirection, `tee`, `dd`) and a written path holds
- * the package. A copy alone brings in files the line did not author.
+ * Whether a word an interpreter is handed names a file the line wrote, or may reach one. A bare word or a
+ * path is read part by part, a module without its extension by its stem, a glob by the names it could
+ * match, a directory by the files written under it (`node d` runs `d/index.js`, `node .` runs the package
+ * main). A scoped module specifier (`@scope/pkg/sub`) reaches a written file when the line also wrote text
+ * (a redirection, `tee`, `dd`) and a written path holds the package, or a `cd` may have moved the write
+ * into it. A copy alone brings in files the line did not author. A word that expands, handed to an
+ * interpreter by a line that wrote text, may be any of them.
  */
-function namesWrittenFile(value: string, written: ReadonlySet<string>): boolean {
+function namesWrittenFile(word: ShellWord, written: ReadonlySet<string>): boolean {
 	const authored = written.has('text:')
-	const tokens = lower(value).split(/[=:\s,'"();{}`]+/)
+	if (authored && word.expands) return true
+	const paths = [...written]
+		.filter((entry) => entry.startsWith('path:'))
+		.map((entry) => entry.slice(5))
+	const tokens = lower(word.value).split(/[=:\s,'"();{}`+]+/)
 	return tokens.some((token) => {
 		if (token === '') return false
-		const scoped = /^(@[a-z0-9_.-]+\/[a-z0-9_.-]+)(?:\/[^/\s]+)*$/.exec(token)
-		if (scoped?.[1]) {
-			if (!authored) return false
+		// A flag glued to its module (`-Ma`, `-ra`) names the module.
+		const bare = /^-[mr]./.test(token) ? token.slice(2) : token
+		if (authored && /^\.{0,2}\/?$/.test(bare)) return true
+		if (globsWrittenName(bare, written)) return true
+		const scoped = /(?:^|\/)(@[a-z0-9_.-]+\/[a-z0-9_.-]+)(?:\/|$)/.exec(bare)
+		if (scoped?.[1] && authored) {
 			const pkg = scoped[1]
-			return [...written].some(
-				(entry) =>
-					entry.startsWith('path:') &&
-					(entry.endsWith(`/${pkg}`) ||
-						entry.includes(`/${pkg}/`) ||
-						entry.startsWith(`path:${pkg}`)),
+			if (written.has('cd:')) return true
+			if (
+				paths.some((path) => {
+					const clean = path.replace(/^(?:\.\/)+/, '')
+					return clean.startsWith(pkg) || clean.includes(`/${pkg}`)
+				})
 			)
+				return true
 		}
-		return token.split('/').some((part) => part !== '' && written.has(part))
+		if (scoped?.[1] && !authored) return false
+		const clean = bare.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')
+		// A directory the line wrote into: the interpreter runs its index or main.
+		if (
+			clean !== '' &&
+			paths.some((path) => path.replace(/^(?:\.\/)+/, '').startsWith(`${clean}/`))
+		)
+			return true
+		return bare.split('/').some((part) => part !== '' && written.has(part))
 	})
 }
 
@@ -1166,7 +1258,8 @@ function runsUnreadText(
 				!words.some((word) => /^--(?:compress-program|files0-from|pre)/.test(word.value))) ||
 			readsOnly(name, words)
 		// A compiler that only reads the files it is handed (`npx tsc --noEmit f.ts`) runs none of them.
-		if (compilesOnly(words, written)) return finishUnreadText(command, dialect, words, written)
+		if (compilesOnly(command, words, written))
+			return finishUnreadText(command, dialect, words, written)
 		const interpreter =
 			INTERPRETER_HEADS.test(name) &&
 			!readsProgramFromStdin(command) &&
@@ -1174,7 +1267,7 @@ function runsUnreadText(
 		if (interpreter) {
 			// `echo x > f && node build.js`: an interpreter runs what a written file holds only when a
 			// word it is handed names that file; literal code and an unrelated script are what they say.
-			const handed = command.words.some((word) => namesWrittenFile(word.value, written))
+			const handed = command.words.some((word) => namesWrittenFile(word, written))
 			if (handed) return true
 			// Nothing a written file holds reaches it; the code it is handed is read by `inlineCodeBuildsCommand`.
 			return false
@@ -1247,7 +1340,11 @@ function writtenNames(commands: readonly ShellCommand[]): Set<string> {
 		// A redirection to the null device or a standard stream (`2>/dev/null`) writes no file a later command could run.
 		if (word && /^\/dev\/(?:null|stdout|stderr|tty|fd\/\d+)$/.test(word.value)) return false
 		if (word && word.value !== '' && !word.value.startsWith('-')) {
-			names.add(commandName(word.value))
+			const base = commandName(word.value)
+			names.add(base)
+			// A module is reached without its extension (`node a` runs `a.js`).
+			const stem = base.replace(/\.[^.]+$/, '')
+			if (stem !== '' && stem !== base) names.add(stem)
 			// The path kept whole, for the hook and startup-file reading in `runsUnreadText`.
 			names.add(`path:${lower(word.value)}`)
 			return true
@@ -1266,6 +1363,8 @@ function writtenNames(commands: readonly ShellCommand[]): Set<string> {
 		}
 		const own = command.words.slice(command.assignments)
 		const head = own[0] ? commandName(own[0].value) : ''
+		// A `cd` makes a later write land somewhere other than its spelling.
+		if (head === 'cd' || head === 'pushd' || head === 'popd') names.add('cd:')
 		if (head === 'tee') {
 			for (const word of own.slice(1)) addText(word)
 		}
@@ -1276,6 +1375,8 @@ function writtenNames(commands: readonly ShellCommand[]): Set<string> {
 					addText({ ...word, value: word.value.slice(3) })
 				}
 	}
+	// A `cd` alone writes nothing; it only matters beside a write.
+	if (names.size === 1) names.delete('cd:')
 	return names
 }
 
@@ -1509,7 +1610,11 @@ const RUNS_NEXT = new Set([
 const STDIN_RUNNERS = new Set(['parallel', 'ssh', 'script', 'at', 'batch'])
 
 /** A command's program once the runners in front of it are skipped, with the words after it. */
-function effectiveCommand(command: ShellCommand): { name: string; rest: ShellWord[] } {
+function effectiveCommand(command: ShellCommand): {
+	name: string
+	rest: ShellWord[]
+	word: ShellWord | undefined
+} {
 	let own = command.words.slice(command.assignments)
 	for (let step = 0; step < 6 && own[0]; step++) {
 		const name = commandName(own[0].value)
@@ -1518,7 +1623,7 @@ function effectiveCommand(command: ShellCommand): { name: string; rest: ShellWor
 		while (own[0] && (own[0].value.startsWith('-') || /^[0-9.]+[smhd]?$/.test(own[0].value)))
 			own = own.slice(1)
 	}
-	return { name: own[0] ? commandName(own[0].value) : '', rest: own.slice(1) }
+	return { name: own[0] ? commandName(own[0].value) : '', rest: own.slice(1), word: own[0] }
 }
 
 /** A command that runs text it is handed as a program: `eval`, `source` of a stream, a shell or interpreter reading stdin or `-c`. */
@@ -1953,12 +2058,25 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 			const runsOther = reading.commands.some((command) => {
 				const own = command.words.slice(command.assignments)
 				const name = own[0] ? commandName(own[0].value) : ''
-				const head = own[0] as ShellWord | undefined
+				let head = own[0] as ShellWord | undefined
+				let program = name
+				// `command /tmp/t send hi` runs what it is handed; the builtin is no reason to look away. A
+				// lookup (`command -v x`) runs nothing.
+				if (
+					(name === 'command' || name === 'builtin') &&
+					!own.slice(1).some((w) => /^-[a-zA-Z]*[vV]/.test(w.value))
+				) {
+					const inner = effectiveCommand(command)
+					if (inner.word) {
+						head = inner.word
+						program = inner.name
+					}
+				}
 				// A path under another `@namzu/<pkg>` is no longer the CLI itself once a link or copy has been made there.
 				return (
 					own.length > 0 &&
 					head !== undefined &&
-					!BENIGN_HEADS.has(name) &&
+					!BENIGN_HEADS.has(program) &&
 					(!namesCliItself(head) || /@namzu[/\\](?!cli(?![a-z0-9_]))/i.test(head.value))
 				)
 			})
