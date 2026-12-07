@@ -1,5 +1,12 @@
 # @namzu/cli
 
+## 68.4.0
+
+### Minor Changes
+
+- 9515fef: New Desktop host method `namzu/prompt-suggestion/ask`: it answers one suggested next message from the small model for the last exchange of a conversation, and nothing when `promptSuggestions` is false, an administrator's machine-wide file sets `promptSuggestionEnabled: false`, the folder is not trusted or no small model is set. Additive; nothing to change for existing callers. The Prompt suggestions setting's description now reads "Suggest a next prompt after Namzu replies. Adds a little to your usage." because Desktop shows suggestions too, and its terminal-app wording about when it applies is unchanged.
+- c506eaa: Each tool server writes its own log to `<NAMZU_HOME>/logs/tool-servers/<name>.log` (environment and header values hidden, rolled over at 5 MB), and the server listing gains an additive `variables` field with the names of the variables a server sets. Nothing existing changes; no action needed.
+
 ## 68.3.1
 
 ### Patch Changes

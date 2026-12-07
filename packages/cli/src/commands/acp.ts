@@ -95,6 +95,7 @@ import { ownerSignInFileIsBlank } from '../integrations/providers/harness-creden
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'
 import { isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { discoverContextLists, gatherContext } from '../integrations/sessions/context-gather.js'
+import { generatePromptSuggestion } from '../integrations/sessions/prompt-suggestion.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
 import { askSideQuestion } from '../integrations/sessions/side-question.js'
 import {
@@ -706,6 +707,15 @@ export interface CliAcpRuntime {
 	suggestCommitMessage?(
 		sessionId: string,
 		request: CommitMessageRequest,
+		signal: AbortSignal,
+	): Promise<string | undefined>
+	/**
+	 * The small model's guess at the next message after a reply, from the last exchange only, or
+	 * undefined when there is no small model, the request fails or nothing follows naturally.
+	 */
+	suggestPrompt?(
+		sessionId: string,
+		turns: readonly RecapTurn[],
 		signal: AbortSignal,
 	): Promise<string | undefined>
 	askSideChat?(
@@ -2862,6 +2872,22 @@ export function createCliAcpRuntime(
 				signal,
 				timing: 'beside-turn',
 			})
+		},
+		suggestPrompt: async (sessionId, turns, signal) => {
+			const sideModel = records.get(sessionId)?.session.sideModel
+			if (!sideModel || signal.aborted) return undefined
+			try {
+				return await generatePromptSuggestion({
+					sideModel,
+					sessionId: sessionId as SessionId,
+					turnId: generateTurnId(),
+					turns,
+					signal,
+				})
+			} catch {
+				// A side job: a failed request shows nothing.
+				return undefined
+			}
 		},
 		askSideChat: async (sessionId, question, turns, history, signal) => {
 			const record = records.get(sessionId)

@@ -170,6 +170,10 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
+import {
+	PROMPT_SUGGESTION_EXCERPT_CHARS,
+	PROMPT_SUGGESTION_METHOD,
+} from '../shared/prompt-suggestion.js'
 import type {
 	AttachmentInput,
 	AttachmentView,
@@ -266,11 +270,14 @@ import {
 } from '../shared/schedule-protocol.js'
 import type { DesktopSettings } from '../shared/settings-protocol.js'
 import {
+	DEFAULT_SIDEBAR_VIEW,
 	type SidebarFilter,
 	type SidebarSectionId,
+	type SidebarView,
 	collapsedSectionsFrom,
 	isSidebarSection,
 	sidebarFilterFrom,
+	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { readTaskUpdate, readTasks } from '../shared/task-protocol.js'
 import { TITLE_NOTIFICATION, readTitleNotice } from '../shared/title-protocol.js'
@@ -303,6 +310,7 @@ import {
 import { type BackgroundWorkOwner, BackgroundWorkStatusTracker } from './background-work-status.js'
 import { ComputerGrants } from './computer-grants.js'
 import { ConversationUnread } from './conversation-unread.js'
+import type { ExportConversation, ExportProject } from './data-export.js'
 import {
 	type DesktopConversationSnapshot,
 	DesktopConversationStore,
@@ -629,6 +637,13 @@ function readMcpServers(value: unknown): McpServersView | null {
 		const detail = text(row.detail, 200)
 		const plugin = row.origin === 'plugin' ? text(row.plugin, 64) : undefined
 		const fingerprint = text(row.fingerprint, 128)
+		// Names only: a value the engine should never have sent is not looked for.
+		const variables = Array.isArray(row.variables)
+			? row.variables
+					.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+					.slice(0, 20)
+					.map((entry) => withoutControls(entry).slice(0, 64))
+			: []
 		rows.push({
 			name: row.name,
 			...(row.needsAuthorization === true ? { needsAuthorization: true } : {}),
@@ -639,6 +654,7 @@ function readMcpServers(value: unknown): McpServersView | null {
 			...(detail ? { detail } : {}),
 			...(plugin ? { plugin } : {}),
 			...(fingerprint && row.state === 'waiting' ? { fingerprint } : {}),
+			...(variables.length > 0 ? { variables } : {}),
 		})
 	}
 	const failed =
@@ -892,6 +908,7 @@ export class Operator {
 	private readonly unreadConversations: ConversationUnread
 	/** Which Recents filter the person chose; survives a restart. */
 	private recentsFilter: SidebarFilter = 'all'
+	private recentsView: SidebarView = DEFAULT_SIDEBAR_VIEW
 	/** Sidebar sections the person folded away; survives a restart. */
 	private readonly collapsedSections = new Set<SidebarSectionId>()
 	constructor(
@@ -1010,6 +1027,7 @@ export class Operator {
 					this.lastModels.set(engine, { ...item })
 				for (const palId of this.savedDesktop?.unreadPals ?? []) this.unreadPals.add(palId)
 				this.recentsFilter = sidebarFilterFrom(this.savedDesktop?.sidebarFilter)
+				this.recentsView = sidebarViewFrom(this.savedDesktop?.sidebarView)
 				for (const id of this.savedDesktop?.collapsedSections ?? []) this.collapsedSections.add(id)
 				for (const item of this.savedDesktop?.attachments ?? [])
 					this.attachmentFiles.set(item.view.id, structuredClone(item))
@@ -1187,6 +1205,7 @@ export class Operator {
 			...(this.lastModels.size ? { lastModels: Object.fromEntries(this.lastModels) } : {}),
 			...(this.unreadPals.size ? { unreadPals: [...this.unreadPals] } : {}),
 			sidebarFilter: this.recentsFilter,
+			sidebarView: this.recentsView,
 			...(this.collapsedSections.size
 				? { collapsedSections: collapsedSectionsFrom([...this.collapsedSections]) }
 				: {}),
@@ -1400,6 +1419,17 @@ export class Operator {
 		this.recentsFilter = filter
 		this.persistDesktop(true)
 	}
+	/** How the person chose to group and sort the sidebar. */
+	sidebarView(): SidebarView {
+		return this.recentsView
+	}
+	setSidebarView(value: unknown): SidebarView {
+		const view = sidebarViewFrom(value)
+		if (JSON.stringify(view) === JSON.stringify(this.recentsView)) return this.recentsView
+		this.recentsView = view
+		this.persistDesktop(true)
+		return view
+	}
 	/** The sidebar sections the person folded away. */
 	sidebarCollapsed(): SidebarSectionId[] {
 		return collapsedSectionsFrom([...this.collapsedSections])
@@ -1546,6 +1576,85 @@ export class Operator {
 	projectNameOf(conversationId: string): string | undefined {
 		const projectId = this.conversations.get(conversationId)?.view.projectId
 		return projectId ? this.projects.get(projectId)?.view.name : undefined
+	}
+	/** Which suggestion request is the newest for each conversation; an older answer is dropped. */
+	private readonly promptSuggestionRequests = new Map<string, number>()
+	private dropPromptSuggestion(session: Conversation): void {
+		this.promptSuggestionRequests.set(
+			session.view.id,
+			(this.promptSuggestionRequests.get(session.view.id) ?? 0) + 1,
+		)
+		const { promptSuggestion: _used, ...rest } = session.view
+		session.view = rest
+		const catalogue = this.projects.get(session.view.projectId)?.conversationCatalogue
+		const entry = catalogue?.get(session.view.id)
+		if (entry?.promptSuggestion !== undefined) {
+			const { promptSuggestion: _spent, ...rest } = entry
+			catalogue?.set(session.view.id, rest)
+		}
+	}
+	/**
+	 * After a reply that finished, asks the small model once for a short next message and keeps it
+	 * on the conversation. A side job that never holds the next turn: a person's next message
+	 * drops the request, and a host without the feature, no small model, a failure or nothing
+	 * worth suggesting leaves the conversation as it was.
+	 */
+	private suggestNextPrompt(session: Conversation): void {
+		const { error, stopReason } = session.projection
+		if (error || stopReason === 'error' || stopReason === 'cancelled') return
+		if (session.view.palId || (session.view.harness && session.view.harness !== 'namzu')) return
+		const project = this.projects.get(session.view.projectId)
+		if (!project?.view.trusted || !project.client.supportsPromptSuggestion()) return
+		const reply = lastReplyText(session.projection.messages)
+		const prompt = [...session.projection.messages]
+			.reverse()
+			.find((message) => message.role === 'user' && !message.unsent && message.text.trim())?.text
+		if (!reply || !prompt) return
+		if (session.view.promptSuggestion) this.dropPromptSuggestion(session)
+		const request = (this.promptSuggestionRequests.get(session.view.id) ?? 0) + 1
+		this.promptSuggestionRequests.set(session.view.id, request)
+		const client = project.client
+		const clip = (text: string) => text.slice(0, PROMPT_SUGGESTION_EXCERPT_CHARS)
+		void (async () => {
+			try {
+				const answer = await client.request(
+					PROMPT_SUGGESTION_METHOD,
+					{
+						sessionId: session.runtimeSessionId,
+						turns: [
+							{ role: 'user', text: clip(prompt) },
+							{ role: 'assistant', text: clip(reply) },
+						],
+					},
+					30_000,
+				)
+				const text =
+					typeof answer === 'string'
+						? withoutControls(answer).replace(/\s+/gu, ' ').trim().slice(0, 200)
+						: ''
+				if (
+					!text ||
+					this.closing ||
+					this.promptSuggestionRequests.get(session.view.id) !== request ||
+					this.conversations.get(session.view.id) !== session ||
+					session.running ||
+					session.queue.length > 0
+				)
+					return
+				session.view.promptSuggestion = text
+				const catalogued = this.projects.get(session.view.projectId)?.conversationCatalogue
+				const entry = catalogued?.get(session.view.id)
+				if (entry) catalogued?.set(session.view.id, { ...entry, promptSuggestion: text })
+				this.persistDesktop(true)
+				this.emit({
+					kind: 'conversation-updated',
+					sessionId: session.view.id,
+					view: this.displayConversation(session.view),
+				})
+			} catch {
+				// Nothing is shown when the small model cannot answer.
+			}
+		})()
 	}
 	private noticeTurnEnded(session: Conversation): void {
 		const { error, stopReason } = session.projection
@@ -3241,6 +3350,7 @@ export class Operator {
 				if (wasRunning && !session.projection.running) {
 					this.noticeTurnEnded(session)
 					this.endMadeScan(session)
+					this.suggestNextPrompt(session)
 				}
 				if (
 					wasRunning &&
@@ -5214,6 +5324,37 @@ export class Operator {
 		project.conversationCatalogue?.set(view.id, { ...view })
 		this.persistDesktop()
 		return { ...view, ...(boundary ? { composerText: boundary.composerText } : {}) }
+	}
+	/**
+	 * The conversations Export your data reads: every one this app has loaded for the sidebar, with the
+	 * time it last changed. Pals' conversations are not the person's own chats and are left out here.
+	 */
+	exportConversations(): ExportConversation[] {
+		const out: ExportConversation[] = []
+		for (const session of this.conversations.values()) {
+			if (session.view.palId) continue
+			const updatedAt = Date.parse(session.view.updatedAt)
+			out.push({
+				id: session.view.id,
+				runtimeSessionId: session.runtimeSessionId,
+				projectId: session.view.projectId,
+				title: session.view.title,
+				updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+				pinned: session.view.pinned === true,
+				otherEngine: Boolean(session.view.harness && session.view.harness !== 'namzu'),
+			})
+		}
+		return out
+	}
+	/** The projects Export your data lists (paths only): the person's own, not chats or Pals. */
+	exportProjects(): ExportProject[] {
+		return [...this.projects.values()]
+			.filter((project) => !project.view.palId && !project.view.isChat)
+			.map((project) => ({
+				id: project.view.id,
+				name: project.view.name,
+				path: project.view.path,
+			}))
 	}
 	async conversationMarkdown(sessionId: string): Promise<{ markdown: string; truncated: boolean }> {
 		const session = this.namzuConversation(sessionId, 'be exported')
@@ -9429,9 +9570,11 @@ export class Operator {
 				id: session.runtimeSessionId,
 			}
 			session.hasPrompted = true
-			if (session.view.closedWhileRunning) {
-				// A new question settles the old one: the earlier reply is no longer the latest word.
+			if (session.view.closedWhileRunning || session.view.promptSuggestion) {
+				// A new question settles the old one: the earlier reply is no longer the latest word,
+				// and the next message it suggested is spent.
 				delete session.view.closedWhileRunning
+				this.dropPromptSuggestion(session)
 				this.emit({
 					kind: 'conversation-updated',
 					sessionId: session.view.id,

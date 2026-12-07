@@ -216,3 +216,64 @@ describe('the add-files chord', () => {
 		expect(decideComposerKey(input({ key: 'u', canAttach: true })).action).toBe('none')
 	})
 })
+
+describe('a suggested next message', () => {
+	const idle = { running: false, rtl: false }
+	it('is taken by the forward arrow from an empty box', () => {
+		expect(decideComposerKey(input({ key: 'ArrowRight', suggestion: idle })).action).toBe(
+			'accept-suggestion',
+		)
+	})
+
+	it('is taken by the back arrow in right-to-left text, and not by the forward one', () => {
+		const rtl = { running: false, rtl: true }
+		expect(decideComposerKey(input({ key: 'ArrowLeft', suggestion: rtl })).action).toBe(
+			'accept-suggestion',
+		)
+		expect(decideComposerKey(input({ key: 'ArrowRight', suggestion: rtl })).action).toBe('none')
+		expect(decideComposerKey(input({ key: 'ArrowLeft', suggestion: idle })).action).toBe('none')
+	})
+
+	it('is taken by Tab only while no reply is running', () => {
+		expect(decideComposerKey(input({ key: 'Tab', suggestion: idle })).action).toBe(
+			'accept-suggestion',
+		)
+		// During a reply Tab still holds the message.
+		expect(
+			decideComposerKey(
+				input({ key: 'Tab', canHold: true, suggestion: { running: true, rtl: false } }),
+			).action,
+		).toBe('queue')
+		expect(
+			decideComposerKey(input({ key: 'Tab', suggestion: { running: true, rtl: false } })).action,
+		).toBe('none')
+	})
+
+	it('is not taken with a modifier, with text in the box, or when none is showing', () => {
+		for (const modifier of [
+			{ shiftKey: true },
+			{ metaKey: true },
+			{ ctrlKey: true },
+			{ altKey: true },
+		]) {
+			expect(
+				decideComposerKey(input({ key: 'ArrowRight', suggestion: idle, ...modifier })).action,
+			).toBe('none')
+			expect(
+				decideComposerKey(input({ key: 'Tab', suggestion: idle, ...modifier })).action,
+			).not.toBe('accept-suggestion')
+		}
+		expect(
+			decideComposerKey(input({ key: 'ArrowRight', suggestion: idle, value: 'a', hasDraft: true }))
+				.action,
+		).toBe('none')
+		expect(decideComposerKey(input({ key: 'ArrowRight' })).action).toBe('none')
+		expect(decideComposerKey(input({ key: 'Tab' })).action).toBe('none')
+	})
+
+	it('leaves an input method that is composing alone', () => {
+		expect(
+			decideComposerKey(input({ key: 'ArrowRight', suggestion: idle, composing: true })).action,
+		).toBe('none')
+	})
+})

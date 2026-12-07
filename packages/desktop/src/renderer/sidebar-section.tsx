@@ -3,8 +3,10 @@ import type { DesktopApi } from '../shared/protocol.js'
 import {
 	type SidebarFilter,
 	type SidebarSectionId,
+	type SidebarView,
 	collapsedSectionsFrom,
 	sidebarFilterFrom,
+	sidebarViewFrom,
 } from '../shared/sidebar-sections.js'
 import { ChevronDownIcon } from './icons.js'
 import { rememberSidebar, sidebarSeed } from './startup-restore.js'
@@ -99,7 +101,10 @@ export function SidebarSection({
  * and a failed save keeps the choice for this window.
  */
 export function useSidebarSections(
-	api: Pick<DesktopApi, 'sidebarCollapsed' | 'setSidebarSectionCollapsed' | 'setSidebarFilter'>,
+	api: Pick<
+		DesktopApi,
+		'sidebarCollapsed' | 'setSidebarSectionCollapsed' | 'setSidebarFilter' | 'setSidebarView'
+	>,
 ) {
 	const [collapsed, setCollapsed] = useState<ReadonlySet<SidebarSectionId>>(
 		() => new Set(collapsedSectionsFrom(sidebarSeed()?.collapsedSections)),
@@ -142,5 +147,11 @@ export function useSidebarSections(
 		rememberSidebar({ sidebarFilter: next })
 		void api.setSidebarFilter?.(next).catch(() => {})
 	}
-	return { collapsed, setSectionCollapsed, filter, setRecentsFilter }
+	const [view, setView] = useState(() => sidebarViewFrom(sidebarSeed()?.sidebarView))
+	const setRecentsView = (next: SidebarView) => {
+		setView(next)
+		rememberSidebar({ sidebarView: next })
+		void api.setSidebarView?.(next).catch(() => {})
+	}
+	return { collapsed, setSectionCollapsed, filter, setRecentsFilter, view, setRecentsView }
 }

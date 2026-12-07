@@ -19,6 +19,8 @@ export type ComposerKey =
 	| { action: 'menu'; step: 'up' | 'down' | 'page-up' | 'page-down' | 'pick' | 'close' }
 	/** The add-files chord. */
 	| { action: 'attach' }
+	/** The dimmed suggested next message is taken into the box. */
+	| { action: 'accept-suggestion' }
 
 export interface ComposerKeyInput extends CommandKey {
 	overrides?: CommandShortcuts
@@ -47,6 +49,12 @@ export interface ComposerKeyInput extends CommandKey {
 	/** Files can be added from here, so Ctrl+U (Cmd+U on a Mac) opens the picker. */
 	canAttach?: boolean
 	mac?: boolean
+	/**
+	 * A suggested next message is showing in the empty box. The forward arrow takes it (the back
+	 * arrow in right-to-left text); Tab takes it only while no reply is running, because during one
+	 * Tab holds the message instead.
+	 */
+	suggestion?: { running: boolean; rtl: boolean }
 }
 
 /**
@@ -77,6 +85,17 @@ export function decideComposerKey(input: ComposerKeyInput): ComposerKey {
 		const step = menuKeyStep(input.key, input, input.mac, input.overrides)
 		if (step) return { action: 'menu', step }
 	}
+	if (
+		input.suggestion &&
+		input.value === '' &&
+		!input.shiftKey &&
+		!input.altKey &&
+		!input.ctrlKey &&
+		!input.metaKey &&
+		(input.key === (input.suggestion.rtl ? 'ArrowLeft' : 'ArrowRight') ||
+			(input.key === 'Tab' && !input.suggestion.running))
+	)
+		return { action: 'accept-suggestion' }
 	const pressed = (id: CommandId) => commandPressed(id, input, Boolean(input.mac), input.overrides)
 	if (input.canAttach && pressed('attach-files')) return { action: 'attach' }
 	if (pressed('composer-older')) {

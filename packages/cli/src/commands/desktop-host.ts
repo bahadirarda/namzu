@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -19,7 +20,7 @@ import {
 	toolImageAt,
 } from '@namzu/sdk'
 import { checkSetting, readSettings, writeSetting } from '../config/desktop-settings.js'
-import { loadConfig } from '../config/load.js'
+import { MANAGED_CONFIG_PATH, loadConfig } from '../config/load.js'
 import type { SkillsConfig } from '../config/schema.js'
 import { planSettingChange } from '../config/setting-cli.js'
 import { userConfigPath } from '../config/user-config.js'
@@ -190,6 +191,24 @@ function pageOffset(params: Record<string, unknown>): number {
 	if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
 		throw new Error('Invalid conversation page offset.')
 	return offset
+}
+
+/** The method the app asks for a suggested next message with; see `promptSuggestionsOn`. */
+export const PROMPT_SUGGESTION_METHOD = 'namzu/prompt-suggestion/ask'
+
+/**
+ * Suggestions are on unless the person turned them off or an administrator did: the machine-wide
+ * file's `promptSuggestionEnabled: false` is a hard off no setting overrides.
+ */
+function promptSuggestionsOn(cwd: string): boolean {
+	if (loadConfig({ cwd }).promptSuggestions === false) return false
+	try {
+		const managed = JSON.parse(readFileSync(MANAGED_CONFIG_PATH, 'utf8')) as Record<string, unknown>
+		return managed.promptSuggestionEnabled !== false
+	} catch {
+		// No machine-wide file (the usual case) or one that cannot be read adds no restriction.
+		return true
+	}
 }
 
 function session(params: Record<string, unknown>): string {
@@ -2251,6 +2270,30 @@ export function createDesktopHostExtensions(
 						const key = JSON.stringify([session(params), text(params, 'requestId', 64)])
 						sideChats.get(key)?.abort()
 						return null
+					},
+				}
+			: {}),
+		/**
+		 * A suggested next message after a reply: one small-model request over the last exchange,
+		 * made only while the setting is on (the default) and no administrator switched it off.
+		 * Nothing to suggest, no small model or a failed request answers null.
+		 */
+		...(runtime.suggestPrompt
+			? {
+					[PROMPT_SUGGESTION_METHOD]: async (params: Record<string, unknown>) => {
+						if (
+							!params ||
+							typeof params !== 'object' ||
+							Array.isArray(params) ||
+							Object.keys(params).some((key) => key !== 'sessionId' && key !== 'turns')
+						)
+							throw new Error('Invalid prompt suggestion request.')
+						const id = session(params)
+						const turns = sideChatTurns(params.turns)
+						if (turns.length > 2) throw new Error('Invalid prompt suggestion messages.')
+						await withReadScope((state) => liveOwner(params, state))
+						if (pal() || !isTrusted(cwd) || !promptSuggestionsOn(cwd)) return null
+						return (await runtime.suggestPrompt?.(id, turns, AbortSignal.timeout(25_000))) ?? null
 					},
 				}
 			: {}),

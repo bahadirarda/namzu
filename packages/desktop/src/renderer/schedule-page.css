@@ -836,3 +836,57 @@
 	outline: 2px solid transparent;
 	box-shadow: var(--focus-ring);
 }
+
+/* The project choice beside search: the name of the project whose tasks the list shows. */
+.schedule-project-filter {
+	display: inline-flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	max-width: 200px;
+	height: 28px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--muted-foreground);
+	font: inherit;
+	font-size: var(--text-interface);
+	cursor: pointer;
+	transition: background-color 150ms var(--motion-ease), color 150ms var(--motion-ease);
+}
+.schedule-project-filter svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+.schedule-project-filter-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.schedule-project-filter:hover,
+.schedule-project-filter[data-popup-open],
+.schedule-project-filter[data-active] {
+	background: var(--sidebar-row-hover);
+	color: var(--foreground);
+}
+.schedule-project-filter:focus-visible {
+	outline: 2px solid transparent;
+	outline-offset: 2px;
+	box-shadow: var(--focus-ring);
+}
+/* The folder of a task made from a project: shown, not chosen. */
+.schedule-locked-folder {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.schedule-locked-folder small {
+	color: var(--muted-foreground);
+}

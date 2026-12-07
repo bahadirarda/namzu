@@ -1,5 +1,14 @@
 # @namzu/desktop
 
+## 0.8.71
+
+### Patch Changes
+
+- 5a00f74: Tool servers now have View logs and Edit config in Settings, and Settings > Desktop app has an Export row that saves your chats and plans as a zip file after you choose where.
+- 138dfde: Project settings has a Schedules section with the scheduled tasks that work in the project's folder, and a New scheduled task that starts in that folder. The Scheduled page has a project choice (All projects, each project, No project).
+- 9515fef: After Namzu replies, the empty message box shows a short suggested next message in dimmed text. Press the right arrow (the left arrow in right-to-left text) to use it, or Tab when no reply is running; typing, Escape or sending drops it. It is on by default and can be turned off in Settings under Your Namzu, Prompt suggestions. It adds one small request to your usage per reply and sends only your last message and the reply.
+- 697606c: The Recents heading has a Group and sort menu: group by date, folder or not at all, sort by last updated, date created or name, ascending or descending, show or hide empty folders, and reset to defaults. The defaults are today's look and the choice is kept across restarts.
+
 ## 0.8.70
 
 ### Patch Changes

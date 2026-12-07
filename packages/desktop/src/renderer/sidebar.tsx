@@ -2,7 +2,12 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState 
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
-import type { SidebarFilter, SidebarSectionId } from '../shared/sidebar-sections.js'
+import {
+	DEFAULT_SIDEBAR_VIEW,
+	type SidebarFilter,
+	type SidebarSectionId,
+	type SidebarView,
+} from '../shared/sidebar-sections.js'
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
 import {
 	ADD_PROJECT_LABEL,
@@ -13,7 +18,11 @@ import {
 import { ArchivedThreadRow } from './archived-thread-row.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import type { ConversationBatchAction } from './conversation-actions.js'
-import { compareConversationOrder } from './conversation-order.js'
+import {
+	compareConversationBy,
+	compareConversationOrder,
+	compareNames,
+} from './conversation-order.js'
 import {
 	ArchiveIcon,
 	FolderIcon,
@@ -56,6 +65,7 @@ import {
 	nextSidebarFilter,
 	selectSidebarRow,
 } from './sidebar-filter.js'
+import { SidebarGroupSortMenu } from './sidebar-group-sort.js'
 import { createSidebarListMotion } from './sidebar-motion.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
 import { conversationsAttention, hasVisibleBackgroundWork } from './sidebar-section-attention.js'
@@ -143,6 +153,8 @@ export function Sidebar({
 	archive,
 	filter = 'all',
 	onFilterChange,
+	view = DEFAULT_SIDEBAR_VIEW,
+	onViewChange,
 	onBatch,
 	pals,
 	terminals = [],
@@ -210,6 +222,9 @@ export function Sidebar({
 	archive?: SidebarArchive
 	filter?: SidebarFilter
 	onFilterChange?: (filter: SidebarFilter) => void
+	/** How Recents and Projects are grouped and ordered; absent keeps the defaults and hides the menu. */
+	view?: SidebarView
+	onViewChange?: (view: SidebarView) => void
 	onBatch?: (action: ConversationBatchAction, rows: ConversationView[]) => Promise<void>
 	pals?: ReactNode
 	/** Open terminal tabs; each is listed under its project with a terminal mark. */
@@ -256,13 +271,31 @@ export function Sidebar({
 			: undefined,
 	})
 	const marksOn = useStatusMarks()
-	const groups = pinnedFirst(
-		projects.filter((project) => !project.isChat),
-		pinnedFolders ?? NO_PINS,
-	).map((project) => ({
-		project,
-		rows: conversations.filter((item) => item.projectId === project.id),
-	}))
+	const order = compareConversationBy(view)
+	const projectsByView =
+		view.sortBy === 'name'
+			? [...projects.filter((project) => !project.isChat)].sort(
+					(left, right) =>
+						compareNames(left.name, right.name) * (view.ascending ? 1 : -1) ||
+						(left.id < right.id ? -1 : 1),
+				)
+			: projects.filter((project) => !project.isChat)
+	const groups = pinnedFirst(projectsByView, pinnedFolders ?? NO_PINS)
+		.map((project) => ({
+			project,
+			rows: sortedForView(
+				conversations.filter((item) => item.projectId === project.id),
+				view,
+				order,
+			),
+		}))
+		.filter(
+			({ project, rows }) =>
+				view.showEmptyFolders ||
+				rows.length > 0 ||
+				project.missing ||
+				project.id === (projectId ?? ''),
+		)
 	const projectById = new Map(projects.map((project) => [project.id, project]))
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
@@ -292,6 +325,8 @@ export function Sidebar({
 		filter === 'all'
 			? recentCandidates.filter((item) => !listedUnderProject.has(item.id))
 			: filterSidebarRows(candidates, filter, threads, unread)
+	// Which ten rows Recents holds follows recency; the sort the person chose orders those rows.
+	const recentRows = filter === 'all' ? [...recent].sort(order) : recent
 	const archiveView = archive?.view ?? 'recents'
 	const previousView = useRef(archiveView)
 	const swapped = useRef(false)
@@ -724,6 +759,13 @@ export function Sidebar({
 										{filterLabels[filter]}
 									</Button>
 								)}
+								{archiveView === 'recents' && onViewChange && (
+									<SidebarGroupSortMenu
+										view={view}
+										filtered={filter !== 'all'}
+										onChange={onViewChange}
+									/>
+								)}
 								{archive && (
 									<Tooltip>
 										<TooltipTrigger
@@ -774,9 +816,10 @@ export function Sidebar({
 									<>
 										{recent.length > 0 && (
 											<RecentList
-												rows={recent}
+												rows={recentRows}
 												checkbox={checkbox}
 												groupByDay={filter === 'all'}
+												view={view}
 												projects={projectById}
 												threads={threads}
 												backgroundWork={backgroundWork}
@@ -1176,6 +1219,15 @@ function ThreadList({
 	)
 }
 
+/** The default order is whatever the host delivered; any other choice is applied here. */
+function sortedForView(
+	rows: ConversationView[],
+	view: SidebarView,
+	order: (left: ConversationView, right: ConversationView) => number,
+) {
+	return view.sortBy === 'updated' && !view.ascending ? rows : rows.sort(order)
+}
+
 function RecentList({
 	groupByDay,
 	rows,
@@ -1189,7 +1241,9 @@ function RecentList({
 	rowActions,
 	checkbox,
 	quietMotion,
+	view,
 }: {
+	view: SidebarView
 	rows: ConversationView[]
 	projects: ReadonlyMap<string, ProjectView>
 	threads: Record<string, ThreadState>
@@ -1205,9 +1259,11 @@ function RecentList({
 }) {
 	const list = useThreadListMotion(quietMotion)
 	useLocalDay()
-	const sections = groupByDay
-		? recentSections(rows, Date.now())
-		: [{ key: 'filtered', label: '', rows }]
+	const sections =
+		groupByDay && view.groupBy !== 'none'
+			? recentSections(rows, Date.now(), view, projects)
+			: [{ key: 'filtered', label: '', rows }]
+	const headed = groupByDay && view.groupBy !== 'none'
 	return (
 		<ul
 			ref={list}
@@ -1216,7 +1272,7 @@ function RecentList({
 		>
 			{sections.map((section) => (
 				<Fragment key={section.key}>
-					{groupByDay && (
+					{headed && (
 						<li
 							className="sidebar-day-heading list-none"
 							data-sidebar-key={`day:${section.key}`}

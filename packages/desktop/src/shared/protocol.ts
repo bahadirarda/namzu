@@ -137,7 +137,7 @@ import type {
 	SettingsChangeResult,
 	SettingsSection,
 } from './settings-protocol.js'
-import type { SidebarFilter, SidebarSectionId } from './sidebar-sections.js'
+import type { SidebarFilter, SidebarSectionId, SidebarView } from './sidebar-sections.js'
 import type { SidebarSnapshot } from './sidebar-snapshot.js'
 import type { SignInStart, SignInStatus } from './sign-in-protocol.js'
 import type { TerminalTabView } from './terminal-tabs.js'
@@ -456,6 +456,11 @@ export interface ConversationView {
 	 * reads this instead of a thread it does not have.
 	 */
 	replied?: true
+	/**
+	 * A short next message the small model proposed after the last reply, until the person's next
+	 * message. Kept with the conversation so it is still there when it is opened again.
+	 */
+	promptSuggestion?: string
 }
 /** Repository facts for a trusted project; `branch` is null on a detached head. */
 /** The pull request of a project's branch, when the machine can say; otherwise there is nothing to show. */
@@ -487,6 +492,8 @@ export interface McpServerView {
 	fingerprint?: string
 	/** Only on a plugin's `waiting` server: the environment variables its headers will send. */
 	sends?: string[]
+	/** The names of the variables or headers it is given; never their values. */
+	variables?: string[]
 }
 export interface McpServersView {
 	actionsSupported?: boolean
@@ -1341,6 +1348,7 @@ export interface DesktopBoot {
 	/** The sections the person folded, so the first frame already shows them folded. */
 	collapsedSections?: SidebarSectionId[]
 	sidebarFilter?: SidebarFilter
+	sidebarView?: SidebarView
 	/**
 	 * One plain sentence about files this start set aside because they were damaged. It is handed
 	 * to every window, including one reloaded after a crash, until a window acknowledges it.
@@ -1758,6 +1766,8 @@ export interface DesktopApi {
 	pals(): Promise<PalView[]>
 	/** The Recents filter the person chose; kept by main across restarts. */
 	setSidebarFilter?(filter: SidebarFilter): Promise<void>
+	/** How the sidebar is grouped and sorted; kept by main across restarts. */
+	setSidebarView?(view: SidebarView): Promise<SidebarView>
 	/** Sidebar sections the person folded away; kept by main across restarts. */
 	sidebarCollapsed?(): Promise<SidebarSectionId[]>
 	setSidebarSectionCollapsed?(id: SidebarSectionId, collapsed: boolean): Promise<SidebarSectionId[]>
@@ -2201,6 +2211,28 @@ export interface DesktopApi {
 	/** The shells a plain terminal tab can open on this machine, for the setting. */
 	/** What the system says about the rows it applies (start at sign-in, tray, metered connection). */
 	osState?(): Promise<import('./os-state.js').OsState>
+	/** Export your data: what a date range would hold. Reads names and sizes only. */
+	exportPreview?(
+		range: import('./export-protocol.js').ExportRange,
+	): Promise<import('./export-protocol.js').ExportPreview>
+	/**
+	 * Asks where to save in a native dialog, then writes the zip. Nothing is written before a place
+	 * is chosen; a cancel leaves nothing behind. Progress arrives through `onExportProgress`.
+	 */
+	exportRun?(
+		range: import('./export-protocol.js').ExportRange,
+	): Promise<import('./export-protocol.js').ExportOutcome>
+	/** Stops the export under way; it answers `cancelled` and leaves no file. */
+	exportCancel?(): Promise<void>
+	/** Shows a file this app just wrote in the file manager. Any other path is refused. */
+	exportShow?(path: string): Promise<void>
+	onExportProgress?(
+		listener: (progress: import('./export-protocol.js').ExportProgress) => void,
+	): () => void
+	/** Opens one tool server's log in the system's default app. The window names the server, never a path. */
+	revealToolServerLog?(name: string): Promise<void>
+	/** Shows the settings file that holds the tool servers in the file manager, creating it first when it is missing. */
+	revealToolServerConfig?(): Promise<void>
 	/** How much space Namzu uses on this computer, by part. */
 	storageUsage?(): Promise<import('./storage-protocol.js').StorageReport>
 	/** Empties one part that is safe to clear (logs, caches) and answers the new sizes. */

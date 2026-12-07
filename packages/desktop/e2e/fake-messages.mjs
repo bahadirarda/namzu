@@ -91,6 +91,7 @@ function sideKind(request) {
 	if (text.includes("Resolve a conversation-history search query")) return "history";
 	if (text.includes("You name a conversation so a person can pick it out")) return "title";
 	if (text.includes("You write a Git commit message")) return "commit";
+	if (text.includes("Predict the one short message the person would most likely type next")) return "suggestion";
 	return undefined;
 }
 

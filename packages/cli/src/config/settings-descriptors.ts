@@ -1471,7 +1471,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'promptSuggestions',
 		'agent',
 		'Prompt suggestions',
-		'Suggest a next message after Namzu replies, in the terminal app; Tab uses it. Adds one small request to your usage per reply.',
+		'Suggest a next prompt after Namzu replies. Adds a little to your usage.',
 		on,
 		{
 			group: 'while-working',
