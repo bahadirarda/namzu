@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import type { ToolContext, ToolResult } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
+import { lastShellDirectory } from '../carried-directory.js'
+import { wrongTreeNote } from '../checkout.js'
 import { defineTool } from '../defineTool.js'
 import { resolveAllowedFile, resolveWithinAnyReal, toolRoots } from '../paths.js'
 import { refuseSandboxHomePath } from '../posix-path.js'
@@ -806,9 +808,10 @@ export const EditTool = defineTool({
 			// before it.
 			recordEditedContent(context, hostPath, result.content)
 			const changed = editFacts(hostPath, result.replacements, content, result.content)
+			const treeNote = await wrongTreeNote('edit', hostPath, lastShellDirectory(context.sessionId))
 			return {
 				success: true as const,
-				output: `Edited ${hostPath}: ${result.replacements} replacement(s) (+${changed.diff.added} -${changed.diff.removed})${admitted.unreadNote ? ` ${admitted.unreadNote}` : ''}. ${CURRENT_ON_DISK}${adjustedNote(result.notes)}`,
+				output: `Edited ${hostPath}: ${result.replacements} replacement(s) (+${changed.diff.added} -${changed.diff.removed})${admitted.unreadNote ? ` ${admitted.unreadNote}` : ''}. ${CURRENT_ON_DISK}${adjustedNote(result.notes)}${treeNote === undefined ? '' : `\n${treeNote}`}`,
 				data: { path: hostPath, replacements: result.replacements },
 				facts: changed.facts,
 			}

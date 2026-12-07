@@ -1,5 +1,21 @@
 # @namzu/cli
 
+## 68.2.1
+
+### Patch Changes
+
+- 533e151: The environment text for a linked git worktree now tells the model to run every command and edit from that directory, not the main checkout, and warns that the stash is shared across worktrees. The note about added directories says relative paths resolve against the shell's current directory.
+- Updated dependencies [533e151]
+  - @namzu/sdk@81.0.0
+  - @namzu/browser@3.5.0
+  - @namzu/computer-use@4.13.0
+  - @namzu/anthropic@7.3.2
+  - @namzu/http@6.2.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@56.0.0
+
 ## 68.2.0
 
 ### Minor Changes

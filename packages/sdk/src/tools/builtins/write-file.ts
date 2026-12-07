@@ -3,6 +3,8 @@ import { dirname } from 'node:path'
 import { z } from 'zod'
 import type { ToolContext, ToolResult } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
+import { lastShellDirectory } from '../carried-directory.js'
+import { wrongTreeNote } from '../checkout.js'
 import { defineTool } from '../defineTool.js'
 import { resolveAllowedFile, resolveWithinAnyReal, toolRoots } from '../paths.js'
 import { refuseSandboxHomePath } from '../posix-path.js'
@@ -214,7 +216,9 @@ export const WriteFileTool = defineTool({
 			await atomicWriteFile(hostPath, content)
 			context.fileReadTracker?.recordRead(hostPath, content, context.toolUseId)
 
-			return fileWriteResult(hostPath, current, content)
+			const written = fileWriteResult(hostPath, current, content)
+			const note = await wrongTreeNote('write', hostPath, lastShellDirectory(context.sessionId))
+			return note === undefined ? written : { ...written, output: `${written.output}\n${note}` }
 		})
 	},
 })

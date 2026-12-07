@@ -702,8 +702,9 @@ export interface ToolContext {
 	/**
 	 * Directories besides the working directory the file tools may reach,
 	 * absolute. A host adds one for a session (`/add-dir`); a sandboxed turn
-	 * binds each. Relative paths still resolve against the working
-	 * directory; an absolute path inside any of these is accepted.
+	 * binds each. Relative paths resolve against the shell's current
+	 * directory (the working directory until a `cd` moves it); an absolute path
+	 * inside the working directory or any of these is accepted.
 	 */
 	additionalDirectories?: readonly string[]
 	/** Host-owned absolute file paths available to read, write and edit, including in a sandbox. */
