@@ -1,5 +1,5 @@
 import { PERMISSION_FEEDBACK_MAX } from '../shared/permission-protocol.js'
-import type { PermissionPreview, PermissionView } from '../shared/protocol.js'
+import type { PermissionPreview, PermissionView, WorkflowReviewView } from '../shared/protocol.js'
 import { fullPath } from './activity-actions.js'
 import { changeTotals } from './changes-totals.js'
 import { displayPath, projectRelative } from './path-display.js'
@@ -43,6 +43,8 @@ export interface ApprovalCardModel {
 	appAccess?: { apps: string[]; browser?: true }
 	/** A change to one of the person's settings: its name and the old and new value in Settings' words. */
 	settingChange?: { setting: string; from: string; to: string }
+	/** The start of a workflow: what it is, its steps and limits, and the script behind a disclosure. */
+	workflow?: WorkflowReviewView
 	/** Titles of the other calls of the same batch, which one answer covers. */
 	others: string[]
 }
@@ -336,6 +338,19 @@ export function buildApprovalCard(
 		}
 	}
 
+	if (name === 'workflow' && first.workflow) {
+		const review = first.workflow
+		return {
+			kind: 'other',
+			title: review.resume ? 'Continue this workflow?' : 'Start a workflow?',
+			workflow: review,
+			previewMissing: false,
+			entries: [],
+			destructive: false,
+			others,
+		}
+	}
+
 	if (first.settingChange) {
 		const change = first.settingChange
 		return {
@@ -542,6 +557,8 @@ export const CONVERSATION_ALLOWANCE_SCOPE =
  * not take.
  */
 export function offersConversationAllowance(permission: PermissionView): boolean {
+	// A workflow is a lot of work on one decision: every start is asked about, never a standing yes.
+	if (permission.calls.some((call) => call.name === 'workflow')) return false
 	return permission.calls.length > 0 && !permission.calls.some(withholdsStandingYes)
 }
 
@@ -623,6 +640,8 @@ export function rejectsFirst(model: ApprovalCardModel, permission: PermissionVie
 	if (model.kind === 'delete') return true
 	// The person is using the keyboard when this card appears, so a stray Enter must not allow it.
 	if (model.screenMoment || model.appAccess) return true
+	// Enter must not start a run of many agents by a stray press.
+	if (model.workflow) return true
 	return permission.calls.some((call) => {
 		if (DELETE_TOOLS.has(call.name.toLowerCase())) return true
 		const command = record(call.input) ? call.input.command : undefined
