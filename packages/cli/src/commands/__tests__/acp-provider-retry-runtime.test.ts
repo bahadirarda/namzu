@@ -433,7 +433,12 @@ describe('CLI explicit provider retry composition', () => {
 				})
 				expect(f.resume.mock.calls[0]?.[0]).not.toHaveProperty('pendingDecision')
 				expect(f.ask).toHaveBeenCalledOnce()
-				expect(f.review()).toEqual({ kind: 'reject', feedback: 'Keep the human choice' })
+				expect(f.review()).toEqual({
+					kind: 'reject',
+					feedback: 'Keep the human choice',
+					// The person who answered the card is the one the journal names.
+					answeredBy: expect.objectContaining({ kind: 'user' }),
+				})
 				expect(f.onEvent).toHaveBeenCalledWith(
 					expect.objectContaining({ type: 'text_delta', turnId: f.turnId }),
 				)

@@ -603,3 +603,59 @@ describe('attack round 1: a cmd line that cuts or rewrites a variable to spell t
 		expect(findSendInLine('echo %PATH% & dir C:\\', 'cmd')).toBeNull()
 	})
 })
+
+describe('moving files and then looking at what is left', () => {
+	const LEFT_ALONE: readonly string[] = [
+		'mv a.txt klasor/ && find . -type f | sort',
+		'mv -n notlar.tmp tmp/ && find . -type f | sort',
+		'mkdir -p txt && mv -n -- *.txt txt/ && find . -maxdepth 2 -type f | sort | uniq',
+		'cp a.txt backup/ && find backup -name "*.txt" | sort | wc -l',
+		'ln -s a.txt b.txt && find . -type l | sort',
+		'install -m 644 a.txt dest/ && find dest -type f | sort && du -sh dest && file dest/a.txt',
+		'mv a.txt klasor/ && ls klasor | sort',
+	]
+	it.each(LEFT_ALONE)('leaves %s alone', (line) => {
+		expect(findSendInLine(line, 'bash'), line).toBeNull()
+		expect(findSendInLine(line, 'sh'), line).toBeNull()
+	})
+
+	const STILL_REFUSED: readonly string[] = [
+		"printf 'nam%s send a b' zu > r.sh && find . -name r.sh -exec sh {} \\; | sort",
+		"echo 'amzu send a b' | sed 's/^/n/' > r.sh && find . -type f | sort && sh r.sh",
+		"printf 'nam\\x7au send a b' > r.sh; find . -execdir sh r.sh \\; | sort",
+		"printf 'nam\\x7au send a b' > r.sh; find . -name r.sh -fprint out.sh | sort; sh out.sh",
+	]
+	it.each(STILL_REFUSED)('still refuses %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+
+	it('lets the issue line through the gate every session builds', () => {
+		const gate = new AuthorizationGate(cliGate([]), NOOP_LOGGER)
+		for (const command of [
+			'mv a.txt klasor/ && find . -type f | sort',
+			'mv -n notlar.tmp tmp/ && find . -type f | sort',
+		]) {
+			const result = gate.evaluate({
+				toolName: 'bash',
+				toolInput: { command },
+				toolDef: undefined,
+				commandDialect: 'sh',
+			})
+			expect(result.decision, command).not.toBe('deny')
+		}
+	})
+
+	it('names what matched and does not claim rewording is useless', () => {
+		const gate = new AuthorizationGate(cliGate([]), NOOP_LOGGER)
+		const result = gate.evaluate({
+			toolName: 'bash',
+			toolInput: { command: 'echo bmFt | base64 -d > r.sh; sh r.sh' },
+			toolDef: undefined,
+			commandDialect: 'sh',
+		})
+		expect(result.decision).toBe('deny')
+		expect(result.reason).toContain('what matched:')
+		expect(result.reason).not.toContain('rewording')
+		expect(result.reason).toContain('except bypass')
+	})
+})

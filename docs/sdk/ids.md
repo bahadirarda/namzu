@@ -130,3 +130,5 @@ responsible for loading authoritative metadata and enforcing its lifecycle.
 The CLI mints one tenant per installation in `~/.namzu/identity.json` and one
 CLI Topic per Project. Opening a conversation or spawning a child does not
 mint another Project. See [Project and session state](../cli/project-state.md).
+
+The CLI also mints one random user id per installation in `~/.namzu/user.json` (`{"userId", "displayName"?}`; the name is optional and read only from that file). A decision a person takes from an approval card is journaled with that id as its `user` actor. The id is derived from nothing about the account, so it means "the person who uses this installation" and nothing more. `generateUserId()` mints one.

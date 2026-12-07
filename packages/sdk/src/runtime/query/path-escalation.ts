@@ -19,7 +19,7 @@
  */
 
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
 
 import { isProtectedPath } from '../../authorization/protected-paths.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
@@ -259,11 +259,17 @@ function settle(
 }
 
 /** The part of a glob path before the first segment that holds a glob character. */
-function beforeGlob(path: string): string {
+export function beforeGlob(path: string): string {
 	const at = path.search(/[*?[]/)
 	if (at < 0) return path
-	const cut = path.lastIndexOf('/', at)
-	return cut <= 0 ? '/' : path.slice(0, cut)
+	// Either separator ends a segment: a Windows path spells it with a backslash.
+	const cut = Math.max(path.lastIndexOf('/', at), path.lastIndexOf('\\', at))
+	// A drive letter's own root keeps its separator: `C:` alone is a drive-relative path.
+	const drive = /^[A-Za-z]:[\\/]/.exec(path)
+	if (drive !== null && cut < drive[0].length) return drive[0]
+	if (cut > 0) return path.slice(0, cut)
+	// No separator before the glob: the path's own root (`/`, or `C:\`), never a guess.
+	return parse(path).root || sep
 }
 
 /** A write the file tool's own declared path argument names. */

@@ -67,11 +67,11 @@ import {
 
 /** Why the rule refused, in one plain sentence a model can act on. */
 export const SEND_FLOOR_REASON =
-	'a command line a session runs may not run `namzu send` or `namzu schedule say`: a message to another session or to a scheduled job must come from a person at their own terminal, not from a tool or an agent. It holds in every permission mode, so rewording the command will not help'
+	'a command line a session runs may not run `namzu send` or `namzu schedule say`: a message to another session or to a scheduled job must come from a person at their own terminal, not from a tool or an agent. It applies in every permission mode except bypass. A command line that neither runs the CLI nor builds text that a shell then runs is not affected'
 
 /** Why the rule refused an operator command (`mcp approve`, `acp --desktop`), in one plain sentence. */
 export const OPERATOR_FLOOR_REASON =
-	"a command line a session runs may not run `namzu mcp approve` or `namzu acp --desktop`: approving a tool server or answering a consent is a person's answer at their own terminal, not a tool's. It holds in every permission mode, so rewording the command will not help"
+	"a command line a session runs may not run `namzu mcp approve` or `namzu acp --desktop`: approving a tool server or answering a consent is a person's answer at their own terminal, not a tool's. It applies in every permission mode except bypass. A command line that neither runs these commands nor builds text that a shell then runs is not affected"
 
 const UNREAD_COMMAND_REASON =
 	'the authorization gate cannot verify a command hidden in text passed to a shell or runner'
@@ -1058,6 +1058,22 @@ function handsOnlyText(command: ShellCommand, dialect: 'sh' | 'bash'): boolean {
 	)
 }
 
+/** Actions of `find` that run a program or write: any of them keeps the command a runner. */
+const FIND_ACTIONS = /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/
+
+/**
+ * Whether a command only looks at files and prints what it finds: `find` with no action that runs or
+ * writes, `du` and `file`. Listing what a move left behind (`mv a d/ && find . -type f | sort`) is how
+ * a task is checked; it runs nothing the line wrote.
+ */
+function readsOnly(name: string, words: readonly ShellWord[]): boolean {
+	if (name === 'du' || name === 'file') {
+		return !words.some((word) => /^--(?:files0-from|magic-file|compile)/.test(word.value))
+	}
+	if (name !== 'find') return false
+	return !words.some((word) => FIND_ACTIONS.test(word.value) || word.expands)
+}
+
 /** Whether a command runs text the reader did not read as commands. */
 function runsUnreadText(
 	command: ShellCommand,
@@ -1071,8 +1087,9 @@ function runsUnreadText(
 	if (written.size > 0 && words[0] && !words[0].expands && !namesCliItself(words[0])) {
 		const name = commandName(words[0].value)
 		const filter =
-			PURE_FILTERS.has(name) &&
-			!words.some((word) => /^--(?:compress-program|files0-from|pre)/.test(word.value))
+			(PURE_FILTERS.has(name) &&
+				!words.some((word) => /^--(?:compress-program|files0-from|pre)/.test(word.value))) ||
+			readsOnly(name, words)
 		const interpreter =
 			INTERPRETER_HEADS.test(name) &&
 			!readsProgramFromStdin(command) &&
@@ -1724,7 +1741,7 @@ export function sendFloorRule(): AuthorizationRule {
 			const reason = /mcp approve|acp --desktop/.test(why)
 				? OPERATOR_FLOOR_REASON
 				: SEND_FLOOR_REASON
-			return `${reason} (${why})`
+			return `${reason} (what matched: ${why})`
 		},
 	}
 }

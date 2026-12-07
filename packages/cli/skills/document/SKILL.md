@@ -191,6 +191,27 @@ Spreadsheet rules:
     parts, say so, or change only the cells and tell the person. Never save over
     the original; work on a copy (see the naming rule).
 
+11. **A report that lists a subset holds only that subset.** For "the products
+    to reorder" or "overdue invoices", write a new sheet with only the rows that
+    qualify, not a filtered copy of every row with the rest hidden: hidden rows
+    leave gaps in the row numbers, and clearing the filter turns the report into
+    the whole table. A title in A1 that says what the list is, one line under it
+    that states the rule in words (`Order quantity = minimum stock minus current
+    stock, for rows where current stock is below the minimum`), a derived column
+    whose header names that rule (`Shortfall to minimum`), and a total row.
+    Group by product or supplier only when asked, with no subtotal after each
+    group.
+12. **Pivots and charts are laid out to be read together.** Related pivots go on
+    one sheet per subject, each with a caption line above it and a blank row
+    between, so the workbook has about six to eight tabs and not one per pivot.
+    Charts on one sheet go in a grid, two or three across, each sized with
+    `chart.set_size({"width": 480, "height": 288})` and placed so none overlaps
+    another, under a title in A1, so several show in a normal window. A chart
+    with one series has no legend.
+13. **A number fits its column.** Set the width from the longest value as
+    formatted (`1.234.567,00 TL` is wider than the number), plus 2, so no cell
+    shows `#######`.
+
 A chart is stored in the file whether or not a preview draws it (a preview may
 leave out a kind it cannot draw): say the file opens in Excel.
 
@@ -206,7 +227,13 @@ Steps for an Office file:
      meant, letter for letter; `zipfile.ZipFile(path).namelist()` lists
      `xl/charts/chart1.xml` (one per chart) and `xl/tables/table1.xml`; the
      chart XML holds the chart title text; with `data_only=True` the formula
-     cells hold numbers and no cell holds an error value.
+     cells hold numbers and no cell holds an error value. Then read it as the
+     reader sees it: no row is hidden and no filter is set on a report sheet
+     (`ws.row_dimensions[r].hidden`, `ws.auto_filter.ref`), A1 holds the title
+     and the next row the rule, the total equals your own sum of the listed
+     rows, the tab count is the one you planned, no two charts on a sheet
+     overlap (compare anchors and sizes), and no formatted number is wider than
+     its column.
    - Word: the headings come out as `Heading n` styles in order, every table row
      has the same number of cells, and the text read back contains the accented
      or non-Latin strings you wrote.
@@ -214,7 +241,9 @@ Steps for an Office file:
 4. **Changing a file later is a change to the same file**, same place and name,
    never a copy, unless it is the person's own file (then a `_v2` copy). Ask
    first when the file is newer than your last change: hand edits made
-   outside this conversation would be lost.
+   outside this conversation would be lost. Re-read the file before you state a
+   total or any other figure it holds: another conversation or the person may
+   have changed it since you wrote it, so quote what it holds now.
 
 ## Steps
 

@@ -1148,6 +1148,40 @@ export class IterationOrchestrator {
 					await this.reportUnsupportedToolResults(messages)
 					yield* this.ctx.drainPending()
 
+					// The effort this request carries is decided before the envelope is
+					// recorded: it is part of what the model is asked, and the digest has to
+					// change when it does.
+					// A step the loop forces to act runs at low effort with a tool call
+					// required, for this step only. Low is used only where the model
+					// is known to offer it; effort is refused, not clamped.
+					const forcedAction = this.forceActionNextStep && !forceFinalize && llmTools.length > 0
+					this.forceActionNextStep = false
+					// The turn's effort was chosen for the turn's own model. A request
+					// moved to another model (a refusal fallback, a live pick) carries
+					// the nearest level that model offers, for this request only.
+					let requestEffort = turnConfig.effort
+					if (requestEffort && stepModel !== model) {
+						requestEffort = effortForModel(
+							this.ctx.provider,
+							stepModel,
+							requestEffort,
+							turnConfig.thinking,
+						)
+						if (requestEffort !== turnConfig.effort) {
+							this.ctx.log.debug('Effort lowered to a level this model offers', {
+								'namzu.runtime.model': stepModel,
+								'namzu.runtime.effort_requested': turnConfig.effort,
+								'namzu.runtime.effort_used': requestEffort,
+							})
+						}
+					}
+					// A forced action step runs at low effort, where the model is known
+					// to offer it; effort is refused, not clamped.
+					const offeredEfforts = this.ctx.provider.reasoningEffortLevelsFor?.(stepModel)
+					const stepEffort: ReasoningEffort | undefined =
+						forcedAction && requestEffort && (offeredEfforts?.includes('low') ?? false)
+							? 'low'
+							: requestEffort
 					// What the model is about to be ASKED, recorded when it
 					// changed. `turn_started` carries one system prompt and tool
 					// schemas never reached the transcript at all — while
@@ -1172,6 +1206,9 @@ export class IterationOrchestrator {
 							.map((m) => String(m.content))
 							.join('\n\n'),
 						toolNames: llmTools.map((t) => t.function.name),
+						// The level sent to the provider for this request, after the model's own
+						// levels and a forced step's low effort were applied; absent when none.
+						...(stepEffort ? { effort: stepEffort } : {}),
 						// Over the SCHEMAS, sorted. A name list cannot see a tool
 						// whose schema body changed while its name did not, which
 						// is the change most likely to alter what the model does.
@@ -1247,11 +1284,6 @@ export class IterationOrchestrator {
 					// died part-way has already emitted both `message_started` and
 					// `message_completed` under this id, which is the trail a
 					// reader wants most on exactly that turn.
-					// A step the loop forces to act runs at low effort with a tool call
-					// required, for this step only. Low is used only where the model
-					// is known to offer it; effort is refused, not clamped.
-					const forcedAction = this.forceActionNextStep && !forceFinalize && llmTools.length > 0
-					this.forceActionNextStep = false
 					stepMessageId = generateMessageId()
 					const requestedMember = this.ctx.servingMember?.() ?? {
 						index: 0,
@@ -1262,32 +1294,6 @@ export class IterationOrchestrator {
 						model: requestedMember.model ?? stepModel,
 						chainIndex: requestedMember.index,
 					}
-					// The turn's effort was chosen for the turn's own model. A request
-					// moved to another model (a refusal fallback, a live pick) carries
-					// the nearest level that model offers, for this request only.
-					let requestEffort = turnConfig.effort
-					if (requestEffort && stepModel !== model) {
-						requestEffort = effortForModel(
-							this.ctx.provider,
-							stepModel,
-							requestEffort,
-							turnConfig.thinking,
-						)
-						if (requestEffort !== turnConfig.effort) {
-							this.ctx.log.debug('Effort lowered to a level this model offers', {
-								'namzu.runtime.model': stepModel,
-								'namzu.runtime.effort_requested': turnConfig.effort,
-								'namzu.runtime.effort_used': requestEffort,
-							})
-						}
-					}
-					// A forced action step runs at low effort, where the model is known
-					// to offer it; effort is refused, not clamped.
-					const offeredEfforts = this.ctx.provider.reasoningEffortLevelsFor?.(stepModel)
-					const stepEffort: ReasoningEffort | undefined =
-						forcedAction && requestEffort && (offeredEfforts?.includes('low') ?? false)
-							? 'low'
-							: requestEffort
 					// A guard's action step sends a forced tool choice only where the
 					// provider says one is safe and thinking is off for the request.
 					// Every other case (a refusal, no answer, thinking on) asks in
