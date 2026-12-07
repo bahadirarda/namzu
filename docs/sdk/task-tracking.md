@@ -57,7 +57,7 @@ own. The checklist is stored as ordinary planning tasks marked with
 `metadata.todoList`, so it needs no store of its own: it emits the same
 `task_created` and `task_updated` events as `task_create`, a host's plan view
 draws it without a change, a resumed session finds the list as it was left, and
-a task made by another tool is never touched. A step left out of a call is
+a task made by another tool is never touched. The result of a call lists the saved steps as `N. [status] step`, and every kept step is reported again (an unchanged one as an update with no change), so a host that clears its panel for a new request is whole after the first call. A compaction puts the same list, with its statuses, in a `### Checklist` section after the summary (`CompactNowInput.checklist` for a host that compacts on its own). A step left out of a call is
 dropped; a closed step never moves back. Its call reads as
 `Update checklist · <the step running>`, and it is bookkeeping a person can read,
 not proof that the work succeeded. The `runtimeToolOverrides` entry

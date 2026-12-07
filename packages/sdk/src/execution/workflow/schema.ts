@@ -125,13 +125,63 @@ export function validateAgainstSchema(value: unknown, schema: unknown): string |
 	return check(value, schema, '', 0)
 }
 
-/** Parse a model's text as JSON, tolerating one surrounding code fence. */
-export function parseJsonText(text: string): { ok: true; value: unknown } | { ok: false } {
-	const trimmed = text.trim()
-	const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed)
+function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
 	try {
-		return { ok: true, value: JSON.parse(fenced ? (fenced[1] as string) : trimmed) }
+		return { ok: true, value: JSON.parse(text) }
 	} catch {
 		return { ok: false }
 	}
+}
+
+/** Every balanced top-level `{...}` or `[...]` span in `text`, in order, string-aware. */
+function balancedSpans(text: string): string[] {
+	const spans: string[] = []
+	let depth = 0
+	let start = -1
+	let inString = false
+	let escaped = false
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i] as string
+		if (inString) {
+			if (escaped) escaped = false
+			else if (ch === '\\') escaped = true
+			else if (ch === '"') inString = false
+			continue
+		}
+		if (ch === '"' && depth > 0) inString = true
+		else if (ch === '{' || ch === '[') {
+			if (depth === 0) start = i
+			depth++
+		} else if ((ch === '}' || ch === ']') && depth > 0) {
+			depth--
+			if (depth === 0 && start >= 0) {
+				spans.push(text.slice(start, i + 1))
+				start = -1
+			}
+		}
+	}
+	return spans
+}
+
+/**
+ * Parse a model's text as JSON. The whole text, or one surrounding code fence,
+ * is tried first. A model that wrote a sentence before its answer (it nearly
+ * always does after a long tool run) is read from its last fenced block, then
+ * its last balanced object or array.
+ */
+export function parseJsonText(text: string): { ok: true; value: unknown } | { ok: false } {
+	const trimmed = text.trim()
+	const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed)
+	const whole = tryParse(fenced ? (fenced[1] as string) : trimmed)
+	if (whole.ok) return whole
+	const blocks = [...trimmed.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g)]
+	for (const block of blocks.reverse()) {
+		const parsed = tryParse((block[1] as string).trim())
+		if (parsed.ok) return parsed
+	}
+	for (const span of balancedSpans(trimmed).reverse()) {
+		const parsed = tryParse(span)
+		if (parsed.ok) return parsed
+	}
+	return { ok: false }
 }

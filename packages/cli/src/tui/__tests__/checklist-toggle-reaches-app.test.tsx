@@ -16,7 +16,7 @@ import { render } from 'ink-testing-library'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Preferences } from '../../integrations/providers/index.js'
-import { type TaskListItem, expandedTaskRows, taskListRows } from '../TaskList.js'
+import { type TaskListItem, expandedTaskRows, hiddenTasksLabel, taskListRows } from '../TaskList.js'
 import { genericPresenter } from '../__fixtures__/generic-presenter.js'
 import type { AgentEvent, AgentSession } from '../agent.js'
 import type { TuiContext } from '../types.js'
@@ -171,5 +171,25 @@ describe('expandedTaskRows', () => {
 		expect(hidden).toBe(2)
 		expect(taskListRows(tasks, true)).toBe(5)
 		expect(taskListRows(tasks, false)).toBe(1)
+	})
+
+	it('keeps the latest finished step above the active one and says the hidden rows are done', () => {
+		// The run that looked as if steps one and two were open: seven steps, four done.
+		const tasks = [
+			task('a', 'completed'),
+			task('b', 'completed'),
+			task('c', 'completed'),
+			task('d', 'completed'),
+			task('e', 'in_progress'),
+			task('f', 'pending'),
+			task('g', 'pending'),
+		]
+		const { shown, hidden, hiddenDone } = expandedTaskRows(tasks)
+		expect(shown.map((t) => t.id)).toEqual(['d', 'e', 'f', 'g'])
+		expect(hidden).toBe(3)
+		expect(hiddenDone).toBe(3)
+		expect(hiddenTasksLabel(hidden, hiddenDone ?? 0)).toBe('… +3 done')
+		expect(hiddenTasksLabel(3, 0)).toBe('… +3 more')
+		expect(hiddenTasksLabel(3, 1)).toBe('… +3 more (1 done)')
 	})
 })

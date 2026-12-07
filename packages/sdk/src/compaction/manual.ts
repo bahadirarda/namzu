@@ -107,6 +107,8 @@ export interface CompactNowInput extends CompactionVerificationOptions {
 	readonly askWhenUnclear?: boolean
 	/** Text the host wants carried across, such as where its plan file is; added to the restored context. */
 	readonly restoreNote?: string
+	/** The live checklist as `N. [status] step` lines, carried across exactly as it stands. */
+	readonly checklist?: readonly string[]
 	/**
 	 * Names the model that writes the summary. Its tokens come back in
 	 * {@link CompactionResult.usage}. Absent, or when its call fails, the
@@ -299,6 +301,7 @@ function withRestoredContext(
 		toolsUsed: collectToolsUsed(cut),
 		instructionFiles: keptInstructionFiles(kept),
 		...(input.restoreNote ? { hostNote: input.restoreNote } : {}),
+		...(input.checklist && input.checklist.length > 0 ? { checklist: input.checklist } : {}),
 	})
 	return restored ? `${body}\n\n${restored}` : body
 }

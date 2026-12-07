@@ -36,6 +36,9 @@ describe('what the model is told about the standing mode', () => {
 		expect(first[0]).toContain('kind="hypermode-on" form="full"')
 		expect(first[0]).toContain('Use the `workflow` tool on every substantive task')
 		expect(first[0]).toContain('token cost is not a constraint')
+		// A one-scope task is not an exception: the model starts a workflow with an independent check.
+		expect(first[0]).toContain('including a one-scope task')
+		expect(first[0]).toContain('two agents')
 		expect(first[0]).toContain('Hypermode section')
 		expect(first[0]).toContain('Solo only on conversational or trivial turns')
 		const history = withSaid([createUserMessage('go')], first)

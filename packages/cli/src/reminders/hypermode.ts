@@ -18,13 +18,13 @@ import { type ReminderKind, frameReminder, isOperatorTurn, reminderKindOf } from
 export const HYPERMODE_REMINDER_EVERY = 10
 
 const FULL_WITH_TOOL =
-	'Hypermode is on: optimize for the most exhaustive, correct answer, not the fastest or cheapest. Use the `workflow` tool on every substantive task; token cost is not a constraint. See the Hypermode section and the quality patterns in the workflow authoring guidance. Solo only on conversational or trivial turns. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
+	'Hypermode is on: optimize for the most exhaustive, correct answer, not the fastest or cheapest. Use the `workflow` tool on every substantive task, including a one-scope task: before you edit, start a workflow with at least two agents (one to design or check the approach, one independent reviewer for the result); token cost is not a constraint. See the Hypermode section and the quality patterns in the workflow authoring guidance. Solo only on conversational or trivial turns. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
 
 const FULL_WITHOUT_TOOL =
 	'Hypermode is on: optimize for the most exhaustive, correct answer, not the fastest or cheapest. The `workflow` tool is not available in this run, so delegate every substantive task to parallel agents with the `Agent` tool and have their findings verified; token cost is not a constraint. Delegate only independent scopes that you will not read yourself; once a scope is delegated, do not do the same work yourself, wait for or use the result. If a result arrives late, say in the answer what you applied and what you dropped. Solo only on conversational or trivial turns. More agents are not a goal: stop an agent with stop_task when its result can no longer change your answer.'
 
 const SPARSE_WITH_TOOL =
-	'Hypermode is still on: use the `workflow` tool on every substantive task; see the Hypermode section of the workflow authoring guidance. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
+	'Hypermode is still on: use the `workflow` tool on every substantive task, a one-scope task too (two agents at least, an independent check among them); see the Hypermode section of the workflow authoring guidance. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
 
 const SPARSE_WITHOUT_TOOL =
 	'Hypermode is still on: delegate substantive work to parallel agents with the `Agent` tool, on independent scopes only; never repeat delegated work yourself, and reconcile late results in the answer. More agents are not a goal: stop an agent with stop_task when its result can no longer change your answer.'

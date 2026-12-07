@@ -7630,9 +7630,21 @@ export async function createAgentSession(
 					sessionId,
 					tenantId: scope.tenantId,
 				})
+				// The checklist goes across as it stands, statuses and order, so the
+				// model is not left to rewrite it from a stale summary.
+				const checklist = await taskStoreFor(scope)
+					.list({ sessionId })
+					.then((tasks) =>
+						tasks
+							// The mark `todo_write` puts on the tasks it keeps.
+							.filter((task) => task.metadata?.todoList === true)
+							.map((task, index) => `${index + 1}. [${task.status}] ${task.subject}`),
+					)
+					.catch(() => [] as string[])
 				const common = {
 					config: compactionConfigFor(options.compaction),
 					...(planNote ? { restoreNote: planNote } : {}),
+					...(checklist.length > 0 ? { checklist } : {}),
 					provider: providerForSession(sessionId),
 					model,
 					signal,

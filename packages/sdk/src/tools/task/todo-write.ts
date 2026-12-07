@@ -103,7 +103,7 @@ export function buildTodoWriteTool(
 								status: item.status as TaskStatus,
 								...(item.activeForm === undefined ? {} : { activeForm: item.activeForm }),
 							})
-						: match
+						: await taskStore.update(match.id, {})
 				if (updated && (updated.status !== match.status || wordsChanged)) changed++
 				kept.push(updated ?? match)
 			}
@@ -116,9 +116,14 @@ export function buildTodoWriteTool(
 			}
 
 			const done = kept.filter((task) => task.status === 'completed').length
+			// The list as saved, so a model that lost its own copy (a compaction took
+			// the earlier calls) reads the true statuses back instead of rewriting them.
+			const listing = kept
+				.map((task, index) => `${index + 1}. [${task.status}] ${task.subject}`)
+				.join('\n')
 			return {
 				success: true,
-				output: `Checklist saved: ${done} of ${kept.length} done. Keep it current: mark a step completed as soon as it is finished, and start the next one.`,
+				output: `Checklist saved: ${done} of ${kept.length} done. Keep it current: mark a step completed as soon as it is finished, and start the next one.\n${listing}`,
 				data: { total: kept.length, done, created, changed, dropped },
 			}
 		},

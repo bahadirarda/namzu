@@ -2548,7 +2548,7 @@ export async function createSubagentRuntime(
 		const step =
 			launch.schema === undefined
 				? launch.prompt
-				: `${launch.prompt}\n\nAnswer with one JSON value that satisfies this JSON Schema and nothing else:\n${JSON.stringify(launch.schema)}`
+				: `${launch.prompt}\n\nAnswer with one JSON value that satisfies this JSON Schema and nothing else. Your last message must be the JSON value itself, with no sentence before or after it:\n${JSON.stringify(launch.schema)}`
 		// A workflow agent has nobody to ask, and a note that a message carries
 		// no user authority must not read as a reason to skip the step.
 		const prompt = `${WORKFLOW_STEP_ASSIGNMENT}\n\n${step}`
