@@ -107,11 +107,19 @@ test("a project with no folder: created by name, chat in it, still there after a
 		}
 		await resize(w, 1280, 820);
 		await setAppearance(w, "dark");
-		// The chip opens Project settings, Environment, which says the same.
+		// The chip starts "Give access to a folder": the consent opens for the folder picked, and Cancel gives nothing.
 		await strip.getByRole("button", { name: "No folder yet" }).click();
+		const consent = w.page.getByRole("dialog", { name: "Give this project access to a folder?" });
+		await expect(consent).toBeVisible({ timeout: T });
+		await consent.getByRole("button", { name: "Cancel" }).click();
+		assert.deepEqual(records(w).projects[0].folders, []);
+		// Project settings, Environment, says the same.
+		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click({ button: "right" });
+		await w.page.getByRole("menuitem", { name: "Project settings" }).click();
 		const settings = w.page.locator("[data-project-settings]");
+		await settings.getByRole("navigation", { name: "Project settings sections" }).getByRole("button", { name: "Environment" }).click();
 		await expect(settings.locator("[data-project-environment]")).toBeVisible({ timeout: T });
-		await expect(settings.locator("[data-project-folders-empty]")).toContainText("No folder yet.");
+		await expect(settings.locator("[data-project-folders-empty]")).toContainText("No folder yet");
 		await shot(w, "no-folder-environment");
 		await w.page.keyboard.press("Escape");
 

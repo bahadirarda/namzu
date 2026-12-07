@@ -2,6 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
+import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import {
+	PROJECT_FOLDERS_LIMIT,
+	addFolderProblem,
+	folderInside,
+	sameFolder,
+} from '../shared/project-folders-protocol.js'
 import { parseJsonShape, readStoredFile } from './damaged-files.js'
 
 /**
@@ -20,6 +27,12 @@ import { parseJsonShape, readStoredFile } from './damaged-files.js'
  * - A damaged record is moved aside as `.bad` and rebuilt from the older files.
  * - The migration grants nothing: the one folder of a project is the folder it already had, and
  *   an extra folder is kept only if the person had already listed it.
+ *
+ * From the folder-access step on, the record is where the extra folders and the "Your computer"
+ * choice live. `project-folders.json` (the extra folders, as the Edit project dialog keeps them)
+ * and `project-access.json` (the computer switch) are still written in step with it, with the
+ * active folders only, so an older Namzu reads the same lists. A folder that is `revoked` is in
+ * the record alone: an older Namzu sees it as removed, which is what it is to it.
  */
 export const RECORDS_FILE = 'project-records.json'
 const FILE_VERSION = 2
@@ -27,11 +40,22 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024
 
 export interface ProjectFolderGrant {
 	path: string
-	/** The folder conversations start in without asking. */
+	/**
+	 * Set on the folder a folder project is (its own), which is where its engine runs. It is not
+	 * the folder new conversations start in: that is `startIn`.
+	 */
 	default?: true
-	/** `active` now; F3 adds `revoked`. */
-	state: 'active'
+	/**
+	 * `active`: Namzu may use it without asking. `revoked`: it was switched off (turning "Your
+	 * computer" off revokes every extra folder); it stays listed until the person allows it again
+	 * or removes it.
+	 */
+	state: 'active' | 'revoked'
 }
+
+/** The most conversations whose chosen folder the record keeps; the oldest choices drop first. */
+export const CONVERSATION_FOLDERS_KEPT = 500
+export const MAX_GRANTED_FOLDERS = PROJECT_FOLDERS_LIMIT
 
 export interface ProjectRecord {
 	id: string
@@ -41,6 +65,14 @@ export interface ProjectRecord {
 	filesFolder?: string
 	/** `false` only when the person turned "Your computer" off for the project. */
 	computer?: false
+	/**
+	 * Where new conversations start: `ask` (Namzu asks for each new conversation), or the path of
+	 * an active folder. Absent: a folder project starts in its own folder; a project with no folder
+	 * of its own and folders given asks.
+	 */
+	startIn?: 'ask' | string
+	/** The folder each conversation was set to work in, by conversation id. */
+	conversationFolders?: Record<string, string>
 	createdAt: string
 }
 
@@ -52,6 +84,68 @@ export interface RecordsFile {
 
 export function isFolderless(record: ProjectRecord): boolean {
 	return record.filesFolder !== undefined
+}
+
+/** The folder a folder project is: where its engine runs. Undefined for a project with no folder. */
+export function ownFolderOf(record: ProjectRecord): string | undefined {
+	if (isFolderless(record)) return undefined
+	return (record.folders.find((item) => item.default) ?? record.folders[0])?.path
+}
+
+/** The folders the person gave the project, besides the folder a folder project is. */
+export function grantedFolders(record: ProjectRecord): ProjectFolderGrant[] {
+	const own = ownFolderOf(record)
+	return record.folders.filter((item) => item.path !== own)
+}
+
+/** What a conversation may use now: the granted folders that are active, none when the computer is off. */
+export function activeDirectories(record: ProjectRecord): string[] {
+	if (record.computer === false) return []
+	return grantedFolders(record)
+		.filter((item) => item.state === 'active')
+		.map((item) => item.path)
+}
+
+/** What a new conversation does about its folder. */
+export type StartFolder =
+	| { kind: 'files' }
+	| { kind: 'folder'; path: string }
+	| {
+			kind: 'ask'
+			/** The folders to choose from; a project with no folder of its own also offers its files. */
+			options: { path: string; own?: true }[]
+			files: boolean
+	  }
+
+/** The folders a new conversation may be set to work in: the project's own, then the active granted ones. */
+function startCandidates(record: ProjectRecord): { path: string; own?: true }[] {
+	const own = ownFolderOf(record)
+	return [
+		...(own ? [{ path: own, own: true as const }] : []),
+		...activeDirectories(record).map((path) => ({ path })),
+	]
+}
+
+/**
+ * What a new conversation does: work in the folder chosen as the default, or in the project's own
+ * folder, or in its files area, or ask which. A default that is no longer active is not used.
+ */
+export function startFolderOf(record: ProjectRecord): StartFolder {
+	const candidates = startCandidates(record)
+	const own = ownFolderOf(record)
+	const chosen = record.startIn
+	if (chosen === 'ask')
+		return candidates.length > 1 || (own === undefined && candidates.length > 0)
+			? { kind: 'ask', options: candidates, files: own === undefined }
+			: own !== undefined
+				? { kind: 'folder', path: own }
+				: { kind: 'files' }
+	if (chosen !== undefined && candidates.some((item) => item.path === chosen))
+		return { kind: 'folder', path: chosen }
+	if (own !== undefined) return { kind: 'folder', path: own }
+	return candidates.length > 0
+		? { kind: 'ask', options: candidates, files: true }
+		: { kind: 'files' }
 }
 
 /** The folder the project's engine runs in: its files area, or its one folder. */
@@ -96,13 +190,15 @@ export function migrateLegacy(input: LegacyInputs): ProjectRecord[] {
 			listed.add(extra)
 			folders.push({ path: extra, state: 'active' })
 		}
-		out.push({
-			id,
-			name: input.nameOf?.(path) ?? basename(path),
-			folders,
-			...(access?.computer === false ? { computer: false as const } : {}),
-			createdAt: now,
-		})
+		out.push(
+			revokeWhenComputerOff({
+				id,
+				name: input.nameOf?.(path) ?? basename(path),
+				folders,
+				...(access?.computer === false ? { computer: false as const } : {}),
+				createdAt: now,
+			}),
+		)
 	}
 	return out
 }
@@ -196,6 +292,7 @@ export class ProjectRecords {
 					const own = workFolderOf(item)
 					return own !== undefined && listed.has(own)
 				})
+				.map((item) => narrowToOlderFiles(item, legacy))
 			this.migratedNow = false
 			return this.list()
 		}
@@ -232,6 +329,160 @@ export class ProjectRecords {
 		this.projects = [...this.projects, record]
 		this.write()
 		return structuredClone(record)
+	}
+
+	private mutate(id: string, change: (record: ProjectRecord) => void): ProjectRecord {
+		const found = this.projects.find((item) => item.id === id)
+		if (!found) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		change(found)
+		this.write()
+		return structuredClone(found)
+	}
+
+	/** Throws, in words, when this folder cannot be given to the project: the checks `addFolder` makes, without changing anything. */
+	checkFolder(id: string, path: string, caseInsensitive: boolean): void {
+		const found = this.projects.find((item) => item.id === id)
+		if (!found) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		const own = ownFolderOf(found)
+		if (own !== undefined && sameFolder(own, path, caseInsensitive))
+			throw new ExpectedHostAnswer('This project’s own folder is always available.')
+		const listed = found.folders.map((item) => item.path)
+		const covering = listed.find((known) => folderInside(known, path, caseInsensitive))
+		if (covering !== undefined && !sameFolder(covering, path, caseInsensitive))
+			throw new ExpectedHostAnswer(
+				`“${basename(covering) || covering}” already covers that folder: a folder includes the folders inside it.`,
+			)
+		const problem = addFolderProblem(listed, path, caseInsensitive)
+		if (problem === 'This folder is already in the project.')
+			throw new ExpectedHostAnswer('That folder is already on the list.')
+		if (problem === 'This folder holds a folder the project already has.')
+			throw new ExpectedHostAnswer(
+				'That folder holds a folder already on the list. Remove the smaller one first, then give this one.',
+			)
+		if (problem) throw new ExpectedHostAnswer(problem)
+	}
+
+	/**
+	 * Gives the project a folder, with the person's consent already taken by the caller. Refused in
+	 * words when the folder is the project's own, is listed, holds or lies inside a listed one (a
+	 * grant covers the folders inside it), or the list is full. The first folder of a project with
+	 * none of its own becomes the one new conversations start in.
+	 */
+	addFolder(id: string, path: string, caseInsensitive: boolean): ProjectRecord {
+		this.checkFolder(id, path, caseInsensitive)
+		return this.mutate(id, (record) => {
+			const hadActive = activeDirectories(record).length > 0
+			record.folders = [...record.folders, { path, state: 'active' }]
+			if (isFolderless(record) && !hadActive && record.startIn === undefined) record.startIn = path
+		})
+	}
+
+	/** Takes a granted folder off the list. The project's own folder cannot be taken off. */
+	removeFolder(id: string, path: string): ProjectRecord {
+		return this.mutate(id, (record) => {
+			if (path === ownFolderOf(record))
+				throw new ExpectedHostAnswer(
+					'The project’s own folder stays. Remove the project to take it away.',
+				)
+			if (!record.folders.some((item) => item.path === path))
+				throw new ExpectedHostAnswer('That folder is no longer on the list.')
+			record.folders = record.folders.filter((item) => item.path !== path)
+			if (record.startIn === path) delete record.startIn
+		})
+	}
+
+	/** Approves a folder again after it was switched off. */
+	allowFolder(id: string, path: string): ProjectRecord {
+		return this.mutate(id, (record) => {
+			const found = record.folders.find((item) => item.path === path)
+			if (!found || path === ownFolderOf(record))
+				throw new ExpectedHostAnswer('That folder is no longer on the list.')
+			if (record.computer === false)
+				throw new ExpectedHostAnswer('Turn on “Your computer” first, then allow the folder.')
+			found.state = 'active'
+		})
+	}
+
+	/** "Your computer" Off revokes every granted folder; turning it On leaves them to be allowed again. */
+	setComputer(id: string, on: boolean): ProjectRecord {
+		return this.mutate(id, (record) => {
+			if (on) delete record.computer
+			else {
+				record.computer = false
+				for (const item of record.folders)
+					if (item.path !== ownFolderOf(record)) item.state = 'revoked'
+			}
+		})
+	}
+
+	/** Where new conversations start: `ask`, an active folder, or null to go back to the natural choice. */
+	setStartIn(id: string, value: 'ask' | string | null): ProjectRecord {
+		return this.mutate(id, (record) => {
+			if (value === null) delete record.startIn
+			else if (value === 'ask') record.startIn = 'ask'
+			else {
+				const own = ownFolderOf(record)
+				const usable = value === own || activeDirectories(record).includes(value)
+				if (!usable)
+					throw new ExpectedHostAnswer('Choose a folder that is on the list and allowed.')
+				record.startIn = value
+			}
+		})
+	}
+
+	/** The folders the Edit project dialog saved: new ones join as active, ones it dropped leave. */
+	replaceGranted(id: string, paths: readonly string[]): void {
+		const found = this.projects.find((item) => item.id === id)
+		if (!found) return
+		const own = ownFolderOf(found)
+		const wanted = new Set(paths.filter((path) => path !== own))
+		const before = JSON.stringify(found.folders)
+		const kept = found.folders.filter(
+			(item) => item.path === own || item.state === 'revoked' || wanted.has(item.path),
+		)
+		const have = new Set(kept.map((item) => item.path))
+		for (const path of wanted) if (!have.has(path)) kept.push({ path, state: 'active' })
+		found.folders = kept
+		if (
+			found.startIn &&
+			found.startIn !== 'ask' &&
+			!kept.some((item) => item.path === found.startIn)
+		)
+			delete found.startIn
+		if (JSON.stringify(found.folders) !== before) this.write()
+	}
+
+	/** The folder a conversation was set to work in, recorded when it first sends. */
+	setConversationFolder(id: string, conversationId: string, path: string | undefined): void {
+		const found = this.projects.find((item) => item.id === id)
+		if (!found) return
+		const next = { ...(found.conversationFolders ?? {}) }
+		if (path === undefined) delete next[conversationId]
+		else {
+			delete next[conversationId]
+			next[conversationId] = path
+		}
+		const ids = Object.keys(next)
+		for (const old of ids.slice(0, Math.max(0, ids.length - CONVERSATION_FOLDERS_KEPT)))
+			delete next[old]
+		if (JSON.stringify(next) === JSON.stringify(found.conversationFolders ?? {})) return
+		if (Object.keys(next).length === 0) delete found.conversationFolders
+		else found.conversationFolders = next
+		this.write()
+	}
+
+	/** The conversations set to work in this folder or one inside it. */
+	conversationsIn(id: string, path: string, caseInsensitive: boolean): string[] {
+		const found = this.projects.find((item) => item.id === id)
+		return Object.entries(found?.conversationFolders ?? {})
+			.filter(([, folder]) => folderInside(path, folder, caseInsensitive))
+			.map(([conversation]) => conversation)
+	}
+
+	/** The record whose engine runs at this path: its own folder, or its files area. */
+	byRoot(path: string): ProjectRecord | undefined {
+		const found = this.projects.find((item) => workFolderOf(item) === path)
+		return found ? structuredClone(found) : undefined
 	}
 
 	rename(id: string, name: string): void {
@@ -316,21 +567,58 @@ function readRecord(value: unknown): ProjectRecord | undefined {
 			folders.push({
 				path: folder.path,
 				...(folder.default === true ? { default: true as const } : {}),
-				state: 'active',
+				state: folder.state === 'revoked' ? 'revoked' : 'active',
 			})
 		}
 	const filesFolder =
 		typeof raw.filesFolder === 'string' && raw.filesFolder !== '' ? raw.filesFolder : undefined
 	// A record that names neither a folder nor a files area cannot be opened.
 	if (folders.length === 0 && filesFolder === undefined) return undefined
-	return {
+	const startIn = typeof raw.startIn === 'string' && raw.startIn !== '' ? raw.startIn : undefined
+	const kept: Record<string, string> = {}
+	if (raw.conversationFolders && typeof raw.conversationFolders === 'object')
+		for (const [conversation, path] of Object.entries(raw.conversationFolders))
+			if (typeof path === 'string' && path !== '' && conversation !== '') kept[conversation] = path
+	const record: ProjectRecord = {
 		id: raw.id,
 		name: raw.name,
 		folders,
 		...(filesFolder ? { filesFolder } : {}),
 		...(raw.computer === false ? { computer: false as const } : {}),
+		...(startIn ? { startIn } : {}),
+		...(Object.keys(kept).length > 0 ? { conversationFolders: kept } : {}),
 		createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date(0).toISOString(),
 	}
+	return revokeWhenComputerOff(record)
+}
+
+/**
+ * An older Namzu may have run between two starts. What it did to narrow a project is honoured: a
+ * computer it switched off stays off, a folder it took off the list stays off. What it added is
+ * not read back, so the upgrade never widens what the person last saw in the newer Namzu.
+ */
+function narrowToOlderFiles(record: ProjectRecord, legacy: LegacyInputs): ProjectRecord {
+	if (legacy.access?.[record.id]?.computer === false && record.computer !== false)
+		record.computer = false
+	const root = workFolderOf(record)
+	if (root !== undefined && legacy.extraOf) {
+		const older = new Set(legacy.extraOf(root))
+		const own = ownFolderOf(record)
+		record.folders = record.folders.filter(
+			(item) => item.path === own || item.state === 'revoked' || older.has(item.path),
+		)
+		if (record.startIn && record.startIn !== 'ask' && record.startIn !== own)
+			if (!record.folders.some((item) => item.path === record.startIn)) delete record.startIn
+	}
+	return revokeWhenComputerOff(record)
+}
+
+/** With "Your computer" off no granted folder is active: a record an earlier step wrote is read that way. */
+function revokeWhenComputerOff(record: ProjectRecord): ProjectRecord {
+	if (record.computer !== false) return record
+	const own = ownFolderOf(record)
+	for (const item of record.folders) if (item.path !== own) item.state = 'revoked'
+	return record
 }
 
 /**

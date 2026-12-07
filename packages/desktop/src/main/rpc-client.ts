@@ -190,6 +190,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsProjectContext(): boolean {
 		return this.projectContext
 	}
+	private sessionFolder = false
+	/** The engine takes the folder a conversation was set to work in (`namzu/project/session-folder`). */
+	supportsSessionFolder(): boolean {
+		return this.sessionFolder
+	}
 	private projectGit = false
 	supportsProjectGit(): boolean {
 		return this.projectGit
@@ -587,6 +592,7 @@ export class RuntimeClient extends EventEmitter {
 		this.providerSignIn = offers('providerSignIn')
 		this.projectFolders = offers('projectFolders')
 		this.projectContext = offers('projectContext')
+		this.sessionFolder = offers('sessionFolder')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')
 		this.projectCommit = offers('projectCommit')

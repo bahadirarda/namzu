@@ -281,7 +281,7 @@ import {
 	withCheckpoints,
 	withWorkspaceCheckpoints,
 } from '../checkpoints/wrap.js'
-import { projectBriefPrompt } from '../commands/desktop-project-context.js'
+import { projectBriefPrompt, sessionFolderPrompt } from '../commands/desktop-project-context.js'
 import { createAgentSettingsTools } from '../config/agent-settings-tools.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
 import { takeConfigWarnings } from '../config/load.js'
@@ -310,7 +310,11 @@ import {
 } from '../config/tool-result-screens.js'
 import { readStoredTurnGuards, resolveTurnGuards, turnConfigFields } from '../config/turn-guards.js'
 import { type CapabilityProbe, probeCapabilities } from '../context/capabilities.js'
-import { type SessionDirectories, createSessionDirectories } from '../context/directories.js'
+import {
+	type SessionDirectories,
+	createSessionDirectories,
+	dropRevokedProjectFolders,
+} from '../context/directories.js'
 import {
 	type ExecutionBoundary,
 	composeEnvironmentPrompt,
@@ -3029,6 +3033,17 @@ export interface AgentSessionOptions {
 	 */
 	readonly projectBrief?: () => string | undefined
 	/**
+	 * The folder, out of the ones the project was given, this conversation was set to work in.
+	 * Request-only context like the brief. Read each turn.
+	 */
+	readonly projectFolder?: () => string | undefined
+	/**
+	 * The folders the desktop app has given the project right now. Read each turn: a folder the
+	 * app gave when this conversation opened and has since taken away is dropped from the
+	 * conversation's directories, so removing a folder ends access in conversations already open.
+	 */
+	readonly projectFolders?: () => readonly string[]
+	/**
 	 * The model and effort the project gives to agents this conversation starts (the Agent tool,
 	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
 	 * the launch environment (`NAMZU_SUBAGENT_MODEL`, `NAMZU_EFFORT_LEVEL`) wins over it.
@@ -4356,6 +4371,9 @@ export async function createAgentSession(
 	// Bound once the tool servers start, below; a folder added before then is
 	// already in the list the servers are first asked for.
 	const mcpRoots: { changed?: () => void } = {}
+	// The folders the app gave this conversation when it opened; the ones it later takes away leave at
+	// the next turn (`projectBriefSteps` runs once per turn, before the directories are read).
+	const givenByApp = new Set(options.projectFolders?.() ?? [])
 	const sessionDirectories: SessionDirectories = createSessionDirectories(
 		cwd,
 		directories,
@@ -4526,8 +4544,15 @@ export async function createAgentSession(
 				]
 			: []
 	// The project brief the desktop app holds, said again in every request and kept out of the history.
-	const projectBriefSteps = (): PrepareStep[] =>
-		extraContextSteps(projectBriefPrompt(options.projectBrief?.()))
+	const projectBriefSteps = (): PrepareStep[] => {
+		if (options.projectFolders)
+			dropRevokedProjectFolders(directories, givenByApp, options.projectFolders())
+		return extraContextSteps(
+			[projectBriefPrompt(options.projectBrief?.()), sessionFolderPrompt(options.projectFolder?.())]
+				.filter(Boolean)
+				.join('\n\n') || undefined,
+		)
+	}
 	// Package presence is not tool reachability. The CLI used to probe and
 	// report @namzu/computer-use without ever constructing its host or mounting
 	// SDK's computer_use definition, so even an installed, healthy package was

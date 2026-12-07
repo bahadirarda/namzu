@@ -57,16 +57,37 @@ export interface ProjectAccessFolder {
 	path: string
 	/** The folder is gone from the disk; it stays on the list so the person can take it off. */
 	missing?: true
+	/** `active`: Namzu may use it without asking. `revoked`: it needs the person's approval again. */
+	state: 'active' | 'revoked'
+	/** The folder a folder project is: always available, never listed as removable. */
+	own?: true
+	/** New conversations start in this folder without asking. */
+	default?: true
 }
 
+/** What a new conversation does about the folder it works in. */
+export type ProjectStartView =
+	| { kind: 'files' }
+	| { kind: 'folder'; path: string }
+	| { kind: 'ask' }
+
 export interface ProjectAccessView {
+	/** The project's name, for the words of the consent. */
+	name?: string
 	/** Whether this project's conversations may drive the person's computer. */
 	computer: boolean
+	/** The project's own folder first (for a folder project), then the folders it was given. */
 	folders: ProjectAccessFolder[]
+	/** What a new conversation does about its folder. */
+	start: ProjectStartView
+	/** The most folders a project can carry. */
+	limit: number
 	/** The project has no folder of its own: it works in Namzu's own files for it, so the folders here are all it has. */
 	folderless?: true
 	/** The list changed after the engine of this project started, so it applies after a restart. */
 	restartNeeded?: boolean
+	/** Conversations that were working in a folder just taken away, and were stopped. */
+	stopped?: number
 }
 
 export interface ProjectPauseView {
@@ -75,7 +96,6 @@ export interface ProjectPauseView {
 
 const MAX_ID = 200
 const MAX_PATH = 4096
-const MAX_FOLDERS = 50
 
 export function readProjectId(value: unknown): string {
 	if (typeof value !== 'string' || value.length === 0 || value.length > MAX_ID)
@@ -95,7 +115,8 @@ export function readFolderPath(value: unknown): string {
 	return value
 }
 
-export const MAX_ACCESS_FOLDERS = MAX_FOLDERS
+/** The most folders a project can carry, its own included (the engine's added-folder cap). */
+export const MAX_ACCESS_FOLDERS = 16
 
 /** A stored token record, read back: only whole non-negative numbers survive. */
 export function readTokens(value: unknown): ProjectUsageTokens | undefined {
