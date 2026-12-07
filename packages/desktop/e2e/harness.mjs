@@ -89,6 +89,7 @@ export async function createWorld(opts = {}) {
 		answerHistory: opts.answerHistory,
 		answerAudit: opts.answerAudit,
 		commitMessage: opts.commitMessage,
+		promptSuggestion: opts.promptSuggestion,
 	});
 	// A second scripted provider, on the Messages wire, for a flow that switches between two services.
 	const messages = opts.messagesRules

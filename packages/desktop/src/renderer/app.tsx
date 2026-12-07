@@ -10387,6 +10387,7 @@ export function App({
 								}
 								toolServers={plusServers}
 								variant={pal ? 'pal' : 'default'}
+								suggestion={pal ? undefined : conversation?.promptSuggestion}
 								surface={surfaceControl}
 								pluginsSupported={!pal}
 								toolsAvailable={palCanWork}

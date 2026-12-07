@@ -186,7 +186,7 @@ describe('outputStyle, attribution and promptSuggestions', () => {
 
 	it('are described rows: the suggestion row says what it costs and where it applies', () => {
 		expect(row('promptSuggestions')?.default).toBe(true)
-		expect(row('promptSuggestions')?.description).toMatch(/small request/u)
+		expect(row('promptSuggestions')?.description).toMatch(/Adds a little to your usage/u)
 		expect(appliesTextFor(row('promptSuggestions') as never)).toMatch(/terminal app starts/u)
 		expect(row('outputStyle')?.appliesWhen).toBe('next-conversation')
 		expect(row('attribution')?.group).toBe('worktrees')

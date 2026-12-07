@@ -2857,3 +2857,33 @@ it('lists the pictures a saved message holds and reads one back from its own con
 		await owner.close()
 	}
 })
+
+it('answers a suggested next message from the last exchange, and nothing when the setting is off', async () => {
+	const owner = runtime()
+	const sessionId = generateSessionId()
+	const host = createDesktopHostExtensions(owner, cwd, (id) => (id === sessionId ? cwd : undefined))
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const suggest = vi.spyOn(owner, 'suggestPrompt').mockResolvedValue('Run the tests too')
+	const turns = [
+		{ role: 'user', text: 'Fix the build' },
+		{ role: 'assistant', text: 'Fixed it.' },
+	]
+	try {
+		const ask = host['namzu/prompt-suggestion/ask']
+		if (!ask) throw new Error('Missing prompt suggestion method')
+		await expect(ask({ sessionId: generateSessionId(), turns })).rejects.toThrow('does not belong')
+		await expect(ask({ sessionId, turns: [...turns, ...turns] })).rejects.toThrow('Invalid')
+		await expect(ask({ sessionId, turns, other: 1 })).rejects.toThrow('Invalid')
+		// On by default.
+		await expect(ask({ sessionId, turns })).resolves.toBe('Run the tests too')
+		expect(suggest).toHaveBeenCalledExactlyOnceWith(sessionId, turns, expect.any(AbortSignal))
+		// Turned off by the person: no request is made.
+		mkdirSync(join(cwd, '.namzu'), { recursive: true })
+		writeFileSync(join(cwd, '.namzu', 'settings.local.json'), '{"promptSuggestions": false}')
+		suggest.mockClear()
+		await expect(ask({ sessionId, turns })).resolves.toBeNull()
+		expect(suggest).not.toHaveBeenCalled()
+	} finally {
+		await owner.close()
+	}
+})
