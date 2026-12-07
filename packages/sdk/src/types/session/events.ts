@@ -1411,6 +1411,8 @@ type CoreSessionEvent =
 			content?: string
 			/** Ordered original items; content selects explicit final answers if supplied. */
 			textParts?: readonly import('../message/index.js').AssistantTextPart[]
+			/** Passages this message rests on, in the order the model made them; absent when it cited nothing. */
+			citations?: readonly import('../message/index.js').Citation[]
 	  }
 	| {
 			type: 'tool_input_started'

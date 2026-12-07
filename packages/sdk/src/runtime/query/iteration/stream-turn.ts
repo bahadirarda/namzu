@@ -1057,6 +1057,7 @@ export async function* streamProviderTurn(
 		usage,
 		content: text.text || undefined,
 		...(text.textParts ? { textParts: text.textParts } : {}),
+		...(citations.length > 0 ? { citations } : {}),
 	})
 	yield* drainPending()
 

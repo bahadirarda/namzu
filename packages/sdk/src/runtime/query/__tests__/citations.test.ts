@@ -108,3 +108,18 @@ describe('a passage the model cited', () => {
 		expect(sent?.attachments?.[0]?.citations).toBe(true)
 	})
 })
+
+describe('a web source the model cited', () => {
+	it('travels with its address and title and needs no document location', async () => {
+		const web: Citation = {
+			citedText: 'The park opens at nine.',
+			documentIndex: 0,
+			sourceKind: 'web',
+			url: 'https://example.org/park',
+			title: 'Park hours',
+			location: { kind: 'web' },
+		}
+		const { settled } = run({ citations: [web] })
+		expect(assistantOf((await settled).messages)?.citations).toEqual([web])
+	})
+})

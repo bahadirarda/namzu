@@ -10305,6 +10305,7 @@ export function App({
 																		renderMessageAction={(message, key) => (
 																			<MessageActions
 																				text={message.text}
+																				citations={message.citations}
 																				onRetry={
 																					retryable && retryable.reply === message
 																						? () => void act(() => retryReply(retryable.prompt))

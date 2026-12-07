@@ -238,11 +238,27 @@ function validateCitation(value: unknown, path: string): string | null {
 			(candidate) => typeof candidate === 'string',
 			'a string',
 		) ??
-		(location.kind === 'page' || location.kind === 'char' || location.kind === 'block'
+		(location.kind === 'page' ||
+		location.kind === 'char' ||
+		location.kind === 'block' ||
+		location.kind === 'web'
 			? null
-			: `${path}.location.kind must be "page", "char", or "block"`) ??
-		(isFiniteNumber(location.start) ? null : `${path}.location.start must be a finite number`) ??
-		(isFiniteNumber(location.end) ? null : `${path}.location.end must be a finite number`)
+			: `${path}.location.kind must be "page", "char", "block", or "web"`) ??
+		(location.kind === 'web' || isFiniteNumber(location.start)
+			? null
+			: `${path}.location.start must be a finite number`) ??
+		(location.kind === 'web' || isFiniteNumber(location.end)
+			? null
+			: `${path}.location.end must be a finite number`) ??
+		optional(value, 'url', path, (candidate) => typeof candidate === 'string', 'a string') ??
+		optional(value, 'title', path, (candidate) => typeof candidate === 'string', 'a string') ??
+		optional(
+			value,
+			'sourceKind',
+			path,
+			(candidate) => candidate === 'web' || candidate === 'document' || candidate === 'other',
+			'"web", "document", or "other"',
+		)
 	)
 }
 

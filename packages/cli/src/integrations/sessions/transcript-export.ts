@@ -273,7 +273,7 @@ function renderProducedMessages(messages: readonly Message[]): string[] {
 						'### Citations',
 						'',
 						...message.citations.flatMap((citation) => [
-							`- ${citation.documentTitle ?? `Document ${citation.documentIndex + 1}`} — ${citationLocation(citation.location)}`,
+							`- ${citation.title ?? citation.documentTitle ?? `Document ${citation.documentIndex + 1}`} — ${citationLocation(citation.location, citation.url)}`,
 							...indentQuote(citation.citedText),
 						]),
 						'',
@@ -447,11 +447,13 @@ function attachmentLabel(attachment: MessageAttachment): string {
 	return `Image: ${attachment.mediaType} (binary data omitted)`
 }
 
-function citationLocation(location: {
-	readonly kind: 'page' | 'char' | 'block'
-	readonly start: number
-	readonly end: number
-}): string {
+function citationLocation(
+	location:
+		| { readonly kind: 'page' | 'char' | 'block'; readonly start: number; readonly end: number }
+		| { readonly kind: 'web' },
+	url?: string,
+): string {
+	if (location.kind === 'web') return url ?? 'web'
 	return `${location.kind} ${location.start}${location.end === location.start ? '' : `–${location.end}`}`
 }
 

@@ -516,6 +516,10 @@ function completedMessage(
 				...(part.phase ? { phase: part.phase } : {}),
 				status: 'completed',
 				stopReason: update.stopReason,
+				// The sources belong to the answer: the last part, which is the one a reader takes as final.
+				...(update.citations?.length && part === update.textParts.at(-1)
+					? { citations: update.citations }
+					: {}),
 			}
 			next =
 				index === undefined
@@ -536,6 +540,7 @@ function completedMessage(
 					...message,
 					status: 'completed',
 					stopReason: update.stopReason,
+					...(update.citations?.length ? { citations: update.citations } : {}),
 				})
 		}
 		return next
@@ -549,6 +554,7 @@ function completedMessage(
 		...(update.messageId ? { messageId: update.messageId } : {}),
 		status: 'completed',
 		stopReason: update.stopReason,
+		...(update.citations?.length ? { citations: update.citations } : {}),
 	}
 	if (index === undefined) return message.text ? appendMessage(thread, turn, message) : thread
 	return removeMessages(
