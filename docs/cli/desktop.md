@@ -363,7 +363,7 @@ out. A scheduled check does not show "Checking" in the screens; a failed one is 
 and **Check for updates** stays in Settings ▸ Updates, never a dialog). Each check writes one
 `update_check` line to the diagnostics (what asked, how it ended, when the next is due; never an
 address). The engine's own signed feed (the `kernel-latest` check) runs on the same schedule and
-writes the same line to its log; the programs below (Codex, Claude Code, Namzu CLI) keep their own
+writes the same line to its log; the command-line programs listed below keep their own
 four-hour registry check. The intervals are the constants in `update-schedule.ts`.
 
 An installed build reads its feed from `resources/app-update.yml`, which `electron-builder` writes
