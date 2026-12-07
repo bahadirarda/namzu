@@ -232,6 +232,7 @@ const api: DesktopApi = {
 	projects: () => invoke('projects'),
 	pals: () => invoke('pals'),
 	setSidebarFilter: (filter) => invoke('setSidebarFilter', filter),
+	setSidebarView: (view) => invoke('setSidebarView', view),
 	sidebarCollapsed: () => invoke('sidebarCollapsed'),
 	setSidebarSectionCollapsed: (id, collapsed) =>
 		invoke('setSidebarSectionCollapsed', id, collapsed),

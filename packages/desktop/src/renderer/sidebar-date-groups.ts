@@ -1,4 +1,6 @@
 import type { ConversationView } from '../shared/protocol.js'
+import { DEFAULT_SIDEBAR_VIEW, type SidebarView } from '../shared/sidebar-sections.js'
+import { compareNames, conversationCreatedTime } from './conversation-order.js'
 
 /**
  * Day buckets for the Recents list. Boundaries are local midnights built from the calendar date,
@@ -52,16 +54,62 @@ function defaultDateLabel(dayStart: number): string {
 	return new Date(dayStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
-/** Pinned conversations in their own group, then the rest by the day they were last touched. */
+export interface RecentSection {
+	key: string
+	label: string
+	rows: ConversationView[]
+}
+
+/**
+ * The Recents list as headed groups for the chosen view. Pinned conversations lead in their own
+ * group under "date" and "folder"; "none" is one flat list with no headings (the caller leaves the
+ * heading rows out when `label` is empty). `rows` arrive already in the chosen order.
+ */
 export function recentSections(
 	rows: readonly ConversationView[],
 	now: number,
-): { key: string; label: string; rows: ConversationView[] }[] {
+	view: SidebarView = DEFAULT_SIDEBAR_VIEW,
+	projects: ReadonlyMap<string, { name: string; isChat?: boolean }> = new Map(),
+): RecentSection[] {
+	if (view.groupBy === 'none') return [{ key: 'all', label: '', rows: [...rows] }]
 	const pinned = rows.filter((item) => item.pinned)
+	const rest = rows.filter((item) => !item.pinned)
+	const lead = pinned.length > 0 ? [{ key: 'pinned', label: 'Pinned', rows: pinned }] : []
+	if (view.groupBy === 'folder') return [...lead, ...folderGroups(rest, view, projects)]
 	const days = groupByDay(
-		rows.filter((item) => !item.pinned),
-		(item) => Date.parse(item.updatedAt),
+		rest,
+		(item) =>
+			view.sortBy === 'created' ? conversationCreatedTime(item) : Date.parse(item.updatedAt),
 		now,
 	)
-	return [...(pinned.length > 0 ? [{ key: 'pinned', label: 'Pinned', rows: pinned }] : []), ...days]
+	// Oldest first reads from the earliest day down; a name sort keeps the days as they fall.
+	return [...lead, ...(view.ascending && view.sortBy !== 'name' ? days.reverse() : days)]
+}
+
+/** One group per project folder, titled with its name; the groups follow the name direction. */
+function folderGroups(
+	rows: readonly ConversationView[],
+	view: SidebarView,
+	projects: ReadonlyMap<string, { name: string; isChat?: boolean }>,
+): RecentSection[] {
+	const byProject = new Map<string, ConversationView[]>()
+	for (const row of rows) {
+		const list = byProject.get(row.projectId)
+		if (list) list.push(row)
+		else byProject.set(row.projectId, [row])
+	}
+	const groups = [...byProject].map(([projectId, list]) => {
+		const project = projects.get(projectId)
+		return {
+			key: `folder:${projectId}`,
+			label: project ? (project.isChat ? 'No project' : project.name) : 'Other',
+			rows: list,
+		}
+	})
+	groups.sort((left, right) => {
+		const difference = compareNames(left.label, right.label)
+		return difference !== 0 ? difference : left.key < right.key ? -1 : 1
+	})
+	// Folder titles read A to Z unless the person asked for names the other way round.
+	return view.sortBy === 'name' && !view.ascending ? groups.reverse() : groups
 }

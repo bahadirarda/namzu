@@ -598,6 +598,38 @@ it('remembers the Recents filter with folds and tolerates unknown filters', () =
 	expect(reopened?.conversations).toEqual(snapshot().conversations)
 })
 
+it('remembers the Group and sort choices and drops the ones it does not know', () => {
+	const dir = directory()
+	const store = new DesktopConversationStore(dir)
+	const chosen = {
+		groupBy: 'folder',
+		sortBy: 'name',
+		ascending: true,
+		showEmptyFolders: false,
+	} as const
+	store.write({ ...snapshot(), sidebarView: chosen })
+	expect(new DesktopConversationStore(dir).read()?.sidebarView).toEqual(chosen)
+	const file = join(dir, 'desktop-conversations.json')
+	const saved = JSON.parse(readFileSync(file, 'utf8'))
+	writeFileSync(file, JSON.stringify({ ...saved, sidebarView: { ...chosen, sortBy: 'bogus' } }))
+	expect(new DesktopConversationStore(dir).read()?.sidebarView).toEqual({
+		...chosen,
+		sortBy: 'updated',
+	})
+	// Defaults are not written at all.
+	store.write({
+		...snapshot(),
+		sidebarView: {
+			...chosen,
+			groupBy: 'date',
+			sortBy: 'updated',
+			ascending: false,
+			showEmptyFolders: true,
+		},
+	})
+	expect(JSON.parse(readFileSync(file, 'utf8')).sidebarView).toBeUndefined()
+})
+
 it('persists local titles and skips malformed titles without losing the rest of the snapshot', () => {
 	const root = directory()
 	const store = new DesktopConversationStore(root)

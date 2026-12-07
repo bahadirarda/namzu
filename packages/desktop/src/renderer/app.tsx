@@ -1150,6 +1150,8 @@ export function App({
 	const setAppearance = onAppearanceChange
 	/** The task the Scheduled page opens as soon as its list has it (the created card's link). */
 	const [scheduledFocus, setScheduledFocus] = useState<string>()
+	// The project whose tasks the Scheduled page opens on, when a project's Schedules asked for it.
+	const [scheduledProject, setScheduledProject] = useState<string>()
 	const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
 	const [settingsFocus, setSettingsFocus] = useState<string>()
 	// Counts every ask to open Settings, so a repeated ask for the same row still reaches the dialog.
@@ -1461,6 +1463,8 @@ export function App({
 		setSectionCollapsed,
 		filter,
 		setRecentsFilter,
+		view: sidebarView,
+		setRecentsView,
 	} = useSidebarSections(api)
 	const { ids: unreadConversations, set: setConversationUnread } = useConversationUnread(api)
 	const [unreadPals, setUnreadPals] = useState<ReadonlySet<string>>(() => new Set())
@@ -6689,8 +6693,12 @@ export function App({
 		window.addEventListener(NEW_PLUGIN_EVENT, startPlugin)
 		// The created-task card's link: the Scheduled page, on that task.
 		const openTask = (event: Event) => {
-			const name = (event as CustomEvent<{ name?: unknown }>).detail?.name
+			const detail = (event as CustomEvent<{ name?: unknown; projectId?: unknown }>).detail
+			const name = detail?.name
 			setScheduledFocus(typeof name === 'string' && name ? name : undefined)
+			setScheduledProject(
+				typeof detail?.projectId === 'string' && detail.projectId ? detail.projectId : undefined,
+			)
 			openScheduledRef.current()
 		}
 		window.addEventListener(OPEN_SKILLS_EVENT, openSkills)
@@ -9404,6 +9412,8 @@ export function App({
 							collapsedSections={collapsedSections}
 							filter={filter}
 							onFilterChange={setRecentsFilter}
+							view={sidebarView}
+							onViewChange={setRecentsView}
 							onBatch={runSidebarBatch}
 							onSectionCollapsedChange={setSectionCollapsed}
 							initialExpandedProjects={initialExpanded}
@@ -9815,6 +9825,8 @@ export function App({
 							.map((item) => ({ path: item.path, name: item.name, projectId: item.id }))}
 						{...(project?.path ? { defaultFolder: project.path } : {})}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
+						{...(scheduledProject ? { projectId: scheduledProject } : {})}
+						onProjectHandled={() => setScheduledProject(undefined)}
 						onFocusHandled={() => setScheduledFocus(undefined)}
 						onCreateWithNamzu={(request) => {
 							pendingSeed.current = request ?? NEW_SCHEDULE_PROMPT
