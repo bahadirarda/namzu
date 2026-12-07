@@ -30,6 +30,7 @@ export function endpointDriverConfig(endpoint: CustomEndpoint, key?: string): Ht
 		dialect: endpoint.wireKind === 'messages' ? 'anthropic' : 'openai',
 		allowRedirects: false,
 		includeErrorDetails: false,
+		...(endpoint.streamUsage === false ? { streamUsage: false } : {}),
 		...(key &&
 			(endpoint.headerNames?.length
 				? {

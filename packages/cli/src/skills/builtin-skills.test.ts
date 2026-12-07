@@ -109,6 +109,7 @@ describe('the built-in skills', () => {
 		const body = skill.body ?? ''
 		// `run` and `run-skill-generator` fold the examples a bundled folder would have held.
 		// `document` carries the Office rules (language, Excel, Word, read-back) and the file-name rule beside its Markdown steps; a bundled reference file is not reachable under the sandbox, so they stay in the one file.
+		// `document` is 210: its spreadsheet rules (pivots as formula summaries included) share one file.
 		// `workflow-authoring` carries the script shapes (pipeline, barrier, loops) as code, kept in the one file for the same reason.
 		const allowance =
 			dir === 'schedule-task'
@@ -116,7 +117,7 @@ describe('the built-in skills', () => {
 				: dir.startsWith('run')
 					? 50
 					: dir === 'document'
-						? 200
+						? 210
 						: dir === 'workflow-authoring'
 							? 60
 							: 0
@@ -174,6 +175,11 @@ describe('the built-in skills', () => {
 		// Related pivots share a sheet per subject; charts sit in a grid under a title.
 		expect(docBody).toMatch(/Related pivots go on\s+one sheet per subject/)
 		expect(docBody).toMatch(/Charts on one sheet go in a grid/)
+		// A pivot request gets formulas over the data table, not pasted constants and no home-made pivot parts.
+		expect(docBody).toMatch(/A pivot request gets a summary that follows the data/)
+		expect(docBody).toMatch(/`SUMIFS`, `COUNTIFS` or\s+`AVERAGEIFS`/)
+		expect(docBody).toMatch(/these are not PivotTables/)
+		expect(docBody).toMatch(/Never\s+leave pasted constants/)
 		expect(docBody).toMatch(/no formatted number is wider than\s+its column/)
 		expect(docBody).toMatch(/shows `#######`/)
 		// A figure is read from the file again before it is stated.

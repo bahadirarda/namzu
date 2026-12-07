@@ -56,7 +56,15 @@ it.each([
 	[[{ ...endpoint, baseUrl: 'https://example.test?key=secret' }], /without credentials/],
 	[[endpoint, { ...endpoint, name: endpoint.name.toUpperCase() }], /unique/],
 	[[{ ...endpoint, credential: 'secret' }], /unknown field/],
+	[[{ ...endpoint, streamUsage: 'no' }], /true or false/],
 	[[{ ...endpoint, headerNames: ['x-auth: secret'] }], /without values/],
 ])('refuses malformed endpoint configuration', (value, reason) => {
 	expect(() => parseCustomEndpoints(value)).toThrow(reason)
+})
+
+it('keeps streamUsage false and drops a redundant true', () => {
+	expect(parseCustomEndpoints([{ ...endpoint, streamUsage: false }])[0]?.streamUsage).toBe(false)
+	expect(parseCustomEndpoints([{ ...endpoint, streamUsage: true }])[0]).not.toHaveProperty(
+		'streamUsage',
+	)
 })

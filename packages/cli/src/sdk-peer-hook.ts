@@ -6,14 +6,14 @@ import { fileURLToPath } from 'node:url'
 /**
  * One SDK for the CLI and the optional packages that declare it as a peer.
  *
- * The CLI carries its own copy of `@namzu/sdk`, merged into its bundle. `@namzu/browser` is not
+ * The CLI carries its own copy of `@namzu/sdk`, merged into its bundle. `@namzu/browser` (like `@namzu/computer-use`) is not
  * merged (it is optional, and found by name), and it imports `@namzu/sdk` from the installed
  * package: a second copy, about a thousand files that were compiled and linked again just to
  * reach a handful of helpers (measured: about 350 ms of the start, before the first prompt takes
  * input). A peer dependency asks for the host's copy, so the browser package's import is pointed
  * at the bundle's own, which is already loaded.
  *
- * Only `@namzu/browser`, and only its `@namzu/sdk` import: a package that keeps state in the SDK
+ * Only `@namzu/browser` and `@namzu/computer-use`, and only their `@namzu/sdk` import: a package that keeps state in the SDK
  * (telemetry registers a tracer and a meter there) keeps the instance it has always had. Where
  * `module.registerHooks` does not exist (before Node 22.15) or the shared module is not beside
  * this one (a source checkout, a test), nothing is installed and the package loads its own copy,
@@ -21,7 +21,10 @@ import { fileURLToPath } from 'node:url'
  */
 
 /** The packages whose `@namzu/sdk` import is pointed at the bundle's copy. */
-export const SDK_PEER_PACKAGES: ReadonlySet<string> = new Set(['@namzu/browser'])
+export const SDK_PEER_PACKAGES: ReadonlySet<string> = new Set([
+	'@namzu/browser',
+	'@namzu/computer-use',
+])
 
 type ResolveResult = { url: string; format?: string; shortCircuit?: boolean }
 type ResolveContext = { parentURL?: string }

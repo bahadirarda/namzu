@@ -208,7 +208,14 @@ Spreadsheet rules:
     `chart.set_size({"width": 480, "height": 288})` and placed so none overlaps
     another, under a title in A1, so several show in a normal window. A chart
     with one series has no legend.
-13. **A number fits its column.** Set the width from the longest value as
+13. **A pivot request gets a summary that follows the data.** `xlsxwriter` and
+    `openpyxl` cannot create a PivotTable and hand-written pivot parts are
+    fragile, so build each pivot-style summary from `SUMIFS`, `COUNTIFS` or
+    `AVERAGEIFS` over the table's columns, criteria pointing at header cells,
+    stored value passed as in rule 2. Never leave pasted constants. Say, in the
+    reply and in a line on the sheet, that these are not PivotTables: they
+    follow edits to the data, with no field list or slicers.
+14. **A number fits its column.** Set the width from the longest value as
     formatted (`1.234.567,00 TL` is wider than the number), plus 2, so no cell
     shows `#######`.
 
@@ -234,6 +241,8 @@ Steps for an Office file:
      rows, the tab count is the one you planned, no two charts on a sheet
      overlap (compare anchors and sizes), and no formatted number is wider than
      its column.
+   - A summary sheet: its range holds formulas and no numeric constants, and
+     two or three cells recomputed in pandas match the stored values.
    - Word: the headings come out as `Heading n` styles in order, every table row
      has the same number of cells, and the text read back contains the accented
      or non-Latin strings you wrote.
