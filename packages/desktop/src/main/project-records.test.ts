@@ -453,6 +453,28 @@ describe('downgrading after folders were given', () => {
 			['/data/a', 'active'],
 		])
 	})
+	it('a folder an older Namzu removed, and a computer it switched off, stay removed after the upgrade', () => {
+		const s = setup()
+		const folders = join(s.root, 'project-folders.json')
+		const store = new ProjectFolderStore(folders)
+		const access = new LegacyAccessMirror(s.accessFile)
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		const records = s.records()
+		records.load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }))
+		mirrorToOlderFiles(records.addFolder('p', '/data/a', false), { access, folders: store })
+		mirrorToOlderFiles(records.addFolder('p', '/data/b', false), { access, folders: store })
+		// The person downgrades, removes /data/a and switches the computer off there, then upgrades.
+		const older = new ProjectFolderStore(folders)
+		older.set('/work/site', ['/work/site', '/data/b'])
+		new LegacyAccessMirror(s.accessFile).setComputer('p', false)
+		const [back] = s.records().load({
+			...legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }),
+			extraOf: (path) => new ProjectFolderStore(folders).extra(path),
+		})
+		expect(back?.computer).toBe(false)
+		expect(back?.folders.map((item) => item.path)).toEqual(['/work/site', '/data/b'])
+		expect(activeDirectories(back as ProjectRecord)).toEqual([])
+	})
 	it('does not rewrite projects.json or project-access.json when it only migrates', () => {
 		const s = setup()
 		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))

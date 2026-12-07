@@ -292,6 +292,7 @@ export class ProjectRecords {
 					const own = workFolderOf(item)
 					return own !== undefined && listed.has(own)
 				})
+				.map((item) => narrowToOlderFiles(item, legacy))
 			this.migratedNow = false
 			return this.list()
 		}
@@ -587,6 +588,27 @@ function readRecord(value: unknown): ProjectRecord | undefined {
 		...(startIn ? { startIn } : {}),
 		...(Object.keys(kept).length > 0 ? { conversationFolders: kept } : {}),
 		createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date(0).toISOString(),
+	}
+	return revokeWhenComputerOff(record)
+}
+
+/**
+ * An older Namzu may have run between two starts. What it did to narrow a project is honoured: a
+ * computer it switched off stays off, a folder it took off the list stays off. What it added is
+ * not read back, so the upgrade never widens what the person last saw in the newer Namzu.
+ */
+function narrowToOlderFiles(record: ProjectRecord, legacy: LegacyInputs): ProjectRecord {
+	if (legacy.access?.[record.id]?.computer === false && record.computer !== false)
+		record.computer = false
+	const root = workFolderOf(record)
+	if (root !== undefined && legacy.extraOf) {
+		const older = new Set(legacy.extraOf(root))
+		const own = ownFolderOf(record)
+		record.folders = record.folders.filter(
+			(item) => item.path === own || item.state === 'revoked' || older.has(item.path),
+		)
+		if (record.startIn && record.startIn !== 'ask' && record.startIn !== own)
+			if (!record.folders.some((item) => item.path === record.startIn)) delete record.startIn
 	}
 	return revokeWhenComputerOff(record)
 }
