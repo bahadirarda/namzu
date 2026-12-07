@@ -4302,9 +4302,9 @@ function updateTerminalProject(preferred: string | undefined): string {
 }
 function sendToWindow(windowId: string | undefined, channel: string, payload: unknown): void {
 	const only = windowId ? windows.entries().filter(([id]) => id === windowId) : []
+	// A window whose page crashed has nothing to read it: Electron logs an error for a send to its disposed frame,
+	// and the reload that follows asks for the state again.
 	for (const [, window] of only.length ? only : windows.entries())
-		// A window whose page crashed has nothing to read it: Electron logs an error for a send to its disposed frame,
-		// and the reload that follows asks for the state again.
 		if (!window.isDestroyed() && !window.webContents.isCrashed())
 			window.webContents.send(channel, payload)
 }

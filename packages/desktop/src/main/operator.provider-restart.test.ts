@@ -87,7 +87,9 @@ it('looks again once when the engine lists no provider at all, and takes the sec
 	// One look-again for the engine, however many empty lists follow: the status read ran three times (the first
 	// answer, its repeat, and the second call's single read).
 	expect(methods.filter((method) => method === 'namzu/providers/refresh')).toHaveLength(1)
-	expect(methods.filter((method) => method === 'namzu/providers/status').length).toBeGreaterThanOrEqual(3)
+	expect(
+		methods.filter((method) => method === 'namzu/providers/status').length,
+	).toBeGreaterThanOrEqual(3)
 })
 
 it('names a sign-in that could not be read apart from a provider that is not set up', () => {
