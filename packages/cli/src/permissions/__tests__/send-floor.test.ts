@@ -629,6 +629,22 @@ describe('moving files and then looking at what is left', () => {
 		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
 	})
 
+	it('lets the issue line through the gate every session builds', () => {
+		const gate = new AuthorizationGate(cliGate([]), NOOP_LOGGER)
+		for (const command of [
+			'mv a.txt klasor/ && find . -type f | sort',
+			'mv -n notlar.tmp tmp/ && find . -type f | sort',
+		]) {
+			const result = gate.evaluate({
+				toolName: 'bash',
+				toolInput: { command },
+				toolDef: undefined,
+				commandDialect: 'sh',
+			})
+			expect(result.decision, command).not.toBe('deny')
+		}
+	})
+
 	it('names what matched and does not claim rewording is useless', () => {
 		const gate = new AuthorizationGate(cliGate([]), NOOP_LOGGER)
 		const result = gate.evaluate({
