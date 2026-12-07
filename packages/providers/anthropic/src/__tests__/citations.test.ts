@@ -258,3 +258,50 @@ describe('citations are requested only when the caller asked to check the answer
 		expect(await documentBlockFor(false)).not.toHaveProperty('citations')
 	})
 })
+
+describe('a web source reaches the caller as a web citation', () => {
+	const start = {
+		type: 'message_start',
+		message: { id: '116b88f1-7300-4be5-a05d-f2a87105f095' },
+	}
+
+	it('keeps the address and the page title, with no invented page or offset', async () => {
+		const chunks = await chunksOf([
+			start,
+			citationEvent({
+				type: 'web_search_result_location',
+				cited_text: 'The park opens at nine.',
+				url: 'https://example.org/park',
+				title: 'Park hours',
+				encrypted_index: 'opaque',
+			}),
+		])
+		expect(chunks.find((c) => c.delta.citation)?.delta.citation).toEqual({
+			citedText: 'The park opens at nine.',
+			documentIndex: 0,
+			sourceKind: 'web',
+			url: 'https://example.org/park',
+			title: 'Park hours',
+			location: { kind: 'web' },
+		})
+	})
+
+	it('drops a result whose address is not http or https', async () => {
+		const chunks = await chunksOf([
+			start,
+			citationEvent({
+				type: 'web_search_result_location',
+				cited_text: 'x',
+				url: 'javascript:alert(1)',
+				title: 'bad',
+			}),
+			citationEvent({ type: 'web_search_result_location', cited_text: 'y', title: 'no address' }),
+		])
+		expect(chunks.some((c) => c.delta.citation)).toBe(false)
+	})
+
+	it('leaves a document citation without a source kind', async () => {
+		const chunks = await chunksOf([start, citationEvent(PAGE_CITATION)])
+		expect(chunks.find((c) => c.delta.citation)?.delta.citation?.sourceKind).toBeUndefined()
+	})
+})

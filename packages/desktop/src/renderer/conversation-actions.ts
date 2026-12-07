@@ -14,6 +14,7 @@ export type ConversationActionId =
 	| 'mark-unread'
 	| 'side-chat'
 	| 'fork'
+	| 'move-project'
 	| 'copy'
 	| 'copy-reply'
 	| 'copy-markdown'
@@ -35,6 +36,7 @@ export type ConversationIconId =
 	| 'mark-read'
 	| 'side-chat'
 	| 'fork'
+	| 'move-project'
 	| 'copy'
 	| 'reply'
 	| 'markdown'
@@ -64,6 +66,8 @@ export interface ConversationActionCapabilities {
 	rename: boolean
 	pin: boolean
 	fork: boolean
+	/** The host can move a conversation to another project. */
+	moveProject?: boolean
 	sideChat?: boolean
 	markdown: boolean
 	copy: boolean
@@ -122,6 +126,15 @@ export function forkBlockedReason(input: ConversationActionInput): string | unde
 	return undefined
 }
 
+/** Why a conversation cannot be moved to another project right now, in words. */
+export function moveBlockedReason(input: ConversationActionInput): string | undefined {
+	if (input.running) return 'Wait for the reply to finish.'
+	if (input.permissions > 0) return 'Answer the pending approval first.'
+	if (input.queued > 0) return 'Clear the queued messages first.'
+	if (input.loaded !== false && !input.hasMessages) return 'Send a message first.'
+	return undefined
+}
+
 const OPEN_FIRST = 'Open the conversation first.'
 
 /** The menu as groups; a separator sits between groups. Empty groups are dropped. */
@@ -173,6 +186,13 @@ export function conversationActionGroups(
 				],
 			})
 		}
+		if (namzu && input.can.moveProject)
+			sideActions.push({
+				id: 'move-project',
+				label: 'Move to project…',
+				icon: 'move-project',
+				reason: moveBlockedReason(input),
+			})
 		groups.push(sideActions)
 		if (input.can.copy) {
 			const children: ConversationActionEntry[] = [

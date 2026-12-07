@@ -1,0 +1,93 @@
+/* Move to project: a dialog as wide as the other small dialogs, never wider than the window. */
+.dialog-popup.move-dialog {
+	width: min(480px, 100%);
+}
+.move-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 12px;
+	padding: 0 10px;
+	height: 32px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control, 8px);
+	color: var(--muted-foreground);
+}
+.move-search svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}
+.move-list {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	max-height: min(320px, 50vh);
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.move-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+	padding: 6px 8px;
+	border: 0;
+	border-radius: var(--radius-control, 8px);
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.move-row:hover:not(:disabled),
+.move-row:focus-visible {
+	background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.move-row:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.move-row svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}
+.move-name {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	flex: 1;
+}
+.move-title {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.move-name small {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.move-empty {
+	margin: 12px 0 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.move-stays {
+	margin: 8px 0 0;
+	padding-left: 20px;
+	list-style: disc;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.move-ask {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 12px;
+	font-size: var(--text-small);
+}

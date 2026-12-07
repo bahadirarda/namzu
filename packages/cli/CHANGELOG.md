@@ -1,5 +1,26 @@
 # @namzu/cli
 
+## 68.5.0
+
+### Minor Changes
+
+- 406712a: New Desktop host method `namzu/conversations/move` (`sessionId`, `targetCwd`): it copies a conversation that is not running into another trusted project under a new id with the same name, then archives the original, and removes the copy again if the original cannot be archived. It refuses the same project, an untrusted target, a Pal, an open turn and running background work. Additive; nothing to change for existing callers.
+- fad978a: A saved reply's sources now reach the Desktop app: the history request returns each assistant row's `citations` (at most 40, passages cut to 400 characters, http(s) addresses only). The `--prior-messages` input and the Markdown export accept and show web citations (`location.kind: "web"`, with `url`, `title`, `sourceKind`); nothing to change for existing callers.
+
+### Patch Changes
+
+- Updated dependencies [fad978a]
+- Updated dependencies [fad978a]
+  - @namzu/anthropic@7.4.0
+  - @namzu/sdk@83.0.0
+  - @namzu/browser@3.5.0
+  - @namzu/computer-use@4.13.0
+  - @namzu/http@6.3.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@58.0.0
+
 ## 68.4.0
 
 ### Minor Changes

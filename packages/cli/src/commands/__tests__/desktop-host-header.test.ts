@@ -296,3 +296,85 @@ describe('capMarkdown', () => {
 		expect(capMarkdown('aaaa', 2)).toEqual({ markdown: 'aa', truncated: true })
 	})
 })
+
+describe('moving a conversation to another project', () => {
+	async function twoProjects() {
+		const owner = runtime()
+		const host = createDesktopHostExtensions(owner, cwd)
+		host['namzu/project/trust']({ confirmed: true, cwd })
+		const target = join(root, 'other')
+		mkdirSync(join(target, '.git'), { recursive: true })
+		createDesktopHostExtensions(owner, target)['namzu/project/trust']({
+			confirmed: true,
+			cwd: target,
+		})
+		return { owner, host, target }
+	}
+
+	it('copies the history into the other project under its name and archives the original', async () => {
+		const { owner, host, target } = await twoProjects()
+		const { state, sessionId } = await seeded('Plan the release')
+		await host['namzu/conversations/rename']({ sessionId, title: 'Release plan' })
+		try {
+			const moved = (await host['namzu/conversations/move']({ sessionId, targetCwd: target })) as {
+				id: string
+				title: string
+			}
+			expect(moved.id).not.toBe(sessionId)
+			expect(moved.title).toBe('Release plan')
+			expect((await readConversationFacts(state, asSessionId(sessionId)))?.archived).toBe(true)
+			const there = await openSessions(target)
+			try {
+				const facts = await readConversationFacts(there, asSessionId(moved.id))
+				expect(facts?.archived).toBeFalsy()
+				expect(facts?.title).toBe('Release plan')
+				expect(facts?.started.cwd).toBe(there.projectRoot)
+				expect(await sessionStorage.loadConversation(there, asSessionId(moved.id))).toHaveLength(2)
+			} finally {
+				closeSessions(there)
+			}
+		} finally {
+			closeSessions(state)
+			await owner.close()
+		}
+	})
+
+	it('refuses the same project, an open turn and an untrusted target, and changes nothing', async () => {
+		const { owner, host, target } = await twoProjects()
+		const { state, sessionId } = await seeded()
+		const stranger = join(root, 'stranger')
+		mkdirSync(join(stranger, '.git'), { recursive: true })
+		try {
+			await expect(host['namzu/conversations/move']({ sessionId, targetCwd: cwd })).rejects.toThrow(
+				'already in that project',
+			)
+			await expect(
+				host['namzu/conversations/move']({ sessionId, targetCwd: stranger }),
+			).rejects.toThrow('Trust the other project')
+			await expect(
+				host['namzu/conversations/move']({ sessionId, targetCwd: target, extra: 1 }),
+			).rejects.toThrow('Invalid conversation move request')
+			const actual = sessionStorage.readConversationFacts
+			vi.spyOn(sessionStorage, 'readConversationFacts').mockImplementation(async (...args) => {
+				const facts = await actual(...args)
+				return facts && args[1] === sessionId
+					? { ...facts, activeTurn: { turnId: 't', paused: false } }
+					: facts
+			})
+			await expect(
+				host['namzu/conversations/move']({ sessionId, targetCwd: target }),
+			).rejects.toThrow('Wait for the current reply')
+			vi.restoreAllMocks()
+			expect((await readConversationFacts(state, asSessionId(sessionId)))?.archived).toBeFalsy()
+			const there = await openSessions(target)
+			try {
+				expect(await sessionStorage.listRecent(there, 10)).toEqual([])
+			} finally {
+				closeSessions(there)
+			}
+		} finally {
+			closeSessions(state)
+			await owner.close()
+		}
+	})
+})

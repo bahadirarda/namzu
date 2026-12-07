@@ -149,6 +149,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsConversationActions(): boolean {
 		return this.conversationActions
 	}
+	private conversationMove = false
+	supportsConversationMove(): boolean {
+		return this.conversationMove
+	}
 	private archiveManagement = false
 	supportsArchiveManagement(): boolean {
 		return this.archiveManagement
@@ -574,6 +578,7 @@ export class RuntimeClient extends EventEmitter {
 		this.sideChat = offers('sideChat')
 		this.promptSuggestion = offers('promptSuggestion')
 		this.conversationActions = offers('conversationActions')
+		this.conversationMove = offers('conversationMove')
 		this.archivedConversations = offers('archivedConversations')
 		this.archiveManagement = offers('archiveManagement')
 		this.terminals = offers('terminals')

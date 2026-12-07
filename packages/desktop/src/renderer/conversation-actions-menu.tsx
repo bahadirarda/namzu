@@ -29,6 +29,7 @@ import {
 	DotIcon,
 	FileTextIcon,
 	FolderIcon,
+	FolderInputIcon,
 	FolderOpenIcon,
 	GitForkIcon,
 	HashIcon,
@@ -52,6 +53,7 @@ const ICONS: Record<ConversationIconId, IconComponent> = {
 	'mark-read': CircleIcon,
 	'side-chat': SideChatIcon,
 	fork: GitForkIcon,
+	'move-project': FolderInputIcon,
 	copy: CopyIcon,
 	reply: ConversationIcon,
 	markdown: FileTextIcon,
@@ -72,6 +74,7 @@ const TAKES_FOCUS = new Set<ConversationActionId>([
 	'archive',
 	'side-chat',
 	'fork',
+	'move-project',
 	'move-right',
 	'move-window',
 ])

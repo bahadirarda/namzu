@@ -701,6 +701,7 @@ function SectionRows(props: SectionProps) {
 		case 'general':
 			return rows([
 				{ heading: 'When Namzu starts', hideHeading: true, before: <GeneralSection {...props} /> },
+				{ heading: 'Conversations', before: <ConversationRows {...props} /> },
 			])
 		case 'appearance':
 			return rows([
@@ -1997,6 +1998,22 @@ export function CodeLookRows({ settings }: SettingsPageProps) {
 				</SelectControl>
 			</CatalogueRow>
 		</>
+	)
+}
+
+export function ConversationRows({ settings }: SettingsPageProps) {
+	const saved = settings.settings
+	return (
+		<CatalogueRow id="confirm-move-conversation">
+			<AppSwitch
+				settings={settings}
+				settingKey="confirmMoveConversation"
+				label={labelOf('confirm-move-conversation')}
+				checked={saved?.confirmMoveConversation ?? true}
+				disabled={saved === undefined}
+				onChange={(value) => void settings.change({ confirmMoveConversation: value })}
+			/>
+		</CatalogueRow>
 	)
 }
 

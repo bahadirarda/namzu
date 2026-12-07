@@ -43,6 +43,34 @@ describe('what this protocol has a word for', () => {
 		})
 	})
 
+	it('carries the sources of a completed message and omits an empty list', () => {
+		const event = {
+			type: 'message_completed',
+			sessionId: SID,
+			turnId: TID,
+			iteration: 0,
+			messageId: MID,
+			stopReason: 'end_turn',
+			content: 'It opens at nine.',
+		} as SessionEvent
+		const citation = {
+			citedText: 'Opens at nine.',
+			documentIndex: 0,
+			sourceKind: 'web' as const,
+			url: 'https://example.org/park',
+			location: { kind: 'web' as const },
+		}
+		expect(
+			toAcpSessionUpdate({ ...event, citations: [citation] } as SessionEvent, presenter),
+		).toMatchObject({
+			kind: 'agent_message',
+			citations: [citation],
+		})
+		expect(
+			toAcpSessionUpdate({ ...event, citations: [] } as SessionEvent, presenter),
+		).not.toHaveProperty('citations')
+	})
+
 	it('maps a reasoning delta to a THOUGHT chunk, not an assistant one', () => {
 		// Kept apart because a client renders them differently — folded, dimmed,
 		// or not at all. Collapsing the two would put the model's scratch work

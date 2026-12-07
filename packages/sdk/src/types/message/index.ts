@@ -96,10 +96,21 @@ export interface Citation {
 	/** Which attachment, by position in the message that carried it. */
 	readonly documentIndex: number
 	readonly documentTitle?: string
+	/**
+	 * What kind of source this is. Absent on a citation recorded before the
+	 * field existed, which was always a `document`.
+	 */
+	readonly sourceKind?: 'web' | 'document' | 'other'
+	/** The page a web citation points at; http(s) only. Never set for a document. */
+	readonly url?: string
+	/** The page's own title, when the provider reported one. */
+	readonly title?: string
 	readonly location:
 		| { readonly kind: 'page'; readonly start: number; readonly end: number }
 		| { readonly kind: 'char'; readonly start: number; readonly end: number }
 		| { readonly kind: 'block'; readonly start: number; readonly end: number }
+		/** A web page has no segmentation to report: the URL is the whole location. */
+		| { readonly kind: 'web' }
 }
 
 /** What a user message may carry alongside its text. */
