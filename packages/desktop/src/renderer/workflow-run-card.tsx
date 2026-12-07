@@ -124,14 +124,15 @@ export function WorkflowRunCard({
 					</button>
 				</p>
 			)}
-			{!isGoing(run) && <WorkflowEndLine run={run} />}
 		</div>
 	)
 }
 
 /** The quiet line that says the run ended: "Background workflow completed · … · took 3s". */
-export function WorkflowEndLine({ run }: { run: WorkflowRunView }) {
-	const line = runEndLine(run)
+export function WorkflowEndLine({ runId }: { runId: string }) {
+	const jobs = useContext(BackgroundJobsContext)
+	const run = runOf(jobs?.jobs.find((job) => job.id === runId))
+	const line = run ? runEndLine(run) : undefined
 	if (!line) return null
 	return (
 		<p className="wf-end" data-testid="workflow-end-line">

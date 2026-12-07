@@ -120,6 +120,22 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 	await expect(w.page.getByText('Workflow "check-three"')).toHaveCount(0)
 	await expect(w.page.locator('[data-testid="workflow-dots"] .wf-dot[data-kind="done"]')).toHaveCount(3)
 	await audit(w, 'finished')
+	// The order down the page: the row, the card, the launch turn's own words, the end line, the report.
+	const top = async (locator) => (await locator.first().boundingBox()).y
+	const box = async (locator) => locator.first().boundingBox()
+	const rowY = await top(w.page.getByText('check-three', { exact: true }))
+	const cardY = await top(w.page.getByTestId('workflow-card'))
+	const launchY = await top(w.page.getByText('The check is running in the background.'))
+	const endBox = await box(w.page.getByTestId('workflow-end-line'))
+	const reportBox = await box(w.page.getByText('The check finished: both areas are fine.'))
+	assert.ok(rowY < cardY && cardY < launchY && launchY < endBox.y && endBox.y < reportBox.y, 'row, card, launch text, end line, report: in that order')
+	// The report follows the end line with ordinary paragraph spacing, no empty block between them.
+	const spacing = await w.page.evaluate(() => {
+		const p = document.querySelector('.message.assistant p, .message p')
+		return p ? Number.parseFloat(getComputedStyle(p).marginBottom) + 24 : 24
+	})
+	const gap = reportBox.y - (endBox.y + endBox.height)
+	assert.ok(gap <= spacing + 12, `the report follows the end line closely (gap ${gap}px)`)
 	await shot(w, '3-finished')
 
 	// The card opens the run among the Background tasks: phases and an Agent / Time table.

@@ -1062,6 +1062,8 @@ export type DesktopEvent = (
 			repeatFailed?: true
 			/** The app started this turn itself (a workflow run ended): it opens a turn and draws no message of the person's. */
 			wake?: true
+			/** The run whose end the wake turn reports, so the turn opens with the end line. */
+			wakeRun?: string
 			messageId?: string
 			attachments?: AttachmentView[]
 	  }

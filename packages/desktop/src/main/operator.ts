@@ -9234,6 +9234,9 @@ export class Operator {
 			sessionId: session.view.id,
 			prompt: wake ? '' : prompt,
 			...(wake ? { wake: true as const } : {}),
+			...(wake && prompt.startsWith(WORKFLOW_WAKE_PREFIX)
+				? { wakeRun: prompt.slice(WORKFLOW_WAKE_PREFIX.length) }
+				: {}),
 			...(repeatFailed ? { repeatFailed } : {}),
 			messageId,
 			...(files.length ? { attachments: files.map((file) => this.sentView(file.view)) } : {}),
