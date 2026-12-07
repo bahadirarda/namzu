@@ -269,6 +269,44 @@ it('stops a thread that is still working', async () => {
 	}
 })
 
+it('never gives a thread the Overview’s tools, so a thread cannot start threads', async () => {
+	const t = await setup()
+	try {
+		const done = t.nextCompletion()
+		await t.tool('start_thread')({ title: 'Speed up search', prompt: 'Profile the search.' })
+		await done
+		const sent = t.requests.filter((r) => JSON.stringify(r.messages).includes('Profile the search'))
+		expect(sent.length).toBeGreaterThan(0)
+		const names = sent.flatMap((r) => (r.tools ?? []).map((tool) => tool.function.name))
+		for (const forbidden of [
+			'start_thread',
+			'message_thread',
+			'list_threads',
+			'read_thread',
+			'stop_thread',
+		])
+			expect(names).not.toContain(forbidden)
+	} finally {
+		await t.close()
+	}
+})
+
+it('records a thread the person stopped from the agents list as stopped, not interrupted', async () => {
+	const t = await setup(null, { hold: true })
+	t.state.project = { id: 'proj-1', name: 'Website' }
+	try {
+		await t.tool('start_thread')({ title: 'Slow job', prompt: 'Take your time.' })
+		const viewId = t.runtime.team?.members()[0]?.viewId ?? ''
+		expect(t.runtime.stopChild(viewId)).toBe(true)
+		await vi.waitFor(() => {
+			const rows = threadsControllerFor('proj-1')?.list() ?? []
+			expect(rows[0]?.state).toBe('stopped')
+		})
+	} finally {
+		await t.close()
+	}
+})
+
 // ─── phase 3: scheduling, the same-files rule, the setting, restart ──────
 
 it('starts a dependent thread only after the one it waits for has finished', async () => {

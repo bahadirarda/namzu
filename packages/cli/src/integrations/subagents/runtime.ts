@@ -4769,7 +4769,7 @@ export async function createSubagentRuntime(
 						...(input.model !== undefined ? { model: input.model } : {}),
 						followsHelper: input.model === undefined,
 						after: input.after ?? [],
-						paths: normalizeThreadPaths(input.paths),
+						paths: normalizeThreadPaths(input.paths, opts.cwd),
 					})
 					if (!submitted.ok) {
 						threadBook.remove(name)
