@@ -2,8 +2,13 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { LegacyAccessMirror, mirrorToOlderFiles } from './project-access.js'
+import { ProjectFolderStore } from './project-folders.js'
 import {
+	CONVERSATION_FOLDERS_KEPT,
+	type ProjectRecord,
 	ProjectRecords,
+	activeDirectories,
 	filesFolderFor,
 	filesSlug,
 	isFolderless,
@@ -11,6 +16,7 @@ import {
 	readLegacyAccess,
 	readLegacyPaths,
 	rollbackProjectRecords,
+	startFolderOf,
 	workFolderOf,
 } from './project-records.js'
 
@@ -235,5 +241,229 @@ describe('a project with no folder', () => {
 		records.remove(ideas.id)
 		expect(records.list()).toEqual([])
 		expect(s.records().load({})).toEqual([])
+	})
+})
+
+const own = (path: string) => ({ path, default: true as const, state: 'active' as const })
+
+describe('giving folders to a project (folder access)', () => {
+	function folderProject() {
+		const s = setup()
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		const records = s.records()
+		records.load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }))
+		return { ...s, factory: s.records, records }
+	}
+	it('keeps a granted folder with its state, the default and the conversation folders across a restart', () => {
+		const s = folderProject()
+		s.records.addFolder('p', '/data/a', false)
+		s.records.addFolder('p', '/data/b', false)
+		s.records.setStartIn('p', '/data/b')
+		s.records.setConversationFolder('p', 'c1', '/data/a')
+		s.records.setComputer('p', false)
+		const again = s.factory()
+		const [one] = again.load(legacyOf(s.projectsFile, s.accessFile))
+		expect(one).toMatchObject({
+			id: 'p',
+			computer: false,
+			startIn: '/data/b',
+			conversationFolders: { c1: '/data/a' },
+		})
+		expect(one?.folders).toEqual([
+			own('/work/site'),
+			{ path: '/data/a', state: 'revoked' },
+			{ path: '/data/b', state: 'revoked' },
+		])
+	})
+	it('reads a record an earlier step wrote: no default, every folder active', () => {
+		const s = setup()
+		writeFileSync(
+			s.file,
+			JSON.stringify({
+				version: 2,
+				projects: [
+					{
+						id: 'p',
+						name: 'site',
+						folders: [
+							{ path: '/work/site', default: true, state: 'active' },
+							{ path: '/data/a', state: 'active' },
+						],
+						createdAt: '2026-12-01T00:00:00.000Z',
+					},
+				],
+			}),
+		)
+		const [one] = s.records().load({ paths: ['/work/site'] })
+		expect(one?.folders.map((item) => item.state)).toEqual(['active', 'active'])
+		expect(one?.startIn).toBeUndefined()
+		expect(one && startFolderOf(one)).toEqual({ kind: 'folder', path: '/work/site' })
+		expect(one && activeDirectories(one)).toEqual(['/data/a'])
+	})
+	it('reads a record an earlier step wrote with the computer off as having every extra folder revoked', () => {
+		const s = setup()
+		writeFileSync(
+			s.file,
+			JSON.stringify({
+				version: 2,
+				projects: [
+					{
+						id: 'p',
+						name: 'site',
+						folders: [
+							{ path: '/work/site', default: true, state: 'active' },
+							{ path: '/data/a', state: 'active' },
+						],
+						computer: false,
+						createdAt: '2026-12-01T00:00:00.000Z',
+					},
+				],
+			}),
+		)
+		const [one] = s.records().load({ paths: ['/work/site'] })
+		expect(one?.folders.map((item) => item.state)).toEqual(['active', 'revoked'])
+		expect(one && activeDirectories(one)).toEqual([])
+	})
+	it('migrates a computer-off project’s listed folders as revoked, not active', () => {
+		const s = setup()
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		writeFileSync(
+			s.accessFile,
+			JSON.stringify({ version: 1, projects: { p: { computer: false, folders: ['/data/a'] } } }),
+		)
+		const [one] = s.records().load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }))
+		expect(one?.folders.map((item) => item.state)).toEqual(['active', 'revoked'])
+	})
+	it('a project record with a state it does not know reads as active, and one that names no folder is dropped', () => {
+		const s = setup()
+		writeFileSync(
+			s.file,
+			JSON.stringify({
+				version: 2,
+				projects: [
+					{ id: 'p', name: 'a', folders: [{ path: '/work/a', default: true, state: 'later' }] },
+					{ id: 'q', name: 'b', folders: [] },
+				],
+			}),
+		)
+		const list = s.records().load({})
+		expect(list.map((item) => item.id)).toEqual(['p'])
+		expect(list[0]?.folders[0]?.state).toBe('active')
+	})
+	it('moves a default off a folder that is removed, and keeps the project’s own folder', () => {
+		const s = folderProject()
+		s.records.addFolder('p', '/data/a', false)
+		s.records.setStartIn('p', '/data/a')
+		const after = s.records.removeFolder('p', '/data/a')
+		expect(after.startIn).toBeUndefined()
+		expect(() => s.records.removeFolder('p', '/work/site')).toThrow('own folder stays')
+	})
+	it('the Edit project dialog’s list joins the record and keeps a revoked folder it never showed', () => {
+		const s = folderProject()
+		s.records.addFolder('p', '/data/a', false)
+		s.records.addFolder('p', '/data/b', false)
+		s.records.setComputer('p', false)
+		s.records.setComputer('p', true)
+		s.records.allowFolder('p', '/data/a')
+		// The dialog lists only the active one and adds another.
+		s.records.replaceGranted('p', ['/data/a', '/data/c'])
+		const found = s.records.get('p')
+		expect(found?.folders.map((item) => [item.path, item.state])).toEqual([
+			['/work/site', 'active'],
+			['/data/a', 'active'],
+			['/data/b', 'revoked'],
+			['/data/c', 'active'],
+		])
+		// And one it dropped leaves.
+		s.records.replaceGranted('p', ['/data/c'])
+		expect(s.records.get('p')?.folders.map((item) => item.path)).toEqual([
+			'/work/site',
+			'/data/b',
+			'/data/c',
+		])
+	})
+	it('keeps only the newest conversation folders', () => {
+		const s = folderProject()
+		s.records.addFolder('p', '/data/a', false)
+		for (let i = 0; i < CONVERSATION_FOLDERS_KEPT + 5; i++)
+			s.records.setConversationFolder('p', `c${i}`, '/data/a')
+		const kept = Object.keys(s.records.get('p')?.conversationFolders ?? {})
+		expect(kept).toHaveLength(CONVERSATION_FOLDERS_KEPT)
+		expect(kept).not.toContain('c0')
+		expect(kept).toContain(`c${CONVERSATION_FOLDERS_KEPT + 4}`)
+	})
+	it('a folderless project that gains a folder keeps its files area for the conversations it has', () => {
+		const s = setup()
+		const records = s.records()
+		records.load({})
+		const loose = records.addFolderless({ id: 'f', name: 'Notes', home: s.root })
+		const after = records.addFolder('f', '/data/a', false)
+		expect(after.filesFolder).toBe(loose.filesFolder)
+		expect(workFolderOf(after)).toBe(loose.filesFolder)
+		expect(isFolderless(after)).toBe(true)
+		expect(activeDirectories(after)).toEqual(['/data/a'])
+		expect(startFolderOf(after)).toEqual({ kind: 'folder', path: '/data/a' })
+	})
+})
+
+describe('downgrading after folders were given', () => {
+	it('leaves the older files with the computer switch and the active folders, so an older Namzu reads the same lists', () => {
+		const s = setup()
+		const store = new ProjectFolderStore(join(s.root, 'project-folders.json'))
+		const access = new LegacyAccessMirror(s.accessFile)
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		const records = s.records()
+		records.load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }))
+		const mirror = (record: ProjectRecord) => mirrorToOlderFiles(record, { access, folders: store })
+		mirror(records.addFolder('p', '/data/a', false))
+		mirror(records.addFolder('p', '/data/b', false))
+		expect(
+			new ProjectFolderStore(join(s.root, 'project-folders.json')).extra('/work/site'),
+		).toEqual(['/data/a', '/data/b'])
+		// Computer off: the older files say off, and carry no folder that is revoked.
+		mirror(records.setComputer('p', false))
+		expect(JSON.parse(readFileSync(s.accessFile, 'utf8')).projects.p).toEqual({ computer: false })
+		expect(
+			new ProjectFolderStore(join(s.root, 'project-folders.json')).extra('/work/site'),
+		).toEqual([])
+		// Rolling back: the record is moved aside and rebuilt from those files, losing nothing they hold.
+		expect(rollbackProjectRecords(s.file)).toBe(true)
+		const rebuilt = s.records().load({
+			...legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }),
+			extraOf: (path) => new ProjectFolderStore(join(s.root, 'project-folders.json')).extra(path),
+		})
+		expect(rebuilt[0]).toMatchObject({ id: 'p', computer: false })
+		expect(rebuilt[0]?.folders).toEqual([own('/work/site')])
+	})
+	it('a computer that stays on round-trips its folders through a rollback', () => {
+		const s = setup()
+		const store = new ProjectFolderStore(join(s.root, 'project-folders.json'))
+		const access = new LegacyAccessMirror(s.accessFile)
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		const records = s.records()
+		records.load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }))
+		mirrorToOlderFiles(records.addFolder('p', '/data/a', false), { access, folders: store })
+		expect(rollbackProjectRecords(s.file)).toBe(true)
+		const [back] = s.records().load({
+			...legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }),
+			extraOf: (path) => new ProjectFolderStore(join(s.root, 'project-folders.json')).extra(path),
+		})
+		expect(back?.folders.map((item) => [item.path, item.state])).toEqual([
+			['/work/site', 'active'],
+			['/data/a', 'active'],
+		])
+	})
+	it('does not rewrite projects.json or project-access.json when it only migrates', () => {
+		const s = setup()
+		writeFileSync(s.projectsFile, JSON.stringify(['/work/site']))
+		writeFileSync(
+			s.accessFile,
+			JSON.stringify({ version: 1, projects: { p: { computer: false, folders: ['/data/a'] } } }),
+		)
+		const before = [readFileSync(s.projectsFile, 'utf8'), readFileSync(s.accessFile, 'utf8')]
+		s.records().load(legacyOf(s.projectsFile, s.accessFile, { '/work/site': 'p' }))
+		expect([readFileSync(s.projectsFile, 'utf8'), readFileSync(s.accessFile, 'utf8')]).toEqual(
+			before,
+		)
 	})
 })

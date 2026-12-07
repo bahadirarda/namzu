@@ -49,6 +49,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	],
 	projectFolders: ['namzu/project/folders'],
 	projectContext: ['namzu/project/context'],
+	sessionFolder: ['namzu/project/session-folder'],
 	projectGit: ['namzu/project/git'],
 	limits: ['namzu/limits/refresh'],
 	projectCommit: ['namzu/project/commit-preview', 'namzu/project/commit'],

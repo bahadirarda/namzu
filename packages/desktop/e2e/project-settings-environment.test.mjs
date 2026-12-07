@@ -83,9 +83,18 @@ test("project settings: usage, computer, folders, pause and restart", { timeout:
 		await ask.getByRole("button", { name: "Turn off" }).click();
 		await expect(dialog.getByRole("combobox", { name: "Your computer" })).toHaveText("Off");
 		assert.equal((await page.evaluate((projectId) => window.namzu.projectAccess(projectId), id)).computer, false);
-		await dialog.getByRole("button", { name: "Add folder" }).click();
-		await expect(dialog.locator(".project-folders li")).toHaveCount(1, { timeout: T });
-		await expect(dialog.locator(".project-folder-path")).toHaveAttribute("title", extra);
+		// With the computer off no folder can be given; turned on again, the folder is given through the consent.
+		await expect(dialog.getByRole("button", { name: "Give access to a folder" })).toBeDisabled();
+		await dialog.getByRole("combobox", { name: "Your computer" }).click();
+		await page.getByRole("option", { name: "On", exact: true }).click();
+		await expect(dialog.getByRole("combobox", { name: "Your computer" })).toHaveText("On");
+		await dialog.getByRole("button", { name: "Give access to a folder" }).click();
+		const consent = page.getByRole("dialog", { name: "Give this project access to a folder?" });
+		await expect(consent).toBeVisible({ timeout: T });
+		await consent.getByRole("button", { name: "Give access" }).click();
+		// The project's own folder and the one given.
+		await expect(dialog.locator(".project-folders li")).toHaveCount(2, { timeout: T });
+		await expect(dialog.locator(".project-folder-text .project-folder-path").nth(1)).toHaveAttribute("title", extra);
 		await expect(dialog.locator("[data-project-restart-needed]")).toBeVisible();
 		await shot("environment");
 		// The home folder is refused in words and nothing is added.

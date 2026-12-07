@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
-import type { ProjectAccessView } from '../shared/project-usage-protocol.js'
 import type { ProjectView } from '../shared/protocol.js'
+import { useGiveFolderAccess } from './give-folder-access.js'
 import { FolderIcon, FolderPlusIcon } from './icons.js'
-import { plainErrorText } from './plain-error.js'
+import { useProjectAccess } from './project-access-store.js'
 import {
 	GIVE_ACCESS_LABEL,
 	NO_FOLDER_CARD_TEXT,
@@ -15,48 +14,19 @@ import { Button } from './ui/button.js'
 /**
  * The project's folder on its home screen: a chip that names the folder (or says there is none)
  * and, for a project with no folder yet, the card that says what works without one. "Give access
- * to a folder" opens the same add-folder step as Project settings, Environment; the consent flow
- * of its own comes with the next phase.
+ * to a folder" opens the folder dialog and then the consent; the chip of a project with no folder
+ * does the same, and the chip of one with folders opens Project settings, Environment.
  */
 export function ProjectFolderStrip({
 	project,
 	onOpenSettings,
 }: {
-	project: Pick<ProjectView, 'id' | 'path' | 'folderless'>
+	project: Pick<ProjectView, 'id' | 'path' | 'folderless' | 'name'>
 	/** Opens Project settings, Environment, from the chip. */
 	onOpenSettings?: () => void
 }) {
-	const [access, setAccess] = useState<ProjectAccessView>()
-	const [failure, setFailure] = useState('')
-	const [busy, setBusy] = useState(false)
-	const projectId = project.id
-	useEffect(() => {
-		let live = true
-		setAccess(undefined)
-		setFailure('')
-		const api = typeof window === 'undefined' ? undefined : window.namzu
-		api
-			?.projectAccess?.(projectId)
-			.then((value) => live && setAccess(value))
-			.catch(() => undefined)
-		return () => {
-			live = false
-		}
-	}, [projectId])
-	const give = useCallback(async () => {
-		const api = typeof window === 'undefined' ? undefined : window.namzu
-		if (busy || !api?.addProjectFolder) return
-		setBusy(true)
-		setFailure('')
-		try {
-			const next = await api.addProjectFolder(projectId)
-			if (next) setAccess(next)
-		} catch (error) {
-			setFailure(plainErrorText(error, 'add that folder'))
-		} finally {
-			setBusy(false)
-		}
-	}, [busy, projectId])
+	const access = useProjectAccess(project.id)
+	const give = useGiveFolderAccess({ projectId: project.id, projectName: project.name })
 	const chip = folderChip(project, access)
 	const card = showNoFolderCard(project, access)
 	return (
@@ -65,8 +35,8 @@ export function ProjectFolderStrip({
 				type="button"
 				className="project-folder-chip"
 				data-empty={chip.empty || undefined}
-				title={chip.title}
-				onClick={onOpenSettings}
+				title={chip.empty ? GIVE_ACCESS_LABEL : chip.title}
+				onClick={chip.empty ? () => void give.start() : onOpenSettings}
 			>
 				<FolderIcon aria-hidden="true" />
 				<span className="project-folder-chip-label">{chip.label}</span>
@@ -78,19 +48,20 @@ export function ProjectFolderStrip({
 						type="button"
 						variant="outline"
 						size="sm"
-						disabled={busy}
-						onClick={() => void give()}
+						disabled={give.busy}
+						onClick={() => void give.start()}
 					>
 						<FolderPlusIcon aria-hidden="true" />
 						{GIVE_ACCESS_LABEL}
 					</Button>
-					{failure && (
-						<p className="project-folder-failure" role="alert">
-							{failure}
-						</p>
-					)}
 				</section>
 			)}
+			{give.failure && (
+				<p className="project-folder-failure" role="alert">
+					{give.failure}
+				</p>
+			)}
+			{give.dialog}
 		</div>
 	)
 }

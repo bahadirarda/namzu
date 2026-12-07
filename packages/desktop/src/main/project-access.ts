@@ -2,13 +2,26 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { dirname } from 'node:path'
 import { renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { orderedFolders } from '../shared/project-folders-protocol.js'
 import {
 	MAX_ACCESS_FOLDERS,
+	type ProjectAccessFolder,
 	type ProjectAccessView,
 	readFolderPath,
 	readProjectId,
 } from '../shared/project-usage-protocol.js'
 import { type BroadFolderEnv, canonicalFolder, classifyBroadFolder } from './folder-access.js'
+import type { ProjectFolderStore } from './project-folders.js'
+import {
+	type ProjectRecord,
+	type ProjectRecords,
+	activeDirectories,
+	grantedFolders,
+	isFolderless,
+	ownFolderOf,
+	startFolderOf,
+	workFolderOf,
+} from './project-records.js'
 
 const FILE_VERSION = 1
 const MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -19,168 +32,35 @@ interface Entry {
 	folders?: string[]
 }
 
-export interface ProjectAccessDeps {
-	canonical?: (path: string) => string
-	env?: BroadFolderEnv
-	isFolder?: (path: string) => boolean
-	onError?: (error: unknown, operation: 'read' | 'write') => void
-	/** True for a project that has no folder of its own. */
-	folderless?: (projectId: string) => boolean
-	/**
-	 * Where the extra folders live when another list already owns them (the Edit project dialog's).
-	 * With it, this class keeps only the computer choice and every folder read or write goes there,
-	 * so the two pages can never show two different lists.
-	 */
-	folders?: {
-		list(projectId: string): string[]
-		set(projectId: string, folders: string[]): void
-	}
-}
-
 /**
- * What one project may do without asking, set on the Environment page: whether its conversations may
- * drive the computer, and which extra folders Namzu may read and edit there. Kept in a file of its
- * own (`project-access.json`), keyed by project. The folders reach the engine as `--add-dir` when
- * the project's engine starts, so an added folder only ever comes from the folder dialog main
- * opened, never from a path the page sent.
+ * `project-access.json`, the file an older Namzu keeps the computer switch in. The project record
+ * is where the choice lives now; this is written in step with it so an older Namzu reads the same
+ * switch, and nothing here is read back for a project the record knows.
  */
-export class ProjectAccess {
+export class LegacyAccessMirror {
 	private entries: Record<string, Entry>
-	private readonly canonical: (path: string) => string
-	private readonly isFolder: (path: string) => boolean
-	/** Projects whose list changed after their engine started. */
-	private readonly stale = new Set<string>()
-	private readonly started = new Set<string>()
 	constructor(
 		private readonly file: string,
-		private readonly deps: ProjectAccessDeps = {},
+		private readonly onError?: (error: unknown, operation: 'read' | 'write') => void,
 	) {
-		this.canonical = deps.canonical ?? canonicalFolder
-		this.isFolder =
-			deps.isFolder ??
-			((path) => {
-				try {
-					return statSync(path).isDirectory()
-				} catch {
-					return false
-				}
-			})
 		this.entries = this.read()
 	}
 
-	private foldersOf(id: string): string[] {
-		return this.deps.folders ? this.deps.folders.list(id) : (this.entries[id]?.folders ?? [])
-	}
-
-	private putFolders(id: string, entry: Entry, folders: string[]): void {
-		if (this.deps.folders) this.deps.folders.set(id, folders)
-		else if (folders.length > 0) entry.folders = folders
-		else delete entry.folders
-		this.put(id, entry)
-	}
-
-	view(projectId: unknown): ProjectAccessView {
-		const id = readProjectId(projectId)
-		const entry = this.entries[id] ?? {}
-		return {
-			computer: entry.computer !== false,
-			folders: this.foldersOf(id).map((path) => ({
-				path,
-				...(existsSync(path) ? {} : { missing: true as const }),
-			})),
-			...(this.stale.has(id) ? { restartNeeded: true as const } : {}),
-			...(this.deps.folderless?.(id) ? { folderless: true as const } : {}),
-		}
-	}
-
-	computerAllowed(projectId: string): boolean {
-		return this.entries[projectId]?.computer !== false
-	}
-
-	setComputer(projectId: unknown, on: unknown): ProjectAccessView {
-		const id = readProjectId(projectId)
-		if (typeof on !== 'boolean') throw new Error('Invalid choice.')
-		const entry = { ...(this.entries[id] ?? {}) }
+	setComputer(projectId: string, on: boolean): void {
+		const entry = { ...(this.entries[projectId] ?? {}) }
 		if (on) delete entry.computer
 		else entry.computer = false
-		this.put(id, entry)
-		return this.view(id)
+		const next = { ...this.entries }
+		if (entry.computer === undefined && (entry.folders?.length ?? 0) === 0) delete next[projectId]
+		else next[projectId] = entry
+		this.entries = next
+		this.save()
 	}
 
-	/**
-	 * Adds a folder main has just had the person pick. Refused, in words, when it is not a folder,
-	 * is already listed, is a broad one (a drive, the home folder, a system folder) or the list is
-	 * full. Broad folders are refused outright: nothing here can widen access to them.
-	 */
-	add(projectId: unknown, picked: unknown, projectPath?: string): ProjectAccessView {
-		const id = readProjectId(projectId)
-		const path = this.canonical(readFolderPath(picked))
-		if (!this.isFolder(path)) throw new ExpectedHostAnswer('That is not a folder.')
-		const env: BroadFolderEnv = this.deps.env ?? {
-			platform: process.platform,
-			home: process.env.HOME ?? process.env.USERPROFILE ?? '',
-			env: process.env,
-		}
-		if (classifyBroadFolder(path, env, this.canonical))
-			throw new ExpectedHostAnswer(
-				'That folder is too broad to use without asking. Choose a folder for this work.',
-			)
-		if (projectPath !== undefined && this.canonical(projectPath) === path)
-			throw new ExpectedHostAnswer('This project’s own folder is always available.')
-		const entry = { ...(this.entries[id] ?? {}) }
-		const folders = this.foldersOf(id)
-		if (folders.includes(path)) throw new ExpectedHostAnswer('That folder is already on the list.')
-		if (folders.length >= MAX_ACCESS_FOLDERS)
-			throw new ExpectedHostAnswer(`Up to ${MAX_ACCESS_FOLDERS} folders can be listed.`)
-		this.putFolders(id, entry, [...folders, path])
-		this.noteChanged(id)
-		return this.view(id)
-	}
-
-	/** Takes off the entry named exactly `path`; one that is not listed is refused. */
-	remove(projectId: unknown, path: unknown): ProjectAccessView {
-		const id = readProjectId(projectId)
-		if (typeof path !== 'string') throw new Error('Invalid folder.')
-		const entry = { ...(this.entries[id] ?? {}) }
-		const folders = this.foldersOf(id)
-		if (!folders.includes(path))
-			throw new ExpectedHostAnswer('That folder is no longer on the list.')
-		const rest = folders.filter((item) => item !== path)
-		this.putFolders(id, entry, rest)
-		this.noteChanged(id)
-		return this.view(id)
-	}
-
-	/** The folders that exist now, for the engine's start. Missing ones are left out, not dropped. */
-	directoriesFor(projectId: string): string[] {
-		return this.foldersOf(projectId).filter((path) => this.isFolder(path))
-	}
-
-	/** The project's engine started with the list as it is now. */
-	engineStarted(projectId: string): void {
-		this.started.add(projectId)
-		this.stale.delete(projectId)
-	}
-
-	/** A project left Namzu: what was set for it goes too. */
 	forget(projectId: string): void {
 		if (!(projectId in this.entries)) return
 		const next = { ...this.entries }
 		delete next[projectId]
-		this.entries = next
-		this.save()
-		this.stale.delete(projectId)
-		this.started.delete(projectId)
-	}
-
-	private noteChanged(projectId: string): void {
-		if (this.started.has(projectId)) this.stale.add(projectId)
-	}
-
-	private put(projectId: string, entry: Entry): void {
-		const next = { ...this.entries }
-		if (entry.computer === undefined && (entry.folders?.length ?? 0) === 0) delete next[projectId]
-		else next[projectId] = entry
 		this.entries = next
 		this.save()
 	}
@@ -194,7 +74,7 @@ export class ProjectAccess {
 			})
 			renameResilientSync(temporary, this.file, { cleanup: true })
 		} catch (error) {
-			this.deps.onError?.(error, 'write')
+			this.onError?.(error, 'write')
 		}
 	}
 
@@ -220,9 +100,253 @@ export class ProjectAccess {
 			}
 			return out
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') this.deps.onError?.(error, 'read')
+			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') this.onError?.(error, 'read')
 			return {}
 		}
+	}
+}
+
+/**
+ * Writes what an older Namzu reads in step with the record: the computer switch (`project-access.json`)
+ * and the active extra folders (`project-folders.json`). A revoked folder is in the record alone.
+ */
+export function mirrorToOlderFiles(
+	record: ProjectRecord,
+	files: {
+		access: Pick<LegacyAccessMirror, 'setComputer'>
+		folders: Pick<ProjectFolderStore, 'view' | 'set'>
+	},
+): void {
+	files.access.setComputer(record.id, record.computer !== false)
+	const root = workFolderOf(record)
+	if (!root) return
+	const before = files.folders.view(root)
+	const active = grantedFolders(record)
+		.filter((item) => item.state === 'active')
+		.map((item) => item.path)
+	// A primary folder that left the list stops being the primary.
+	const primary = before.primary === root || active.includes(before.primary) ? before.primary : root
+	files.folders.set(root, orderedFolders({ ...before, primary, extra: active }))
+}
+
+/** The part of the project record this class reads and changes. */
+export type AccessRecords = Pick<
+	ProjectRecords,
+	| 'get'
+	| 'addFolder'
+	| 'checkFolder'
+	| 'removeFolder'
+	| 'allowFolder'
+	| 'setComputer'
+	| 'setStartIn'
+	| 'setConversationFolder'
+	| 'conversationsIn'
+>
+
+export interface ProjectAccessDeps {
+	records: AccessRecords
+	canonical?: (path: string) => string
+	env?: BroadFolderEnv
+	isFolder?: (path: string) => boolean
+	/** Folder names compare without regard to case (Windows, macOS). */
+	caseInsensitive?: boolean
+	/** The older files, written in step with the record after every change. */
+	mirror?: (record: ProjectRecord) => void
+}
+
+/**
+ * What one project may do without asking, set on the Environment page and by "Give access to a
+ * folder": whether its conversations may drive the computer, which folders Namzu may read, edit
+ * and run commands in, which of them new conversations start in, and which folders are switched
+ * off. All of it lives in the project record; the older `project-folders.json` and
+ * `project-access.json` are written in step through `deps.mirror`. A folder reaches the engine as
+ * `--add-dir` when the project's engine starts, and only ever after the person said yes to the
+ * exact path main had them pick.
+ */
+export class ProjectAccess {
+	private readonly canonical: (path: string) => string
+	private readonly isFolder: (path: string) => boolean
+	private readonly insensitive: boolean
+	/** Projects whose list changed after their engine started. */
+	private readonly stale = new Set<string>()
+	private readonly started = new Set<string>()
+	constructor(private readonly deps: ProjectAccessDeps) {
+		this.canonical = deps.canonical ?? canonicalFolder
+		this.insensitive =
+			deps.caseInsensitive ?? (process.platform === 'win32' || process.platform === 'darwin')
+		this.isFolder =
+			deps.isFolder ??
+			((path) => {
+				try {
+					return statSync(path).isDirectory()
+				} catch {
+					return false
+				}
+			})
+	}
+
+	private record(id: string): ProjectRecord | undefined {
+		return this.deps.records.get(id)
+	}
+
+	view(projectId: unknown): ProjectAccessView {
+		const id = readProjectId(projectId)
+		const record = this.record(id)
+		const own = record ? ownFolderOf(record) : undefined
+		const start = record ? startFolderOf(record) : ({ kind: 'files' } as const)
+		const startPath = start.kind === 'folder' ? start.path : undefined
+		const folders: ProjectAccessFolder[] = []
+		if (own)
+			folders.push({
+				path: own,
+				state: 'active',
+				own: true,
+				...(own === startPath ? { default: true as const } : {}),
+				...(existsSync(own) ? {} : { missing: true as const }),
+			})
+		for (const item of record ? grantedFolders(record) : [])
+			folders.push({
+				path: item.path,
+				state: item.state,
+				...(item.path === startPath && record?.startIn !== undefined
+					? { default: true as const }
+					: item.path === startPath && own === undefined
+						? { default: true as const }
+						: {}),
+				...(existsSync(item.path) ? {} : { missing: true as const }),
+			})
+		return {
+			...(record ? { name: record.name } : {}),
+			computer: record?.computer !== false,
+			folders,
+			start:
+				start.kind === 'ask'
+					? { kind: 'ask' }
+					: start.kind === 'folder'
+						? { kind: 'folder', path: start.path }
+						: { kind: 'files' },
+			limit: MAX_ACCESS_FOLDERS,
+			...(this.stale.has(id) ? { restartNeeded: true as const } : {}),
+			...(record && isFolderless(record) ? { folderless: true as const } : {}),
+		}
+	}
+
+	computerAllowed(projectId: string): boolean {
+		return this.record(projectId)?.computer !== false
+	}
+
+	/** Off revokes every granted folder; On leaves them to be allowed again. */
+	setComputer(projectId: unknown, on: unknown): ProjectAccessView {
+		const id = readProjectId(projectId)
+		if (typeof on !== 'boolean') throw new Error('Invalid choice.')
+		const before = this.directoriesFor(id)
+		const next = this.deps.records.setComputer(id, on)
+		this.deps.mirror?.(next)
+		if (before.join('\n') !== this.directoriesFor(id).join('\n')) this.noteChanged(id)
+		return this.view(id)
+	}
+
+	/**
+	 * Why a folder the person picked cannot be given, in words; the canonical path when it can. Run
+	 * before the consent is shown, so nothing is asked about a folder that cannot be given.
+	 */
+	check(projectId: unknown, picked: unknown): string {
+		const id = readProjectId(projectId)
+		const path = this.canonical(readFolderPath(picked))
+		if (!this.isFolder(path)) throw new ExpectedHostAnswer('That is not a folder.')
+		const env: BroadFolderEnv = this.deps.env ?? {
+			platform: process.platform,
+			home: process.env.HOME ?? process.env.USERPROFILE ?? '',
+			env: process.env,
+		}
+		if (classifyBroadFolder(path, env, this.canonical))
+			throw new ExpectedHostAnswer(
+				'That folder is too broad to use without asking. Choose a folder for this work.',
+			)
+		const record = this.record(id)
+		if (!record) throw new ExpectedHostAnswer('This project is no longer in Namzu.')
+		if (record.computer === false)
+			throw new ExpectedHostAnswer('Turn on “Your computer” first, then give access to a folder.')
+		this.deps.records.checkFolder(id, path, this.insensitive)
+		return path
+	}
+
+	/**
+	 * Gives the project a folder main has just had the person pick and confirm. Refused, in words,
+	 * when it is not a folder, is a broad one (a drive, the home folder, a system folder), is
+	 * already covered, or the list is full. Broad folders are refused outright.
+	 */
+	add(projectId: unknown, picked: unknown): ProjectAccessView {
+		const id = readProjectId(projectId)
+		const path = this.check(id, picked)
+		const next = this.deps.records.addFolder(id, path, this.insensitive)
+		this.deps.mirror?.(next)
+		this.noteChanged(id)
+		return this.view(id)
+	}
+
+	/** Approves a folder that was switched off. */
+	allow(projectId: unknown, path: unknown): ProjectAccessView {
+		const id = readProjectId(projectId)
+		if (typeof path !== 'string') throw new Error('Invalid folder.')
+		const next = this.deps.records.allowFolder(id, path)
+		this.deps.mirror?.(next)
+		this.noteChanged(id)
+		return this.view(id)
+	}
+
+	/** Takes off the entry named exactly `path`; one that is not listed is refused. */
+	remove(projectId: unknown, path: unknown): ProjectAccessView {
+		const id = readProjectId(projectId)
+		if (typeof path !== 'string') throw new Error('Invalid folder.')
+		const next = this.deps.records.removeFolder(id, path)
+		this.deps.mirror?.(next)
+		this.noteChanged(id)
+		return this.view(id)
+	}
+
+	/** Where new conversations start: `ask`, a folder, or `natural` for the project's own choice. */
+	setStart(projectId: unknown, value: unknown): ProjectAccessView {
+		const id = readProjectId(projectId)
+		if (value !== 'ask' && value !== 'natural' && typeof value !== 'string')
+			throw new Error('Invalid choice.')
+		const next = this.deps.records.setStartIn(id, value === 'natural' ? null : (value as string))
+		this.deps.mirror?.(next)
+		return this.view(id)
+	}
+
+	/** The conversations set to work in `path` (or in anything when `path` is undefined and the computer went off). */
+	conversationsUsing(projectId: string, path: string | undefined): string[] {
+		const record = this.record(projectId)
+		if (!record) return []
+		if (path !== undefined)
+			return this.deps.records.conversationsIn(projectId, path, this.insensitive)
+		const own = ownFolderOf(record)
+		return Object.entries(record.conversationFolders ?? {})
+			.filter(([, folder]) => folder !== own)
+			.map(([id]) => id)
+	}
+
+	/** The folders that exist now, for the engine's start. Missing ones are left out, not dropped. */
+	directoriesFor(projectId: string): string[] {
+		const record = this.record(projectId)
+		return record ? activeDirectories(record).filter((path) => this.isFolder(path)) : []
+	}
+
+	/** The project's engine started with the list as it is now. */
+	engineStarted(projectId: string): void {
+		this.started.add(projectId)
+		this.stale.delete(projectId)
+	}
+
+	/** A project left Namzu: what was noted about its engine goes too. */
+	forget(projectId: string): void {
+		this.stale.delete(projectId)
+		this.started.delete(projectId)
+	}
+
+	private noteChanged(projectId: string): void {
+		if (this.started.has(projectId)) this.stale.add(projectId)
 	}
 }
 
