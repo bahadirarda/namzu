@@ -6801,6 +6801,21 @@ export class Operator {
 		if (change) this.emit({ kind: 'home-notice', text: homeChangeText(change) })
 	}
 
+	/**
+	 * The computer woke or was unlocked: a project whose engine connection was lost while it slept
+	 * is reconnected once, and every window reads its sign-ins again. Nothing is shown as an error.
+	 */
+	async recheckAfterWake(): Promise<void> {
+		if (this.closing) return
+		const lost = [...this.projects.values()].filter(
+			(project) => project.view.status === 'error' && !project.view.missing,
+		)
+		await Promise.all(
+			lost.map((project) => this.reconnectAfterLoss(project.view.id).catch(() => undefined)),
+		)
+		if (!this.closing) this.emit({ kind: 'providers-changed' })
+	}
+
 	private async reconnectAfterLoss(projectId: string): Promise<void> {
 		const lost = this.projects.get(projectId)
 		if (!lost || this.closing) return

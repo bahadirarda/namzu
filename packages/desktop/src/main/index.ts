@@ -324,6 +324,7 @@ import { UserMcpServers } from './user-mcp-servers.js'
 import { viewedTabs, windowsHoldingTab } from './viewed-conversations.js'
 import { answerViewerRequest } from './viewer-scheme.js'
 import { VoiceInputManager } from './voice-input.js'
+import { createWakeRecheck } from './wake.js'
 import {
 	WINDOW_CAPTION_FILL,
 	resolveWindowAppearance,
@@ -4888,6 +4889,10 @@ void app
 		app.on('browser-window-focus', () => nudgeUpdateChecks('focus'))
 		powerMonitor.on('resume', () => nudgeUpdateChecks('resume'))
 		powerMonitor.on('unlock-screen', () => nudgeUpdateChecks('resume'))
+		// Waking or unlocking rechecks the engine connections and sign-ins, once and quietly.
+		const recheckOnWake = createWakeRecheck({ recheck: () => operator.recheckAfterWake() })
+		powerMonitor.on('resume', recheckOnWake)
+		powerMonitor.on('unlock-screen', recheckOnWake)
 		const stopWatchingNetwork = watchNetwork({
 			isOnline: () => net.isOnline(),
 			every: (ms, run) => {
@@ -4895,7 +4900,10 @@ void app
 				timer.unref()
 				return () => clearInterval(timer)
 			},
-			onReturn: () => nudgeUpdateChecks('online'),
+			onReturn: () => {
+				nudgeUpdateChecks('online')
+				void operator.recheckAfterWake()
+			},
 		})
 		app.once('will-quit', stopWatchingNetwork)
 		whenFirstScreenDone(() => {

@@ -412,6 +412,10 @@ diagnostic is written. Only a feed named by the environment (`NAMZU_UPDATE_*`, a
 release yet; there the state stays `idle` as before. Any other failure keeps the quiet "Update check
 failed" behaviour.
 
+### Waking and being offline
+
+When the computer wakes or the screen unlocks (`resume`, `unlock-screen`, one check for the pair, `createWakeRecheck` in `wake.ts`), Namzu reconnects a project whose engine connection was lost while it slept, reads the sign-ins again and checks for updates, all quietly: a waking laptop shows no error banner. The network coming back does the same. While the computer has no network, one quiet line above the message box says "You are offline. Namzu will continue when the connection is back." (`composer-offline`, not an error and nothing to dismiss). A message sent meanwhile stays in the box and goes out by itself, once, when the connection is back; a model that runs on this computer is never held. Proof: `wake.test.ts`, `offline-hold.test.ts`, `e2e/offline-send.test.mjs`. `.changeset/desktop-wake-offline.md`.
+
 ### A second launch while Namzu is already running
 
 Desktop holds one instance per profile. A launch that is refused the single-instance lock writes
