@@ -72,6 +72,7 @@ import {
 	mcpOutputChars,
 } from './output.js'
 import { type McpPromptListing, promptsOf } from './prompts.js'
+import { hiddenValuesOf, toolServerLogger } from './server-log.js'
 
 import {
 	McpOAuthLoginRequiredError,
@@ -1226,39 +1227,54 @@ export function startMcpServers(
 	}
 
 	const prepare = (name: string, spec: McpServerSpec, index: number) => {
+		// What a server could not start with is written to its own log as well, so "View logs" has
+		// the reason even when no connection was ever tried.
+		const hidden = hiddenValuesOf(spec.env, spec.headers)
+		const serverLog = toolServerLogger(name, { secrets: hidden })
+		const startupFailure = (reason: string): void => {
+			serverLog?.append('error', `MCP server did not start: ${reason}`)
+			startupFailed.push({ name, reason })
+		}
 		const shapeProblem = serverSpecProblem(spec)
 		if (shapeProblem) {
-			startupFailed.push({ name, reason: shapeProblem })
+			startupFailure(shapeProblem)
 			return
 		}
 		const transport = transportFor(spec, options.cwd)
 		if (typeof transport === 'string') {
-			startupFailed.push({ name, reason: transport })
+			startupFailure(transport)
 			return
 		}
+		// Variables written as `${NAME}` are read from the environment here; their values stay out of the log too.
+		hidden.push(
+			...hiddenValuesOf(
+				(transport as { env?: unknown }).env,
+				(transport as { headers?: unknown }).headers,
+			),
+		)
 		const deadline = connectDeadlineFor(spec)
 		if (typeof deadline === 'string') {
-			startupFailed.push({ name, reason: deadline })
+			startupFailure(deadline)
 			return
 		}
 		const requestTimeoutMs = requestTimeoutFor(spec)
 		if (typeof requestTimeoutMs === 'string') {
-			startupFailed.push({ name, reason: requestTimeoutMs })
+			startupFailure(requestTimeoutMs)
 			return
 		}
 		const progressDeadline = progressDeadlineFor(spec, requestTimeoutMs)
 		if (typeof progressDeadline === 'string') {
-			startupFailed.push({ name, reason: progressDeadline })
+			startupFailure(progressDeadline)
 			return
 		}
 		const eraProbeTimeoutMs = eraProbeTimeoutFor(spec)
 		if (typeof eraProbeTimeoutMs === 'string') {
-			startupFailed.push({ name, reason: eraProbeTimeoutMs })
+			startupFailure(eraProbeTimeoutMs)
 			return
 		}
 		const toolsetOptions = toolsetOptionsFor(spec, name)
 		if (typeof toolsetOptions === 'string') {
-			startupFailed.push({ name, reason: toolsetOptions })
+			startupFailure(toolsetOptions)
 			return
 		}
 		// A server's skills are instructions it wrote, so they are asked for only
@@ -1278,7 +1294,7 @@ export function startMcpServers(
 			connectedTransport =
 				transport.type === 'streamable-http' ? withSavedMcpOAuth(transport) : transport
 		} catch (error) {
-			startupFailed.push({ name, reason: reasonOf(error) })
+			startupFailure(reasonOf(error))
 			return
 		}
 		let client: MCPClient
@@ -1302,9 +1318,10 @@ export function startMcpServers(
 				...(tasksFor(spec, process.env) !== undefined
 					? { tasks: tasksFor(spec, process.env) }
 					: {}),
+				...(serverLog ? { logger: serverLog.logger } : {}),
 			})
 		} catch (error) {
-			startupFailed.push({ name, reason: reasonOf(error) })
+			startupFailure(reasonOf(error))
 			return
 		}
 		const admittedTools = new Set<string>()
@@ -1471,6 +1488,7 @@ export function startMcpServers(
 				}
 				for (const listener of [...changeListeners]) listener()
 			} catch (err) {
+				serverLog?.append('error', `MCP server failed: ${reasonOf(err)}`)
 				startupFailed.push({ name, reason: reasonOf(err) })
 				// A half-connected client still owns a child process. Tearing it down
 				// here is the difference between a failed server and a leaked one.
