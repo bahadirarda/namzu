@@ -618,3 +618,23 @@ it('persists local titles and skips malformed titles without losing the rest of 
 	writeFileSync(path, JSON.stringify({ ...metadata, conversationTitles: ['future format'] }))
 	expect(store.read()).toEqual(active)
 })
+
+describe('a suggested next message', () => {
+	it('is saved with the conversation and read back', () => {
+		const saved = snapshot()
+		const first = saved.conversations[0]
+		if (!first) throw new Error('fixture has no conversation')
+		first.view.promptSuggestion = 'Run the tests too'
+		const read = parseDesktopConversationSnapshot(JSON.parse(JSON.stringify(saved)))
+		expect(read?.conversations[0]?.view.promptSuggestion).toBe('Run the tests too')
+	})
+
+	it('is never kept when it is not text', () => {
+		const saved = JSON.parse(JSON.stringify(snapshot()))
+		saved.conversations[0].view.promptSuggestion = 7
+		const read = parseDesktopConversationSnapshot(saved)
+		expect(
+			read?.conversations.some((item) => item.view.promptSuggestion !== undefined) ?? false,
+		).toBe(false)
+	})
+})

@@ -456,6 +456,11 @@ export interface ConversationView {
 	 * reads this instead of a thread it does not have.
 	 */
 	replied?: true
+	/**
+	 * A short next message the small model proposed after the last reply, until the person's next
+	 * message. Kept with the conversation so it is still there when it is opened again.
+	 */
+	promptSuggestion?: string
 }
 /** Repository facts for a trusted project; `branch` is null on a detached head. */
 /** The pull request of a project's branch, when the machine can say; otherwise there is nothing to show. */

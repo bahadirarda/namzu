@@ -136,6 +136,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsBrowserRevoke(): boolean {
 		return this.browserRevoke
 	}
+	private promptSuggestion = false
+	/** The host answers a suggested next message after a reply. */
+	supportsPromptSuggestion(): boolean {
+		return this.promptSuggestion
+	}
 	private sideChat = false
 	supportsSideChat(): boolean {
 		return this.sideChat
@@ -567,6 +572,7 @@ export class RuntimeClient extends EventEmitter {
 		this.tasks = offers('tasks')
 		this.palCommunication = offers('palCommunication')
 		this.sideChat = offers('sideChat')
+		this.promptSuggestion = offers('promptSuggestion')
 		this.conversationActions = offers('conversationActions')
 		this.archivedConversations = offers('archivedConversations')
 		this.archiveManagement = offers('archiveManagement')

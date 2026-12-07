@@ -74,6 +74,8 @@ export interface SavedLastModel {
 const MAX_FILE_BYTES = 48 * 1024 * 1024
 const MAX_SAVED_ATTACHMENT_BYTES = 24 * 1024 * 1024
 const MAX_DRAFT_CHARACTERS = 1_000_000
+/** The longest saved next-message suggestion; the engine keeps them well under this. */
+const PROMPT_SUGGESTION_MAX = 400
 const METADATA_FILE = 'desktop-conversations.json'
 const ATTACHMENT_FILE = /^desktop-draft-attachments\.[a-f0-9]{64}\.json$/
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
@@ -183,6 +185,7 @@ function conversation(input: unknown): SavedDesktopConversation {
 		'pinned',
 		'closedWhileRunning',
 		'replied',
+		'promptSuggestion',
 	])
 	const greeting =
 		view.palGreeting === undefined ? undefined : record(view.palGreeting, ['id', 'text'])
@@ -213,6 +216,9 @@ function conversation(input: unknown): SavedDesktopConversation {
 			...(view.pinned === true ? { pinned: true as const } : {}),
 			...(view.closedWhileRunning === true ? { closedWhileRunning: true as const } : {}),
 			...(view.replied === true ? { replied: true as const } : {}),
+			...(view.promptSuggestion === undefined
+				? {}
+				: { promptSuggestion: string(view.promptSuggestion, PROMPT_SUGGESTION_MAX) }),
 		},
 		runtimeSessionId: id(value.runtimeSessionId),
 		hasPrompted: value.hasPrompted,

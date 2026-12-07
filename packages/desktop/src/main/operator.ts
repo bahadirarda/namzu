@@ -170,6 +170,10 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
+import {
+	PROMPT_SUGGESTION_EXCERPT_CHARS,
+	PROMPT_SUGGESTION_METHOD,
+} from '../shared/prompt-suggestion.js'
 import type {
 	AttachmentInput,
 	AttachmentView,
@@ -1546,6 +1550,85 @@ export class Operator {
 	projectNameOf(conversationId: string): string | undefined {
 		const projectId = this.conversations.get(conversationId)?.view.projectId
 		return projectId ? this.projects.get(projectId)?.view.name : undefined
+	}
+	/** Which suggestion request is the newest for each conversation; an older answer is dropped. */
+	private readonly promptSuggestionRequests = new Map<string, number>()
+	private dropPromptSuggestion(session: Conversation): void {
+		this.promptSuggestionRequests.set(
+			session.view.id,
+			(this.promptSuggestionRequests.get(session.view.id) ?? 0) + 1,
+		)
+		const { promptSuggestion: _used, ...rest } = session.view
+		session.view = rest
+		const catalogue = this.projects.get(session.view.projectId)?.conversationCatalogue
+		const entry = catalogue?.get(session.view.id)
+		if (entry?.promptSuggestion !== undefined) {
+			const { promptSuggestion: _spent, ...rest } = entry
+			catalogue?.set(session.view.id, rest)
+		}
+	}
+	/**
+	 * After a reply that finished, asks the small model once for a short next message and keeps it
+	 * on the conversation. A side job that never holds the next turn: a person's next message
+	 * drops the request, and a host without the feature, no small model, a failure or nothing
+	 * worth suggesting leaves the conversation as it was.
+	 */
+	private suggestNextPrompt(session: Conversation): void {
+		const { error, stopReason } = session.projection
+		if (error || stopReason === 'error' || stopReason === 'cancelled') return
+		if (session.view.palId || (session.view.harness && session.view.harness !== 'namzu')) return
+		const project = this.projects.get(session.view.projectId)
+		if (!project?.view.trusted || !project.client.supportsPromptSuggestion()) return
+		const reply = lastReplyText(session.projection.messages)
+		const prompt = [...session.projection.messages]
+			.reverse()
+			.find((message) => message.role === 'user' && !message.unsent && message.text.trim())?.text
+		if (!reply || !prompt) return
+		if (session.view.promptSuggestion) this.dropPromptSuggestion(session)
+		const request = (this.promptSuggestionRequests.get(session.view.id) ?? 0) + 1
+		this.promptSuggestionRequests.set(session.view.id, request)
+		const client = project.client
+		const clip = (text: string) => text.slice(0, PROMPT_SUGGESTION_EXCERPT_CHARS)
+		void (async () => {
+			try {
+				const answer = await client.request(
+					PROMPT_SUGGESTION_METHOD,
+					{
+						sessionId: session.runtimeSessionId,
+						turns: [
+							{ role: 'user', text: clip(prompt) },
+							{ role: 'assistant', text: clip(reply) },
+						],
+					},
+					30_000,
+				)
+				const text =
+					typeof answer === 'string'
+						? withoutControls(answer).replace(/\s+/gu, ' ').trim().slice(0, 200)
+						: ''
+				if (
+					!text ||
+					this.closing ||
+					this.promptSuggestionRequests.get(session.view.id) !== request ||
+					this.conversations.get(session.view.id) !== session ||
+					session.running ||
+					session.queue.length > 0
+				)
+					return
+				session.view.promptSuggestion = text
+				const catalogued = this.projects.get(session.view.projectId)?.conversationCatalogue
+				const entry = catalogued?.get(session.view.id)
+				if (entry) catalogued?.set(session.view.id, { ...entry, promptSuggestion: text })
+				this.persistDesktop(true)
+				this.emit({
+					kind: 'conversation-updated',
+					sessionId: session.view.id,
+					view: this.displayConversation(session.view),
+				})
+			} catch {
+				// Nothing is shown when the small model cannot answer.
+			}
+		})()
 	}
 	private noticeTurnEnded(session: Conversation): void {
 		const { error, stopReason } = session.projection
@@ -3241,6 +3324,7 @@ export class Operator {
 				if (wasRunning && !session.projection.running) {
 					this.noticeTurnEnded(session)
 					this.endMadeScan(session)
+					this.suggestNextPrompt(session)
 				}
 				if (
 					wasRunning &&
@@ -9429,9 +9513,11 @@ export class Operator {
 				id: session.runtimeSessionId,
 			}
 			session.hasPrompted = true
-			if (session.view.closedWhileRunning) {
-				// A new question settles the old one: the earlier reply is no longer the latest word.
+			if (session.view.closedWhileRunning || session.view.promptSuggestion) {
+				// A new question settles the old one: the earlier reply is no longer the latest word,
+				// and the next message it suggested is spent.
 				delete session.view.closedWhileRunning
+				this.dropPromptSuggestion(session)
 				this.emit({
 					kind: 'conversation-updated',
 					sessionId: session.view.id,

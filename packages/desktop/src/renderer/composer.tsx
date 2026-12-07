@@ -144,6 +144,9 @@ const REVIEW_WORDS: Record<ProjectPrView['review'], string> = {
 
 const DEFAULT_STARTERS = ['Explore this project', 'Review a change', 'Plan a task'] as const
 
+/** Whether this run has already told the person how to take a suggestion. */
+let suggestionHintGiven = false
+
 export function Composer({
 	draftDisabled = false,
 	blockedNotice,
@@ -151,6 +154,7 @@ export function Composer({
 	variant = 'default',
 	draft: storedDraft,
 	onDraftChange: saveDraft,
+	suggestion,
 	onOpenReference,
 	onMaterialPaste,
 	providers,
@@ -259,6 +263,8 @@ export function Composer({
 	variant?: 'default' | 'pal'
 	draft: string
 	onDraftChange: (draft: string) => void
+	/** A next message Namzu suggested after its last reply; shown dimmed in the empty box. */
+	suggestion?: string
 	onOpenReference?: (reference: LineReference) => void
 	/** Text the person pasted that is long enough to be material, and where it went. */
 	onMaterialPaste?: (paste: { start: number; text: string }) => void
@@ -663,9 +669,36 @@ export function Composer({
 	// Files picked from the "@" list stay coloured in the box, as a picked "/name" does.
 	const [pickedMentions, setPickedMentions] = useState<readonly string[]>([])
 	const livePicked = pickedMentions.filter((token) => draft.includes(token))
+	// A suggested next message, until the person types, presses Escape or sends one. Taking it
+	// or dismissing it keeps it away for good, even if the box is emptied again.
+	const [spentSuggestion, setSpentSuggestion] = useState<string | undefined>(undefined)
+	const suggestionShown =
+		suggestion !== undefined &&
+		suggestion !== spentSuggestion &&
+		draft === '' &&
+		attachments.length === 0 &&
+		!running &&
+		!draftDisabled &&
+		permissions.length === 0
+			? suggestion
+			: undefined
+	useEffect(() => {
+		// Typing anything drops it.
+		if (suggestion !== undefined && draft !== '') setSpentSuggestion(suggestion)
+		// The next message the person sends clears it; whatever comes after is new, even in the same words.
+		if (suggestion === undefined) setSpentSuggestion(undefined)
+	}, [suggestion, draft])
+	// The first suggestion of a run says how to take it; later ones do not repeat it.
+	const [hintFor, setHintFor] = useState<string | undefined>(undefined)
+	useEffect(() => {
+		if (suggestionShown === undefined || suggestionHintGiven) return
+		suggestionHintGiven = true
+		setHintFor(suggestionShown)
+	}, [suggestionShown])
 	const mirror =
 		(commandsEnabled ? mirrorParts(rows, draft, slashOpen) : null) ??
-		(livePicked.length > 0 ? { command: '', rest: draft } : null)
+		(livePicked.length > 0 ? { command: '', rest: draft } : null) ??
+		(suggestionShown ? { command: '', rest: '', ghost: suggestionShown } : null)
 	// A window that changes size moves where a list belongs.
 	useEffect(() => {
 		if (!menuOpen) return
@@ -1238,6 +1271,14 @@ export function Composer({
 											{blockedNotice}
 										</output>
 									)}
+									{suggestionShown !== undefined && hintFor === suggestionShown && (
+										<output
+											className="block pb-2 text-xs text-muted-foreground"
+											data-suggestion-hint
+										>
+											Press the right arrow to use this suggestion
+										</output>
+									)}
 									<div ref={stackRef} className="composer-input-stack">
 										<Textarea
 											unstyled
@@ -1281,18 +1322,22 @@ export function Composer({
 												liveInputSupported,
 												mac,
 											})}
-											placeholder={composerPlaceholder({
-												compact,
-												cliMode,
-												cliLabel,
-												editableQueued: editableRows.length > 0,
-												waitingOnPerson: waiting,
-												hasDraft,
-												running,
-												liveInputSupported,
-												mac,
-												slashMenu: commandsEnabled && !centered,
-											})}
+											placeholder={
+												suggestionShown
+													? ''
+													: composerPlaceholder({
+															compact,
+															cliMode,
+															cliLabel,
+															editableQueued: editableRows.length > 0,
+															waitingOnPerson: waiting,
+															hasDraft,
+															running,
+															liveInputSupported,
+															mac,
+															slashMenu: commandsEnabled && !centered,
+														})
+											}
 											onChange={(event) => {
 												if (keepPasteNotice.current) keepPasteNotice.current = false
 												else setPasteNotice(undefined)
@@ -1361,8 +1406,33 @@ export function Composer({
 													menu: menuOpen,
 													canAttach: !importDisabled,
 													mac,
+													...(suggestionShown
+														? {
+																suggestion: {
+																	running,
+																	rtl: getComputedStyle(target).direction === 'rtl',
+																},
+															}
+														: {}),
 												})
+												if (
+													suggestionShown &&
+													key.action === 'none' &&
+													event.key === 'Escape' &&
+													draft === ''
+												) {
+													setSpentSuggestion(suggestionShown)
+													return
+												}
 												switch (key.action) {
+													case 'accept-suggestion':
+														event.preventDefault()
+														if (suggestionShown) {
+															setSpentSuggestion(suggestionShown)
+															onDraftChange(suggestionShown)
+															caretAfterRecall.current = suggestionShown.length
+														}
+														return
 													case 'menu': {
 														event.preventDefault()
 														if (key.step === 'close') {
