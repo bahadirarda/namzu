@@ -128,7 +128,12 @@ import {
 	lastReplyText,
 } from './conversation-actions.js'
 import { ConversationBar, PaneButtons, paneAvailableBeforeStart } from './conversation-bar.js'
-import { compareConversationRecency } from './conversation-order.js'
+import {
+	type LocalActivity,
+	compareConversationRecency,
+	recordLocalActivity,
+	withLocalActivity,
+} from './conversation-order.js'
 import {
 	blankConversationTabs,
 	readShowTabsHint,
@@ -822,6 +827,9 @@ export function App({
 		)
 	})
 	const [conversationRecords, setConversations] = useState<ConversationView[]>([])
+	// When each conversation was last worked in here. The sidebar orders by it, so the one in use leads.
+	const [localActivity, setLocalActivity] = useState<LocalActivity>({})
+	const activityRunning = useRef(new Map<string, boolean>())
 	// Saved views of the launch tabs. They are never listed: a row is actionable only once its
 	// folder is connected. They tell the restore which folder a tab belongs to before the
 	// authoritative listing arrives.
@@ -3323,6 +3331,15 @@ export function App({
 			}
 			const id = event.kind === 'permission' ? event.request.sessionId : event.sessionId
 			if (removedConversations.current.has(id)) return
+			// Order moves when a message is sent or a turn starts or ends, never per streamed token.
+			if (event.kind === 'prompt')
+				setLocalActivity((all) => recordLocalActivity(all, id, new Date()))
+			if (event.kind === 'state') {
+				const wasRunning = activityRunning.current.get(id) ?? false
+				activityRunning.current.set(id, event.running)
+				if (wasRunning !== event.running)
+					setLocalActivity((all) => recordLocalActivity(all, id, new Date()))
+			}
 			if (event.kind === 'state') {
 				const admission = draftAdmissions.current.get(id)
 				if (admission && event.running) admission.started = true
@@ -8582,7 +8599,7 @@ export function App({
 	const shownRows = useRef<ConversationView[]>([])
 	const sidebarRows = stableConversationRows(
 		withRememberedRows(
-			conversations.filter(
+			withLocalActivity(conversations, localActivity).filter(
 				(view) =>
 					view.palId || view.title !== 'New conversation' || threads[view.id]?.messages.length,
 			),

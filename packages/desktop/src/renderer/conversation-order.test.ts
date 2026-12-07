@@ -81,3 +81,61 @@ it('puts the later conversation (the larger time-ordered id) first when timestam
 	expect([welcome, run].sort(compareConversationRecency)[0]).toBe(run)
 	expect([run, welcome].sort(compareConversationRecency)[0]).toBe(run)
 })
+
+import { recordLocalActivity, withLocalActivity } from './conversation-order.js'
+
+const row = (id: string, updatedAt: string, pinned?: true): ConversationView => ({
+	id,
+	projectId: 'p',
+	title: id,
+	updatedAt,
+	...(pinned ? { pinned } : {}),
+})
+const order = (rows: ConversationView[]) =>
+	[...rows].sort(compareConversationOrder).map((item) => item.id)
+
+it('lifts the conversation that was just worked in to the top of its project', () => {
+	const rows = [
+		row('new', '2026-12-01T10:00:00Z'),
+		row('mid', '2026-12-01T09:00:00Z'),
+		row('old', '2026-12-01T08:00:00Z'),
+	]
+	const activity = recordLocalActivity({}, 'old', new Date('2026-12-01T11:00:00Z'))
+	expect(order(withLocalActivity(rows, activity))).toEqual(['old', 'new', 'mid'])
+})
+
+it('never moves a stamp backwards and returns the same object for a repeat', () => {
+	const first = recordLocalActivity({}, 'a', new Date('2026-12-01T11:00:00Z'))
+	expect(recordLocalActivity(first, 'a', new Date('2026-12-01T10:00:00Z'))).toBe(first)
+	expect(recordLocalActivity(first, 'a', new Date('2026-12-01T11:00:00Z'))).toBe(first)
+})
+
+it('a refreshed list with an older saved time does not send the row back down', () => {
+	const activity = recordLocalActivity({}, 'a', new Date('2026-12-01T11:00:00Z'))
+	const refreshed = [row('b', '2026-12-01T10:00:00Z'), row('a', '2026-12-01T08:00:00Z')]
+	expect(order(withLocalActivity(refreshed, activity))).toEqual(['a', 'b'])
+})
+
+it('a later saved time wins over an earlier local stamp', () => {
+	const activity = recordLocalActivity({}, 'a', new Date('2026-12-01T09:00:00Z'))
+	const rows = withLocalActivity([row('a', '2026-12-01T10:00:00Z')], activity)
+	expect(rows[0]?.updatedAt).toBe('2026-12-01T10:00:00Z')
+})
+
+it('keeps pinned rows first and ties newer-id first', () => {
+	const rows = [
+		row('a', '2026-12-01T10:00:00Z'),
+		row('b', '2026-12-01T10:00:00Z'),
+		row('p', '2026-12-01T01:00:00Z', true),
+	]
+	const activity = recordLocalActivity({}, 'a', new Date('2026-12-01T10:00:00Z'))
+	expect(order(withLocalActivity(rows, activity))).toEqual(['p', 'b', 'a'])
+})
+
+it('the first five of the sorted list are what a folded project keeps', () => {
+	const rows = ['1', '2', '3', '4', '5', '6'].map((id, index) =>
+		row(id, `2026-12-01T0${index}:00:00Z`),
+	)
+	const activity = recordLocalActivity({}, '1', new Date('2026-12-02T00:00:00Z'))
+	expect(order(withLocalActivity(rows, activity)).slice(0, 5)).toEqual(['1', '6', '5', '4', '3'])
+})
