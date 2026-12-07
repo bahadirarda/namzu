@@ -76,6 +76,17 @@ export function wasNotSent(error: unknown): boolean {
 
 const CONNECTED_TOOL_FAILURE = /^The connected tool “[^”]+” isn’t available:/
 
+/** The engine's pause line as the app shows it: one short line of plain text. */
+export function pausedLineText(line: string): string {
+	return (
+		line
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
+			.replace(/[\u0000-\u001f\u007f]+/g, ' ')
+			.trim()
+			.slice(0, 200)
+	)
+}
+
 /** What a person reads when the prompt failed before it started: the engine's own plain sentence, else this one. */
 export function notSentText(error: unknown): string {
 	const raw = error instanceof Error ? error.message : String(error)

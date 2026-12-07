@@ -145,6 +145,31 @@ describe('engine activity', () => {
 		expect(plain(render(thread))).not.toContain('Still waiting for the model reply')
 	})
 
+	it('says in plain words that the run is held for the person, even with an action open, and keeps it past a minute', () => {
+		let thread = applyEvent(started(), {
+			kind: 'activity',
+			sessionId: 's',
+			phase: 'computer-paused',
+			at: START + 2_000,
+			line: 'Paused: you are using Notepad. Going on when you stop.',
+		})
+		expect(plain(render(thread))).toContain(
+			'Paused: you are using Notepad. Going on when you stop.',
+		)
+		vi.setSystemTime(START + 125_000)
+		expect(plain(render(thread))).toContain(
+			'Paused: you are using Notepad. Going on when you stop.',
+		)
+		expect(plain(render(thread))).not.toContain('Still working')
+		thread = applyEvent(thread, {
+			kind: 'activity',
+			sessionId: 's',
+			phase: 'preparing',
+			at: START + 126_000,
+		})
+		expect(plain(render(thread))).not.toContain('Paused:')
+	})
+
 	it('uses the helper startup clock and ends the wait when startup settles', () => {
 		let thread = applyEvent(started(), {
 			kind: 'activity',

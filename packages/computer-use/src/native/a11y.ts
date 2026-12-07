@@ -30,7 +30,7 @@ import {
 	type AccessibilityBackend,
 } from '../a11y/interface.js'
 import { NativeWinProcess, type NativeWinProcessOptions } from './process.js'
-import type { NativeActReply, NativeActRequest, NativeNode } from './protocol.js'
+import type { NativeActReply, NativeActRequest, NativeNode, NativeOcrReply } from './protocol.js'
 
 /** Tokens carry the helper run they came from, so one from before a restart is refused, not misread. */
 const EPOCH_SPAN = 2 ** 40
@@ -96,6 +96,14 @@ export class NativeA11yBackend implements AccessibilityBackend {
 
 	get isReady(): boolean {
 		return this.process.isUp
+	}
+
+	/**
+	 * Whether this helper can act on a control by its pattern: it is up and said
+	 * `act` in its greeting. An older helper that did not is never half-used.
+	 */
+	get canAct(): boolean {
+		return this.process.isUp && (this.process.hello?.caps.includes('act') ?? false)
 	}
 
 	warm(): void {
@@ -246,6 +254,31 @@ export class NativeA11yBackend implements AccessibilityBackend {
 		)
 	}
 
+	/** True when the helper is up and listed `ocr` in its `hello`. */
+	get canOcr(): boolean {
+		return this.process.hello?.caps.includes('ocr') === true
+	}
+
+	/**
+	 * The text in a PNG the caller wrote, read by the system's own engine (see
+	 * the helper's `ocr`). Words are in pixels of that picture.
+	 */
+	async ocrFile(
+		path: string,
+		options: { readonly language?: string } = {},
+		signal?: AbortSignal,
+	): Promise<NativeOcrReply> {
+		if (!(await this.process.ready()))
+			throw new A11yError('unavailable', 'the native helper is off')
+		if (!this.canOcr)
+			throw new A11yError('unavailable', 'this helper cannot read text in a picture')
+		return this.process.request(
+			{ op: 'ocr', path, ...(options.language ? { language: options.language } : {}) },
+			DEFAULT_SNAPSHOT_MS * 2,
+			signal,
+		)
+	}
+
 	close(): Promise<void> {
 		return this.process.close()
 	}
@@ -264,4 +297,20 @@ export class NativeA11yBackend implements AccessibilityBackend {
 		if (pid !== undefined) this.processes.set(handle, Number.parseInt(pid, 10))
 		return handle
 	}
+}
+
+/** What a backend that can act on a control by its pattern offers beside {@link AccessibilityBackend}. */
+export interface NativeActor {
+	readonly canAct: boolean
+	act(request: NativeActInput, signal?: AbortSignal): Promise<NativeActReply>
+}
+
+/** The backend as an actor when it is the native helper and can act; otherwise undefined. */
+export function nativeActorOf(
+	backend: AccessibilityBackend | undefined,
+): (AccessibilityBackend & NativeActor) | undefined {
+	const candidate = backend as (AccessibilityBackend & Partial<NativeActor>) | undefined
+	if (!candidate || typeof candidate.act !== 'function' || candidate.canAct !== true)
+		return undefined
+	return candidate as AccessibilityBackend & NativeActor
 }

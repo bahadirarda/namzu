@@ -68,6 +68,7 @@ window input path: `false` refuses scoped pixel scroll before a batch starts;
 | --- | --- | --- |
 | `windows` | `listWindows()`, `focusWindow(id)` | `list_windows`, `focus_window` |
 | `windowCapture` | `captureWindow(id)`, `executeWindow(captureId, action)` | `screenshot {window_id}`, then scoped click, drag, scroll, text or key |
+| `ocrMarks` | `captureWindow(id, signal?, { marks: true })` returns `marks` | `screenshot {window_id, marks: true}`: numbered text for a window with no controls; see [Text marks](computer-actions.md#text-marks-for-windows-without-controls) |
 | `windowScroll` | No extra method; `false` refuses scoped pixel scrolling before a batch starts | Hosts whose `executeWindow` cannot safely scroll |
 | `maxClickCount` | No extra method; `2` or `3` lets `mouse_click` carry `count` up to that many clicks in a row (absent means 1) | Hosts whose click can repeat; `count` is sent to `execute` and `executeWindow` only above 1 |
 | `regionCapture` | `captureRegion(rect)` | `zoom`, which otherwise crops a full capture |

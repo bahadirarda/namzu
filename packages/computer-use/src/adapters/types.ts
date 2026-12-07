@@ -34,6 +34,12 @@ export interface Adapter {
 	readonly backend?: string
 	/** Why the preferred backend is not the one in use, when the adapter fell back. */
 	readonly fallbackReason?: string
+	/**
+	 * The adapter itself stops a call in flight when the call's signal aborts (it hears the signal
+	 * and throws `CallAbortedError`). One that does not leaves the host to stop waiting for it: the
+	 * work finishes on its own, and the answer says it may have been sent.
+	 */
+	readonly cancelsInFlight?: boolean
 	getDisplayGeometry(): Promise<DisplayGeometry>
 	execute(action: ComputerUseAction): Promise<ComputerUseResult>
 	/** With `capabilities.windows`. */

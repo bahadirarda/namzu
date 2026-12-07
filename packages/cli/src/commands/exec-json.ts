@@ -82,6 +82,7 @@ import {
 } from '../config/session-options.js'
 import { unattendedTeams } from '../integrations/teams/unattended.js'
 import { refusedByName } from '../schedule/policy.js'
+import { plainRunLines } from '../tui/computer-run-row.js'
 import { headlessBrowser } from './exec-browser.js'
 
 /** EX_TEMPFAIL: the conversation already has an active turn; try again later. */
@@ -571,6 +572,11 @@ export async function execJson(
 		// it on (anything that needs a person is refused at once, nobody is here to answer),
 		// browser windows, the image-generation switch. `--bare` is the minimal run: none of it.
 		...(ctx.bare ? {} : capabilityOptionsFromConfig(ctx.config, HOSTS.execJson)),
+		// A run with no screen of ours still says that Namzu uses the computer, and why it waits.
+		...plainRunLines(
+			(line) => ctx.formatter.info(line),
+			() => ctx.config.computerUse?.screenSignal !== false,
+		),
 		folderTrusted: true,
 		...(ctx.config.model === 'auto' && ctx.config.routing ? { routing: ctx.config.routing } : {}),
 	})

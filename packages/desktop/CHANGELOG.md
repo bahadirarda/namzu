@@ -1,5 +1,17 @@
 # @namzu/desktop
 
+## 0.8.53
+
+### Patch Changes
+
+- 734d5a8: While your own use of the computer holds a computer-use run, the status line under the running step now says so in plain words ("Paused: you are using Notepad. Going on when you stop.") until the run goes on.
+- Updated dependencies [7cfcac2]
+- Updated dependencies [734d5a8]
+- Updated dependencies [40fdc7c]
+- Updated dependencies [14b5387]
+  - @namzu/computer-use@4.13.0
+  - @namzu/sdk@79.6.0
+
 ## 0.8.52
 
 ### Patch Changes

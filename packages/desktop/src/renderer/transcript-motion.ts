@@ -38,7 +38,11 @@ function compactionText(compaction: NonNullable<ThreadState['compaction']>): str
 /** What the status says while an approval is open: the turn is stopped on the person, not working. */
 export const WAITING_FOR_YOU = 'Waiting for you'
 
+/** What the status says while the person's own use of the computer holds a run and the engine gave no words. */
+export const PAUSED_FOR_YOU = 'Paused: you are using the computer. Going on when you stop.'
+
 function engineActivityLabel(thread: ThreadState): string | undefined {
+	if (thread.activity?.phase === 'computer-paused') return thread.activity.line ?? PAUSED_FOR_YOU
 	if (thread.activity?.phase === 'model')
 		return thread.responding ? 'Writing the reply' : 'Waiting for the model reply'
 	if (thread.activity?.phase === 'computer-start') return 'Starting the computer helper'
@@ -47,6 +51,8 @@ function engineActivityLabel(thread: ThreadState): string | undefined {
 
 export function slowStepLabel(label: string, stepMs: number | undefined, action: boolean): string {
 	if (stepMs === undefined || stepMs < 60_000) return label
+	// A pause for the person is not slow work; it stays as it was said.
+	if (label.startsWith('Paused:')) return label
 	if (action) return `${label} · still running`
 	switch (label) {
 		case 'Waiting for the model reply':
@@ -161,6 +167,9 @@ export function liveStatus(thread: ThreadState): LiveStatus {
 				source: thread.compaction.state === 'running' ? 'compaction' : 'compacted',
 			},
 		}
+	// A run held for the person's own use says so even while its action row is open.
+	if (thread.activity?.phase === 'computer-paused')
+		return { stage: { text: engineActivityLabel(thread) as string, source: 'waiting' } }
 	if (phase === 'tools') return {}
 	const activity = engineActivityLabel(thread)
 	if (activity) return { stage: { text: activity, source: 'gap' } }

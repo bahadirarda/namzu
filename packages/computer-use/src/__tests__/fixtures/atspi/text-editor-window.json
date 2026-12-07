@@ -1,0 +1,25 @@
+{
+  "_note": "Shaped as the AT-SPI helper script (src/adapters/linux-atspi/helper-script.ts) prints a `tree` reply, written by hand from its schema. Replace with a dump recorded in the Pal Linux desktop when that lane runs.",
+  "ok": true,
+  "title": "notes.txt - Text Editor",
+  "pid": 4242,
+  "nodes": 11,
+  "truncated": false,
+  "root": {
+    "path": [], "role": "frame", "name": "notes.txt - Text Editor", "value": null,
+    "states": ["enabled", "sensitive", "showing", "active", "focusable"], "actions": [], "ifaces": ["c"],
+    "bounds": [100, 80, 900, 600], "hidden": 0,
+    "children": [
+      { "path": [0], "role": "filler", "name": "", "value": null, "states": ["enabled", "showing"], "actions": [], "ifaces": ["c"], "bounds": [100, 80, 900, 600], "hidden": 0,
+        "children": [
+          { "path": [0, 0], "role": "push button", "name": "Save", "value": null, "states": ["enabled", "sensitive", "showing", "focusable"], "actions": ["click"], "ifaces": ["a", "c"], "bounds": [120, 90, 60, 30], "hidden": 0, "children": [] },
+          { "path": [0, 1], "role": "check box", "name": "Wrap text", "value": null, "states": ["enabled", "sensitive", "showing", "focusable", "checked"], "actions": ["toggle"], "ifaces": ["a", "c"], "bounds": [200, 90, 90, 30], "hidden": 0, "children": [] },
+          { "path": [0, 2], "role": "text", "name": "Document", "value": "hello", "states": ["enabled", "sensitive", "showing", "focusable", "editable", "focused"], "actions": [], "ifaces": ["t", "e", "c"], "bounds": [110, 130, 880, 500], "hidden": 0, "children": [] },
+          { "path": [0, 3], "role": "label", "name": "Saved", "value": null, "states": ["enabled", "showing"], "actions": [], "ifaces": [], "bounds": [110, 640, 100, 20], "hidden": 0, "children": [] },
+          { "path": [0, 4], "role": "list", "name": "Recent", "value": null, "states": ["enabled", "showing"], "actions": [], "ifaces": ["s", "c"], "bounds": [0, 0, 0, 0], "hidden": 40, "children": [] },
+          { "path": [0, 5], "role": "menu item", "name": "Quit", "value": null, "states": ["showing"], "actions": ["click"], "ifaces": ["a"], "bounds": null, "hidden": 0, "children": [] }
+        ]
+      }
+    ]
+  }
+}

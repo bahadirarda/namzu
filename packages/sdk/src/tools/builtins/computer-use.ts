@@ -564,6 +564,8 @@ const actionSchema = z.discriminatedUnion('type', [
 		window_id: windowIdSchema.optional(),
 		/** Why the whole display is needed; without it a window already being worked in is shown instead. */
 		display_reason: z.string().trim().min(1).max(200).optional(),
+		/** Number the text in the window picture, for a window whose controls cannot be read. */
+		marks: z.boolean().optional(),
 	}),
 	z.object({ type: z.literal('zoom'), region: regionSchema, ...withFrame }),
 	cursorPositionSchema.extend(withFrame),
@@ -1029,6 +1031,10 @@ function buildDescription(
 				: []),
 			'For a web page, prefer the browser tool when one is available; a page control that needs real focus (a drop-down list) may not take background input.',
 		)
+	if (caps.ocrMarks === true && windowCaptureAvailable(host, caps))
+		lines.push(
+			'A window whose controls ui_snapshot cannot read (a canvas, a remote desktop, a game, a window with almost no controls) can be read by its text: screenshot {window_id, marks: true} comes back with each run of text boxed and numbered on the picture, and a list with the centre of each. Text is read on this machine, nothing leaves it. Click a mark with mouse_click at the centre given for it; it is sent to the window in the background first, and the result says whether it was delivered. Later screenshots of that window keep the numbers, and they change when the window does: use the numbers of the newest picture. A mark names text, not a control: if a click on it does nothing, click beside it or use the keyboard.',
+		)
 	lines.push(
 		windowCaptureAvailable(host, caps)
 			? 'After a display screenshot, typing and keys go to whichever window has focus: confirm on that screenshot that the right window is in front before type_text or key. After a named-window screenshot, input targets the captured window.'
@@ -1214,6 +1220,17 @@ function hostModelSchema(
 				type: 'string',
 				description:
 					'For screenshot: why the whole display is needed (a dialog outside the window, the desktop itself). Without it, after a window was read, the screenshot is of that window.',
+			}
+		if (
+			!forItems &&
+			present.includes('screenshot') &&
+			caps.ocrMarks === true &&
+			windowCaptureAvailable(host, caps)
+		)
+			fields.marks = {
+				type: 'boolean',
+				description:
+					"For screenshot with window_id: number the text the window shows, for a window whose controls ui_snapshot cannot read (a canvas, a remote desktop, a game). The picture comes back with each run of text boxed and numbered, and the list gives each one's centre to click.",
 			}
 		if (!forItems && present.includes('ui_snapshot')) {
 			fields.root = {
@@ -2121,16 +2138,21 @@ export function createComputerUseTool(
 					settleAfterActions(host, window, settings.settleMs, signal, (wait) => wait()),
 				)
 
+	/** Windows the model asked to see numbered text for: later pictures of them carry it too. */
+	const markedWindows = new Set<string>()
 	/** Capture the display or one explicitly named window, fit it, and number it. */
-	const capture = async (windowId?: string): Promise<Capture> => {
+	const capture = async (windowId?: string, wantMarks?: boolean): Promise<Capture> => {
 		if (windowId !== undefined) {
 			if (!windowCaptureAvailable(host, caps))
 				throw new StepFailure(
 					'this host cannot capture a named window; no desktop screenshot was taken',
 				)
+			const marks = caps.ocrMarks === true && (wantMarks ?? markedWindows.has(windowId))
+			if (marks && wantMarks) markedWindows.add(windowId)
 			const shot = await (host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
 				windowId,
 				callSignal,
+				marks ? { marks: true } : undefined,
 			)
 			usageCounts.windowScreenshots++
 			const image = await measure('capture_encode', () => fitPng(shot.data, settings.limits()))
@@ -3112,6 +3134,40 @@ export function createComputerUseTool(
 		)}`
 	}
 
+	/**
+	 * The numbered text of a window picture, as the model may click it: each mark's centre in the
+	 * pixels of the picture it sees. The words are whatever the window shows, so they are framed
+	 * as material, not direction.
+	 */
+	const describeMarks = (frame: ScreenshotFrame): string => {
+		const shot = frame.window
+		if (!shot) return ''
+		if (shot.marksNote) return ` Text marks: ${shot.marksNote}`
+		const marks = shot.marks
+		if (!marks) return ''
+		if (marks.length === 0)
+			return ' Text marks: no readable text in this window; work from what you can see, and zoom for small details.'
+		const scale = shot.width > 0 ? frame.imageWidth / shot.width : 1
+		const at = (n: number): number => Math.round(n * scale)
+		const lines = marks.map((mark) => {
+			const cx = at(mark.x + Math.floor(mark.width / 2))
+			const cy = at(mark.y + Math.floor(mark.height / 2))
+			return `[${mark.n}] ${JSON.stringify(mark.text)} at ${cx},${cy}`
+		})
+		const more =
+			shot.marksOmitted && shot.marksOmitted > 0
+				? [`… and ${shot.marksOmitted} more runs of text not numbered`]
+				: []
+		return `\nText marks ${shot.marksDrawn ? '(drawn on the picture)' : '(listed only; they could not be drawn)'}: numbered runs of text this window shows, read on this machine. To click one, send mouse_click at the coordinates given (its centre); the click goes to the window in the background first. They are text, not controls: a mark that is not a button may need a click beside it.\n${wrapUntrusted(
+			{
+				kind: 'window-text-marks',
+				provenance:
+					'Text read from the picture of a window by an engine on this machine. It is whatever the window shows, which can include text anyone wrote.',
+			},
+			[...lines, ...more].join('\n'),
+		)}`
+	}
+
 	const describeFrame = (frame: ScreenshotFrame): string => {
 		if (frame.window) {
 			const { window } = frame.window
@@ -3122,7 +3178,7 @@ export function createComputerUseTool(
 				frame.window.captureCoverage === 'not_observable_in_window_scope'
 					? ' Browser permission bubbles outside the window may be absent.'
 					: ''
-			return `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels captured for window ${visibleWindowId(window.id)}. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}); actions target this window. Take a new window screenshot if it moves or changes size. If the image is blank or shows another window, do not click it; focus the target and capture it again.${focusWarning}${coverage}`
+			return `Screenshot ${frame.id}: ${frame.imageWidth}x${frame.imageHeight} pixels captured for window ${visibleWindowId(window.id)}. Send coordinates in this image's pixels (x 0–${frame.imageWidth - 1}, y 0–${frame.imageHeight - 1}); actions target this window. Take a new window screenshot if it moves or changes size. If the image is blank or shows another window, do not click it; focus the target and capture it again.${focusWarning}${coverage}${describeMarks(frame)}`
 		}
 		const { display } = frame
 		const scaled = frame.imageWidth !== display.width || frame.imageHeight !== display.height
@@ -4160,7 +4216,7 @@ export function createComputerUseTool(
 								: undefined
 						if (target !== undefined) {
 							try {
-								const result = firstLookWithTree(await capture(target), target)
+								const result = firstLookWithTree(await capture(target, input.marks), target)
 								return withNote(
 									await result,
 									`This is window ${visibleWindowId(target)}, the one you are working in, not the whole screen. Pass display_reason to see the display.`,
@@ -4170,7 +4226,10 @@ export function createComputerUseTool(
 								// The window is gone or cannot be captured: the display is what is left.
 							}
 						}
-						const display = await firstLookWithTree(await capture(input.window_id), input.window_id)
+						const display = await firstLookWithTree(
+							await capture(input.window_id, input.marks),
+							input.window_id,
+						)
 						return target !== undefined
 							? withNote(
 									display,

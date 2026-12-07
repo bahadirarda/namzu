@@ -158,7 +158,12 @@ import type {
 } from '../shared/pal-communication-protocol.js'
 import { duplicatePalNameMessage, isDuplicatePalName } from '../shared/pal-name.js'
 import { readPermissionCalls, readPermissionResponse } from '../shared/permission-protocol.js'
-import { engineFailureText, notSentText, wasNotSent } from '../shared/plain-error.js'
+import {
+	engineFailureText,
+	notSentText,
+	pausedLineText,
+	wasNotSent,
+} from '../shared/plain-error.js'
 import { PREFERENCE_NOTIFICATION, readPreferenceRequest } from '../shared/preference-protocol.js'
 import type {
 	ArchiveProjectChatsOptions,
@@ -9985,7 +9990,9 @@ export class Operator {
 				this.emit({ ...shown, kind: 'usage', sessionId: session.view.id })
 			}
 		} else if (frame.method === ACTIVITY_NOTIFICATION) {
-			const params = frame.params as { sessionId?: unknown; phase?: unknown } | undefined
+			const params = frame.params as
+				| { sessionId?: unknown; phase?: unknown; line?: unknown }
+				| undefined
 			const phase = params?.phase
 			const session =
 				typeof params?.sessionId === 'string'
@@ -9994,9 +10001,21 @@ export class Operator {
 			if (
 				session?.running &&
 				(!session.view.harness || session.view.harness === 'namzu') &&
-				(phase === 'model' || phase === 'computer-start' || phase === 'preparing')
+				(phase === 'model' ||
+					phase === 'computer-start' ||
+					phase === 'computer-paused' ||
+					phase === 'preparing')
 			)
-				this.emit({ kind: 'activity', sessionId: session.view.id, phase, at: Date.now() })
+				this.emit({
+					kind: 'activity',
+					sessionId: session.view.id,
+					phase,
+					at: Date.now(),
+					// Words from the engine, shown as written: plain text, one short line, no control characters.
+					...(phase === 'computer-paused' && typeof params?.line === 'string'
+						? { line: pausedLineText(params.line) }
+						: {}),
+				})
 		} else if (frame.method === COMPUTER_BACKEND_NOTIFICATION) {
 			const on = readComputerBackend(frame.params)
 			const session = on ? this.runtimeSession(project, on.sessionId) : undefined

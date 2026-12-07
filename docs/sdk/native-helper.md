@@ -122,6 +122,7 @@ the same shapes as the accessibility interfaces in
 | `act` | `windowId`; `ref` or `fingerprint`; `action` (`invoke`, `setValue`, `toggle`, `expand`, `collapse`, `select`, `scrollIntoView`, `scroll`, `focus`); `text?` for `setValue`; `dx?`, `dy?` for `scroll`; `timeoutMs?` (8000) | `done`, `via: "pattern"`, `verified?`, `after?` (what the control reads as now: `value`, `toggle`, `expand`, `selected`, `focused`), and the control's `index` and `revision`. See [Acting](#acting). |
 | `input` | `kind` and its fields; see [Input](#input) | `delivered` (input events the system took), `via: "sendinput"`, `cursor?`. |
 | `capture` | `target` (`window`, `display` or `region`), `into?` (a directory) or `inline?`, `cursor?`, `timeoutMs?` (8000) | `path?` or `dataBase64?`, `bytes`, `width`, `height`, `scale`, `via` (`wgc`, `printwindow` or `bitblt`), `sha256`, `bounds`, `display?`. See [Capture](#capture). |
+| `ocr` | `path` (an absolute path to a PNG the caller wrote), `language?` (a BCP-47 tag; the user profile's languages without it), `timeoutMs?` (10000) | `width`, `height` (of that picture), `language`, `lines`: each `text` and its `words` (`text`, `x`, `y`, `width`, `height`, in pixels of the picture). See [Reading text](#reading-text-in-a-picture). |
 | `foreground.get` | `windowId?` | The window in front, the pointer, the input desktop, this program's rights, the system's last-input tick, how long a person has been still (`userIdleMs`) and, with `windowId`, that window's program (`target`). |
 | `foreground.set` | `windowId` | `raised`, `changed`, `how` (`already`, `plain`, `unlock`, `attach`, `switch` or `refused`) and, when refused, `blockedBy` (`windows` or `elevated`). |
 | `lease.begin` | `windowId?`, `raise?`, `idleMs?`, `ttlMs?` (30000), `leasePath?` with `token?` | What `foreground.get` says, `refused` (a person is still using the machine: nothing was moved and no lease is held) and, with `raise`, `raised` and `raiseHow`. |
@@ -151,7 +152,7 @@ A build without the Windows calls (any other platform) answers the ops beyond
 `hello` reports `caps` as an empty list, so a caller can tell a build apart from
 a finished one. The Windows build reports `windows`, `displays`, `snapshot`,
 `identity`, `resolve`, `seq`, `wait_change`, `act`, `input`, `capture`,
-`foreground`, `lease`, `monitor`, `rawinput`, `watch`, `presence`, `uia`, `hooks`, `sendinput`, `wgc` and `printwindow`, its
+`ocr`, `foreground`, `lease`, `monitor`, `rawinput`, `watch`, `presence`, `uia`, `hooks`, `sendinput`, `wgc` and `printwindow`, its
 OS build number and `dpiAwareness: "perMonitorV2"`. `NativeWin32Adapter` starts
 only on a helper that reports `capture`, `input` and `foreground`.
 
@@ -229,6 +230,31 @@ read that found it; after a fingerprint, refs of that revision name the window.
 Which pattern an action needs, what a refusal is and what a read-back must show
 are `namzu-native-core`'s `act` module, tested on every platform.
 
+## One UIA stack, one ref space
+
+Two programs read one Windows window: cua-driver (the tree the model's refs come
+from, and the background click) and this helper (UI Automation patterns with a
+live read-back). Decision (option A): cua-driver stays the tree and the invoke
+route; the helper acts on `toggle`, `expand`, `collapse` and `select`, because
+only it reads the state before and after. Option B (the helper as the whole UIA
+path) was not taken: the driver's tree carries no RuntimeId, so a join cannot
+rest on it, and the driver is still the only route for window-message input.
+
+The model sees one ref format, the adapter's. `joinHelperNode`
+(`native/join.ts`) maps a driver control to a helper control for the length of
+one call: by automation id when it names one control of the same role, otherwise
+by role, name and bounds within 3 px, with exactly one fit. None or several is no
+join, and the driver presses. The helper's own `r<revision>.<index>` ref comes
+from a read taken just before the act, and is used in that call only. The route
+is used only when the helper's `hello` lists `act`, so an older helper is never
+half used. A refusal that came before anything was sent (`background_unavailable`,
+`not_found`, `stale_snapshot`, `ambiguous`, `bad_request`, `chromium_not_activated`)
+falls through to the driver; `disabled` is reported as not delivered; a timeout
+or a closed helper after the call is `delivered_unverified` and unsafe to
+repeat, never a second press. The wire protocol is unchanged, so no new
+conformance vector is needed; `uia-one-stack.test.ts` holds the join and the
+route.
+
 ## Input
 
 `input` sends pointer and keyboard input with `SendInput`, in the foreground
@@ -282,6 +308,29 @@ back as `dataBase64`.
   carries no encoder. The picture's size is the capture's own: no scaling.
 - `scale` and `display` are those of the display the area is on (for a window,
   the one the system says it is nearest to).
+
+## Reading text in a picture
+
+`ocr` reads the text in a PNG the caller wrote and says where each word is, in
+pixels of that same picture, so a click on a word needs no scaling or DPI
+mapping. It is the engine Windows ships (`Windows.Media.Ocr`), run on this
+machine: nothing is downloaded or sent anywhere, and the helper writes no file.
+
+- `path` must be absolute and end in `.png`, and the file must be at most 32 MB
+  and no larger on a side than the engine reads (`OcrEngine.MaxImageDimension`);
+  otherwise the reply is `bad_request`. The helper reads nothing else.
+- `language` names the engine's language; without it the languages of the user
+  profile are used. A language this Windows has no support for is `unsupported`,
+  and so is a machine with none installed.
+- Lines with no text are left out. A line's `words` are the engine's own, left
+  to right; the TypeScript side joins them into runs by the gap between them
+  (see [Text marks](computer-actions.md#text-marks-for-windows-without-controls)).
+- `NativeA11yBackend.ocrFile(path, { language? })` asks, and `canOcr` says whether
+  the helper listed `ocr` in `hello`; an older helper does not, and the caller
+  then uses another engine instead of sending an op it would refuse.
+- The pure part (the request check and the outward rounding of bounds) is Rust
+  in `namzu-native-core`'s `ocr.rs`; the engine call is `platform/win32/ocr.rs`.
+  The wire shapes are held by `conformance/namzu-native/protocol.json`.
 
 ## Foreground and the lease
 

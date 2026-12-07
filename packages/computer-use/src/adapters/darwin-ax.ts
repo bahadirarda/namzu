@@ -72,6 +72,12 @@ export interface MacAxSurfaceOptions {
 	readonly scale: () => Promise<number>
 	/** A key combination as a virtual key code and modifier names; throws on one it cannot press. */
 	readonly keyEvent: (combo: string) => { readonly code: number; readonly flags: readonly string[] }
+	/**
+	 * Asks whether the person is working in that window: a sentence when the
+	 * action must wait (nothing was sent), undefined when it may go. Absent,
+	 * actions go at once.
+	 */
+	readonly quiet?: (windowId: string, app: string) => Promise<string | undefined>
 	/** For tests. */
 	readonly now?: () => number
 	/** Waits between looks at a panel that is still listing a folder; for tests. */
@@ -136,6 +142,8 @@ function refFor(windowId: string, node: MacNode): string {
 export class MacAxSurface {
 	private readonly refs = new Map<string, RefEntry>()
 	private readonly frames = new Map<string, CaptureFrame>()
+	/** The application of each window seen, for the words said when a press waits for the person. */
+	private readonly apps = new Map<string, string>()
 	private readonly marks = new Map<string, A11ySeq>()
 	private captureCounter = 0
 
@@ -163,7 +171,9 @@ export class MacAxSurface {
 	}
 
 	async listWindows(): Promise<readonly WindowInfo[]> {
-		return (await this.host.listWindows({ includeOwned: true })).map(windowInfo)
+		const windows = (await this.host.listWindows({ includeOwned: true })).map(windowInfo)
+		for (const w of windows) this.apps.set(w.id, w.app)
+		return windows
 	}
 
 	async focusWindow(id: string | number): Promise<FocusWindowResult> {
@@ -231,6 +241,9 @@ export class MacAxSurface {
 		if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height)
 			throw new Error('the window moved or changed size since the capture; capture it again')
 		const windowId = frame.window.id
+		const held = await this.options.quiet?.(windowId, frame.window.app)
+		if (held)
+			return { delivery: 'not_delivered' as ActionDelivery, retrySafety: 'safe', detail: held }
 		this.marks.set(windowId, await this.host.seq(windowId).catch(() => 0))
 		const unverified = (detail?: string): WindowInputResult => ({
 			delivery: 'delivered_unverified' as ActionDelivery,
@@ -389,6 +402,7 @@ export class MacAxSurface {
 			next = out.next
 		}
 		root = this.bindRefs(window.id, root, built.nodes)
+		this.apps.set(window.id, tree.app || window.app)
 		return {
 			windowId: window.id,
 			...(window.title ? { title: tree.title || window.title } : {}),
@@ -495,6 +509,11 @@ export class MacAxSurface {
 		}
 		if (action === 'set_value' && value === undefined)
 			return failure('STALE_REF', 'set_value needs a value')
+		const held = await this.options.quiet?.(
+			entry.windowId,
+			this.apps.get(entry.windowId) ?? 'that window',
+		)
+		if (held) return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: held }
 		this.marks.set(entry.windowId, await this.host.seq(entry.windowId).catch(() => 0))
 		try {
 			const result = await this.host.act({
