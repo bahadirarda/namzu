@@ -195,6 +195,7 @@ import { createDesktopHostExtensions } from './desktop-host.js'
 import { desktopModelCatalogue } from './desktop-model-catalogue.js'
 import { announceOutcome } from './desktop-outcome-feed.js'
 import { desktopPreferencesBridge } from './desktop-preferences.js'
+import { type ProjectContext, createProjectContextHolder } from './desktop-project-context.js'
 import { projectFoldersFor } from './desktop-project-folders.js'
 import { createTitleFeed } from './desktop-title-feed.js'
 import { type UsageFeed, createUsageFeed } from './desktop-usage-feed.js'
@@ -972,6 +973,12 @@ export interface CliAcpRuntimeOptions {
 	 * `initialize`, and its own browser otherwise or when the pane cannot be driven.
 	 */
 	readonly browserPane?: AcpPaneLink
+	/**
+	 * What the desktop app holds about the project this engine serves: the brief the model reads
+	 * in every request and the model and effort of the agents a conversation starts. Absent for a
+	 * bare `namzu acp` client.
+	 */
+	readonly projectContext?: () => ProjectContext
 }
 
 export function createCliAcpRuntime(
@@ -1507,6 +1514,14 @@ export function createCliAcpRuntime(
 				const workspace = chatScope?.workspace ?? cwd
 				candidate = await deps.createSession(prefs, probe.detected, {
 					...(chatScope ? { memoryDirectory: chatScope.memoryDirectory } : {}),
+					// What the project's settings in the app say: the brief every request carries and
+					// the model of the agents this conversation starts. A Pal and a chat have no project.
+					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
+						? {
+								projectBrief: () => runtimeOptions.projectContext?.().brief,
+								helperModel: () => runtimeOptions.projectContext?.().helper,
+							}
+						: {}),
 					// What a background command did between prompts rides with the next prompt, as a monitor's events do.
 					jobExitsInInbox: true,
 					...(palEnvironment ? { palEnvironment } : {}),
@@ -3406,6 +3421,7 @@ export function desktopServerExtensions(
 	extensions?: Readonly<Record<string, (params: Record<string, unknown>) => unknown>>,
 	browserPane?: Pick<AcpPaneLink, 'extensions'>,
 	notify?: (method: string, params: Record<string, unknown>) => void,
+	projectContext?: Pick<ReturnType<typeof createProjectContextHolder>, 'extensions'>,
 ): Readonly<Record<string, (params: Record<string, unknown>) => unknown>> {
 	const runHostPrompt = server.runHostPrompt?.bind(server)
 	const repeatFailedPrompt = runtime.repeatFailedPrompt
@@ -3426,6 +3442,7 @@ export function desktopServerExtensions(
 				: undefined,
 		),
 		...terminals?.extensions,
+		...(projectContext ?? createProjectContextHolder()).extensions,
 		// What the app says about the agent's tab in its Browser pane. Always listed, so the app
 		// can tell this engine takes them; nothing is sent unless the app offered the pane.
 		...(browserPane?.extensions ?? NO_BROWSER_PANE_EXTENSIONS),
@@ -3547,9 +3564,11 @@ export async function runAcpCommand(
 				ask: (method, params) => server.askClient(method, params),
 			})
 		: undefined
+	const projectContext = desktop ? createProjectContextHolder() : undefined
 	const runtime = withCliHarnesses(
 		createCliAcpRuntime(ctx, DEFAULT_RUNTIME_DEPS, {
 			addDirs,
+			...(projectContext ? { projectContext: () => projectContext.read() } : {}),
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
 			...(paneLink ? { browserPane: paneLink } : {}),
@@ -3639,6 +3658,7 @@ export async function runAcpCommand(
 						startExtensions ? undefined : {},
 						paneLink,
 						announce,
+						projectContext,
 					),
 				}
 			: {}),

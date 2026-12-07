@@ -281,6 +281,7 @@ import {
 	withCheckpoints,
 	withWorkspaceCheckpoints,
 } from '../checkpoints/wrap.js'
+import { projectBriefPrompt } from '../commands/desktop-project-context.js'
 import { createAgentSettingsTools } from '../config/agent-settings-tools.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
 import { takeConfigWarnings } from '../config/load.js'
@@ -3020,6 +3021,19 @@ function buildBaseToolsets(
 
 export interface AgentSessionOptions {
 	/**
+	 * What the person wrote about the project in the desktop app. It rides in every request of
+	 * the conversation as request-only context, never as a message in the history. Read each turn.
+	 */
+	readonly projectBrief?: () => string | undefined
+	/**
+	 * The model and effort the project gives to agents this conversation starts (the Agent tool,
+	 * teammates, a workflow's agents) when the call names none. Read once as the session opens;
+	 * the launch environment (`NAMZU_SUBAGENT_MODEL`, `NAMZU_EFFORT_LEVEL`) wins over it.
+	 */
+	readonly helperModel?: () =>
+		| { readonly model: string; readonly effort?: ReasoningEffort }
+		| undefined
+	/**
 	 * Where accounts are looked up when the head of the chain names one
 	 * (`ProviderChoice.account`). Defaults to the registry under the Namzu home.
 	 */
@@ -4170,6 +4184,10 @@ export async function createAgentSession(
 	}
 	// What the model is told about git, the language and the time is read from here on, in every place that composes it.
 	applyPromptSettingsFromOptions(options)
+	// The launch environment is the operator's explicit word; the project's helper choice comes after it.
+	const projectHelper = options.helperModel?.()
+	const helperModelName = modelEnvironment.subagentModel ?? projectHelper?.model
+	const helperEffort = modelEnvironment.effort ?? projectHelper?.effort
 	const projectInstructions = new ProjectInstructionTracker(cwd, {
 		...(options.bare ? { disabled: true } : {}),
 		...(options.instructionExcludes?.length ? { excludes: options.instructionExcludes } : {}),
@@ -4504,6 +4522,9 @@ export async function createAgentSession(
 					},
 				]
 			: []
+	// The project brief the desktop app holds, said again in every request and kept out of the history.
+	const projectBriefSteps = (): PrepareStep[] =>
+		extraContextSteps(projectBriefPrompt(options.projectBrief?.()))
 	// Package presence is not tool reachability. The CLI used to probe and
 	// report @namzu/computer-use without ever constructing its host or mounting
 	// SDK's computer_use definition, so even an installed, healthy package was
@@ -5376,11 +5397,11 @@ export async function createAgentSession(
 			model,
 			sessionProvider: primary.id,
 			tokenBudget: options.limits?.tokenBudget,
-			...(modelEnvironment.subagentModel
+			...(helperModelName
 				? {
 						defaultModel: (() => {
 							const target = parseSmallModel(
-								modelEnvironment.subagentModel,
+								helperModelName,
 								primary.id,
 								(id) => id in PROVIDER_REGISTRY,
 							)
@@ -5388,7 +5409,7 @@ export async function createAgentSession(
 						})(),
 					}
 				: {}),
-			...(modelEnvironment.effort ? { defaultEffort: modelEnvironment.effort } : {}),
+			...(helperEffort ? { defaultEffort: helperEffort } : {}),
 			...(options.compaction?.autoCompactWindowTokens !== undefined ||
 			options.compaction?.autoCompact === false ||
 			options.compaction?.autoCompactPercent !== undefined
@@ -7291,6 +7312,7 @@ export async function createAgentSession(
 								]),
 						...(options.conversationSessions ? [createContextInventoryStep()] : []),
 						...evidenceRecallFor(entry.sessionId),
+						...projectBriefSteps(),
 						...memoryContextSteps(curatedMemoryPrompt, storedMemory.prompt),
 					],
 					...(options.memory?.fromConversations === false
@@ -9123,6 +9145,7 @@ export async function createAgentSession(
 									...(options.conversationSessions ? [createContextInventoryStep()] : []),
 									...evidenceRecallFor(turnScope.sessionId),
 									...extraContextSteps(opts?.extraContext),
+									...projectBriefSteps(),
 									// Last, so the operator's pick wins over a stage that chose a model.
 									...(opts?.liveModel ? [createLiveModelStep(opts.liveModel)] : []),
 								],
