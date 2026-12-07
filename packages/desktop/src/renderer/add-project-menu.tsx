@@ -2,6 +2,7 @@ import { Menu } from '@base-ui/react/menu'
 import type { ReactElement } from 'react'
 import { FolderIcon, FolderPlusIcon } from './icons.js'
 import { MENU_OFFSET } from './menu-metrics.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 export const ADD_PROJECT_LABEL = 'Add new project'
 export const NEW_PROJECT_LABEL = 'New project'
@@ -58,6 +59,7 @@ export function AddProjectMenu({
 			<Menu.Trigger render={trigger} disabled={disabled} />
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="z-(--z-popover) outline-none"
 					align={align}
 					sideOffset={MENU_OFFSET}

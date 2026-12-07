@@ -36,6 +36,7 @@ import { SourceRows } from './session-sources.js'
 import { type SessionSummary, jobElapsed } from './session-summary-model.js'
 import { Button } from './ui/button.js'
 import './session-panel.css'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 export interface SessionPanelProps {
 	summary: SessionSummary
@@ -109,6 +110,7 @@ function FolderActions({
 			</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Positioner
+					collisionPadding={FLOATING_PADDING}
 					className="conversation-actions-positioner"
 					align="end"
 					sideOffset={MENU_OFFSET}

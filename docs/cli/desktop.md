@@ -4788,6 +4788,15 @@ them in the running app at 1280 by 820.
   (`WINDOW_CHROME_HEIGHT`, which a test keeps equal to `--frame-header-height`), and the page reads its
   width from `env(titlebar-area-width)` into `--frame-controls-inset`, so no header control sits under
   it. The window's title is no longer drawn as text; the operating system still has it.
+- **Floating content keeps out of the band.** The system draws the window's buttons above every page
+  pixel, so no z-index lifts a tooltip or menu over them. Every floating positioner (tooltips, menus, context
+  menus, popovers, hover cards, selects and comboboxes) takes `collisionPadding` from `ui/floating.ts`, which
+  puts the band's height (`FLOATING_BAND_HEIGHT`, kept equal to `--frame-header-height` by a test) on top:
+  what would open upward into the band flips below its trigger, and what would slide up into it is held under
+  it. A new positioner needs the same prop (`ui/floating.test.ts` fails without it).
+  `e2e/floating-window-controls.test.mjs` draws a stand-in for the buttons at the top right and asserts the
+  "Save a copy" tooltip and the "More ways to open" menu stay clear of it at 1280 and 900 wide, restored and
+  maximised.
 - **Dragging** comes from one empty element, `.window-drag-layer`, the first thing in the window and as
   tall as the band. Nothing else declares `-webkit-app-region: drag`. The reason is how Chromium builds the
   draggable region: it walks the elements in document order and each drag or no-drag rectangle overrides

@@ -8,6 +8,7 @@ import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from '../icons.js'
 
 import { cn } from '../lib/utils.js'
 import { MENU_OFFSET } from '../menu-metrics.js'
+import { FLOATING_PADDING } from './floating.js'
 
 const Select = SelectPrimitive.Root
 
@@ -124,6 +125,7 @@ function SelectPopup({
 	return (
 		<SelectPrimitive.Portal>
 			<SelectPrimitive.Positioner
+				collisionPadding={FLOATING_PADDING}
 				align={align}
 				alignItemWithTrigger={alignItemWithTrigger}
 				alignOffset={alignOffset}

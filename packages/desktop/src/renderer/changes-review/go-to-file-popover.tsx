@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { formatLineCount } from '../changes-totals.js'
 import { FileTypeIcon } from '../file-panel/file-icons.js'
 import { SearchIcon } from '../icons.js'
+import { FLOATING_PADDING } from '../ui/floating.js'
 import { GO_TO_LIMIT, goToFileRows } from './go-to-file.js'
 import type { ReviewFile } from './model.js'
 
@@ -55,7 +56,12 @@ export function GoToFile({
 				<SearchIcon aria-hidden="true" />
 			</Popover.Trigger>
 			<Popover.Portal>
-				<Popover.Positioner className="conversation-actions-positioner" align="end" sideOffset={6}>
+				<Popover.Positioner
+					collisionPadding={FLOATING_PADDING}
+					className="conversation-actions-positioner"
+					align="end"
+					sideOffset={6}
+				>
 					<Popover.Popup
 						className="conversation-actions-popup changes-goto"
 						aria-label="Go to file"

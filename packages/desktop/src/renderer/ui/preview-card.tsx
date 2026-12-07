@@ -3,6 +3,7 @@
 import { PreviewCard as PreviewCardPrimitive } from '@base-ui/react/preview-card'
 
 import { cn } from '../lib/utils.js'
+import { FLOATING_PADDING } from './floating.js'
 
 const PreviewCardCreateHandle = PreviewCardPrimitive.createHandle
 
@@ -37,6 +38,7 @@ function PreviewCardPopup({
 	return (
 		<PreviewCardPrimitive.Portal>
 			<PreviewCardPrimitive.Positioner
+				collisionPadding={FLOATING_PADDING}
 				align={align}
 				className={cn('z-(--z-popover) max-w-(--available-width)', positionerClassName)}
 				data-slot="preview-card-positioner"

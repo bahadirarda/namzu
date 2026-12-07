@@ -15,6 +15,7 @@ import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './computer-workspace-toolbar.css'
 import { MENU_OFFSET } from './menu-metrics.js'
+import { FLOATING_PADDING } from './ui/floating.js'
 
 /** Each Pal pane links its tabs to its own panels; standalone callers retain their IDs. */
 export function computerWorkspaceIds(prefix?: string) {
@@ -302,6 +303,7 @@ export function ComputerWorkspaceToolbar(props: ComputerWorkspaceToolbarProps) {
 							</Menu.Trigger>
 							<Menu.Portal>
 								<Menu.Positioner
+									collisionPadding={FLOATING_PADDING}
 									className="computer-workspace-menu-positioner"
 									align="start"
 									sideOffset={MENU_OFFSET}

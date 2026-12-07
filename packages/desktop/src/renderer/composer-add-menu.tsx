@@ -22,6 +22,7 @@ import { MENU_OFFSET } from './menu-metrics.js'
 import './menu.css'
 import './composer-menus.css'
 import { Button } from './ui/button.js'
+import { floatingPadding } from './ui/floating.js'
 import { SwitchMark } from './ui/switch.js'
 
 export const TOOL_SERVER_STATE_WORDS: Record<McpServerState, string> = {
@@ -121,7 +122,7 @@ export function ComposerAddMenu({
 					anchor={hostRef}
 					sideOffset={MENU_OFFSET}
 					alignOffset={trigger.offset}
-					collisionPadding={8}
+					collisionPadding={floatingPadding(8)}
 				>
 					<Menu.Popup
 						className="menu-popup composer-add-popup"
@@ -286,7 +287,7 @@ function SubmenuRow({
 					align="end"
 					sideOffset={2}
 					alignOffset={-5}
-					collisionPadding={8}
+					collisionPadding={floatingPadding(8)}
 				>
 					<Menu.Popup className="menu-popup composer-add-sub" aria-label={label}>
 						{children}

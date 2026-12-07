@@ -6,6 +6,7 @@ import './message-actions.css'
 import './conversation-actions-menu.css'
 import { MENU_OFFSET } from './menu-metrics.js'
 import { Button } from './ui/button.js'
+import { floatingPadding } from './ui/floating.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 
 /** A hover tooltip of two lines: what the button is, then one plain sentence on what it does. */
@@ -150,7 +151,7 @@ export function RewindMessageAction({
 					className="conversation-actions-positioner"
 					sideOffset={MENU_OFFSET}
 					align="end"
-					collisionPadding={8}
+					collisionPadding={floatingPadding(8)}
 				>
 					<Menu.Popup className="conversation-actions-popup" aria-label="Rewind to this prompt">
 						<Menu.Item className="conversation-actions-item" onClick={() => onRestore('code')}>
