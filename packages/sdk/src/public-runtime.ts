@@ -287,7 +287,12 @@ export type { WithStreamIdleTimeoutOptions } from './provider/idle-timeout.js'
 export { DEFAULT_MAX_REQUEST_RICH_CONTENT_BYTES } from './runtime/query/request-rich-content.js'
 export { DEFAULT_SANDBOX_TEARDOWN_TIMEOUT_MS } from './runtime/query/sandbox-lifecycle.js'
 
-export { isTrustedReadOnly } from './tools/trusted-read-only.js'
+export {
+	isTrustedReadOnly,
+	readOnlyCallRefusal,
+	readOnlyCallsOnly,
+	readOnlyDelegateToolset,
+} from './tools/trusted-read-only.js'
 export {
 	GOAL_GATES_BLOCK_CODE,
 	GOAL_GATE_DEFAULT_MAX_FAILING_ROUNDS,

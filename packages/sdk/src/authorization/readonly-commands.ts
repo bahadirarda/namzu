@@ -883,6 +883,25 @@ function commandIsReadOnlyByList(vector: readonly string[], text: string): boole
 		case 'python':
 		case 'python3':
 			return rest.length === 1 && rest[0] === '--version'
+		// A tool's own version: one fixed argument that prints a line and
+		// reads nothing. Anything more on the line is judged as before.
+		case 'git':
+			if (rest.length === 1 && (rest[0] === '--version' || rest[0] === 'version')) return true
+			break
+		case 'go':
+			return rest.length === 1 && rest[0] === 'version'
+		case 'npm':
+		case 'pnpm':
+		case 'yarn':
+		case 'bun':
+		case 'deno':
+		case 'cargo':
+		case 'rustc':
+		case 'pip':
+		case 'pip3':
+		case 'ruby':
+		case 'tsc':
+			return rest.length === 1 && rest[0] === '--version'
 		case 'claude':
 			return rest.length === 1 && (rest[0] === '-h' || rest[0] === '--help')
 		case 'uniq':
