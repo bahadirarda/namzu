@@ -28,13 +28,16 @@
 #                      whole; once the process ends, Try again switches
 #   holder-service-published
 #                      the same service case, started from the newest PUBLISHED installer (-OldInstaller); it
-#                      records whether that release refuses the switch and never fails on the refusal
+#                      records whether that release refuses the switch and never fails on the refusal. The app
+#                      has a project (Seed-Data), or it never reports engine_ready
 #   manual-installer-over-stuck
 #                      the one-time path for a machine that is stuck: the newest PUBLISHED versioned release
 #                      (-OldInstaller) runs with its background service on, the app is quit (the service stays,
 #                      so the install is stuck), then the NEW installer is run by hand; the new version runs,
 #                      the background service is back, and no process of the old version is left
-#   migrate-swap       from the newest published installer (flat layout): the new installer stages its copy
+#   migrate-swap       from a published installer of the FLAT layout (Desktop 0.8.50 or older; the feed's newest
+#                      one is a layout install now, so pass a flat one as -OldInstaller or the scenario says it
+#                      cannot run and exits 3): the new installer stages its copy
 #                      (a folder that is already the new layout), the staged copy's helper swaps it in the
 #                      way the old app asks, the old copy becomes the previous version
 #   migrate-installer  the same, but the swap is made to fail (a held file) and the installer converts
@@ -48,7 +51,7 @@ param(
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
 	[ValidateSet('fresh', 'background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'cleanup', 'uninstall', 'holder-service', 'holder-job', 'holder-service-published', 'manual-installer-over-stuck', 'migrate-swap', 'migrate-installer', 'migrate-unfinished')][string]$Scenario = 'fresh',
-	# The previous release's installer (flat layout), for the migrate scenarios.
+	# The previous release's installer: a flat layout one for the migrate scenarios, a versioned one for the holder and manual ones.
 	[string]$OldInstaller = '',
 	# latest.json and Namzu-app-<next>.zip of the next version.
 	[string]$NextDir = '',
@@ -295,7 +298,7 @@ function Prepare-Feed([string]$Mode) {
 
 # What "Restart to update" does: the launcher waits for the app, then starts the staged version, and the
 # app quits. The gap is the time from the old app's end to the new app's window.
-function Restart-To-Update([string]$FromVersion, [string]$ToVersion) {
+function Restart-To-Update([string]$FromVersion, [string]$ToVersion, [switch]$EndAtStart) {
 	$main = Get-Main $FromVersion
 	Check ($null -ne $main) ('no running app of ' + $FromVersion + ' to restart')
 	if (-not $main) { return }
@@ -310,6 +313,17 @@ function Restart-To-Update([string]$FromVersion, [string]$ToVersion) {
 		if (-not $process.WaitForExit(3000)) { Log 'the app did not quit by itself; ending it'; Kill-Main $FromVersion }
 	}
 	$gone = [DateTime]::UtcNow
+	if ($EndAtStart) {
+		# The new version is ended the moment its process exists, before it can mark itself good (the app does that
+		# once its window and engine are up, about two seconds in). Waiting for engine_ready here would end it after.
+		$until = [DateTime]::UtcNow.AddSeconds(60)
+		while ([DateTime]::UtcNow -lt $until -and -not (Get-Main $ToVersion)) { Start-Sleep -Milliseconds 50 }
+		Check ([bool](Get-Main $ToVersion)) ('the new version ' + $ToVersion + ' did not start')
+		$trial = (Read-Pointer).state
+		Check ($trial -eq 'trial') ('the new version was already past its trial (state "' + $trial + '") when the smoke could end it')
+		Kill-Main $ToVersion
+		return
+	}
 	Check (Wait-Watching { [bool](Get-Main $ToVersion) } 60) ('the new version ' + $ToVersion + ' did not start')
 	$started = [DateTime]::UtcNow
 	$gap = [int]($started - $gone).TotalSeconds
@@ -324,8 +338,21 @@ function Restart-To-Update([string]$FromVersion, [string]$ToVersion) {
 # skips the very code the holder scenarios test.
 $restartFile = Join-Path $Work 'restart-now'
 function Request-Update-Restart() { New-Item -ItemType File -Force -Path $restartFile | Out-Null }
+# The app takes the file once it has answered the request (it keeps it while no update is ready yet); a file still
+# there after 30 s means the request was not heard, and nothing below would test what it says it tests.
+function Request-Update-Restart-Heard() {
+	Request-Update-Restart
+	if (-not (Wait-Until { -not (Test-Path -LiteralPath $restartFile) } 30)) { throw 'the app did not take the restart request within 30 s (no smoke hook in this build, or no update ready); nothing was tested' }
+}
 function Get-AppsOf([string]$Version) {
 	@(Get-CimInstance Win32_Process -Filter "Name = 'Namzu-app.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq (App-Exe $Version) })
+}
+# Closing a window of a process that may be gone already (a launcher exits right after it starts the app).
+function Close-If-Running($Process) {
+	if ($null -eq $Process) { return $false }
+	try { if ($Process.HasExited) { return $false } } catch { return $false }
+	try { [void]$Process.CloseMainWindow() } catch { return $false }
+	return $true
 }
 # The hidden schedule service, the way its Windows task starts it: the launcher with --schedule-daemon.
 function Start-Schedule-Service([string]$Version, [string]$ServiceHome = '') {
@@ -382,6 +409,7 @@ function Summary([string]$Text) {
 
 $held = $null
 $installed = $false
+$skipReason = ''
 try {
 	if (@(Get-Process -Name 'Namzu', 'Namzu-app' -ErrorAction SilentlyContinue).Count -gt 0) { throw 'a Namzu process is already running on this machine; the smoke needs a clean one' }
 	Log ('scenario {0}: new {1}, next {2}, old {3}' -f $Scenario, $newVersion, $nextVersion, $oldVersion)
@@ -395,6 +423,11 @@ try {
 		# --- the previous release (flat layout), installed and running ---------------------------------
 		Install-With (Resolve-Path -LiteralPath $OldInstaller).Path @('/S') 'the old installer'
 		$installed = $true
+		# The migration is from the FLAT layout. A layout install (Desktop 0.8.51 and later) has a launcher for Namzu.exe
+		# and nothing to convert: the installer installs beside its versions and moves nothing aside. The scenario cannot
+		# say anything about the migration then, so it says so (exit 3) and the workflow shows a warning; it does not
+		# pass, and it does not run its checks against a layout that cannot satisfy them.
+		if (Test-Path -LiteralPath $pointerFile) { throw ('SKIP: the old installer ' + $oldVersion + ' is already a layout install (current.json exists), the ' + $Scenario + ' scenario needs a flat one (Desktop 0.8.50 or older); pass it as the old installer') }
 		Check ((Get-DisplayVersion) -eq $oldVersion) ('the old installer registered "' + (Get-DisplayVersion) + '", expected ' + $oldVersion)
 		Seed-Data
 		$env:NAMZU_HOME = $namzuHome; $env:NAMZU_NETWORK = 'off'
@@ -403,7 +436,7 @@ try {
 		$oldApp = $script:oldApp
 		Check (Wait-Event 'engine_ready' $before $ReadyTimeoutSec) 'the old app did not log engine_ready'
 		$data = Get-DataHashes
-		Log ('the old copy ' + $oldVersion + ' runs from the flat layout')
+		Log ('the old copy ' + $oldVersion + ' runs from the flat layout (no current.json after its install)')
 		# The staged run the old app starts after its download: the new installer as --stage /S.
 		$stagedDir = $installDir + '.update-' + $newVersion
 		$stageExit = Do-Stage
@@ -441,7 +474,7 @@ try {
 			# The old app quits itself right after it hands over; the script plays that quit. The helper never
 			# ends the old app's own process (it may be saving), so a main process that stays would hold it
 			# until its 30 s bound: the window is closed, and a main process that is still there after 5 s goes.
-			[void]$oldApp.CloseMainWindow()
+			[void](Close-If-Running $oldApp)
 			if (-not $oldApp.WaitForExit(5000)) { try { Stop-Process -Id $oldApp.Id -Force } catch { }; [void]$oldApp.WaitForExit(10000) }
 			if (-not $helperProc.WaitForExit(120000)) { try { $helperProc.Kill() } catch { }; Fail 'the helper did not finish within 120 s' }
 			Log ('the helper exited with ' + $helperProc.ExitCode)
@@ -498,14 +531,19 @@ try {
 		Check (@($oldServiceIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) 'the service did not outlive the quit, so the install is not stuck'
 		$data = Get-DataHashes
 		# By hand: the new installer, with the app quit and the service still running.
+		if ([Version]$oldVersion -gt [Version]$newVersion) { Log ('note: ' + $oldVersion + ' is newer than the installer under test ' + $newVersion + ', so this run is a downgrade by hand; pass an older -OldInstaller to test an upgrade') }
 		Install-With $NewInstaller @('/S') 'the new installer, by hand'
 		Check-Layout $newVersion 'after the manual install'
 		Check ((Get-DisplayVersion) -eq $newVersion) ('the uninstall entry says "' + (Get-DisplayVersion) + '", expected ' + $newVersion)
 		[void](Start-And-Wait $newVersion $Work 'the new version')
 		Check (@(Get-AppsOf $oldVersion).Count -eq 0) 'an app of the old version is still running'
 		Check (@($oldServiceIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -eq 0) 'the old schedule service is still running'
-		# The service is back on the new version (the new app registers its task again; the task repeats every five minutes).
-		Check (Wait-Until { @(Get-AppsOf $newVersion | Where-Object { $_.CommandLine -match 'schedule' }).Count -gt 0 } 360) 'the background service did not come back on the new version'
+		# The service is back on the new version: what the user's Windows task does (it starts the launcher with
+		# --schedule-daemon, once at logon and then every five minutes). This machine has no such task (the app
+		# registers none; "schedule service install" does), so the task's own start is played, and the check is that
+		# the launcher starts the service of the CURRENT version, not the old one that was ended.
+		Check (Start-Schedule-Service $newVersion $namzuHome) 'the launcher did not start the background service on the new version'
+		Check (@(Get-AppsOf $oldVersion).Count -eq 0) 'an app of the old version came back with the service'
 		$left = @(Get-InstallProcesses | Where-Object { $_.ExecutablePath -like ((App-Dir $oldVersion) + '\*') })
 		Check ($left.Count -eq 0) ('processes of the old version are left: ' + (($left | ForEach-Object { $_.ProcessId }) -join ', '))
 		Check-Data $data 'by the manual install'
@@ -516,15 +554,23 @@ try {
 		# The newest published release with the schedule service running: does its launcher switch?
 		Install-With (Resolve-Path -LiteralPath $OldInstaller).Path @('/S') 'the published installer'
 		$installed = $true
+		# A project to restore: without one the app never reports engine_ready.
+		Seed-Data
 		Start-Feed (Prepare-Feed 'good')
 		[void](Start-And-Wait $oldVersion $Work 'the published version')
 		$mainId = (Get-Main $oldVersion).ProcessId
 		Check (Start-Schedule-Service $oldVersion) 'the schedule service did not start from the published version'
+		$serviceIds = @(Get-AppsOf $oldVersion | Where-Object { $_.ProcessId -ne $mainId -and $_.CommandLine -match 'schedule' } | ForEach-Object { $_.ProcessId })
 		Check (Wait-Staged $nextVersion) ('the next version ' + $nextVersion + ' was not staged')
+		# A service that died at once (the launcher logs its exit code) makes the case below a plain switch.
+		Start-Sleep -Seconds 5
+		Check (@($serviceIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) ('the schedule service ended before the switch was asked for; launcher events: ' + ((Read-LauncherEvents | Where-Object { $_.event -match 'daemon' } | ForEach-Object { $_.event + ' ' + $_.code }) -join '; '))
 		[void](Start-Launcher $installDir @(('--launcher-wait-pid=' + $mainId)))
 		$process = Get-Process -Id $mainId -ErrorAction SilentlyContinue
 		if ($process) { [void]$process.CloseMainWindow(); if (-not $process.WaitForExit(3000)) { Kill-Main $oldVersion } }
+		# The service has to be alive when the switch is asked for, or the scenario says nothing about a service.
 		Start-Sleep -Seconds 20
+		Log ('schedule service pids ' + ($serviceIds -join ', ') + ' alive at the switch: ' + (@($serviceIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }) -join ', '))
 		$idle = @(Read-LauncherEvents | Where-Object { $_.event -eq 'idle' }) | Select-Object -Last 1
 		$switched = (Read-Pointer).current -eq $nextVersion
 		if ($switched) { Summary ('holder-service-published: ' + $oldVersion + ' switched to ' + $nextVersion + ' with the service running') }
@@ -636,8 +682,10 @@ try {
 					$env:ELECTRON_RUN_AS_NODE = '1'
 					$job = Start-Process -FilePath (App-Exe $newVersion) -ArgumentList @('-e', 'setTimeout(()=>{},600000)') -PassThru -WindowStyle Hidden
 					Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+					# The app has staged the update when this runs (Wait-Staged above); its own event says it knows.
+					Check (Wait-Until { (Count-Event 'update_staged') -gt 0 } 30) 'the app did not log update_staged'
 					$failedBefore = Count-Event 'update_failed'
-					Request-Update-Restart
+					Request-Update-Restart-Heard
 					Check (Wait-Event 'update_failed' $failedBefore 120) 'the app did not report the holder'
 					Check ($null -ne (Get-Process -Id $job.Id -ErrorAction SilentlyContinue)) 'the app ended a process it did not start'
 					Check (-not (Get-Main $nextVersion)) 'the new version started while another process held the install'
@@ -650,13 +698,12 @@ try {
 					Stop-Process -Id $job.Id -Force -ErrorAction SilentlyContinue
 					Check (Wait-Until { [bool](Get-Main $newVersion) } 60) 'the old version is not running before Try again'
 					$before = Count-Event 'engine_ready'
-					Request-Update-Restart
+					Request-Update-Restart-Heard
 					Check (Wait-Watching { [bool](Get-Main $nextVersion) } 90) 'Try again did not switch once the holder was gone'
 					Check (Wait-Event 'engine_ready' $before $ReadyTimeoutSec) 'the new version did not log engine_ready'
 				} elseif ($Scenario -eq 'rollback-crash') {
-					Restart-To-Update $newVersion $nextVersion
-					# Ended before it is marked good: the pointer is still on trial at this moment.
-					Kill-Main $nextVersion
+					# Ended before it is marked good: Restart-To-Update ends it at its start and checks the trial.
+					Restart-To-Update $newVersion $nextVersion -EndAtStart
 					$pointer = Read-Pointer
 					Check ($pointer.current -eq $nextVersion) 'the pointer did not switch to the new version'
 					[void](Start-Launcher $Work)
@@ -690,8 +737,13 @@ try {
 	}
 }
 catch {
-	Log ('the scenario stopped: ' + $_.Exception.Message)
-	[void]$failures.Add('stopped: ' + $_.Exception.Message)
+	if ($_.Exception.Message.StartsWith('SKIP: ')) {
+		$skipReason = $_.Exception.Message.Substring(6)
+		Log ('the scenario cannot run: ' + $skipReason)
+	} else {
+		Log ('the scenario stopped: ' + $_.Exception.Message)
+		[void]$failures.Add('stopped: ' + $_.Exception.Message)
+	}
 }
 finally {
 	if ($held) { try { $held.Dispose() } catch { } }
@@ -700,12 +752,17 @@ finally {
 	foreach ($file in @($installerLog, $appLog, (Join-Path $userData 'logs\desktop.ndjson.previous'), $pointerFile, (Join-Path $installDir 'logs\launcher.ndjson'), (Join-Path $installDir 'logs\update-blocked.json'))) {
 		if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination (Join-Path $Out (Split-Path -Leaf $file)) -Force -ErrorAction SilentlyContinue }
 	}
-	$result = @{ scenario = $Scenario; failures = @($failures); ok = ($failures.Count -eq 0) }
+	$result = @{ scenario = $Scenario; failures = @($failures); ok = ($failures.Count -eq 0 -and -not $skipReason); skipped = [bool]$skipReason; skipReason = $skipReason }
 	[IO.File]::WriteAllText((Join-Path $Out 'result.json'), (ConvertTo-Json -InputObject $result -Depth 4), (New-Object Text.UTF8Encoding($false)))
 }
 if ($failures.Count -gt 0) {
 	Log ('FAILED: ' + ($failures -join ' | '))
 	exit 1
+}
+if ($skipReason) {
+	# Neither a pass nor a failure: nothing was tested. The workflow turns this into a warning.
+	Log ('SKIPPED: ' + $skipReason)
+	exit 3
 }
 Log 'ok'
 exit 0

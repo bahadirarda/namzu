@@ -54,7 +54,7 @@ on:
   workflow_dispatch:
     inputs:
       old_installer_url:
-        description: 'Optional. The installer the update starts from, instead of the newest one on the update feed (for example a release whose installer has no update hooks). Its hash is not checked.'
+        description: 'Optional. The installer the update starts from, instead of the newest one on the update feed (for example a release whose installer has no update hooks, or a flat-layout one, Desktop 0.8.50 or older, for the migrate scenarios, which say they were not run without one). Its hash is not checked.'
         required: false
         type: string
 
@@ -461,6 +461,9 @@ jobs:
             -NewInstaller "$env:RUNNER_TEMP\installer\Namzu-Setup-$env:VERSION.exe" `
             -NextDir "$env:RUNNER_TEMP\next" `
             -Scenario ${{ matrix.scenario }} -Out C:\smoke\update
+          # Exit 3 is "cannot run with this old installer" (a migrate scenario needs a flat-layout one, which the update
+          # feed no longer serves; pass one as old_installer_url): nothing was tested, and it is said as a warning.
+          if ($LASTEXITCODE -eq 3) { Write-Host "::warning::${{ matrix.scenario }} was not run: the old installer is not of the flat layout. Dispatch with old_installer_url set to a Desktop 0.8.50 or older installer to run it."; exit 0 }
           if ($LASTEXITCODE -ne 0) { throw "the update smoke (${{ matrix.scenario }}) failed ($LASTEXITCODE)" }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
