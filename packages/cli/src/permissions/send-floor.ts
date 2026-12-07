@@ -1274,18 +1274,22 @@ function namesCliItself(word: ShellWord): boolean {
 /**
  * Whether a word of a link or copy names the CLI. The same reading as {@link namesCliItself} except two
  * things that are not the CLI: a path into another `@namzu/<pkg>` (a literal package name, no glob, no
- * `..`), and a `$NAMZU_*` variable standing as a directory ahead of a literal file name
- * (`"$NAMZU_SCRATCH/out.ts"`). A variable that is the last part of the word (`$NAMZU_BIN`,
+ * `..`), and a `$NAMZU_*` variable standing ahead of one literal file name with an extension
+ * (`"$NAMZU_SCRATCH/out.ts"`; a directory such as `$NAMZU_PFX/bin` or a deeper path can be a copy of the CLI's own directory). A variable that is the last part of the word (`$NAMZU_BIN`,
  * `$NAMZU_BIN/*`, `$NAMZU_BIN/.`) can hold the CLI and still counts.
  */
 function namesCliForAlias(word: ShellWord): boolean {
 	let value = word.value
 	if (!/\.\.(?:[/\\]|$)/.test(value)) {
 		value = value.replace(/@namzu([/\\])(?!cli(?![a-z0-9_]))[a-z0-9_.-]+(?=[/\\]|$)/gi, '@pkg$1pkg')
-		value = value.replace(
-			/(\$(?:\{NAMZU_[A-Z0-9_]*\}|NAMZU_[A-Z0-9_]*))(?=[/\\](?!\.{1,2}(?:[/\\]|$))[^/\\*?[]+(?:[/\\]|$))/g,
-			'$VAR',
-		)
+		// A scratch variable (`$NAMZU_SCRATCH`, `$NAMZU_TMP`) holds files a session writes, never the CLI's
+		// install: any literal path under it is not the CLI. Any other `$NAMZU_*` variable may hold the
+		// CLI's own directory (`$NAMZU_PFX/bin`), so only one literal file name with an extension counts as
+		// a file and not a directory that could be copied whole.
+		const scratch = String.raw`(\$(?:\{NAMZU_[A-Z0-9_]*(?:SCRATCH|TMP|TEMP)[A-Z0-9_]*\}|NAMZU_[A-Z0-9_]*(?:SCRATCH|TMP|TEMP)[A-Z0-9_]*))(?=[/\\](?!\.{1,2}(?:[/\\]|$))[^/\\*?[]+(?:[/\\]|$))`
+		const anyVar = String.raw`(\$(?:\{NAMZU_[A-Z0-9_]*\}|NAMZU_[A-Z0-9_]*))(?=[/\\](?!bin\.[cm]?js$)(?![^/\\]*namzu)[^/\\*?[.][^/\\*?[]*\.[a-z0-9]{1,8}$)`
+		value = value.replace(new RegExp(scratch, 'g'), '$VAR')
+		value = value.replace(new RegExp(anyVar, 'gi'), '$VAR')
 	}
 	if (value === word.value) return namesCliItself(word)
 	return namesCliItself({ ...word, value, expands: word.expands && /[$`]/.test(value) })
