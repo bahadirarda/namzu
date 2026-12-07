@@ -859,6 +859,19 @@ export function childJobOwner(viewId: string): string {
 	return `subagent:${viewId}`
 }
 
+/** Every delegated child's job owner starts with this. */
+const CHILD_JOB_OWNER_PREFIX = 'subagent:'
+
+/**
+ * Whether a job owner names a delegated child rather than the session itself.
+ * The CLI keeps one registry per session, so a child-owned job is that
+ * session's work: it must reach the session's job list, stop control and
+ * exit notifications like a job the session started.
+ */
+export function isChildJobOwner(owner: string): boolean {
+	return owner.startsWith(CHILD_JOB_OWNER_PREFIX)
+}
+
 /**
  * Stand up the AgentManager + gateway + `Agent` tool. Returns the tool to
  * register on the parent and the gateway to pass to `query({ taskScheduler })`.
@@ -1064,7 +1077,14 @@ export async function createSubagentRuntime(
 	const childJobFields = (viewId: string) => {
 		if (!opts.backgroundJobs) return {}
 		jobOwnedViews.add(viewId)
-		return { backgroundJobs: opts.backgroundJobs, backgroundJobOwner: childJobOwner(viewId) }
+		return {
+			backgroundJobs: opts.backgroundJobs,
+			backgroundJobOwner: childJobOwner(viewId),
+			// The registry is here so a message can move a running command; a
+			// command past its timeout is still killed, as it was before this
+			// child had a registry at all.
+			backgroundJobAdoptOnTimeout: false,
+		}
 	}
 	const stopChildJobs = (viewId: string): void => {
 		if (!opts.backgroundJobs) return
@@ -3156,7 +3176,7 @@ export async function createSubagentRuntime(
 	const sendMessageTool = defineTool({
 		name: 'send_message',
 		description:
-			"Send a correction or additional context to a sub-agent of this conversation, running or finished, from any turn, addressed by its task id or the name given to Agent. A running agent's current shell command is moved to the background first, so it is not stopped and the message reaches the agent at its next turn; one that has not started a command yet reads it at its next tool round. A finished agent is resumed from its own transcript with the message. An agent the user stopped is not resumed.",
+			"Send a correction or additional context to a sub-agent of this conversation, running or finished, from any turn, addressed by its task id or the name given to Agent. A running agent's open shell command is moved to the background first when this session has a job registry and the command has been offered for hand-over, so it is not stopped and the message reaches the agent at its next turn; with no registry, or before the command is offered, the message waits at the agent's next tool round. A finished agent is resumed from its own transcript with the message. An agent the user stopped is not resumed.",
 		inputSchema: mcpJsonSchemaToZod({
 			type: 'object',
 			properties: {
@@ -5047,6 +5067,21 @@ function buildDefinition(
 					? { effort: selection?.effort ?? file?.effort ?? opts.defaultEffort }
 					: {}),
 				toolsets: resolvedToolsets,
+				// The host's job registry, when the launcher passed it: a long
+				// foreground command can be offered for hand-over, and a message
+				// to this child moves it before the message is queued. The
+				// deadline still kills a command that runs past its timeout.
+				...(options.backgroundJobs
+					? {
+							backgroundJobs: options.backgroundJobs,
+							...(options.backgroundJobOwner
+								? { backgroundJobOwner: options.backgroundJobOwner }
+								: {}),
+							...(options.backgroundJobAdoptOnTimeout === false
+								? { backgroundJobAdoptOnTimeout: false }
+								: {}),
+						}
+					: {}),
 				systemPrompt: [
 					base,
 					// A fork continues the caller's conversation under the caller's own
