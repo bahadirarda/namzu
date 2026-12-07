@@ -123,3 +123,4 @@ export type {
 export { OCR_ENV } from './grounding/ocr.js'
 export type { OcrEngine, OcrLine, OcrResult, OcrWord } from './grounding/ocr.js'
 export { buildMarks, drawMarks, markPoint } from './grounding/marks.js'
+export type { MarkSet } from './grounding/marks.js'
