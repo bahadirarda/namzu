@@ -97,7 +97,15 @@ test('Changes isolates conversation edits and restores the review after switchin
 		await expect(alpha).toContainText('Captured alpha')
 		await choose(page, 'Uncommitted changes')
 		await expect(file(page, 'beta.txt')).toBeVisible()
-		await page.getByRole('button', { name: /^Changes/ }).first().click()
+		// The reply's change row is gone (docs/cli/desktop.md, "The result line at the foot of a reply"). The top bar's
+		// Changes button closes the pane and opens it again on the base the conversation remembers; Conversation edits is
+		// chosen from the chip, and the patch captured for the reply is still there after the commit.
+		const toggle = page.locator('[data-pane-button="changes"]')
+		await toggle.click()
+		await expect(chip(page)).toHaveCount(0)
+		await toggle.click()
+		await expect(chip(page)).toHaveAccessibleName('Diff scope: HEAD → working tree')
+		await choose(page, 'Conversation edits')
 		await expect(chip(page)).toHaveAccessibleName('Diff scope: Conversation edits')
 		await expect(alpha).toContainText('Captured alpha')
 		await expect(alpha.locator('.changes-file-toggle')).toHaveAttribute('aria-expanded', 'true')

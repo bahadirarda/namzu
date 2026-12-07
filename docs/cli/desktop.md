@@ -4082,8 +4082,8 @@ holds Open in editor, Show in file manager, Copy path, Copy relative path, Copy 
 **States:** "Loading changes", "Couldn’t load the changes" with the plain reason and **Try again**, "No uncommitted changes" and
 "No changes to show". A list cut at 2,000 files says "Only the first changed files are shown."
 
-**A reply's change row** opens Changes on **Conversation edits** and opens the named file at its
-captured patch for that reply, so the patch is available after a commit or another edit. Undo stays
+**Conversation edits** keeps the patch captured for each reply, so it is available after a commit or
+another edit (a reply has no change row of its own to open it from; the chip's menu chooses it). Undo stays
 on the reply. Each conversation remembers its base, expanded and collapsed file sections, and
 last selected file when you switch conversations or restart normally. A saved branch or commit
 that has disappeared falls back to the default scope.
