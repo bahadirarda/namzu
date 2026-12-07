@@ -109,7 +109,8 @@ function isManagedWorktreeRoot(base: string): boolean {
 /** The shape of a project folder's name (see `session/paths.ts`). */
 const PROJECT_SLUG = /^[A-Za-z0-9-]+$/
 
-function isSessionWorkflowFile(path: string): boolean {
+function isSessionWorkflowFile(path: string, sessionId: string | undefined): boolean {
+	if (sessionId === undefined) return false
 	let home: string
 	try {
 		home = resolveNamzuHome()
@@ -123,6 +124,7 @@ function isSessionWorkflowFile(path: string): boolean {
 		const session = parts[i + 2]
 		if (!slug || !session || !parts[i + 4]) continue
 		if (!PROJECT_SLUG.test(slug) || !isEntityId(session, 'session')) continue
+		if (session !== sessionId) continue
 		if (isProtectedPath(`x/${slug}`) || isProtectedPath(`x/${session}`)) continue
 		if (resolve(parts.slice(0, i).join(sep) || sep) !== home) continue
 		if (isProtectedPath(dirname(home))) continue
@@ -194,13 +196,15 @@ async function protectedWriteAt(
 	spelled: string,
 	absolute: string,
 	roots: readonly string[],
+	sessionId?: string,
 ): Promise<readonly string[]> {
 	const found: string[] = []
-	if (isSessionWorkflowFile(absolute)) {
+	if (isSessionWorkflowFile(absolute, sessionId)) {
 		// Ordinary working material, unless a link leads it somewhere that is protected.
 		const target = await canonicalize(absolute)
 		if (
-			(isSessionWorkflowFile(target) || !isProtectedPath(protectedScope(target, roots))) &&
+			(isSessionWorkflowFile(target, sessionId) ||
+				!isProtectedPath(protectedScope(target, roots))) &&
 			(await isUnlinkedFileOrNothing(absolute))
 		)
 			return found
@@ -349,17 +353,24 @@ export function beforeGlob(path: string): string {
 	return parse(path).root || sep
 }
 
-/** A write the file tool's own declared path argument names. */
+/**
+ * A write the file tool's own declared path argument names. `sessionId` is the
+ * current session, passed only for the edit, write and notebook_edit tools: it
+ * is what lets a write into that session's own `workflows/` folder skip the
+ * protected-path question. Without it (another session, a shell line, a caller
+ * that has none) that folder asks like any other protected path.
+ */
 export async function declaredWriteEscalation(
 	roots: readonly string[],
 	value: string,
 	topLevel = false,
+	sessionId?: string,
 ): Promise<string | undefined> {
 	const [first] = roots
 	if (first === undefined || value === '') return undefined
 	const spelled = expandHomePath(value)
 	const absolute = resolve(first, spelled)
-	const reached = await protectedWriteAt(spelled, absolute, roots)
+	const reached = await protectedWriteAt(spelled, absolute, roots, sessionId)
 	// A link that leads to a person-only place is reported by where it leads.
 	if (reached.length > 0) {
 		return reached.find((path) => isPersonOnlyProtectedPath(path, { roots })) ?? reached[0]

@@ -576,12 +576,37 @@ describe("a session's own workflow scripts are working files, not settings", () 
 	const roots = [join(base, 'elsewhere')]
 
 	it('does not ask about a script written under the session workflow folder', async () => {
-		expect(await declaredWriteEscalation(roots, join(scripts, 'review.js'))).toBeUndefined()
+		expect(
+			await declaredWriteEscalation(roots, join(scripts, 'review.js'), false, sessionId),
+		).toBeUndefined()
 		const found = await shellEscalations(`cp /tmp/x ${join(scripts, 'review.js')}`, 'bash', {
 			roots,
 			reviewOutside: false,
 		})
-		expect(found.protectedPaths).toEqual([])
+		expect(found.protectedPaths).not.toEqual([])
+	})
+
+	it('does not ask about the current session folder for the file tools, nested paths included', async () => {
+		mkdirSync(join(session, 'workflows', 'notes'), { recursive: true })
+		for (const path of [join(scripts, 'a.js'), join(session, 'workflows', 'notes', 'b.md')]) {
+			expect(await declaredWriteEscalation(roots, path, false, sessionId), path).toBeUndefined()
+		}
+	})
+
+	it('asks about another session, a call with no session id, and a shell write into the current one', async () => {
+		const other = generateSessionId()
+		const path = join(scripts, 'review.js')
+		const otherPath = join(base, '.namzu', 'projects', 'proj', other, 'workflows', 'review.js')
+		expect(await declaredWriteEscalation(roots, otherPath, false, sessionId)).toBeDefined()
+		expect(await declaredWriteEscalation(roots, path)).toBeDefined()
+		expect(await declaredWriteEscalation(roots, path, false, other)).toBeDefined()
+		for (const line of [`echo x > ${path}`, `tee ${path}`, `cp /tmp/x ${path}`]) {
+			const found = await shellEscalations(line, 'bash', {
+				roots,
+				reviewOutside: false,
+			})
+			expect(found.protectedPaths, line).not.toEqual([])
+		}
 	})
 
 	it('still asks about settings, skills, hooks and credential stores of the same home', async () => {
@@ -596,14 +621,14 @@ describe("a session's own workflow scripts are working files, not settings", () 
 			join(base, '.ssh', 'authorized_keys'),
 			join(base, '.bashrc'),
 		]) {
-			expect(await declaredWriteEscalation(roots, path), path).toBeDefined()
+			expect(await declaredWriteEscalation(roots, path, false, sessionId), path).toBeDefined()
 		}
 	})
 
 	it('does not excuse a look-alike folder outside the Namzu home or with a protected slug', async () => {
 		const fake = join(base, 'repoC', '.namzu', 'projects', 'p', 's', 'workflows', 'scripts')
 		mkdirSync(fake, { recursive: true })
-		expect(await declaredWriteEscalation(roots, join(fake, 'a.js'))).toBeDefined()
+		expect(await declaredWriteEscalation(roots, join(fake, 'a.js'), false, sessionId)).toBeDefined()
 		const gitSlug = join(base, '.namzu', 'projects', '.git', 's', 'workflows', 'a.js')
 		expect(await declaredWriteEscalation(roots, gitSlug)).toBeDefined()
 	})
@@ -612,7 +637,12 @@ describe("a session's own workflow scripts are working files, not settings", () 
 		mkdirSync(join(base, '.ssh'), { recursive: true })
 		symlinkSync(join(base, '.ssh'), join(scripts, 'ssh-link'))
 		expect(
-			await declaredWriteEscalation(roots, join(scripts, 'ssh-link', 'authorized_keys')),
+			await declaredWriteEscalation(
+				roots,
+				join(scripts, 'ssh-link', 'authorized_keys'),
+				false,
+				sessionId,
+			),
 		).toBeDefined()
 	})
 })
@@ -625,7 +655,12 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 		for (const name of ['memory', 'worktrees', 'subagents', 'sess-1', 'x']) {
 			mkdirSync(join(projects, 'proj', name, 'workflows'), { recursive: true })
 			expect(
-				await declaredWriteEscalation(roots, join(projects, 'proj', name, 'workflows', 'a.md')),
+				await declaredWriteEscalation(
+					roots,
+					join(projects, 'proj', name, 'workflows', 'a.md'),
+					false,
+					name,
+				),
 				name,
 			).toBeDefined()
 		}
@@ -635,7 +670,12 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 		const id = generateSessionId()
 		for (const slug of ['a b', 'a%2e', 'a:b', 'a\\b']) {
 			expect(
-				await declaredWriteEscalation(roots, join(projects, slug, id, 'workflows', 'a.js')),
+				await declaredWriteEscalation(
+					roots,
+					join(projects, slug, id, 'workflows', 'a.js'),
+					false,
+					id,
+				),
 				slug,
 			).toBeDefined()
 		}
@@ -644,12 +684,19 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 	it('does not excuse a path that spells the workflow folder with a backslash on a system where it is a name', async () => {
 		const id = generateSessionId()
 		expect(
-			await declaredWriteEscalation(roots, `${join(projects, 'proj', id)}\\workflows\\a.js`),
+			await declaredWriteEscalation(
+				roots,
+				`${join(projects, 'proj', id)}\\workflows\\a.js`,
+				false,
+				id,
+			),
 		).toBeDefined()
 		expect(
 			await declaredWriteEscalation(
 				roots,
 				`${join(base, 'zzz')}\\..\\.namzu/projects/proj/${id}/workflows/a.js`,
+				false,
+				id,
 			),
 		).toBeDefined()
 	})
@@ -658,7 +705,7 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 		const id = generateSessionId()
 		for (const name of ['Workflows', 'workflows.', 'workflows ', 'WORKFL~1']) {
 			expect(
-				await declaredWriteEscalation(roots, join(projects, 'proj', id, name, 'a.js')),
+				await declaredWriteEscalation(roots, join(projects, 'proj', id, name, 'a.js'), false, id),
 				name,
 			).toBeDefined()
 		}
@@ -673,12 +720,19 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 			await declaredWriteEscalation(
 				roots,
 				join(projects, 'proj', 'linkslug', 'workflows', 'authorized_keys'),
+				false,
+				id,
 			),
 		).toBeDefined()
 		mkdirSync(join(projects, 'p2'), { recursive: true })
 		symlinkSync(join(base, '.namzu'), join(projects, 'p2', id))
 		expect(
-			await declaredWriteEscalation(roots, join(projects, 'p2', id, 'workflows', 'settings.json')),
+			await declaredWriteEscalation(
+				roots,
+				join(projects, 'p2', id, 'workflows', 'settings.json'),
+				false,
+				id,
+			),
 		).toBeDefined()
 	})
 
@@ -701,6 +755,6 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 		mkdirSync(dir, { recursive: true })
 		writeFileSync(join(base, '.zshrc'), '')
 		linkSync(join(base, '.zshrc'), join(dir, 'zrc'))
-		expect(await declaredWriteEscalation(roots, join(dir, 'zrc'))).toBeDefined()
+		expect(await declaredWriteEscalation(roots, join(dir, 'zrc'), false, id)).toBeDefined()
 	})
 })
