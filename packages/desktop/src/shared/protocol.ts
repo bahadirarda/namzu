@@ -374,6 +374,11 @@ export interface ProjectView {
 	emptyFolder?: true
 	/** Namzu made this folder, so renaming the project renames it too; a folder the person chose keeps its name. */
 	folderIsNamzus?: true
+	/**
+	 * The project has no folder of its own: it works in Namzu's own files area for it, and the
+	 * person gives it folders later. `path` is that files area, not a folder of the person's.
+	 */
+	folderless?: true
 	/** Said once, on the answer to a rename: why the folder kept its name. */
 	folderNote?: string
 	/**

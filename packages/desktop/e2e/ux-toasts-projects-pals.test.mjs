@@ -125,17 +125,13 @@ flow("archiving three conversations leaves one toast and one Undo that restores 
 		).toBeVisible({ timeout: T });
 });
 
-flow("A new project says where in one short line, with the full path in a tooltip, off the starters", {}, async (w) => {
+flow("A new project with no folder: the chip and the card sit clear of the starters at 1280 and 900 px", {}, async (w) => {
 	await addMenu(w, "New project");
 	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
 	await w.page.getByRole("button", { name: "Create project" }).click();
-	const notice = w.page.locator(".toast-title", { hasText: /^Created “Copenhagen Trip” in / });
-	await expect(notice).toBeVisible({ timeout: T });
-	const lines = await notice.evaluate(
-		(el) => Math.round(el.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(el).lineHeight)),
-	);
-	assert.ok(lines <= 2, `the notice is ${lines} lines`);
-	assert.match((await notice.getAttribute("title")) ?? "", /Namzu$/, "the full path is the tooltip");
+	const strip = w.page.locator("[data-project-folder-strip]");
+	await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
+	await expect(w.page.locator(".toast-title", { hasText: /^Created “Copenhagen Trip” in / })).toHaveCount(0);
 	const starters = w.page.getByLabel("Ideas to get started");
 	await expect(starters).toBeVisible({ timeout: T });
 	for (const width of [1280, 900]) {
@@ -144,14 +140,22 @@ flow("A new project says where in one short line, with the full path in a toolti
 		const boxes = await w.page.evaluate(() => {
 			const box = (el) => el?.getBoundingClientRect().toJSON();
 			return {
-				toast: box(document.querySelector(".toast-root")),
+				chip: box(document.querySelector(".project-folder-chip")),
+				card: box(document.querySelector("[data-no-folder-card]")),
+				heading: box(document.querySelector("[data-composer-heading]")),
 				starters: [...document.querySelectorAll('[aria-label="Ideas to get started"] button')].map(box),
+				scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
 			};
 		});
-		for (const starter of boxes.starters)
-			assert.equal(overlap(boxes.toast, starter), false, `the notice covers a starter at ${width}px`);
+		assert.ok(boxes.chip && boxes.card, `the chip and the card are drawn at ${width}px`);
+		assert.ok(boxes.scroll <= 0, `nothing scrolls sideways at ${width}px`);
+		for (const starter of boxes.starters) {
+			assert.equal(overlap(boxes.card, starter), false, `the card covers a starter at ${width}px`);
+			assert.equal(overlap(boxes.chip, starter), false, `the chip covers a starter at ${width}px`);
+		}
+		assert.equal(overlap(boxes.heading, boxes.chip), false, `the chip covers the heading at ${width}px`);
 	}
-	await shots(w, "start-from-scratch");
+	await shots(w, "no-folder");
 });
 
 const HOOKS = {

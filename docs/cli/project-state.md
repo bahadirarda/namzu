@@ -99,6 +99,12 @@ Generated state lives under `~/.namzu`, or `NAMZU_HOME` when configured:
   directory an earlier version made is left as it is; what learning kept in it
   is copied into `learning/` the first time it is used.
 - `projects/<slug>/worktrees/` holds git worktrees the agent creates.
+- `projects/<slug>/files/` is the files area of a Desktop project that has no
+  folder of its own (see [The project record](#the-project-record)). Its slug is
+  the project name's letters and digits plus eight characters of the project
+  id, so it never looks like a UUID. Such a project runs the engine in that
+  folder, so its sessions, memory and learning sit under the Project of the
+  folder as for any other.
 
 A session's title, archive flag and desktop window mapping are records in its
 log (`session_updated`), so they are rebuilt with the index like everything
@@ -106,6 +112,38 @@ else. A desktop key is recorded as an external reference of the session, so two
 workspaces can use the same external window key independently.
 
 The CLI requires Node.js 22.13 or newer, and uses `node:sqlite` for the index.
+
+## The project record
+
+Desktop keeps a project apart from its folder. `project-records.json` in the
+Desktop data folder (not the Namzu home) lists the projects: each has an id, a
+name, a list of folders it was given (zero or more, one marked as the default)
+and, for a project with no folder, the `filesFolder` it works in. It is
+written beside the two older files and never over them:
+
+- `projects.json` (the saved folder paths) and `project-access.json` (the
+  computer switch and extra folders, by project id) stay readable. The first
+  start after the update builds the record from them: every folder project
+  becomes a project with one granted folder (its own, as the default), keeps
+  its saved id, its shown name, its computer switch and the extra folders the
+  person had already listed. The migration grants nothing beyond that and does
+  not rewrite either file.
+- While the record exists, Desktop still writes `projects.json` with the
+  folder projects, so an older Namzu opens the same list. A project with no
+  folder is not in it: an older Namzu has no place for it.
+- Rollback: delete `project-records.json`, or move it to
+  `project-records.json.rolled-back` (`rollbackProjectRecords`). The next start
+  builds the record again from the two older files, and nothing else is lost
+  except projects that have no folder (they live only in the record; the moved
+  copy keeps them, and their files stay on disk).
+- A record that cannot be read is moved to `project-records.json.bad` and the
+  list is built again from the older files, as the other stored files are.
+- A project removed in Desktop leaves the record; its files folder stays.
+
+In this first step the record decides which projects exist and whether a
+project has a folder; extra folders and the computer switch are still read from
+`project-folders.json` and `project-access.json`, and move into the record with
+the folder-access step that follows.
 
 ## One turn at a time
 

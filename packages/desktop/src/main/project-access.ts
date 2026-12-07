@@ -24,6 +24,8 @@ export interface ProjectAccessDeps {
 	env?: BroadFolderEnv
 	isFolder?: (path: string) => boolean
 	onError?: (error: unknown, operation: 'read' | 'write') => void
+	/** True for a project that has no folder of its own. */
+	folderless?: (projectId: string) => boolean
 	/**
 	 * Where the extra folders live when another list already owns them (the Edit project dialog's).
 	 * With it, this class keeps only the computer choice and every folder read or write goes there,
@@ -87,6 +89,7 @@ export class ProjectAccess {
 				...(existsSync(path) ? {} : { missing: true as const }),
 			})),
 			...(this.stale.has(id) ? { restartNeeded: true as const } : {}),
+			...(this.deps.folderless?.(id) ? { folderless: true as const } : {}),
 		}
 	}
 

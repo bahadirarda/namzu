@@ -26,7 +26,7 @@ test("Project settings: General saves, Memory writes the instructions and asks N
 		const dialog = page.getByRole("dialog", { name: "Project settings" });
 		await expect(dialog).toBeVisible();
 		const nav = dialog.getByRole("navigation", { name: "Project settings sections" });
-		await expect(nav.getByRole("button")).toHaveText(["General", "Memory", "Environment", "Usage", "Advanced"]);
+		await expect(nav.getByRole("button")).toHaveText(["General", "Memory", "Environment", "Schedules", "Usage", "Advanced"]);
 
 		// General: the note, its counter, the icon and the main model.
 		const brief = dialog.getByRole("textbox", { name: "What do you want to work on?" });
