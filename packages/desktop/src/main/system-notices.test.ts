@@ -466,3 +466,54 @@ describe('a finished turn notification', () => {
 		expect(t.shown.map((item) => item.payload.body)).toEqual([NOTICE_SENTENCES.failed])
 	})
 })
+
+describe('scheduled run notices', () => {
+	const run = (
+		key: string,
+		extra: { sessionId?: string; kind?: 'finished' | 'failed' | 'needs-you' } = {},
+	) => ({
+		key,
+		kind: extra.kind ?? 'finished',
+		title: 'Morning digest',
+		body: 'Finished.',
+		...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
+	})
+
+	it('shows one notification at once and opens the run on click', () => {
+		const t = setup()
+		t.notices.scheduledRun(run('run:1', { sessionId: 's1' }))
+		expect(t.shown.map((item) => item.payload)).toEqual([
+			{ title: 'Morning digest', body: 'Finished.', silent: true },
+		])
+		t.shown[0]?.click()
+		expect(t.opened).toEqual(['s1'])
+	})
+
+	it('shows a run once, and stays quiet while a window has focus', () => {
+		const t = setup()
+		t.notices.scheduledRun(run('run:1'))
+		t.notices.scheduledRun(run('run:1'))
+		expect(t.shown).toHaveLength(1)
+		t.focus(true)
+		t.notices.scheduledRun(run('run:2'))
+		expect(t.shown).toHaveLength(1)
+	})
+
+	it('follows the level of its kind in Settings', () => {
+		const t = setup({ finished: 'off', failed: 'off', permission: 'badge' })
+		t.notices.scheduledRun(run('a', { kind: 'finished' }))
+		t.notices.scheduledRun(run('b', { kind: 'failed' }))
+		t.notices.scheduledRun(run('c', { kind: 'needs-you' }))
+		expect(t.shown).toHaveLength(0)
+		t.settings.failed = 'banner'
+		t.notices.scheduledRun(run('d', { kind: 'failed' }))
+		expect(t.shown).toHaveLength(1)
+	})
+
+	it('a run with no conversation opens with an empty id, which only brings a window forward', () => {
+		const t = setup()
+		t.notices.scheduledRun(run('x'))
+		t.shown[0]?.click()
+		expect(t.opened).toEqual([''])
+	})
+})

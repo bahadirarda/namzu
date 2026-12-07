@@ -38,7 +38,7 @@ export interface NoticeHost {
 	settings(): NoticeSettings
 	/** The name of the project a conversation belongs to. */
 	projectName(conversationId: string): string | undefined
-	/** Focus a window and show that conversation. */
+	/** Focus a window and show that conversation; an empty id only brings a window forward. */
 	open(conversationId: string): void
 }
 
@@ -149,6 +149,36 @@ export class SystemNotices {
 			else this.previews.set(id, preview)
 			this.raise('finished', id)
 		} else this.raise('failed', id)
+	}
+
+	/**
+	 * A scheduled task's run ended or stopped for the person. Shown at once (no folding: each run is
+	 * its own news), once per `key`, only while no window has focus, and only at the level the
+	 * person chose for that kind of news. Clicking it shows the run's conversation when it has one.
+	 */
+	scheduledRun(notice: {
+		key: string
+		kind: NoticeKind
+		title: string
+		body: string
+		sessionId?: string
+	}): void {
+		const settings = this.host.settings()
+		const level =
+			notice.kind === 'needs-you'
+				? settings.permission
+				: notice.kind === 'failed'
+					? settings.failed
+					: settings.finished
+		if (level !== 'banner' || !this.host.supported() || this.host.windowFocused()) return
+		const key = `scheduled:${notice.key}`
+		if (this.shown.has(key)) return
+		this.shown.add(key)
+		const shown = this.host.show(
+			{ title: notice.title, body: notice.body, silent: !settings.sound },
+			() => this.host.open(notice.sessionId ?? ''),
+		)
+		if (shown) this.open.push(shown)
 	}
 
 	/** A conversation is gone: it keeps nothing here. */
