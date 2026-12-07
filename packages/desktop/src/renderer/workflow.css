@@ -119,7 +119,7 @@
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.wf-dot[data-kind="running"] {
+	:root:not([data-motion="full"]) .wf-dot[data-kind="running"] {
 		animation: none;
 	}
 }
