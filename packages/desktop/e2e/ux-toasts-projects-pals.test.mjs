@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "research/hygiene-20261010/toasts-projects-pals");
@@ -183,8 +183,8 @@ flow(
 flow("picking a folder that is already a project opens it, says so and asks nothing", {}, async (w) => {
 	await openProject(w);
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(1, { timeout: T });
-	await w.page.getByRole("button", { name: "Add new project", exact: true }).first().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+	// A folder that is already a project opens it and asks nothing (docs/cli/desktop.md, "Folder trust dialog").
+	await addExistingFolder(w, w.project, { trust: false });
 	await expect(w.page.getByText(/is already in your projects/)).toBeVisible({ timeout: T });
 	assert.equal(await w.page.getByRole("dialog", { name: /Trust|Work in/ }).count(), 0, "no second prompt");
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(1);
@@ -196,9 +196,7 @@ flow("a project whose folder is gone shares the grid and type size of the other 
 	await chat(w, "one");
 	const extra = join(w.root, "second-project");
 	mkdirSync(extra, { recursive: true });
-	await pickNext(w, extra);
-	await w.page.getByRole("button", { name: "Add new project", exact: true }).first().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+	await addExistingFolder(w, extra);
 	await expect(w.page.locator("[data-project-group]")).toHaveCount(2, { timeout: T });
 	// The row appears when the project connects; the list a restart reads (projects.json) is written once the pick
 	// returns, a moment later. Closing before that would restart with one project.

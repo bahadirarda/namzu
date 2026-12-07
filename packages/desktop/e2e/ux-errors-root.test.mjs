@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, renameSync, truncateSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { screenPng } from "./computer-stub.mjs";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
 import { ALLOWED } from "./log-allowlist.mjs";
 
 const T = 60000;
@@ -27,7 +27,7 @@ const GONE_FOLDER = [
 // plain words and the page shows the same words, which is the flow's subject.
 const REFUSED_ATTACHMENTS = [
 	...ALLOWED,
-	{ source: "main", pattern: /Error occurred in handler for 'namzu:pickAttachments': Error: .big_notes\.txt. is 30 MB\. Files can be up to 20 MB\. Choose a smaller file\./ },
+	{ source: "main", pattern: /Error occurred in handler for 'namzu:pickAttachments': .*big_notes\.txt.+ is over the 30 MB limit\. Choose a smaller file\./ },
 ];
 
 function flow(name, options, body, allow) {
@@ -94,9 +94,8 @@ flow("a folder that is gone is one plain sentence and opens no blank tab", {}, a
 	await expect(w.page.getByRole("button", { name: "Add new project", exact: true }).first()).toBeVisible({
 		timeout: T,
 	});
-	await pickNext(w, join(w.root, "no-such-folder"));
-	await w.page.getByRole("button", { name: "Add new project", exact: true }).last().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+	// Every chosen folder asks first, even one that is gone by the time it is opened.
+	await addExistingFolder(w, join(w.root, "no-such-folder"));
 	const banner = w.page.getByRole("alert").filter({ hasText: "That folder no longer exists." });
 	await expect(banner).toBeVisible({ timeout: T });
 	await expect(banner).toContainText("Choose another folder.");
@@ -108,7 +107,8 @@ flow("a folder that is gone is one plain sentence and opens no blank tab", {}, a
 flow("a file that cannot be attached names the file and the limit in plain words, while a binary file is simply attached", {}, async (w) => {
 	await openProject(w);
 	const big = join(w.root, "big_notes.txt");
-	writeFileSync(big, Buffer.alloc(6 * 1024 * 1024, 65));
+	// One file of any kind is limited to 30 MB (docs/cli/desktop.md, the attachment limits).
+	writeFileSync(big, Buffer.alloc(31 * 1024 * 1024, 65));
 	const attach = async () => {
 		await w.page.getByRole("button", { name: "Add", exact: true }).click();
 		await w.page.getByRole("menuitem", { name: /Add files or photos/ }).click();
@@ -117,7 +117,7 @@ flow("a file that cannot be attached names the file and the limit in plain words
 	await attach();
 	const tooBig = w.page.getByRole("alert").filter({ hasText: "big_notes.txt" });
 	await expect(tooBig).toBeVisible({ timeout: T });
-	await expect(tooBig).toContainText("is 30 MB. Files can be up to 20 MB. Choose a smaller file.");
+	await expect(tooBig).toContainText("is over the 30 MB limit. Choose a smaller file.");
 	assert.doesNotMatch(await bodyText(w), RAW);
 	await shots(w, "attach-too-big");
 }, REFUSED_ATTACHMENTS);
@@ -130,12 +130,13 @@ flow("the native picker shrinks a 9 MB screenshot before attaching it", {}, asyn
 	await pickNext(w, screenshot);
 	await w.page.getByRole("button", { name: "Add", exact: true }).click();
 	await w.page.getByRole("menuitem", { name: /Add files or photos/ }).click();
-	const preview = w.page.getByAltText("ekran-📷-画面.jpg");
-	await expect(preview).toHaveJSProperty("naturalWidth", 2500);
-	await expect(preview).toHaveJSProperty("naturalHeight", 1000);
+	// A PNG over 2000 px a side is re-encoded as WebP, the long side 2000 (docs/cli/desktop.md, the attachment limits).
+	const preview = w.page.getByAltText("ekran-📷-画面.webp");
+	await expect(preview).toHaveJSProperty("naturalWidth", 2000);
+	await expect(preview).toHaveJSProperty("naturalHeight", 800);
 	const source = await preview.getAttribute("src");
-	assert.match(source, /^data:image\/jpeg;base64,/);
-	assert.ok(Buffer.from(source.split(",")[1], "base64").byteLength < 8 * 1024 * 1024);
+	assert.match(source, /^data:image\/webp;base64,/);
+	assert.ok(Buffer.from(source.split(",")[1], "base64").byteLength <= 512_000);
 });
 
 flow(

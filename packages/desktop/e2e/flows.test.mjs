@@ -490,9 +490,13 @@ flow(
 		rmSync(journals[0]);
 		await relaunch(w);
 		await expect(sidebarRow(w, "beta chat")).toBeVisible({ timeout: T });
-		// The sidebar still lists it from the saved catalogue, so the row must be removable.
+		// The sidebar still lists it from the saved catalogue, so the row must be removable. With no journal there is
+		// nothing to put back, so the row is dropped and no "Conversation archived." notice with an Undo is shown.
 		await expect(sidebarRow(w, "alpha chat")).toBeVisible({ timeout: T });
-		await archive(w, "alpha chat");
+		await rowActions(w, "alpha chat").click({ button: "right" });
+		await w.page.getByRole("menuitem", { name: /^Archive/ }).click();
+		await expect(sidebarRow(w, "alpha chat")).toHaveCount(0, { timeout: T });
+		await expect(w.page.getByText("Conversation archived.")).toHaveCount(0);
 		await relaunch(w);
 		await expect(sidebarRow(w, "beta chat")).toBeVisible({ timeout: T });
 		await expect(sidebarRow(w, "alpha chat")).toHaveCount(0);

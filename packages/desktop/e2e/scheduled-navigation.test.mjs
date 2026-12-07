@@ -13,7 +13,7 @@ test("title-bar history goes back to a new conversation and forward to Scheduled
 		const draft = page.getByRole("heading", { name: "New conversation", exact: true });
 		const scheduled = page.getByRole("heading", { name: "Scheduled tasks" });
 
-		await expect(sidebar.getByRole("button", { name: "Add new project", exact: true }).last()).toBeVisible();
+		await expect(sidebar.getByRole("button", { name: "New project", exact: true })).toBeVisible();
 		await sidebar.getByRole("button", { name: "New conversation", exact: true }).click();
 		await expect(draft).toBeVisible();
 		await sidebar.getByRole("button", { name: "Scheduled", exact: true }).click();

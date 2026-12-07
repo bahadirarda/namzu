@@ -80,12 +80,13 @@ test("Pals have no group up to three, a foldable one at four, and Recents never 
 		await noPalsGroup(w, 0);
 		await shoot(w, "0-pals");
 
-		// The + belongs to the Projects heading but is its own button.
+		// The + belongs to the Projects heading but is its own button: it opens the new-project screen, and the folder
+		// button beside it chooses an existing folder (docs/cli/desktop.md, "New project").
+		await expect(section(w, "Projects").getByRole("button", { name: "Use an existing folder", exact: true })).toBeVisible();
 		await section(w, "Projects").locator(".sidebar-add-project").click();
-		await expect(page.getByRole("menuitem", { name: "Use an existing folder" })).toBeVisible();
-		await open(w, "Projects");
+		await expect(page.locator("#new-project-heading")).toBeVisible();
 		await page.keyboard.press("Escape");
-		await expect(page.getByRole("menuitem", { name: "Use an existing folder" })).toBeHidden();
+		await expect(page.locator("#new-project-heading")).toBeHidden();
 		await open(w, "Projects");
 		// Enter and Space both fold Projects.
 		await toggle(w, "Projects").focus();

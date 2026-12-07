@@ -396,9 +396,10 @@ flow(
 		}
 		for (const row of m.planRows) {
 			assert.equal(row.kind, "pending");
-			assert.equal(row.color, m.text, "a task that has not started is full text");
+			// A task that has not started is as quiet as a finished one; only the one in progress is full text.
+			assert.equal(row.color, m.muted, "a task that has not started is muted text");
 		}
-		near(m.planBox.h, 2 + 32 + 24 + 56, "a box of two rows: edge, padding, the 24 high title and 2 x 28");
+		near(m.planBox.h, 2 + 32 + 56, "a box of two rows: edge, padding and 2 x 28 (the card has no title line)");
 		// A task that has not started shows a dashed ring (the done disc and the spinning arc are in plan-row-view.test.ts).
 		const kinds = await w.page.evaluate(() => [...document.querySelectorAll(".plan-box-steps > li")].map((e) => (e.querySelector(".plan-box-ring") ? "ring" : "other")));
 		assert.deepEqual(kinds, ["ring", "ring"]);
@@ -439,8 +440,8 @@ flow(
 		],
 	},
 	async (w) => {
-		await w.page.getByRole("button", { name: "Add new project", exact: true }).last().click();
-		await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+		// The folder asks "Trust this folder?" before the project opens; openProject answers it.
+		await openProject(w);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await size(w, 1280, 820);
 		await send(w, "Make a change please");

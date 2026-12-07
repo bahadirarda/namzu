@@ -288,10 +288,10 @@ flow(
 	async (w) => {
 		await openProject(w);
 		const open = async () => {
-			await w.page.getByRole("button", { name: "Settings", exact: true }).click();
-			await w.page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Plugins", exact: true }).click();
-			// A connector's row opens the tool servers.
-			await w.page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Open tickets", exact: true }).click();
+			// The Plugins page lists the connectors; a connector's row opens the tool servers in Settings, Plugins
+			// (docs/cli/desktop-customize.md, "Settings, Plugins").
+			await w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true }).click();
+			await w.page.getByRole("button", { name: /^tickets\b/ }).first().click();
 		};
 		await open();
 		const list = w.page.getByRole("list", { name: "Tool server list" });

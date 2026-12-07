@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ALLOWED } from "./log-allowlist.mjs";
-import { createWorld, dispose, enableTerminalDebug, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
+import { addExistingFolder, createWorld, dispose, enableTerminalDebug, expect, launch, openProject, picture, repoRoot } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "research/ux-20261010/layout-geometry");
@@ -91,11 +91,8 @@ flow(
 		await w.page.getByRole("button", { name: "Send message" }).click();
 		await expect(w.page.getByText("Scripted hello back.")).toBeVisible({ timeout: T });
 		// A folder that does not exist: the notice appears above this conversation.
-		await w.app.evaluate((_e, folder) => {
-			globalThis.__e2eDialog.open = [folder];
-		}, join(w.root, "no-such-folder"));
-		await w.page.getByRole("button", { name: "Add new project", exact: true }).last().click();
-		await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+		// Inside the trusted project, so no trust dialog stands in front of the notice (docs/cli/desktop.md, "Folder trust dialog").
+		await addExistingFolder(w, join(w.project, "no-such-folder"), { trust: false });
 		const banner = w.page.locator(".connection-error > *").first();
 		await expect(banner).toBeVisible({ timeout: T });
 		await expect(banner).toContainText("That folder no longer exists");
@@ -353,11 +350,8 @@ flow("a notice on the computer page takes its own row and covers nothing", {}, a
 	await customize.getByRole("textbox", { name: "Pal name" }).press("Enter");
 	await expect(w.page.getByRole("tab", { name: "Isik" })).toBeVisible({ timeout: T });
 	// A folder that does not exist raises the notice; then the computer page opens under it.
-	await w.app.evaluate((_e, folder) => {
-		globalThis.__e2eDialog.open = [folder];
-	}, join(w.root, "no-such-folder"));
-	await w.page.getByRole("button", { name: "Add new project", exact: true }).last().click();
-	await w.page.getByRole("menuitem", { name: "Use an existing folder" }).click();
+	// Inside the trusted project, so no trust dialog stands in front of the notice (docs/cli/desktop.md, "Folder trust dialog").
+	await addExistingFolder(w, join(w.project, "no-such-folder"), { trust: false });
 	await expect(w.page.locator(".connection-error > *").first()).toContainText("That folder no longer exists", { timeout: T });
 	await w.page.getByRole("button", { name: /Open Isik’s computer/ }).click();
 	await expect(w.page.locator(".workspace[data-page=computer]")).toBeVisible({ timeout: T });

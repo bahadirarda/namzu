@@ -74,7 +74,9 @@ test("a task created in Scheduled runs with only the tray open", { timeout: 1800
 		await openProject(world);
 		const scheduled = (page) => page.locator("#namzu-sidebar").getByRole("button", { name: "Scheduled", exact: true });
 		await scheduled(page).click();
-		await expect(page.getByText(/Tasks run while Namzu is open, including in the tray/)).toBeVisible();
+		// With no task switched on the page says nothing about when tasks run (docs/cli/desktop.md, "The Scheduled tasks page").
+		await expect(page.getByRole("button", { name: "New task", exact: true })).toBeVisible();
+		await expect(page.getByText(/Tasks run while Namzu is open, including in the tray/)).toHaveCount(0);
 		await page.getByRole("button", { name: "New task", exact: true }).click();
 		await page.getByRole("menuitem", { name: "Create with Namzu" }).click();
 		await send(world, "Set up a one-shot project report.");
@@ -85,6 +87,9 @@ test("a task created in Scheduled runs with only the tray open", { timeout: 1800
 		await expect(page.getByRole("region", { name: "Scheduled task is-raporlari" })).toBeVisible();
 		await expect(page.getByText("Report scheduled.", { exact: true })).toBeVisible();
 		assert.equal((await page.evaluate(() => window.namzu.osState())).tray.shown, true);
+		// With a task switched on, the Scheduled page says when tasks run.
+		await scheduled(page).click();
+		await expect(page.getByText(/Tasks run while Namzu is open, including in the tray/)).toBeVisible({ timeout: 60000 });
 
 		const root = join(world.home, "schedule");
 		const [jobFile] = readdirSync(join(root, "jobs")).filter((name) => name.endsWith(".json"));

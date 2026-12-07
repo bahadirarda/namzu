@@ -115,6 +115,11 @@ flow("a folder the person adds is used as it is and keeps its name on disk", {},
 	await expect(screen(w).locator(".new-project-chip")).toContainText("my-notes", { timeout: T });
 	await shot(w, "new-project-folder");
 	await create(w).click();
+	// A folder the person chose asks "Trust this folder?" before the project exists, and keeps the name and the
+	// instructions while it waits (docs/cli/desktop.md, "Folder trust dialog").
+	const consent = w.page.getByRole("dialog", { name: "Trust this folder?" });
+	await expect(consent).toBeVisible({ timeout: T });
+	await consent.getByRole("button", { name: "Trust this folder" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Notes", { timeout: T });
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false, "no folder was made in Documents");
 	// The rename dialog says the folder keeps its name; the project is renamed, the folder is not.

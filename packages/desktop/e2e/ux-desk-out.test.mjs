@@ -353,7 +353,8 @@ flow(
 		await expect(w.page.getByRole("region", { name: "Result of this reply" })).toHaveCount(0);
 		await shot(w, "edit-turn");
 		await only(async () => {
-			await w.page.getByRole("button", { name: "Changes", exact: true }).click();
+			// The top bar's button names the file count and totals ("Changes, 2 changed files, ..."), so it is found by its place.
+			await w.page.locator('[data-pane-button="changes"]').click();
 			await expect(w.page.getByRole("region", { name: "Changes", exact: true })).toBeVisible({ timeout: T });
 			// Both files are outputs: the Session pane lists them.
 			await w.page.getByRole("button", { name: "Session", exact: true }).click();

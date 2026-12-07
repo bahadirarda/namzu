@@ -72,7 +72,8 @@ test("a picture you sent still shows after the app restarts, and after more pict
 		}, [join(world.project, "sky.png"), join(world.project, "grid.png")]);
 		await page.getByRole("button", { name: "Add", exact: true }).click();
 		await page.getByRole("menuitem", { name: /Add files or photos/ }).click();
-		await expect(page.getByText("sky.png").first()).toBeVisible({ timeout: T });
+		// A picture is drawn as its picture alone; its name is kept for screen readers (docs/cli/desktop.md, the image grid).
+		await expect(page.getByText("sky.png").first()).toBeAttached({ timeout: T });
 		await send(world, "Look at these");
 		await expect(page.getByText("I can see both.", { exact: true })).toBeVisible({ timeout: T });
 		await expect.poll(async () => (await shown(page)).filter((i) => i.width > 0).length, { timeout: T }).toBe(2);
@@ -97,7 +98,7 @@ test("a picture you sent still shows after the app restarts, and after more pict
 			}, file);
 			await again.getByRole("button", { name: "Add", exact: true }).click();
 			await again.getByRole("menuitem", { name: /Add files or photos/ }).click();
-			await expect(again.getByText(`photo-${index}.png`).first()).toBeVisible({ timeout: T });
+			await expect(again.getByText(`photo-${index}.png`).first()).toBeAttached({ timeout: T });
 			await send(world, `Photo ${index}`);
 			await expect(again.getByText("Got it.", { exact: true })).toHaveCount(index + 1, { timeout: T });
 		}

@@ -110,7 +110,7 @@ test("a file handed over from a scratch folder shows as a chip with its actions"
 		await w.page.getByRole("menuitem", { name: "Show in folder" }).click();
 		await cards.nth(0).hover();
 		await cards.nth(0).getByRole("button", { name: "More actions for quarterly-report.md" }).click();
-		await w.page.getByRole("menuitem", { name: "Open", exact: true }).click();
+		await w.page.getByRole("menuitem", { name: "Open in default app", exact: true }).click();
 		await expect.poll(() => w.app.evaluate(() => globalThis.__opened.length), { timeout: T }).toBe(2);
 		const opened = await w.app.evaluate(() => globalThis.__opened);
 		assert.deepEqual(opened.map((entry) => entry[0]).sort(), ["folder", "open"]);
