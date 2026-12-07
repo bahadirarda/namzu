@@ -1176,6 +1176,8 @@ export type DesktopEvent = (
 	| { kind: 'project-settings'; projectId: string; settings: ProjectSettings }
 	/** The native menu or a shortcut asked for Settings; only the focused window gets it. */
 	| { kind: 'open-settings'; section?: SettingsSection }
+	/** The Help menu asked for the keyboard shortcuts sheet; only the focused window gets it. */
+	| { kind: 'open-shortcuts' }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
 	| { kind: 'tab-command'; command: TabCommand }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */

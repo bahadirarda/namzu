@@ -366,6 +366,7 @@ import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
 import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-model.js'
 import { SettingsDialog } from './settings-page.js'
+import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
 import {
@@ -1064,6 +1065,7 @@ export function App({
 			document.activeElement instanceof HTMLElement ? document.activeElement : null
 		setCommandOpen(true)
 	}, [])
+	const [shortcutsOpen, setShortcutsOpen] = useState(false)
 	const refreshCommands = useCallback(() => {
 		if (!api) return
 		const generation = ++commandRead.current
@@ -3177,6 +3179,10 @@ export function App({
 			}
 			if (event.kind === 'scheduled-run-notice') {
 				showRunNotice(event)
+				return
+			}
+			if (event.kind === 'open-shortcuts') {
+				if (context.current.focused && !context.current.frozen) setShortcutsOpen(true)
 				return
 			}
 			if (event.kind === 'open-settings') {
@@ -7606,12 +7612,18 @@ export function App({
 				commandPressed(id, event, macPlatform, commandShortcuts)
 			if (pressed('command-palette')) {
 				event.preventDefault()
+				setShortcutsOpen(false)
 				if (commandOpen) setCommandOpen(false)
 				else openCommands()
 				return
 			}
+			if (pressed('shortcuts-sheet') && !commandOpen && !creatingPal && !editingPal) {
+				event.preventDefault()
+				setShortcutsOpen((open) => !open)
+				return
+			}
 			// Modal dismissal must never become a cancellation of the underlying turn.
-			if (commandOpen || creatingPal || editingPal) return
+			if (commandOpen || creatingPal || editingPal || shortcutsOpen) return
 			const paneFocus = paneFocusChord(event, macPlatform)
 			if (
 				paneFocus &&
@@ -7703,6 +7715,7 @@ export function App({
 		openProject,
 		editQueued,
 		commandOpen,
+		shortcutsOpen,
 		creatingPal,
 		editingPal,
 		openCommands,
@@ -8033,6 +8046,14 @@ export function App({
 				settingsRoute('general'),
 			],
 			onAction: () => openSettings(),
+		},
+		{
+			id: 'shortcuts-sheet',
+			label: 'Keyboard shortcuts',
+			group: 'Actions',
+			shortcut: paletteKeys('shortcuts-sheet'),
+			keywords: ['keys', 'hotkeys', 'cheat sheet', 'keybindings'],
+			onAction: () => setShortcutsOpen(true),
 		},
 		{
 			id: 'create-project',
@@ -9290,6 +9311,13 @@ export function App({
 							onRetry={refreshCommands}
 							onQueryChange={conversationSearch.onQueryChange}
 							textMatches={conversationSearch.matches}
+						/>
+						<ShortcutsSheet
+							open={shortcutsOpen}
+							onOpenChange={setShortcutsOpen}
+							overrides={commandShortcuts}
+							platform={sheetPlatform(navigator.platform)}
+							fallbackFocusRef={input}
 						/>
 						<WindowTitlebar
 							appearance={appearance}

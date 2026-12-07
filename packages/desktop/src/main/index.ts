@@ -4960,6 +4960,15 @@ void app
 							{
 								...commandMenuKeys(
 									process.platform,
+									'shortcuts-sheet',
+									'Keyboard shortcuts',
+									shortcuts,
+								),
+								click: () => sendToFocusedWindow({ kind: 'open-shortcuts' }),
+							},
+							{
+								...commandMenuKeys(
+									process.platform,
 									'open-support-logs',
 									'Open support logs',
 									shortcuts,

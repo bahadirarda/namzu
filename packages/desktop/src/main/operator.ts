@@ -3200,6 +3200,7 @@ export class Operator {
 			event.kind !== 'project-files-changed' &&
 			event.kind !== 'settings' &&
 			event.kind !== 'open-settings' &&
+			event.kind !== 'open-shortcuts' &&
 			event.kind !== 'tab-command' &&
 			event.kind !== 'show-conversation' &&
 			event.kind !== 'scheduled-run-notice' &&

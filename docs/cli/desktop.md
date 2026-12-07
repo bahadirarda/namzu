@@ -3065,6 +3065,23 @@ restores its defaults, and **Reset all shortcuts** restores all in-app
 bindings. Changes apply immediately and are kept across restarts. The
 command palette and menu and tooltip hints use the active bindings.
 
+#### Keyboard shortcuts sheet
+
+`Ctrl+/` (`Cmd+/` on macOS), **Help → Keyboard shortcuts** and the command
+palette's **Keyboard shortcuts** open one dialog (`shortcuts-sheet.tsx`) that
+lists every shortcut in five groups: General, Conversation, Composer,
+Navigation and Panels. A search box matches a name, a group or the keys. The
+rows are built by `shortcutSheet` in `shared/shortcut-sheet.ts` from the same
+`COMMANDS` table and `commandBindings` that bind the keys, with the saved
+overrides applied, plus the pane-focus chords (`PANE_FOCUS_ACTIONS`). Its
+group table is a `Record` over every command id, so a new command without a
+group does not compile. An unbound command reads *Not set*. Keys are written
+per system: `⌃ ⌥ ⇧ ⌘` on macOS, `Ctrl`, `Alt`, `Shift` and `Windows` or `Super`
+elsewhere, with a spoken form for screen readers. A layout that types the slash
+with Shift (Ctrl+Shift+7) also opens it. Escape closes it and stops nothing
+behind it; in a terminal tab the key goes to the program. Proof:
+`shortcut-sheet.test.ts`, `e2e/shortcuts-sheet.test.mjs`.
+
 | Command | Default |
 |---|---|
 | Command palette | Ctrl+K |
