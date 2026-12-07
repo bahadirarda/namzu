@@ -667,12 +667,30 @@ export class WorkspaceWindowRegistry<
 	},
 > {
 	private readonly windows = new Map<string, T>()
+	private readonly freed = new Map<string, (() => void)[]>()
 	register(id: string, window: T): void {
 		if (this.windows.has(id)) throw new Error('This window is already registered.')
 		this.windows.set(id, window)
 	}
 	remove(id: string): void {
 		this.windows.delete(id)
+		const waiting = this.freed.get(id)
+		if (!waiting) return
+		this.freed.delete(id)
+		for (const run of waiting) run()
+	}
+	/**
+	 * Runs `run` once nothing is registered under `id`: at once when nothing is, otherwise when the
+	 * window holding it has finished closing. A window that is gone but has not yet announced it
+	 * (the page is closed, the native window's closed event has not been delivered) still holds its
+	 * id, and a window made for the same id in that moment would be refused as already registered.
+	 */
+	whenFree(id: string, run: () => void): void {
+		if (!this.windows.has(id)) {
+			run()
+			return
+		}
+		this.freed.set(id, [...(this.freed.get(id) ?? []), run])
 	}
 	entries(): [string, T][] {
 		return [...this.windows.entries()]

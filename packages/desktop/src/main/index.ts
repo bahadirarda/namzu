@@ -1752,6 +1752,12 @@ function showMainWindow(): BrowserWindow | undefined {
 		focusOrder: windowFocusOrder,
 		create: () => {
 			const saved = workspace.persisted().windows[0]
+			// A window that was just closed still holds its id until its closed event arrives, and the
+			// same id cannot be registered twice: wait for it, then look again (a window may exist by then).
+			if (saved && windows.entries().some(([id]) => id === saved.id)) {
+				windows.whenFree(saved.id, () => void showMainWindow())
+				return
+			}
 			void createWindow(saved?.id, saved?.bounds).catch((error) =>
 				diagnostics.record('startup_failed', { error }),
 			)
