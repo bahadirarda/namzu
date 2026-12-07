@@ -280,6 +280,9 @@ import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js
 import {
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
+	WORK_ENDED_NOTIFICATION,
+	WORK_WAKE_PREFIX,
+	readWorkEnded,
 	readWorkflowEnded,
 } from '../shared/workflow-protocol.js'
 import {
@@ -9292,6 +9295,24 @@ export class Operator {
 				: {}),
 		})
 	}
+	/** The conversations whose background commands ended while a reply ran: each gets its report turn once idle. */
+	private readonly workEndedWhileBusy = new Set<string>()
+	/** Starts the turn that says which background commands finished: no message of the person's. */
+	private startWorkWake(session: Conversation): void {
+		const mode = session.draftSettings?.options?.permissionMode
+		const options = session.lastSendOptions
+		this.startRun(session, {
+			id: randomUUID(),
+			createdAt: Date.now(),
+			prompt: WORK_WAKE_PREFIX,
+			files: [],
+			draftRevision: session.draftRevision ?? 0,
+			wake: true,
+			...(options || mode !== undefined
+				? { options: { ...options, ...(mode !== undefined ? { permissionMode: mode } : {}) } }
+				: {}),
+		})
+	}
 	private startRun(session: Conversation, item: PendingMessage): void {
 		session.executionRevision = (session.executionRevision ?? 0) + 1
 		session.turn.clearReceipts()
@@ -9595,6 +9616,8 @@ export class Operator {
 							held.delete(runId)
 							if (held.size === 0) this.workflowEndedWhileBusy.delete(session.view.id)
 							this.startWorkflowWake(session, runId)
+						} else if (this.workEndedWhileBusy.delete(session.view.id)) {
+							this.startWorkWake(session)
 						}
 					}
 				}
@@ -10236,6 +10259,24 @@ export class Operator {
 					held.add(notice.runId)
 					this.workflowEndedWhileBusy.set(session.view.id, held)
 				}
+			}
+		} else if (frame.method === WORK_ENDED_NOTIFICATION) {
+			// Background commands ended with no turn reading. An idle conversation gets the turn that
+			// says which finished, with no message of the person's; a busy one is told again when its
+			// turn ends, and the end of that turn starts it.
+			const notice = readWorkEnded(frame.params)
+			const session = notice ? this.runtimeSession(project, notice.sessionId) : undefined
+			if (
+				notice &&
+				session &&
+				project.client.supportsWorkflows() &&
+				!session.view.palId &&
+				(!session.view.harness || session.view.harness === 'namzu') &&
+				!this.closing
+			) {
+				if (!session.running && !session.admitting && session.queue.length === 0)
+					this.startWorkWake(session)
+				else this.workEndedWhileBusy.add(session.view.id)
 			}
 		} else if (frame.method === TITLE_NOTIFICATION) {
 			// The name the model gave a conversation. It replaces the words of the first message only

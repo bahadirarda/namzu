@@ -20,3 +20,18 @@ export const WORKFLOW_ENDED_NOTIFICATION = 'namzu/workflows/ended'
  * told; it grants nothing the end notice does not.
  */
 export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'
+
+/**
+ * Told to the app when a background command ends (or a monitor says something) while no turn is
+ * reading, `{ sessionId }`. The app starts a turn for an idle conversation so the model can say
+ * which finished; a busy conversation is told with its next turn and the engine says this again
+ * when the turn ends. Sent only to an app that offers the workflows capability.
+ */
+export const WORK_ENDED_NOTIFICATION = 'namzu/work/ended'
+
+/**
+ * The text of the prompt the app sends to start that turn. The engine writes the turn's message
+ * itself, from the jobs' own end notices; the app shows no message of the person's for it. It is
+ * read only while such a notice waits, and grants nothing the notice does not.
+ */
+export const WORK_WAKE_PREFIX = '\u0001work-ended'
