@@ -223,6 +223,7 @@ export async function collectContextView(sources: ContextSources): Promise<Conte
 	return buildContextView({
 		breakdown,
 		windowSource: source,
+		...(sources.context.windowSource ? { windowOrigin: sources.context.windowSource } : {}),
 		...(sources.context.windowRequested !== undefined
 			? { windowRequested: sources.context.windowRequested }
 			: {}),

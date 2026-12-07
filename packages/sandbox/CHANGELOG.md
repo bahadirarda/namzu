@@ -1,5 +1,12 @@
 # @namzu/sandbox
 
+## 57.0.0
+
+### Patch Changes
+
+- Updated dependencies [cffab25]
+  - @namzu/sdk@82.0.0
+
 ## 56.0.0
 
 ### Patch Changes

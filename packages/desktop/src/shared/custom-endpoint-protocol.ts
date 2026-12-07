@@ -4,6 +4,8 @@ export interface CustomEndpointInput {
 	wireKind: 'chat-completions' | 'messages'
 	headerNames?: string[]
 	models: string[]
+	/** Set in the settings file; the form keeps it as it was. */
+	contextWindow?: number | Record<string, number>
 }
 
 export interface CustomEndpointView extends CustomEndpointInput {

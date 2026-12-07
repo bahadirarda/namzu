@@ -348,3 +348,38 @@ describe('the guess line', () => {
 		expect(line).toContain('compaction.contextWindowTokens')
 	})
 })
+
+describe('where the window came from', () => {
+	const sized = (windowTokens: number) =>
+		analyzeContextUsage({
+			windowTokens,
+			windowSource: 'auto',
+			autoCompact: true,
+			contextTokens: 5_000,
+		})
+
+	it.each([
+		['provider', 'reported by the provider'],
+		['model-table', "Namzu's built-in list"],
+		['config', 'set in your settings'],
+	] as const)('says so for %s', (windowOrigin, words) => {
+		const built = view(sized(200_000), { windowOrigin })
+		expect(built.windowNote?.label).toBe('Context window: ')
+		expect(built.windowNote?.value).toContain('200k tokens')
+		expect(built.windowNote?.value).toContain(words)
+		expect(built.text).toContain('Context window: 200k tokens (')
+	})
+
+	it('names the custom endpoint setting for a model-table or guessed window', () => {
+		expect(view(sized(128_000), { windowOrigin: 'model-table' }).windowNote?.value).toContain(
+			'set contextWindow',
+		)
+		expect(
+			view(sized(128_000), { windowSource: 'default', windowOrigin: 'default' }).windowNote?.value,
+		).toContain('contextWindow on the custom endpoint')
+	})
+
+	it('adds nothing when the caller does not know the origin', () => {
+		expect(view(sized(200_000)).windowNote).toBeUndefined()
+	})
+})

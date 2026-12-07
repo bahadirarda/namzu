@@ -62,7 +62,9 @@ import { applyLifecycleHookResults } from '../../plugin-hooks.js'
 import {
 	COMPACTION_REFILL_MESSAGE,
 	compactionBreaker,
+	compactionCoolingDown,
 	estimateRefillTokens,
+	noteCompactionDone,
 } from './compaction-breaker.js'
 import type { IterationContext } from './context.js'
 import { armPrecompute, bookPreparedSpend, takePrepared } from './precompute.js'
@@ -132,6 +134,23 @@ function estimateToolCatalogTokens(ctx: IterationContext): number {
 		// a crash inside the trigger would.
 		return 0
 	}
+}
+
+/**
+ * What every call carries whatever the conversation holds: the leading system
+ * messages and the tool definitions. A pass cannot shed it, so it is what the
+ * trigger must leave room around on a small window.
+ */
+function estimateFixedTokens(ctx: IterationContext): number {
+	const system: Message[] = []
+	for (const message of ctx.recorder.messages) {
+		if (message.role !== 'system') break
+		system.push(message)
+	}
+	return (
+		estimateMessagesTokensForModel(system, ctx.contextModel ?? ctx.turnConfig.model) +
+		estimateToolCatalogTokens(ctx)
+	)
 }
 
 function estimateTokens(ctx: IterationContext): number {
@@ -768,6 +787,7 @@ async function applyReducer(
 		reduction.contextWindowTokens,
 		measurement.windowSource,
 	)
+	noteCompactionDone(ctx, messages)
 	compactionBreaker(ctx)?.recordCompaction(
 		ctx.recorder.currentIteration,
 		beforeTokens,
@@ -930,7 +950,7 @@ async function runCompactionCheckInner(
 		window.source !== 'config'
 			? providerTriggerFraction(providerLimit, budget)
 			: undefined
-	const config =
+	let config =
 		providerFraction !== undefined ? { ...deepened, triggerThreshold: providerFraction } : deepened
 
 	const usage = estimatedTokens / budget
@@ -941,12 +961,24 @@ async function runCompactionCheckInner(
 	// well before the summary trigger; every other strategy waits for it.
 	const salience = config.strategy === 'salience'
 	const maxOutputTokens = ctx.providerCapabilities?.maxOutputTokens
+	const fixedTokens = estimateFixedTokens(ctx)
 	const trigger = resolveTriggerThreshold(
 		config.triggerThreshold,
 		budget,
 		maxOutputTokens,
 		config.autoCompactWindowTokens,
+		fixedTokens,
 	)
+	// The planners below derive the trigger themselves, without the fixed
+	// prompt. When it raised the trigger, hand them the same number.
+	if (
+		config.triggerThreshold === undefined &&
+		config.autoCompactWindowTokens === undefined &&
+		trigger >
+			resolveTriggerThreshold(undefined, budget, maxOutputTokens, config.autoCompactWindowTokens)
+	) {
+		config = { ...config, triggerThreshold: trigger }
+	}
 	const startAt = salience ? Math.min(config.softTarget ?? DEFAULT_SOFT_TARGET, trigger) : trigger
 	if (!options?.force && !options?.preparedOnly && usage < startAt) {
 		// Short of the trigger. Near it, a summary starts in the background so it
@@ -990,6 +1022,11 @@ async function runCompactionCheckInner(
 		})
 		return
 	}
+
+	// A pass just ran and the conversation has barely grown since: a second one
+	// would shed about what the first did not, and pay for a summary to do it.
+	// The provider forcing a pass (an overflow) is never held back.
+	if (!options?.force && !options?.preparedOnly && compactionCoolingDown(ctx, budget)) return
 
 	// Three failed passes in a row: stop proactive compaction for the rest of
 	// the turn. A pass the provider forced is never gated.
@@ -1629,6 +1666,7 @@ async function runCompactionCheckInner(
 	if (putBack.rendered && putBack.rendered.carried.length > 0) {
 		await emitSkillsCarried(ctx, putBack.rendered)
 	}
+	noteCompactionDone(ctx, live)
 	compactionBreaker(ctx)?.recordCompaction(
 		ctx.recorder.currentIteration,
 		beforeTokens,
