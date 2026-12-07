@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { TeamMemberView } from '../integrations/teams/view.js'
+import type { ThreadView } from '../integrations/threads/controller.js'
 import {
 	OVERVIEW_USAGE,
 	overviewProjectOf,
@@ -8,14 +8,6 @@ import {
 	parseOverviewCommand,
 } from './overview-command.js'
 import { CLI_LOCAL_COMMANDS, type SlashContext, listedCommands } from './slashCommands.js'
-
-const member = (name: string, state: TeamMemberView['state']): TeamMemberView => ({
-	name,
-	viewId: `v-${name}`,
-	state,
-	color: 'blue',
-	since: 0,
-})
 
 describe('/overview', () => {
 	it('reads keywords, never flags', () => {
@@ -32,13 +24,41 @@ describe('/overview', () => {
 		expect(overviewProjectOf('/work/site').name).toBe('site')
 	})
 
-	it('lists the threads with their state, and says so when there are none', () => {
-		expect(overviewThreadLines([], 0)).toEqual([
+	it('lists threads, not other teammates, with what each waits for and what it used', () => {
+		expect(overviewThreadLines([])).toEqual([
 			'No threads yet. Ask for some work and it will show up here.',
 		])
-		const lines = overviewThreadLines([member('a', 'working'), member('longer', 'idle')], 0)
-		expect(lines[0]).toMatch(/^a {7}working/u)
-		expect(lines[1]).toMatch(/^longer {2}/u)
+		const view = (
+			name: string,
+			state: ThreadView['state'],
+			note?: string,
+			tokens = 0,
+		): ThreadView => ({
+			name,
+			title: name,
+			projectId: 'p',
+			state,
+			...(note ? { note } : {}),
+			startedAt: 0,
+			paths: [],
+			after: [],
+			worktree: false,
+			usage: { tokens, costUsd: tokens > 0 ? 0.5 : 0, turns: 1 },
+			followsHelper: true,
+		})
+		const lines = overviewThreadLines([
+			view('a', 'working', undefined, 12_000),
+			view('longer', 'queued', 'Waiting for a to finish'),
+		])
+		expect(lines[0]).toBe('a       working  (12k tokens, $0.50)')
+		expect(lines[1]).toBe('longer  Waiting for a to finish')
+	})
+
+	it('reads pause, resume and restart as keywords too', () => {
+		expect(parseOverviewCommand('pause a')).toEqual({ kind: 'pause', name: 'a' })
+		expect(parseOverviewCommand('resume a')).toEqual({ kind: 'resume', name: 'a' })
+		expect(parseOverviewCommand('restart a')).toEqual({ kind: 'restart', name: 'a' })
+		expect(parseOverviewCommand('restart')).toEqual({ kind: 'usage', text: OVERVIEW_USAGE })
 	})
 
 	it('is in the menu only while the setting is on, and refuses to run while it is off', () => {

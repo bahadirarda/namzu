@@ -58,9 +58,12 @@ export function ThreadCard({
 	checkbox,
 	unread = false,
 	hideAge = false,
+	stateText,
 }: {
 	/** An Overview lives as long as its project, so its row shows no age. */
 	hideAge?: boolean
+	/** A short line in the age's place, like "2 running" on a project's Overview. */
+	stateText?: string
 	conversation: ConversationView
 	project: ProjectView
 	thread?: ThreadState
@@ -124,7 +127,7 @@ export function ThreadCard({
 		backgroundRunning: work.state === 'known' ? work.runningCount : 0,
 	})
 	const status =
-		[conversation.pinned ? 'Pinned' : undefined, threadStatus, workText]
+		[conversation.pinned ? 'Pinned' : undefined, threadStatus, workText, stateText]
 			.filter(Boolean)
 			.join('; ') || undefined
 	const archiveButton = checkbox ? undefined : rowActions?.archive
@@ -222,6 +225,7 @@ export function ThreadCard({
 							{glyph.kind === 'idle' && !hideAge ? (
 								<span className="conversation-age">{time}</span>
 							) : null}
+							{stateText ? <span className="conversation-age">{stateText}</span> : null}
 						</span>
 					</div>
 				</PreviewCardTrigger>

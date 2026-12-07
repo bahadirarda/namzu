@@ -19,6 +19,13 @@ describe('the Overview prompt', () => {
 		expect(rule('one-thread-per-piece')).toMatch(/only when it is small/u)
 	})
 
+	it('rule 1 also says what waits (inputs, never a count) and that a limit is waited out', () => {
+		expect(rule('one-thread-per-piece')).toMatch(/`after`/u)
+		expect(rule('one-thread-per-piece')).toMatch(/nothing limits how many/u)
+		expect(rule('one-thread-per-piece')).toMatch(/continue by themselves/u)
+		expect(rule('no-shared-files')).toMatch(/`paths`/u)
+	})
+
 	it('rule 2: never two threads on the same files at once', () => {
 		expect(prompt).toContain(rule('no-shared-files'))
 		expect(rule('no-shared-files')).toMatch(/Never run two threads on the same files/u)

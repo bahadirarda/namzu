@@ -334,6 +334,8 @@ import {
 	type SubagentNarrationLine,
 } from '../integrations/subagents/activity.js'
 import { NARRATION_TOOL_NAME } from '../integrations/subagents/runtime.js'
+import { savedThreadViews, threadsControllerFor } from '../integrations/threads/controller.js'
+import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { readFolderGrants } from '../integrations/trust/folder-grants.js'
 import {
 	isTrusted,
@@ -16158,29 +16160,39 @@ function AppBody({
 							)
 							return
 						}
-						const source = session?.team
-						const members = source?.members() ?? []
-						if (asked.kind === 'stop') {
-							const wanted = asked.name.toLowerCase()
-							const member = members.find((m) => m.name.toLowerCase() === wanted)
-							if (!member) {
-								pushMessage(
-									'system',
-									`There is no thread named ${asked.name}. /overview threads lists them.`,
-								)
-							} else if (member.state === 'stopped') {
-								pushMessage('system', `${member.name} is already stopped.`)
-							} else {
-								pushMessage(
-									'system',
-									session?.stopSubagent?.(member.viewId)
-										? `Asked ${member.name} to stop.`
-										: `${member.name} could not be stopped from here.`,
-								)
-							}
+						// Only threads: a teammate that is not a thread is neither listed nor stopped here.
+						const controller = threadsControllerFor(project.id)
+						const views =
+							controller?.list() ??
+							savedThreadViews(fileThreadStore(threadsFileFor(ctx.cwd)).load(), project.id)
+						if (asked.kind === 'threads') {
+							pushMessage('system', overviewThreadLines(views).join('\n'))
 							return
 						}
-						pushMessage('system', overviewThreadLines(members, Date.now()).join('\n'))
+						const wanted = asked.name.toLowerCase()
+						const thread = views.find((view) => view.name.toLowerCase() === wanted)
+						if (!thread) {
+							pushMessage(
+								'system',
+								`There is no thread named ${asked.name}. /overview threads lists them.`,
+							)
+							return
+						}
+						if (!controller) {
+							pushMessage(
+								'system',
+								`${thread.name} is not running in this conversation. Ask the Overview to carry on with it.`,
+							)
+							return
+						}
+						void controller[asked.kind](thread.name).then((answer) =>
+							pushMessage(
+								'system',
+								answer.ok
+									? `${thread.name}: ${{ stop: 'stopped', pause: 'paused', resume: 'carrying on', restart: 'starting over' }[asked.kind]}.`
+									: answer.error,
+							),
+						)
 						return
 					}
 					case 'tasks': {

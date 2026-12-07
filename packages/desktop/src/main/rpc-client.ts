@@ -100,6 +100,8 @@ export class RuntimeClient extends EventEmitter {
 	private agents = false
 	/** The engine takes a message the person writes to one of its agents. */
 	agentMessage = false
+	/** The engine pauses and resumes one project thread (`namzu/agents/pause`). */
+	agentPause = false
 	/** The engine lists, stops and skips workflow runs. */
 	private workflows = false
 	supportsWorkflows(): boolean {
@@ -628,6 +630,7 @@ export class RuntimeClient extends EventEmitter {
 		this.turnRewind = offers('turnRewind')
 		this.agents = offers('agents')
 		this.agentMessage = offers('agentMessage')
+		this.agentPause = offers('agentPause')
 		this.workflows = offers('workflows')
 		this.toolOutput = offers('toolOutput')
 		this.toolImage = offers('toolImage')
