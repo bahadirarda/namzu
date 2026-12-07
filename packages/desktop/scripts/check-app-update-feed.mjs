@@ -11,6 +11,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
 const { appUpdateYmlProblems } = createRequire(import.meta.url)('./installer-after-pack.cjs')
@@ -79,7 +80,7 @@ function argsOf(argv) {
 	return out
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
 	try {
 		const a = argsOf(process.argv.slice(2))
 		let problems
