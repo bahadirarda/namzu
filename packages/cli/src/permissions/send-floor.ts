@@ -1280,7 +1280,10 @@ function namesCliItself(word: ShellWord): boolean {
  * `$NAMZU_TMP/bin`, `$NAMZU_TMP/x/`) can hold the CLI or its directory, so it counts: the check cannot
  * see what a variable holds, and asking is the safe side.
  */
-function namesCliForAlias(word: ShellWord, assigned: ReadonlySet<string> = new Set()): boolean {
+function namesCliForAlias(
+	word: ShellWord,
+	assigned: ReadonlySet<string> = new Set(),
+): 'strong' | 'soft' | false {
 	const value = word.value.replace(
 		/@namzu([/\\])(?!cli(?![a-z0-9_]))[a-z0-9_.-]+(?=[/\\]|$)/gi,
 		(all) => (/\.\.(?:[/\\]|$)/.test(word.value) ? all : '@pkg/pkg'),
@@ -1294,19 +1297,20 @@ function namesCliForAlias(word: ShellWord, assigned: ReadonlySet<string> = new S
 		const parts = (safe[3] ?? '').split('/').slice(1)
 		const last = parts[parts.length - 1] ?? ''
 		const hasExtension = /^[^.].*\.[a-z0-9]{1,8}$/i.test(last)
-		return (
-			assigned.has(name) ||
+		return assigned.has(name) ||
 			parts.some((part) => part === '.' || part === '..' || /namzu/i.test(part)) ||
 			/^bin\.[cm]?js$/.test(last) ||
 			(!hasExtension && (parts.length < 2 || /^(?:bin|dist|lib|node_modules)$/i.test(last)))
-		)
+			? 'strong'
+			: false
 	}
 	if (namesCliItself(word)) {
-		if (value === word.value) return true
-		if (namesCliItself({ ...word, value, expands: word.expands && /[$`]/.test(value) })) return true
+		if (value === word.value) return 'strong'
+		if (namesCliItself({ ...word, value, expands: word.expands && /[$`]/.test(value) }))
+			return 'strong'
 	}
 	if (!word.expands && !/[$`]/.test(word.value)) return false
-	return true
+	return 'soft'
 }
 
 /**
@@ -1682,6 +1686,101 @@ export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineRe
 	return { visible, unread }
 }
 
+/** A word as a path: quotes and a leading `./` and a trailing `/` dropped. */
+function pathOf(value: string): string {
+	return value
+		.replace(/["']/g, '')
+		.replace(/^(?:\.\/)+/, '')
+		.replace(/\/+$/, '')
+}
+
+/** Programs that run one of their arguments as a program or script. */
+const LAUNCHERS =
+	/^(?:node|nodejs|bun|deno|tsx|npx|sh|bash|dash|zsh|ksh|fish|python[0-9.]*|perl|ruby|php|env|exec|command|xargs|time|sudo|doas|nohup|setsid|timeout|nice|stdbuf|eval|source|\.|busybox|wine|java|lua)$/
+
+const GLOB_OR_EXPANSION = /[*?[$`]/
+
+/**
+ * Whether a command on the line other than the copy itself runs what a copy or link made, or a name made
+ * from it. The copy's target is its last word (or the word after `-t`); a later word equal to it, under it, or
+ * ending in the same file name runs it, and so does a move, copy or link of it to a new name. A target that
+ * is a directory or has no name of its own (`"$M/"`, `.`, a lone `ln -s` source) is run by any later path or
+ * expanding program name. Any later word that is a person-only verb (`send`, `schedule say`, `mcp approve`,
+ * `acp --desktop`) counts as well, and so does a program name that expands or ends in an expansion.
+ */
+function runsTheAliasTarget(
+	commands: ShellLexResult['commands'],
+	aliasVerbs: readonly string[],
+	aliasKinds: readonly (string | null)[],
+): boolean {
+	const targets: string[] = []
+	let unnamed = false
+	const others = commands.filter((command, index) => {
+		const own = command.words.slice(command.assignments)
+		const name = own[0] ? commandName(own[0].value) : ''
+		if (!aliasVerbs.includes(name)) return true
+		// Only a copy whose source can hold the CLI makes a target; any other copy is an ordinary one.
+		if (aliasKinds[index] === null) return false
+		const args = own.slice(1).map((w) => w.value)
+		const flagAt = args.findIndex((a) => a === '-t' || a.startsWith('--target-directory'))
+		const operands = args.filter((a) => !a.startsWith('-'))
+		const target = flagAt >= 0 ? (args[flagAt + 1] ?? '') : (operands[operands.length - 1] ?? '')
+		const path = pathOf(target)
+		if (
+			flagAt >= 0 ||
+			operands.length < 2 ||
+			path === '' ||
+			path === '.' ||
+			/\/\.{0,2}$/.test(path) ||
+			/^\$\{?\w+\}?$/.test(path)
+		)
+			unnamed = true
+		else targets.push(path)
+		return false
+	})
+	const base = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+	const related = (value: string): boolean => {
+		const path = pathOf(value)
+		if (path === '') return false
+		return targets.some(
+			(target) =>
+				path === target ||
+				path.startsWith(`${target}/`) ||
+				(base(target) !== '' && base(path) === base(target)),
+		)
+	}
+	const runners = others.map((command) => command.words.slice(command.assignments))
+	// A move, copy or link of the target to another name makes that name a target too.
+	for (const own of runners) {
+		const name = own[0] ? commandName(own[0].value) : ''
+		if (!['mv', 'cp', 'ln', 'link', 'install', 'rename'].includes(name)) continue
+		const args = own.slice(1).filter((w) => !w.value.startsWith('-'))
+		if (args.length < 2) continue
+		if (args.slice(0, -1).some((w) => GLOB_OR_EXPANSION.test(w.value) || related(w.value)))
+			targets.push(pathOf(args[args.length - 1]?.value ?? ''))
+	}
+	const person = (words: string[]) =>
+		words.includes('send') ||
+		(words.includes('schedule') && words.includes('say')) ||
+		(words.includes('mcp') && words.includes('approve')) ||
+		(words.includes('acp') && words.some((w) => /--desktop/.test(w)))
+	return runners.some((own) => {
+		if (own.length === 0) return false
+		const values = own.map((w) => pathOf(w.value))
+		if (person(values)) return true
+		const name = commandName(own[0]?.value ?? '')
+		if (BENIGN_HEADS.has(name)) return false
+		// The copy is run when it is the program, or is handed to a program that runs its argument. `mkdir`,
+		// `rm`, `ls` and the like only name it.
+		if (related(own[0]?.value ?? '')) return true
+		if (LAUNCHERS.test(name) && own.slice(1).some((w) => related(w.value))) return true
+		const head = pathOf(own[0]?.value ?? '')
+		const tail = base(head)
+		if (own[0]?.expands && (tail === '' || /[$`]/.test(tail))) return true
+		return unnamed && head.includes('/')
+	})
+}
+
 /** The line with the bodies of files it writes by here-document left out, for the reading of its own words. */
 function dataLessLine(line: string, dialect: ShellDialect): string {
 	if (dialect === 'cmd') return line
@@ -1743,14 +1842,21 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 				),
 			].map((m) => m[1] ?? ''),
 		)
-		const aliasing = reading.commands.some((command) => {
+		const aliasVerbs = ['ln', 'link', 'cp', 'install', 'hash']
+		const aliasKinds = reading.commands.map((command) => {
 			const own = command.words.slice(command.assignments)
 			const name = own[0] ? commandName(own[0].value) : ''
-			return (
-				['ln', 'link', 'cp', 'install', 'hash'].includes(name) &&
-				own.slice(1).some((w) => namesCliForAlias(w, assigned))
+			if (!aliasVerbs.includes(name)) return null
+			const args = own.slice(1)
+			const kinds = args.map((w) => namesCliForAlias(w, assigned))
+			// A destination that only expands (`run$v/x.js`) is a place, not a source that can hold the CLI.
+			const last = args.reduce((at, w, i) => (w.value.startsWith('-') ? at : i), -1)
+			const sources = kinds.filter(
+				(_, i) => i !== last || args.filter((w) => !w.value.startsWith('-')).length < 2,
 			)
+			return kinds.includes('strong') ? 'strong' : sources.includes('soft') ? 'soft' : null
 		})
+		const aliasing = aliasKinds.some((kind) => kind !== null)
 		if (aliasing) {
 			const runsOther = reading.commands.some((command) => {
 				const own = command.words.slice(command.assignments)
@@ -1764,7 +1870,11 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 					(!namesCliItself(head) || /@namzu[/\\](?!cli(?![a-z0-9_]))/i.test(head.value))
 				)
 			})
-			if (runsOther)
+			// A word that only expands (`cp "$D/pkg" node_modules/x && node t.mjs`) may or may not hold the CLI. It
+			// counts only when something else on the line runs the copy or a name made from it, or is handed a
+			// person-only verb; a word that spells the CLI counts as it always did.
+			const soft = !aliasKinds.includes('strong')
+			if (runsOther && (!soft || runsTheAliasTarget(reading.commands, aliasVerbs, aliasKinds)))
 				report('it links or copies the CLI under another name and runs something on the same line')
 		}
 		const setsArguments = reading.commands.some(setsPositionalArguments)
