@@ -233,6 +233,8 @@ export interface RestoreRenderOptions {
 	readonly toolsUsed?: readonly string[]
 	/** Project instruction files whose text stays whole after the summary; pointed to, not repeated. */
 	readonly instructionFiles?: readonly string[]
+	/** The live checklist, one `N. [status] step` line per item, in order; carried exactly, never re-summarised. */
+	readonly checklist?: readonly string[]
 	/** The tool whose description lists the agents work can be handed to; the summary says where to look. */
 	readonly agentsTool?: string
 	/** Told which skills were put back, which were cut and which were left out. */
@@ -278,6 +280,13 @@ export function renderRestoredContext(
 	if (commands.length > 0) {
 		sections.push(
 			`${WORKING_COMMANDS_HEADING}\n\nThese commands ran successfully in this conversation. Run work the same way instead of searching the machine again.\n\n${commands.map((command) => `- \`${command}\``).join('\n')}`,
+		)
+	}
+
+	const checklist = options.checklist ?? []
+	if (checklist.length > 0) {
+		sections.push(
+			`### Checklist\n\nThis is the checklist as it stands now, with the statuses it has. Trust it over any step list in the summary above, and keep it current with todo_write (send the whole list; keep the finished steps).\n\n${checklist.join('\n')}`,
 		)
 	}
 

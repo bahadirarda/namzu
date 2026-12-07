@@ -2548,7 +2548,7 @@ export async function createSubagentRuntime(
 		const step =
 			launch.schema === undefined
 				? launch.prompt
-				: `${launch.prompt}\n\nAnswer with one JSON value that satisfies this JSON Schema and nothing else:\n${JSON.stringify(launch.schema)}`
+				: `${launch.prompt}\n\nAnswer with one JSON value that satisfies this JSON Schema and nothing else. Your last message must be the JSON value itself, with no sentence before or after it:\n${JSON.stringify(launch.schema)}`
 		// A workflow agent has nobody to ask, and a note that a message carries
 		// no user authority must not read as a reason to skip the step.
 		const prompt = `${WORKFLOW_STEP_ASSIGNMENT}\n\n${step}`
@@ -2936,7 +2936,7 @@ export async function createSubagentRuntime(
 				// can act on, rather than a format error it takes for a broken tool.
 				return {
 					success: true,
-					output: `${asked.trim()} is a workflow run, not a task, so there is nothing to wait for here. You get one message when it ends, with what it returned. End your turn or do other work; to see how it is going, call agent_task_list with run_id ${asked.trim()}.`,
+					output: `${asked.trim()} is a workflow run, not a task, so there is nothing to wait for here. A workflow runs in the background and its result arrives as a new turn when it ends: end your turn now, or keep working on something that does not repeat what the run does. To see how it is going, call agent_task_list with run_id ${asked.trim()}.`,
 					data: { run_id: asked.trim(), waited: false },
 				}
 			}

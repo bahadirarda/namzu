@@ -41,8 +41,9 @@ export const EXPANDED_TASK_ROWS = 5
 
 /**
  * What the open checklist shows. Up to five rows: the whole list when it fits;
- * otherwise four tasks, in list order, chosen as the one in progress first, then
- * the pending ones, then the latest finished, and a last row counting the rest.
+ * otherwise four tasks, in list order: the one in progress, the latest finished
+ * step (so the active step never stands with nothing above it), then the pending
+ * ones, and a last row counting the rest and saying how many of them are done.
  */
 export function expandedTaskRows(
 	tasks: readonly TaskListItem[],
@@ -51,6 +52,8 @@ export function expandedTaskRows(
 ): {
 	readonly shown: readonly TaskListItem[]
 	readonly hidden: number
+	/** Of the hidden rows, how many are finished. */
+	readonly hiddenDone?: number
 	/** A team's list: the one line that counts the tasks the rows leave out. */
 	readonly overflow?: string
 } {
@@ -64,23 +67,44 @@ export function expandedTaskRows(
 	}
 	if (tasks.length <= EXPANDED_TASK_ROWS) return { shown: tasks, hidden: 0 }
 	const room = EXPANDED_TASK_ROWS - 1
-	const rank = (task: TaskListItem): number =>
-		task.status === 'in_progress' ? 0 : task.status === 'pending' ? 1 : 2
+	const latestDone = tasks.reduce(
+		(found, task, index) => (task.status === 'completed' ? index : found),
+		-1,
+	)
+	const rank = (task: TaskListItem, index: number): number =>
+		task.status === 'in_progress'
+			? 0
+			: index === latestDone && tasks.some((t) => t.status === 'in_progress')
+				? 1
+				: task.status === 'pending'
+					? 2
+					: 3
 	const chosen = new Set(
 		tasks
 			.map((task, index) => ({ task, index }))
 			.sort(
 				(a, b) =>
-					rank(a.task) - rank(b.task) ||
-					(rank(a.task) === 2 ? b.index - a.index : a.index - b.index),
+					rank(a.task, a.index) - rank(b.task, b.index) ||
+					(rank(a.task, a.index) === 3 ? b.index - a.index : a.index - b.index),
 			)
 			.slice(0, room)
 			.map(({ index }) => index),
 	)
+	const hiddenDone = tasks.filter(
+		(task, index) => !chosen.has(index) && task.status === 'completed',
+	).length
 	return {
 		shown: tasks.filter((_, index) => chosen.has(index)),
 		hidden: tasks.length - room,
+		hiddenDone,
 	}
+}
+
+/** The row that counts what the list leaves out; finished steps are named as such. */
+export function hiddenTasksLabel(hidden: number, hiddenDone: number): string {
+	if (hiddenDone === hidden) return `… +${hidden} done`
+	if (hiddenDone === 0) return `… +${hidden} more`
+	return `… +${hidden} more (${hiddenDone} done)`
 }
 
 /** Rows this component occupies, for the live-region budget. */
@@ -101,13 +125,15 @@ export function TaskList({ tasks, expanded = false }: TaskListProps) {
 	const { columns, rows } = useWindowSize()
 	if (expanded) {
 		if (tasks.length === 0) return null
-		const { shown, hidden, overflow } = expandedTaskRows(tasks, rows)
+		const { shown, hidden, hiddenDone, overflow } = expandedTaskRows(tasks, rows)
 		return (
 			<Box flexDirection="column" paddingLeft={2}>
 				{shown.map((task) => (
 					<ChecklistRow key={task.id} item={task} wrap="truncate-end" />
 				))}
-				{hidden > 0 ? <Text color={theme.text.muted}>… +{hidden} more</Text> : null}
+				{hidden > 0 ? (
+					<Text color={theme.text.muted}>{hiddenTasksLabel(hidden, hiddenDone ?? 0)}</Text>
+				) : null}
 				{overflow !== undefined ? <Text color={theme.text.muted}>{overflow}</Text> : null}
 			</Box>
 		)

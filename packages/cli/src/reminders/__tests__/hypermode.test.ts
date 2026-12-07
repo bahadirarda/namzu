@@ -2,12 +2,17 @@ import {
 	type Message,
 	createAssistantMessage,
 	createRuntimeContextMessage,
+	createToolMessage,
 	createUserMessage,
 } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
 import { reminderKindOf } from '../frame.js'
-import { HYPERMODE_REMINDER_EVERY, hypermodeReminders } from '../hypermode.js'
+import {
+	HYPERMODE_REMINDER_EVERY,
+	hypermodeReminders,
+	hypermodeWorkflowNudge,
+} from '../hypermode.js'
 
 /**
  * What the model is told about the standing hypermode. The conversation is the
@@ -36,6 +41,9 @@ describe('what the model is told about the standing mode', () => {
 		expect(first[0]).toContain('kind="hypermode-on" form="full"')
 		expect(first[0]).toContain('Use the `workflow` tool on every substantive task')
 		expect(first[0]).toContain('token cost is not a constraint')
+		// A one-scope task is not an exception: the model starts a workflow with an independent check.
+		expect(first[0]).toContain('including a one-scope task')
+		expect(first[0]).toContain('two agents')
 		expect(first[0]).toContain('Hypermode section')
 		expect(first[0]).toContain('Solo only on conversational or trivial turns')
 		const history = withSaid([createUserMessage('go')], first)
@@ -131,5 +139,85 @@ describe('what the model is told about the standing mode', () => {
 		const history = withSaid([createUserMessage('go')], [text as string])
 		const [sparse] = ask([...history, ...messagesAfter(HYPERMODE_REMINDER_EVERY)], true, false)
 		expect(sparse).toContain('`Agent`')
+	})
+})
+
+describe('the one-time workflow reminder after the first edit', () => {
+	const call = (name: string) => [
+		{ id: `c-${name}`, type: 'function' as const, function: { name, arguments: '{}' } },
+	]
+	const nudge = (
+		messages: Message[],
+		over: Partial<Parameters<typeof hypermodeWorkflowNudge>[0]> = {},
+	) => hypermodeWorkflowNudge({ messages, on: true, toolListed: true, planMode: false, ...over })
+	const edited = [
+		createUserMessage('fix it'),
+		createAssistantMessage(null, call('read')),
+		createAssistantMessage(null, call('edit')),
+	]
+
+	it('fires once, after the first edit with no workflow in the turn', () => {
+		expect(
+			nudge([createUserMessage('fix it'), createAssistantMessage(null, call('read'))]),
+		).toEqual([])
+		const [text] = nudge(edited)
+		expect(text).toContain('kind="hypermode-workflow"')
+		expect(text).toContain('at least two agents')
+		expect(nudge(withSaid(edited, [text as string]))).toEqual([])
+	})
+
+	it('does not count an edit that was refused or failed, since the reminder says it went through', () => {
+		const refused = [
+			createUserMessage('fix it'),
+			createAssistantMessage(null, call('edit')),
+			createToolMessage('Permission denied', 'c-edit', true),
+		]
+		expect(nudge(refused)).toEqual([])
+		const succeeded = [
+			createUserMessage('fix it'),
+			createAssistantMessage(null, call('edit')),
+			createToolMessage('ok', 'c-edit', false),
+		]
+		expect(nudge(succeeded)).toHaveLength(1)
+	})
+
+	it('speaks again in the next turn', () => {
+		const said = withSaid(edited, nudge(edited))
+		expect(
+			nudge([
+				...said,
+				createUserMessage('and now this'),
+				createAssistantMessage(null, call('write')),
+			]),
+		).toHaveLength(1)
+	})
+
+	it('is silent once a workflow was started in the turn', () => {
+		expect(nudge([...edited, createAssistantMessage(null, call('workflow'))])).toEqual([])
+		expect(
+			nudge([
+				createUserMessage('x'),
+				createAssistantMessage(null, call('workflow')),
+				createAssistantMessage(null, call('edit')),
+			]),
+		).toEqual([])
+	})
+
+	it('is silent with hypermode off, without the workflow tool, and in plan mode', () => {
+		expect(nudge(edited, { on: false })).toEqual([])
+		expect(nudge(edited, { toolListed: false })).toEqual([])
+		expect(nudge(edited, { planMode: true })).toEqual([])
+	})
+
+	it('is not fed to a child agent: only the main turn builds the source with hypermode', async () => {
+		const { createCliReminderSource } = await import('../index.js')
+		const source = createCliReminderSource({ mode: () => 'auto' as never })
+		expect(await source({ messages: edited, iteration: 2 } as never)).toEqual([])
+		const main = createCliReminderSource({
+			mode: () => 'auto' as never,
+			hypermode: () => ({ on: true, toolListed: true }),
+		})
+		const out = await main({ messages: edited, iteration: 2 } as never)
+		expect((out ?? []).some((t) => t.includes('kind="hypermode-workflow"'))).toBe(true)
 	})
 })

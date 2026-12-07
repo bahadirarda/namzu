@@ -288,9 +288,21 @@ If the person interrupts the turn while the call waits, it lets go and the run
 
 `wait_for_task` is for tasks that `Agent` launched. Given a workflow run id (`w`
 and eight letters or digits) it answers in words that a workflow run is not a task
-and that its end arrives as one message, so the model ends its turn or does other
-work. It does not wait for the run: the completion message is the only delivery,
-and it is never delivered twice.
+and that it runs in the background and its result arrives as a new turn when it
+ends, so the model ends its turn now or keeps working on something that does not
+repeat what the run does; it names `agent_task_list` with the run id for a
+progress read. The workflow start result says the same in one sentence. It does
+not wait for the run: the completion message is the only delivery, and it is never
+delivered twice.
+
+Under hypermode, wording alone did not move a smaller model to a workflow before
+the work, so the first `edit`, `write` or `notebook_edit` of a turn with no
+`workflow` call yet still runs, and the next request carries one short reminder
+(`hypermode-workflow`): hypermode is on, start a workflow with at least two agents
+(one doing, one checking) for the rest of the task. It speaks once per turn, never
+blocks, and never in plan mode, without the `workflow` tool, or in a sub-agent or
+workflow agent (only the person's own turn feeds it). A shell command is not
+counted, because the executor cannot tell whether it changes files.
 
 ## What the person sees
 
@@ -662,7 +674,7 @@ Wire (optional group `workflows`, so an older engine only loses the cards): `nam
 
 - In `bypass` mode ("bypass permissions on") a workflow starts without a review, like any other call.
 - A run has its own token ledger, apart from the turn's: its agents share the turn's budget limit but are counted on the run.
-- An agent's `schema` option is carried as an instruction in its prompt, and the reply is parsed and validated against the schema; a reply that does not match makes that agent's `agent()` give `null`.
+- An agent's `schema` option is carried as an instruction in its prompt, and the reply is parsed and validated against the schema; a reply that does not match makes that agent's `agent()` give `null`. The reply is read whole, from one fenced block, or, when the agent wrote a sentence first, from its last fenced block or last JSON object. A run in which two or more agents ran and all of them failed ends as `failed`, with the reasons, rather than `completed` with an empty result. Under hypermode a one-scope task still gets a workflow, with an independent check as its second unit.
 
 ## Not in this version
 
