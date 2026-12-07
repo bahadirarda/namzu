@@ -194,6 +194,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             packages/desktop/scripts/pack-layout.mjs
+            packages/desktop/scripts/check-app-update-feed.mjs
+            packages/desktop/scripts/installer-after-pack.cjs
             packages/desktop/scripts/zip-writer.mjs
             Cargo.toml
             Cargo.lock

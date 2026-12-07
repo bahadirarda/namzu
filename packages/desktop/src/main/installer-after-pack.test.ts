@@ -17,6 +17,7 @@ import { bakedFeedDeclared } from './updater.js'
 const {
 	stripNodePty,
 	writeAppUpdateYml,
+	appUpdateYmlProblems,
 	verifyPacked,
 	verifyComplete,
 	copyToolchainModules,
@@ -37,7 +38,8 @@ const {
 		target: Target,
 		deps?: { spawn?: Spawn; host?: Target; log?: (line: string) => void },
 	): Promise<{ skipped?: boolean }>
-	writeAppUpdateYml(file: string): void
+	writeAppUpdateYml(file: string, publish?: unknown): void
+	appUpdateYmlProblems(text: string): string[]
 	copyToolchainModules(projectDir: string, appOutDir: string): string
 	stripNodePty(dir: string, target: { platform: string; arch: string }): boolean
 }
@@ -132,29 +134,51 @@ const BUILT = [
 	'useMultipleRangeRequest: false',
 ]
 
+const PUBLISH = {
+	provider: 'generic',
+	url: 'https://github.com/bahadirarda/namzu/releases/download/desktop-latest/',
+	useMultipleRangeRequest: false,
+}
+
 it('keeps the feed electron-builder wrote and sets the cache folder name once', () => {
 	const file = ymlPath()
 	writeFileSync(file, `${[...BUILT, 'updaterCacheDirName: namzu-desktop-updater'].join('\n')}\n`)
-	writeAppUpdateYml(file)
+	writeAppUpdateYml(file, PUBLISH)
 	expect(readFileSync(file, 'utf8')).toBe(
 		`${[...BUILT, 'updaterCacheDirName: namzu-updater'].join('\n')}\n`,
 	)
 })
 
-it('appends the cache folder name when the file has none', () => {
+it('writes the whole feed from the publish block when electron-builder wrote no file (--publish never)', () => {
 	const file = ymlPath()
-	writeFileSync(file, `${BUILT.join('\n')}\n`)
-	writeAppUpdateYml(file)
+	writeAppUpdateYml(file, PUBLISH)
 	expect(readFileSync(file, 'utf8')).toBe(
 		`${[...BUILT, 'updaterCacheDirName: namzu-updater'].join('\n')}\n`,
 	)
+	expect(bakedFeedDeclared(readFileSync(file, 'utf8'))).toBe(true)
 })
 
-it('writes a cache-only file when electron-builder wrote none', () => {
+it('completes a file that holds only the cache folder name, from the publish block', () => {
 	const file = ymlPath()
-	writeAppUpdateYml(file)
-	expect(readFileSync(file, 'utf8')).toBe('updaterCacheDirName: namzu-updater\n')
-	expect(bakedFeedDeclared(readFileSync(file, 'utf8'))).toBe(false)
+	writeFileSync(file, 'updaterCacheDirName: namzu-updater\n')
+	writeAppUpdateYml(file, [PUBLISH])
+	expect(appUpdateYmlProblems(readFileSync(file, 'utf8'))).toEqual([])
+})
+
+it('refuses to write a file with no feed when the publish block names none', () => {
+	const file = ymlPath()
+	expect(() => writeAppUpdateYml(file, null)).toThrow(/no update feed/)
+	expect(() => writeAppUpdateYml(file, { provider: 'generic' })).toThrow(/no update feed/)
+})
+
+it('names what a feedless app-update.yml lacks', () => {
+	expect(appUpdateYmlProblems('updaterCacheDirName: namzu-updater\n')).toEqual([
+		'it names no provider',
+	])
+	expect(appUpdateYmlProblems('provider: generic\nupdaterCacheDirName: x\n')).toContain(
+		'provider generic but no url',
+	)
+	expect(appUpdateYmlProblems(`${BUILT.join('\n')}\nupdaterCacheDirName: x\n`)).toEqual([])
 })
 
 it('keeps the publish block of electron-builder.yml what bakedFeedDeclared reads as a feed', () => {
@@ -165,8 +189,7 @@ it('keeps the publish block of electron-builder.yml what bakedFeedDeclared reads
 		/^\s+url:\s*https:\/\/github\.com\/bahadirarda\/namzu\/releases\/download\/desktop-latest\/\s*$/m,
 	)
 	const file = ymlPath()
-	writeFileSync(file, `${BUILT.join('\n')}\n`)
-	writeAppUpdateYml(file)
+	writeAppUpdateYml(file, PUBLISH)
 	expect(bakedFeedDeclared(readFileSync(file, 'utf8'))).toBe(true)
 })
 

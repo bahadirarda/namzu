@@ -26,6 +26,7 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
+import { checkLayout } from './check-app-update-feed.mjs'
 import { writeZip } from './zip-writer.mjs'
 
 export const APP_EXE = 'Namzu-app.exe'
@@ -119,6 +120,11 @@ export function packLayout({ unpacked, launcher, version, out, updater }) {
 		join(out, 'SHA256SUMS'),
 		`${sha('sha256', archiveBytes)}  ${archiveName}\n${sha('sha256', Buffer.from(feedText))}  latest.json\n`,
 	)
+	// A layout whose app-update.yml names no feed would ship copies that can never update themselves
+	// (Desktop 0.8.51 to 0.8.54); the file in the app folder and the archive's copy are both read.
+	const feedProblems = checkLayout(out, version)
+	if (feedProblems.length > 0)
+		throw new Error(`The layout would ship without an update feed, so it was not produced:\n  ${feedProblems.join('\n  ')}`)
 	return { root, appDir, archive, feed, digest }
 }
 

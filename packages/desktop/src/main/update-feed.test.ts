@@ -1,5 +1,13 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { archiveUrl, feedBaseFromAppUpdate, latestJsonUrl, parseLatestJson } from './update-feed.js'
+import {
+	BUILT_IN_FEED_BASE,
+	archiveUrl,
+	feedBaseFromAppUpdate,
+	latestJsonUrl,
+	parseLatestJson,
+} from './update-feed.js'
 
 const good = {
 	schema: 1,
@@ -35,5 +43,20 @@ describe('latest.json', () => {
 		expect(archiveUrl(base as string, 'a.zip')).toBe('https://example.test/x/desktop-latest/a.zip')
 		expect(feedBaseFromAppUpdate('url: ftp://x/')).toBeUndefined()
 		expect(feedBaseFromAppUpdate(undefined)).toBeUndefined()
+	})
+})
+
+describe('the built-in feed', () => {
+	it('is the publish url of electron-builder.yml, the single source of the feed', () => {
+		const config = readFileSync(join(__dirname, '../../electron-builder.yml'), 'utf8')
+		const block = /^publish:\s*\n((?:[ \t]+.*\n?)+)/m.exec(config)?.[1] ?? ''
+		const url = /^\s+url:\s*(\S+)\s*$/m.exec(block)?.[1]
+		expect(BUILT_IN_FEED_BASE).toBe(url)
+	})
+
+	it('is used when app-update.yml holds only the cache folder name (0.8.51 to 0.8.54)', () => {
+		const cacheOnly = 'updaterCacheDirName: namzu-updater\n'
+		expect(feedBaseFromAppUpdate(cacheOnly)).toBeUndefined()
+		expect(feedBaseFromAppUpdate(cacheOnly) ?? BUILT_IN_FEED_BASE).toBe(BUILT_IN_FEED_BASE)
 	})
 })

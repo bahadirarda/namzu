@@ -297,7 +297,7 @@ import {
 	windowsSurvivorList,
 	writeUpdateAttempt,
 } from './update-attempt.js'
-import { feedBaseFromAppUpdate } from './update-feed.js'
+import { BUILT_IN_FEED_BASE, feedBaseFromAppUpdate } from './update-feed.js'
 import { recoverCutShortSwap, scheduleLeftoverSweep } from './update-gc.js'
 import { startUpdater } from './update-handover.js'
 import { realLayoutDeps } from './update-layout-real.js'
@@ -4101,7 +4101,8 @@ const layoutSeenFile = join(app.getPath('userData'), 'update-notes-seen.json')
 const layoutDeps = versionedInstall
 	? realLayoutDeps({
 			layout: versionedInstall,
-			feedBase: () => feedBaseFromAppUpdate(bakedUpdateConfig()),
+			// An app-update.yml with no feed (0.8.51 to 0.8.54) must not switch updates off: the build's own feed is used.
+			feedBase: () => feedBaseFromAppUpdate(bakedUpdateConfig()) ?? BUILT_IN_FEED_BASE,
 			resourcesPath: process.resourcesPath,
 			record: (line) => diagnostics.record('update_swap_started', { detail: line }),
 		})
@@ -4130,8 +4131,33 @@ for (const note of layoutRuntime?.takeNotes() ?? []) {
 	})
 	layoutNotice = note.text
 }
+// A versioned install always knows its feed (app-update.yml, else the built-in one); only an
+// unpackaged copy, a portable one or an old-style install without a feed stays off, and says why.
 const appCanUpdate =
-	updateFeed !== undefined || (app.isPackaged && bakedFeedDeclared(bakedUpdateConfig()))
+	updateFeed !== undefined ||
+	(app.isPackaged && (versionedInstall !== undefined || bakedFeedDeclared(bakedUpdateConfig())))
+{
+	const reason = appCanUpdate
+		? undefined
+		: !app.isPackaged
+			? 'not a packaged app'
+			: process.platform !== 'win32'
+				? `updates are not supported on ${process.platform}`
+				: 'a packaged copy outside a versioned install whose app-update.yml names no feed (portable or old-style install)'
+	if (reason)
+		diagnostics.record('update_disabled', {
+			detail: reason,
+			severity: app.isPackaged ? 'warn' : 'info',
+		})
+	else
+		diagnostics.record('update_feed_ready', {
+			detail: updateFeed
+				? 'feed from the environment'
+				: bakedFeedDeclared(bakedUpdateConfig())
+					? 'feed from app-update.yml'
+					: 'built-in feed (app-update.yml names none)',
+		})
+}
 const updates = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
