@@ -11,8 +11,9 @@ import { resolveWithinAnyReal, toolRoots } from '../paths.js'
  * "never read", though the whole body had been in front of it.
  *
  * Only what a line shows literally counts: the operand must be a plain word
- * (no variable, substitution, glob or `~`), and a line that changes directory
- * earns nothing because its later operands are relative to somewhere else.
+ * (no variable, substitution, glob or `~`). A `cd <dir> &&` before it moves the
+ * operands that follow it; a `cd` joined by anything but `&&` earns nothing,
+ * because a failed `cd` would leave the rest somewhere else.
  */
 
 /** Programs that print the files named on their command line, and what their options take. */

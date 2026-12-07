@@ -41,10 +41,17 @@ describe('the tool guidance', () => {
 		expect(now - BEFORE_TOKENS).toBeLessThanOrEqual(BUDGET_TOKENS)
 	})
 
+	// Pins changed on purpose: the old sentence said a read through the shell earns no
+	// credit and the next edit is refused once, which the code has not done since
+	// `shell-read-credit.ts` credits `cat`, `head`, `tail` and `sed -n` of a literal path
+	// (also after a leading `cd <dir> &&`). The new text says what is true and names the
+	// wasted-`cd` habit that cost the most calls.
 	it('has the shell tool send reading and searching to the dedicated tools, and say why', () => {
 		expect(BashTool.description).toContain('`read`, `grep` and `glob`')
-		expect(BashTool.description).toContain('earns no read credit')
-		expect(BashTool.description).toContain('refused once')
+		expect(BashTool.description).toContain(
+			'`cat`, `head` or `sed -n` of a literal path counts as a read',
+		)
+		expect(BashTool.description).toContain('never `cd` to the folder you are in')
 	})
 
 	it('has the shell tool say to run a check on its own, because a pipe hides the status', () => {

@@ -61,10 +61,14 @@ function contextFor(base: string, extra: Partial<ToolContext> = {}): ToolContext
 }
 
 /** What the shell tool does after a command that ended in `endedIn`. */
-async function shellEndedIn(context: ToolContext, endedIn: string): Promise<string | undefined> {
+async function shellEndedIn(
+	context: ToolContext,
+	endedIn: string,
+	command?: string,
+): Promise<string | undefined> {
 	const file = join(context.workingDirectory, `.capture-${Math.random().toString(36).slice(2)}`)
 	await writeFile(file, endedIn)
-	return recordDirectory(context.sessionId, file, context)
+	return recordDirectory(context.sessionId, file, context, undefined, command)
 }
 
 describe('relative paths follow the shell', () => {
@@ -157,13 +161,115 @@ describe('the shell says where it moved', () => {
 		expect(await shellEndedIn(context, join(main, 'sub'))).toBeUndefined()
 	})
 
-	it('still resets, with its own words, when the command left the roots', async () => {
+	it('still resets, with its own words and the reason, when the command left the roots', async () => {
 		const { main, wt } = await repository()
 		const context = contextFor(main)
 		const previous = process.env.NAMZU_GUARD_TEMP_DIR
 		process.env.NAMZU_GUARD_TEMP_DIR = '1'
 		try {
-			expect(await shellEndedIn(context, wt)).toBe(cwdResetNotice(main))
+			// A sibling worktree is outside the roots: it counts as inside only once the
+			// person adds it (see the worktree tests below), never because git links it.
+			const notice = await shellEndedIn(context, wt)
+			expect(notice).toBe(cwdResetNotice(main, wt))
+			expect(notice).toBe(
+				`Shell cwd was reset to ${main}: ${wt} is not one of the folders this session works in, so every call starts in ${main}. Ask the person to add that folder to work there.`,
+			)
+			expect(notice?.startsWith(cwdResetNotice(main))).toBe(true)
+		} finally {
+			if (previous === undefined) process.env.NAMZU_GUARD_TEMP_DIR = undefined
+			else process.env.NAMZU_GUARD_TEMP_DIR = previous
+		}
+	})
+})
+
+describe('a cd to the folder the shell is already in', () => {
+	it.each([
+		['the folder spelled out', (here: string) => `cd ${here} && npm test`],
+		['the folder with a slash', (here: string) => `cd ${here}/ && npm test`],
+		['a dot', () => 'cd . && npm test'],
+		['a quoted folder', (here: string) => `cd "${here}"; npm test`],
+		['the folder alone', (here: string) => `cd ${here}`],
+	])('says so once, for %s', async (_why, line) => {
+		const { main } = await repository()
+		const context = contextFor(main)
+		const notice = await shellEndedIn(context, main, line(main))
+		expect(notice).toBe(
+			`The shell was already in ${main}: a call starts where the last cd left it, so leave out a cd to it.`,
+		)
+	})
+
+	it('says it from the folder the last call left the shell in', async () => {
+		const { main } = await repository()
+		const context = contextFor(main)
+		await shellEndedIn(context, join(main, 'sub'))
+		const here = join(main, 'sub')
+		expect(await shellEndedIn(context, here, `cd ${here} && ls`)).toContain('already in')
+		// The session's start is not "here" any more, so a cd back to it is a move.
+		expect(await shellEndedIn(context, main, `cd ${main} && ls`)).toContain('Shell cwd is now')
+	})
+
+	it.each([
+		['another folder', (main: string) => `cd ${main}/sub && ls`],
+		['a relative folder', () => 'cd sub && ls'],
+		['no cd', () => 'ls'],
+		['a cd later in the line', (main: string) => `ls && cd ${main}`],
+		['a variable', () => 'cd "$PWD" && ls'],
+		['a substitution', () => 'cd $(pwd) && ls'],
+		['the previous folder', () => 'cd - && ls'],
+		['a home folder', () => 'cd ~ && ls'],
+		['a flag', (main: string) => `cd -P ${main} && ls`],
+		['two folders', (main: string) => `cd ${main} ${main} && ls`],
+	])('says nothing for %s', async (_why, line) => {
+		const { main } = await repository()
+		const context = contextFor(main)
+		expect(await shellEndedIn(context, main, line(main))).toBeUndefined()
+	})
+
+	it('says nothing when the line did move the shell', async () => {
+		const { main } = await repository()
+		const context = contextFor(main)
+		const notice = await shellEndedIn(context, join(main, 'sub'), `cd ${main} && cd sub`)
+		expect(notice).toContain('Shell cwd is now')
+		expect(notice).not.toContain('already in')
+	})
+})
+
+describe('a worktree of the repository, entered and left', () => {
+	it('is said to be a worktree when the person added it and the shell moves in', async () => {
+		const { main, wt } = await repository()
+		const context = contextFor(main, { additionalDirectories: [wt] })
+		const notice = await shellEndedIn(context, wt)
+		expect(notice).toBe(
+			`${cwdMovedNotice(main, wt)} This is a linked worktree of the same repository, with its own files and branch: run commands from here and do not cd back to ${main}.`,
+		)
+	})
+
+	it('is said to be the main checkout when the shell moves back', async () => {
+		const { main, wt } = await repository()
+		const context = contextFor(main, { additionalDirectories: [wt] })
+		await shellEndedIn(context, wt)
+		const notice = await shellEndedIn(context, main)
+		expect(notice).toBe(
+			`${cwdMovedNotice(wt, main)} This is the main checkout of the repository, left from a linked worktree.`,
+		)
+	})
+
+	it('adds nothing for a move inside one checkout, or into an unrelated folder', async () => {
+		const { main } = await repository()
+		const context = contextFor(main)
+		expect(await shellEndedIn(context, join(main, 'sub'))).toBe(
+			cwdMovedNotice(main, join(main, 'sub')),
+		)
+	})
+
+	it('does not widen the roots: the sibling worktree stays outside until it is added', async () => {
+		const { toolRoots } = await import('../../paths.js')
+		const { main, wt } = await repository()
+		const previous = process.env.NAMZU_GUARD_TEMP_DIR
+		process.env.NAMZU_GUARD_TEMP_DIR = '1'
+		try {
+			expect(toolRoots(contextFor(main))).not.toContain(wt)
+			expect(toolRoots(contextFor(main, { additionalDirectories: [wt] }))).toContain(wt)
 		} finally {
 			if (previous === undefined) process.env.NAMZU_GUARD_TEMP_DIR = undefined
 			else process.env.NAMZU_GUARD_TEMP_DIR = previous

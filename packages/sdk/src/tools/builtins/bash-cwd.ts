@@ -18,7 +18,9 @@
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 
+import { lexShellCommandLine } from '../../authorization/shell-lexer.js'
 import { forgetAllShellSessions } from '../../authorization/shell-session-state.js'
 import { tempFilePath } from '../../utils/temp.js'
 import {
@@ -29,12 +31,18 @@ import {
 	rememberLastShellDirectory,
 	startingDirectory,
 } from '../carried-directory.js'
+import { checkoutOf } from '../checkout.js'
 import { pathOutsideRoots, toolRoots } from '../paths.js'
 import { readBoundedFile } from './bounded-file-read.js'
 
-/** The notice appended to a result when the command left the allowed directories. */
-export function cwdResetNotice(base: string): string {
-	return `Shell cwd was reset to ${base}`
+/**
+ * The notice appended to a result when the command left the allowed directories.
+ * With the folder the command ended in, it says why, so the next call does not
+ * `cd` there again and be put back again.
+ */
+export function cwdResetNotice(base: string, left?: string): string {
+	if (left === undefined) return `Shell cwd was reset to ${base}`
+	return `Shell cwd was reset to ${base}: ${left} is not one of the folders this session works in, so every call starts in ${base}. Ask the person to add that folder to work there.`
 }
 
 /**
@@ -44,6 +52,43 @@ export function cwdResetNotice(base: string): string {
  */
 export function cwdMovedNotice(from: string, to: string): string {
 	return `Shell cwd is now ${to} (was ${from}). Relative paths in the shell and in the file tools resolve there until the next change.`
+}
+
+/**
+ * One line for a call that began with `cd` into the folder the shell was
+ * already in: the model does it on nearly every call, and a call starts where
+ * the last one ended. Read with the shell lexer, so a quoted or substituted
+ * target is not guessed at. Undefined for any other line.
+ */
+export function wastedCdNotice(command: string, start: string): string | undefined {
+	const first = lexShellCommandLine(command).commands[0]
+	if (first === undefined || first.origin !== 'line') return undefined
+	const words = first.words.slice(first.assignments)
+	const target = words[1]
+	if (words.length !== 2 || words[0]?.value !== 'cd' || words[0].quoted || words[0].expands) {
+		return undefined
+	}
+	if (target === undefined || target.expands || target.substitutes || target.value === '') {
+		return undefined
+	}
+	if (target.value.startsWith('-') || target.value.startsWith('~')) return undefined
+	if (!sameFolder(resolve(start, target.value), start)) return undefined
+	return `The shell was already in ${start}: a call starts where the last cd left it, so leave out a cd to it.`
+}
+
+/**
+ * Said when the shell moved between two checkouts of one repository: into a
+ * linked worktree, or back out of one. The model otherwise `cd`s back to the
+ * folder it started in on the next call.
+ */
+async function checkoutMoveSentence(from: string, to: string): Promise<string | undefined> {
+	const [was, now] = await Promise.all([checkoutOf(from), checkoutOf(to)])
+	if (was === undefined || now === undefined) return undefined
+	if (was.commonDir !== now.commonDir || was.toplevel === now.toplevel) return undefined
+	if (now.commonDir !== join(now.toplevel, '.git')) {
+		return `This is a linked worktree of the same repository, with its own files and branch: run commands from here and do not cd back to ${was.toplevel}.`
+	}
+	return `This is the main checkout of the repository, left from a linked worktree.`
 }
 
 /** Single-quote `text` for a POSIX shell. */
@@ -74,6 +119,8 @@ export async function recordDirectory(
 	context: Parameters<typeof toolRoots>[0],
 	/** Told once when the directory the next call starts in is a different folder from this call's. */
 	onChange?: (change: { readonly from: string; readonly to: string }) => Promise<void> | void,
+	/** The command line that ran, to say when its leading `cd` went nowhere. */
+	command?: string,
 ): Promise<string | undefined> {
 	const previous = carried.get(sessionId)
 	const from =
@@ -109,8 +156,13 @@ export async function recordDirectory(
 			// A host's observer must not fail the command that already ran.
 		}
 	}
-	if (outside !== undefined) return cwdResetNotice(base)
-	return moved ? cwdMovedNotice(from, next) : undefined
+	if (outside !== undefined) return cwdResetNotice(base, reported)
+	if (moved) {
+		const checkout = await checkoutMoveSentence(from, next).catch(() => undefined)
+		const notice = cwdMovedNotice(from, next)
+		return checkout === undefined ? notice : `${notice} ${checkout}`
+	}
+	return command === undefined ? undefined : wastedCdNotice(command, from)
 }
 
 /** Whether two paths are one folder: the shell reports its physical path, a session may hold a link. */

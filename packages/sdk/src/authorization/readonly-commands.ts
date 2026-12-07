@@ -64,6 +64,8 @@
  * asked about, and so is anything the protected-path and removal floors see.
  */
 
+import { isAbsolute, resolve } from 'node:path'
+
 import { pluginSuppliesProgram } from '../plugin/bin-path.js'
 import type { ShellDialect } from '../types/tool/index.js'
 import { bareRepositoryIndicator } from './bare-repository.js'
@@ -1003,6 +1005,9 @@ export function isReadOnlyCommandLine(
 
 	let runsGit = false
 	let changesDirectory = false
+	// The folders `git -C <folder>` names, each checked below like the folder the line starts in.
+	const gitFolders: string[] = []
+	const startFolder = options.directory ?? currentShellDirectory()
 	for (const command of lexed.commands) {
 		if (command.origin !== 'line') return false
 		if (!redirectionsAreHarmless(command.redirections)) return false
@@ -1050,10 +1055,33 @@ export function isReadOnlyCommandLine(
 		if (words.some((word) => looksLikeNetworkPath(word.value))) return false
 		if (words.some(namesProcessEnvironment)) return false
 
-		const argv = program.map((word) => word.value)
+		let argv = program.map((word) => word.value)
+		// `git -C <folder> <read>` reads the repository in a folder named in plain
+		// letters, which is what `cd <folder> && git <read>` does without the
+		// folder moving anywhere. Only one such folder, and the vetting below
+		// sees the line as if the option were not there. A folder outside the
+		// session's roots is a question for a person elsewhere (the path check
+		// reads `-C` as a path); a folder that looks like a bare repository is
+		// one here.
+		if (head.value === 'git' && argv[1] === '-C') {
+			const folder = program[2]
+			if (
+				folder === undefined ||
+				folder.expands ||
+				folder.value === '' ||
+				folder.value.startsWith('-') ||
+				folder.value.includes('\0')
+			) {
+				return false
+			}
+			gitFolders.push(folder.value)
+			argv = ['git', ...argv.slice(3)]
+		}
 		if (!commandIsReadOnly(argv, command.text)) return false
 		if (head.value === 'git' || head.value === 'gh') runsGit = true
-		if (head.value === 'cd') changesDirectory = true
+		if (head.value === 'cd' && !staysInFolder(argv, startFolder, changesDirectory)) {
+			changesDirectory = true
+		}
 	}
 	if (runsGit && changesDirectory) return false
 	// `$PWD` is read as the directory the line starts in; after a `cd` the shell
@@ -1064,8 +1092,32 @@ export function isReadOnlyCommandLine(
 	// that are only dangerous together. A folder that looks like a bare
 	// repository, here or above, is a question for a person.
 	if (runsGit) {
-		const directory = options.directory ?? currentShellDirectory()
+		const directory = startFolder
 		if (directory !== undefined && bareRepositoryIndicator(directory) !== undefined) return false
+		for (const folder of gitFolders) {
+			if (!isAbsolute(folder) && directory === undefined) return false
+			const target = isAbsolute(folder) ? folder : resolve(directory as string, folder)
+			if (bareRepositoryIndicator(target) !== undefined) return false
+		}
 	}
 	return true
+}
+
+/**
+ * Whether this `cd` leaves the shell where the line started: one plain target
+ * that is `.` or exactly the folder the line starts in, before anything else
+ * on the line has moved the shell. Only an exact spelling counts, so no
+ * `CDPATH`, link or `..` is read; a `cd` that cannot be shown to stay is a
+ * change of folder, as before.
+ */
+function staysInFolder(
+	argv: readonly string[],
+	start: string | undefined,
+	alreadyMoved: boolean,
+): boolean {
+	if (alreadyMoved || start === undefined || argv.length !== 2) return false
+	const target = argv[1] as string
+	if (target === '.') return true
+	const trimmed = (text: string): string => (text.length > 1 ? text.replace(/\/+$/, '') : text)
+	return isAbsolute(target) && trimmed(target) === trimmed(start)
 }
