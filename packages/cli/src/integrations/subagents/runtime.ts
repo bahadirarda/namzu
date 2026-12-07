@@ -2501,6 +2501,7 @@ export async function createSubagentRuntime(
 					success: true,
 					facts,
 					output: `${readOnlyNote ? `${readOnlyNote} ` : ''}Sub-agent ${agentId} for task ${JSON.stringify(description)} is ${progress} as task ${outcome.handle.taskId}; it has not completed. The person sees it titled ${JSON.stringify(description)}; name it that way.${workspaceNote(outcome.handle)}${nameNote} ${run_in_background ? 'It runs in the background.' : 'Waiting was released because the operator sent a message.'} Its result will arrive as a task notification.`,
+					data: {
 						task_id: outcome.handle.taskId,
 						state: outcome.handle.state,
 						...workspaceData(outcome.handle),

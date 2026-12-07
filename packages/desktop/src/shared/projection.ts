@@ -1142,9 +1142,9 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const stoppedWhileRunning =
 			prior?.stoppedWhileRunning ??
 			(event.stopAsked === true &&
-				prior?.status === 'pending' &&
-				liveTool.status === 'failed' &&
-				!liveTool.progress
+			prior?.status === 'pending' &&
+			liveTool.status === 'failed' &&
+			!liveTool.progress
 				? true
 				: undefined)
 		const tool: ProjectedToolCall = {

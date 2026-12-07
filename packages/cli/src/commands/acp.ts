@@ -2420,7 +2420,7 @@ export function createCliAcpRuntime(
 					if (
 						record.stopJobNews &&
 						jobWakeSettled &&
-						!request.signal?.aborted &&
+						!signal.aborted &&
 						record.session.monitors?.wakes()
 					)
 						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
