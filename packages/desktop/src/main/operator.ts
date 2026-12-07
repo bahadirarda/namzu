@@ -9272,6 +9272,26 @@ export class Operator {
 			...(restoredDraft !== undefined ? { restoredDraft } : {}),
 		})
 	}
+	/** The runs that ended while their conversation was busy: each gets its report turn once it is idle. */
+	private readonly workflowEndedWhileBusy = new Map<string, Set<string>>()
+	/** Starts the turn that reports an ended run: no message of the person's, the engine writes its notice. */
+	private startWorkflowWake(session: Conversation, runId: string): void {
+		// The mode is the one the person has chosen now, not the one the last message was sent
+		// with: a person who went from Full access back to asking must not be skipped past.
+		const mode = session.draftSettings?.options?.permissionMode
+		const options = session.lastSendOptions
+		this.startRun(session, {
+			id: randomUUID(),
+			createdAt: Date.now(),
+			prompt: `${WORKFLOW_WAKE_PREFIX}${runId}`,
+			files: [],
+			draftRevision: session.draftRevision ?? 0,
+			wake: true,
+			...(options || mode !== undefined
+				? { options: { ...options, ...(mode !== undefined ? { permissionMode: mode } : {}) } }
+				: {}),
+		})
+	}
 	private startRun(session: Conversation, item: PendingMessage): void {
 		session.executionRevision = (session.executionRevision ?? 0) + 1
 		session.turn.clearReceipts()
@@ -9568,6 +9588,15 @@ export class Operator {
 				) {
 					const next = session.turn.takeNextQueued()
 					if (next) this.startRun(session, next)
+					else {
+						const held = this.workflowEndedWhileBusy.get(session.view.id)
+						const runId = held?.values().next().value
+						if (held && runId !== undefined) {
+							held.delete(runId)
+							if (held.size === 0) this.workflowEndedWhileBusy.delete(session.view.id)
+							this.startWorkflowWake(session, runId)
+						}
+					}
 				}
 			}
 		}
@@ -10196,26 +10225,17 @@ export class Operator {
 				project.client.supportsWorkflows() &&
 				!session.view.palId &&
 				(!session.view.harness || session.view.harness === 'namzu') &&
-				!session.running &&
-				!session.admitting &&
-				session.queue.length === 0 &&
 				!this.closing
 			) {
-				// The mode is the one the person has chosen now, not the one the last message was sent
-				// with: a person who went from Full access back to asking must not be skipped past.
-				const mode = session.draftSettings?.options?.permissionMode
-				const options = session.lastSendOptions
-				this.startRun(session, {
-					id: randomUUID(),
-					createdAt: Date.now(),
-					prompt: `${WORKFLOW_WAKE_PREFIX}${notice.runId}`,
-					files: [],
-					draftRevision: session.draftRevision ?? 0,
-					wake: true,
-					...(options || mode !== undefined
-						? { options: { ...options, ...(mode !== undefined ? { permissionMode: mode } : {}) } }
-						: {}),
-				})
+				if (!session.running && !session.admitting && session.queue.length === 0)
+					this.startWorkflowWake(session, notice.runId)
+				else {
+					// A run that ends in the tail of a turn is announced before that turn's reply
+					// reaches here: the person's own queued messages go first, then the report.
+					const held = this.workflowEndedWhileBusy.get(session.view.id) ?? new Set<string>()
+					held.add(notice.runId)
+					this.workflowEndedWhileBusy.set(session.view.id, held)
+				}
 			}
 		} else if (frame.method === TITLE_NOTIFICATION) {
 			// The name the model gave a conversation. It replaces the words of the first message only

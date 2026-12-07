@@ -61,6 +61,8 @@ const rules = [
 		steps: [{ tool: 'search_tools', args: { query: 'select:workflow' } }, { tool: 'workflow', args: { script: WAIT('wait-two') } }, { text: 'The second run is waiting.' }],
 	},
 	{ match: /AGENT-HOLD wait-two/, steps: [{ hold: 'never', text: 'late' }] },
+	// The turn the app starts when the stopped run's end is told: without a scripted reply it would be empty and draw nothing, the end line with it.
+	{ match: /Workflow "wait-two"/, steps: [{ text: 'The second run was stopped.' }] },
 	{
 		match: /run a third workflow that waits/i,
 		steps: [{ tool: 'search_tools', args: { query: 'select:workflow' } }, { tool: 'workflow', args: { script: WAIT('wait-three') } }, { text: 'The third run is waiting.' }],
@@ -177,6 +179,7 @@ flow('a second run is stopped from its card and says so', async (w) => {
 	await shot(w, '6-second-running')
 	await runCard.getByRole('button', { name: 'Stop workflow wait-two' }).click()
 	await expect(w.page.getByTestId('workflow-end-line')).toContainText('Background workflow stopped', { timeout: T })
+	await expect(w.page.getByText('The second run was stopped.')).toBeVisible({ timeout: T })
 	await expect(runCard.getByRole('button', { name: /Stop workflow/ })).toHaveCount(0)
 	await shot(w, '7-second-stopped')
 })
