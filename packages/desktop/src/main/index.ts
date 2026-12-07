@@ -316,6 +316,7 @@ import {
 	type AutoUpdaterLike,
 	UpdateController,
 	bakedFeedDeclared,
+	updateFailureClass,
 	updateFailureDetail,
 	updateFeedFromEnv,
 } from './updater.js'
@@ -4204,6 +4205,7 @@ const appCanUpdate =
 		})
 	else
 		diagnostics.record('update_feed_ready', {
+			severity: 'info',
 			detail: updateFeed
 				? 'feed from the environment'
 				: bakedFeedDeclared(bakedUpdateConfig())
@@ -4320,8 +4322,8 @@ const updates = new UpdateController({
 			if (!window.isDestroyed()) window.webContents.send('namzu:update-state', state)
 	},
 	record: (event, details) =>
-		event === 'update_staged'
-			? diagnostics.record('update_staged', {
+		event === 'update_staged' || event === 'update_check'
+			? diagnostics.record(event, {
 					detail: typeof details?.detail === 'string' ? details.detail : undefined,
 				})
 			: diagnostics.record('update_failed', {
@@ -4336,6 +4338,17 @@ const updates = new UpdateController({
 							? 'installUpdate'
 							: 'checkForUpdate',
 					error: details?.error,
+					// The class of the failure in fixed words (an http status goes in the detail).
+					reason: (
+						{
+							network: 'update-network',
+							http: 'update-http',
+							parse: 'update-parse',
+							verify: 'update-verify',
+							'no-feed': 'update-no-feed',
+							other: 'update-other',
+						} as const
+					)[updateFailureClass(details?.error).kind],
 					detail: updateFailureDetail(details?.stage, details?.error),
 				}),
 })

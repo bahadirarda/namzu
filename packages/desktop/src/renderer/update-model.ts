@@ -93,6 +93,8 @@ export function updateDialogModel(state: UpdateState): UpdateDialogModel | undef
 		case 'ready':
 			return undefined
 		case 'installing':
+			// The versioned layout only switches folders: a small line, never a window (see `updateBannerModel`).
+			if (state.phase === 'restarting') return undefined
 			return {
 				title: 'Installing update',
 				body: `Namzu closes while the update installs. ${restartBody}`,
@@ -122,6 +124,8 @@ export interface UpdateBannerModel {
  * the person's choice; Later hides the line until the next start.
  */
 export function updateBannerModel(state: UpdateState): UpdateBannerModel | undefined {
+	if (state.status === 'installing' && state.phase === 'restarting')
+		return { text: 'Restarting to update…', actions: [] }
 	if (state.status !== 'ready') return undefined
 	if (state.error) return { text: state.error, actions: ['retry', 'later'] }
 	if (state.waiting) return { text: waitingBody(state.waiting), actions: ['later'] }

@@ -29,6 +29,10 @@ describe('lines that only read', () => {
 		'docker images',
 		'node -v',
 		'python3 --version',
+		'git --version',
+		'git version',
+		'npm --version',
+		'tsc --version',
 		'LANG=C ls',
 		'NO_COLOR=1 git status',
 		'cat file < /dev/null',
@@ -85,6 +89,13 @@ describe('lines that only read', () => {
 
 describe('lines that do not', () => {
 	it.each([
+		['yarn version (a project yarnPath runs a script)', 'yarn --version'],
+		['pnpm version (packageManager may fetch a release)', 'pnpm --version'],
+		['cargo version (a rustup shim may install a toolchain)', 'cargo --version'],
+		['rustc version (a rustup shim may install a toolchain)', 'rustc --version'],
+		['go version (go.mod toolchain may fetch one)', 'go version'],
+		['git version with a config override', 'git -c core.pager=x --version'],
+		['npm version with an extra option', 'npm --version --prefix /x'],
 		['a plain awk filter', "awk '{print $1}' f"],
 		['an awk filter with a field separator', "awk -F: -v n=3 '$2 == n {print $1}' file.txt"],
 		['an awk filter after a git read', "git ls-files | awk -F. '{print $NF}'"],

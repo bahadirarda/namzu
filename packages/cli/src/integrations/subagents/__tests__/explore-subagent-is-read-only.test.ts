@@ -61,6 +61,15 @@ async function runtimeWithBuiltins() {
 	return { runtime, registered }
 }
 
+async function toolListOf(registered: readonly AgentDefinition[], id: string) {
+	const definition = registered.find((d) => d.info.id === id)
+	if (!definition?.configBuilder) throw new Error(`no definition registered for ${id}`)
+	const config = (await definition.configBuilder({})) as unknown as {
+		toolsets: readonly Toolset[]
+	}
+	return config.toolsets.flatMap((ts) => ts.tools())
+}
+
 async function toolsOf(registered: readonly AgentDefinition[], id: string) {
 	const definition = registered.find((d) => d.info.id === id)
 	if (!definition?.configBuilder) throw new Error(`no definition registered for ${id}`)
@@ -102,11 +111,48 @@ describe('the explore sub-agent', () => {
 		expect(names).toContain('read')
 		expect(names).toContain('grep')
 		expect(names).toContain('glob')
-		for (const mutating of ['write', 'edit', 'bash']) {
+		for (const mutating of ['write', 'edit', 'notebook_edit', 'Agent']) {
 			expect(names, `${mutating} must not reach a read-only child`).not.toContain(mutating)
 		}
-		expect(prompt).toContain('reading and searching tools only')
+		// The shell and the web are kept: a version check is a read.
+		for (const kept of ['bash']) {
+			expect(names, `${kept} must reach a read-only child`).toContain(kept)
+		}
+		expect(prompt).toContain('You are read-only')
+		expect(prompt).toContain('general-purpose agent')
 		expect(prompt, 'the shared working doctrine still applies').toContain('## How you work')
+	})
+
+	it('runs a command that only reads through the shell, and refuses one that changes things without asking', async () => {
+		const { registered } = await runtimeWithBuiltins()
+		for (const type of [EXPLORE_SUBAGENT, PLAN_SUBAGENT]) {
+			const bash = (await toolListOf(registered, type)).find((tool) => tool.name === 'bash')
+			if (!bash) throw new Error(`${type} has no shell`)
+			const context = { workingDirectory: process.cwd() } as never
+
+			// A read passes the pre-review check and runs.
+			expect(await bash.refuseBeforeReview?.({ command: 'git --version' } as never, context)).toBe(
+				undefined,
+			)
+			const ran = await bash.execute({ command: 'git --version', timeout: 30000 } as never, context)
+			expect(ran.success, ran.error).toBe(true)
+			expect(ran.output).toContain('git version')
+
+			// A change is refused before any review, in words that name general-purpose.
+			for (const command of ['rm -rf build', 'npm install left-pad', 'echo hi > out.txt']) {
+				const refused = await bash.refuseBeforeReview?.({ command } as never, context)
+				expect(refused?.error, command).toContain('general-purpose')
+				const result = await bash.execute({ command } as never, context)
+				expect(result.success, command).toBe(false)
+				expect(result.error).toContain('general-purpose')
+			}
+			// A background job is not a read either.
+			const background = await bash.refuseBeforeReview?.(
+				{ command: 'git --version', run_in_background: true } as never,
+				context,
+			)
+			expect(background?.error).toContain('general-purpose')
+		}
 	})
 
 	it('leaves the general-purpose roster whole', async () => {
@@ -136,7 +182,7 @@ describe('the plan sub-agent', () => {
 		const explore = await toolsOf(registered, EXPLORE_SUBAGENT)
 
 		expect(plan.names).toEqual(explore.names)
-		for (const mutating of ['write', 'edit', 'bash']) {
+		for (const mutating of ['write', 'edit', 'notebook_edit', 'Agent']) {
 			expect(plan.names, `${mutating} must not reach a planner`).not.toContain(mutating)
 		}
 	})
@@ -145,7 +191,7 @@ describe('the plan sub-agent', () => {
 		const { registered } = await runtimeWithBuiltins()
 		const { prompt } = await toolsOf(registered, PLAN_SUBAGENT)
 
-		expect(prompt).toContain('reading and searching tools only')
+		expect(prompt).toContain('You are read-only')
 		expect(prompt).toContain('numbered steps')
 		expect(prompt).toContain('risks')
 		expect(prompt).toContain('## How you work')

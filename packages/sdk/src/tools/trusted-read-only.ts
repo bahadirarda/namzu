@@ -1,4 +1,5 @@
-import type { ToolSourceRef } from '../toolsets/types.js'
+import { type ToolSourceRef, type Toolset, toToolSourceRef } from '../toolsets/types.js'
+import { filtered, mapTools } from '../toolsets/wrappers.js'
 import type { ToolDefinition } from '../types/tool/index.js'
 
 /**
@@ -58,4 +59,62 @@ export function isTrustedReadOnly(
 	if (source?.kind === 'mcp_server' && !source.readOnlyHintTrusted) return false
 
 	return tool.isReadOnly(input)
+}
+
+/**
+ * Tools whose read-only answer depends on the call, not on the tool: the shell.
+ * Asked with no input they say no, so a roster cut by {@link isTrustedReadOnly}
+ * drops them even though `git --version` reads and changes nothing.
+ */
+const CALL_SCOPED_READ_ONLY_TOOLS: ReadonlySet<string> = new Set(['bash'])
+
+/** What a read-only delegate is told when its call would change something. */
+export function readOnlyCallRefusal(toolName: string): string {
+	return `Not run: this agent is read-only, and this ${toolName} call is not one that only reads (it may write, install, start something or leave the sandbox). Run only commands that read, such as listing, searching, printing a file, git status, git log, git diff or a --version check. If the task needs a change, stop and tell your parent which change is needed, so it can hand the work to a general-purpose agent.`
+}
+
+/**
+ * The tool, kept in a read-only delegate's roster: a call runs only when the
+ * tool itself says THIS call reads. Any other call is refused with plain text,
+ * before review, so a read-only delegate never puts a question to the person
+ * and cannot be talked into a change by an approval. The permission gate, the
+ * send floor and the mode still apply to a call that does run.
+ */
+export function readOnlyCallsOnly(tool: ToolDefinition): ToolDefinition {
+	const refusal = readOnlyCallRefusal(tool.name)
+	const reads = (input: unknown): boolean => {
+		try {
+			return tool.isReadOnly?.(input as never) === true
+		} catch {
+			return false
+		}
+	}
+	return {
+		...tool,
+		refuseBeforeReview: async (input, context) => {
+			if (!reads(input)) return { error: refusal }
+			return tool.refuseBeforeReview?.(input, context)
+		},
+		execute: async (input, context) => {
+			if (!reads(input)) return { success: false, output: '', error: refusal }
+			return tool.execute(input, context)
+		},
+	}
+}
+
+/**
+ * One toolset cut for a read-only delegate: every tool whose own claim is
+ * trusted and true, plus the shell, kept behind {@link readOnlyCallsOnly}.
+ * Run this on each contributing toolset, before any combine, for the reason
+ * `tools/roster.ts` gives.
+ */
+export function readOnlyDelegateToolset(ts: Toolset): Toolset {
+	const source = toToolSourceRef(ts.source)
+	const scoped = (tool: ToolDefinition): boolean =>
+		source.kind !== 'mcp_server' && CALL_SCOPED_READ_ONLY_TOOLS.has(tool.name)
+	return mapTools(
+		filtered(ts, (tool, src) => scoped(tool) || isTrustedReadOnly(tool, undefined, src)),
+		(tool) =>
+			scoped(tool) && !isTrustedReadOnly(tool, undefined) ? readOnlyCallsOnly(tool) : tool,
+	)
 }
