@@ -30,6 +30,7 @@ export type ActionKind =
 	| 'skill'
 	| 'workflow'
 	| 'image'
+	| 'memory'
 	| 'other'
 
 export interface ActionFile {
@@ -293,6 +294,42 @@ function searchLead(
 				declined: 'Declined listing files in',
 			}
 	return (kind === 'grep' ? grep : glob)[state]
+}
+
+/** The memory tools a conversation can call: what the person sees is a note kept, changed or removed. */
+const MEMORY_WRITES = new Set(['save_memory', 'update_memory', 'delete_memory'])
+
+/** "Saved a note: Budget limit", from the tool's own words; without a title, just "Saved a note". */
+export function memoryRowLabel(
+	title: string,
+	state: ToolTranscriptState,
+	noteTitle: string | undefined,
+): string {
+	const verbs: Record<string, [string, string, string]> = {
+		save_memory: ['Saved a note', 'Saving a note', 'Couldn’t save a note'],
+		update_memory: ['Updated a note', 'Updating a note', 'Couldn’t update a note'],
+		delete_memory: ['Removed a note', 'Removing a note', 'Couldn’t remove a note'],
+	}
+	const [done, doing, failed] = verbs[title] ?? verbs.save_memory!
+	const lead =
+		state === 'completed'
+			? done
+			: state === 'failed'
+				? failed
+				: state === 'running' || state === 'waiting'
+					? doing
+					: `Stopped: ${doing.toLowerCase()}`
+	return noteTitle ? `${lead}: ${clip(noteTitle, 80)}` : lead
+}
+
+/** The title a memory call carries, in the receipt's quotes (`Memory saved: id — "Title"`) or the call's own title. */
+function memoryNoteTitle(tool: ProjectedToolCall): string | undefined {
+	for (const view of [tool.view, tool.callView]) {
+		if (view?.kind !== 'generic') continue
+		const quoted = /"([^"\n]{1,120})"/.exec(view.label)
+		if (quoted?.[1]) return quoted[1]
+	}
+	return undefined
 }
 
 function observedActionLabel(
@@ -1022,7 +1059,12 @@ export function toolTranscriptPresentation(
 		!palName && !skill && !asked && !observed && view.kind !== 'diff' && facts
 			? factsRow(tool, state, facts, call)
 			: undefined
-	if (workflow) {
+	if (MEMORY_WRITES.has(tool.title)) {
+		// A note kept for later is its own row, never "Ran a command": it says what was kept, and opens the notes.
+		kind = 'memory'
+		label = memoryRowLabel(tool.title, state, memoryNoteTitle(tool))
+		detailView = undefined
+	} else if (workflow) {
 		// The row says what happened to the workflow in two parts; its card, not a receipt, is the detail.
 		kind = 'workflow'
 		subagent = workflowRowParts(state, workflow.name ?? workflow.described)

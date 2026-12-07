@@ -1,11 +1,15 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { useEffect, useRef, useState } from 'react'
 import type { SavedMemory } from '../shared/memory-protocol.js'
+import type { ConversationSearchHit } from '../shared/protocol.js'
 import { catalogueEntry } from '../shared/settings-catalogue.js'
 import {
 	DELETE_COPY,
+	FIND_CONVERSATIONS,
 	INSTRUCTIONS_CHANGED,
 	filterMemories,
+	findQuery,
+	foundText,
 	instructionsNote,
 	instructionsToSave,
 	originText,
@@ -148,9 +152,12 @@ function ManageMemoryRow({
 export function MemoryDialog({
 	memory,
 	projectName,
+	onOpenConversation,
 }: {
 	memory: SavedMemoryControls & { setOpen(open: boolean): void }
 	projectName?: string
+	/** Opens a conversation the shortcut found; without it the results are listed but not opened. */
+	onOpenConversation?: (conversationId: string) => void
 }) {
 	const [query, setQuery] = useState('')
 	const [openId, setOpenId] = useState<string>()
@@ -183,6 +190,14 @@ export function MemoryDialog({
 								item={current}
 								memory={memory}
 								onClose={() => setOpenId(undefined)}
+								onFindOpen={
+									onOpenConversation
+										? (id) => {
+												memory.setOpen(false)
+												onOpenConversation(id)
+											}
+										: undefined
+								}
 							/>
 						) : (
 							<>
@@ -258,11 +273,27 @@ function MemoryEditor({
 	item,
 	memory,
 	onClose,
+	onFindOpen,
 }: {
 	item: SavedMemory
 	memory: SavedMemoryControls
 	onClose(): void
+	onFindOpen?: ((conversationId: string) => void) | undefined
 }) {
+	const [found, setFound] = useState<ConversationSearchHit[]>()
+	const [finding, setFinding] = useState(false)
+	const find = async () => {
+		const search = typeof window === 'undefined' ? undefined : window.namzu?.searchConversations
+		if (!search || finding) return
+		setFinding(true)
+		try {
+			setFound((await search(findQuery(title))).slice(0, 8))
+		} catch {
+			setFound([])
+		} finally {
+			setFinding(false)
+		}
+	}
 	const [title, setTitle] = useState(item.title)
 	const [text, setText] = useState<string>()
 	const [revision, setRevision] = useState(item.revision)
@@ -353,6 +384,29 @@ function MemoryEditor({
 				disabled={text === undefined}
 				onChange={(event) => setText(event.target.value)}
 			/>
+			<div className="memory-find">
+				<Button variant="outline" size="sm" disabled={finding} onClick={() => void find()}>
+					{FIND_CONVERSATIONS}
+				</Button>
+				{found && (
+					<div className="memory-find-results">
+						<p className="settings-note" role="status">
+							{foundText(found.length)}
+						</p>
+						{found.map((hit) => (
+							<button
+								key={hit.conversationId}
+								type="button"
+								className="memory-find-hit"
+								disabled={!onFindOpen}
+								onClick={() => onFindOpen?.(hit.conversationId)}
+							>
+								{hit.excerpt}
+							</button>
+						))}
+					</div>
+				)}
+			</div>
 			{problem && (
 				<p role="alert" className="settings-error">
 					{problem}

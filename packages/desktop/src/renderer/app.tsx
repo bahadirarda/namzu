@@ -67,6 +67,7 @@ import type { UpdateState } from '../shared/update-protocol.js'
 import {
 	BackgroundJobsContext,
 	BackgroundWorkContext,
+	OpenMemoryContext,
 	type DelegationActions,
 } from './activity-actions.js'
 import {
@@ -10105,6 +10106,13 @@ export function App({
 											value={providerName(choice.provider, failedProviderLabel)}
 										>
 											<ProjectFilesContext.Provider value={projectFiles}>
+												<OpenMemoryContext.Provider
+													value={
+														projectIdForEdits
+															? () => openProjectSettings(projectIdForEdits, 'memory')
+															: null
+													}
+												>
 												<BackgroundWorkContext.Provider value={openBackgroundWork}>
 													<BackgroundJobsContext.Provider value={backgroundJobs}>
 														<WorkflowActionsContext.Provider value={workflowActions}>
@@ -10199,6 +10207,7 @@ export function App({
 														</WorkflowActionsContext.Provider>
 													</BackgroundJobsContext.Provider>
 												</BackgroundWorkContext.Provider>
+												</OpenMemoryContext.Provider>
 											</ProjectFilesContext.Provider>
 										</ProviderNameContext.Provider>
 									)}

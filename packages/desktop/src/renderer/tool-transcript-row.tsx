@@ -4,6 +4,7 @@ import {
 	ActivityActionsContext,
 	BackgroundJobsContext,
 	BackgroundWorkContext,
+	OpenMemoryContext,
 	fullPath,
 	openAction,
 	openTarget,
@@ -54,7 +55,9 @@ export function actionIcon(kind: ActionKind) {
 					? FileTextIcon
 					: kind === 'search' || kind === 'web' || kind === 'lookup'
 						? SearchIcon
-						: WrenchIcon
+						: kind === 'memory'
+							? FileTextIcon
+							: WrenchIcon
 }
 
 /** Hover or keyboard focus on a row shows the text; the row itself is the focus stop. */
@@ -185,6 +188,7 @@ export function ToolTranscriptRow({
 		blockedCommand,
 	} = presentation
 	const Icon = actionIcon(kind)
+	const openMemory = useContext(OpenMemoryContext) ?? undefined
 	const active = state === 'running' || state === 'waiting'
 	const liveOutput = active && kind === 'command' ? tool.progress?.output : undefined
 	const callFacts =
@@ -468,6 +472,20 @@ export function ToolTranscriptRow({
 						}
 						onClick={() => openBackground?.({ id: groupJob.id })}
 					/>
+				</div>
+			</div>
+		)
+	// A note kept for later: the row says what was kept, with Open to the notes of the project.
+	if (kind === 'memory')
+		return (
+			<div {...props}>
+				<div className="tool-trigger tool-summary" tabIndex={0} {...focusProps}>
+					<Icon className="tool-icon" aria-hidden="true" />
+					{text}
+					{trailing}
+					{openMemory && state === 'completed' && tool.title !== 'delete_memory' && (
+						<RowAction label="Open" onClick={openMemory} />
+					)}
 				</div>
 			</div>
 		)

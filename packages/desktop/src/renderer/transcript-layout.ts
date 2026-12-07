@@ -148,6 +148,12 @@ function categoryPhrase(
 			(n) => `wrote ${n} files`,
 			(n) => `writing ${n} files`,
 		],
+		memory: [
+			'saved a note',
+			'saving a note',
+			(n) => `saved ${n} notes`,
+			(n) => `saving ${n} notes`,
+		],
 		image: [
 			'generated an image',
 			'generating an image',
