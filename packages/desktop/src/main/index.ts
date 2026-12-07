@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
-import { realpath, stat, writeFile } from 'node:fs/promises'
+import { readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -41,6 +41,7 @@ import {
 	readEngineUpdateRequest,
 } from '../shared/engine-update-protocol.js'
 import { ExpectedHostAnswer, answerExpected } from '../shared/expected-host-answer.js'
+import { exportFileName, isExportRange } from '../shared/export-protocol.js'
 import { readBounds, readExtensionId, readPageId, readTheme } from '../shared/extension-ui.js'
 import { EXTENSION_BRIDGE_METHODS } from '../shared/extensions-view.js'
 import { type OsState, trayName } from '../shared/os-state.js'
@@ -118,12 +119,14 @@ import { createGlowSurface } from './computer-glow-window.js'
 import { ComputerGlow } from './computer-glow.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
+import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import {
 	DamagedFileError,
 	DamagedFilesNotices,
 	parseJsonShape,
 	readStoredFile,
 } from './damaged-files.js'
+import { WrittenExports, previewExport, runExport } from './data-export.js'
 import { DesktopSettingsStore } from './desktop-settings.js'
 import {
 	DesktopDiagnostics,
@@ -279,7 +282,6 @@ import {
 import { type StorageLayout, clearStorage, measureStorage } from './storage-usage.js'
 import { installStreamRendererPolicy, withStreamRendererPort } from './stream-renderer-policy.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
-import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import { SystemNotices } from './system-notices.js'
 import { SHOW_TABS_MENU_ID, commandMenuKeys, showTabsMenuItem, tabMenuItems } from './tab-menu.js'
 import { TerminalHostClient } from './terminal-client.js'
@@ -287,6 +289,7 @@ import { engineHost, findProgram, shellEnvironment } from './terminal-env.js'
 import { TerminalHub } from './terminal-hub.js'
 import { TerminalTabStore } from './terminal-tab-store.js'
 import { productTitle, testProfileName } from './test-profile.js'
+import { revealToolServerConfig, revealToolServerLog } from './tool-server-files.js'
 import { TrayController } from './tray-controller.js'
 import { trayRepresentations, trayTheme } from './tray-icons.js'
 import { paintTestMark } from './tray-mark.js'
@@ -2475,6 +2478,82 @@ function register(): void {
 	handle('terminals', () => terminals.list())
 	handle('terminalAvailability', (projectId: string) => terminals.availability(projectId))
 	handle('osState', () => osState())
+	// Export your data. One at a time; the window never names a path, and the save dialog is the only
+	// place a destination is chosen.
+	let activeExport: AbortController | undefined
+	const writtenExports = new WrittenExports()
+	const exportSource = {
+		conversations: () => operator.exportConversations(),
+		projects: () => operator.exportProjects(),
+		markdown: async (id: string) => (await operator.conversationMarkdown(id)).markdown,
+	}
+	handle('exportPreview', (range: unknown) => {
+		if (!isExportRange(range)) throw new Error('Choose a date range.')
+		return previewExport(exportSource, namzuHome(), range, Date.now())
+	})
+	handleWindow('exportRun', async ({ window }, range: unknown) => {
+		if (!isExportRange(range)) throw new Error('Choose a date range.')
+		if (activeExport) throw new ExpectedHostAnswer('An export is already running.')
+		const controller = new AbortController()
+		activeExport = controller
+		try {
+			const outcome = await runExport({
+				source: exportSource,
+				namzuHome: namzuHome(),
+				range,
+				now: Date.now(),
+				signal: controller.signal,
+				onProgress: (progress) => {
+					if (!window.isDestroyed() && !window.webContents.isDestroyed())
+						window.webContents.send('namzu:export-progress', progress)
+				},
+				choosePath: async () => {
+					const downloads = app.getPath('downloads')
+					const taken = new Set(
+						(await readdir(downloads).catch(() => [] as string[])).map((name) => name),
+					)
+					const picked = await dialog.showSaveDialog(window, {
+						title: 'Export your data',
+						defaultPath: join(
+							downloads,
+							exportFileName(new Date(), (name) => taken.has(name)),
+						),
+						filters: [{ name: 'Zip file', extensions: ['zip'] }],
+					})
+					if (picked.canceled || !picked.filePath) return undefined
+					return keepExtension(picked.filePath, 'namzu-export.zip')
+				},
+			})
+			if (outcome.status === 'done') writtenExports.remember(outcome.path)
+			return outcome
+		} finally {
+			activeExport = undefined
+		}
+	})
+	handle('exportCancel', () => {
+		activeExport?.abort()
+	})
+	handle('exportShow', async (path: unknown) => {
+		const known = await writtenExports.revealable(path)
+		if (!known) throw new ExpectedHostAnswer('That file is no longer there.')
+		shell.showItemInFolder(known)
+	})
+	handle('revealToolServerLog', (name: unknown) =>
+		revealToolServerLog(
+			{ openPath: (path) => shell.openPath(path), showItemInFolder: () => undefined },
+			namzuHome(),
+			name,
+		),
+	)
+	handle('revealToolServerConfig', async () => {
+		await revealToolServerConfig(
+			{
+				openPath: (path) => shell.openPath(path),
+				showItemInFolder: (path) => shell.showItemInFolder(path),
+			},
+			namzuHome(),
+		)
+	})
 	handle('storageUsage', () => measureStorage(storageLayout()))
 	handle('clearStorage', (id: unknown) => clearStorage(storageLayout(), id))
 	handle('trustedFolders', () => engineTrustList.view())

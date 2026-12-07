@@ -11,6 +11,8 @@ type Bridge = Pick<
 	| 'mcpSignInStatus'
 	| 'cancelMcpSignIn'
 	| 'mcpServerAction'
+	| 'revealToolServerLog'
+	| 'revealToolServerConfig'
 >
 
 export interface McpRowActions {
@@ -31,6 +33,10 @@ export interface McpServersControls {
 	approve: () => Promise<void>
 	/** Reads the list again, for after the person's own servers change. */
 	reload?: () => void
+	/** Opens one server's log; rejects with a sentence for the person when there is none. */
+	viewLogs?: (name: string) => Promise<void>
+	/** Shows the settings file in the file manager. */
+	editConfig?: () => Promise<void>
 }
 
 /** What was last read, and for which project: a list never shows under another project's name. */
@@ -177,5 +183,7 @@ export function useMcpServers(
 		reload: () => {
 			if (reader && projectId) reader.load(projectId)
 		},
+		...(api?.revealToolServerLog ? { viewLogs: api.revealToolServerLog } : {}),
+		...(api?.revealToolServerConfig ? { editConfig: api.revealToolServerConfig } : {}),
 	}
 }

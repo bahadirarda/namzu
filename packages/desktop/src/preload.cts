@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { BrowserPaneState } from './shared/browser-pane.js'
 import type { EngineDeliveryView } from './shared/engine-delivery-protocol.js'
 import type { EngineUpdateNotice, EngineUpdatesState } from './shared/engine-update-protocol.js'
+import type { ExportProgress } from './shared/export-protocol.js'
 import type { LocalListeningEvent } from './shared/local-listening-protocol.js'
 import type { LocalSpeechEvent } from './shared/local-speech-protocol.js'
 import type { PalComputerSetupState } from './shared/pal-computer-setup.js'
@@ -452,6 +453,17 @@ const api: DesktopApi = {
 	terminals: () => invoke('terminals'),
 	terminalAvailability: (projectId) => invoke('terminalAvailability', projectId),
 	osState: () => invoke('osState'),
+	exportPreview: (range) => invoke('exportPreview', range),
+	exportRun: (range) => invoke('exportRun', range),
+	exportCancel: () => invoke('exportCancel'),
+	exportShow: (path) => invoke('exportShow', path),
+	onExportProgress: (listener) => {
+		const handler = (_event: unknown, progress: ExportProgress) => listener(progress)
+		ipcRenderer.on('namzu:export-progress', handler)
+		return () => ipcRenderer.removeListener('namzu:export-progress', handler)
+	},
+	revealToolServerLog: (name) => invoke('revealToolServerLog', name),
+	revealToolServerConfig: () => invoke('revealToolServerConfig'),
 	storageUsage: () => invoke('storageUsage'),
 	projectUsage: (id) => invoke('projectUsage', id),
 	projectAccess: (id) => invoke('projectAccess', id),

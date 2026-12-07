@@ -62,6 +62,8 @@ import {
 	plainVersion,
 } from './engine-delivery-model.js'
 import { EngineUpdateRows, type EngineUpdateTarget } from './engine-updates-section.js'
+import { ExportDialog } from './export-dialog.js'
+import { EXPORT_COPY } from './export-model.js'
 import { ExtensionsSection } from './extensions-section.js'
 import { ADD_EXTENSION_EVENT, useExtensionsSnapshot } from './extensions-store.js'
 import { FontChoice } from './font-choice.js'
@@ -128,6 +130,7 @@ import type { UsageLimitsControl } from './usage-limits-popover.js'
 import { UsageSection } from './usage-section.js'
 import { useClock } from './use-clock.js'
 import { type ConfigSettingsControls, useConfigSettings } from './use-config-settings.js'
+import { useDataExport } from './use-data-export.js'
 import type { DesktopSettingsControls } from './use-desktop-settings.js'
 import { useEngineDelivery } from './use-engine-delivery.js'
 import { useEngineUpdates } from './use-engine-updates.js'
@@ -750,7 +753,15 @@ function SectionRows(props: SectionProps) {
 				{ heading: 'Voice', before: <SpeechSection {...props} /> },
 				{ heading: 'System', before: <SystemRows {...props} /> },
 				{ heading: 'Namzu engine', before: <NamzuEngineRows {...props} /> },
-				{ heading: 'Storage', before: <StorageRow /> },
+				{
+					heading: 'Storage',
+					before: (
+						<>
+							<StorageRow />
+							<ExportRow />
+						</>
+					),
+				},
 			])
 		case 'about':
 			return rows([
@@ -1625,6 +1636,37 @@ function StorageRow() {
 		<ManageRow id="storage" label="storage" available={!!bridge?.storageUsage}>
 			<StoragePanelContainer bridge={bridge} />
 		</ManageRow>
+	)
+}
+
+/** Export your data: one row, one button; the dialog does the rest. */
+function ExportRow() {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const [open, setOpen] = useState(false)
+	const opener = useRef<HTMLButtonElement>(null)
+	const exporting = useDataExport(bridge, open)
+	return (
+		<CatalogueRow id="export-data">
+			<Button
+				ref={opener}
+				variant="outline"
+				size="sm"
+				disabled={!bridge?.exportRun}
+				onClick={() => {
+					exporting.reset()
+					setOpen(true)
+				}}
+			>
+				{EXPORT_COPY.open}
+			</Button>
+			{open && (
+				<ExportDialog
+					exporting={exporting}
+					onClose={() => setOpen(false)}
+					returnFocus={() => opener.current}
+				/>
+			)}
+		</CatalogueRow>
 	)
 }
 

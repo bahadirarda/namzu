@@ -303,6 +303,7 @@ import {
 import { type BackgroundWorkOwner, BackgroundWorkStatusTracker } from './background-work-status.js'
 import { ComputerGrants } from './computer-grants.js'
 import { ConversationUnread } from './conversation-unread.js'
+import type { ExportConversation, ExportProject } from './data-export.js'
 import {
 	type DesktopConversationSnapshot,
 	DesktopConversationStore,
@@ -629,6 +630,13 @@ function readMcpServers(value: unknown): McpServersView | null {
 		const detail = text(row.detail, 200)
 		const plugin = row.origin === 'plugin' ? text(row.plugin, 64) : undefined
 		const fingerprint = text(row.fingerprint, 128)
+		// Names only: a value the engine should never have sent is not looked for.
+		const variables = Array.isArray(row.variables)
+			? row.variables
+					.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+					.slice(0, 20)
+					.map((entry) => withoutControls(entry).slice(0, 64))
+			: []
 		rows.push({
 			name: row.name,
 			...(row.needsAuthorization === true ? { needsAuthorization: true } : {}),
@@ -639,6 +647,7 @@ function readMcpServers(value: unknown): McpServersView | null {
 			...(detail ? { detail } : {}),
 			...(plugin ? { plugin } : {}),
 			...(fingerprint && row.state === 'waiting' ? { fingerprint } : {}),
+			...(variables.length > 0 ? { variables } : {}),
 		})
 	}
 	const failed =
@@ -5214,6 +5223,37 @@ export class Operator {
 		project.conversationCatalogue?.set(view.id, { ...view })
 		this.persistDesktop()
 		return { ...view, ...(boundary ? { composerText: boundary.composerText } : {}) }
+	}
+	/**
+	 * The conversations Export your data reads: every one this app has loaded for the sidebar, with the
+	 * time it last changed. Pals' conversations are not the person's own chats and are left out here.
+	 */
+	exportConversations(): ExportConversation[] {
+		const out: ExportConversation[] = []
+		for (const session of this.conversations.values()) {
+			if (session.view.palId) continue
+			const updatedAt = Date.parse(session.view.updatedAt)
+			out.push({
+				id: session.view.id,
+				runtimeSessionId: session.runtimeSessionId,
+				projectId: session.view.projectId,
+				title: session.view.title,
+				updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+				pinned: session.view.pinned === true,
+				otherEngine: Boolean(session.view.harness && session.view.harness !== 'namzu'),
+			})
+		}
+		return out
+	}
+	/** The projects Export your data lists (paths only): the person's own, not chats or Pals. */
+	exportProjects(): ExportProject[] {
+		return [...this.projects.values()]
+			.filter((project) => !project.view.palId && !project.view.isChat)
+			.map((project) => ({
+				id: project.view.id,
+				name: project.view.name,
+				path: project.view.path,
+			}))
 	}
 	async conversationMarkdown(sessionId: string): Promise<{ markdown: string; truncated: boolean }> {
 		const session = this.namzuConversation(sessionId, 'be exported')

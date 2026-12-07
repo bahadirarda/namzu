@@ -5,8 +5,13 @@ import type { SignInStatus } from '../shared/sign-in-protocol.js'
 import { ListEditor } from './config-settings-lists.js'
 import {
 	ADD_CONNECTOR_EVENT,
+	CONFIG_NOT_OPENED,
+	EDIT_CONFIG,
+	LOG_NOT_OPENED,
+	NO_TOOL_SERVERS,
 	OPEN_A_PROJECT_FOR_SERVERS,
 	type ServerDraft,
+	VIEW_LOGS,
 	approveLabel,
 	changeFromDraft,
 	draftFor,
@@ -184,6 +189,52 @@ export function ServerDialog({
 				missing={missing}
 			/>
 		</SettingsDialog>
+	)
+}
+
+/** A sentence for a refused log or settings-file request; the host's own words when it gave them. */
+function sentenceOf(failure: unknown, fallback: string): string {
+	return failure instanceof Error && failure.message ? failure.message : fallback
+}
+
+/** Opens one server's log in the system's default app, and says why when there is none yet. */
+function ViewLogsButton({ name, open }: { name: string; open: (name: string) => Promise<void> }) {
+	const [message, setMessage] = useState<string>()
+	return (
+		<span className="mcp-server-logs">
+			<Button
+				variant="ghost-muted"
+				size="xs"
+				aria-label={`${VIEW_LOGS} for ${name}`}
+				onClick={() => {
+					setMessage(undefined)
+					open(name).catch((failure) => setMessage(sentenceOf(failure, LOG_NOT_OPENED)))
+				}}
+			>
+				{VIEW_LOGS}
+			</Button>
+			{message && <output>{message}</output>}
+		</span>
+	)
+}
+
+/** Shows the settings file that holds the tool servers; created first when it is missing. */
+function EditConfigButton({ edit }: { edit: () => Promise<void> }) {
+	const [message, setMessage] = useState<string>()
+	return (
+		<>
+			<Button
+				variant="outline"
+				size="sm"
+				onClick={() => {
+					setMessage(undefined)
+					edit().catch((failure) => setMessage(sentenceOf(failure, CONFIG_NOT_OPENED)))
+				}}
+			>
+				{EDIT_CONFIG}
+			</Button>
+			{message && <output className="settings-error">{message}</output>}
+		</>
 	)
 }
 
@@ -477,7 +528,14 @@ export function McpServersRows({
 		) : null
 	}
 	const ownError = own?.error && !draft ? own.error : undefined
-	const rowAction = addButton || undefined
+	const editConfig = servers.editConfig
+	const rowAction =
+		addButton || editConfig ? (
+			<span className="settings-config-field">
+				{editConfig && <EditConfigButton edit={editConfig} />}
+				{addButton}
+			</span>
+		) : undefined
 	// The row stays when no project is open, and says why it has nothing to show of the project's.
 	if (!servers.supported)
 		return (
@@ -577,7 +635,9 @@ export function McpServersRows({
 					!servers.error &&
 					!servers.view?.error &&
 					!fileBroken && (
-						<p className="settings-note">No tool servers are set up for this project.</p>
+						<p className="settings-note">
+							{NO_TOOL_SERVERS}. Add a tool server, or open the settings file to write one.
+						</p>
 					)}
 				{rows.length > 0 && (
 					<ul className="mcp-server-list" aria-label="Tool server list">
@@ -590,6 +650,10 @@ export function McpServersRows({
 										{row.detail ? ` · ${row.detail}` : ''}
 									</span>
 									{row.reason && <span className="mcp-server-reason">{row.reason}</span>}
+									{row.variables && (
+										<span className="mcp-server-where">Variables: {row.variables}</span>
+									)}
+									{servers.viewLogs && <ViewLogsButton name={row.name} open={servers.viewLogs} />}
 									{servers.rowActions && (
 										<ConnectionActions
 											key={servers.rowActions.projectId}
