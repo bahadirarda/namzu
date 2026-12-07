@@ -1,5 +1,12 @@
 # @namzu/desktop
 
+## 0.8.77
+
+### Patch Changes
+
+- 42ae375: A project can be given folders with a plain consent. Choosing "Give access to a folder" (the folder chip of a project with no folder, the No folder card, or Project settings, Environment) opens the folder dialog and then says which folder, what conversations may do there (read and edit files, run commands, including in folders inside it), that nothing is sent, merged, pushed, published or deleted without asking, and how to take it back. A project can hold several folders (up to 16, a folder covers the folders inside it) with one default, or Namzu asks which folder to use for each new conversation. Removing a folder, or turning "Your computer" off, stops work started in it and Namzu asks again; folders switched off stay listed until you allow them. A project with no folder that gains one keeps its earlier conversations in its own files and starts new ones in the folder. The composer footer of a project with no folder says "No folder" instead of "This computer", and the card no longer repeats "No folder yet". The extra folders and the computer switch now live in `project-records.json`; `project-folders.json` and `project-access.json` are still written beside it, with the folders that are on, so an older Namzu reads the same lists.
+- 850b3ad: New experimental setting `coordinator.enabled` ("Project overview and threads", Settings, Experimental; off by default, your own config file only). With it on, a project in Desktop has a pinned **Overview** row: one long-lived conversation that coordinates the project and starts a thread for each piece of work (`start_thread`, `message_thread`, `list_threads`, `read_thread`, `stop_thread`). A thread is a teammate that carries the project's id, so it runs on the existing teammates machinery; there is no cap on how many (the provider's own limit is the brake). In the terminal, `/overview` turns the conversation into an Overview, `/overview threads` lists the threads and `/overview stop <name>` stops one. Nothing changes for you unless you turn the setting on. `namzu/project/context` also accepts an optional `overview` ({ sessionId, projectId, projectName }) naming the conversation that is the project's Overview.
+
 ## 0.8.76
 
 ### Patch Changes
