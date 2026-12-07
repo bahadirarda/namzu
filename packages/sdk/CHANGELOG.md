@@ -1,5 +1,15 @@
 # Changelog
 
+## 80.2.0
+
+### Minor Changes
+
+- b105d5a: A finished task's notice and a finished background job's notice now carry a `title:` line with the description the person sees, and the notice tells the model to name each job by that title, never by order or id. New optional second argument to `formatCompletionNotification` (`{ titleOf }`) and optional `title` argument to `CompletionInbox.launched`, plus `CompletionInbox.titleOf`; callers that pass neither see the old text plus the naming sentence. The `create_task` background launch result names the title, and the delegation doctrine gains one line about naming launched work by its title.
+
+### Patch Changes
+
+- fd3f782: The `save_memory` tool shows the note's title as its call label, and its text and `delete_memory`'s now tell the model to say what it saved, to say where an answer from memory came from, and that earlier conversations may still mention a deleted note. No API change.
+
 ## 80.1.1
 
 ### Patch Changes
