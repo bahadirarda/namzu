@@ -374,6 +374,7 @@ const api: DesktopApi = {
 	describeSessionOutputs: (id, paths) => invoke('describeSessionOutputs', id, paths),
 	madeSessionFiles: (id) => invoke('madeSessionFiles', id),
 	saveSessionOutput: (id, path) => invoke('saveSessionOutput', id, path),
+	saveImageCopy: (name, dataUrl) => invoke('saveImageCopy', name, dataUrl),
 	resolveProjectLinks: (id, refs) => invoke('resolveProjectLinks', id, refs),
 	openProjectPath: (id, path, target, line) => invoke('openProjectPath', id, path, target, line),
 	projectEditors: () => invoke('projectEditors'),

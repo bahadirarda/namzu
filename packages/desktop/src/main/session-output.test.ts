@@ -19,6 +19,7 @@ import {
 	readOutput,
 	resolveOutput,
 	saveDialogFilters,
+	saveImageCopy,
 	saveOutputCopy,
 } from './session-output.js'
 
@@ -178,5 +179,42 @@ describe('the Save a copy type list', () => {
 		expect(keepExtension('/home/a/Rapor.xlsx', 'Rapor.xlsx')).toBe('/home/a/Rapor.xlsx')
 		expect(keepExtension('/home/a/Rapor.bak', 'Rapor.xlsx')).toBe('/home/a/Rapor.bak')
 		expect(keepExtension('/home/a/Rapor', 'Makefile')).toBe('/home/a/Rapor')
+	})
+})
+
+describe('saveImageCopy', () => {
+	const PNG = `data:image/png;base64,${Buffer.from('png-bytes').toString('base64')}`
+	const deps = (target?: string) => {
+		const calls: { name?: string; written?: { target: string; bytes: string } } = {}
+		return {
+			calls,
+			deps: {
+				choose: async (name: string) => {
+					calls.name = name
+					return target
+				},
+				write: async (to: string, bytes: Buffer) => {
+					calls.written = { target: to, bytes: bytes.toString() }
+				},
+			},
+		}
+	}
+	it('writes the decoded picture where the dialog said', async () => {
+		const { calls, deps: d } = deps('/home/a/out.png')
+		await expect(saveImageCopy('chart', PNG, d)).resolves.toEqual({ saved: true })
+		expect(calls.name).toBe('chart.png')
+		expect(calls.written).toEqual({ target: '/home/a/out.png', bytes: 'png-bytes' })
+	})
+	it('writes nothing when the dialog is closed', async () => {
+		const { calls, deps: d } = deps(undefined)
+		await expect(saveImageCopy('a.png', PNG, d)).resolves.toEqual({ saved: false })
+		expect(calls.written).toBeUndefined()
+	})
+	it('keeps only a file name and refuses anything but a raster picture', async () => {
+		const { calls, deps: d } = deps('/x')
+		await saveImageCopy('../../etc/passwd', PNG, d)
+		expect(calls.name).toBe('passwd.png')
+		await expect(saveImageCopy('a', 'data:text/html;base64,PGI+', d)).rejects.toThrow(/picture/)
+		await expect(saveImageCopy('a', 42, d)).rejects.toThrow()
 	})
 })
