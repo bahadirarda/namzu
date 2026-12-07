@@ -53,6 +53,7 @@ export const RUNTIME_DEPENDENCIES = [
 	'@namzu/sdk',
 	'electron-updater',
 	'ignore',
+	'jszip',
 	'sherpa-onnx-node',
 	'ws',
 	'yaml',

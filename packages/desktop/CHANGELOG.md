@@ -1,5 +1,11 @@
 # @namzu/desktop
 
+## 0.8.72
+
+### Patch Changes
+
+- 8058700: The installer now carries the zip library that Export everything needs. The 0.8.71 installer failed its pack check for want of it and was never published.
+
 ## 0.8.71
 
 ### Patch Changes
