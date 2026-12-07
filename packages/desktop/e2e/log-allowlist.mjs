@@ -9,6 +9,12 @@
 export const ALLOWED = [
 	{
 		source: "main",
+		pattern: /ERROR:third_party\/crashpad\/crashpad\/util\/file\/file_io_posix\.cc:\d+\] open \/sys\/devices\/system\/cpu\/cpu\d+\/cpufreq\/scaling_(cur|max)_freq: No such file or directory/,
+		reason:
+			"The crash reporter's handler reads the processor frequency files when it starts; a virtual machine or container has no cpufreq folder, so it logs the failed open once per start. Environment noise, not the app.",
+	},
+	{
+		source: "main",
 		pattern: /ERROR:dbus\/(bus|object_proxy)\.cc/,
 		reason:
 			"Chromium looks for a desktop session bus; the e2e run (a bare Xvfb, no session) has none, so it logs the failed connection. Environment noise, not the app.",
