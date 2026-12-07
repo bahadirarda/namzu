@@ -21,6 +21,7 @@ function make(
 		files?: Record<string, string>
 		running?: string
 		tools?: LayoutUpdaterDeps['tools']
+		fetchText?: LayoutUpdaterDeps['fetchText']
 	} = {},
 ) {
 	const files = new Map(Object.entries(over.files ?? {}))
@@ -39,11 +40,15 @@ function make(
 		freeBytes: async () => undefined,
 	}
 	const events: string[] = []
+	const lines: string[] = []
 	const updater = new LayoutUpdater({
 		layout: { root, version: over.running ?? '0.8.47' },
 		feedBase: () => 'https://example.test/desktop-latest/',
 		resourcesPath: `${root}\\app-0.8.47\\resources`,
-		fetchText: async () => ({ status: over.status ?? 200, text: over.feed ?? feedText('0.8.48') }),
+		fetchText:
+			over.fetchText ??
+			(async () => ({ status: over.status ?? 200, text: over.feed ?? feedText('0.8.48') })),
+		record: (line) => lines.push(line),
 		download: {
 			fetch: async () => new Response(new Uint8Array(body)),
 			fs,
@@ -68,7 +73,7 @@ function make(
 				`${e}${info && typeof info === 'object' && 'version' in info ? `:${(info as { version: string }).version}` : ''}`,
 			),
 		)
-	return { updater, events, files, removed }
+	return { updater, events, files, removed, lines }
 }
 
 describe('the layout updater', () => {
@@ -103,6 +108,19 @@ describe('the layout updater', () => {
 			code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND',
 		})
 		expect(events.at(-1)).toBe('error')
+	})
+	it('keeps why the feed could not be reached, in words with no address in them', async () => {
+		const failure = Object.assign(new Error('fetch failed for https://example.test/x'), {
+			name: 'TypeError',
+			cause: { code: 'ENOTFOUND' },
+		})
+		const { updater, lines } = make({
+			fetchText: async () => {
+				throw failure
+			},
+		})
+		await expect(updater.checkForUpdates()).rejects.toMatchObject({ code: 'ERR_UPDATER_NETWORK' })
+		expect(lines).toEqual(['feed unreachable (TypeError ENOTFOUND)'])
 	})
 	it('refuses an unreadable feed', async () => {
 		const { updater } = make({ feed: '{}' })

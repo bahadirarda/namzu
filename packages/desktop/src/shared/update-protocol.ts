@@ -26,7 +26,7 @@ export type UpdateState =
 			/** The new copy is already unpacked beside the installed one, so the restart is quick. */
 			staged?: boolean
 	  }
-	| { status: 'installing'; version: string; phase: 'preparing' | 'installing' }
+	| { status: 'installing'; version: string; phase: 'preparing' | 'installing' | 'restarting' }
 	| { status: 'error'; message: string }
 
 export type UpdateInstallResult =

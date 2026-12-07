@@ -57,6 +57,17 @@ interface CachedFeed {
 	lastModified?: string
 }
 
+/** The name and OS code of a failed request, when they are plain words. */
+function causeWords(error: unknown): string {
+	const words: string[] = []
+	const name = (error as { name?: unknown } | null)?.name
+	if (typeof name === 'string' && /^[A-Za-z]{2,40}$/.test(name)) words.push(name)
+	const inner = (error as { cause?: unknown } | null)?.cause ?? error
+	const code = (inner as { code?: unknown } | null)?.code
+	if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,60}$/.test(code)) words.push(code)
+	return words.join(' ') || 'unknown'
+}
+
 type Listener = (...args: unknown[]) => void
 
 class UpdaterError extends Error {
@@ -124,7 +135,9 @@ export class LayoutUpdater implements AutoUpdaterLike {
 		let answer: FeedAnswer
 		try {
 			answer = await this.deps.fetchText(latestJsonUrl(base), conditional)
-		} catch {
+		} catch (error) {
+			// The cause stays in the log in fixed words (an error name and an OS code, never a URL).
+			this.deps.record?.(`feed unreachable (${causeWords(error)})`)
 			throw this.fail(new UpdaterError('feed unreachable', 'ERR_UPDATER_NETWORK'))
 		}
 		if (answer.status === 404)

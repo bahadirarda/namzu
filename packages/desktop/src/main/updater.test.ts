@@ -19,7 +19,9 @@ import {
 	installerCanStage,
 	installerLeftOldFiles,
 	layoutApplyFailed,
+	restartNoticeMs,
 	uiBlockers,
+	updateFailureClass,
 	updateFailureDetail,
 	updateFeedFromEnv,
 } from './updater.js'
@@ -1157,5 +1159,90 @@ describe('the versioned layout', () => {
 		const { controller } = await ready({ swap })
 		await controller.beforeQuit()
 		expect(swap).not.toHaveBeenCalled()
+	})
+
+	it('shows no installing state when Restart switches at once', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const { controller, states } = await ready({ swap, quit: () => undefined })
+		await controller.install()
+		await vi.advanceTimersByTimeAsync(restartNoticeMs - 1)
+		expect(states.some((state) => state.status === 'installing')).toBe(false)
+	})
+
+	it('says "restarting" once, and only when the switch takes longer than a moment', async () => {
+		let finish!: () => void
+		const swap = async (): Promise<HandoverResult> => {
+			await new Promise<void>((resolve) => {
+				finish = resolve
+			})
+			return 'started'
+		}
+		const { controller, states } = await ready({ swap, quit: () => undefined })
+		const done = controller.install()
+		await vi.advanceTimersByTimeAsync(restartNoticeMs - 1)
+		expect(states.some((state) => state.status === 'installing')).toBe(false)
+		await vi.advanceTimersByTimeAsync(2)
+		expect(controller.state).toEqual({
+			status: 'installing',
+			version: '2.0.0',
+			phase: 'restarting',
+		})
+		finish()
+		await done
+		expect(states.filter((state) => state.status === 'installing')).toHaveLength(1)
+	})
+
+	it('drops the restarting line when the launcher cannot be started', async () => {
+		const { controller } = await ready({ swap: async () => 'failed', quit: () => undefined })
+		await controller.install()
+		await vi.advanceTimersByTimeAsync(restartNoticeMs * 3)
+		expect(controller.state).toMatchObject({ status: 'ready', error: layoutApplyFailed })
+	})
+
+	it('waits for the unpacking that is still running instead of switching to a half copy', async () => {
+		let finishStage!: () => void
+		const stage = () =>
+			new Promise<StageOutcome>((resolve) => {
+				finishStage = () => resolve({ ok: true, code: 0 })
+			})
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const made = build({ layout: true, stage, swap, quit: () => undefined })
+		made.controller.start()
+		made.updater.emit('update-downloaded', downloaded)
+		await vi.advanceTimersByTimeAsync(0)
+		const done = made.controller.install()
+		await vi.advanceTimersByTimeAsync(10)
+		expect(swap).not.toHaveBeenCalled()
+		finishStage()
+		await done
+		expect(swap).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('the class of an update failure', () => {
+	const coded = (code: string, extra: Record<string, unknown> = {}) =>
+		Object.assign(new Error('x'), { code, ...extra })
+
+	it.each([
+		[coded('ERR_UPDATER_NETWORK'), 'network', undefined],
+		[new Error('net::ERR_NAME_NOT_RESOLVED'), 'network', undefined],
+		[Object.assign(new Error('t'), { name: 'TimeoutError' }), 'network', undefined],
+		[coded('ERR_UPDATER_HTTP', { statusCode: 503 }), 'http', 503],
+		[coded('ERR_UPDATER_FEED'), 'parse', undefined],
+		[coded('ERR_UPDATER_HASH_MISMATCH'), 'verify', undefined],
+		[coded('ERR_UPDATER_SIZE_MISMATCH'), 'verify', undefined],
+		[coded('ERR_UPDATER_NO_FEED'), 'no-feed', undefined],
+		[coded('ERR_UPDATER_CHANNEL_FILE_NOT_FOUND', { statusCode: 404 }), 'no-feed', 404],
+		[new Error('something else'), 'other', undefined],
+		[undefined, 'other', undefined],
+	])('names %#', (error, kind, status) => {
+		const found = updateFailureClass(error)
+		expect(found.kind).toBe(kind)
+		expect(found.status).toBe(status)
+	})
+
+	it('never carries a message, a path or an address', () => {
+		const found = updateFailureClass(new Error('https://example.test/secret C:\\Users\\x'))
+		expect(JSON.stringify(found)).toBe('{"kind":"other"}')
 	})
 })
