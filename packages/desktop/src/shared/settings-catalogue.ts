@@ -1320,6 +1320,18 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['tabs', 'strip', 'bar', 'conversations', 'window', 'layout'],
 	},
 	{
+		id: 'confirm-move-conversation',
+		key: 'confirmMoveConversation',
+		owner: 'desktop',
+		label: 'Confirm before moving conversations',
+		description:
+			'Moving a conversation to another project first lists what stays behind. Off, it moves at once.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: ['move', 'project', 'folder', 'conversation', 'confirm', 'ask', 'dialog'],
+	},
+	{
 		id: 'auto-dismiss-popups',
 		key: 'autoDismissPopups',
 		owner: 'desktop',

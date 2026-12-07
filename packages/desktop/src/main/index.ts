@@ -2219,6 +2219,7 @@ function register(): void {
 		'updatePal',
 		'deletePal',
 		'removeConversation',
+		'moveConversations',
 		'startPalComputer',
 		'stopPalComputer',
 		'rebootPalComputer',
@@ -3273,6 +3274,9 @@ function register(): void {
 	)
 	handle('cancelSideChat', (id: string, requestId: string) =>
 		operator.cancelSideChat(id, requestId),
+	)
+	handle('moveConversations', (...args: Parameters<Operator['moveConversations']>) =>
+		operator.moveConversations(...args),
 	)
 	handle('forkConversation', (...args: Parameters<Operator['forkConversation']>) =>
 		operator.forkConversation(...args),

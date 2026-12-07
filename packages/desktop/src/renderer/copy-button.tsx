@@ -1,5 +1,5 @@
 import { Check, Copy, LoaderCircle, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { copyTextPayload } from '../shared/clipboard-text.js'
 import { copyReplyText } from './copy-rich.js'
 import { cn } from './lib/utils.js'
@@ -64,6 +64,7 @@ export function CopyButton({
 	description,
 	className,
 	markdown = false,
+	idleIcon,
 	writeText = markdown ? copyReplyText : copyPlainText,
 }: {
 	text: string
@@ -72,6 +73,8 @@ export function CopyButton({
 	className?: string
 	/** The text is a reply's Markdown source: copy it rendered (HTML plus plain text), never as source. */
 	markdown?: boolean
+	/** What the button shows at rest, for a second copy action beside the plain one. */
+	idleIcon?: ReactNode
 	/** An explicit writer seam for isolated rendering; native uses its owned bridge. */
 	writeText?: (text: string) => Promise<void>
 }) {
@@ -128,7 +131,7 @@ export function CopyButton({
 					) : state === 'error' ? (
 						<TriangleAlert aria-hidden="true" />
 					) : (
-						<Copy aria-hidden="true" />
+						(idleIcon ?? <Copy aria-hidden="true" />)
 					)}
 				</TooltipTrigger>
 				<TooltipPopup>{tooltip}</TooltipPopup>

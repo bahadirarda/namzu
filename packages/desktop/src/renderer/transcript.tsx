@@ -19,6 +19,7 @@ import {
 } from './activity-actions.js'
 import { AttachmentList } from './attachment-list.js'
 import { AttachmentSessionContext } from './attachment-picture.js'
+import { ReplySources } from './citation-pill.js'
 import { type FinishedWork, finishedWorkBefore } from './finished-work-model.js'
 import { FinishedWorkRow } from './finished-work-row.js'
 import { FoldChevron } from './fold-chevron.js'
@@ -191,6 +192,7 @@ function Entry({
 						<AttachmentList attachments={message.attachments} />
 					</div>
 				)}
+				{settled && <ReplySources citations={message.citations} />}
 			</div>
 		)
 	return message?.text.trim() || message?.attachments?.length ? (
@@ -229,6 +231,7 @@ function Entry({
 					<AttachmentList attachments={message.attachments} />
 				</div>
 			)}
+			{message.role === 'assistant' && settled && <ReplySources citations={message.citations} />}
 			{message.unsent && (
 				<div className="unsent-row">
 					<span className="unsent-mark">Not sent</span>

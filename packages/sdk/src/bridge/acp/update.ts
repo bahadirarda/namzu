@@ -128,6 +128,7 @@ export function toAcpSessionUpdate(
 				...messageIdentity(event),
 				stopReason: event.stopReason,
 				...(event.content === undefined ? {} : { content: event.content }),
+				...(event.citations?.length ? { citations: event.citations } : {}),
 				...(event.textParts
 					? {
 							textParts: event.textParts.map((part) => ({

@@ -1422,6 +1422,7 @@ export async function forkConversationInto(
 	source: CliSessions,
 	target: CliSessions,
 	sourceId: SessionId,
+	options: { keepTitle?: boolean } = {},
 ): Promise<{ id: SessionId; title: string; copied: number }> {
 	if (source.root !== target.root || source.tenantId !== target.tenantId) {
 		throw new Error('A conversation can only be forked within the same Namzu installation.')
@@ -1437,7 +1438,7 @@ export async function forkConversationInto(
 	if (messages.length === 0) {
 		throw new Error('There is nothing to fork yet — this conversation has no messages.')
 	}
-	const { id, title } = await writeFork(source, target, sourceId, messages, messages)
+	const { id, title } = await writeFork(source, target, sourceId, messages, messages, options)
 	return { id, title, copied: messages.length }
 }
 
@@ -1533,6 +1534,7 @@ async function writeFork(
 	sourceId: SessionId,
 	sourceMessages: readonly Message[],
 	copiedMessages: readonly Message[],
+	options: { keepTitle?: boolean } = {},
 ): Promise<{ id: SessionId; title: string; messages: Message[] }> {
 	const sourceFacts = await readConversationRecords(sourceStore, sourceId, 'tolerant')
 	const source =
@@ -1551,6 +1553,13 @@ async function writeFork(
 	const copiedBack = await loadConversation(targetStore, id)
 	if (!sameMessageSequence(copiedBack, copiedMessages)) {
 		throw new Error(`The forked conversation did not preserve its exact copied history (${id}).`)
+	}
+	if (options.keepTitle) {
+		// A move keeps the name as it was: a name a person chose is carried as is, and a title
+		// taken from the first message is derived again from the copied history.
+		if (sourceFacts?.title !== undefined && sourceFacts.title.length > 0)
+			await setTitle(targetStore, id, sourceFacts.title)
+		return { id, title: source, messages: copiedBack }
 	}
 	const title = nextForkName(await takenTitles(targetStore), source)
 	await setTitle(targetStore, id, title)

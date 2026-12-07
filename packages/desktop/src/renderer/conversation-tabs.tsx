@@ -93,8 +93,8 @@ export function hideClippedTabs(list: HTMLElement): number {
 	list.scrollLeft = 0
 	let hidden = 0
 	if (list.scrollWidth > list.clientWidth + 1) {
-		const widths = tabs.map((tab) =>
-			Math.max(MIN_TAB_WIDTH, Number.parseFloat(getComputedStyle(tab).minWidth) || 0),
+		const widths = tabs.map(
+			(tab) => Number.parseFloat(getComputedStyle(tab).minWidth) || MIN_TAB_WIDTH,
 		)
 		const front = Math.max(
 			0,
@@ -794,6 +794,7 @@ export function ConversationTabs({
 									<Button
 										variant="ghost-muted"
 										size="icon-sm"
+										className="conversation-tab-new-terminal"
 										aria-label="New terminal tab"
 										title={terminalHint ? `New terminal (${terminalHint})` : 'New terminal'}
 										disabled={busy}

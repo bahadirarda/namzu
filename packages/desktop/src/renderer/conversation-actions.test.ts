@@ -108,6 +108,33 @@ describe('the actions matrix', () => {
 		for (const hidden of ['rename', 'fork', 'side-chat', 'copy', 'copy-markdown'])
 			expect(result).not.toContain(hidden)
 	})
+	it('offers Move to project after Fork, only where the host can move and the engine is Namzu', () => {
+		const withMove = { ...can, moveProject: true }
+		expect(ids(input({ can: withMove }))).toContain('move-project')
+		const order = ids(input({ can: withMove }))
+		expect(order.indexOf('move-project')).toBeGreaterThan(order.indexOf('fork'))
+		expect(ids(input())).not.toContain('move-project')
+		expect(ids(input({ can: withMove, view: { ...view, harness: 'codex-cli' } }))).not.toContain(
+			'move-project',
+		)
+		expect(ids(input({ can: withMove, isPal: true }))).not.toContain('move-project')
+	})
+	it('says why a move is refused', () => {
+		const withMove = { ...can, moveProject: true }
+		expect(find(input({ can: withMove, running: true }), 'move-project')?.reason).toBe(
+			'Wait for the reply to finish.',
+		)
+		expect(find(input({ can: withMove, permissions: 1 }), 'move-project')?.reason).toBe(
+			'Answer the pending approval first.',
+		)
+		expect(find(input({ can: withMove, queued: 2 }), 'move-project')?.reason).toBe(
+			'Clear the queued messages first.',
+		)
+		expect(find(input({ can: withMove, hasMessages: false }), 'move-project')?.reason).toBe(
+			'Send a message first.',
+		)
+		expect(find(input({ can: withMove }), 'move-project')?.reason).toBeUndefined()
+	})
 	it('labels pin by state', () => {
 		expect(find(input(), 'pin')?.label).toBe('Pin')
 		expect(find(input({ view: { ...view, pinned: true } }), 'pin')?.label).toBe('Unpin')

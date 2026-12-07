@@ -280,6 +280,8 @@ export type AcpSessionUpdate =
 			readonly iteration?: number
 			readonly content?: string
 			readonly textParts?: readonly AssistantTextPart[]
+			/** Sources the answer rests on, as the provider reported them. */
+			readonly citations?: readonly import('../message/index.js').Citation[]
 			readonly stopReason: MessageStopReason
 	  }
 	/** A fragment of the assistant's reasoning, when the model emits any. */

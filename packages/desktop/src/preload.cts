@@ -323,6 +323,7 @@ const api: DesktopApi = {
 	askSideChat: (id, request) => invoke('askSideChat', id, request),
 	cancelSideChat: (id, requestId) => invoke('cancelSideChat', id, requestId),
 	forkConversation: (id, before) => invoke('forkConversation', id, before),
+	moveConversations: (ids, projectId) => invoke('moveConversations', ids, projectId),
 	conversationMarkdown: (id) => invoke('conversationMarkdown', id),
 	projectGit: (id) => invoke('projectGit', id),
 	refreshLimits: (id, force) => invoke('refreshLimits', id, force),

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
 	type AcpSessionPromptParams,
 	type AcpSessionPromptResult,
+	type Citation,
 	DiskTaskStore,
 	MESSAGES_WITHDRAWN_DETAIL,
 	type PalComputerInput,
@@ -55,9 +56,11 @@ import {
 	closeSessions,
 	conversationLogPath,
 	deleteArchivedConversation,
+	discardConversation,
 	displayTitleOf,
 	forkConversation,
 	forkConversationBeforeUser,
+	forkConversationInto,
 	hasReply,
 	listArchived,
 	listRecent,
@@ -133,6 +136,7 @@ import {
 } from './desktop-commit.js'
 import { readContextRequest } from './desktop-context.js'
 import { sharedExtensionHost } from './desktop-extensions.js'
+import { historyCitations } from './desktop-history-citations.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
 import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-host-header.js'
@@ -2059,6 +2063,7 @@ export function createDesktopHostExtensions(
 					turnId?: string
 					seq?: number
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+					citations?: Citation[]
 				}>((message) => {
 					if (message.role === 'assistant') {
 						if (!ownedPal) {
@@ -2071,6 +2076,7 @@ export function createDesktopHostExtensions(
 									role: message.role,
 									content: message.content,
 									...(phase ? { phase } : {}),
+									...(historyCitations(message) ? { citations: historyCitations(message) } : {}),
 									...(messageTime(message.id, message.role)
 										? { time: messageTime(message.id, message.role) }
 										: {}),
@@ -2160,6 +2166,7 @@ export function createDesktopHostExtensions(
 					time?: { at: number; source: 'journal' }
 					stopReason?: 'cancelled'
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
+					citations?: Citation[]
 				}[] = []
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
@@ -2182,6 +2189,7 @@ export function createDesktopHostExtensions(
 						...(message.time ? { time: message.time } : {}),
 						...(message.stopReason ? { stopReason: message.stopReason } : {}),
 						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
+						...(message.citations ? { citations: message.citations } : {}),
 					})
 				}
 				const stored = ownedPal ? null : storedContext(snapshot.records, messages)
@@ -2335,6 +2343,64 @@ export function createDesktopHostExtensions(
 				const fork = await forkConversation(state, id)
 				return { id: fork.id, title: fork.title }
 			})
+		},
+		/**
+		 * Moves a settled conversation to another project's folder: its history is copied there under
+		 * a new id with the same name, then the original is archived (kept, never deleted). If the
+		 * original cannot be archived the copy is removed again, so a failure changes nothing.
+		 */
+		'namzu/conversations/move': async (params: Record<string, unknown>) => {
+			if (
+				!params ||
+				typeof params !== 'object' ||
+				Array.isArray(params) ||
+				Object.keys(params).some((key) => key !== 'sessionId' && key !== 'targetCwd') ||
+				typeof params.targetCwd !== 'string' ||
+				!params.targetCwd.trim() ||
+				params.targetCwd.length > 8192
+			)
+				throw new Error('Invalid conversation move request.')
+			const home = resolveNamzuHome()
+			if (pal() || palAtWorkspace(params.targetCwd, home))
+				throw new Error('A Pal conversation cannot be moved.')
+			const target = canonicalProjectPath(params.targetCwd)
+			if (target === cwd) throw new Error('This conversation is already in that project.')
+			if (!isTrustedAtStateRoot(target, home))
+				throw new Error('Trust the other project’s folder before moving a conversation there.')
+			const moved = await withState(async (state) => {
+				const id = asSessionId(await ownedSessionIn(params, state))
+				const facts = await readConversationFacts(state, id)
+				if (!facts) throw new Error('This conversation has no verified session header.')
+				if (facts.archived) throw new Error('An archived conversation cannot be moved.')
+				if (facts.activeTurn)
+					throw new Error('Wait for the current reply to finish before moving this conversation.')
+				const jobs = runtime.jobs(id)
+				if (
+					!Array.isArray(jobs) ||
+					jobs.some((job) => job.status === 'running' || job.recoveryRequired)
+				)
+					throw new Error('Stop this conversation’s background work before moving it.')
+				const destination = await openSessions(target, { stateRoot: state.root })
+				try {
+					const copy = await forkConversationInto(state, destination, id, { keepTitle: true })
+					return { id: copy.id, title: copy.title, from: id, destination }
+				} catch (error) {
+					closeSessions(destination)
+					throw error
+				}
+			})
+			try {
+				await archiveConversationById(moved.from)
+			} catch (error) {
+				try {
+					await discardConversation(moved.destination, moved.id)
+				} finally {
+					closeSessions(moved.destination)
+				}
+				throw error
+			}
+			closeSessions(moved.destination)
+			return { id: moved.id, title: moved.title }
 		},
 		'namzu/conversations/markdown': async (params: Record<string, unknown>) => {
 			if (

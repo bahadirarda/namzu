@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.73
+
+### Patch Changes
+
+- 406712a: A conversation that is not running can be moved to another project: choose Move to project in its menu, or Move in the sidebar when several are selected, then pick the project or Don't work in a project. Namzu first lists what stays behind (scheduled tasks, project memory, files in the old folder, goals and background work, the pin) and you can tick Don't ask again, or turn the question off in Settings under General, Confirm before moving conversations. A conversation that is still replying stays where it is, and the notice says to wait. The original is kept under Archived.
+- 8b2c059: A command the permission rules refused now reads Declined in a neutral style instead of a red Failed, and the conversation tab keeps the start of its title in a narrow window instead of shrinking to an empty chip.
+- fad978a: A reply that rests on web pages or documents now shows its sources under the answer: small pills that name them (pages from one site fold into "example.org +2"; a document passage reads "lease.pdf, page 3" and shows the passage when you point at it), and a numbered Sources list with the pages first. Clicking a page opens it the way other links in a reply open. The reply's own words stay clean, and nothing is fetched to draw the pills. A new **Copy with citations** button in the reply's actions copies the reply followed by a "Sources" list.
+- Updated dependencies [fad978a]
+  - @namzu/sdk@83.0.0
+  - @namzu/computer-use@4.13.0
+
 ## 0.8.72
 
 ### Patch Changes

@@ -1,5 +1,8 @@
 import { Menu } from '@base-ui/react/menu'
+import type { Citation } from '@namzu/sdk'
+import { Quote } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { copyWithCitations, replySources } from './citation-model.js'
 import { CopyButton } from './copy-button.js'
 import { EditIcon, GitBranchIcon, RefreshIcon, RewindIcon } from './icons.js'
 import './message-actions.css'
@@ -203,6 +206,7 @@ export function MessageActions({
 	className,
 	markdown = true,
 	retryFirst,
+	citations,
 }: {
 	text: string
 	children?: ReactNode
@@ -225,6 +229,8 @@ export function MessageActions({
 	markdown?: boolean
 	/** A stopped reply's row puts Retry right after Copy; a settled reply's row ends with it. */
 	retryFirst?: boolean
+	/** The sources the reply rests on; with any, the row also offers to copy the reply with them. */
+	citations?: readonly Citation[]
 }) {
 	// A failed reply's Try again is an icon like the rest of the row; when it cannot run, it stays
 	// visible and its tooltip says why, so no loose sentence sits beside the row.
@@ -270,6 +276,16 @@ export function MessageActions({
 		<div className={className ? `message-actions ${className}` : 'message-actions'}>
 			{lead}
 			<CopyButton text={text} label={copyLabel} markdown={markdown} />
+			{citations && replySources(citations).length > 0 && (
+				<CopyButton
+					text={copyWithCitations(text, citations)}
+					label="Copy with citations"
+					description="Copies the reply with a numbered list of its sources."
+					className="message-copy-sources-action"
+					markdown={markdown}
+					idleIcon={<Quote aria-hidden="true" />}
+				/>
+			)}
 			{retryFirst && retryNode}
 			{children}
 			{!retryFirst && retryNode}
