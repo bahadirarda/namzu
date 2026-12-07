@@ -177,7 +177,8 @@ is the hash chain: `latest.json` over TLS, the archive's SHA-512, then every fil
 
 `install-smoke-update.ps1` (see `desktop-install-smoke.yml`, Windows runners only): `fresh`, `background`, `next-launch`, `shortcut-cwd`,
 `lingering`, `tampered`, `corrupt`, `rollback-crash`, `cleanup`, `uninstall`, the holder scenarios, and `migrate-swap`, `migrate-installer`, `migrate-unfinished`
-from the newest published installer. Each watches for an installer process and fails if one appears while the app updates itself, and
+from a published installer of the flat layout (Desktop 0.8.50 or older; the update feed's newest installer is a layout install, so the migrate scenarios
+exit 3 with "not run" and the workflow shows a warning unless a flat installer is passed as `old_installer_url`). Each watches for an installer process and fails if one appears while the app updates itself, and
 checks the seeded data is byte-identical.
 
 The holder scenarios use the app's own Restart to update (a smoke build watches the file named by
@@ -191,7 +192,10 @@ field failure on a clean machine). `holder-service` stops with its own message w
 a missing hook is never mistaken for the failure under test, and then checks the launcher's own `idle` line.
 `manual-installer-over-stuck` is the one-time path: the newest published versioned release runs with its background
 service on, the app is quit (the service stays, so the install is stuck), the new installer is run by hand, and the
-scenario expects the new version running, the service back on it and no process of the old version left. The runs keep
+scenario expects the new version running, the service back on it and no process of the old version left. No Windows task is registered on the
+runner (only `schedule service install` makes one), so the scenario starts the service once the way that task does and checks the launcher
+starts the current version's service. The smoke hook keeps its request file until the app has answered it (it is asked again while no update is
+ready), and `rollback-crash` ends the new version at its start, after checking its trial is still on. The runs keep
 `launcher.ndjson` and `update-blocked.json` with their other files.
 
 ## Not built
