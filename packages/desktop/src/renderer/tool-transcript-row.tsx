@@ -1,8 +1,18 @@
 import { type ReactNode, useContext, useState } from 'react'
 import type { ThreadState } from '../shared/projection.js'
-import { ActivityActionsContext, fullPath, openAction, openTarget } from './activity-actions.js'
+import {
+	ActivityActionsContext,
+	BackgroundJobsContext,
+	BackgroundWorkContext,
+	OpenMemoryContext,
+	fullPath,
+	openAction,
+	openTarget,
+} from './activity-actions.js'
+import { backgroundNote } from './background-tasks-model.js'
 import { ComputerFrameThumb, ToolImageAttachment } from './computer-frame-thumb.js'
 import { CopyButton } from './copy-button.js'
+import { RowAction } from './finished-work-row.js'
 import {
 	ChevronRightIcon,
 	FileTextIcon,
@@ -45,7 +55,9 @@ export function actionIcon(kind: ActionKind) {
 					? FileTextIcon
 					: kind === 'search' || kind === 'web' || kind === 'lookup'
 						? SearchIcon
-						: WrenchIcon
+						: kind === 'memory'
+							? FileTextIcon
+							: WrenchIcon
 }
 
 /** Hover or keyboard focus on a row shows the text; the row itself is the focus stop. */
@@ -106,24 +118,6 @@ function SubagentWords({ verb, title }: { verb: string; title?: string }) {
 	)
 }
 
-/** The row in the reply where a subagent's result came back to the conversation; it opens that agent's panel. */
-export function SubagentReportRow({
-	title,
-	open,
-}: {
-	title: string
-	open: () => void
-}) {
-	return (
-		<div className="tool tool-kind-delegate tool-subagent-report completed">
-			<button type="button" className="tool-trigger" onClick={open}>
-				<SubagentWords verb="Report from subagent" title={title} />
-				<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
-			</button>
-		</div>
-	)
-}
-
 /** The duration rides the tooltip a row already has, so a sighted reader sees it too. */
 function withTook(text: string, took: string | undefined): string {
 	return took ? `${text} · ${took}` : text
@@ -143,6 +137,8 @@ export function ToolTranscriptRow({
 	quiet?: boolean
 }) {
 	const actions = useContext(ActivityActionsContext)
+	const openBackground = useContext(BackgroundWorkContext)
+	const backgroundJobs = useContext(BackgroundJobsContext)
 	const delegation = actions?.delegation
 	const [stopping, setStopping] = useState(false)
 	const [focused, setFocused] = useState(false)
@@ -189,8 +185,10 @@ export function ToolTranscriptRow({
 		shell,
 		reason,
 		reasonDetail,
+		blockedCommand,
 	} = presentation
 	const Icon = actionIcon(kind)
+	const openMemory = useContext(OpenMemoryContext) ?? undefined
 	const active = state === 'running' || state === 'waiting'
 	const liveOutput = active && kind === 'command' ? tool.progress?.output : undefined
 	const callFacts =
@@ -355,6 +353,8 @@ export function ToolTranscriptRow({
 					text
 				)}
 				{canStop && <LoaderCircleIcon className="tool-delegate-spinner" aria-hidden="true" />}
+				{/* In a group of rows the way to the agent is a word, not a chevron that shows on hover. */}
+				{child && delegation && quiet && <span className="row-action-word">Open</span>}
 				{child && delegation && (
 					<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
 				)}
@@ -436,6 +436,79 @@ export function ToolTranscriptRow({
 						turnId={turnId}
 						callId={tool.toolCallId}
 					/>
+				</CollapsiblePanel>
+				{reason && (
+					<p className="tool-reason" title={reasonDetail}>
+						{reason}
+					</p>
+				)}
+			</Collapsible>
+		)
+	// In a group of rows a background command's output is one action on the row, in the pane that
+	// lists the tasks: "View live output" while the job runs, "Open" once it ended. A job nobody can
+	// read the output of, or a window with no such pane, has no action.
+	const groupJob =
+		quiet && shell?.background && shell.jobId && openBackground
+			? { id: shell.jobId, job: backgroundJobs?.jobs.find((row) => row.id === shell.jobId) }
+			: undefined
+	if (groupJob && shell)
+		return (
+			<div {...props} data-group-row="command" data-job-state={groupJob.job?.status}>
+				<div className="tool-trigger tool-summary" {...focusProps}>
+					<span className="group-row-title">{main ?? label}</span>
+					{/* What the job is doing, for a screen reader: the row itself says it with its action. */}
+					<span className="transcript-visually-hidden">{backgroundNote(groupJob.job).text}</span>
+					{trailing}
+					<RowAction
+						// Until the jobs have been read, a job that was just handed over is taken to be running.
+						label={
+							groupJob.job
+								? groupJob.job.status === 'running'
+									? 'View live output'
+									: 'Open'
+								: backgroundJobs?.known
+									? 'Open'
+									: 'View live output'
+						}
+						onClick={() => openBackground?.({ id: groupJob.id })}
+					/>
+				</div>
+			</div>
+		)
+	// A note kept for later: the row says what was kept, with Open to the notes of the project.
+	if (kind === 'memory')
+		return (
+			<div {...props}>
+				<div className="tool-trigger tool-summary" tabIndex={0} {...focusProps}>
+					<Icon className="tool-icon" aria-hidden="true" />
+					{text}
+					{trailing}
+					{openMemory && state === 'completed' && tool.title !== 'delete_memory' && (
+						<RowAction label="Open" onClick={openMemory} />
+					)}
+				</div>
+			</div>
+		)
+	// A refused command: its whole text sits in a block the row opens, and its copy button is in the row.
+	if (blockedCommand)
+		return (
+			<Collapsible {...props} onOpenChange={onOpenChange}>
+				<div className="tool-blocked-line">
+					<CollapsibleTrigger className="tool-trigger" {...focusProps}>
+						<Icon className="tool-icon" aria-hidden="true" />
+						{text}
+						<ChevronRightIcon className="disclosure-chevron" aria-hidden="true" />
+						{trailing}
+					</CollapsibleTrigger>
+					<CopyButton className="tool-copy-action" label="Copy command" text={blockedCommand} />
+				</div>
+				<CollapsiblePanel>
+					<div className="command-input" data-command-input data-blocked-command>
+						{/* biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard */}
+						<pre className="command-input-text" tabIndex={0} aria-label="Command">
+							<code>{blockedCommand}</code>
+						</pre>
+					</div>
 				</CollapsiblePanel>
 				{reason && (
 					<p className="tool-reason" title={reasonDetail}>

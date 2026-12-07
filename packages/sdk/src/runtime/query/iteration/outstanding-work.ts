@@ -226,7 +226,10 @@ export async function* holdForOutstandingWork(
 	const arrived = ctx.completionInbox?.drain() ?? []
 	if (arrived.length > 0) {
 		ctx.recorder.pushMessage(
-			createRuntimeContextMessage(formatCompletionNotification(arrived), 'task-completion'),
+			createRuntimeContextMessage(
+				formatCompletionNotification(arrived, { titleOf: ctx.completionInbox?.titleOf }),
+				'task-completion',
+			),
 		)
 	}
 	const exited = deliverAwaitedJobExits(ctx)
@@ -457,7 +460,10 @@ export function deliverArrivedCompletions(ctx: IterationContext): void {
 		'namzu.runtime.tasks': unheard.map((h) => h.taskId),
 	})
 	ctx.recorder.pushMessage(
-		createRuntimeContextMessage(formatCompletionNotification(unheard), 'task-completion'),
+		createRuntimeContextMessage(
+			formatCompletionNotification(unheard, { titleOf: ctx.completionInbox?.titleOf }),
+			'task-completion',
+		),
 	)
 }
 

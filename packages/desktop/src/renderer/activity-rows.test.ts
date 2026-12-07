@@ -108,10 +108,40 @@ describe('run summary labels', () => {
 			),
 		).toBe('Edited a file, ran 2 commands, 2 failed')
 	})
-	it('says how many commands went to the background, in a run that is still live or done', () => {
+	it('counts a command handed to the background as a command, live or done', () => {
 		const actions = [a('command'), a('command'), { ...a('command'), background: true }]
-		expect(actionRunLabel(actions, true)).toBe('Running 3 commands, 1 in the background')
-		expect(actionRunLabel(actions, false)).toBe('Ran 3 commands, 1 in the background')
+		expect(actionRunLabel(actions, true)).toBe('Running 3 commands')
+		expect(actionRunLabel(actions, false)).toBe('Ran 3 commands')
+	})
+	it('counts subagents the way it counts commands', () => {
+		expect(actionRunLabel([a('delegate')], false)).toBe('Ran a subagent')
+		expect(actionRunLabel([a('delegate'), a('delegate'), a('command')], false)).toBe(
+			'Ran 2 subagents, ran a command',
+		)
+		expect(actionRunLabel([a('delegate'), a('delegate')], true)).toBe('Running 2 subagents')
+	})
+	it('says finished background work apart from the calls that started it', () => {
+		const done = (finished: 'command' | 'subagent') => ({ ...a('command'), finished })
+		expect(actionRunLabel([done('command')], false)).toBe('Finished a background command')
+		expect(actionRunLabel([done('command'), done('command'), done('subagent')], false)).toBe(
+			'Finished 2 background commands, finished a subagent',
+		)
+		expect(actionRunLabel([done('subagent'), done('subagent')], false)).toBe('Finished 2 subagents')
+		expect(
+			actionRunLabel([done('command'), { ...done('command'), state: 'failed' }], false, false, 1),
+		).toBe('Finished 2 background commands, 1 failed')
+	})
+	it('names reads, searches and fetches beside commands', () => {
+		const run = [
+			a('read', 'a.ts'),
+			a('read', 'b.ts'),
+			a('read', 'c.ts'),
+			a('read', 'd.ts'),
+			a('search'),
+			a('search'),
+			a('command'),
+		]
+		expect(actionRunLabel(run, false)).toBe('Read 4 files, searched 2 times, ran a command')
 	})
 	it('names a skill and counts the files written beside it as one number', () => {
 		const skill = { ...a('skill'), skill: 'document' }
@@ -156,7 +186,7 @@ describe('run summary labels', () => {
 			{ ...a('command'), state: 'failed' as const },
 		]
 		expect(actionRunLabel(run, false, false, 1)).toBe(
-			'Edited a file, ran 2 commands, and 3 more, 1 failed',
+			'Edited a file, ran 2 commands, read a file, and 2 more actions, 1 failed',
 		)
 		expect(actionRunLabel(run, false, true, 1)).toBe(
 			'Edited a file, ran 2 commands, read a file, searched, searched the web, 1 failed',

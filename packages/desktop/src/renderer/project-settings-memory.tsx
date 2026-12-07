@@ -156,7 +156,20 @@ export function ProjectSettingsMemory({ projectId, openConversation, close }: Pr
 						</div>
 					))
 				)}
-				{open && <MemoryDialog memory={{ ...memory, setOpen }} projectName={projectName} />}
+				{open && (
+					<MemoryDialog
+						memory={{ ...memory, setOpen }}
+						projectName={projectName}
+						{...(openConversation
+							? {
+									onOpenConversation: (id: string) => {
+										openConversation(id)
+										close()
+									},
+								}
+							: {})}
+					/>
+				)}
 				<form
 					className="project-memory-assist"
 					onSubmit={(event) => {

@@ -37,6 +37,8 @@ export interface AcpPermissionRequest {
 		 * `mustAskPerson`; a gateway that sends none keeps the old behaviour.
 		 */
 		readonly alwaysAsk?: boolean
+		/** The agent cannot read what the command will run; the card says so. Rides to the client untouched. */
+		readonly personOnly?: true
 		/** Rides to the client untouched; see `AcpRequestPermissionParams`. */
 		readonly computer?: {
 			readonly app?: string

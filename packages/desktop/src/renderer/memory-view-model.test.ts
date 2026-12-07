@@ -1,7 +1,10 @@
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { SavedMemory } from '../shared/memory-protocol.js'
 import {
 	DELETE_COPY,
+	FIND_CONVERSATIONS,
+	findQuery,
+	foundText,
 	filterMemories,
 	instructionsNote,
 	instructionsToSave,
@@ -48,7 +51,7 @@ it('turns a refused change into one sentence with a next step', () => {
 })
 
 it('asks before a delete and says what stays', () => {
-	expect(DELETE_COPY.description).toMatch(/will not recall it again/)
+	expect(DELETE_COPY.description).toMatch(/will not recall this note again/)
 	expect(DELETE_COPY.description).toMatch(/keeps what it read/)
 })
 
@@ -62,4 +65,16 @@ it('says the cost under the instructions and that a long text was cut', () => {
 	expect(instructionsNote(10, 100)).toBe('It is sent with every message, so keep it short.')
 	expect(instructionsNote(100, 100)).toMatch(/rest was left out/)
 	expect(instructionsNote(99, 100)).not.toMatch(/left out/)
+})
+
+describe('deleting a memory is honest about earlier conversations', () => {
+	it('says earlier conversations still hold it and can be searched', () => {
+		expect(DELETE_COPY.description).toContain('Earlier conversations that mention it are not changed')
+		expect(DELETE_COPY.description).not.toContain('will not recall it again')
+		expect(FIND_CONVERSATIONS).toBe('Find conversations that mention this')
+		expect(findQuery('  Budget limit  ')).toBe('Budget limit')
+		expect(foundText(0)).toBe('No earlier conversation mentions this.')
+		expect(foundText(1)).toBe('1 conversation mentions this.')
+		expect(foundText(3)).toBe('3 conversations mention this.')
+	})
 })

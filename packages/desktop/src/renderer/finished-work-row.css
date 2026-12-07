@@ -1,0 +1,129 @@
+/* One column of the assistant's turn: every piece of reply text, every fold and card is a child of
+   one message, so nothing between two pieces reserves a footer's height. */
+.normal-transcript .reply-column > .message-part > .message-body {
+	padding: 0;
+}
+.normal-transcript .reply-column > .message-part + .message-part {
+	margin-top: var(--turn-paragraph-gap);
+}
+/* The first fold of the column is under the person's message (or under the plan box): that part's gap
+   is the only one, not the fold's own 14 on top of it. */
+.normal-transcript .reply-column > .turn-activity:first-child {
+	margin-top: 0;
+}
+.normal-transcript .reply-column > .tool-list + .message-part,
+.normal-transcript .reply-column > .message-part + .tool-list {
+	margin-top: var(--turn-paragraph-gap);
+}
+
+/* A row of a group of background work: a title on the left, one action on the right. */
+.normal-transcript .activity-block .group-row,
+.normal-transcript .finished-work .group-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: var(--turn-block-row);
+	padding: 0 var(--turn-block-inset);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	color: var(--muted-foreground);
+}
+.group-row-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.row-action {
+	display: inline-flex;
+	align-items: center;
+	flex: none;
+	gap: 2px;
+	margin-left: auto;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--foreground);
+	font: inherit;
+	cursor: pointer;
+}
+.row-action:hover {
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.row-action:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring);
+	border-radius: var(--radius-chip);
+}
+.row-action-chevron {
+	width: 14px;
+	height: 14px;
+}
+.row-action-word {
+	margin-left: auto;
+	color: var(--foreground);
+}
+/* Inside a group the subagent row is its title and an "Open" with a chevron; the verb is kept for
+   screen readers and drawn for nobody. */
+.normal-transcript .activity-block .tool-kind-delegate {
+	margin-block: 0;
+}
+.normal-transcript .activity-block .tool-kind-delegate .tool-verb {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+}
+.normal-transcript .activity-block .tool.tool-kind-delegate .tool-trigger > .disclosure-chevron {
+	opacity: 1;
+}
+.normal-transcript .activity-block .tool-kind-delegate .tool-trigger {
+	color: var(--muted-foreground);
+}
+.normal-transcript .activity-block .tool-kind-delegate .tool-delegate-title {
+	color: inherit;
+}
+.normal-transcript .activity-block .tool-kind-delegate.active .tool-delegate-title,
+.normal-transcript .activity-block .tool.active .tool-main {
+	color: var(--foreground);
+}
+.normal-transcript .activity-block [data-group-row="command"] .tool-summary {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+/* The thought's own line: how long it took, in the row's muted tone, above its words. */
+.normal-transcript .reasoning-head {
+	margin: 0 0 4px;
+	color: var(--muted-foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	font-variant-numeric: tabular-nums;
+}
+/* The way into a subagent fills its row, so "Open" stands at the right edge with the stop square after it. */
+.normal-transcript .activity-block .tool-delegate-line > .tool-trigger {
+	flex: 1 1 auto;
+	width: auto;
+	padding-inline: var(--turn-block-inset);
+}
+.normal-transcript .activity-block .tool-delegate-line {
+	padding-inline-start: 0;
+	min-height: var(--turn-block-row);
+}
+.normal-transcript .activity-block .tool-delegate-line > .tool-trigger {
+	min-height: var(--turn-block-row);
+}
+.normal-transcript .activity-block .tool-delegate-stop {
+	margin-right: 8px;
+}
+
+/* A column of work with no reply text under it (a turn still working, or one that ended in a failure
+   row) reserves nothing: the 16 under a reply are for the footer's row, and there is none. */
+.normal-transcript .reply-column:not(:has(> .message-part)) {
+	padding-bottom: 0;
+}

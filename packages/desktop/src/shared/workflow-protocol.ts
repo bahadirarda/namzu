@@ -6,6 +6,17 @@
 export const WORKFLOW_ENDED_NOTIFICATION = 'namzu/workflows/ended'
 export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'
 
+/** Background commands ended with no turn reading: the same wake, for work that is not a workflow. */
+export const WORK_ENDED_NOTIFICATION = 'namzu/work/ended'
+export const WORK_WAKE_PREFIX = '\u0001work-ended'
+
+/** A notice that reads: only the conversation it is about. */
+export function readWorkEnded(value: unknown): { sessionId: string } | undefined {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+	const { sessionId } = value as Record<string, unknown>
+	return typeof sessionId === 'string' && sessionId.length > 0 ? { sessionId } : undefined
+}
+
 export interface WorkflowEndedNotice {
 	sessionId: string
 	runId: string

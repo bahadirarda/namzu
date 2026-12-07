@@ -6,7 +6,6 @@ import { daySeparatorLabel } from './time-format.js'
 import {
 	type ActionKind,
 	type ToolTranscriptState,
-	isDelegateTool,
 	isWorkflowTool,
 } from './tool-transcript-presentation.js'
 
@@ -14,9 +13,13 @@ export interface TranscriptSegment {
 	user: TimelineEntry[]
 	activity: TimelineEntry[]
 	answer: TimelineEntry[]
+	/** The execution turn this stretch belongs to; a woken turn is merged into the turn before it. */
+	turn?: number
 }
 export interface TranscriptTurn extends TranscriptSegment {
 	turn: number
+	/** The newest execution turn merged into this group: the one that is live, or ended last. */
+	lastTurn: number
 	/** A later user input starts a new visible segment in the same execution turn. */
 	segments: TranscriptSegment[]
 }
@@ -84,9 +87,11 @@ export interface RunAction {
 	/** A command handed to a background job: it ended its turn's wait, not its own work. */
 	background?: boolean
 	delegationLabel?: string
+	/** A completion, not a call: the job or subagent a wake-up reports as finished. */
+	finished?: 'command' | 'subagent'
 }
 
-type RunCategory = ActionKind | 'create' | 'write'
+type RunCategory = ActionKind | 'create' | 'write' | 'finishedCommand' | 'finishedAgent'
 
 function counted(count: number, one: string, many: (count: number) => string): string {
 	return count === 1 ? one : many(count)
@@ -108,10 +113,22 @@ function categoryPhrase(
 		[string, string, (count: number) => string, (count: number) => string]
 	> = {
 		delegate: [
-			'delegated work',
-			'waiting for delegated work',
-			(n) => `delegated ${n} tasks`,
-			(n) => `waiting for ${n} delegated tasks`,
+			'ran a subagent',
+			'running a subagent',
+			(n) => `ran ${n} subagents`,
+			(n) => `running ${n} subagents`,
+		],
+		finishedCommand: [
+			'finished a background command',
+			'finishing a background command',
+			(n) => `finished ${n} background commands`,
+			(n) => `finishing ${n} background commands`,
+		],
+		finishedAgent: [
+			'finished a subagent',
+			'finishing a subagent',
+			(n) => `finished ${n} subagents`,
+			(n) => `finishing ${n} subagents`,
 		],
 		workflow: [
 			'ran a workflow',
@@ -130,6 +147,12 @@ function categoryPhrase(
 			'writing 1 file',
 			(n) => `wrote ${n} files`,
 			(n) => `writing ${n} files`,
+		],
+		memory: [
+			'saved a note',
+			'saving a note',
+			(n) => `saved ${n} notes`,
+			(n) => `saving ${n} notes`,
 		],
 		image: [
 			'generated an image',
@@ -198,8 +221,11 @@ export function actionRunLabel(
 			continue
 		}
 		// Beside a skill, files it made and changed are one count: "wrote 1 file".
-		const category: RunCategory =
-			action.kind === 'edit'
+		const category: RunCategory = action.finished
+			? action.finished === 'command'
+				? 'finishedCommand'
+				: 'finishedAgent'
+			: action.kind === 'edit'
 				? withSkill
 					? 'write'
 					: action.created
@@ -229,15 +255,19 @@ export function actionRunLabel(
 			? delegation.charAt(0).toLowerCase() + delegation.slice(1)
 			: categoryPhrase(category, count, live, skillNames),
 	)
-	// Many kinds of step stay one short line: the first two, then how many more. `full` lists them all.
-	if (!full && phrases.length > 3)
-		phrases = [...phrases.slice(0, 2), `and ${phrases.length - 2} more`]
+	// Many kinds of step stay one short line: the first three, then how many actions the rest were.
+	// `full` lists them all.
+	if (!full && phrases.length > 3) {
+		const rest = [...counts.values()].slice(3).reduce((total, count) => total + count, 0)
+		phrases = [
+			...phrases.slice(0, 3),
+			rest === 1 ? 'and 1 more action' : `and ${rest} more actions`,
+		]
+	}
 	// A folded run must not read as all done when some of it failed.
 	if (declined) phrases.push(declined === 1 ? 'declined an action' : `declined ${declined} actions`)
 	// The count is the header's own (`turnAttention`), so a label and a header never disagree.
 	if (failedCommands) phrases.push(`${failedCommands} failed`)
-	const background = actions.filter((action) => action.background).length
-	if (background) phrases.push(`${background} in the background`)
 	const text = phrases.join(', ')
 	return text.charAt(0).toUpperCase() + text.slice(1)
 }
@@ -291,7 +321,7 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 		entries.push(entry)
 		groups.set(entry.turn, entries)
 	}
-	return [...groups].map(([turn, entries]) => {
+	const built = [...groups].map(([turn, entries]) => {
 		const segments: TranscriptSegment[] = []
 		let user: TimelineEntry[] = []
 		let work: TimelineEntry[] = []
@@ -301,7 +331,7 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 				(entry) => entry.kind !== 'message' || thread.messages[entry.index]?.phase === 'commentary',
 			)
 			if (!hasActivity) {
-				segments.push({ user, activity: [], answer: work })
+				segments.push({ user, activity: [], answer: work, turn })
 			} else {
 				// An answer is a suffix: never move it across a later thought/tool event.
 				let split = work.length
@@ -312,7 +342,7 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 					if (!message || message.role !== 'assistant' || message.phase === 'commentary') break
 					split -= 1
 				}
-				segments.push({ user, activity: work.slice(0, split), answer: work.slice(split) })
+				segments.push({ user, activity: work.slice(0, split), answer: work.slice(split), turn })
 			}
 			user = []
 			work = []
@@ -326,16 +356,12 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 			if (entry.kind === 'tool') {
 				const tool = thread.tools[entry.id]
 				if (!tool) continue
-				// A saved skill or a created task is a card the person should see, so it stays out of the folded work.
-				// A subagent the reply started is a row of its own in the reply, as the person reads it, not a fold.
-				if (
-					savedSkillOfTool(tool) ||
-					scheduleCreatedOfTool(tool) ||
-					isDelegateTool(tool) ||
-					isWorkflowTool(tool)
-				) {
+				// A saved skill, a created task or a workflow run is a card the person should see, so it
+				// stays out of the folded work. A subagent the reply started is not a card: it is one more
+				// row of the work, so the rows of a stretch of work are one group.
+				if (savedSkillOfTool(tool) || scheduleCreatedOfTool(tool) || isWorkflowTool(tool)) {
 					if (work.length || user.length) append()
-					segments.push({ user: [], activity: [], answer: [entry] })
+					segments.push({ user: [], activity: [], answer: [entry], turn })
 					continue
 				}
 				work.push(entry)
@@ -349,14 +375,45 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 			if (message?.text.trim() || message?.attachments?.length) work.push(entry)
 		}
 		append()
-		return {
-			turn,
-			segments,
-			user: segments.flatMap((segment) => segment.user),
-			activity: segments.flatMap((segment) => segment.activity),
-			answer: segments.flatMap((segment) => segment.answer),
-		}
+		return { turn, segments }
 	})
+	// A turn the app started because background work ended has no message of the person's: what the
+	// model says in it belongs to the reply it follows, so it joins that reply's group. A turn that
+	// reports a workflow run keeps its own end line and stays apart.
+	const groupsOut: { turn: number; lastTurn: number; segments: TranscriptSegment[] }[] = []
+	for (const item of built) {
+		const timing = thread.turns[item.turn]
+		const previous = groupsOut.at(-1)
+		if (
+			previous &&
+			timing?.wake &&
+			!timing.wakeRunId &&
+			item.segments.every((segment) => segment.user.length === 0)
+		) {
+			previous.segments.push(...item.segments)
+			previous.lastTurn = item.turn
+			continue
+		}
+		groupsOut.push({ turn: item.turn, lastTurn: item.turn, segments: [...item.segments] })
+	}
+	return groupsOut.map(({ turn, lastTurn, segments }) => ({
+		turn,
+		lastTurn,
+		segments,
+		user: segments.flatMap((segment) => segment.user),
+		activity: segments.flatMap((segment) => segment.activity),
+		answer: segments.flatMap((segment) => segment.answer),
+	}))
+}
+
+/** "Thought for 4s", from the times the host recorded; nothing while it runs or when they are unknown. */
+export function thoughtLabel(thought: ThreadState['reasoning'][string]): string | undefined {
+	const start = thought.startedTime?.at
+	const end = thought.endedTime?.at
+	if (start === undefined || end === undefined || !Number.isFinite(start) || !Number.isFinite(end))
+		return undefined
+	const seconds = Math.max(1, Math.round((end - start) / 1000))
+	return `Thought for ${elapsedLabel(seconds * 1000)}`
 }
 
 export function elapsedLabel(milliseconds: number): string {
@@ -578,7 +635,7 @@ export function turnEndTime(
  */
 export function replyClock(
 	thread: ThreadState,
-	group: Pick<TranscriptTurn, 'turn' | 'segments' | 'activity'>,
+	group: Pick<TranscriptTurn, 'turn' | 'segments' | 'activity'> & { lastTurn?: number },
 	live: boolean,
 ): ReplyClock | undefined {
 	if (live) return undefined
@@ -592,7 +649,7 @@ export function replyClock(
 		if (knownTime(message.time)) return { at: 'answer', entry, time: message.time }
 		break
 	}
-	const ended = turnEndTime(thread, group.turn)
+	const ended = turnEndTime(thread, group.lastTurn ?? group.turn)
 	if (ended) return { at: 'turn', time: ended }
 	let last: NonNullable<ChatMessage['time']> | undefined
 	for (const entry of group.activity) {

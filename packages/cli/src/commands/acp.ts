@@ -119,6 +119,8 @@ import {
 	WORKFLOW_CAPABILITY,
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
+	WORK_ENDED_NOTIFICATION,
+	WORK_WAKE_PREFIX,
 } from '../integrations/workflows/desktop.js'
 import { completionNotice } from '../integrations/workflows/notice.js'
 import type { OrphanNotice } from '../integrations/workflows/orphans.js'
@@ -533,6 +535,8 @@ interface AcpRuntimeRecord {
 	workflowNews?: Map<string, string>
 	/** Settled when the unfinished runs have been marked stopped: a list read waits for it. */
 	workflowRecovery?: Promise<void>
+	/** Stops the listener that tells the app about background commands that ended. */
+	stopJobNews?: () => void
 	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
@@ -1897,6 +1901,15 @@ export function createCliAcpRuntime(
 						})
 					})
 				}
+				// Background commands that end while nobody is reading: told to the app at once so it can
+				// start the turn that says which finished. A turn that is running delivers them itself, and
+				// the end of that turn says it again for any it did not carry.
+				const jobNews = record.session.monitors
+				if (jobNews && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
+					record.stopJobNews = jobNews.onChange(() => {
+						if (jobNews.wakes() && !closed && records.get(sessionId) === record)
+							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+					})
 				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
 					record.workflowRecovery = recoverable
 						.recoverUnfinished()
@@ -2069,8 +2082,16 @@ export function createCliAcpRuntime(
 			// `record.route` never holds `onEvent` itself anymore.
 			let liveInbox: LivePromptInbox | undefined
 			let liveTurn: { mode: PermissionMode } | undefined
+			// A wake turn that did not reach its end (Stop, an error) does not ask for another at once:
+			// that would start the same turn again the moment the person stopped it.
+			let jobWakeSettled = prompt !== WORK_WAKE_PREFIX
 			// A conversation with no name is asked for one beside each turn until it has one.
-			if (!repeatFailed && prompt.trim().length > 0 && wakeRunOf(prompt) === undefined)
+			if (
+				!repeatFailed &&
+				prompt.trim().length > 0 &&
+				wakeRunOf(prompt) === undefined &&
+				prompt !== WORK_WAKE_PREFIX
+			)
 				titleFeed?.expect(sessionId, prompt)
 			const routedEvent = (event: SessionEvent): void => {
 				if (event.type === 'turn_started') {
@@ -2168,10 +2189,16 @@ export function createCliAcpRuntime(
 				// A turn the app starts for a run that ended carries the run's end as its message, written
 				// here, never the person's words; the app drew no message of theirs for it.
 				const waking = wakeRunOf(prompt)
+				// A turn the app starts because background commands ended carries their end notices, as
+				// the same words the terminal's model reads, and nothing the person typed.
+				const jobWake = prompt === WORK_WAKE_PREFIX
+				const jobWoken = jobWake ? record.session.monitors?.peek().text : undefined
+				if (jobWake && !jobWoken) throw new Error('Nothing new to report.')
 				const woken =
-					waking !== undefined && record.workflowNews?.has(waking)
+					jobWoken ??
+					(waking !== undefined && record.workflowNews?.has(waking)
 						? (record.workflowNews.get(waking) as string)
-						: undefined
+						: undefined)
 				if (waking !== undefined && woken === undefined)
 					throw new Error('That workflow has nothing new to report.')
 				if (waking !== undefined) record.workflowNews?.delete(waking)
@@ -2259,7 +2286,8 @@ export function createCliAcpRuntime(
 				await record.workflowRecovery
 				const orphans = record.orphanNotices ?? []
 				const hostNotes = [
-					...(monitorSnapshot.text ? [monitorSnapshot.text] : []),
+					// The text a wake turn carries as its message is not said twice.
+					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
 					...orphans.map((notice) => notice.text),
 					// A run that ended while the model was busy, told with this turn.
 					...[...(record.workflowNews?.values() ?? [])],
@@ -2363,6 +2391,7 @@ export function createCliAcpRuntime(
 					}
 				}
 				if (signal.aborted) stopReason = 'cancelled'
+				if (stopReason === 'end_turn') jobWakeSettled = true
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
 				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
@@ -2384,9 +2413,18 @@ export function createCliAcpRuntime(
 				if (record.route === routedEvent) record.route = undefined
 				// A run that ended during this turn and was not told yet is said again now that the
 				// conversation is idle, so the app can start the turn that reports it.
-				if (!closed && records.get(sessionId) === record)
+				if (!closed && records.get(sessionId) === record) {
 					for (const runId of record.workflowNews?.keys() ?? [])
 						runtimeOptions.announce?.(WORKFLOW_ENDED_NOTIFICATION, { sessionId, runId })
+					// Background commands that ended in the tail of this turn, which it did not carry.
+					if (
+						record.stopJobNews &&
+						jobWakeSettled &&
+						!signal.aborted &&
+						record.session.monitors?.wakes()
+					)
+						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+				}
 				void saveHeldName(sessionId).then(() => titleFeed?.flush(sessionId))
 			}
 		},
@@ -3378,6 +3416,7 @@ export function createCliAcpRuntime(
 					contextTracker.forget(sessionId)
 					try {
 						existing.stopProjectMcpReview?.()
+						existing.stopJobNews?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -3432,6 +3471,7 @@ export function createCliAcpRuntime(
 					contextTracker.forget(sessionId)
 					try {
 						existing.stopProjectMcpReview?.()
+						existing.stopJobNews?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -3576,6 +3616,7 @@ export function createCliAcpRuntime(
 				owned.map(async (record) => {
 					try {
 						record.stopProjectMcpReview?.()
+						record.stopJobNews?.()
 						await record.session.close()
 					} finally {
 						if (record.conversations) closeSessions(record.conversations)

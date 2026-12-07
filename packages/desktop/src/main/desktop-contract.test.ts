@@ -10,7 +10,10 @@ import { TERMINAL_NOTIFICATIONS } from '../shared/terminal-protocol.js'
 import { buildEngineLaunch, namzuPermissionArgument } from '../shared/terminal-tabs.js'
 import { TITLE_NOTIFICATION } from '../shared/title-protocol.js'
 import { USAGE_NOTIFICATION } from '../shared/usage-protocol.js'
-import { WORKFLOW_ENDED_NOTIFICATION } from '../shared/workflow-protocol.js'
+import {
+	WORKFLOW_ENDED_NOTIFICATION,
+	WORK_ENDED_NOTIFICATION,
+} from '../shared/workflow-protocol.js'
 import { AGENT_PANE_REQUESTS } from './agent-pane-acp.js'
 import { OPTIONAL_EXTENSION_GROUPS } from './extension-groups.js'
 import { KERNEL_CONTRACT_RANGE } from './kernel/keys.js'
@@ -197,6 +200,7 @@ describe('the app against the desktop contract inventory', () => {
 			QUESTION_NOTIFICATION,
 			QUESTION_CLOSED_NOTIFICATION,
 			WORKFLOW_ENDED_NOTIFICATION,
+			WORK_ENDED_NOTIFICATION,
 			TERMINAL_NOTIFICATIONS.data,
 			TERMINAL_NOTIFICATIONS.exit,
 			// The requests the engine sends for the agent's tab in the Browser pane.

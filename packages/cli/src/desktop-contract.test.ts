@@ -52,6 +52,7 @@ import { DESKTOP_CONTRACT } from './desktop-contract.js'
 import {
 	WORKFLOW_CAPABILITY,
 	WORKFLOW_ENDED_NOTIFICATION,
+	WORK_ENDED_NOTIFICATION,
 } from './integrations/workflows/desktop.js'
 import { createPalInboxStarter } from './pals/inbox-start.js'
 import { PERMISSION_MODE_NAMES } from './permissions/mode-names.js'
@@ -310,6 +311,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			'cli QUESTION_NOTIFICATION': QUESTION_NOTIFICATION,
 			'cli QUESTION_CLOSED_NOTIFICATION': QUESTION_CLOSED_NOTIFICATION,
 			'cli WORKFLOW_ENDED_NOTIFICATION': WORKFLOW_ENDED_NOTIFICATION,
+			'cli WORK_ENDED_NOTIFICATION': WORK_ENDED_NOTIFICATION,
 			'cli LIMITS_NOTIFICATION': LIMITS_NOTIFICATION,
 			'cli TERMINAL_NOTIFICATIONS.data': TERMINAL_NOTIFICATIONS.data,
 			'cli TERMINAL_NOTIFICATIONS.exit': TERMINAL_NOTIFICATIONS.exit,

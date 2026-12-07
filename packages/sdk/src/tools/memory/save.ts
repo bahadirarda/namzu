@@ -19,6 +19,8 @@ export function buildSaveMemoryTool(store: MemoryStore): ToolDefinition {
 			'Never save a secret: an API key, token, password, private key or a URL with credentials in it is refused.',
 			'Link a related memory by writing [[its-name]] in the content.',
 			'The name must be new: a name another memory holds is refused, and the reply points to update_memory.',
+			"Saving is allowed when the person asks you to remember or note something. Tell them in your reply that you saved it to this project's memory, which later conversations read, and what the note says.",
+			'When you later answer from a saved memory or from an earlier conversation, say where it came from.',
 			"Returns the saved memory's id and name.",
 		].join(' '),
 		inputSchema: z.object({
@@ -30,6 +32,15 @@ export function buildSaveMemoryTool(store: MemoryStore): ToolDefinition {
 		}),
 		category: 'custom',
 		permissions: [],
+		// The person sees the note's own title, never ids or the content.
+		presentCall: (input) => ({
+			kind: 'generic',
+			presentation: 'activity',
+			label: `Save a note: "${String(input.title ?? '')
+				.replace(/\s+/g, ' ')
+				.trim()
+				.slice(0, 80)}"`,
+		}),
 		readOnly: false,
 		destructive: false,
 		concurrencySafe: true,

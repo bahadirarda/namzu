@@ -1,4 +1,5 @@
 import { FINISHED_NOTICE_AFTER_MS } from '../shared/settings-protocol.js'
+import { plainText } from '../shared/plain-text.js'
 
 export type NoticeKind = 'needs-you' | 'finished' | 'failed'
 
@@ -53,13 +54,13 @@ export const NOTICE_SENTENCES: Record<NoticeKind, string> = {
 export const PREVIEW_CHARS = 80
 
 /**
- * The opening of a reply as one line for a notification: runs of whitespace (line breaks included)
- * become one space, the text is trimmed, and a reply longer than {@link PREVIEW_CHARS} characters is
+ * The opening of a reply as one line for a notification: its Markdown marks are taken away first
+ * (so the 80 characters are all words), runs of whitespace (line breaks included) become one space, the text is trimmed, and a reply longer than {@link PREVIEW_CHARS} characters is
  * cut there and ends in an ellipsis. Counted in characters, not code units, so a cut never splits an
  * emoji. A reply with nothing to show (empty, or only whitespace) gives `undefined`.
  */
 export function replyPreview(reply: string | undefined): string | undefined {
-	const line = reply?.replace(/\s+/g, ' ').trim()
+	const line = reply === undefined ? '' : plainText(reply)
 	if (!line) return undefined
 	const characters = Array.from(line)
 	return characters.length <= PREVIEW_CHARS

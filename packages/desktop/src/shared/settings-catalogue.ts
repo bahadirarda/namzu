@@ -642,6 +642,19 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		],
 	},
 
+	{
+		id: 'schedule-background',
+		key: 'scheduleBackground',
+		owner: 'desktop',
+		label: 'Run scheduled tasks in the background',
+		description: 'Tasks run in the background, even when Namzu is closed.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		hidden: true,
+		keywords: ['scheduled tasks', 'background', 'service', 'closed'],
+	},
+
 	// Privacy. What Namzu records, and the one switch that removes the way in.
 	{
 		id: 'screen-recording',

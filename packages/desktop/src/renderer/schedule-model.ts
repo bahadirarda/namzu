@@ -326,18 +326,12 @@ export function serviceLine(
 ): ServiceLine | undefined {
 	if (!service) return undefined
 	if (!jobs.some((job) => job.state === 'active')) return undefined
-	if (service.status === 'running' && service.waiting)
-		return {
-			tone: 'good',
-			text: 'Background runs are set up. They start when Namzu is closed; until then tasks run here.',
-			canTurnOff: true,
-		}
-	if (service.status === 'running')
-		return { tone: 'good', text: 'Tasks also run while Namzu is closed.', canTurnOff: true }
+	if (service.status === 'running' || (service.status === 'installed' && service.waiting))
+		return { tone: 'good', text: BACKGROUND_ON, canTurnOff: true }
 	if (service.status === 'installed')
 		return {
 			tone: 'warn',
-			text: `Running when Namzu is closed is set up but not starting${service.reason ? `: ${service.reason}` : ''}. Tasks still run while Namzu is open.`,
+			text: `${plainReason(service.reason)} They still run while Namzu is open.`,
 			action: { kind: 'repair', label: 'Repair' },
 			canTurnOff: true,
 		}
@@ -347,6 +341,17 @@ export function serviceLine(
 		action: { kind: 'turn-on', label: SERVICE_SWITCH_LABEL },
 		canTurnOff: false,
 	}
+}
+
+/** The line the page shows while tasks run in the background. */
+export const BACKGROUND_ON = 'Tasks run in the background, even when Namzu is closed.'
+
+/** Why the background service cannot start, as a sentence; the system's own words only when it gave some. */
+function plainReason(reason: string | undefined): string {
+	const why = reason?.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '')
+	return why
+		? `Running in the background could not start: ${why}.`
+		: 'Running in the background could not start.'
 }
 
 // -- controls

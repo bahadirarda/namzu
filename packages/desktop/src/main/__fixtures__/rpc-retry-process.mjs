@@ -55,7 +55,7 @@ lines.on('line', (line) => {
 		const session = sessions.get(params.sessionId)
 		if (session.paused) { fail(id, 'The original turn remains paused'); return }
 		session.messages.push({ role: 'user', text: params.prompt })
-		if (params.prompt === 'Wait for pause') {
+		if (params.prompt.startsWith('Wait for pause')) {
 			const requestId = `review-${id}`
 			pending.set(requestId, { id, sessionId: params.sessionId, kind: 'prompt' })
 			send({ id: requestId, method: 'session/request_permission', params: { sessionId: params.sessionId, toolCalls: [] } })

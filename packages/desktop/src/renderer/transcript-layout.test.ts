@@ -5,6 +5,7 @@ import {
 	dateSeparatorLabel,
 	elapsedLabel,
 	terminalNotice,
+	thoughtLabel,
 	toolGroupLabel,
 	transcriptTurns,
 	turnDurationMs,
@@ -328,7 +329,7 @@ describe('date separators', () => {
 	})
 })
 
-it('keeps a subagent call out of the work fold, as a row of its own in the reply', () => {
+it('rolls a subagent call up with the rest of the work, as one group', () => {
 	const thread = emptyThread()
 	thread.messages = [
 		{ role: 'user', text: 'Go', messageId: 'u' },
@@ -358,13 +359,100 @@ it('keeps a subagent call out of the work fold, as a row of its own in the reply
 		{ kind: 'message', index: 1, turn: 1 },
 	]
 	const [turn] = transcriptTurns(thread)
-	const agent = turn?.segments.find((segment) =>
-		segment.answer.some((entry) => entry.kind === 'tool' && entry.id === '1:agent'),
-	)
-	expect(agent?.activity).toEqual([])
+	expect(turn?.segments).toHaveLength(1)
 	expect(
-		turn?.segments.some((segment) =>
-			segment.activity.some((entry) => entry.kind === 'tool' && entry.id === '1:run'),
-		),
-	).toBe(true)
+		turn?.segments[0]?.activity.map((entry) => (entry.kind === 'tool' ? entry.id : '')),
+	).toEqual(['1:run', '1:agent'])
+})
+
+it('keeps a workflow run a card of its own, which ends the group', () => {
+	const thread = emptyThread()
+	thread.messages = [
+		{ role: 'user', text: 'Go', messageId: 'u' },
+		{ role: 'assistant', text: 'Done.', messageId: 'a' },
+	]
+	thread.tools = {
+		'1:run': {
+			kind: 'tool_call',
+			toolCallId: 'run',
+			title: 'bash',
+			status: 'completed',
+			view: { kind: 'generic', label: 'Ran a command' },
+		} as never,
+		'1:flow': {
+			kind: 'tool_call',
+			toolCallId: 'flow',
+			title: 'workflow',
+			status: 'completed',
+			view: { kind: 'generic', label: 'Workflow' },
+		} as never,
+	}
+	thread.timeline = [
+		{ kind: 'message', index: 0, turn: 1 },
+		{ kind: 'tool', id: '1:run', turn: 1 },
+		{ kind: 'tool', id: '1:flow', turn: 1 },
+		{ kind: 'message', index: 1, turn: 1 },
+	]
+	const [turn] = transcriptTurns(thread)
+	const card = turn?.segments.find((segment) =>
+		segment.answer.some((entry) => entry.kind === 'tool' && entry.id === '1:flow'),
+	)
+	expect(card?.activity).toEqual([])
+})
+
+describe('a turn the app started for ended background work', () => {
+	const thread = () => {
+		const state = emptyThread()
+		state.messages = [
+			{ role: 'user', text: 'Go', messageId: 'u' },
+			{ role: 'assistant', text: 'Started.', messageId: 'a1' },
+			{ role: 'assistant', text: 'The job finished.', messageId: 'a2' },
+		]
+		state.timeline = [
+			{ kind: 'message', index: 0, turn: 1 },
+			{ kind: 'message', index: 1, turn: 1 },
+			{ kind: 'message', index: 2, turn: 2 },
+		]
+		return state
+	}
+	it('is merged into the reply before it, as one group', () => {
+		const state = thread()
+		state.turns = { 1: {}, 2: { wake: true } }
+		const groups = transcriptTurns(state)
+		expect(groups).toHaveLength(1)
+		expect(groups[0]?.turn).toBe(1)
+		expect(groups[0]?.lastTurn).toBe(2)
+		expect(groups[0]?.answer).toHaveLength(2)
+	})
+	it('stays a turn of its own when it reports a workflow run', () => {
+		const state = thread()
+		state.turns = { 1: {}, 2: { wake: true, wakeRunId: 'w12345678' } }
+		expect(transcriptTurns(state)).toHaveLength(2)
+	})
+	it('stays a turn of its own when the person sent it', () => {
+		const state = thread()
+		state.turns = { 1: {}, 2: {} }
+		expect(transcriptTurns(state)).toHaveLength(2)
+	})
+})
+
+describe('the thought line', () => {
+	const thought = (start?: number, end?: number) =>
+		({
+			text: 'x',
+			status: 'completed',
+			...(start === undefined ? {} : { startedTime: { at: start, source: 'host' } }),
+			...(end === undefined ? {} : { endedTime: { at: end, source: 'host' } }),
+		}) as never
+	it('says how long the thought took, from the recorded times', () => {
+		expect(thoughtLabel(thought(1000, 5400))).toBe('Thought for 4s')
+		expect(thoughtLabel(thought(0, 65_000))).toBe('Thought for 1m 5s')
+	})
+	it('never says zero seconds', () => {
+		expect(thoughtLabel(thought(1000, 1100))).toBe('Thought for 1s')
+	})
+	it('says nothing while it runs or when a time is unknown', () => {
+		expect(thoughtLabel(thought(1000, undefined))).toBeUndefined()
+		expect(thoughtLabel(thought(undefined, 1000))).toBeUndefined()
+	})
 })

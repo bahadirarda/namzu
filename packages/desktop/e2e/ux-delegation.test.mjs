@@ -52,8 +52,9 @@ test('a delegated transcript opens while the child runs and after Desktop restar
 		await world.app.close()
 		await launch(world)
 		await expect(world.page.getByText('The parent reply continued.', { exact: true })).toBeVisible()
-		// A subagent's row stands in the reply without a group fold above it (docs/cli/desktop.md, "Delegated work"):
-		// the row itself opens the agent's panel.
+		// A subagent's row is a row of its turn's work group (docs/cli/desktop.md, "Delegated work"): open the
+		// group, and the row opens the agent's panel.
+		await world.page.locator('.turn-activity .activity-trigger').first().click()
 		await world.page.locator('.tool-kind-delegate .tool-trigger').first().click()
 		await expect(world.page.getByRole('region', { name: 'Subagent' })
 			.getByText('Read the child fixture file.', { exact: true })).toBeVisible()

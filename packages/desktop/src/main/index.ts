@@ -1260,6 +1260,17 @@ const operator = new Operator(
 			},
 		},
 		autoReconnect: true,
+		// Background runs of scheduled tasks are on unless the person turned them off.
+		scheduleBackground: {
+			// A test copy never installs an operating-system service on its own.
+			wanted: () =>
+				settingsStore.get().scheduleBackground &&
+				(testProfile === undefined || process.env.NAMZU_E2E_SCHEDULE_BACKGROUND === '1'),
+			remember: (on) => {
+				if (settingsStore.get().scheduleBackground !== on)
+					settingsStore.set({ scheduleBackground: on })
+			},
+		},
 		newConversationModel: (projectId) => {
 			// The project's own main model first (new conversations only), then the app-wide choice.
 			const own = projectId ? projectSettingsStore.get(projectId).models?.main : undefined
