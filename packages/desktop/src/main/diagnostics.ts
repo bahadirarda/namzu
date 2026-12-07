@@ -48,6 +48,8 @@ const EVENTS = {
 	update_cache_cleared: 'Desktop removed an installed update from its cache',
 	update_installer_log: 'Desktop read the end of the installer log',
 	update_swap_started: 'Desktop handed the update to its swap helper',
+	update_feed_ready: 'Desktop updates are on and name their feed',
+	update_disabled: 'Desktop updates are off for this copy',
 	update_wait: 'Desktop start waited for an update to finish',
 	update_staged: 'Desktop finished staging a downloaded update',
 	process_exit: 'Desktop process ended',

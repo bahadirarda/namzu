@@ -43,6 +43,14 @@ export function parseLatestJson(text: string): LatestFeed | undefined {
 	}
 }
 
+/**
+ * The feed a versioned install falls back to when its `app-update.yml` names none (Desktop 0.8.51 to
+ * 0.8.54 shipped that file with only a cache folder name). It is the `publish.url` of
+ * electron-builder.yml, which stays the single source: update-feed.test.ts fails when the two differ.
+ */
+export const BUILT_IN_FEED_BASE =
+	'https://github.com/bahadirarda/namzu/releases/download/desktop-latest/'
+
 /** The folder URL the build's `app-update.yml` names (`url: https://.../desktop-latest/`). */
 export function feedBaseFromAppUpdate(yml: string | undefined): string | undefined {
 	const match = yml ? /^url:\s*(\S+)\s*$/m.exec(yml) : null

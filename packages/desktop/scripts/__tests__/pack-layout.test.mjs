@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -10,6 +10,9 @@ const vectors = JSON.parse(
 	readFileSync(new URL('../../../../conformance/namzu-updater/manifest.json', import.meta.url), 'utf8'),
 )
 
+const FEED =
+	'provider: generic\nurl: https://example.test/desktop-latest/\nuseMultipleRangeRequest: false\nupdaterCacheDirName: namzu-updater\n'
+
 function fixture() {
 	const dir = mkdtempSync(join(tmpdir(), 'namzu-pack-layout-'))
 	const unpacked = join(dir, 'win-unpacked')
@@ -18,6 +21,7 @@ function fixture() {
 	writeFileSync(join(unpacked, 'resources', 'app.asar'), 'asar '.repeat(500))
 	writeFileSync(join(unpacked, 'resources', 'updater', 'namzu-updater.exe'), 'helper')
 	writeFileSync(join(unpacked, 'locales-ŞÖ.pak'), 'x')
+	writeFileSync(join(unpacked, 'resources', 'app-update.yml'), FEED)
 	const launcher = join(dir, 'namzu-launcher.exe')
 	writeFileSync(launcher, 'launcher')
 	return { dir, unpacked, launcher, out: join(dir, 'out') }
@@ -88,5 +92,23 @@ test('a bad version or a missing program is refused', () => {
 	assert.throws(() => packLayout({ unpacked: f.unpacked, launcher: f.launcher, version: '../x', out: f.out }))
 	assert.throws(() =>
 		packLayout({ unpacked: join(f.dir, 'nowhere'), launcher: f.launcher, version: '1.0.0', out: join(f.dir, 'o2') }),
+	)
+})
+
+test('a layout whose app-update.yml names no feed is not produced', () => {
+	const f = fixture()
+	writeFileSync(join(f.unpacked, 'resources', 'app-update.yml'), 'updaterCacheDirName: namzu-updater\n')
+	assert.throws(
+		() => packLayout({ unpacked: f.unpacked, launcher: f.launcher, version: '0.8.55', out: f.out }),
+		/without an update feed[\s\S]*names no provider/,
+	)
+})
+
+test('a layout with no app-update.yml at all is not produced', () => {
+	const f = fixture()
+	rmSync(join(f.unpacked, 'resources', 'app-update.yml'))
+	assert.throws(
+		() => packLayout({ unpacked: f.unpacked, launcher: f.launcher, version: '0.8.55', out: f.out }),
+		/app-update\.yml is missing/,
 	)
 })

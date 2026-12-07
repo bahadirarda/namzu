@@ -45,27 +45,76 @@ function stripNodePty(dir, target) {
 exports.stripNodePty = stripNodePty
 
 /**
- * electron-updater reads resources/app-update.yml for its feed and for its cache folder name.
- * electron-builder writes that file from the `publish` block of electron-builder.yml in its own
- * after-pack handler, which runs BEFORE this hook, so the file is kept as written (provider, url,
- * range-request setting) and only the cache folder name is set. Only a build with `publish: null`
- * writes no file; then a cache-only file is written (without it the download fails with ENOENT)
- * and, with no provider declared, an installed build with no feed stays disabled.
- * The file is flat `key: value` lines, so a line edit is enough and no YAML library is needed.
+ * electron-updater reads resources/app-update.yml for its feed and for its cache folder name, and the
+ * versioned layout's own updater reads the feed's folder URL from the same file. The build is always
+ * run with `--publish never`, and then electron-builder does not write the file (or writes only part
+ * of it) from the `publish` block, so this hook writes it, from that block and nowhere else: the
+ * provider, the folder URL, the range-request setting and the cache folder name. An existing file's
+ * lines are kept except the cache folder name. A build whose `publish` block names no feed is a
+ * packaging mistake and fails, because a copy shipped without a feed can never update itself.
+ * The file is flat `key: value` lines, so no YAML library is needed.
  */
-function writeAppUpdateYml(file) {
-	const line = 'updaterCacheDirName: namzu-updater'
-	if (!existsSync(file)) {
-		writeFileSync(file, `${line}\n`)
-		return
+const CACHE_LINE = 'updaterCacheDirName: namzu-updater'
+
+/** The `publish` entry electron-builder resolved from electron-builder.yml (an object, or the first of a list). */
+function publishEntry(publish) {
+	const entry = Array.isArray(publish) ? publish[0] : publish
+	return entry && typeof entry === 'object' ? entry : undefined
+}
+exports.publishEntry = publishEntry
+
+/** The feed lines of a publish entry, or undefined when it names no usable feed. */
+function feedLines(publish) {
+	const entry = publishEntry(publish)
+	if (!entry) return undefined
+	if (entry.provider === 'generic' && typeof entry.url === 'string' && /^https?:\/\//.test(entry.url)) {
+		const lines = ['provider: generic', `url: ${entry.url}`]
+		if (typeof entry.useMultipleRangeRequest === 'boolean')
+			lines.push(`useMultipleRangeRequest: ${entry.useMultipleRangeRequest}`)
+		return lines
 	}
-	const lines = readFileSync(file, 'utf8')
-		.split(/\r?\n/)
-		.filter((l, i, all) => l !== '' || i < all.length - 1)
-	const at = lines.findIndex((l) => /^updaterCacheDirName\s*:/.test(l))
-	if (at >= 0) lines[at] = line
-	else lines.push(line)
-	writeFileSync(file, `${lines.join('\n')}\n`)
+	if (entry.provider === 'github' && typeof entry.owner === 'string' && typeof entry.repo === 'string')
+		return ['provider: github', `owner: ${entry.owner}`, `repo: ${entry.repo}`]
+	return undefined
+}
+
+/**
+ * Whether an app-update.yml's text names a provider and a place to read from (a generic url, or a
+ * github owner and repo). Returns the reasons it does not, empty when it does.
+ */
+function appUpdateYmlProblems(text) {
+	const problems = []
+	const provider = /^provider:\s*(\S+)\s*$/m.exec(text)?.[1]
+	if (!provider) return ['it names no provider']
+	if (provider === 'generic') {
+		if (!/^url:\s*https?:\/\/\S+\s*$/m.test(text)) problems.push('provider generic but no url')
+	} else if (provider === 'github') {
+		if (!/^owner:\s*\S+/m.test(text) || !/^repo:\s*\S+/m.test(text))
+			problems.push('provider github but no owner and repo')
+	} else problems.push(`unsupported provider ${provider}`)
+	if (!/^updaterCacheDirName:\s*\S+/m.test(text)) problems.push('it names no updaterCacheDirName')
+	return problems
+}
+exports.appUpdateYmlProblems = appUpdateYmlProblems
+
+function writeAppUpdateYml(file, publish) {
+	const feed = feedLines(publish)
+	const existing = existsSync(file)
+		? readFileSync(file, 'utf8')
+				.split(/\r?\n/)
+				.filter((l, i, all) => l !== '' || i < all.length - 1)
+		: []
+	const kept = existing.filter((l) => !/^updaterCacheDirName\s*:/.test(l))
+	// The publish block is the source of truth: its lines replace a file's own feed lines.
+	const lines = feed ? [...kept.filter((l) => !/^(provider|url|owner|repo|useMultipleRangeRequest)\s*:/.test(l)), ...feed] : kept
+	lines.push(CACHE_LINE)
+	const text = `${lines.join('\n')}\n`
+	const problems = appUpdateYmlProblems(text)
+	if (problems.length > 0)
+		throw new Error(
+			`resources/app-update.yml would carry no update feed (${problems.join('; ')}). Set the publish block of electron-builder.yml (provider generic and the desktop-latest url); a copy shipped without a feed can never update itself.`,
+		)
+	writeFileSync(file, text)
 }
 exports.writeAppUpdateYml = writeAppUpdateYml
 
@@ -194,7 +243,7 @@ exports.default = async function afterPack(context) {
 		throw new Error(`The staged CLI has no node-pty at ${join(to, 'node-pty')}; terminals would be unavailable.`)
 	rmSync(join(to, 'node-addon-api'), { recursive: true, force: true })
 	copyToolchainModules(context.packager.projectDir, context.appOutDir)
-	writeAppUpdateYml(join(context.appOutDir, 'resources', 'app-update.yml'))
+	writeAppUpdateYml(join(resourcesFolder(context.appOutDir, context.electronPlatformName, context.packager.appInfo.productFilename), 'app-update.yml'), context.packager.config.publish)
 	await verifyComplete(context)
 	await verifyPacked(context, { platform: context.electronPlatformName, arch })
 }

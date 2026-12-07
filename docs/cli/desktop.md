@@ -360,7 +360,20 @@ from the `publish` block of `electron-builder.yml`: the generic provider on
 under [Releasing the installer](#releasing-the-installer)), with `useMultipleRangeRequest: false`
 because GitHub's asset host does not answer multi-range requests. Builds always run with
 `--publish never` (the generic provider cannot upload); the files are uploaded by
-`.github/workflows/desktop-release.yml`.
+`.github/workflows/desktop-release.yml`. With `--publish never` electron-builder does not write the
+feed into the file, so `scripts/installer-after-pack.cjs` writes it from that same `publish` block
+(provider, url, `useMultipleRangeRequest`) plus `updaterCacheDirName: namzu-updater`, and fails the
+packaging when the block names no feed. `scripts/pack-layout.mjs` then reads `resources/app-update.yml`
+in the `app-<version>` folder and in `Namzu-app-<version>.zip` (the archive the background update
+downloads) with `scripts/check-app-update-feed.mjs` and refuses to produce a layout where either
+names no provider and url; `scripts/install-smoke.ps1` checks the installed file again and requires
+the app's own log to say `update_feed_ready` and never `update_disabled`.
+
+A versioned install that finds no feed in `app-update.yml` does not switch updates off: the layout
+updater falls back to the built-in feed (`BUILT_IN_FEED_BASE` in `update-feed.ts`, the `publish.url`
+above; a test fails if the two differ) and logs `update_feed_ready` naming where the feed came from.
+Updates stay off only for an unpackaged build, a non-Windows build, or a packaged copy outside the
+versioned layout whose file names no feed; the reason is logged as `update_disabled`.
 
 The environment can still name a feed, for development and the clean-machine test.
 `NAMZU_UPDATE_FEED_URL` names a generic `http(s)` folder holding `latest.yml`; the GitHub provider is
@@ -371,8 +384,9 @@ integrity-checked but not yet signed; any other value is ignored. A development 
 accepts any `http(s)` feed.
 A build with neither an environment feed nor a provider in `app-update.yml` has no updater and
 shows nothing (`disabled`); Settings ▸ Updates then says "This copy can't update itself. Install the
-latest version once to turn updates on." That is every installer built before the feed was baked in:
-it needs one manual reinstall, after which updates arrive on their own. Settings reads "Not checked yet."
+latest version once to turn updates on." That is every installer built before the feed was baked in,
+and Desktop 0.8.51 to 0.8.54, whose file named only the cache folder: they cannot fetch the fix
+themselves and need one manual install of the newer version, after which updates arrive on their own. Settings reads "Not checked yet."
 until a check has run, then "Up to date." or "Update available: version X." for a build with a feed; the
 "Last checked" line keeps counting while the section is open.
 

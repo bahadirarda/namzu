@@ -168,6 +168,8 @@ created by this command; `node .github/scripts/backfill-github-releases.mjs` fil
    `electron-builder` and run it with `--win nsis --x64 --publish never` and
    `CSC_IDENTITY_AUTO_DISCOVERY=false`, as the workflow's `package` job does. Copy exactly
    `Namzu-Setup-<v>.exe`, its `.blockmap` and `latest.yml` into one folder.
+   The layout step runs `pack-layout.mjs`, which fails when `resources/app-update.yml` (in the app folder or in the
+   archive) names no provider and url; `install-smoke.ps1`, which the workflow runs before publishing, asserts the installed file and that the app does not log `update_disabled`.
 3. `pnpm release desktop publish --installer <folder> --pal-computer-image <archive> [--dry-run]` does the `publish` job: the archive is the release-named Pal computer image (`namzu-local-computer-<revision>-<12 digits>.tar.zst`); it is uploaded first, and left alone when an asset of that name is already on the feed (a name is never reused for other bytes). Unlike the workflow, the manual path does not remove older archives. The folder holds
    exactly those three files; `latest.yml` names this version, the installer and its sha512; `gh` is signed in;
    the version is not on the `desktop-latest` feed; it finds the previous installer there, builds the notes

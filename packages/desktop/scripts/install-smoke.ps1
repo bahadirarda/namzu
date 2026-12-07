@@ -301,6 +301,14 @@ try {
 	foreach ($need in @($exe, $appExe, (Join-Path $appDir '.ready'), (Join-Path $appDir 'resources\app.asar'), (Join-Path $appDir 'resources\cli'), (Join-Path $appDir 'resources\updater\namzu-updater.exe'), (Join-Path $installDir 'Uninstall Namzu.exe'))) {
 		if (-not (Test-Path -LiteralPath $need)) { throw ('the install is missing {0}' -f $need) }
 	}
+	# The installed copy must know where to update from: resources\app-update.yml names a provider and a
+	# url (Desktop 0.8.51 to 0.8.54 shipped it with only a cache folder name and could never update).
+	$updateYml = Join-Path $appDir 'resources\app-update.yml'
+	if (-not (Test-Path -LiteralPath $updateYml)) { throw ('the install is missing ' + $updateYml) }
+	$updateText = Get-Content -Raw -LiteralPath $updateYml
+	if ($updateText -notmatch '(?m)^provider:\s*\S') { throw ($updateYml + ' names no provider, so this copy could not update itself: ' + ($updateText -replace '\s+', ' ')) }
+	if ($updateText -notmatch '(?m)^url:\s*https?://\S+') { throw ($updateYml + ' names no url, so this copy could not update itself: ' + ($updateText -replace '\s+', ' ')) }
+	Log ('app-update.yml: {0}' -f (($updateText -split "`r?`n" | Where-Object { $_ }) -join ' | '))
 	$entry = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
 		Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath).DisplayName -eq 'Namzu' })
 	if ($entry.Count -ne 1) { throw ('expected one per-user uninstall entry named Namzu, found {0}' -f $entry.Count) }
@@ -519,6 +527,13 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', 
 	$receipt.readyMs = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
 	Log ('ready after {0} ms: {1}' -f $receipt.readyMs, (@($events | ForEach-Object { $_.Name }) -join ', '))
 	foreach ($e in $events) { if ($e.Name -in $want) { Log ('  {0} at {1} ms since the process started' -f $e.Name, $e.ElapsedMs) } }
+
+	# The app's own verdict on updates: it logged that its updater has a feed, and did not log that updates are off.
+	$updateEvents = @(Read-Events $logPath)
+	$off = @($updateEvents | Where-Object { $_.Name -eq 'update_disabled' })
+	if ($off.Count -gt 0) { [void]$failures.Add('the app logged update_disabled: updates are off for this installed copy') }
+	if (@($updateEvents | Where-Object { $_.Name -eq 'update_feed_ready' }).Count -eq 0) { [void]$failures.Add('the app never logged update_feed_ready: its updater has no feed') }
+	$receipt.updatesOn = ($off.Count -eq 0)
 
 	$shot = Save-Screenshot $appId
 	$receipt.screenshot = $shot
