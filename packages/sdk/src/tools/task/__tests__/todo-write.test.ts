@@ -206,3 +206,27 @@ describe('todo_write reaches the plan box', () => {
 		expect(last.get('Change the default')?.activeForm).toBe('Changing the default')
 	})
 })
+
+describe('todo_write reports the list it saved', () => {
+	it('names every step with its status, so a model that lost its copy reads the truth', async () => {
+		const { write } = setup()
+		await write(three('completed', 'in_progress', 'pending'))
+		const second = await write(three('completed', 'completed', 'in_progress'))
+		expect(second.output).toContain('1. [completed] Read the config')
+		expect(second.output).toContain('2. [completed] Change the default')
+		expect(second.output).toContain('3. [in_progress] Run the tests')
+	})
+
+	it('reports an unchanged step again, so a new request seeds its whole panel', async () => {
+		const store = new InMemoryTaskStore()
+		const seen: string[] = []
+		store.on((event) => {
+			seen.push(event.task.subject)
+		})
+		const { write } = setup(store)
+		await write(three('completed', 'completed', 'pending'))
+		seen.length = 0
+		await write(three('completed', 'completed', 'completed'))
+		expect(seen).toEqual(['Read the config', 'Change the default', 'Run the tests'])
+	})
+})

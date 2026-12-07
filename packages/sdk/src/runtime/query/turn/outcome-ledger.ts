@@ -671,7 +671,13 @@ export class OutcomeLedger {
 		call: OutcomeCall,
 	): { result: TurnOutcomeCheckResult; exitCode?: number } {
 		const facts = call.facts
-		if (facts?.kind === 'failure') return { result: 'failed' }
+		if (facts?.kind === 'failure') {
+			// A call a rule or the auto mode stopped never ran: it says nothing about the work.
+			if (facts.reason === 'blocked' || facts.reason === 'needs_administrator') {
+				return { result: 'unsettled' }
+			}
+			return { result: 'failed' }
+		}
 		if (facts?.kind !== 'command') {
 			// No typed record of the run: a hook replaced the output. An error is
 			// still an error; anything else says nothing about the exit status.

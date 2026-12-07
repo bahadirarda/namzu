@@ -18,13 +18,13 @@ import { type ReminderKind, frameReminder, isOperatorTurn, reminderKindOf } from
 export const HYPERMODE_REMINDER_EVERY = 10
 
 const FULL_WITH_TOOL =
-	'Hypermode is on: optimize for the most exhaustive, correct answer, not the fastest or cheapest. Use the `workflow` tool on every substantive task; token cost is not a constraint. See the Hypermode section and the quality patterns in the workflow authoring guidance. Solo only on conversational or trivial turns. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
+	'Hypermode is on: optimize for the most exhaustive, correct answer, not the fastest or cheapest. Use the `workflow` tool on every substantive task, including a one-scope task: before you edit, start a workflow with at least two agents (one to design or check the approach, one independent reviewer for the result); token cost is not a constraint. See the Hypermode section and the quality patterns in the workflow authoring guidance. Solo only on conversational or trivial turns. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
 
 const FULL_WITHOUT_TOOL =
 	'Hypermode is on: optimize for the most exhaustive, correct answer, not the fastest or cheapest. The `workflow` tool is not available in this run, so delegate every substantive task to parallel agents with the `Agent` tool and have their findings verified; token cost is not a constraint. Delegate only independent scopes that you will not read yourself; once a scope is delegated, do not do the same work yourself, wait for or use the result. If a result arrives late, say in the answer what you applied and what you dropped. Solo only on conversational or trivial turns. More agents are not a goal: stop an agent with stop_task when its result can no longer change your answer.'
 
 const SPARSE_WITH_TOOL =
-	'Hypermode is still on: use the `workflow` tool on every substantive task; see the Hypermode section of the workflow authoring guidance. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
+	'Hypermode is still on: use the `workflow` tool on every substantive task, a one-scope task too (two agents at least, an independent check among them); see the Hypermode section of the workflow authoring guidance. More agents are not a goal: stop a run with stop_task when its result can no longer change your answer.'
 
 const SPARSE_WITHOUT_TOOL =
 	'Hypermode is still on: delegate substantive work to parallel agents with the `Agent` tool, on independent scopes only; never repeat delegated work yourself, and reconcile late results in the answer. More agents are not a goal: stop an agent with stop_task when its result can no longer change your answer.'
@@ -91,4 +91,49 @@ export function hypermodeReminders(input: HypermodeReminderInput): string[] {
 			'sparse',
 		),
 	]
+}
+
+/** Tools that change a file directly; a shell command is not listed because the executor cannot tell what it changes. */
+const EDIT_TOOLS: ReadonlySet<string> = new Set(['edit', 'write', 'notebook_edit'])
+
+const WORKFLOW_NUDGE =
+	'Hypermode is on and this task has no workflow yet. The edit above went through. For the rest of this task, start a workflow with at least two agents (one doing the work, one checking it) instead of continuing alone.'
+
+export interface HypermodeWorkflowNudgeInput {
+	readonly messages: readonly Message[]
+	readonly on: boolean
+	/** Whether the `workflow` tool is in this request's tool list. */
+	readonly toolListed: boolean
+	/** Whether the session is in plan mode, where nothing is edited. */
+	readonly planMode: boolean
+}
+
+/**
+ * The one-time reminder that follows the first edit of a hypermode turn made
+ * without a workflow. It never blocks the edit: it is read with that edit's
+ * result and speaks once per turn. A turn that started a workflow, or already
+ * heard it, hears nothing; so does a turn with hypermode off, in plan mode, or
+ * without the `workflow` tool. Only the person's own session feeds this source,
+ * so sub-agents and workflow agents never see it.
+ */
+export function hypermodeWorkflowNudge(input: HypermodeWorkflowNudgeInput): string[] {
+	if (!input.on || !input.toolListed || input.planMode) return []
+	let edited = false
+	// Walking back, a result is met before the call it answers.
+	const failed = new Set<string>()
+	for (let i = input.messages.length - 1; i >= 0; i--) {
+		const message = input.messages[i] as Message
+		if (isOperatorTurn(message)) break
+		if (reminderKindOf(message) === 'hypermode-workflow') return []
+		if (message.role === 'tool') {
+			if (message.isError === true) failed.add(message.toolCallId)
+			continue
+		}
+		if (message.role !== 'assistant') continue
+		for (const call of message.toolCalls ?? []) {
+			if (call.function.name === 'workflow') return []
+			if (EDIT_TOOLS.has(call.function.name) && !failed.has(call.id)) edited = true
+		}
+	}
+	return edited ? [frameReminder('hypermode-workflow', WORKFLOW_NUDGE)] : []
 }

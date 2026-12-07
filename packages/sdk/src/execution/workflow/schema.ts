@@ -125,13 +125,91 @@ export function validateAgainstSchema(value: unknown, schema: unknown): string |
 	return check(value, schema, '', 0)
 }
 
-/** Parse a model's text as JSON, tolerating one surrounding code fence. */
-export function parseJsonText(text: string): { ok: true; value: unknown } | { ok: false } {
-	const trimmed = text.trim()
-	const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed)
+function tryParse(text: string): { ok: true; value: unknown } | { ok: false } {
 	try {
-		return { ok: true, value: JSON.parse(fenced ? (fenced[1] as string) : trimmed) }
+		return { ok: true, value: JSON.parse(text) }
 	} catch {
 		return { ok: false }
 	}
+}
+
+/**
+ * Every balanced top-level `{...}` or `[...]` span in `text`, in order,
+ * string-aware. An opener that never closes (a stray brace in prose) is
+ * skipped, so it cannot swallow an answer that follows it.
+ */
+function balancedSpans(text: string): string[] {
+	const spans: string[] = []
+	let i = 0
+	while (i < text.length) {
+		const ch = text[i] as string
+		if (ch !== '{' && ch !== '[') {
+			i++
+			continue
+		}
+		const end = spanEnd(text, i)
+		if (end < 0) {
+			i++
+			continue
+		}
+		spans.push(text.slice(i, end + 1))
+		i = end + 1
+	}
+	return spans
+}
+
+/** Index of the bracket that closes the one at `start`, or -1. */
+function spanEnd(text: string, start: number): number {
+	let depth = 0
+	let inString = false
+	let escaped = false
+	for (let i = start; i < text.length; i++) {
+		const ch = text[i] as string
+		if (inString) {
+			if (escaped) escaped = false
+			else if (ch === '\\') escaped = true
+			else if (ch === '"') inString = false
+			continue
+		}
+		if (ch === '"') inString = true
+		else if (ch === '{' || ch === '[') depth++
+		else if (ch === '}' || ch === ']') {
+			depth--
+			if (depth === 0) return i
+		}
+	}
+	return -1
+}
+
+/**
+ * Parse a model's text as JSON. The whole text, or one surrounding code fence,
+ * is tried first. A model that wrote a sentence before its answer (it nearly
+ * always does after a long tool run) is read from its fenced blocks, then its
+ * balanced objects and arrays, last first. When `accept` is given (the caller's
+ * schema check), the last candidate it accepts wins, so a trailing example or
+ * a citation like `[1]` cannot displace the answer; when none is accepted the
+ * last parseable one is returned, so the caller's own check reports the
+ * mismatch.
+ */
+export function parseJsonText(
+	text: string,
+	accept?: (value: unknown) => boolean,
+): { ok: true; value: unknown } | { ok: false } {
+	const trimmed = text.trim()
+	const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed)
+	const whole = tryParse(fenced ? (fenced[1] as string) : trimmed)
+	if (whole.ok) return whole
+	const candidates: unknown[] = []
+	const blocks = [...trimmed.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g)]
+	for (const block of blocks.reverse()) {
+		const parsed = tryParse((block[1] as string).trim())
+		if (parsed.ok) candidates.push(parsed.value)
+	}
+	for (const span of balancedSpans(trimmed).reverse()) {
+		const parsed = tryParse(span)
+		if (parsed.ok) candidates.push(parsed.value)
+	}
+	if (candidates.length === 0) return { ok: false }
+	const accepted = accept ? candidates.find(accept) : undefined
+	return { ok: true, value: accepted !== undefined ? accepted : candidates[0] }
 }

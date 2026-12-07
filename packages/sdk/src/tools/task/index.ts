@@ -45,6 +45,6 @@ export function buildTaskTools(taskStore: TaskStore, scope: TaskToolScope): Tool
 export { buildTaskCreateTool } from './create.js'
 export { buildTaskGetTool } from './get.js'
 export { buildTaskUpdateTool } from './update.js'
-export { buildTodoWriteTool, TODO_LIST_MARK } from './todo-write.js'
+export { buildTodoWriteTool, checklistLines, TODO_LIST_MARK } from './todo-write.js'
 export { buildTaskListTool } from './list.js'
 export { plainTaskReceipt } from './number.js'

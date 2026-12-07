@@ -200,6 +200,7 @@ import {
 	buildMemoryTools,
 	buildSessionGoalTools,
 	builtinCommandArguments,
+	checklistLines,
 	compactNow,
 	compactRegion,
 	compactSession,
@@ -7688,9 +7689,16 @@ export async function createAgentSession(
 					sessionId,
 					tenantId: scope.tenantId,
 				})
+				// The checklist goes across as it stands, statuses and order, so the
+				// model is not left to rewrite it from a stale summary.
+				const checklist = await taskStoreFor(scope)
+					.list({ sessionId })
+					.then((tasks) => checklistLines(tasks))
+					.catch(() => [] as string[])
 				const common = {
 					config: compactionConfigFor(options.compaction),
 					...(planNote ? { restoreNote: planNote } : {}),
+					...(checklist.length > 0 ? { checklist } : {}),
 					provider: providerForSession(sessionId),
 					model,
 					signal,

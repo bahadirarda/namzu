@@ -541,7 +541,10 @@ export class WorkflowRuntime {
 			}
 			let candidate: unknown = outcome.data
 			if (candidate === undefined) {
-				const parsed = parseJsonText(outcome.text ?? '')
+				const parsed = parseJsonText(
+					outcome.text ?? '',
+					(value) => validateAgainstSchema(value, call.schema) === undefined,
+				)
 				if (!parsed.ok) {
 					return settle(agent, {
 						state: 'error',
@@ -842,8 +845,21 @@ export class WorkflowRuntime {
 			status = 'failed'
 			error = fatal
 		} else if (outcome.status === 'completed') {
-			status = 'completed'
-			result = outcome.result
+			const ran = [...agents.values()].filter((a) => !a.skipped && a.cached === undefined)
+			const allFailed = ran.length >= 2 && ran.every((a) => a.state === 'error')
+			if (allFailed) {
+				// Two agents or more (a lone failed agent is the script's own to handle).
+				// A script that filters failed agents out returns an empty result, and a
+				// reader takes "no findings" for "all clear". Every agent failing is a
+				// failed run, and says so.
+				status = 'failed'
+				const reasons = [...new Set(ran.map((a) => a.error).filter((e) => e !== undefined))]
+				error =
+					`Every agent in this run failed (${ran.length} of ${ran.length}), so its result is not a finding of "nothing found". ${reasons.slice(0, 3).join(' ')}`.trim()
+			} else {
+				status = 'completed'
+				result = outcome.result
+			}
 		} else if (outcome.status === 'cancelled' || userStopped) {
 			status = 'stopped'
 		} else if (outcome.status === 'timed-out') {

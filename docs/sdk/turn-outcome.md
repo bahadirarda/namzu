@@ -101,7 +101,7 @@ A child shares the workspace with its siblings, so its check can read `stale` be
 
 **When it reports.** Only when the record of this same turn says:
 
-* `failing`, and a failed check is one the claim is about. A failed check that is plainly another kind (`pnpm lint` failed, the answer says the tests pass) is no mismatch; a failed command of no recognisable kind counts for every claim, and a chained command (`pnpm lint && pnpm test`) is every kind it names.
+* `failing`, and a failed check is one the claim is about. A failed check that is plainly another kind (`pnpm lint` failed, the answer says the tests pass) is no mismatch, and neither is one that a later run of the same kind passed on the same files; a call a rule or the auto mode stopped never ran, so it is not a failed check (its result is `unsettled`); a failed command of no recognisable kind counts for every claim, and a chained command (`pnpm lint && pnpm test`) is every kind it names.
 * `unchecked`: files changed and no check ran.
 * `inconclusive`: files changed and no check established a pass, or its result could not be read.
 

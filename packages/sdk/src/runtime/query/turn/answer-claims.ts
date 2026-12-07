@@ -326,6 +326,29 @@ function kindsOfCommand(command: string): AnswerClaimKind[] {
 	return COMMAND_KINDS.filter((k) => k.re.test(command)).map((k) => k.kind)
 }
 
+/** What narrows a run: a path, a file name, or a filter flag. */
+function scopeTokens(command: string): Set<string> {
+	const out = new Set<string>()
+	for (const token of command.split(/\s+/)) {
+		if (
+			/[\\/]/.test(token) ||
+			/\.(?:test|spec)\b|\.(?:[cm]?[jt]sx?|py|rs|go)$/.test(token) ||
+			/^-(?:t|k|m|run)$/.test(token) ||
+			/^--(?:filter|grep|testNamePattern|run|only|bail|shard)\b/.test(token)
+		) {
+			out.add(token)
+		}
+	}
+	return out
+}
+
+/** Whether `later` covers at least what `failed` covered: it is no narrower, so its pass settles the failure. */
+function noNarrower(later: string, failed: string): boolean {
+	const was = scopeTokens(failed)
+	for (const token of scopeTokens(later)) if (!was.has(token)) return false
+	return true
+}
+
 /** The failed check the claim is about, or `undefined` when every failed check is plainly another kind. */
 function failedCheckFor(
 	record: TurnOutcome,
@@ -336,7 +359,25 @@ function failedCheckFor(
 	if (failed.length === 0) return {}
 	const related = failed.filter((c) => {
 		const kinds = kindsOfCommand(typeof c.command === 'string' ? c.command : '')
-		return claim === 'checks' || kinds.length === 0 || kinds.some((kind) => sameKind(kind, claim))
+		if (claim === 'checks') return true
+		// A failed check of a named other kind (a lint run) says nothing about a claim about tests;
+		// one of no known kind may be the check the claim is about.
+		if (kinds.length > 0 && !kinds.some((kind) => sameKind(kind, claim))) return false
+		// A later run of the same kind that passed on the same files settles it.
+		return !checks.some(
+			(later) =>
+				kinds.length > 0 &&
+				later.result === 'passed' &&
+				later.fresh !== false &&
+				later.step > c.step &&
+				noNarrower(
+					typeof later.command === 'string' ? later.command : '',
+					String(c.command ?? ''),
+				) &&
+				kindsOfCommand(typeof later.command === 'string' ? later.command : '').some((kind) =>
+					sameKind(kind, claim),
+				),
+		)
 	})
 	if (related.length === 0) return undefined
 	const only = related.length === 1 ? related[0]?.command : undefined

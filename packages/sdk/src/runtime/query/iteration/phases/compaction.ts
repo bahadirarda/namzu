@@ -53,6 +53,7 @@ import { CHARS_PER_TOKEN } from '../../../../constants/limits.js'
 import { NAMZU } from '../../../../constants/telemetry/index.js'
 import { invariants } from '../../../../invariants/index.js'
 import { resolveTaskModel } from '../../../../model-router/task-router.js'
+import { checklistLines } from '../../../../tools/task/todo-write.js'
 import {
 	type Message,
 	createTurnContextEntry,
@@ -219,6 +220,17 @@ async function emitToolResultClear(
 		reclaimedTokens: plan.reclaimedTokens,
 		reliefWasEnough: plan.reliefWasEnough,
 	})
+}
+
+/** The session's `todo_write` checklist as `N. [status] step`, or nothing when there is none or the store cannot answer. */
+async function readChecklistLines(ctx: IterationContext): Promise<string[]> {
+	if (!ctx.taskStore) return []
+	try {
+		const tasks = await ctx.taskStore.list({ sessionId: ctx.recorder.sessionId })
+		return checklistLines(tasks)
+	} catch {
+		return []
+	}
 }
 
 /**
@@ -1165,7 +1177,7 @@ async function runCompactionCheckInner(
 				const tasks = await ctx.taskStore.list({ sessionId: ctx.recorder.sessionId })
 				openTasks = tasks
 					.filter((t) => t.status !== 'completed')
-					.map((t) => t.description)
+					.map((t) => t.subject || t.description)
 					.filter((d): d is string => typeof d === 'string' && d.length > 0)
 			} catch {
 				// The goal is measured without the plan items; a task store
@@ -1495,8 +1507,10 @@ async function runCompactionCheckInner(
 	const wholeSkills = handledSkillNames([...preservedSystem, ...retainedOlder, ...recentMessages])
 	const putBack: { rendered?: RenderedSkills } = {}
 	const mounted = new Set(ctx.tools?.listNames?.() ?? [])
+	const checklist = await readChecklistLines(ctx)
 	const restored = renderRestoredContext(manager.getState(), {
 		contextWindowTokens: budget,
+		...(checklist.length > 0 ? { checklist } : {}),
 		wholeSkills,
 		onSkills: (rendered) => {
 			putBack.rendered = rendered

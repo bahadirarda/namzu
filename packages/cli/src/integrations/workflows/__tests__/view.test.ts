@@ -231,7 +231,8 @@ describe('what the model is told', () => {
 	it('says what started, how it will hear back, and not to poll', () => {
 		const text = launchedText({ runId: RUN, name: 'audit' })
 		expect(text).toContain(`Workflow "audit" started in the background as ${RUN}`)
-		expect(text).toContain('one message')
+		expect(text).toContain('arrives as a new turn when it ends')
+		expect(text).toContain('waiting here does nothing')
 		expect(text).toContain('/workflows')
 		expect(text).toContain('do not poll in a loop')
 	})
