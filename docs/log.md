@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-07
+- **Update** [The session log](sdk/session-log.md): `request_envelope` carries `effort?`, the reasoning effort that was sent with the request; it is part of the digest that decides whether a new envelope is written, so a change shows on the next request. `.changeset/sdk-envelope-names-effort.md`.
 - **Update** [The session log](sdk/session-log.md) and [Ids](sdk/ids.md): a decision a person takes from an approval card is journaled with their `user` actor (a random per-installation id in `~/.namzu/user.json`, optional display name), not as `sys_approval_policy`; policy, recovery and supersede decisions keep the system actor. New: `answeredBy` on `approve_tools`, `reject_tools` and `modify_tools` and on `ToolReviewAnswer`, `displayName?` on the `user` actor, `generateUserId`. `.changeset/sdk-person-answers-journaled.md`.
 - **Update** [Permission layers](cli/permission-layers.md#a-command-line-that-sends-as-the-person): a move, copy or link followed by a listing (`mv a.txt dir/ && find . -type f | sort`) is no longer refused as running built text; `find` without an action that runs or writes, `du` and `file` are plain readers, and the refusal names what matched without claiming to hold in every mode. `.changeset/cli-send-floor-listing.md`.
 - **Update** [The bash tool](sdk/bash-tool.md#read-only-lines): the path floor cuts a glob word at the last `/` or `\` before the glob character, so a relative `*.txt` in a Windows folder is no longer reported as reaching `C:\`. `.changeset/sdk-glob-windows-separator.md`.
