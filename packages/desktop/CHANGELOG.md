@@ -1,5 +1,11 @@
 # @namzu/desktop
 
+## 0.8.64
+
+### Patch Changes
+
+- 60d3792: The conversation you are working in now leads its project's list and Recents. Sending or receiving a message, or a reply starting or ending, lifts that conversation to the top at once, even when the saved time has not caught up; streamed text does not move rows.
+
 ## 0.8.63
 
 ### Patch Changes

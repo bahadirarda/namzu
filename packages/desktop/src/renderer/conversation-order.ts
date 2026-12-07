@@ -21,3 +21,34 @@ export function compareConversationOrder(left: ConversationView, right: Conversa
 	const pinned = Number(right.pinned === true) - Number(left.pinned === true)
 	return pinned !== 0 ? pinned : compareConversationRecency(left, right)
 }
+
+/** The moment a conversation was last worked in on this machine, by conversation id. */
+export type LocalActivity = Readonly<Record<string, string>>
+
+/**
+ * Records that a conversation was worked in at `at`: a message sent or received, a turn starting or
+ * ending. Never moves a stamp backwards, and returns the same object when nothing changed, so a
+ * repeat does not render again. Streamed output does not call this; only those moments do.
+ */
+export function recordLocalActivity(activity: LocalActivity, id: string, at: Date): LocalActivity {
+	const stamp = at.toISOString()
+	const known = activity[id]
+	if (known !== undefined && known >= stamp) return activity
+	return { ...activity, [id]: stamp }
+}
+
+/**
+ * Lifts each row's saved timestamp to the local activity stamp when that is later, so a list that
+ * is refreshed from a store that has not yet written the turn cannot send the row back down.
+ */
+export function withLocalActivity(
+	rows: readonly ConversationView[],
+	activity: LocalActivity,
+): ConversationView[] {
+	return rows.map((row) => {
+		const stamp = activity[row.id]
+		return stamp !== undefined && Date.parse(stamp) > updatedTime(row)
+			? { ...row, updatedAt: stamp }
+			: row
+	})
+}
