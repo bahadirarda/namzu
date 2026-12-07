@@ -60,6 +60,11 @@ function build(
 		now?: () => number
 		feedMayHoldNoRelease?: boolean
 		beforeHandover?: (version: string) => Promise<void>
+		quiesce?: () => Promise<{ holders: { pid: number; role: 'service' | 'app' }[] }>
+		onBlocked?: (
+			version: string,
+			holders: { pid: number; role: 'service' | 'app' }[],
+		) => Promise<void>
 		failedAttempt?: { to: string; message?: string }
 		stage?: (file: string) => Promise<StageOutcome>
 		swap?: (version: string) => Promise<HandoverResult>
@@ -85,6 +90,8 @@ function build(
 		...(overrides.failedAttempt ? { failedAttempt: overrides.failedAttempt } : {}),
 		...(overrides.stage ? { stage: overrides.stage } : {}),
 		...(overrides.swap ? { swap: overrides.swap } : {}),
+		...(overrides.quiesce ? { quiesce: overrides.quiesce } : {}),
+		...(overrides.onBlocked ? { onBlocked: overrides.onBlocked } : {}),
 		...(overrides.quit ? { quit: overrides.quit } : {}),
 		...(overrides.layout ? { layout: true } : {}),
 		currentVersion: overrides.currentVersion ?? '1.2.3',
@@ -1194,6 +1201,59 @@ describe('the versioned layout', () => {
 			expect(states.at(-1)).toMatchObject({ status: 'ready', error: layoutApplyFailed })
 		},
 	)
+
+	it('asks the launcher to switch only after what the app owns of the install has ended', async () => {
+		const order: string[] = []
+		const swap = vi.fn(async (): Promise<HandoverResult> => {
+			order.push('swap')
+			return 'started'
+		})
+		const { controller } = await ready({
+			swap,
+			quit: () => undefined,
+			quiesce: async () => {
+				order.push('quiesce')
+				return { holders: [] }
+			},
+		})
+		await expect(controller.install()).resolves.toEqual({ ok: true })
+		expect(order).toEqual(['quiesce', 'swap'])
+	})
+
+	it('does not switch while a holder is left: it names the holder, keeps the install and starts again', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const onBlocked = vi.fn(async () => undefined)
+		const { controller, log, states } = await ready({
+			swap,
+			quit: () => undefined,
+			quiesce: async () => ({ holders: [{ pid: 7264, role: 'service' }] }),
+			onBlocked,
+		})
+		const answer = await controller.install()
+		expect(answer.ok).toBe(false)
+		expect(swap).not.toHaveBeenCalled()
+		expect(onBlocked).toHaveBeenCalledWith('2.0.0', [{ pid: 7264, role: 'service' }])
+		expect(log).toContain('relaunch')
+		const last = states.at(-1)
+		expect(last).toMatchObject({ status: 'ready', version: '2.0.0' })
+		expect((last as { error?: string }).error).toContain('background service')
+		expect((last as { error?: string }).error).not.toContain('windows')
+		// The offer stays, so Try again can run the step again.
+		expect(controller.state).toMatchObject({ status: 'ready', staged: true })
+	})
+
+	it('goes on to the launcher when the step itself could not look', async () => {
+		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')
+		const { controller } = await ready({
+			swap,
+			quit: () => undefined,
+			quiesce: async () => {
+				throw new Error('no process list')
+			},
+		})
+		await expect(controller.install()).resolves.toEqual({ ok: true })
+		expect(swap).toHaveBeenCalledTimes(1)
+	})
 
 	it('does not start anything at quit: the launcher applies the version on the next start', async () => {
 		const swap = vi.fn(async (): Promise<HandoverResult> => 'started')

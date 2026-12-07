@@ -124,6 +124,8 @@ be started (a message box on Windows, and a line in `logs\launcher.ndjson`), 64 
 | `--schedule-daemon …` (the app's own switch, among the arguments) | run the **current** version's app attached with these arguments, wait, and exit with its code; no switch of version, no trial, no cleanup. This is what the schedule service's Windows task starts |
 | `--launcher-selftest` | print `namzu-launcher/1` (to a redirected output; a GUI program has no console) |
 
+`--launcher-wait-pid` waits for the app, then for every app of the install (10 s each). When an app is still there and a staged version waits, the launcher starts the current version, writes `logs\update-blocked.json` (process numbers and roles, `service` for the app run by this install's own launcher, nothing else) and ends nothing; the file goes away when the install is idle at a later start or the switch succeeds. The app, not the launcher, ends its own processes ([how](desktop-versioned-updates.md#when-something-keeps-the-switch-from-happening)).
+
 Any other `--launcher-` flag is refused; every argument that does not start with it is the app's.
 
 ## The crates and the vectors

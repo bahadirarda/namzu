@@ -388,6 +388,9 @@ jobs:
           - rollback-crash
           - cleanup
           - uninstall
+          - holder-service
+          - holder-job
+          - holder-service-published
           - migrate-swap
           - migrate-installer
           - migrate-unfinished

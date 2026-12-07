@@ -7,6 +7,7 @@ import {
 	isUpdateUiBusy,
 } from '../shared/update-protocol.js'
 import type { HandoverResult } from './update-handover.js'
+import { type Holder, blockedMessage } from './update-quiesce.js'
 import {
 	type CheckReport,
 	type CheckTrigger,
@@ -222,7 +223,7 @@ export const layoutApplyFailed =
 
 /** Shown when the installer ran after the app quit and the old version is still the one running. */
 export const installerLeftOldFiles =
-	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Close other Namzu windows and try again.'
+	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Press Try again; if it keeps failing, restart Windows first.'
 
 export interface UpdateControllerOptions {
 	/** Read lazily: electron-updater is touched only when updates are enabled. */
@@ -244,6 +245,13 @@ export interface UpdateControllerOptions {
 	 * stops the update; a failure is only recorded.
 	 */
 	beforeHandover?: (version: string) => Promise<void>
+	/**
+	 * The versioned layout only: ends what the app owns of the install that would keep the
+	 * launcher from switching, and says what is left. Runs after the runtime stopped.
+	 */
+	quiesce?: () => Promise<{ holders: Holder[] }>
+	/** Called when something is left after `quiesce`: keeps the attempt, with who held it, for the next start. */
+	onBlocked?: (version: string, holders: Holder[]) => Promise<void>
 	/**
 	 * Unpacks the downloaded installer beside the installed copy while the app keeps working (see
 	 * update-stage.ts). Absent where the installer has no stage mode; the restart then installs in
@@ -801,6 +809,8 @@ export class UpdateController {
 			return { ok: false, error: 'Namzu couldn’t stop, so the update wasn’t installed.' }
 		}
 		this.showPhase(version, 'installing')
+		const blocked = await this.quiesceInstall(version)
+		if (blocked) return blocked
 		try {
 			await this.options.beforeHandover?.(version)
 		} catch (error) {
@@ -846,6 +856,39 @@ export class UpdateController {
 		}
 		this.armHandoverGuard()
 		return { ok: true }
+	}
+
+	/**
+	 * The versioned layout: before the launcher is asked to switch, what the app owns of the
+	 * install is ended (bounded). When something that cannot be ended is left, the switch is not
+	 * attempted: the install stays as it is and the person is told who holds it.
+	 */
+	private async quiesceInstall(version: string): Promise<UpdateInstallResult | undefined> {
+		if (!this.options.layout || !this.options.quiesce) return undefined
+		let holders: Holder[] = []
+		try {
+			holders = (await this.options.quiesce()).holders
+		} catch (error) {
+			// A step that could not look must not block the update: the launcher decides.
+			this.options.record('update_failed', { stage: 'quiesce', error })
+			return undefined
+		}
+		if (holders.length === 0) return undefined
+		const message = blockedMessage(holders)
+		try {
+			await this.options.onBlocked?.(version, holders)
+		} catch (error) {
+			this.options.record('update_failed', { stage: 'handover', error })
+		}
+		this.installing = false
+		this.options.record('update_failed', {
+			stage: 'quiesce',
+			error: new Error(`still running: ${holders.map((h) => h.role).join(', ')}`),
+		})
+		this.set({ status: 'ready', version, staged: this.staged, error: message })
+		// The runtime is stopped already, so the app starts again, as for any refused switch.
+		this.options.relaunch()
+		return { ok: false, error: message }
 	}
 
 	/**

@@ -2,7 +2,7 @@
 //! is a number the test moves, so nothing here waits for real time.
 
 use namzu_launcher_core::current::{self, CurrentFile, State};
-use namzu_launcher_core::launch::{self, Host};
+use namzu_launcher_core::launch::{self, Holder, HolderRole, Host};
 use namzu_launcher_core::machine::Policy;
 use namzu_launcher_core::manifest;
 use namzu_updater_core::fs::{Fs, MemFs};
@@ -23,6 +23,8 @@ struct FakeHost {
     /// The exit code an attached run answers, and what it was asked to run.
     attached_code: i32,
     attached: Vec<(String, String, Vec<String>)>,
+    /// Who the host names when the idle wait ran out.
+    holders: Vec<Holder>,
 }
 
 impl Host for FakeHost {
@@ -31,6 +33,9 @@ impl Host for FakeHost {
     }
     fn running_versions(&self, _install: &str) -> Vec<String> {
         self.running.clone()
+    }
+    fn holders(&self, _install: &str) -> Vec<Holder> {
+        self.holders.clone()
     }
     fn wait_exit(&mut self, pid: u32, max_ms: u64) -> bool {
         self.waited.push((pid, max_ms));
@@ -498,4 +503,86 @@ fn the_first_start_of_a_converted_install_runs_the_new_version_and_a_later_early
     let out = go(&mut fs, &mut host, &[]);
     assert_eq!(out.started.as_deref(), Some("0.8.46"));
     assert_eq!(read(&fs).failed.len(), 1);
+}
+
+const BLOCKED: &str = "C:/Users/Şahin Çelik/AppData/Local/Programs/Namzu/logs/update-blocked.json";
+
+#[test]
+fn a_switch_that_is_refused_leaves_a_note_naming_who_held_it_and_ends_nothing() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    // An app of the old version never goes away.
+    let mut host = FakeHost {
+        now: 9000,
+        running: vec!["0.8.46".to_string()],
+        holders: vec![
+            Holder {
+                pid: 7264,
+                role: HolderRole::Service,
+            },
+            Holder {
+                pid: 30092,
+                role: HolderRole::App,
+            },
+        ],
+        ..FakeHost::default()
+    };
+    let out = launch::run(
+        &mut fs,
+        &mut host,
+        INSTALL,
+        Some(77),
+        &[],
+        &Policy::default(),
+    );
+    assert_eq!(out.started.as_deref(), Some("0.8.46"));
+    assert_eq!(read(&fs).current, "0.8.46");
+    let note: serde_json::Value =
+        serde_json::from_str(&fs.read_to_string(BLOCKED).unwrap()).unwrap();
+    assert_eq!(note["version"], "0.8.47");
+    assert_eq!(note["at"], 9000);
+    assert_eq!(note["holders"][0]["pid"], 7264);
+    assert_eq!(note["holders"][0]["role"], "service");
+    assert_eq!(note["holders"][1]["role"], "app");
+    // Only a process number and a role: nothing else about the process is copied.
+    assert_eq!(note["holders"][0].as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn a_later_start_that_finds_the_install_idle_removes_the_note_and_switches() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_version(fs, "0.8.47", true);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    fs.write(BLOCKED, "{}\n").unwrap();
+    let mut host = FakeHost::default();
+    let out = launch::run(
+        &mut fs,
+        &mut host,
+        INSTALL,
+        Some(77),
+        &[],
+        &Policy::default(),
+    );
+    assert_eq!(out.started.as_deref(), Some("0.8.47"));
+    assert!(!fs.exists(BLOCKED));
+}
+
+#[test]
+fn a_start_with_nothing_to_switch_to_writes_no_note() {
+    let mut fs = with_version(MemFs::new(), "0.8.46", false);
+    fs = with_file(fs, &CurrentFile::new("0.8.46"));
+    let mut host = FakeHost {
+        running: vec!["0.8.46".to_string()],
+        ..FakeHost::default()
+    };
+    launch::run(
+        &mut fs,
+        &mut host,
+        INSTALL,
+        Some(77),
+        &[],
+        &Policy::default(),
+    );
+    assert!(!fs.exists(BLOCKED));
 }

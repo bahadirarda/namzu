@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use namzu_launcher_core::current::{APP_EXE, version_of_dir};
-use namzu_launcher_core::launch::Host;
+use namzu_launcher_core::launch::{Holder, HolderRole, Host};
 use namzu_updater_core::paths::{is_within, normalize};
 
 /// The log is moved aside, replacing the one before it, once it passes this size.
@@ -37,6 +37,24 @@ fn version_of_image(install: &str, image: &str) -> Option<String> {
     version_of_dir(parts[depth]).map(str::to_string)
 }
 
+/// True for `<install>/Namzu.exe`.
+fn is_launcher_of(install: &str, image: &str) -> bool {
+    let image = normalize(image);
+    is_within(install, &image)
+        && image.split('/').count() == install.split('/').count() + 1
+        && image
+            .rsplit('/')
+            .next()
+            .is_some_and(|n| n.eq_ignore_ascii_case("Namzu.exe"))
+}
+
+/// An app process of any install, as the platform lists it.
+pub struct RunningApp {
+    pub pid: u32,
+    pub image: String,
+    pub parent_image: Option<String>,
+}
+
 impl Host for RealHost {
     fn now_ms(&self) -> u64 {
         SystemTime::now()
@@ -56,6 +74,30 @@ impl Host for RealHost {
             }
         }
         found
+    }
+
+    fn holders(&self, install: &str) -> Vec<Holder> {
+        let install = normalize(install);
+        platform::running_apps()
+            .into_iter()
+            .filter(|app| version_of_image(&install, &app.image).is_some())
+            .map(|app| {
+                // The schedule service is the app run attached by this launcher: its parent is
+                // the launcher of this install. A normal app's launcher is gone by then.
+                let by_launcher = app
+                    .parent_image
+                    .as_deref()
+                    .is_some_and(|p| is_launcher_of(&install, p));
+                Holder {
+                    pid: app.pid,
+                    role: if by_launcher {
+                        HolderRole::Service
+                    } else {
+                        HolderRole::App
+                    },
+                }
+            })
+            .collect()
     }
 
     fn wait_exit(&mut self, pid: u32, max_ms: u64) -> bool {
@@ -224,6 +266,37 @@ mod platform {
         found
     }
 
+    /// Every `Namzu-app.exe` with its process number and the program file of its parent.
+    pub fn running_apps() -> Vec<super::RunningApp> {
+        let mut found = Vec::new();
+        // SAFETY: as in `running_images`.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return found;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snap, &mut entry) != 0;
+            while more {
+                let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(260);
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case(namzu_launcher_core::current::APP_EXE) {
+                    if let Some(image) = image_path(entry.th32ProcessID) {
+                        found.push(super::RunningApp {
+                            pid: entry.th32ProcessID,
+                            image,
+                            parent_image: image_path(entry.th32ParentProcessID),
+                        });
+                    }
+                }
+                more = Process32NextW(snap, &mut entry) != 0;
+            }
+            CloseHandle(snap);
+        }
+        found
+    }
+
     /// True when the process has ended or cannot be opened (it is not there to wait for).
     pub fn wait_exit(pid: u32, max_ms: u64) -> bool {
         // SAFETY: the handle is closed on every path.
@@ -275,6 +348,11 @@ mod platform {
             .collect()
     }
 
+    /// Only the Windows launcher is shipped; off Windows nothing is listed.
+    pub fn running_apps() -> Vec<super::RunningApp> {
+        Vec::new()
+    }
+
     pub fn wait_exit(pid: u32, max_ms: u64) -> bool {
         let proc = format!("/proc/{pid}");
         let mut waited = 0;
@@ -318,5 +396,22 @@ mod tests {
             v("C:\\Users\\a\\Programs\\Namzu\\app-..\\Namzu-app.exe"),
             None
         );
+    }
+
+    #[test]
+    fn only_the_launcher_of_this_install_makes_a_service() {
+        let install = "C:/Users/a/Programs/Namzu";
+        assert!(is_launcher_of(
+            install,
+            "C:\\Users\\a\\Programs\\Namzu\\Namzu.exe"
+        ));
+        assert!(!is_launcher_of(
+            install,
+            "C:\\Users\\a\\Programs\\Namzu2\\Namzu.exe"
+        ));
+        assert!(!is_launcher_of(
+            install,
+            "C:\\Users\\a\\Programs\\Namzu\\app-0.8.47\\Namzu.exe"
+        ));
     }
 }

@@ -37,7 +37,8 @@ packing, the release, the installer and the move from the flat layout.
 6. **Switch.** Either way the launcher does it, under 2 s of its own time:
    - *Restart to update*: the app starts `Namzu.exe --launcher-wait-pid=<pid>` detached and quits.
    - *Nothing clicked*: at the next start of `Namzu.exe` the launcher sees a whole staged version and switches.
-   The launcher writes `state: trial`, starts `app-<new>\Namzu-app.exe` and leaves.
+   Before it asks the launcher, the app ends what it owns of this install (see "When something keeps the
+   switch from happening" below). The launcher writes `state: trial`, starts `app-<new>\Namzu-app.exe` and leaves.
 7. **Trial.** When the window is shown and the engine is ready (or 20 s after the window if no project opens) the app
    runs `Namzu.exe --launcher-mark-good=<ver>`, then `namzu-updater --record-version` so Settings > Apps shows the new
    number, and replaces the launcher if the package brought a different `Namzu.exe.new`
@@ -49,6 +50,59 @@ packing, the release, the installer and the move from the flat layout.
 If the launcher cannot be started at Restart, the app starts again and says "The update is ready but could not be
 applied. Namzu will try again the next time it starts." An installer is never shown.
 
+## When something keeps the switch from happening
+
+The launcher never switches while any `Namzu-app.exe` of this install still runs: two versions must not run side
+by side. The window is not the only such process. The engines the app starts, and the hidden background schedule
+service (`Namzu.exe --schedule-daemon`, which runs the app in node mode and never exits on its own), count too. A
+service that was started by an earlier version stayed behind the quit and made every later switch silently refuse,
+which showed as "Couldn't update Namzu" after every restart.
+
+**What the app does** (`update-quiesce.ts`, run after the engines are stopped and before the launcher is asked):
+
+1. It reads the process list once and keeps only programs at exactly `<install>\app-<version>\Namzu-app.exe`, the
+   launcher's own rule. A process is *ours* when it is a descendant of the app, a pid the app tracks, or the
+   schedule service of this install (its parent is this install's `Namzu.exe`, or its command line is the
+   service's). Everything else counted is *not ours*. The match is by full path under this install, never by file name.
+2. It waits up to 5 s for ours to end on their own, ends the remaining ones by number (with their children), then
+   waits up to 5 s more and looks once more. That is the whole bound: at most 10 s of waiting, plus the reads.
+   A scheduled run that is cut off is picked up again by the service's own catch-up rules, and the Windows task
+   starts the service again on the new version.
+3. Nothing outside the install is touched, and a process the app did not start is named, never ended.
+4. If anything is left, the switch is not attempted. The app keeps `update-attempt.json` with the holders (a
+   process number and a role each, `service` or `app`; no command line, no path), starts again on the installed
+   version, and says in plain words what holds the install: "Namzu's background service was still running and
+   could not be stopped" or "Another copy of Namzu is still open (process number 4812)", always with "Your
+   current version is still in place and nothing was changed". Try again runs the step again.
+5. A step that cannot read the process list does not block the update; the launcher decides.
+
+**What the launcher does** (`namzu-launcher-core::launch`, takes effect once the new launcher is in place): when
+its 10 s idle wait ends with an app still running and a staged version waiting, it writes
+`<install>\logs\update-blocked.json` with `{ version, at, holders: [{ pid, role }] }` and ends nothing. A later
+start that finds the install idle, or a successful switch, removes the file. The app reads it at the next start
+when its own record has no holders.
+
+**The banner heals.** A failed-update record older than 24 hours is cleared at the start instead of being told
+again, and the older "Close other Namzu windows" sentence is gone: the generic text is "Press Try again; if it
+keeps failing, restart Windows first."
+
+### A machine that is already stuck
+
+The refusal happens in the launcher and the app that are already installed, so neither the next installer nor the
+engine's own updates reach a machine stuck this way. It needs these steps once, in plain words:
+
+1. Open Namzu, go to the scheduled tasks page and switch off "Tasks run in the background, even when Namzu is
+   closed", if the line is there.
+2. Quit Namzu completely from the tray icon.
+3. Open Task Manager, go to Details, and end every `Namzu-app.exe` and `Namzu.exe` that is left. Namzu is closed,
+   so these are only leftovers.
+4. Start Namzu from the Start menu. With nothing running, the launcher switches to the version that was already
+   downloaded.
+5. Switch the background runs on again.
+
+The downloaded version that is waiting may be older than the newest one; the next restart then updates from it, now
+with the step above in place. The fixed version arrives like any update.
+
 ## In the app
 
 | File | What it does |
@@ -58,6 +112,7 @@ applied. Namzu will try again the next time it starts." An installer is never sh
 | `update-download.ts` | the resumable, checked download |
 | `update-layout-updater.ts` | `LayoutUpdater`, behind the same slice the controller used for electron-updater |
 | `update-layout-tools.ts` | runs the helper's commands and the launcher |
+| `update-quiesce.ts` | ends what the app owns of the install before the switch, names what is left, reads the launcher's `update-blocked.json` |
 | `update-layout-runtime.ts` | restart hand-over, ending the trial, the notes ("Updated to X", "The update to X was rolled back"), `--self-check` |
 | `updater.ts` | `UpdateController` with `layout: true`: nothing installs on quit, no `quitAndInstall` |
 
@@ -101,14 +156,22 @@ is the hash chain: `latest.json` over TLS, the archive's SHA-512, then every fil
 ## What the update smoke proves
 
 `install-smoke-update.ps1` (see `desktop-install-smoke.yml`, Windows runners only): `fresh`, `background`, `next-launch`, `shortcut-cwd`,
-`lingering`, `tampered`, `corrupt`, `rollback-crash`, `cleanup`, `uninstall`, and `migrate-swap`, `migrate-installer`, `migrate-unfinished`
+`lingering`, `tampered`, `corrupt`, `rollback-crash`, `cleanup`, `uninstall`, the holder scenarios, and `migrate-swap`, `migrate-installer`, `migrate-unfinished`
 from the newest published installer. Each watches for an installer process and fails if one appears while the app updates itself, and
 checks the seeded data is byte-identical.
 
+The holder scenarios use the app's own Restart to update (a smoke build watches the file named by
+`NAMZU_SMOKE_UPDATE_RESTART` and runs the same hand-over as the button; the other scenarios play the quit
+themselves, which skips that code): `holder-service` starts the schedule service and expects the switch to succeed
+with the service gone and no installer window; `holder-job` runs a process of the app executable that the app did not
+start and expects it to be named in the attempt record and not ended, the install untouched, and the switch to
+succeed once it is ended and Try again is used; `holder-service-published` starts from the newest published
+installer and records whether that release refuses the switch (it never fails on the refusal, so the run shows the
+field failure on a clean machine).
+
 ## Not built
 
-Delta updates, a macOS port, code signing of the launcher and the helper (antivirus may flag a new `Namzu.exe`), and an in-app
-"Restart to update" test beyond what the smoke can do without a click (it plays the click).
+Delta updates, a macOS port, code signing of the launcher and the helper (antivirus may flag a new `Namzu.exe`), and a click-level test of the banner (the holder scenarios press Restart to update through a file, not a mouse).
 
 ## Known limits
 
