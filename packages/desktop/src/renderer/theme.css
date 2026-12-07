@@ -527,6 +527,10 @@
 	--warning: #fe9a00;
 	--warning-foreground: #bb4d00;
 	--warning-surface: #fcf4e8;
+	--file-pdf: #c10007;
+	--file-word: #1d4ed8;
+	--file-excel: #176b29;
+	--file-powerpoint: #bb4d00;
 	--update: #176b29;
 	--update-foreground: #176b29;
 	--update-surface: #e5f5e8;
@@ -589,6 +593,10 @@
 	--warning: #fe9a00;
 	--warning-foreground: #ffb900;
 	--warning-surface: #312108;
+	--file-pdf: #ff6467;
+	--file-word: #8db2ff;
+	--file-excel: #5fd068;
+	--file-powerpoint: #ff9a3c;
 	--update: #5fff5f;
 	--update-foreground: #5fff5f;
 	--update-surface: #152719;

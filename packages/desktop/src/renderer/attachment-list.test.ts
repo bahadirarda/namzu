@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import type { AttachmentView } from '../shared/protocol.js'
-import { AttachmentList, neighbourAfterRemoval } from './attachment-list.js'
+import { AttachmentList, attachmentTypeLine, neighbourAfterRemoval } from './attachment-list.js'
 
 const image: AttachmentView = {
 	id: 'image',
@@ -52,11 +52,11 @@ it('retains disabled removal semantics even if an image preview is absent', () =
 	expect(html).not.toContain('aria-label="Preview ')
 })
 
-it('keeps text file metadata unchanged and renders an empty attachment list as nothing', () => {
+it('names a text file by its format, and renders an empty attachment list as nothing', () => {
 	const html = markup([
 		{ ...image, id: 'text', kind: 'text', name: 'Notes.txt', mediaType: 'text/plain' },
 	])
-	expect(html).toContain('Text file · 2 KB')
+	expect(html).toContain('TXT · 2 KB')
 	expect(html).not.toContain('Preview unavailable')
 	expect(html).not.toContain('<img')
 	expect(html).not.toContain('tabindex="-1"')
@@ -70,4 +70,18 @@ it('picks the next chip, else the previous, else nothing to hand focus to', () =
 	expect(neighbourAfterRemoval(items, 'c')).toBe('b')
 	expect(neighbourAfterRemoval([{ id: 'a' }], 'a')).toBeUndefined()
 	expect(neighbourAfterRemoval(items, 'missing')).toBeUndefined()
+})
+
+it('says the format of a document, not just "File"', () => {
+	const line = (name: string, mediaType: string) =>
+		attachmentTypeLine({ name, kind: 'text', mediaType })
+	expect(line('Report.pdf', 'application/pdf')).toBe('PDF')
+	expect(
+		line('Letter.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+	).toBe('DOCX')
+	expect(line('Budget.xlsx', 'application/octet-stream')).toBe('XLSX')
+	expect(line('notes.txt', 'text/plain')).toBe('TXT')
+	expect(line('Makefile', 'text/plain')).toBe('Text file')
+	expect(line('blob', 'application/octet-stream')).toBe('File')
+	expect(attachmentTypeLine({ name: 'a.png', kind: 'image', mediaType: 'image/png' })).toBe('Image')
 })
