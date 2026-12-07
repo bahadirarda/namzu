@@ -4,9 +4,11 @@ export interface CustomEndpoint {
 	readonly wireKind: 'chat-completions' | 'messages'
 	readonly headerNames?: readonly string[]
 	readonly models: readonly [string, ...string[]]
+	/** `false` leaves `stream_options` out of streamed requests, for a server that refuses it. */
+	readonly streamUsage?: boolean
 }
 
-const endpointKeys = ['name', 'baseUrl', 'wireKind', 'headerNames', 'models']
+const endpointKeys = ['name', 'baseUrl', 'wireKind', 'headerNames', 'models', 'streamUsage']
 const forbiddenHeaders =
 	/^(?:host|connection|content-length|content-type|transfer-encoding|upgrade|cookie|proxy-.*|sec-.*|[a-z]+-version)$/i
 
@@ -16,7 +18,10 @@ export function parseCustomEndpoints(value: unknown): CustomEndpoint[] {
 	return value.map((item: unknown) => {
 		if (!item || typeof item !== 'object' || Array.isArray(item))
 			throw new Error('Enter an endpoint with a name, URL, wire format and models.')
-		const { name, baseUrl, wireKind, headerNames, models } = item as Record<string, unknown>
+		const { name, baseUrl, wireKind, headerNames, models, streamUsage } = item as Record<
+			string,
+			unknown
+		>
 		if (Object.keys(item).some((key) => !endpointKeys.includes(key)))
 			throw new Error('An endpoint contains an unknown field.')
 		if (
@@ -75,11 +80,14 @@ export function parseCustomEndpoints(value: unknown): CustomEndpoint[] {
 					headerNames.length)
 		)
 			throw new Error('Enter unique credential header names without values or reserved headers.')
+		if (streamUsage !== undefined && typeof streamUsage !== 'boolean')
+			throw new Error('Enter true or false for streamUsage.')
 		return {
 			name,
 			baseUrl: url.href.replace(/\/+$/, ''),
 			wireKind,
 			models: [models[0], ...models.slice(1)],
+			...(streamUsage === false ? { streamUsage } : {}),
 			...(headerNames?.length
 				? { headerNames: headerNames.map((name: string) => name.toLowerCase()) }
 				: {}),

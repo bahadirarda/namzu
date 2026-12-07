@@ -1,10 +1,11 @@
 import { chmodSync, existsSync, lstatSync, statSync } from 'node:fs'
-import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, open, readdir, rm, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import type { ProjectId, SessionId, TurnId } from '../../types/ids/index.js'
 import type { TurnExecutionStatus } from '../../types/session/turn.js'
+import { RENAME_BUDGET_MS, renameResilient } from '../../utils/resilient-rename.js'
 import { uuidv7 } from '../../utils/uuidv7.js'
 import { evidenceMatcher, ftsMatchExpression } from './fts.js'
 import type {
@@ -458,7 +459,9 @@ async function replaceIndexFile(temporary: string, path: string, force: boolean)
 			old = undefined
 		}
 		await rm(`${path}-journal`, { force: true })
-		await rename(temporary, path)
+		// A scan or a peer holding the old file shows up as EPERM or EBUSY for a moment on
+		// Windows; ask again briefly instead of failing the rebuild.
+		await renameResilient(temporary, path, { budgetMs: RENAME_BUDGET_MS.hot })
 		return true
 	} finally {
 		old?.close()
