@@ -1,0 +1,778 @@
+import { clockText, isLimitFailure, limitResetAt } from './limits.js'
+import { pathsOverlap } from './paths.js'
+
+/**
+ * Which threads run now, which wait, and for what. A thread waits for exactly three things and no
+ * number of threads is ever a reason to wait:
+ *
+ * - its inputs: threads it named in `after` have not finished;
+ * - its files: another thread that declared overlapping paths is working there and the folder is not a
+ *   Git one (in a Git folder the later thread gets a worktree of its own and starts at once);
+ * - the provider's limit: a rate or usage limit was hit, so everything waits and continues by itself
+ *   when it lifts (or, when nobody can say when, with a Continue from the person).
+ *
+ * The scheduler keeps the records, persists them through a port, and asks the host to launch, wake,
+ * interrupt and stop. It holds no clock, timer or file of its own, so every rule is testable alone.
+ */
+
+export type ThreadStatus =
+	| 'queued'
+	| 'running'
+	| 'paused'
+	| 'waiting-limit'
+	| 'interrupted'
+	| 'done'
+	| 'failed'
+	| 'stopped'
+
+export interface ThreadUsage {
+	readonly tokens: number
+	readonly costUsd: number
+	readonly turns: number
+}
+
+export interface ThreadEntry {
+	readonly name: string
+	readonly title: string
+	readonly projectId: string
+	readonly startedAt: number
+	readonly prompt: string
+	/** The model the Overview asked for; absent when the thread follows the project's helper setting. */
+	model?: string
+	effort?: string
+	/** True when the thread follows the project's helper setting for its model and effort. */
+	followsHelper: boolean
+	/** The threads whose finish this one waits for. */
+	readonly after: readonly string[]
+	/** The paths this thread will change. */
+	readonly paths: readonly string[]
+	/** The thread works in a Git worktree of its own. */
+	worktree: boolean
+	/** What the project's helper setting was when this thread (which follows it) last started. */
+	helperKey?: string | undefined
+	status: ThreadStatus
+	/** Why a queued thread waits: threads it waits for, and which kind of wait. */
+	waitingOn: string[]
+	waitReason?: 'inputs' | 'files' | 'limit' | 'overview' | undefined
+	/** When a thread waiting for a limit continues by itself; absent when nobody knows. */
+	resumeAt?: number | undefined
+	/** What it said when a piece of work ended, or why it failed or stopped. */
+	result?: string
+	usage: ThreadUsage
+	updatedAt: number
+}
+
+export type SchedulerDone<T = unknown> =
+	| ({ readonly ok: true } & T)
+	| { readonly ok: false; readonly error: string }
+
+export interface ThreadStorePort {
+	load(): readonly ThreadEntry[]
+	save(entries: readonly ThreadEntry[]): void
+}
+
+export interface SchedulerPorts {
+	/** Start the thread's conversation; `resume` when an earlier one was cut short and must carry on. */
+	launch(
+		entry: ThreadEntry,
+		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
+	): Promise<SchedulerDone>
+	/** True while the thread's conversation exists in this process. */
+	isLive(name: string): boolean
+	/** Hand text to a live thread; it wakes if it was idle. */
+	wake(name: string, text: string): Promise<SchedulerDone>
+	/** Cut a working thread's turn short; the thread stays. */
+	interrupt(name: string): void
+	/** End a thread's conversation for good. */
+	stopLive(name: string, reason: string): boolean
+	/** True when the project's folder is a Git checkout. */
+	isGit(): Promise<boolean>
+	now(): number
+	setTimer(run: () => void, ms: number): unknown
+	clearTimer(handle: unknown): void
+	/** The provider's own reading of when its limit lifts (the host's usage feed), when it has one. */
+	limitResetAt?(): number | undefined
+	/** Whether a thread continues by itself after a limit lifts: the project's switch. */
+	autoContinue?(): boolean
+	/** A line for the person, shown in the Overview. */
+	tell(text: string): void
+	store: ThreadStorePort
+	/** Something changed that a screen may want to redraw. */
+	changed?(): void
+}
+
+const ACTIVE: ReadonlySet<ThreadStatus> = new Set([
+	'queued',
+	'running',
+	'paused',
+	'waiting-limit',
+	'interrupted',
+])
+/** A thread that holds its files: it may still change them. */
+const HOLDING: ReadonlySet<ThreadStatus> = new Set([
+	'running',
+	'paused',
+	'waiting-limit',
+	'interrupted',
+])
+
+export const isActive = (status: ThreadStatus): boolean => ACTIVE.has(status)
+
+export interface TurnEnd {
+	readonly state: 'completed' | 'failed' | 'cancelled'
+	readonly text?: string
+	readonly tokens?: number
+	readonly costUsd?: number
+	/** The provider's own retry-after, when the failure carried one. */
+	readonly retryAfterMs?: number
+}
+
+export interface ThreadSubmission {
+	readonly name: string
+	readonly title: string
+	readonly projectId: string
+	readonly prompt: string
+	readonly model?: string
+	readonly effort?: string
+	readonly followsHelper: boolean
+	readonly after: readonly string[]
+	readonly paths: readonly string[]
+}
+
+/** What `launch` answers while no Overview turn has run yet in this process: there is no conversation to start under. */
+export const NEEDS_OVERVIEW = 'The Overview has not been opened in this run yet.'
+
+const RESUME_TEXT =
+	'You were stopped before you finished: by a limit, a pause or a restart. Carry on from where you were. Look at what is already done in the files before you redo anything.'
+
+const waitingWords = (names: readonly string[]): string =>
+	names.length === 0 ? 'its inputs' : names.join(', ')
+
+export class ThreadScheduler {
+	/** Read after an await: the status may have changed while the host worked. */
+	private failed(entry: ThreadEntry): boolean {
+		return entry.status === 'failed'
+	}
+
+	private readonly entries = new Map<string, ThreadEntry>()
+	private limitUntil: number | undefined
+	private limitTimer: unknown
+	private chain: Promise<unknown> = Promise.resolve()
+	private closed = false
+	private readonly told = new Set<string>()
+
+	constructor(private readonly ports: SchedulerPorts) {}
+
+	// ─── records ─────────────────────────────────────────────────────────
+
+	/**
+	 * Read the saved records after a restart. A thread that was running or waiting for a limit has no
+	 * conversation any more: it comes back as interrupted and waits for a Resume. Nothing restarts by
+	 * itself. Threads that never started stay queued and start when their wait is over.
+	 */
+	reload(): readonly ThreadEntry[] {
+		const restored: ThreadEntry[] = []
+		for (const saved of this.ports.store.load()) {
+			const entry: ThreadEntry = { ...saved, waitingOn: [...saved.waitingOn] }
+			if (
+				entry.status === 'running' ||
+				entry.status === 'waiting-limit' ||
+				(entry.status === 'queued' && entry.waitReason === 'overview')
+			) {
+				entry.status = 'interrupted'
+				entry.resumeAt = undefined
+				entry.waitReason = undefined
+				entry.waitingOn = []
+				entry.result =
+					'It was running when the engine restarted. Resume carries on from where it was.'
+				entry.updatedAt = this.ports.now()
+				restored.push(entry)
+			}
+			this.entries.set(entry.name, entry)
+		}
+		if (restored.length > 0) this.persist()
+		return restored
+	}
+
+	get(name: string): ThreadEntry | undefined {
+		return this.entries.get(name)
+	}
+
+	all(): readonly ThreadEntry[] {
+		return [...this.entries.values()].sort((a, b) => a.startedAt - b.startedAt)
+	}
+
+	has(name: string): boolean {
+		return this.entries.has(name)
+	}
+
+	/** Threads that are working or may be woken now; what the Threads tab calls running. */
+	running(): number {
+		let count = 0
+		for (const entry of this.entries.values()) if (entry.status === 'running') count += 1
+		return count
+	}
+
+	private persist(): void {
+		try {
+			this.ports.store.save(this.all())
+		} catch {
+			// A record that cannot be written must not stop the work; the next change tries again.
+		}
+		this.ports.changed?.()
+	}
+
+	private touch(entry: ThreadEntry): void {
+		entry.updatedAt = this.ports.now()
+	}
+
+	// ─── submitting ──────────────────────────────────────────────────────
+
+	/** Take a new thread: it starts at once unless it waits for inputs, files or a limit. */
+	submit(input: ThreadSubmission): Promise<SchedulerDone<{ entry: ThreadEntry }>> {
+		return this.serial(async () => {
+			if (this.closed) return { ok: false as const, error: 'Threads are shut down.' }
+			if (this.entries.has(input.name))
+				return { ok: false as const, error: `There is already a thread called "${input.name}".` }
+			const after = [...new Set(input.after)]
+			for (const dependency of after) {
+				if (dependency === input.name)
+					return { ok: false as const, error: 'A thread cannot wait for itself.' }
+				const found = this.entries.get(dependency)
+				if (!found)
+					return {
+						ok: false as const,
+						error: `"${dependency}" is not a thread of this project, so this thread cannot wait for it. list_threads shows them.`,
+					}
+				if (found.status === 'failed' || found.status === 'stopped')
+					return {
+						ok: false as const,
+						error: `"${dependency}" ${found.status === 'failed' ? 'failed' : 'was stopped'}, so a thread that waits for it could never start. Start it again first, or leave it out.`,
+					}
+			}
+			const now = this.ports.now()
+			const entry: ThreadEntry = {
+				name: input.name,
+				title: input.title,
+				projectId: input.projectId,
+				startedAt: now,
+				prompt: input.prompt,
+				...(input.model !== undefined ? { model: input.model } : {}),
+				...(input.effort !== undefined ? { effort: input.effort } : {}),
+				followsHelper: input.followsHelper,
+				after,
+				paths: input.paths,
+				worktree: false,
+				status: 'queued',
+				waitingOn: [],
+				usage: { tokens: 0, costUsd: 0, turns: 0 },
+				updatedAt: now,
+			}
+			this.entries.set(entry.name, entry)
+			this.persist()
+			await this.pump()
+			if (entry.status === 'failed')
+				return { ok: false as const, error: entry.result ?? 'The thread could not be started.' }
+			return { ok: true as const, entry }
+		})
+	}
+
+	// ─── the pump ────────────────────────────────────────────────────────
+
+	private serial<T>(run: () => Promise<T>): Promise<T> {
+		const next = this.chain.then(run, run)
+		this.chain = next.catch(() => undefined)
+		return next
+	}
+
+	/** Start whatever can start. Called after every change; safe to call again. */
+	private async pump(): Promise<void> {
+		if (this.closed) return
+		const now = this.ports.now()
+		if (this.limitUntil !== undefined && this.limitUntil <= now) this.limitUntil = undefined
+		for (const entry of this.all()) {
+			if (entry.status !== 'queued') continue
+			// It waits for an Overview turn to start under, not for anything the pump decides.
+			if (entry.waitReason === 'overview') continue
+			// An input that failed or was stopped can never finish: the thread ends with the reason.
+			const dead = entry.after.find((name) => {
+				const found = this.entries.get(name)
+				return found === undefined || found.status === 'failed' || found.status === 'stopped'
+			})
+			if (dead !== undefined) {
+				entry.status = 'stopped'
+				entry.waitingOn = []
+				entry.waitReason = undefined
+				entry.result = `It never started: ${dead} did not finish, and this thread needed what it makes.`
+				this.touch(entry)
+				this.persist()
+				continue
+			}
+			const waiting = entry.after.filter((name) => this.entries.get(name)?.status !== 'done')
+			if (waiting.length > 0) {
+				entry.waitingOn = waiting
+				entry.waitReason = 'inputs'
+				continue
+			}
+			// The same-files rule.
+			const holders = this.all().filter(
+				(other) =>
+					other.name !== entry.name &&
+					HOLDING.has(other.status) &&
+					!other.worktree &&
+					pathsOverlap(entry.paths, other.paths),
+			)
+			let worktree = false
+			if (holders.length > 0) {
+				if (await this.ports.isGit()) worktree = true
+				else {
+					entry.waitingOn = holders.map((holder) => holder.name)
+					entry.waitReason = 'files'
+					continue
+				}
+			}
+			if (this.limitUntil !== undefined || this.limitOpen()) {
+				entry.waitingOn = []
+				entry.waitReason = 'limit'
+				if (this.limitUntil !== undefined) entry.resumeAt = this.limitUntil
+				continue
+			}
+			await this.launch(entry, { worktree, resume: false })
+		}
+		this.persist()
+		this.armLimitTimer()
+	}
+
+	/** A limit with no known end is still a limit: nothing new starts until the person continues. */
+	private limitUnknown = false
+	private limitOpen(): boolean {
+		return this.limitUnknown
+	}
+
+	private readonly awaitingOverview = new Map<string, { resume: boolean; text?: string }>()
+
+	/** An Overview turn is open now: threads that waited for one start. */
+	overviewOpened(): Promise<void> {
+		return this.serial(async () => {
+			for (const [name, how] of [...this.awaitingOverview]) {
+				const entry = this.entries.get(name)
+				this.awaitingOverview.delete(name)
+				if (entry?.status === 'queued' && entry.waitReason === 'overview')
+					await this.launch(entry, { worktree: entry.worktree, ...how })
+			}
+			await this.pump()
+		})
+	}
+
+	private async launch(
+		entry: ThreadEntry,
+		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
+	): Promise<void> {
+		entry.worktree = entry.worktree || how.worktree
+		entry.status = 'running'
+		entry.waitingOn = []
+		entry.waitReason = undefined
+		entry.resumeAt = undefined
+		this.touch(entry)
+		this.persist()
+		let started: SchedulerDone
+		try {
+			started = await this.ports.launch(entry, {
+				worktree: entry.worktree,
+				resume: how.resume,
+				...(how.text !== undefined ? { text: how.text } : {}),
+			})
+		} catch (error) {
+			started = { ok: false, error: error instanceof Error ? error.message : String(error) }
+		}
+		if (!started.ok && started.error === NEEDS_OVERVIEW) {
+			entry.status = 'queued'
+			entry.waitReason = 'overview'
+			entry.waitingOn = []
+			this.awaitingOverview.set(entry.name, {
+				resume: how.resume,
+				...(how.text !== undefined ? { text: how.text } : {}),
+			})
+			this.touch(entry)
+			this.persist()
+		} else if (!started.ok) {
+			entry.status = 'failed'
+			entry.result = started.error
+			this.touch(entry)
+			this.persist()
+		}
+	}
+
+	// ─── how a turn ended ────────────────────────────────────────────────
+
+	/** A thread's turn ended. */
+	settled(name: string, end: TurnEnd): Promise<void> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return
+			entry.usage = {
+				tokens: entry.usage.tokens + Math.max(0, end.tokens ?? 0),
+				costUsd: entry.usage.costUsd + Math.max(0, end.costUsd ?? 0),
+				turns: entry.usage.turns + 1,
+			}
+			this.touch(entry)
+			// A turn the person or the Overview ended on purpose keeps the state they chose.
+			if (entry.status === 'paused' || entry.status === 'stopped') {
+				this.persist()
+				await this.pump()
+				return
+			}
+			if (end.state === 'completed') {
+				entry.status = 'done'
+				if (end.text !== undefined) entry.result = end.text
+			} else if (end.state === 'failed' && isLimitFailure(end.text)) {
+				this.hitLimit(entry, end)
+			} else if (end.state === 'failed') {
+				entry.status = 'failed'
+				entry.result = `It failed${end.text ? `: ${end.text}` : '.'}`
+			} else {
+				entry.status = 'interrupted'
+				entry.result = 'Its work was cut short. Resume carries on.'
+			}
+			this.persist()
+			await this.pump()
+		})
+	}
+
+	private hitLimit(entry: ThreadEntry, end: TurnEnd): void {
+		const now = this.ports.now()
+		const at = this.ports.limitResetAt?.() ?? limitResetAt(end.text, now, end.retryAfterMs)
+		entry.status = 'waiting-limit'
+		entry.waitReason = 'limit'
+		entry.result = 'It stopped on the provider’s usage limit.'
+		if (at !== undefined && at > now) {
+			entry.resumeAt = at
+			this.limitUntil = Math.max(this.limitUntil ?? 0, at)
+			this.limitUnknown = false
+		} else {
+			entry.resumeAt = undefined
+			this.limitUnknown = this.limitUntil === undefined
+		}
+		if (!this.told.has('limit')) {
+			this.told.add('limit')
+			this.ports.tell(this.limitSentence(entry))
+		}
+	}
+
+	private limitSentence(entry: ThreadEntry): string {
+		return entry.resumeAt !== undefined && this.autoContinues()
+			? `The provider’s limit was reached. Threads are waiting for it and continue by themselves at ${clockText(entry.resumeAt)}.`
+			: 'The provider’s limit was reached and no one can say when it lifts. Threads stopped on it wait for Continue.'
+	}
+
+	private autoContinues(): boolean {
+		return this.ports.autoContinue?.() !== false
+	}
+
+	private armLimitTimer(): void {
+		if (this.limitTimer !== undefined) {
+			this.ports.clearTimer(this.limitTimer)
+			this.limitTimer = undefined
+		}
+		if (this.closed || !this.autoContinues()) return
+		let next: number | undefined
+		for (const entry of this.entries.values())
+			if (
+				(entry.status === 'waiting-limit' ||
+					(entry.status === 'queued' && entry.waitReason === 'limit')) &&
+				entry.resumeAt !== undefined
+			)
+				next = next === undefined ? entry.resumeAt : Math.min(next, entry.resumeAt)
+		if (next === undefined) return
+		this.limitTimer = this.ports.setTimer(
+			() => {
+				this.limitTimer = undefined
+				void this.limitLifted()
+			},
+			Math.max(0, next - this.ports.now()),
+		)
+	}
+
+	/** The limit's time has come: everything that waited for it carries on. */
+	private limitLifted(): Promise<void> {
+		return this.serial(async () => {
+			if (this.closed) return
+			this.limitUntil = undefined
+			this.limitUnknown = false
+			this.told.delete('limit')
+			const now = this.ports.now()
+			let any = false
+			for (const entry of this.all()) {
+				if (
+					entry.status !== 'waiting-limit' ||
+					entry.resumeAt === undefined ||
+					entry.resumeAt > now
+				)
+					continue
+				any = true
+				await this.carryOn(entry, RESUME_TEXT)
+			}
+			if (any)
+				this.ports.tell(
+					'The provider’s limit lifted. The threads that waited for it are working again.',
+				)
+			await this.pump()
+		})
+	}
+
+	// ─── what the person can do ──────────────────────────────────────────
+
+	private async carryOn(entry: ThreadEntry, text: string): Promise<void> {
+		entry.status = 'running'
+		entry.resumeAt = undefined
+		entry.waitReason = undefined
+		entry.waitingOn = []
+		this.touch(entry)
+		this.persist()
+		if (this.ports.isLive(entry.name)) {
+			const sent = await this.ports.wake(entry.name, text)
+			if (!sent.ok) {
+				entry.status = 'failed'
+				entry.result = sent.error
+				this.touch(entry)
+			}
+			return
+		}
+		await this.launch(entry, { worktree: entry.worktree, resume: true, text })
+	}
+
+	/**
+	 * Give a thread more to do. A finished or interrupted one carries on with it; a paused one does not
+	 * (the person held it); one that is stopped or failed takes nothing.
+	 */
+	message(name: string, text: string): Promise<SchedulerDone> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			if (entry.status === 'stopped' || entry.status === 'failed')
+				return {
+					ok: false as const,
+					error: `Thread "${name}" ${entry.status === 'failed' ? 'failed' : 'was stopped'} and takes no more messages. Start a new thread instead.`,
+				}
+			if (entry.status === 'paused')
+				return {
+					ok: false as const,
+					error: `Thread "${name}" is paused: the person held it. It takes messages after they resume it.`,
+				}
+			if (entry.status === 'queued')
+				return {
+					ok: false as const,
+					error: `Thread "${name}" has not started yet, so there is nobody to message. Its brief is what it will read.`,
+				}
+			if (entry.status === 'waiting-limit')
+				return {
+					ok: false as const,
+					error: `Thread "${name}" is waiting for the provider’s limit and takes messages once it continues.`,
+				}
+			if (entry.status === 'running' || (entry.status === 'done' && this.ports.isLive(name))) {
+				const sent = await this.ports.wake(name, text)
+				if (!sent.ok) return sent
+				if (entry.status === 'done') {
+					entry.status = 'running'
+					this.touch(entry)
+					this.persist()
+				}
+				return { ok: true as const }
+			}
+			await this.carryOn(entry, text)
+			this.persist()
+			return this.failed(entry)
+				? { ok: false as const, error: entry.result ?? 'The message could not be delivered.' }
+				: { ok: true as const }
+		})
+	}
+
+	/** Continue a thread that was paused, interrupted or stopped on a limit. */
+	resume(name: string): Promise<SchedulerDone> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			if (entry.status === 'queued' && entry.waitReason === 'limit') {
+				this.limitUntil = undefined
+				this.limitUnknown = false
+				await this.pump()
+				return { ok: true as const }
+			}
+			if (
+				entry.status !== 'paused' &&
+				entry.status !== 'interrupted' &&
+				entry.status !== 'waiting-limit'
+			)
+				return {
+					ok: false as const,
+					error:
+						entry.status === 'running'
+							? `"${name}" is already working.`
+							: `"${name}" is ${entry.status}, so there is nothing to resume.`,
+				}
+			if (entry.status === 'waiting-limit') {
+				this.limitUntil = undefined
+				this.limitUnknown = false
+				this.told.delete('limit')
+			}
+			await this.carryOn(entry, RESUME_TEXT)
+			this.persist()
+			await this.pump()
+			return this.failed(entry)
+				? { ok: false as const, error: entry.result ?? 'It could not be resumed.' }
+				: { ok: true as const }
+		})
+	}
+
+	/** Hold a thread: its turn is cut short and it does nothing until Resume. */
+	pause(name: string): Promise<SchedulerDone> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			if (
+				entry.status !== 'running' &&
+				entry.status !== 'queued' &&
+				entry.status !== 'waiting-limit'
+			)
+				return {
+					ok: false as const,
+					error: `"${name}" is ${entry.status}, so it cannot be paused.`,
+				}
+			const wasRunning = entry.status === 'running'
+			entry.status = 'paused'
+			entry.waitingOn = []
+			entry.waitReason = undefined
+			entry.resumeAt = undefined
+			this.touch(entry)
+			if (wasRunning) this.ports.interrupt(name)
+			this.persist()
+			this.armLimitTimer()
+			return { ok: true as const }
+		})
+	}
+
+	/** Pause every thread that is working or waiting: the project's Pause. */
+	pauseAll(): Promise<readonly string[]> {
+		return this.serial(async () => {
+			const paused: string[] = []
+			for (const entry of this.all()) {
+				if (
+					entry.status !== 'running' &&
+					entry.status !== 'queued' &&
+					entry.status !== 'waiting-limit'
+				)
+					continue
+				const wasRunning = entry.status === 'running'
+				entry.status = 'paused'
+				entry.waitingOn = []
+				entry.waitReason = undefined
+				entry.resumeAt = undefined
+				this.touch(entry)
+				if (wasRunning) this.ports.interrupt(entry.name)
+				paused.push(entry.name)
+			}
+			this.persist()
+			this.armLimitTimer()
+			return paused
+		})
+	}
+
+	/** Start a thread over from its brief; what it already changed stays as it is. */
+	restart(name: string): Promise<SchedulerDone> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			if (entry.status === 'queued')
+				return { ok: false as const, error: `"${name}" has not started yet.` }
+			const text = `The person asked to start this over. Begin again from the brief below. What you already changed is still in the files: look at it, keep what is right, and finish the piece of work.\n\n${entry.prompt}`
+			if (entry.status === 'running') this.ports.interrupt(name)
+			await this.carryOn(entry, text)
+			this.persist()
+			return this.failed(entry)
+				? { ok: false as const, error: entry.result ?? 'It could not be restarted.' }
+				: { ok: true as const }
+		})
+	}
+
+	/** Stop a thread for good. Anything that waits for it never starts. */
+	stop(name: string, reason: string | undefined): Promise<SchedulerDone> {
+		return this.serial(async () => {
+			const entry = this.entries.get(name)
+			if (!entry) return { ok: false as const, error: `There is no thread called "${name}".` }
+			if (!ACTIVE.has(entry.status))
+				return { ok: false as const, error: `Thread "${name}" has already ended.` }
+			this.stopEntry(entry, reason ?? 'The thread was stopped.')
+			this.persist()
+			await this.pump()
+			return { ok: true as const }
+		})
+	}
+
+	private stopEntry(entry: ThreadEntry, reason: string): void {
+		entry.status = 'stopped'
+		entry.waitingOn = []
+		entry.waitReason = undefined
+		entry.resumeAt = undefined
+		entry.result = reason
+		this.touch(entry)
+		if (this.ports.isLive(entry.name)) this.ports.stopLive(entry.name, reason)
+	}
+
+	/** Stop every thread that has not ended, and say so once. Used when the setting is turned off. */
+	stopAll(reason: string, sentence: string): Promise<readonly string[]> {
+		return this.serial(async () => {
+			const stopped: string[] = []
+			for (const entry of this.all()) {
+				if (!ACTIVE.has(entry.status)) continue
+				this.stopEntry(entry, reason)
+				stopped.push(entry.name)
+			}
+			if (stopped.length > 0) {
+				this.persist()
+				this.ports.tell(sentence)
+			}
+			this.armLimitTimer()
+			return stopped
+		})
+	}
+
+	/** Remember which helper setting a thread that follows it started under. */
+	setHelperKey(name: string, key: string | undefined): void {
+		const entry = this.entries.get(name)
+		if (!entry) return
+		entry.helperKey = key
+		this.persist()
+	}
+
+	/** The project's auto-continue switch changed: re-read it for waiting threads. */
+	autoContinueChanged(): void {
+		this.armLimitTimer()
+	}
+
+	/** The wait of a queued or limited thread, in words a row can carry. */
+	describe(entry: ThreadEntry): string | undefined {
+		if (entry.status === 'queued') {
+			if (entry.waitReason === 'files')
+				return `Waiting for ${waitingWords(entry.waitingOn)}: the same files`
+			if (entry.waitReason === 'overview') return 'Waiting for the Overview to be opened'
+			if (entry.waitReason === 'limit')
+				return entry.resumeAt !== undefined && this.autoContinues()
+					? `Waiting for the limit, continues at ${clockText(entry.resumeAt)}`
+					: 'Stopped on a usage limit. Continue starts it'
+			return `Waiting for ${waitingWords(entry.waitingOn)} to finish`
+		}
+		if (entry.status === 'waiting-limit')
+			return entry.resumeAt !== undefined && this.autoContinues()
+				? `Waiting for the limit, continues at ${clockText(entry.resumeAt)}`
+				: 'Stopped on a usage limit. Continue carries on'
+		if (entry.status === 'paused') return 'Paused. Resume carries on'
+		if (entry.status === 'interrupted') return 'Interrupted. Resume carries on'
+		return undefined
+	}
+
+	close(): void {
+		this.closed = true
+		if (this.limitTimer !== undefined) this.ports.clearTimer(this.limitTimer)
+		this.limitTimer = undefined
+	}
+}
