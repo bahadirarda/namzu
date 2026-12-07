@@ -1,5 +1,12 @@
 # @namzu/desktop
 
+## 0.8.57
+
+### Patch Changes
+
+- 41b4c32: The row of buttons under a message is a compact toolbar: the copy, branch, rewind, retry and edit buttons sit 2 px apart (they were 6 px apart under your own messages) with 16 px icons in 24 px buttons, and the time keeps a little more room before the first button. Your messages, replies and failed replies share the same spacing.
+- c8c4fd9: Desktop notices a new release within minutes instead of hours. It checks the update feed and the engine's feed every 15 minutes while it runs (a conditional request, so an unchanged feed costs a 304), and also when the window gains focus, the computer wakes or unlocks or the network comes back, if the last check is five minutes old. A failed check backs off up to an hour. A new version still downloads in the background and shows "Restart to update" as before.
+
 ## 0.8.56
 
 ### Patch Changes
