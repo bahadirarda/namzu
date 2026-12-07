@@ -1137,6 +1137,7 @@ const api: DesktopApi = {
 		projects.push(picked)
 		return clone(picked)
 	},
+	newProjectLocation: async () => '/home/preview/Documents/Namzu',
 	pickProjectFolder: async () => ({
 		path: 'C:\\Users\\sample\\Documents\\trip-notes',
 		name: 'trip-notes',

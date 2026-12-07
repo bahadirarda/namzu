@@ -31,6 +31,8 @@ export function sanitiseFolderName(name: string): string {
 export interface NewProjectDeps {
 	/** The person's Documents folder. */
 	documents: string
+	/** The folder the project's own folder is made in; absent: `Namzu` inside Documents. */
+	parent?: string
 	/** What the person called the project; the folder is named after it. Absent: "New project". */
 	name?: string
 	mkdir?: (path: string, options: { recursive: boolean }) => Promise<unknown>
@@ -107,14 +109,14 @@ export async function initNewProjectGit(
 }
 
 /**
- * Creates `Documents/Namzu/<name>`, or `<name> 2`, `<name> 3`… when taken ("New project" when no
+ * Creates `<parent>/<name>` (`Documents/Namzu/<name>` by default), or `<name> 2`, `<name> 3`… when taken ("New project" when no
  * name is given), and
  * initializes git there when git is available. The leaf is created without `recursive` so two
  * windows racing for the same name cannot share a folder: the loser gets EEXIST and moves on.
  */
 export async function createNewProject(deps: NewProjectDeps): Promise<string> {
 	const make = deps.mkdir ?? ((path, options) => mkdir(path, options))
-	const parent = join(deps.documents, 'Namzu')
+	const parent = deps.parent ?? join(deps.documents, 'Namzu')
 	const base = deps.name === undefined ? NEW_PROJECT_NAME : sanitiseFolderName(deps.name)
 	await make(parent, { recursive: true })
 	for (let n = 1; n <= SUFFIX_LIMIT; n++) {
