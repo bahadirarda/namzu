@@ -1272,6 +1272,44 @@ function namesCliItself(word: ShellWord): boolean {
 }
 
 /**
+ * Whether a word of a link or copy names the CLI. The same reading as {@link namesCliItself} except
+ * two things that are not the CLI: a path into another `@namzu/<pkg>` (a literal package name, no glob,
+ * no `..`), and a scratch variable (`$NAMZU_SCRATCH`, `$NAMZU_TMP`, `$NAMZU_TEMP`) standing ahead of one
+ * literal file name with an extension (`"$NAMZU_SCRATCH/out.ts"`), when the line does not set that
+ * variable itself. Any other word that expands (`$B`, `"$B"`, `$(command -v x)`, `$NAMZU_PFX/bin`,
+ * `$NAMZU_TMP/bin`, `$NAMZU_TMP/x/`) can hold the CLI or its directory, so it counts: the check cannot
+ * see what a variable holds, and asking is the safe side.
+ */
+function namesCliForAlias(word: ShellWord, assigned: ReadonlySet<string> = new Set()): boolean {
+	const value = word.value.replace(
+		/@namzu([/\\])(?!cli(?![a-z0-9_]))[a-z0-9_.-]+(?=[/\\]|$)/gi,
+		(all) => (/\.\.(?:[/\\]|$)/.test(word.value) ? all : '@pkg/pkg'),
+	)
+	const safe =
+		/^"?\$(?:\{(NAMZU_(?:[A-Z0-9]+_)*(?:SCRATCH|TMP|TEMP)(?:_[A-Z0-9]+)*)\}|(NAMZU_(?:[A-Z0-9]+_)*(?:SCRATCH|TMP|TEMP)(?:_[A-Z0-9]+)*))((?:\/[^/\\$`*?[\]{}~"]+)+)"?$/.exec(
+			word.value,
+		)
+	if (safe) {
+		const name = safe[1] ?? safe[2] ?? ''
+		const parts = (safe[3] ?? '').split('/').slice(1)
+		const last = parts[parts.length - 1] ?? ''
+		const hasExtension = /^[^.].*\.[a-z0-9]{1,8}$/i.test(last)
+		return (
+			assigned.has(name) ||
+			parts.some((part) => part === '.' || part === '..' || /namzu/i.test(part)) ||
+			/^bin\.[cm]?js$/.test(last) ||
+			(!hasExtension && (parts.length < 2 || /^(?:bin|dist|lib|node_modules)$/i.test(last)))
+		)
+	}
+	if (namesCliItself(word)) {
+		if (value === word.value) return true
+		if (namesCliItself({ ...word, value, expands: word.expands && /[$`]/.test(value) })) return true
+	}
+	if (!word.expands && !/[$`]/.test(word.value)) return false
+	return true
+}
+
+/**
  * The line as text a program may be handed: lower-cased, with quotes and expansion marks dropped, once
  * as written, once with `\n`, `\r` and `\t` read as spaces (`printf 'a\nnamzu send'` holds a newline, not
  * an `n`) and once without backslashes (`na\mzu`, an escape only the inner shell undoes).
@@ -1698,18 +1736,33 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 		const written = writtenNames(reading.commands)
 		if (written.size > 0) wroteFiles = true
 		// A link or copy of the CLI under another name, with something else run on the same line.
+		const assigned = new Set<string>(
+			[
+				...line.matchAll(
+					/(?:^|[\s;&|(])(?:export\s+|declare\s+(?:-x\s+)?|local\s+)?(NAMZU_[A-Z0-9_]*)\+?=/g,
+				),
+			].map((m) => m[1] ?? ''),
+		)
 		const aliasing = reading.commands.some((command) => {
 			const own = command.words.slice(command.assignments)
 			const name = own[0] ? commandName(own[0].value) : ''
 			return (
-				['ln', 'link', 'cp', 'install', 'hash'].includes(name) && own.slice(1).some(namesCliItself)
+				['ln', 'link', 'cp', 'install', 'hash'].includes(name) &&
+				own.slice(1).some((w) => namesCliForAlias(w, assigned))
 			)
 		})
 		if (aliasing) {
 			const runsOther = reading.commands.some((command) => {
 				const own = command.words.slice(command.assignments)
 				const name = own[0] ? commandName(own[0].value) : ''
-				return own.length > 0 && !BENIGN_HEADS.has(name) && !namesCliItself(own[0] as ShellWord)
+				const head = own[0] as ShellWord | undefined
+				// A path under another `@namzu/<pkg>` is no longer the CLI itself once a link or copy has been made there.
+				return (
+					own.length > 0 &&
+					head !== undefined &&
+					!BENIGN_HEADS.has(name) &&
+					(!namesCliItself(head) || /@namzu[/\\](?!cli(?![a-z0-9_]))/i.test(head.value))
+				)
 			})
 			if (runsOther)
 				report('it links or copies the CLI under another name and runs something on the same line')
