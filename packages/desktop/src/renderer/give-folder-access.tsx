@@ -10,7 +10,7 @@ import { Button } from './ui/button.js'
 
 /**
  * The consent for giving a project a folder. It names the exact folder the person picked, says what
- * conversations may do there, that sending and deleting still ask, and how to take it back. Nothing
+ * conversations may do there, that the permission mode still decides each action, and how to take it back. Nothing
  * is given until "Give access".
  */
 export function GrantFolderDialog({
@@ -75,8 +75,9 @@ export function GrantFolderDialog({
 								commands, including in folders inside it.
 							</li>
 							<li>
-								Nothing is sent, merged, pushed, published or deleted without asking, and your
-								permission mode still applies.
+								Your permission mode still decides each edit and command. In the default mode,
+								sending, merging, pushing, publishing and deleting still ask you; a mode that asks
+								less asks less here too.
 							</li>
 							<li>
 								This keeps the folder on this computer; the project’s own files stay separate.

@@ -126,8 +126,8 @@ export function ProjectSettingsEnvironment({ projectId }: { projectId: string })
 				title="Folders Namzu can use without asking"
 				description={
 					view.folderless
-						? 'Namzu reads and edits these folders, and runs commands in them, without asking each time. This project has no folder of its own: a conversation that uses none works in the project’s own files.'
-						: 'Namzu reads and edits these folders, and runs commands in them, without asking each time. This project’s own folder is always included.'
+						? 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project has no folder of its own: a conversation that uses none works in the project’s own files.'
+						: 'Namzu can go to these folders without asking first. Your permission mode still decides each edit and command. This project’s own folder is always included.'
 				}
 				action={
 					<Button
