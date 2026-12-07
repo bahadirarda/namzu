@@ -883,6 +883,25 @@ function commandIsReadOnlyByList(vector: readonly string[], text: string): boole
 		case 'python':
 		case 'python3':
 			return rest.length === 1 && rest[0] === '--version'
+		// A tool's own version: one fixed argument that prints a line and
+		// reads nothing. Anything more on the line is judged as before.
+		// Left out on purpose: yarn (a project's `yarnPath` runs a checked-in
+		// script even for --version), pnpm (`packageManager` makes it fetch and
+		// run another release), cargo and rustc (a rustup shim installs the
+		// toolchain a `rust-toolchain` file names) and go (`toolchain` in
+		// go.mod can fetch one). Those read project files and may run or
+		// download code, so they are judged as any other command.
+		case 'git':
+			if (rest.length === 1 && (rest[0] === '--version' || rest[0] === 'version')) return true
+			break
+		case 'npm':
+		case 'bun':
+		case 'deno':
+		case 'pip':
+		case 'pip3':
+		case 'ruby':
+		case 'tsc':
+			return rest.length === 1 && rest[0] === '--version'
 		case 'claude':
 			return rest.length === 1 && (rest[0] === '-h' || rest[0] === '--help')
 		case 'uniq':

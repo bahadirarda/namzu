@@ -137,7 +137,8 @@ describe('a file-defined agent', () => {
 		const { registered } = await runtimeWith([auditor])
 		const config = await configOf(registered, 'auditor')
 
-		expect(config.names).toEqual(['read'])
+		// The shell stays, behind the per-call read-only check; the writer does not.
+		expect(config.names).toEqual(['bash', 'read'])
 		expect(config.model, 'no model in the file means the session model').toBe('session-model')
 	})
 
