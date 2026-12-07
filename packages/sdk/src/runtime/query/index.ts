@@ -1579,7 +1579,11 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			params.backgroundJobs !== undefined &&
 			scratchpadDirectory !== undefined &&
 			params.exposeJobTools !== true &&
-			toolManager.listNames().includes('stop_task')
+			// `stop_task` must reach the model, not only exist: a turn that names its tools
+			// without it, or denies it, would be left with no way to stop a job.
+			toolManager.listNames().includes('stop_task') &&
+			!(params.deniedTools ?? []).includes('stop_task') &&
+			(params.allowedTools === undefined || params.allowedTools.includes('stop_task'))
 		// Denied names are subtracted LAST, after the allow-list is resolved
 		// against the registry — so a deny reaches a turn that named no
 		// allow-list at all, which is the ordinary case for a delegated child.

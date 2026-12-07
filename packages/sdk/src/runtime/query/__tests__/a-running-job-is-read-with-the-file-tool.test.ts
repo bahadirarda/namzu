@@ -103,6 +103,19 @@ describe('the tools a turn with background jobs offers', () => {
 		expect(names).toContain('wait_for_job')
 	})
 
+	it('keep them when stop_task is denied for the turn, so a job can still be stopped', async () => {
+		const names = await offered({ ...withScratch(), deniedTools: ['stop_task'] })
+		expect(names).not.toContain('stop_task')
+		expect(names).toContain('job')
+	})
+
+	it('keep them when the turn names its tools and stop_task is not among them', async () => {
+		const names = await offered({ ...withScratch(), allowedTools: ['job', 'wait_for_job'] })
+		expect(names).not.toContain('stop_task')
+		expect(names).toContain('job')
+		expect(names).toContain('wait_for_job')
+	})
+
 	it('keep them when the host asks for them, for a caller written before the file was the way to read', async () => {
 		const names = await offered({ ...withScratch(), exposeJobTools: true })
 		expect(names).toContain('job')
