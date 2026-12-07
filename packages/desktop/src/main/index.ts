@@ -279,6 +279,7 @@ import {
 } from './single-instance.js'
 import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
+import { createSmokeUpdateRequest } from './smoke-update-request.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
 import { nodeStateFs } from './state-store/node-fs.js'
 import { StateStore } from './state-store/store.js'
@@ -5300,11 +5301,15 @@ void app
 		// Install smoke only: a file at this path asks for "Restart to update" the way the button does,
 		// so the check runs the app's own hand-over and not a script's imitation of it.
 		const smokeRestart = process.env.NAMZU_SMOKE_UPDATE_RESTART
+		const smokeUpdateRequest = createSmokeUpdateRequest({
+			file: smokeRestart ?? '',
+			exists: existsSync,
+			remove: (path) => rmSync(path, { force: true }),
+			install: () => updates.install(),
+		})
 		if (smokeRestart && layoutRuntime)
 			setInterval(() => {
-				if (!existsSync(smokeRestart)) return
-				rmSync(smokeRestart, { force: true })
-				void updates.install()
+				void smokeUpdateRequest.poll()
 			}, 500).unref()
 		// A release is noticed soon after the window is looked at, the machine wakes or the network
 		// returns; the schedule checks only when the last check is older than five minutes.
