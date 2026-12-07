@@ -110,7 +110,7 @@ it('offers no approval when nothing waits, and says so when nothing is set up', 
 	const none = markup(controls({ view: { servers: [view.servers[0] as never] } }))
 	expect(none).not.toContain('Approve')
 	const empty = markup(controls({ view: { servers: [] } }))
-	expect(empty).toContain('No tool servers are set up for this project.')
+	expect(empty).toContain('No servers added.')
 	// The row stays with no project open, and says why it is empty.
 	const closed = markup(controls({ supported: false }))
 	expect(closed).toContain('Tool servers')
@@ -349,4 +349,36 @@ it('shows sign-in, test and retry for an authorization failure and sign-out for 
 		expect(rows.split(`>${label}</button>`)).toHaveLength(2)
 		expect(markup(controls({ view: current }))).not.toContain(`>${label}</button>`)
 	}
+})
+
+describe('logs, the settings file and variable names', () => {
+	it('every row can open its log, and a failed one says why first', () => {
+		for (const server of view.servers)
+			expect(mcpServerRowView(server as never).actions.logs).toBe(true)
+		const html = markup(controls({ viewLogs: vi.fn(async () => {}) }))
+		expect(html).toContain('View logs for docs')
+		expect(html).toContain('It did not answer.')
+		expect(markup(controls())).not.toContain('View logs')
+	})
+	it('offers Edit config in the header and in the empty state, and no terminal command', () => {
+		const html = markup(controls({ editConfig: vi.fn(async () => {}), view: { servers: [] } }))
+		expect(html).toContain('Edit config')
+		expect(html).toContain('No servers added.')
+		expect(html).not.toMatch(/namzu mcp|npx |\$ /)
+		expect(markup(controls())).not.toContain('Edit config')
+	})
+	it('shows variable names and never a value', () => {
+		const named = {
+			name: 'notes',
+			origin: 'your-config' as const,
+			state: 'connected' as const,
+			variables: ['API_KEY', 'REGION'],
+		}
+		expect(mcpServerRowView(named).variables).toBe('API_KEY, REGION')
+		const html = markup(controls({ view: { servers: [named] } }))
+		expect(html).toContain('Variables: API_KEY, REGION')
+		expect(
+			mcpServerRowView({ ...named, variables: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] }).variables,
+		).toBe('A, B, C, D, E, F and 2 more')
+	})
 })

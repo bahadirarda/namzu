@@ -1470,6 +1470,16 @@ balanced (`text-wrap: balance`), so a long project name never leaves one word al
 order ç, ğ, ı, ö, ş, ü after c, g, h, o, s, u, and "ışık" and "isik" stay two names.
 A project leaves Namzu through [Removing a project](#removing-a-project).
 
+## Tool server logs and the settings file
+
+Each tool server the engine starts writes its own log, one text line per record (time, level, message, details), to `<NAMZU_HOME>/logs/tool-servers/<name>.log`. A name that is not a plain file name (letters, digits, `.`, `_`, `-`, at most 64, no `..`) gets no log. Values of a server's environment variables and headers are replaced with `[hidden]` before a line is written; the file is private to the user and rolls over at 5 MB, keeping three files. A server that did not start writes why ("MCP server did not start: ...").
+
+In Settings > Plugins > Tool servers every row shows the variable **names** it sets (never the values) and **View logs**, which opens that server's log; before the server has run once it says "No log yet. Start the server once, then try again." A failed row carries the same button beside its reason. **Edit config** in the section header shows the settings file (`config.yaml`) in the file manager, creating it with a one-line comment when it does not exist yet. The in-conversation notice that a connected tool is unavailable has no View logs button; the failed row in Settings is the place for it.
+
+## Export everything
+
+Settings > Desktop app > Storage has an **Export** row. The dialog offers *Last 30 days*, *Last 90 days* or *Everything*, shows how many conversations and how much space that is, and names what goes in (conversations as readable text, the plans written in them, each project's instructions, project names and folders) and what does not (sign-ins, tool server variables and secrets, settings, memory, files inside project folders). **Export** opens the save dialog first; nothing is written until a place is chosen, the zip is written under a temporary name next to it and renamed when finished, and cancelling or a failure leaves nothing behind. Progress is shown while it writes; the end state names the file, its size and count, with **Show in folder** (which reveals only a file the app wrote). Conversations from another engine and ones too large to include are listed as left out. The text of conversations is not redacted, so the dialog says the file contains everything typed or pasted in them.
+
 ## Folder trust dialog
 
 A folder chosen with **Open folder**, **Use existing folder**, **Find the folder** or the new-project

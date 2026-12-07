@@ -1,0 +1,80 @@
+/* Export your data: a dialog as wide as the other settings dialogs, never wider than the window. */
+.dialog-popup.export-dialog {
+	width: min(560px, 100%);
+}
+.export-body {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	margin-top: 16px;
+	min-width: 0;
+}
+.export-summary {
+	margin: 0;
+	font-size: var(--text-interface);
+	font-weight: var(--weight-strong);
+	overflow-wrap: anywhere;
+}
+.export-preview {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.export-heading {
+	margin: 0 0 4px;
+	font-size: var(--text-small);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-small);
+}
+.export-includes {
+	margin: 0;
+	padding-left: 20px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.export-warning {
+	margin: 0;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.export-path {
+	margin: 0;
+	font-family: var(--font-mono, ui-monospace, monospace);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	color: var(--muted-foreground);
+	overflow-wrap: anywhere;
+}
+.export-progress {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.export-progress output {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.export-bar {
+	appearance: none;
+	width: 100%;
+	height: 6px;
+	border: 0;
+	border-radius: 3px;
+	background: color-mix(in srgb, var(--foreground) 12%, transparent);
+	overflow: hidden;
+}
+.export-bar::-webkit-progress-bar {
+	background: transparent;
+}
+.export-bar::-webkit-progress-value {
+	background: var(--foreground);
+	transition: width 120ms linear;
+}
+.export-left-out {
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.export-left-out ul {
+	margin: 6px 0 0;
+	padding-left: 20px;
+}
