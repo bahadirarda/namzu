@@ -2392,6 +2392,15 @@ carries one short block saying it is in a temporary folder made for this chat, t
 should work in a project folder the person names instead, and that it can offer to copy
 what is worth keeping into a folder the person chooses.
 
+A chat's folder is never a project in any list. The sidebar's first frame is drawn from the saved list
+(`projects.json`) before any folder is read, so the list the window reads classifies a saved path by its
+place alone (`isScratchPath`: a direct child of `scratch/` named like a scratch folder) and marks it `isChat`
+and `scratch` while it waits to reopen, when its folder turns out missing, and in the final list
+(`projectsForWindow`). Such a chat shows only under Recents as "No project", never as a folder row that
+disappears when its conversations load. `projects.json` still lists these folders so the chats restore;
+nothing is deleted. Proof: `e2e/sidebar-scratch-flash.test.mjs` (three chats and one real project, a start whose
+folders are held, every frame sampled).
+
 That folder is the chat's own work folder for the **Files** pane: its files list and open
 as previews, a path the reply or a step names is a link that opens it, and the same
 confinement as a project applies (only inside that folder; the marker file is hidden and
