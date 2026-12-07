@@ -68,7 +68,7 @@ which showed as "Couldn't update Namzu" after every restart.
    waits up to 5 s more and looks once more. That is the whole bound: at most 10 s of waiting, plus the reads.
    A scheduled run that is cut off is picked up again by the service's own catch-up rules, and the Windows task
    starts the service again on the new version.
-3. Nothing outside the install is touched, and a process the app did not start is named, never ended.
+3. Nothing outside the install is touched, and a process the app did not start is named, never ended. The live app's own browser helpers (renderer, graphics, utility) end with it and are left alone. The process list is read as UTF-8, so an install path with Turkish letters still matches.
 4. If anything is left, the switch is not attempted. The app keeps `update-attempt.json` with the holders (a
    process number and a role each, `service` or `app`; no command line, no path), starts again on the installed
    version, and says in plain words what holds the install: "Namzu's background service was still running and

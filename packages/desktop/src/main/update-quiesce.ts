@@ -80,6 +80,9 @@ export function classify(
 	const foreign: Holder[] = []
 	for (const proc of table) {
 		if (proc.pid === ownPid || !isCountedImage(root, proc.image)) continue
+		// Chromium's own helpers of the live app (renderer, gpu, utility) share its program and end
+		// with it; ending them now would crash the windows. They are not what holds the switch.
+		if (proc.commandLine?.includes('--type=') && descendant(proc.pid)) continue
 		const parent = byPid.get(proc.parentPid)
 		const service =
 			(parent !== undefined && isLauncherImage(root, parent.image)) ||
@@ -210,16 +213,18 @@ export function parseHolders(value: unknown): Holder[] {
 	return found
 }
 
+/** UTF-8 first: the console's own code page would turn a path with Turkish letters into one that matches nothing. */
+export const processTableScript =
+	'[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)`t$($_.CommandLine)" }'
+
 /** Windows: every process with its parent and program, read once. Anything else answers nothing. */
 export function windowsProcessTable(): () => Promise<ProcInfo[]> {
 	return () =>
 		new Promise((resolve, reject) => {
 			if (process.platform !== 'win32') return resolve([])
-			const script =
-				'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)`t$($_.CommandLine)" }'
 			execFile(
 				'powershell.exe',
-				['-NoProfile', '-NonInteractive', '-Command', script],
+				['-NoProfile', '-NonInteractive', '-Command', processTableScript],
 				{ timeout: 8_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
 				(error, stdout) => {
 					if (error) return reject(error)

@@ -8,6 +8,7 @@ import {
 	classify,
 	isCountedImage,
 	parseProcessTable,
+	processTableScript,
 	quiesceInstall,
 	readBlockedNote,
 } from './update-quiesce.js'
@@ -53,6 +54,21 @@ describe('who owns what', () => {
 			{ pid: 301, role: 'service' },
 		])
 		expect(foreign).toEqual([{ pid: 400, role: 'app' }])
+	})
+
+	it('leaves the live app’s own browser helpers alone: they end with it, ending them would crash its windows', () => {
+		const table = [
+			proc(APP, 1, app),
+			proc(210, APP, app, `"${app}" --type=renderer --lang=tr`),
+			proc(211, APP, app, `"${app}" --type=gpu-process`),
+			proc(
+				212,
+				210,
+				app,
+				`"${app}" --type=utility --utility-sub-type=network.mojom.NetworkService`,
+			),
+		]
+		expect(classify(table, root, APP)).toEqual({ owned: [], foreign: [] })
 	})
 
 	it('never lists the app itself', () => {
@@ -208,5 +224,13 @@ describe('the launcher’s note', () => {
 		writeFileSync(join(dir, 'logs', 'update-blocked.json'), '{nope')
 		expect(readBlockedNote(dir, 0)).toEqual([])
 		expect(readBlockedNote(join(dir, 'missing'), 0)).toEqual([])
+	})
+})
+
+describe('the process list script', () => {
+	it('prints in UTF-8 so an install path with Turkish letters still matches the install', () => {
+		expect(processTableScript).toMatch(
+			/^\[Console\]::OutputEncoding\s*=\s*\[System\.Text\.Encoding\]::UTF8/,
+		)
 	})
 })
