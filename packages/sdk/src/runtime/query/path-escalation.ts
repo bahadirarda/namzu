@@ -92,6 +92,38 @@ function isManagedWorktreeRoot(base: string): boolean {
 }
 
 /**
+ * Whether `path` is a file the session keeps for its own workflows:
+ * `<home>/projects/<slug>/<session>/workflows/<...>` where `<home>` is the
+ * Namzu home itself (compared as a resolved path, never by its name). A
+ * workflow script is working material the model writes to run a plan; it runs
+ * in the workflow interpreter, not in the shell, and is no setting. The rest of
+ * the home stays protected: the slug and session folders and everything below
+ * `workflows` must hold no protected name, so `workflows/scripts/SKILL.md`, a
+ * nested `.git` or a `.namzu` inside it still ask.
+ */
+function isSessionWorkflowFile(path: string): boolean {
+	let home: string
+	try {
+		home = resolveNamzuHome()
+	} catch {
+		return false
+	}
+	const parts = path.split(/[\\/]+/)
+	for (let i = 1; i + 4 < parts.length; i += 1) {
+		if (parts[i] !== 'projects' || parts[i + 3] !== 'workflows') continue
+		const slug = parts[i + 1]
+		const session = parts[i + 2]
+		if (!slug || !session || !parts[i + 4]) continue
+		if (isProtectedPath(`x/${slug}`) || isProtectedPath(`x/${session}`)) continue
+		if (resolve(parts.slice(0, i).join(sep) || sep) !== home) continue
+		if (isProtectedPath(dirname(home))) continue
+		if (isProtectedPath(`x/${parts.slice(i + 3).join('/')}`)) continue
+		return true
+	}
+	return false
+}
+
+/**
  * The part of `absolute` that protected names are looked for in.
  *
  * Inside a root (the working directory or an added directory) that is the part
@@ -141,6 +173,12 @@ async function protectedWriteAt(
 	roots: readonly string[],
 ): Promise<readonly string[]> {
 	const found: string[] = []
+	if (isSessionWorkflowFile(absolute)) {
+		// Ordinary working material, unless a link leads it somewhere that is protected.
+		const target = await canonicalize(absolute)
+		if (isSessionWorkflowFile(target) || !isProtectedPath(protectedScope(target, roots)))
+			return found
+	}
 	if (
 		isProtectedPath(isAbsolute(spelled) ? protectedScope(absolute, roots) : spelled) ||
 		isProtectedPath(protectedScope(absolute, roots))

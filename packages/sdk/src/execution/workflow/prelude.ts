@@ -70,9 +70,11 @@ const PRELUDE_SOURCE = String.raw`(function (config) {
 		}
 		var unknown = Object.keys(o).filter(function (k) { return optionNames.indexOf(k) < 0; });
 		if (unknown.length > 0) {
-			// Ignored, as it always was, but no longer silently: a saved script that
-			// misspells an option keeps running and the line says why it had no effect.
-			log('agent(prompt, options?): ignoring unknown option "' + unknown[0] + '"; the options are ' + optionNames.join(', ') + '.');
+			// The first occurrence stops the run with this message, so the model that wrote the script
+			// reads it in the run's error instead of finding a line in a log nobody opens.
+			var hint = unknown[0] === 'subagent_type' || unknown[0] === 'subagentType' || unknown[0] === 'type'
+				? ' To pick an agent type, use agentType.' : '';
+			throw misuse('agent(prompt, options?): unknown option "' + unknown[0] + '"; the options are ' + optionNames.join(', ') + '.' + hint);
 		}
 		if (overBudget()) throw budgetError();
 		var request = { prompt: prompt, cursor: cursor };
@@ -96,16 +98,25 @@ const PRELUDE_SOURCE = String.raw`(function (config) {
 	}
 	async function parallel(thunks) {
 		if (!Array.isArray(thunks)) {
-			throw misuse('parallel(thunks): the argument must be an array of functions, got ' + kind(thunks));
+			throw misuse('parallel(thunks): the argument must be an array of functions (or of promises from agent(...)), got ' + kind(thunks));
+		}
+		// Promises already started must not become unhandled rejections when another item is refused.
+		for (var q = 0; q < thunks.length; q++) {
+			if (thunks[q] != null && typeof thunks[q] === 'object' && typeof thunks[q].then === 'function') {
+				Promise.resolve(thunks[q]).catch(function () {});
+			}
 		}
 		for (var p = 0; p < thunks.length; p++) {
-			if (typeof thunks[p] !== 'function') {
-				throw misuse('parallel(thunks): item ' + (p + 1) + ' must be a function (wrap the work as () => agent(...)), got ' + kind(thunks[p]));
+			var item = thunks[p];
+			var isThenable = item != null && typeof item === 'object' && typeof item.then === 'function';
+			if (typeof item !== 'function' && !isThenable) {
+				throw misuse('parallel(thunks): item ' + (p + 1) + ' must be a function (wrap the work as () => agent(...)) or a promise from agent(...), got ' + kind(item));
 			}
 		}
 		var dropped = 0;
 		var results = await Promise.all(thunks.map(function (t, n) {
-			return Promise.resolve().then(t).catch(function (e) {
+			// A promise is an agent() call already started; a function is started here.
+			return (typeof t === 'function' ? Promise.resolve().then(t) : Promise.resolve(t)).catch(function (e) {
 				if (isBudgetError(e)) { dropped++; return null; }
 				if (isMisuse(e)) throw e;
 				log('Step ' + (n + 1) + ' stopped: ' + clean(e && e.message ? e.message : e, 300));

@@ -288,17 +288,24 @@ describe('parallel and pipeline', () => {
 		expect(result.error).toContain('the prompt must be a non-empty string')
 	})
 
-	it('keeps running a script that misspells an option, and says the option was ignored', async () => {
+	it('fails the run at the first agent() call that misspells an option, naming it in the error', async () => {
 		const host = makeHost()
-		const { result, events } = await runScript(
+		const { result } = await runScript(
 			`${META}return await parallel([() => agent('a', { lable: 'x' })])`,
 			{ host },
 		)
+		expect(result.status).toBe('failed')
+		expect(result.error).toContain('unknown option "lable"')
+	})
+
+	it('lets parallel() take promises from agent() as well as thunks', async () => {
+		const host = makeHost()
+		const { result } = await runScript(
+			`${META}return await parallel([agent('a'), () => agent('b')])`,
+			{ host },
+		)
 		expect(result.status).toBe('completed')
-		const logs = events
-			.filter((e) => e.type === 'workflow_log')
-			.map((e) => (e as { message: string }).message)
-		expect(logs.join('\n')).toContain('ignoring unknown option "lable"')
+		expect((result.result as unknown[]).length).toBe(2)
 	})
 
 	it('still maps a failed child and a thrown script error to null', async () => {
@@ -327,7 +334,7 @@ describe('parallel and pipeline', () => {
 			return out`,
 		)
 		expect(result.result).toEqual([
-			'parallel(thunks): the argument must be an array of functions, got a number',
+			'parallel(thunks): the argument must be an array of functions (or of promises from agent(...)), got a number',
 			'pipeline(items, ...stages): the first argument must be an array, got a number',
 			'pipeline(items, ...stages): stage 1 must be a function, got a number',
 		])

@@ -110,15 +110,21 @@ describe('wrong argument shapes', () => {
 		)
 	})
 
-	it('parallel given non-thunks', async () => {
-		expect(await message('parallel([agent("a")])')).toMatch(
-			/^Error: parallel\(thunks\): item 1 must be a function .*, got a promise/,
+	it('parallel given a non-function, non-promise item', async () => {
+		expect(await message('parallel([1])')).toMatch(
+			/^Error: parallel\(thunks\): item 1 must be a function .*, got a number/,
+		)
+	})
+
+	it('agent given an unknown option stops the run and names the option', async () => {
+		expect(await message('agent("a", { subagent_type: "x" })')).toBe(
+			'Error: agent(prompt, options?): unknown option "subagent_type"; the options are label, phase, schema, agentType, model, effort. To pick an agent type, use agentType.',
 		)
 	})
 
 	it('parallel given a non-array', async () => {
 		expect(await message('parallel(() => 1)')).toBe(
-			'Error: parallel(thunks): the argument must be an array of functions, got a function',
+			'Error: parallel(thunks): the argument must be an array of functions (or of promises from agent(...)), got a function',
 		)
 	})
 

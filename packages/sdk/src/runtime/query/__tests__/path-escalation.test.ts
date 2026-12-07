@@ -565,3 +565,51 @@ describe('valued flags, rsync filters and the other writers that plant a protect
 		})
 	}
 })
+
+describe("a session's own workflow scripts are working files, not settings", () => {
+	const session = join(base, '.namzu', 'projects', 'proj', 'sess-1')
+	const scripts = join(session, 'workflows', 'scripts')
+	mkdirSync(scripts, { recursive: true })
+	const roots = [join(base, 'elsewhere')]
+
+	it('does not ask about a script written under the session workflow folder', async () => {
+		expect(await declaredWriteEscalation(roots, join(scripts, 'review.js'))).toBeUndefined()
+		const found = await shellEscalations(`cp /tmp/x ${join(scripts, 'review.js')}`, 'bash', {
+			roots,
+			reviewOutside: false,
+		})
+		expect(found.protectedPaths).toEqual([])
+	})
+
+	it('still asks about settings, skills, hooks and credential stores of the same home', async () => {
+		for (const path of [
+			join(base, '.namzu', 'settings.json'),
+			join(base, '.namzu', 'projects', 'proj', 'sess-1', 'settings.local.json'),
+			join(base, '.namzu', 'projects', 'proj', 'sess-1', 'skills', 'x', 'SKILL.md'),
+			join(base, '.namzu', 'projects', 'proj', 'sess-1', 'workflows', 'scripts', 'SKILL.md'),
+			join(scripts, '.git', 'hooks', 'pre-commit'),
+			join(scripts, '.namzu', 'settings.json'),
+			join(base, '.namzu', 'projects', 'proj', 'workflows-x', 'a.js'),
+			join(base, '.ssh', 'authorized_keys'),
+			join(base, '.bashrc'),
+		]) {
+			expect(await declaredWriteEscalation(roots, path), path).toBeDefined()
+		}
+	})
+
+	it('does not excuse a look-alike folder outside the Namzu home or with a protected slug', async () => {
+		const fake = join(base, 'repoC', '.namzu', 'projects', 'p', 's', 'workflows', 'scripts')
+		mkdirSync(fake, { recursive: true })
+		expect(await declaredWriteEscalation(roots, join(fake, 'a.js'))).toBeDefined()
+		const gitSlug = join(base, '.namzu', 'projects', '.git', 's', 'workflows', 'a.js')
+		expect(await declaredWriteEscalation(roots, gitSlug)).toBeDefined()
+	})
+
+	it('does not excuse a link that leads out of the workflow folder into a protected one', async () => {
+		mkdirSync(join(base, '.ssh'), { recursive: true })
+		symlinkSync(join(base, '.ssh'), join(scripts, 'ssh-link'))
+		expect(
+			await declaredWriteEscalation(roots, join(scripts, 'ssh-link', 'authorized_keys')),
+		).toBeDefined()
+	})
+})
