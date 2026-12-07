@@ -68,28 +68,34 @@ in one line with one button:
 |---|---|---|
 | Not installed | "Tasks run while Namzu is open, including in the tray, and not when it is closed." | **Also run tasks when Namzu is closed** |
 | Installed and answering | "Tasks also run while Namzu is closed." | a quiet **Turn off** |
+| Installed, waiting for Namzu to close | "Background runs are set up. They start when Namzu is closed; until then tasks run here." | a quiet **Turn off** |
 | Installed, no daemon heartbeat | "Running when Namzu is closed is set up but not starting: <why>. Tasks still run while Namzu is open." | **Repair**, and **Turn off** |
 
 With no task, or only paused ones, there is no line. "Answering" means the daemon (not Desktop's own scheduler) wrote
-a heartbeat in the last 90 seconds. `namzu/schedule/service` adds `reason` to the answer while the service is
+a heartbeat in the last 90 seconds. A daemon that started while Desktop owns the home waits on standby and writes its
+own `schedule/daemon/standby-heartbeat.json` (Desktop's heartbeat never overwrites it); a fresh standby beat counts
+as answering, and `namzu/schedule/service` then adds `waiting: true`, so the switch stays on and the line says why
+nothing runs in the background yet. `namzu/schedule/service` adds `reason` to the answer while the service is
 installed and silent: on Windows it asks Task Scheduler for the task's last result and words it (for example "Windows
 refused to start it (access denied)"); other systems say nothing and the line leaves the reason out.
 
 The button does what its label says, checked. `namzu/schedule/service/set` with `enabled: true` installs the service and
-then waits up to 15 seconds for the daemon's first heartbeat. If none arrives, it removes the task again (jobs and
-history stay) and answers `ok: false` with "Background runs could not be started: <why>. Tasks still run while Namzu is
-open.", so the page never claims a service that is not running. **Repair** sends `{ enabled: true, repair: true }`: remove,
+then waits up to 15 seconds for the daemon's first heartbeat (a standby beat counts). If none arrives, it removes the
+task again (jobs and history stay) and answers `ok: false` with "Background runs could not be started: <why>. Tasks
+still run while Namzu is open." (the system's reason, or "the system did not start the background service in time"), so the page never claims a service that is not running. **Repair** sends `{ enabled: true, repair: true }`: remove,
 install again, check. **Turn off** sends `{ enabled: false }`. The page reads the service again after each press and
 whenever the window regains focus.
 
 ## Set up manually
 
 **New task** > **Set up manually** (or the button in the empty state) opens a dialog, not a form in the page. Fields:
-Name (saved as lowercase letters, digits and dashes, shown under the box), Instructions, Frequency (Hourly, Daily,
-Weekdays, Weekly, Monthly, Custom), Time, Day (weekly), Schedule (custom: five fields), Folder (a project of the window,
-or another folder through the native picker) and Files (**Read only** or **Can change files in the folder**; the
-task's model is the one Namzu is set to use). **Create** calls `namzu/schedule/create` with exactly `name`, `prompt`,
-`when`, `folder` and `access`. The engine builds the task by the same rules as `namzu schedule add` (name, schedule,
+Name (saved as lowercase letters, digits and dashes, shown under the box), Instructions, Frequency (Once, Hourly, Daily,
+Weekdays, Weekly, Monthly, Custom), Date (once), Time, Day (weekly), Schedule (custom: five fields), Folder (a project of the window,
+or another folder through the native picker) and Files (**Read only** or **Can change files in the folder**) and Model
+(**Same as new conversations**, or one of the connected services; shown when the app can list them). A task made here
+runs on the model new conversations open on, a subscription sign-in included, even with no saved preferences file;
+no refusal names a command-line flag. **Create** calls `namzu/schedule/create` with `name`, `prompt`, `when`,
+`folder`, `access` and, when chosen, `model` (`provider/model`). The engine builds the task by the same rules as `namzu schedule add` (name, schedule,
 folder, permission preset with unmatched calls parked) and writes it as **Waiting for confirmation**; the page then
 opens the usual confirmation dialog with the exact text of what will run. Nothing runs before **Confirm**. A refusal
 (a name taken, a schedule that does not parse, a folder that is not there) comes back as one plain line in the dialog.
@@ -105,7 +111,10 @@ Model, Made. A held task or one never confirmed has a banner with **Review and c
 and **Confirm** records the confirmation ([Confirming a task from Desktop](desktop.md#confirming-a-task-from-desktop)). In a
 narrow window Details move above the sections.
 
-**Open session** opens the run's conversation when the task's folder is a project in this window; otherwise a notice says
+**Open session** opens the run's conversation on the model the run used (kept in `schedule/run-models/<session id>.json`
+when the run starts). If that service is signed out, the composer says "This task ran on <service>, which needs signing
+in." with **Sign in** and **Switch model**, and a follow-up is refused with the same sentence; it is never sent to
+another service. Choosing a model by hand there is the way to continue on another one. **Open session** opens the run's conversation when the task's folder is a project in this window; otherwise a notice says
 the conversation is kept with the task's folder, which is not a project in this window.
 
 ## The actions

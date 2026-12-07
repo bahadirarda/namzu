@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
 	SCHEDULE_HISTORY_MAX,
+	isScheduleCreateRequest,
 	isScheduleHistoryLimit,
 	isScheduleJobId,
 	readScheduleConfirmReview,
@@ -158,5 +159,27 @@ describe('the confirmation review', () => {
 			readScheduleConfirmReview({ v: 1, ok: true, review: 'x', token: 'nope' }),
 		).toBeUndefined()
 		expect(readScheduleConfirmReview({ v: 1, ok: true, review: ' ', token })).toBeUndefined()
+	})
+})
+
+describe('the create request carries an optional model', () => {
+	const base = {
+		name: 'a',
+		prompt: 'p',
+		when: '0 9 * * *',
+		folder: '/w',
+		access: 'read-only',
+	}
+	it('takes a model string and refuses other types', () => {
+		expect(isScheduleCreateRequest(base)).toBe(true)
+		expect(isScheduleCreateRequest({ ...base, model: 'codex/gpt-5.1-codex' })).toBe(true)
+		expect(isScheduleCreateRequest({ ...base, model: 5 })).toBe(false)
+		expect(isScheduleCreateRequest({ ...base, extra: 1 })).toBe(false)
+	})
+
+	it('reads a waiting service answer', () => {
+		expect(
+			readScheduleService({ v: 1, status: 'running', installed: true, waiting: true }),
+		).toMatchObject({ waiting: true })
 	})
 })

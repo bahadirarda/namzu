@@ -158,6 +158,17 @@ describe('the built-in skills', () => {
 		expect(docBody).toMatch(/Formulas, not results/)
 		expect(docBody).toMatch(/data_only=True/)
 		expect(docBody).toMatch(/money leaving the account is an\s+expense and is negative/)
+		// A report that lists a subset holds only that subset, states its rule, and totals it.
+		expect(docBody).toMatch(/A report that lists a subset holds only that subset/)
+		expect(docBody).toMatch(/not a filtered copy of every row with the rest hidden/)
+		expect(docBody).toMatch(/states the rule in words/)
+		// Related pivots share a sheet per subject; charts sit in a grid under a title.
+		expect(docBody).toMatch(/Related pivots go on\s+one sheet per subject/)
+		expect(docBody).toMatch(/Charts on one sheet go in a grid/)
+		expect(docBody).toMatch(/no formatted number is wider than\s+its column/)
+		expect(docBody).toMatch(/shows `#######`/)
+		// A figure is read from the file again before it is stated.
+		expect(docBody).toMatch(/Re-read the file before you state a\s+total/)
 		// The file-name rule: the person's language, ASCII-folded, underscores, never overwrite.
 		expect(docBody).toContain('Satis_Raporu')
 		expect(docBody).toMatch(/`01_`, `02_`/)

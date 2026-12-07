@@ -678,7 +678,7 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
  */
 export const HELD_OUTPUT_GRACE_MS = 1500
 
-const BASH_DESCRIPTION = `Executes a command line using the execution shell disclosed in the system context and returns stdout/stderr output. The working directory persists between calls, but shell state does not. Command timeout is configurable. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops: a file read through the shell earns no read credit, so its next edit is refused once. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. ${COMMAND_HAS_NO_INPUT}`
+const BASH_DESCRIPTION = `Executes a command line using the execution shell disclosed in the system context and returns stdout/stderr output. The working directory persists between calls, but shell state does not. Command timeout is configurable. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops: a file read through the shell earns no read credit, so its next edit is refused once. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BashToolBase = defineTool({
 	name: 'bash',

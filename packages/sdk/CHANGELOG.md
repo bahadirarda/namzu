@@ -1,5 +1,17 @@
 # Changelog
 
+## 79.7.0
+
+### Minor Changes
+
+- e4e5f17: `request_envelope` now carries the reasoning effort that was sent with the request (`effort`), so a session journal can confirm which level a request used. Additive: the field is absent when no effort was sent, journals written before it read as they did, and a new envelope is written when the effort changes (a level the model does not offer moved to the nearest one, or a forced action step's low effort), not only when the model, prompt or tools change. A host that counts envelopes per turn sees one more when the effort changes mid-turn.
+- b756952: A decision a person takes from an approval card is now journaled as theirs. `decision_resolved.resolvedBy` was always `{ kind: 'system', role: 'sys_approval_policy' }`, so a review could not tell a click from an automatic policy. Additive, nothing to change in a host that does not name the person: `approve_tools`, `reject_tools` and `modify_tools` take an optional `answeredBy` actor and `ToolReviewAnswer` takes the same field, the journal reads a `user` actor from it and writes it as `resolvedBy` (the field is not kept on the decision), and the `user` actor takes an optional `displayName`. `generateUserId()` is exported. Policy, recovery and supersede decisions stay `sys_approval_policy`; old journals read as before. The CLI's ACP and Desktop host names the person with a random id minted once in `~/.namzu/user.json`, derived from nothing about the account.
+- a543d98: A predicate authorization rule can set `personOnlyAsk` (a sentence). When its `decide` returns `review`, the call carries `authorization.personOnly` and the question can only be answered by a person: every review mode except `bypass` asks it (the classifier mode included), and a remembered "approve all", a rule that allows the tool, a hook's allow and a skill's grant do not answer it. With nobody to ask, the call is refused with that sentence. Existing rules and modes are unchanged. The bash tool's description now says to write a script with `write` and run it as its own command.
+
+### Patch Changes
+
+- 73824d5: A command with a relative glob (`mv -n -- *.txt txt/`) in a Windows folder is no longer refused as reaching outside the working directory ("Blocked: C:\"). The path check now cuts a glob at the last `/` or `\` before the glob character; nothing changes for callers.
+
 ## 79.6.0
 
 ### Minor Changes

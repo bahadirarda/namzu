@@ -7,7 +7,9 @@ import {
 	OPERATOR_FLOOR_REASON,
 	ROOT_FLAG_SETS,
 	SEND_FLOOR_REASON,
+	UNREAD_ASK_REASON,
 	findSendInLine,
+	readSendLine,
 } from '../send-floor.js'
 
 const ID = '01a1cf5a-6690-748b-b894-a53c37e9bee2'
@@ -601,5 +603,114 @@ describe('attack round 1: a cmd line that cuts or rewrites a variable to spell t
 	)
 	it('allows an ordinary cmd line', () => {
 		expect(findSendInLine('echo %PATH% & dir C:\\', 'cmd')).toBeNull()
+	})
+})
+
+describe('a line the reader cannot see through', () => {
+	const gate = new AuthorizationGate(cliGate([]), NOOP_LOGGER)
+	const at = (command: string, reviewMode?: string) =>
+		gate.evaluate({
+			toolName: 'bash',
+			toolInput: { command },
+			toolDef: undefined,
+			commandDialect: 'sh',
+			...(reviewMode !== undefined ? { reviewMode } : {}),
+		})
+
+	it('is a question for a person, said in plain words, and not a refusal', () => {
+		const result = at('echo bmFt | base64 -d > r.sh; sh r.sh')
+		expect(result.decision).toBe('review')
+		expect(result.reason).toBe(UNREAD_ASK_REASON)
+		expect(result.matchedRule).toMatchObject({
+			type: 'predicate',
+			personOnlyAsk: expect.any(String),
+		})
+	})
+
+	it('is not asked in Full access', () => {
+		const result = at('echo bmFt | base64 -d > r.sh; sh r.sh', 'bypass')
+		// No rule of the floor decides: the call falls to the ordinary default.
+		expect(result.matchedRule).toBeNull()
+	})
+
+	it('is a script a heredoc wrote and the line runs: the words it holds are not a command the line runs', () => {
+		const line = "cat > m.py <<'PY'\n# Namzu sheet: send nothing\nPY\npython m.py"
+		expect(readSendLine(line, 'sh').visible).toBeNull()
+		expect(readSendLine(line, 'sh').unread).not.toBeNull()
+		expect(at(line).decision).toBe('review')
+	})
+
+	it('still refuses the same words when the line itself runs them', () => {
+		expect(at('echo namzu send a b | sh').decision).toBe('deny')
+		expect(at(`namzu send ${ID} hi`).decision).toBe('deny')
+	})
+})
+
+describe('moving files and then looking at what is left', () => {
+	const LEFT_ALONE: readonly string[] = [
+		'mv a.txt klasor/ && find . -type f | sort',
+		'mv -n notlar.tmp tmp/ && find . -type f | sort',
+		'mkdir -p txt && mv -n -- *.txt txt/ && find . -maxdepth 2 -type f | sort | uniq',
+		'cp a.txt backup/ && find backup -name "*.txt" | sort | wc -l',
+		'ln -s a.txt b.txt && find . -type l | sort',
+		'install -m 644 a.txt dest/ && find dest -type f | sort && du -sh dest && file dest/a.txt',
+		'mv a.txt klasor/ && ls klasor | sort',
+	]
+	it.each(LEFT_ALONE)('leaves %s alone', (line) => {
+		expect(findSendInLine(line, 'bash'), line).toBeNull()
+		expect(findSendInLine(line, 'sh'), line).toBeNull()
+	})
+
+	const STILL_REFUSED: readonly string[] = [
+		"printf 'nam%s send a b' zu > r.sh && find . -name r.sh -exec sh {} \\; | sort",
+		"echo 'amzu send a b' | sed 's/^/n/' > r.sh && find . -type f | sort && sh r.sh",
+		"printf 'nam\\x7au send a b' > r.sh; find . -execdir sh r.sh \\; | sort",
+		"printf 'nam\\x7au send a b' > r.sh; find . -name r.sh -fprint out.sh | sort; sh out.sh",
+	]
+	it.each(STILL_REFUSED)('still refuses %s', (line) => {
+		expect(findSendInLine(line, 'bash'), line).not.toBeNull()
+	})
+
+	it('lets the issue line through the gate every session builds', () => {
+		const gate = new AuthorizationGate(cliGate([]), NOOP_LOGGER)
+		for (const command of [
+			'mv a.txt klasor/ && find . -type f | sort',
+			'mv -n notlar.tmp tmp/ && find . -type f | sort',
+		]) {
+			const result = gate.evaluate({
+				toolName: 'bash',
+				toolInput: { command },
+				toolDef: undefined,
+				commandDialect: 'sh',
+			})
+			expect(result.decision, command).not.toBe('deny')
+		}
+	})
+
+	it('names what matched and does not claim rewording is useless', () => {
+		const gate = new AuthorizationGate(cliGate([]), NOOP_LOGGER)
+		const result = gate.evaluate({
+			toolName: 'bash',
+			toolInput: { command: `env -i PATH=/usr/bin setsid -f namzu send ${ID} hi` },
+			toolDef: undefined,
+			commandDialect: 'sh',
+		})
+		expect(result.decision).toBe('deny')
+		expect(result.reason).toContain('what matched:')
+		expect(result.reason).not.toContain('rewording')
+		expect(result.reason).toContain('except bypass')
+	})
+})
+
+describe('an encoded PowerShell command is a line the reader cannot see through, in every dialect', () => {
+	it.each([
+		['-EncodedCommand', 'powershell -EncodedCommand bgBhAG0AegB1ACAAcwBlAG4AZAA='],
+		['-enc', 'powershell -enc bgBhAG0AegB1ACAAcwBlAG4AZAA='],
+		['pwsh -e', 'pwsh -e bgBhAG0AegB1ACAAcwBlAG4AZAA='],
+	])('%s under cmd and sh is unread', (_name, line) => {
+		for (const dialect of ['cmd', 'sh', 'bash'] as const) {
+			const reading = readSendLine(line, dialect)
+			expect(reading.visible ?? reading.unread).not.toBeNull()
+		}
 	})
 })

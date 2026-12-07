@@ -21,6 +21,7 @@
  * person (`prompt`).
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { homedir } from 'node:os'
 import { dirname, parse } from 'node:path'
 
@@ -56,6 +57,7 @@ import {
 	STRICT_MODE_REFUSAL,
 	nestedCallModeRefusal,
 } from '../../types/permission/index.js'
+import type { ActorRef } from '../../types/session/actor.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 import type { AutoReviewClassifier, AutoReviewDecision } from './auto-review/classifier.js'
 import {
@@ -637,12 +639,21 @@ function reachesAFloor(tc: ToolCallSummary): boolean {
 	return (
 		(tc.escalation?.protectedPaths?.length ?? 0) > 0 ||
 		tc.escalation?.dangerousRemoval !== undefined ||
-		tc.escalation?.unfinishedCheck !== undefined
+		tc.escalation?.unfinishedCheck !== undefined ||
+		tc.authorization?.personOnly !== undefined
 	)
+}
+
+/** The sentence a call that only a person may answer carries for the model, when nobody can be asked. */
+function personOnlyRefusal(toolCalls: readonly ToolCallSummary[]): string | undefined {
+	return toolCalls.find((tc) => tc.authorization?.personOnly !== undefined)?.authorization
+		?.personOnly
 }
 
 /** The refusal for a batch that reaches a floor and cannot be asked about it. */
 function floorRefusal(toolCalls: readonly ToolCallSummary[]): string {
+	const personOnly = personOnlyRefusal(toolCalls)
+	if (personOnly !== undefined) return personOnly
 	if (toolCalls.some((tc) => (tc.escalation?.protectedPaths?.length ?? 0) > 0)) {
 		return PROTECTED_PATH_UNATTENDED_REFUSAL
 	}
@@ -682,7 +693,9 @@ function isPermissive(mode: ReviewMode): boolean {
 function isBypassImmune(tc: ToolCallSummary, mode: ReviewMode): boolean {
 	if (mode === 'bypass') {
 		return (
-			(tc.authorization?.askRule === true && tc.authorization.defaultAsk !== true) ||
+			(tc.authorization?.askRule === true &&
+				tc.authorization.defaultAsk !== true &&
+				tc.authorization.personOnly === undefined) ||
 			tc.escalation?.dangerousRemoval !== undefined ||
 			tc.escalation?.unfinishedCheck !== undefined ||
 			tc.requiresApproval === true
@@ -707,6 +720,7 @@ export interface MustAskCall {
 		readonly askRule?: boolean
 		readonly defaultAsk?: boolean
 		readonly installs?: boolean
+		readonly personOnly?: string
 	}
 	readonly hookPermission?: { readonly decision?: string }
 }
@@ -735,7 +749,8 @@ export function mustAskPerson(call: MustAskCall, mode?: ReviewMode): boolean {
 			| undefined
 		return (
 			((call.authorization?.askRule === true || call.authorization?.explicitReview === true) &&
-				call.authorization.defaultAsk !== true) ||
+				call.authorization.defaultAsk !== true &&
+				call.authorization.personOnly === undefined) ||
 			escalation?.dangerousRemoval !== undefined ||
 			escalation?.unfinishedCheck !== undefined ||
 			call.requiresApproval === true ||
@@ -780,6 +795,10 @@ function immuneRefusal(
 	}
 	if (toolCalls.some((tc) => tc.requiresApproval === true)) {
 		return REQUIRES_APPROVAL_UNATTENDED_REFUSAL
+	}
+	if (mode !== 'bypass') {
+		const personOnly = personOnlyRefusal(toolCalls)
+		if (personOnly !== undefined) return personOnly
 	}
 	if (toolCalls.some((tc) => tc.authorization?.askRule === true)) return ASK_RULE_UNATTENDED_REFUSAL
 	return undefined
@@ -910,7 +929,7 @@ export interface ToolReviewRequest {
 	readonly signal?: AbortSignal
 }
 
-export type ToolReviewAnswer =
+export type ToolReviewAnswer = (
 	| { readonly kind: 'approve' }
 	/** Approve, and stop asking for the rest of the turn. */
 	| { readonly kind: 'approve-all' }
@@ -931,6 +950,14 @@ export type ToolReviewAnswer =
 			 */
 			readonly endTurn?: true
 	  }
+) & {
+	/**
+	 * The person who answered. A host that puts the question to a person sets
+	 * it, so the journal records the decision as theirs rather than as the
+	 * approval policy's. Left out, the decision stays the policy's.
+	 */
+	readonly answeredBy?: ActorRef
+}
 
 /** How a host asks a person. The one thing the kernel cannot supply. */
 export type ToolReviewPrompt = (request: ToolReviewRequest) => Promise<ToolReviewAnswer>
@@ -1104,7 +1131,21 @@ export const CLOSED_BY_MESSAGE_FEEDBACK =
  * message's closing text rather than a refusal by the person. With no live
  * message box (`ResumeContext.waitForOperator`) the question waits as before.
  */
+/** Who answered the questions one `decide` put, collected from the host's answers. */
+const answerers = new AsyncLocalStorage<{ answeredBy?: ActorRef }>()
+
 async function askUntilMessage(
+	prompt: ToolReviewPrompt,
+	request: Omit<ToolReviewRequest, 'signal'>,
+	context: ResumeContext | undefined,
+): Promise<ToolReviewAnswer> {
+	const answer = await askOnce(prompt, request, context)
+	const store = answerers.getStore()
+	if (store && answer.answeredBy?.kind === 'user') store.answeredBy = answer.answeredBy
+	return answer
+}
+
+async function askOnce(
 	prompt: ToolReviewPrompt,
 	request: Omit<ToolReviewRequest, 'signal'>,
 	context: ResumeContext | undefined,
@@ -1802,7 +1843,27 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 	// the ones that pass run, and the one that does not gets its own reason.
 	// Without this a single stray path in a parallel batch costs the turn every
 	// other call in it.
-	return async (request, context?: ResumeContext): Promise<HITLResumeDecision> => {
+	const named = async (
+		request: Parameters<ResumeHandler>[0],
+		context?: ResumeContext,
+	): Promise<HITLResumeDecision> => {
+		const store: { answeredBy?: ActorRef } = {}
+		const decision = await answerers.run(store, () => withDecisions(request, context))
+		// A person who answered any question of the batch answered it; no other decision names one.
+		if (
+			store.answeredBy &&
+			(decision.action === 'approve_tools' ||
+				decision.action === 'reject_tools' ||
+				decision.action === 'modify_tools')
+		) {
+			return { ...decision, answeredBy: store.answeredBy }
+		}
+		return decision
+	}
+	const withDecisions = async (
+		request: Parameters<ResumeHandler>[0],
+		context?: ResumeContext,
+	): Promise<HITLResumeDecision> => {
 		const whole = await decide(request, context)
 		if (
 			whole.action !== 'reject_tools' ||
@@ -1843,6 +1904,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 			...(confirmed.length > 0 ? { confirmedEscalations: confirmed } : {}),
 		}
 	}
+	return named
 }
 
 /**

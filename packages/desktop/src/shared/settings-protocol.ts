@@ -142,6 +142,8 @@ export interface DesktopSettings {
 	alwaysUseBundledNode: boolean
 	/** A link in a reply opens in the built-in browser; off, in the system's default browser. */
 	openLinksInBrowser: boolean
+	/** Where a new project's folder is made when none is chosen; empty is Documents/Namzu. A full folder path. */
+	projectsFolder: string
 	/** The section the Settings dialog was last on; it opens there again, also after a restart. */
 	lastSettingsSection: SettingsSection
 }

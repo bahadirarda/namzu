@@ -125,6 +125,10 @@ export function generateTenantId(): TenantId {
 	return generateId()
 }
 
+export function generateUserId(): UserId {
+	return generateId()
+}
+
 export function generateCredentialId(): CredentialId {
 	return generateId()
 }

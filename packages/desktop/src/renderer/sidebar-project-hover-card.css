@@ -48,3 +48,9 @@
 	align-self: flex-start;
 	margin-top: 4px;
 }
+
+.project-hover-card-attention {
+	color: var(--warning-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}

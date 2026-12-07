@@ -1,5 +1,23 @@
 # @namzu/cli
 
+## 67.3.0
+
+### Minor Changes
+
+- a543d98: A command line the `namzu send` floor cannot read is now a question for a person instead of a refusal. A script a line writes and runs (a here-document written to a file and run with `python` on the same line), text a decoder builds and a shell runs, or a shell handed a variable used to be refused in every mode with "may not run `namzu send`". It now shows an approval card, "Namzu can't see what this script will run.", in Ask first, Accept edits and Auto; no allow rule, "always allow", hook or skill answers it for the person, and it is never remembered. Plan and Strict still refuse it. Full access runs it without asking. With nobody to ask (`exec`, `-p`, scheduled runs, a sub-agent with no interactive parent, a client that answers no questions) it is refused with one sentence: write the script with the write tool and run it as its own command. A line that visibly runs `namzu send`, `namzu schedule say`, `namzu mcp approve` or `namzu acp --desktop` is still refused as before, and the words a script file holds no longer count as the line running them. Nothing to change on your side; a script you wrote with the write tool and run on its own is unaffected.
+
+### Patch Changes
+
+- 8de0dce: The built-in `document` skill now tells the model how to lay out spreadsheet reports: a report that lists a subset (the products to reorder) is a new sheet with only those rows, a title, a line stating the rule and a total, not a filtered copy of the whole table; related pivots go on one sheet per subject and charts in a grid under a title; columns are as wide as their formatted values; the finished workbook is read back as a reader sees it; and a file is re-read before a total from it is stated. No setting or command changes.
+- 6bba64d: A command that moves, copies or links files and then lists the result (`mv a.txt dir/ && find . -type f | sort`) is no longer refused by the `namzu send` floor. `find` without `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete` or `-fprint*`, `du` and `file` count as plain readers; a line that runs a file it wrote through `find -exec` is still refused. The refusal now says `what matched` and no longer claims to hold in every mode (it does not in `bypass`).
+- 566b279: Scheduled tasks: turning on "Also run tasks when Namzu is closed" while Desktop is open keeps the task (the waiting daemon now reports itself in its own file, and a failure names a plain reason); "Set up manually" runs on the model new conversations use, even with a subscription sign-in and no saved preferences, and adds a Model row and a Once frequency; opening a scheduled run continues on the model it ran on, and when that service is signed out the follow-up is blocked with a sign-in line instead of going to another service. Nothing to change on your side.
+- b756952: A decision a person takes from an approval card is now journaled as theirs. `decision_resolved.resolvedBy` was always `{ kind: 'system', role: 'sys_approval_policy' }`, so a review could not tell a click from an automatic policy. Additive, nothing to change in a host that does not name the person: `approve_tools`, `reject_tools` and `modify_tools` take an optional `answeredBy` actor and `ToolReviewAnswer` takes the same field, the journal reads a `user` actor from it and writes it as `resolvedBy` (the field is not kept on the decision), and the `user` actor takes an optional `displayName`. `generateUserId()` is exported. Policy, recovery and supersede decisions stay `sys_approval_policy`; old journals read as before. The CLI's ACP and Desktop host names the person with a random id minted once in `~/.namzu/user.json`, derived from nothing about the account.
+- Updated dependencies [e4e5f17]
+- Updated dependencies [73824d5]
+- Updated dependencies [b756952]
+- Updated dependencies [a543d98]
+  - @namzu/sdk@79.7.0
+
 ## 67.2.0
 
 ### Minor Changes

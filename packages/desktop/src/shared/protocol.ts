@@ -588,6 +588,11 @@ export interface ProviderView {
 		 */
 		via?: 'sign-in' | 'key' | 'local' | 'free'
 	}[]
+	/**
+	 * A scheduled run's conversation whose service is signed out: a follow-up is not sent anywhere
+	 * else until the person signs in again or chooses a model by hand.
+	 */
+	runSignedOut?: { id: string; label: string }
 	/** `automatic`: nothing was saved, so this is what Namzu found and picked by itself. */
 	selected: {
 		id: string
@@ -851,6 +856,8 @@ export interface WindowMenuEntry {
 }
 export type WindowMenuModel = Record<WindowMenu, WindowMenuEntry[]>
 export type WindowAppearance = 'light' | 'dark'
+/** What a person chose for Appearance: a colour, or the device's own setting. */
+export type WindowAppearanceSetting = WindowAppearance | 'system'
 export interface WindowChrome {
 	platform: 'darwin' | 'win32' | 'linux' | 'other'
 	height: 36
@@ -1632,7 +1639,7 @@ export interface DesktopApi {
 	/** Reveal one Pal's workspace folder in the file manager; main resolves the path from the Pal. */
 	openPalFolder?(id: string): Promise<void>
 	windowChrome(): Promise<WindowChrome>
-	setWindowAppearance(appearance: WindowAppearance): Promise<void>
+	setWindowAppearance(appearance: WindowAppearanceSetting): Promise<void>
 	/** How strongly a dialog or the viewer dims the page, 0 to 1 (0 when none does): the window's own buttons dim with it. */
 	setWindowScrim(strength: number): Promise<void>
 	windowMenuModel(): Promise<WindowMenuModel>
@@ -1760,10 +1767,12 @@ export interface DesktopApi {
 	openChat?(): Promise<ProjectView>
 	/**
 	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
-	 * `Documents/Namzu` named after the project; with one from `pickProjectFolder`, that folder is
+	 * the default projects folder (`Documents/Namzu` unless Settings or `NAMZU_PROJECTS_DIR` say otherwise) named after the project; with one from `pickProjectFolder`, that folder is
 	 * used as it is. A folder that needs the person's say first comes back pending, as from a pick.
 	 */
 	createProject?(input: NewProjectInput): Promise<ProjectView>
+	/** The folder a new project is made in when none is chosen, as the form shows it. */
+	newProjectLocation?(): Promise<string>
 	/**
 	 * Opens the folder picker for the new-project form, or takes one dropped on it (`dropped` is
 	 * the path the preload read). The answer is the only kind of folder `createProject` accepts.

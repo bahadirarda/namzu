@@ -266,7 +266,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{ heading: 'Hooks', ids: ['runHooks', 'hooks'], paths: ['hooks', 'disableHooks'] },
 	],
 	projects: [
-		{ heading: 'Your projects', ids: ['projects', 'retrust', 'trusted-folders'] },
+		{
+			heading: 'Your projects',
+			ids: ['projects', 'projects-folder', 'retrust', 'trusted-folders'],
+		},
 		{
 			heading: 'Permissions',
 			paths: [

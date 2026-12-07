@@ -225,8 +225,9 @@ Ownership of a home is a fenced lease in `schedule/daemon/`: `lease.<fence>.json
 files published with `link`, the highest fence owning, renewed every 30 seconds
 and expiring after 90. A second daemon — a supervisor starting one while
 another runs, or you running `namzu schedule service daemon` by hand — **does not
-exit**: it logs `scheduler on standby` and takes over when the owner's lease
-expires. The owner checks its fence is still the highest before starting any
+exit**: it logs `scheduler on standby`, writes `daemon/standby-heartbeat.json` on
+every poll (the app's own scheduler writes `heartbeat.json`, so the two never overwrite
+each other) and takes over when the owner's lease expires. The owner checks its fence is still the highest before starting any
 run, and one that finds itself fenced out stops dispatching at once. Independently
 of the lease, every scheduled time is claimed with a file only one process can
 create, so a run never starts twice. `schedule service daemon --once-or-exit` exits 75

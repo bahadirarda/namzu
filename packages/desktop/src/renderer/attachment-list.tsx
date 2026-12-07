@@ -3,6 +3,7 @@ import { formatSize } from '../shared/format-size.js'
 import type { AttachmentView } from '../shared/protocol.js'
 import { AttachmentSessionContext, usePicture } from './attachment-picture.js'
 import { AttachmentTypeIcon } from './file-panel/file-icons.js'
+import { fileFormatLabel, splitFileName } from './file-panel/file-kind.js'
 import { LoaderCircleIcon, XIcon } from './icons.js'
 import { ImageLightbox } from './image-lightbox.js'
 import { Button } from './ui/button.js'
@@ -132,14 +133,9 @@ function AttachmentItem({
 				</button>
 			) : (
 				<span className="attachment-name" title={attachment.name}>
-					<span>{attachment.name}</span>
+					<AttachmentFileName name={attachment.name} />
 					<small>
-						{attachment.kind === 'image'
-							? 'Image'
-							: attachment.mediaType === 'text/plain'
-								? 'Text file'
-								: 'File'}{' '}
-						· {formatSize(attachment.size)}
+						{attachmentTypeLine(attachment)} · {formatSize(attachment.size)}
 						{unavailable && ' · Preview unavailable'}
 						{withoutPreview && ' · No preview for this file'}
 					</small>
@@ -158,6 +154,31 @@ function AttachmentItem({
 				</Button>
 			)}
 		</li>
+	)
+}
+
+/** The line under a file's name: its format when it has a known one, else the family it belongs to. */
+export function attachmentTypeLine(attachment: {
+	name: string
+	kind: 'image' | 'text'
+	mediaType?: string
+}): string {
+	if (attachment.kind === 'image') return 'Image'
+	return (
+		fileFormatLabel(attachment.name) ??
+		(attachment.mediaType === 'text/plain' ? 'Text file' : 'File')
+	)
+}
+
+/** The name, cut in the middle when it is long so the extension stays readable. */
+function AttachmentFileName({ name }: { name: string }) {
+	const { stem, ending } = splitFileName(name)
+	if (!ending) return <span>{name}</span>
+	return (
+		<span className="attachment-name-split">
+			<span className="attachment-name-stem">{stem}</span>
+			<span className="attachment-name-ending">{ending}</span>
+		</span>
 	)
 }
 

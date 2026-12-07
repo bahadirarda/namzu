@@ -9,7 +9,10 @@ import type { TenantId, UserId } from '../ids/index.js'
  * from `spawnedBy` during the 0.2.0 design phase (no shim kept).
  */
 export type ActorRef =
-	| { kind: 'user'; userId: UserId; tenantId: TenantId }
+	// `displayName` is how a host shows the person (a name they chose, never a
+	// credential); the journal keeps it beside the id so a review reads a name,
+	// and the id stays the identity.
+	| { kind: 'user'; userId: UserId; tenantId: TenantId; displayName?: string }
 	// `agentId` is a plain `string`, and that is a correction rather than a
 	// loosening. It was annotated `AgentId` (`` `agt_${string}` ``) and every
 	// value that ever reached it was an agent's REGISTRY KEY — `'worker'`,

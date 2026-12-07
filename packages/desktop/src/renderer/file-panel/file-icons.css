@@ -1,0 +1,13 @@
+/* The common office formats keep their familiar colour wherever a file is drawn. */
+svg[data-format="pdf"] {
+	color: var(--file-pdf);
+}
+svg[data-format="word"] {
+	color: var(--file-word);
+}
+svg[data-format="excel"] {
+	color: var(--file-excel);
+}
+svg[data-format="powerpoint"] {
+	color: var(--file-powerpoint);
+}

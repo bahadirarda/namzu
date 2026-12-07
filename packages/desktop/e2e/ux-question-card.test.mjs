@@ -402,6 +402,9 @@ flow(
 		await expect(submit).toBeDisabled();
 		await number.fill("7");
 		await expect(submit).toBeEnabled();
+		// A key that lands in the first moments after a card appears is ignored on purpose (the card marks
+		// those moments with data-held), so the answer is sent once the card says it takes one.
+		await expect(submit).not.toHaveAttribute("data-held", "true");
 		await w.page.keyboard.press("Control+Enter");
 		await expect(card(w)).toHaveCount(0, { timeout: T });
 		await expect(w.page.getByText("Noted, going on.").first()).toBeVisible({ timeout: T });

@@ -1,5 +1,18 @@
 # @namzu/desktop
 
+## 0.8.59
+
+### Patch Changes
+
+- e27f668: Two small timing slips in the Desktop window are fixed. A message waiting for a Pal that sat in the Pal's page could vanish ("1 unread message" and its Start button) when the earlier check of the Pal's inbox, made before the message was delivered, answered after the later one, because the Pal's computer was slow to report; the page now keeps the answer to the newest check. And opening the app again from the tray right after its window closed could fail to open a window when the closed window had not yet let go of its place; the new window now opens as soon as it has. Nothing to change on your side.
+- 566b279: Scheduled tasks: turning on "Also run tasks when Namzu is closed" while Desktop is open keeps the task (the waiting daemon now reports itself in its own file, and a failure names a plain reason); "Set up manually" runs on the model new conversations use, even with a subscription sign-in and no saved preferences, and adds a Model row and a Once frequency; opening a scheduled run continues on the model it ran on, and when that service is signed out the follow-up is blocked with a sign-in line instead of going to another service. Nothing to change on your side.
+- 06d4336: Desktop: Appearance "System" now follows the device when Windows switches between light and dark, instead of staying on the colour it had at launch; the "Update..." button on a program update notice opens that program's row in Settings (and waits while a dialog is open); a new conversation starts with the reasoning effort you last chose for that model; a project in the sidebar shows when one of its conversations is waiting for you, also when the project is folded; a new "Default projects folder" setting (and `NAMZU_PROJECTS_DIR`) decides where new projects are made, the New project form shows the path, and a test profile keeps its projects inside the profile; attached and made PDF, Word, Excel and PowerPoint files show their own icon, colour and format name. Nothing to change on your side.
+- Updated dependencies [e4e5f17]
+- Updated dependencies [73824d5]
+- Updated dependencies [b756952]
+- Updated dependencies [a543d98]
+  - @namzu/sdk@79.7.0
+
 ## 0.8.58
 
 ### Patch Changes

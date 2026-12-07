@@ -6642,12 +6642,15 @@ export function App({
 		}
 		await recording.start(provider)
 	}
-	// A toast about a program that is behind opens Settings ▸ Updates in the pane that was focused last.
+	// A toast about a program that is behind opens Settings on that program's row (or the app's own
+	// version when it names none) in the pane that was focused last.
 	const engineUpdates = useEngineUpdates()
 	useEffect(
 		() =>
 			focused
-				? engineUpdates?.registerOpenUpdates(() => openSettingsRef.current('desktop', 'version'))
+				? engineUpdates?.registerOpenUpdates((id) =>
+						openSettingsRef.current('desktop', id ? `engine-${id}` : 'version'),
+					)
 				: undefined,
 		[focused, engineUpdates?.registerOpenUpdates],
 	)
@@ -9635,7 +9638,8 @@ export function App({
 						api={api}
 						folders={projects
 							.filter((item) => !item.palId)
-							.map((item) => ({ path: item.path, name: item.name }))}
+
+							.map((item) => ({ path: item.path, name: item.name, projectId: item.id }))}
 						{...(project?.path ? { defaultFolder: project.path } : {})}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
 						onFocusHandled={() => setScheduledFocus(undefined)}
@@ -9665,6 +9669,7 @@ export function App({
 						onCreate={submitNewProject}
 						onCancel={closeNewProject}
 						pickFolder={api.pickProjectFolder}
+						location={api.newProjectLocation}
 					/>
 				)}
 				{palsPage && (
@@ -9684,6 +9689,13 @@ export function App({
 					/>
 				)}
 
+				{!error && !pal && permissionEngine === 'namzu' && activeProviders.runSignedOut && (
+					<ModelReplacedNotice
+						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
+						onSignIn={() => openSettings('models', 'models')}
+						onSwitch={() => openSettings('models', 'models')}
+					/>
+				)}
 				{replacedNotice && !error && replacedShown && (
 					<ModelReplacedNotice
 						text={replacedNotice.text}

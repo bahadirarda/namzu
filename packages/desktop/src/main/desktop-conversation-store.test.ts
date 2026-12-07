@@ -137,6 +137,16 @@ describe('durable desktop conversation schema', () => {
 			parseDesktopConversationSnapshot({ ...saved, lastModels: { namzu: { model: 'x' } } }),
 		).toBeNull()
 		expect(parseDesktopConversationSnapshot({ ...saved, lastModels: [] })).toBeNull()
+		// The effort last chosen with the model comes back with it; an unknown level is refused.
+		saved.lastModels = { namzu: { provider: 'fixture', model: 'model', effort: 'medium' } }
+		store.write(saved)
+		expect(store.read()?.lastModels).toEqual(saved.lastModels)
+		expect(
+			parseDesktopConversationSnapshot({
+				...saved,
+				lastModels: { namzu: { provider: 'fixture', model: 'model', effort: 'loud' } },
+			}),
+		).toBeNull()
 		expect(parseDesktopConversationSnapshot(snapshot())?.lastModels).toBeUndefined()
 	})
 	it('keeps the Pals marked unread across reload and rejects a malformed list', () => {

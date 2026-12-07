@@ -1336,6 +1336,60 @@ export function CodeFontInput({
 	)
 }
 
+/** Whether a text is a full folder path: a drive or a root, so it never depends on where the app started. */
+export function isFullFolderPath(text: string): boolean {
+	return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(text)
+}
+
+/** The folder a new project is made in; saved when the field is left, empty keeps Documents/Namzu. */
+export function ProjectsFolderInput({
+	value,
+	disabled,
+	onCommit,
+}: { value: string; disabled?: boolean; onCommit: (value: string) => void }) {
+	const [draft, setDraft] = useState(value)
+	useEffect(() => setDraft(value), [value])
+	const text = draft.trim()
+	const invalid = text !== '' && !isFullFolderPath(text)
+	const messageId = useId()
+	const commit = () => {
+		if (invalid) return
+		if (text !== value) onCommit(text)
+		setDraft(text)
+	}
+	return (
+		<div className="settings-code-font">
+			<input
+				type="text"
+				className="settings-config-input"
+				aria-label={labelOf('projects-folder')}
+				aria-invalid={invalid || undefined}
+				aria-describedby={invalid ? messageId : undefined}
+				placeholder="Default · Documents/Namzu"
+				maxLength={400}
+				spellCheck={false}
+				value={draft}
+				disabled={disabled}
+				onChange={(event) => setDraft(event.target.value)}
+				onBlur={commit}
+				onKeyDown={(event) => {
+					if (event.key === 'Enter') commit()
+					if (escapeRevertsDraft(event.key, draft, value)) {
+						event.stopPropagation()
+						setDraft(value)
+					}
+				}}
+			/>
+			{invalid && (
+				<span id={messageId} data-invalid role="alert">
+					Use a full folder path, such as C:\Projects or /home/me/projects. Escape goes back to the
+					saved one.
+				</span>
+			)}
+		</div>
+	)
+}
+
 /** A quiet line under a row: what the system did or said about it. */
 function RowLine({ children }: { children: ReactNode }) {
 	return (
@@ -1652,6 +1706,13 @@ function ProjectsSection({
 						onChange={(value) => void settings.change({ retrustOnConfigChange: value })}
 					/>
 				</div>
+			</CatalogueRow>
+			<CatalogueRow id="projects-folder">
+				<ProjectsFolderInput
+					value={settings.settings?.projectsFolder ?? ''}
+					disabled={!settings.settings}
+					onCommit={(value) => void settings.change({ projectsFolder: value })}
+				/>
 			</CatalogueRow>
 			<div id="setting-projects" className="settings-projects">
 				{/* The sub-heading above already says "Your projects"; the panel keeps its name for assistive technology. */}

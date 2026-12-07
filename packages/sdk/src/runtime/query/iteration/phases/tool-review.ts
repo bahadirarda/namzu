@@ -754,6 +754,11 @@ export async function* runToolReview(
 				...(ruleAsked || hookAsked ? { askRule: true as const } : {}),
 				...(defaultAsk && !hookAsked ? { defaultAsk: true as const } : {}),
 				...(installs ? { installs: true as const } : {}),
+				...(ruleAsked &&
+				gateResult.matchedRule?.type === 'predicate' &&
+				gateResult.matchedRule.personOnlyAsk !== undefined
+					? { personOnly: gateResult.matchedRule.personOnlyAsk }
+					: {}),
 				...(gateResult.decision === 'allow' && allowRuleScope(gateResult.matchedRule)
 					? { allowScope: allowRuleScope(gateResult.matchedRule) }
 					: {}),

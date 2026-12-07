@@ -18,19 +18,23 @@ import {
 	ArchiveIcon,
 	FolderIcon,
 	FolderOpenIcon,
+	LoaderCircleIcon,
 	PinIcon,
 	PlusIcon,
 	RefreshIcon,
 	SearchIcon,
+	ShieldQuestionIcon,
 	SquarePenIcon,
 	XIcon,
 } from './icons.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
+	type ProjectAttention,
 	type ProjectCardModel,
 	archivableChats,
 	openFolderLabel,
 	pinnedFirst,
+	projectAttention,
 	projectCardModel,
 } from './project-row-model.js'
 import { openProjectSettings } from './project-settings-open.js'
@@ -56,6 +60,7 @@ import { createSidebarListMotion } from './sidebar-motion.js'
 import { ProjectRowWithCard } from './sidebar-project-hover-card.js'
 import { conversationsAttention, hasVisibleBackgroundWork } from './sidebar-section-attention.js'
 import { SidebarSection } from './sidebar-section.js'
+import { useStatusMarks } from './status-marks.js'
 import { TerminalBadge, TerminalMark, terminalStatusText } from './terminal-pane.js'
 import { ThreadCard, type ThreadRowActions } from './thread-card.js'
 import { Button } from './ui/button.js'
@@ -250,6 +255,7 @@ export function Sidebar({
 			? (next: boolean) => onSectionCollapsedChange(id, next)
 			: undefined,
 	})
+	const marksOn = useStatusMarks()
 	const groups = pinnedFirst(
 		projects.filter((project) => !project.isChat),
 		pinnedFolders ?? NO_PINS,
@@ -543,6 +549,7 @@ export function Sidebar({
 											project={project}
 											selected={!sessionId && projectId === project.id}
 											pinned={pinnedFolders?.has(project.path) ?? false}
+											attention={projectAttention(rows, threads, unread, marksOn)}
 											chats={{
 												total: archivableChats(rows, project.id).length,
 												running: archivableChats(rows, project.id).filter(
@@ -557,7 +564,7 @@ export function Sidebar({
 											onOpenProjectFolder={onOpenProjectFolder}
 											onOpenArchived={archive?.onShowArchived}
 										>
-											{({ menuOpen, card }) => (
+											{({ menuOpen, card, attention }) => (
 												<>
 													<CollapsibleTrigger
 														aria-label={`${collapsedProjects[project.id] === false ? 'Collapse' : 'Expand'} ${project.name} conversations`}
@@ -593,6 +600,9 @@ export function Sidebar({
 														}
 														className="project-row"
 														aria-label={`Open ${project.name}`}
+														aria-describedby={
+															attention ? projectAttentionId(project.id) : undefined
+														}
 														aria-current={
 															!sessionId && projectId === project.id ? 'page' : undefined
 														}
@@ -608,6 +618,9 @@ export function Sidebar({
 														<span className="sidebar-project-name">{project.name}</span>
 														{card.pinned && (
 															<PinIcon className="sidebar-project-pin" aria-hidden="true" />
+														)}
+														{attention && (
+															<ProjectAttentionMark projectId={project.id} attention={attention} />
 														)}
 													</ProjectRowWithCard>
 												</>
@@ -882,10 +895,35 @@ function MissingProjectRow({
 }
 
 /** The row: toggle and name from the caller, plus the "…" menu and the same menu on right-click. */
+const projectAttentionId = (projectId: string) => `project-attention-${projectId}`
+
+/** The badge on a project row: an icon and short words, with the full sentence for a screen reader. */
+function ProjectAttentionMark({
+	projectId,
+	attention,
+}: { projectId: string; attention: ProjectAttention }) {
+	return (
+		<span className="sidebar-project-attention" data-kind={attention.kind} title={attention.label}>
+			{attention.kind === 'waiting' ? (
+				<ShieldQuestionIcon aria-hidden="true" />
+			) : attention.kind === 'running' ? (
+				<LoaderCircleIcon className="thread-running-indicator" aria-hidden="true" />
+			) : null}
+			<span className="sidebar-project-attention-text" aria-hidden="true">
+				{attention.text}
+			</span>
+			<span id={projectAttentionId(projectId)} className="sr-only">
+				{attention.label}
+			</span>
+		</span>
+	)
+}
+
 function ProjectHeading({
 	project,
 	selected,
 	pinned,
+	attention,
 	chats,
 	onRemoveProject,
 	onEditProject,
@@ -899,6 +937,8 @@ function ProjectHeading({
 	project: ProjectView
 	selected: boolean
 	pinned: boolean
+	/** What the project's conversations need from the person, raised from their own marks. */
+	attention?: ProjectAttention
 	/** How many chats the project has, and how many of them are working now. */
 	chats: { total: number; running: number }
 	onRemoveProject?: (project: ProjectView, trigger: HTMLElement | null) => void
@@ -913,7 +953,11 @@ function ProjectHeading({
 	onOpenProjectFolder?: (project: ProjectView) => void
 	onOpenArchived?: () => void
 	/** Called with whether the menu is open and the hover card's words for this project. */
-	children: (state: { menuOpen: boolean; card: ProjectCardModel }) => ReactNode
+	children: (state: {
+		menuOpen: boolean
+		card: ProjectCardModel
+		attention: ProjectAttention | undefined
+	}) => ReactNode
 }) {
 	const row = useRef<HTMLDivElement>(null)
 	const [menuOpen, setMenuOpen] = useState(false)
@@ -925,7 +969,7 @@ function ProjectHeading({
 		'data-menu-open': menuOpen || undefined,
 	}
 	const trigger = () => row.current?.querySelector<HTMLElement>('.project-row') ?? null
-	const card = projectCardModel({ project, chatCount: chats.total, pinned })
+	const card = projectCardModel({ project, chatCount: chats.total, pinned, attention })
 	const actions =
 		onRemoveProject && removable
 			? {
@@ -956,7 +1000,7 @@ function ProjectHeading({
 			: undefined
 	const body = (
 		<>
-			{children({ menuOpen, card })}
+			{children({ menuOpen, card, attention })}
 			{actions && (
 				<ProjectMoreMenu
 					label={`${project.name} actions`}
