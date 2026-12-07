@@ -385,6 +385,7 @@ import {
 	renderWaitingClaims,
 } from '../memory/presentation.js'
 import { appendMemoryWithStatus, readMemory } from '../memory/store.js'
+import { autoTallyLine } from '../permissions/auto-classifier.js'
 import {
 	AUTO_MODE_DEFAULT_NOTICE_BODY,
 	AUTO_MODE_DEFAULT_NOTICE_TITLE,
@@ -6014,7 +6015,7 @@ function AppBody({
 				// call instead. Nothing changes about the mode.
 				pushMessage(
 					'system',
-					`Auto mode asks you instead: ${event.reason.replace(/, so the action was not run$/, '')}.`,
+					`Auto mode could not check this action, so it needs your yes: ${event.reason.replace(/, so the action was not run$/, '')}.`,
 				)
 				return
 			}
@@ -12746,6 +12747,18 @@ function AppBody({
 							pushMessage(
 								'system',
 								closing,
+								false,
+								CLOSING_GLYPH,
+								undefined,
+								tokenColor('text.muted'),
+							)
+						// Auto mode decided something for the person this turn: say so once, quietly.
+						const tally = session?.autoMode?.takeTally?.()
+						const tallyLine = tally ? autoTallyLine(tally) : undefined
+						if (tallyLine)
+							pushMessage(
+								'system',
+								tallyLine,
 								false,
 								CLOSING_GLYPH,
 								undefined,
