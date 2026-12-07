@@ -7,6 +7,8 @@
 	width: min(440px, calc(100% - 32px));
 	translate: -50% 0;
 	outline: none;
+	/* A narrow window hides the conversation (visibility) while a pane covers it; the notice still shows, centred over the area. */
+	visibility: visible;
 }
 .toast-root {
 	--gap: 8px;
@@ -104,6 +106,8 @@
 	opacity: 1;
 }
 .toast-title {
+	display: flex;
+	align-items: flex-start;
 	flex: 1;
 	min-width: 0;
 	margin: 0;
@@ -116,11 +120,13 @@
 .toast-title::before {
 	content: "";
 	display: none;
+	flex: none;
 	width: 6px;
 	height: 6px;
 	margin-right: 8px;
+	/* Centred on the first line, so a wrapped line starts at the same x as the first one's text. */
+	margin-top: calc((var(--leading-small) - 6px) / 2);
 	border-radius: 50%;
-	vertical-align: 1px;
 }
 .toast-action {
 	flex: none;
@@ -171,9 +177,7 @@
 		transition: none;
 	}
 }
-/* A page with no composer has no lane to ride above: a toast there sits bottom-left, over the sidebar side, so it never covers the page's primary action. */
+/* A page with no composer has no lane to ride above: its toast is centred in the page's own area, near the bottom. */
 .toast-viewport[data-placement="pane"] {
 	bottom: 32px;
-	left: 24px;
-	translate: none;
 }
