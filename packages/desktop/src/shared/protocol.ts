@@ -588,6 +588,11 @@ export interface ProviderView {
 		 */
 		via?: 'sign-in' | 'key' | 'local' | 'free'
 	}[]
+	/**
+	 * A scheduled run's conversation whose service is signed out: a follow-up is not sent anywhere
+	 * else until the person signs in again or chooses a model by hand.
+	 */
+	runSignedOut?: { id: string; label: string }
 	/** `automatic`: nothing was saved, so this is what Namzu found and picked by itself. */
 	selected: {
 		id: string

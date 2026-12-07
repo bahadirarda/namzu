@@ -132,7 +132,9 @@ import {
 } from '../permissions/rules.js'
 import type { PermissionSettings } from '../permissions/settings.js'
 import { resolveProgressNudge } from '../reminders/progress-nudge.js'
+import { schedulePaths } from '../schedule/paths.js'
 import { SCHEDULE_CARD_CAPABILITY } from '../schedule/review-card.js'
+import { readRunModel } from '../schedule/store/run-model.js'
 import { SKILLS_HOST_COMMAND } from '../skills/save-card.js'
 import { buildSaveSkillTool } from '../skills/save.js'
 import { type TerminalHost, createTerminalHost } from '../terminal/host.js'
@@ -1316,6 +1318,12 @@ export function createCliAcpRuntime(
 		if (current.cwd !== cwd)
 			throw new Error('The project changed while its conversation scope was opening.')
 	}
+	/** The model a scheduled run of this conversation ran on, when it is one. */
+	const scheduledRunModel = (sessionId: string | undefined) =>
+		sessionId ? readRunModel(schedulePaths(resolveNamzuHome()), sessionId) : undefined
+	/** The service name a person reads for a provider id. */
+	const serviceLabel = (id: string) =>
+		id === 'anthropic' ? 'Claude' : id === 'codex' ? 'ChatGPT' : id
 	const preferencesFor = async (
 		sessionId: string | undefined,
 		probe: Awaited<ReturnType<typeof probeAgentSession>>,
@@ -1324,6 +1332,19 @@ export function createCliAcpRuntime(
 	) => {
 		const selected = sessionId ? selections.get(sessionId) : undefined
 		if (selected) return selected
+		// A scheduled run opened later continues on the model it ran on, while that service is
+		// signed in; when it is not, the turn is refused (see `runTurn`), never moved to another one.
+		const ran = scheduledRunModel(sessionId)
+		if (ran && probe.detected.some(({ entry }) => entry.id === ran.provider)) {
+			const basis = probe.preferences ?? defaultPrefs(probe.detected)
+			return {
+				...(basis ?? { version: 3, subagents: { active: [] } }),
+				providers: [
+					{ id: ran.provider as never, ...(ran.model ? { model: ran.model } : {}) },
+					...(basis?.providers.slice(1).filter((item) => item.id !== ran.provider) ?? []),
+				],
+			} satisfies Preferences
+		}
 		const saved = probe.preferences
 		// A saved default that discovery no longer finds (a sign-in that expired) must not be what a
 		// conversation opens on: it opens on the first service that is there, and the status says so.
@@ -1842,6 +1863,14 @@ export function createCliAcpRuntime(
 		) => {
 			let record: AcpRuntimeRecord
 			try {
+				// A scheduled run whose service is signed out is not continued on another service:
+				// the person signs in again, or picks a model by hand, first.
+				const ran = selections.has(sessionId) ? undefined : scheduledRunModel(sessionId)
+				if (ran && !hasProvider(await probeFor(ran.provider), ran.provider))
+					throw engineFailure(
+						'run-service-signed-out',
+						`This task ran on ${serviceLabel(ran.provider)}, which needs signing in. Sign in to ${serviceLabel(ran.provider)} in Settings, or choose another model, then send again.`,
+					)
 				record = await ensureSession(sessionId, cwd, signal)
 			} catch (error) {
 				if (signal.aborted) return { stopReason: 'cancelled' }
@@ -3051,8 +3080,16 @@ export function createCliAcpRuntime(
 			const auto = autoAvailable(bootstrapCtx.config, pal)
 				? { active: autoIsActive(sessionId, bootstrapCtx.config, pal) }
 				: undefined
+			const ran = !(sessionId && selections.has(sessionId))
+				? scheduledRunModel(sessionId)
+				: undefined
+			const runSignedOut =
+				ran && !hasProvider(probe, ran.provider)
+					? { id: ran.provider, label: serviceLabel(ran.provider) }
+					: undefined
 			return {
 				...(auto ? { auto } : {}),
+				...(runSignedOut ? { runSignedOut } : {}),
 				available: probe.detected.map((found) => ({
 					id: found.entry.id,
 					label: found.entry.label,

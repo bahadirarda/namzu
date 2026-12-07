@@ -326,6 +326,12 @@ export function serviceLine(
 ): ServiceLine | undefined {
 	if (!service) return undefined
 	if (!jobs.some((job) => job.state === 'active')) return undefined
+	if (service.status === 'running' && service.waiting)
+		return {
+			tone: 'good',
+			text: 'Background runs are set up. They start when Namzu is closed; until then tasks run here.',
+			canTurnOff: true,
+		}
 	if (service.status === 'running')
 		return { tone: 'good', text: 'Tasks also run while Namzu is closed.', canTurnOff: true }
 	if (service.status === 'installed')
@@ -743,9 +749,10 @@ export function historyRow(entry: ScheduleHistoryEntryAnswer, now: Date): Histor
 
 // -- the "Set up manually" form
 
-export type Frequency = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom'
+export type Frequency = 'once' | 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom'
 
 export const FREQUENCIES: readonly { id: Frequency; label: string }[] = [
+	{ id: 'once', label: 'Once' },
 	{ id: 'hourly', label: 'Hourly' },
 	{ id: 'daily', label: 'Daily' },
 	{ id: 'weekdays', label: 'Weekdays' },
@@ -785,6 +792,8 @@ export function cronFor(options: {
 	time: string
 	weekday: number
 	custom: string
+	/** The day of a one-time task, `YYYY-MM-DD`. */
+	date?: string
 }): string | undefined {
 	if (options.frequency === 'custom') return options.custom.trim() || undefined
 	if (options.frequency === 'hourly') return '0 * * * *'
@@ -793,6 +802,11 @@ export function cronFor(options: {
 	const hour = Number(match[1])
 	const minute = Number(match[2])
 	switch (options.frequency) {
+		case 'once': {
+			const day = (options.date ?? '').trim()
+			if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined
+			return `at ${day} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+		}
 		case 'daily':
 			return `${minute} ${hour} * * *`
 		case 'weekdays':

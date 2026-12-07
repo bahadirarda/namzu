@@ -9629,7 +9629,8 @@ export function App({
 						api={api}
 						folders={projects
 							.filter((item) => !item.palId)
-							.map((item) => ({ path: item.path, name: item.name }))}
+
+							.map((item) => ({ path: item.path, name: item.name, projectId: item.id }))}
 						{...(project?.path ? { defaultFolder: project.path } : {})}
 						{...(scheduledFocus ? { focusName: scheduledFocus } : {})}
 						onFocusHandled={() => setScheduledFocus(undefined)}
@@ -9678,6 +9679,13 @@ export function App({
 					/>
 				)}
 
+				{!error && !pal && permissionEngine === 'namzu' && activeProviders.runSignedOut && (
+					<ModelReplacedNotice
+						text={`This task ran on ${activeProviders.runSignedOut.label}, which needs signing in. Sign in again, or choose another model, to continue it.`}
+						onSignIn={() => openSettings('models', 'models')}
+						onSwitch={() => openSettings('models', 'models')}
+					/>
+				)}
 				{replacedNotice && !error && replacedShown && (
 					<ModelReplacedNotice
 						text={replacedNotice.text}

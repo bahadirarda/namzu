@@ -82,7 +82,8 @@ type Bridge = Pick<
 	| 'scheduleConfirmReview'
 	| 'scheduleConfirm'
 	| 'pickFolder'
->
+> &
+	Partial<Pick<DesktopApi, 'providers'>>
 
 const TEMPLATE_ICONS = {
 	sunrise: SunriseIcon,
@@ -97,7 +98,18 @@ const TEMPLATE_ICONS = {
 export interface ScheduleFolder {
 	path: string
 	name: string
+	/** The project of this folder, used to ask which model services it can use. */
+	projectId?: string
 }
+
+/** Today as `YYYY-MM-DD` on this computer's clock, the day a one-time task starts on. */
+function todayLocal(): string {
+	const now = new Date()
+	const two = (n: number) => String(n).padStart(2, '0')
+	return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
+}
+
+const SAME_MODEL = ''
 
 export function SchedulePage({
 	api,
@@ -749,6 +761,9 @@ function CreateDialog({
 	const [time, setTime] = useState('09:00')
 	const [weekday, setWeekday] = useState(1)
 	const [custom, setCustom] = useState('')
+	const [date, setDate] = useState(todayLocal)
+	const [model, setModel] = useState(SAME_MODEL)
+	const [services, setServices] = useState<readonly { value: string; label: string }[]>([])
 	const [folder, setFolder] = useState(
 		() => folders.find((item) => item.path === defaultFolder)?.path ?? folders[0]?.path ?? '',
 	)
@@ -757,14 +772,44 @@ function CreateDialog({
 	const [working, setWorking] = useState(false)
 	const [refusal, setRefusal] = useState<string>()
 	const first = useRef<HTMLInputElement>(null)
-	const when = cronFor({ frequency, time, weekday, custom })
+	const projectId = folders.find((item) => item.path === folder)?.projectId
+	useEffect(() => {
+		// The model services this computer can use; the row stays hidden when the app cannot say.
+		if (!projectId) return
+		let current = true
+		void api
+			.providers?.(projectId)
+			.then((view) => {
+				if (!current) return
+				setServices(
+					view.available
+						.filter((row) => row.via !== 'free' && row.anonymous !== true)
+						.map((row) => ({
+							value: `${row.id}/${row.defaultModel}`,
+							label: `${row.label} (${row.defaultModel})`,
+						})),
+				)
+			})
+			.catch(() => {})
+		return () => {
+			current = false
+		}
+	}, [api, projectId])
+	const when = cronFor({ frequency, time, weekday, custom, date })
 	const problem = createProblem({ name, prompt, folder, when })
 	const saved = slugName(name)
 	const create = async () => {
 		if (problem || working || !when) return
 		setWorking(true)
 		setRefusal(undefined)
-		const result = await createScheduleJob(api, { name: saved, prompt, when, folder, access })
+		const result = await createScheduleJob(api, {
+			name: saved,
+			prompt,
+			when,
+			folder,
+			access,
+			...(model !== SAME_MODEL ? { model } : {}),
+		})
 		setWorking(false)
 		if (result.ok) onCreated(result.id)
 		else setRefusal(result.message)
@@ -839,6 +884,17 @@ function CreateDialog({
 										))}
 									</select>
 								</label>
+								{frequency === 'once' && (
+									<label className="schedule-field">
+										<span>Date</span>
+										<input
+											type="date"
+											value={date}
+											min={todayLocal()}
+											onChange={(event) => setDate(event.target.value)}
+										/>
+									</label>
+								)}
 								{frequency === 'weekly' && (
 									<label className="schedule-field">
 										<span>Day</span>
@@ -889,6 +945,19 @@ function CreateDialog({
 									{api.pickFolder && <option value={FOLDER_OTHER}>Choose another folder…</option>}
 								</select>
 							</label>
+							{services.length > 0 && (
+								<label className="schedule-field">
+									<span>Model</span>
+									<select value={model} onChange={(event) => setModel(event.target.value)}>
+										<option value={SAME_MODEL}>Same as new conversations</option>
+										{services.map((item) => (
+											<option key={item.value} value={item.value}>
+												{item.label}
+											</option>
+										))}
+									</select>
+								</label>
+							)}
 							<label className="schedule-field">
 								<span>Files</span>
 								<select

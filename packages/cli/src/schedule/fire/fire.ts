@@ -86,6 +86,7 @@ import { computeProjectDigest, projectDigestChanges } from '../store/digest.js'
 import { appendHistory } from '../store/history.js'
 import { confirmationHolds, readJob } from '../store/jobs.js'
 import { takeNotes } from '../store/notes.js'
+import { writeRunModel } from '../store/run-model.js'
 import { readScriptState } from '../store/script-state.js'
 import {
 	type GateSkipKind,
@@ -646,6 +647,12 @@ export async function runFire(
 		projectSlug = sessions.slug
 		sessionId = await startConversation(sessions, {
 			origin: { protocol: 'cli', kind: 'prompt' } as never,
+		})
+		// The run's model, kept by its conversation, so opening the run later continues on it.
+		writeRunModel(paths, sessionId, {
+			provider: model.provider,
+			...(model.model ? { model: model.model } : {}),
+			...(model.effort ? { effort: String(model.effort) } : {}),
 		})
 		const when = args.scheduledFor ?? startedAt
 		const tz = storedScheduleTimeZone(job.schedule)
