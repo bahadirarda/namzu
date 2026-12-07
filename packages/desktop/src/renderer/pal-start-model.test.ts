@@ -7,6 +7,7 @@ import { PalMessageReceipts, PalStartContext } from './pal-message-receipts.js'
 import {
 	type PalStartEntry,
 	afterRead,
+	createReadOrder,
 	emptyPalStart,
 	palMarker,
 	palStartCard,
@@ -214,4 +215,18 @@ it('keeps the sidebar dot truthful about a message that is waiting, read, or not
 		palMarker('Kiro', entry({ view: view('failed', 1, 'x'), failureHidden: true })).state,
 	).toBe('waiting')
 	expect(palMarker('Kiro', undefined).label).toBe('Your message is waiting for Kiro')
+})
+
+it('uses the answer to the latest read of a Pal and drops an older one that comes after it', () => {
+	const order = createReadOrder()
+	const early = order.begin('kiro')
+	const later = order.begin('kiro')
+	expect(order.begin('other')).toBe(1)
+	// The later read answers first; the early one, asked before the message was delivered, comes after.
+	expect(order.accept('kiro', later)).toBe(true)
+	expect(order.accept('kiro', early)).toBe(false)
+	// In order, both are used; another Pal is not held back by Kiro's reads.
+	const third = order.begin('kiro')
+	expect(order.accept('kiro', third)).toBe(true)
+	expect(order.accept('other', 1)).toBe(true)
 })

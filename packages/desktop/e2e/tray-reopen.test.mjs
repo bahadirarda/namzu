@@ -18,7 +18,13 @@ test("a second launch reopens the last conversation after closing to the tray", 
 		assert.equal((await page.evaluate(() => window.namzu.osState())).tray.shown, true);
 		await Promise.all([
 			page.waitForEvent("close"),
-			app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()),
+			// Resolves on the window's own closed event, which the app's handlers (they let go of its id) have already seen.
+			app.evaluate(({ BrowserWindow }) => {
+				const window = BrowserWindow.getAllWindows()[0];
+				const closed = new Promise((resolve) => window.once("closed", resolve));
+				window.close();
+				return closed;
+			}),
 		]);
 
 		const reopened = app.waitForEvent("window");
@@ -52,7 +58,13 @@ test("another launch opens one visible, focused Home window after closing to the
 		assert.equal((await page.evaluate(() => window.namzu.osState())).tray.shown, true);
 		await Promise.all([
 			page.waitForEvent("close"),
-			app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()),
+			// Resolves on the window's own closed event, which the app's handlers (they let go of its id) have already seen.
+			app.evaluate(({ BrowserWindow }) => {
+				const window = BrowserWindow.getAllWindows()[0];
+				const closed = new Promise((resolve) => window.once("closed", resolve));
+				window.close();
+				return closed;
+			}),
 		]);
 		const reopened = app.waitForEvent("window");
 		const focused = app.evaluate(async ({ app, BrowserWindow }) => {

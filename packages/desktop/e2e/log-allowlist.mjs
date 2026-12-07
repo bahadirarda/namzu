@@ -39,6 +39,12 @@ export const ALLOWED = [
 	},
 	{
 		source: "main",
+		pattern: /ERROR:gpu\/command_buffer\/service\/shared_image\/shared_image_manager\.cc:\d+\] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox\./,
+		reason:
+			"On a bare Xvfb with no GPU, Chromium's compositor hands frames to the GPU process through shared images; when a window is closed or covered while frames are still on their way (a flow that ends with a window torn down), the GPU side asks for an image whose mailbox is already gone and logs it, in a burst of lines within one millisecond. Seen at the end of a flow that only brings a window forward. Environment, not the app.",
+	},
+	{
+		source: "main",
 		pattern: /ERROR:ui\/gfx\/x\/atom_cache\.cc.*_NET_WM_STATE_MODAL/,
 		reason:
 			"A bare Xvfb runs no window manager, so a modal window's state atom is unknown to the X server and the toolkit says so once. Environment, not the app.",

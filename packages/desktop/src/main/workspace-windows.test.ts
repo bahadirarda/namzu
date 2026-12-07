@@ -501,6 +501,27 @@ describe('registered privileged windows', () => {
 			),
 		).toThrow()
 	})
+	it('runs a waiting action once the window holding its id is removed, and at once when none holds it', () => {
+		const registry = new WorkspaceWindowRegistry<ReturnType<typeof window>>()
+		const run = vi.fn()
+		registry.whenFree('free', run)
+		expect(run).toHaveBeenCalledTimes(1)
+		const closing = window()
+		closing.isDestroyed.mockReturnValue(true)
+		registry.register('closing', closing)
+		const again = vi.fn()
+		const other = vi.fn()
+		registry.whenFree('closing', again)
+		registry.whenFree('closing', other)
+		expect(again).not.toHaveBeenCalled()
+		registry.remove('closing')
+		expect(again).toHaveBeenCalledTimes(1)
+		expect(other).toHaveBeenCalledTimes(1)
+		// The id is free for a new window now, and a second removal wakes nothing twice.
+		registry.register('closing', window())
+		registry.remove('closing')
+		expect(again).toHaveBeenCalledTimes(1)
+	})
 	it('fans out each event exactly once to each live registered window', () => {
 		const registry = new WorkspaceWindowRegistry<ReturnType<typeof window>>()
 		const live = window()

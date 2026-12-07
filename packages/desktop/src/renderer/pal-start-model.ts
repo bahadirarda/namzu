@@ -120,6 +120,30 @@ export function palWaitingLine(
 	return { text: count, action: 'start' }
 }
 
+/**
+ * Keeps reads of one Pal's inbox in the order they were asked. A read answers only after the Pal's
+ * computer status has too, which can take seconds, so an early read (made before a message was
+ * delivered) can come back after a later one and would put "nothing waiting" over "1 unread message".
+ * `begin` numbers a read as it is asked; `accept` says whether its answer may still be used, which it
+ * may not once an answer to a later read has been used.
+ */
+export function createReadOrder() {
+	const asked = new Map<string, number>()
+	const used = new Map<string, number>()
+	return {
+		begin(palId: string): number {
+			const number = (asked.get(palId) ?? 0) + 1
+			asked.set(palId, number)
+			return number
+		},
+		accept(palId: string, number: number): boolean {
+			if (number < (used.get(palId) ?? 0)) return false
+			used.set(palId, number)
+			return true
+		},
+	}
+}
+
 /** Fold one answer from the host into what the window knows. */
 export function afterRead(
 	entry: PalStartEntry | undefined,
