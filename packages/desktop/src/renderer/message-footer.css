@@ -4,7 +4,8 @@
 	--message-footer-row: 24px;
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	/* A compact toolbar: the 24 px buttons sit 2 px apart; the time keeps 4 px more before the first one. */
+	gap: 2px;
 	width: fit-content;
 	max-width: 100%;
 	min-width: 0;
@@ -51,6 +52,14 @@
 	padding: 0;
 	opacity: 1;
 	transition: none;
+}
+.normal-transcript .message-footer .message-time:first-child,
+.pal-chat-message .message-footer .message-time:first-child {
+	margin-inline-end: 4px;
+}
+.normal-transcript .message-footer .message-time:last-child,
+.pal-chat-message .message-footer .message-time:last-child {
+	margin-inline-start: 4px;
 }
 .message-footer .message-time {
 	display: inline-flex;
