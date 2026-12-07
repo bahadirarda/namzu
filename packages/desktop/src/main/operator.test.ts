@@ -815,11 +815,49 @@ it('retains bounded draft settings in the main owner across navigation and disco
 		options: { effort: 'high', permissionMode: 'strict' },
 	})
 	owner.saveDraftSettings(landing, {})
-	// A pane with nothing chosen continues from the model last picked on this engine.
+	// A pane with nothing chosen continues from the model last picked on this engine, and the effort
+	// chosen with it.
 	expect(owner.draftSettings(landing)).toEqual({
 		choice: { provider: 'fixture', model: 'chosen', label: 'Chosen model' },
+		options: { effort: 'high' },
 	})
 	expect(owner.draftSettings(session.id).choice?.model).toBe('chosen')
+})
+
+it("starts a new conversation with the effort last chosen for the model, and not with another model's", async () => {
+	const directory = mkdtempSync(join(tmpdir(), 'namzu-last-effort-'))
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env, FIXTURE_LIST_PROVIDER: 'Fixture' },
+		},
+		() => {},
+		directory,
+	)
+	operators.push(owner)
+	const project = await owner.openProject(process.cwd())
+	await owner.providers(project.id)
+	const landing = `project:${project.id}`
+	const saved = () =>
+		JSON.parse(readFileSync(join(directory, 'desktop-conversations.json'), 'utf8')).lastModels
+	owner.saveDraftSettings(landing, {
+		choice: { provider: 'fixture', model: 'fixture-project', label: 'Configured fixture model' },
+	})
+	// Choosing the effort with the model the next conversation starts on remembers it.
+	owner.saveDraftSettings(landing, { options: { effort: 'medium' } })
+	expect(saved().namzu.effort).toBe('medium')
+	const session = await owner.newConversation(project.id)
+	expect(owner.draftSettings(session.id).options).toEqual({ effort: 'medium' })
+	// Moving to another model forgets it: the effort was chosen for the first model.
+	owner.saveDraftSettings(landing, { choice: { provider: 'fixture', model: 'fixture-other' } })
+	expect(saved().namzu.effort).toBeUndefined()
+	expect(owner.draftSettings(landing).options).toBeUndefined()
+	// Choosing the model's default again clears the memory instead of keeping a stale level.
+	owner.saveDraftSettings(landing, { options: { effort: 'high' } })
+	expect(saved().namzu.effort).toBe('high')
+	owner.saveDraftSettings(landing, { options: {} })
+	expect(saved().namzu.effort).toBeUndefined()
 })
 
 it('continues from the last model picked on an engine, and drops it once the engine stops listing it', async () => {

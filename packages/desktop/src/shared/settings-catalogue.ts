@@ -173,6 +173,26 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		appliesWhen: 'next-launch',
 		keywords: ['startup', 'launch', 'open', 'restore', 'tabs', 'home', 'restart', 'on start'],
 	},
+	{
+		id: 'projects-folder',
+		key: 'projectsFolder',
+		owner: 'desktop',
+		label: 'Default projects folder',
+		description:
+			'Where Namzu makes the folder of a new project when you do not pick one. Use a full folder path. Empty keeps Documents/Namzu.',
+		control: { kind: 'text', maxLength: 400, placeholder: 'Default · Documents/Namzu' },
+		default: '',
+		appliesWhen: 'now',
+		keywords: [
+			'projects folder',
+			'new project',
+			'location',
+			'where projects are created',
+			'documents',
+			'onedrive',
+			'folder',
+		],
+	},
 	// Notifications. Every row is about this computer, so the page has one heading for them.
 	{
 		id: 'attention-signals',

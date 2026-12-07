@@ -1,5 +1,5 @@
 import type { BrowserWindowConstructorOptions, TitleBarOverlayOptions } from 'electron'
-import type { WindowAppearance, WindowChrome } from '../shared/protocol.js'
+import type { WindowAppearance, WindowAppearanceSetting, WindowChrome } from '../shared/protocol.js'
 
 // The window's own buttons end the header band, so they are as high as the band (`--frame-header-height`
 // in theme.css; a test keeps the two equal).
@@ -73,4 +73,23 @@ export function windowChromeOptions(
 		titleBarOverlay: windowCaptionColors(appearance),
 		...(platform === 'darwin' ? { trafficLightPosition: TRAFFIC_LIGHT_POSITION } : {}),
 	}
+}
+
+/**
+ * The Appearance setting the window was told about. `system` hands the choice to the device, so the app
+ * follows a light or dark change at once; a colour pins it.
+ */
+export function windowAppearanceSetting(value: unknown): WindowAppearanceSetting {
+	if (value !== 'light' && value !== 'dark' && value !== 'system')
+		throw new Error('Unknown window appearance.')
+	return value
+}
+
+/** The colour the setting shows right now: the device's own when it is `system`. */
+export function resolveWindowAppearance(
+	setting: WindowAppearanceSetting,
+	deviceIsDark: boolean,
+): WindowAppearance {
+	if (setting === 'system') return deviceIsDark ? 'dark' : 'light'
+	return setting
 }

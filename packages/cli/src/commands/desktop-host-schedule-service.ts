@@ -14,7 +14,11 @@ import type { ServiceManifest } from '../schedule/service/manifest.js'
 import { migrateLegacyWindowsTask } from '../schedule/service/migrate.js'
 import { type CommandRunner, runCommand } from '../schedule/service/runner.js'
 import { CLI_VERSION } from '../version.js'
-import { SCHEDULE_HEARTBEAT_FRESH_MS, scheduleHeartbeatAt } from './desktop-host-schedule.js'
+import {
+	SCHEDULE_HEARTBEAT_FRESH_MS,
+	scheduleHeartbeatAt,
+	scheduleStandbyAt,
+} from './desktop-host-schedule.js'
 
 /** How long an install waits for the daemon's first heartbeat before it reports the service as not starting. */
 export const SERVICE_START_WAIT_MS = 15_000
@@ -54,7 +58,8 @@ export async function serviceReason(
 }
 
 /**
- * True once a daemon (not the app's own scheduler) has written a heartbeat, within the wait. A beat
+ * True once a daemon (not the app's own scheduler) has written a heartbeat, within the wait; a
+ * standby beat (it waits for the app to close) counts. A beat
  * written before `since` is the old daemon's (a removed service leaves its file behind), so it does
  * not count: a repair must not report success on the strength of the daemon it just removed.
  */
@@ -67,11 +72,18 @@ export async function daemonCameUp(
 ): Promise<boolean> {
 	const until = now() + waitMs
 	for (;;) {
-		const beat = existsSync(paths.heartbeat) ? scheduleHeartbeatAt(paths) : undefined
+		// A daemon waiting behind the app's own scheduler has installed fine: its standby beat counts.
+		const beats = [
+			existsSync(paths.heartbeat) ? scheduleHeartbeatAt(paths) : undefined,
+			existsSync(paths.standbyHeartbeat) ? scheduleStandbyAt(paths) : undefined,
+		]
 		if (
-			beat !== undefined &&
-			Date.parse(beat) >= since &&
-			now() - Date.parse(beat) < SCHEDULE_HEARTBEAT_FRESH_MS
+			beats.some(
+				(beat) =>
+					beat !== undefined &&
+					Date.parse(beat) >= since &&
+					now() - Date.parse(beat) < SCHEDULE_HEARTBEAT_FRESH_MS,
+			)
 		)
 			return true
 		if (now() >= until) return false

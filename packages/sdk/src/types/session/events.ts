@@ -196,6 +196,15 @@ type CoreSessionEvent =
 			systemPrompt: string
 			toolNames: readonly string[]
 			/**
+			 * The reasoning effort sent with this request, when one was: the
+			 * level the provider was handed after the model's own levels were
+			 * applied (a level the model does not offer is moved to the nearest
+			 * one it does) and a forced action step's low effort. A change in
+			 * the middle of a conversation shows on the next envelope. Absent
+			 * when no effort was sent, and in journals written before the field.
+			 */
+			effort?: import('../provider/chat.js').ReasoningEffort
+			/**
 			 * Stable hash over the sorted tool schemas. A name list cannot see
 			 * a tool whose SCHEMA changed while its name did not — which is
 			 * the change most likely to alter what the model does and least

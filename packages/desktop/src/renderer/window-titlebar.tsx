@@ -97,18 +97,12 @@ export function WindowTitlebar({
 			current = false
 		}
 	}, [onError])
+	// Send the setting itself (system, light or dark), not the colour it resolved to: the main process
+	// hands `system` to the device, which then repaints the app when Windows changes.
 	useEffect(() => {
-		const media = window.matchMedia('(prefers-color-scheme: dark)')
-		const apply = () => {
-			const resolved =
-				appearance === 'dark' || (appearance === 'system' && media.matches) ? 'dark' : 'light'
-			void window.namzu
-				.setWindowAppearance(resolved)
-				.catch((error: unknown) => onError(plainErrorText(error, 'change the appearance')))
-		}
-		apply()
-		media.addEventListener('change', apply)
-		return () => media.removeEventListener('change', apply)
+		void window.namzu
+			.setWindowAppearance(appearance)
+			.catch((error: unknown) => onError(plainErrorText(error, 'change the appearance')))
 	}, [appearance, onError])
 	useEffect(
 		() =>

@@ -166,7 +166,7 @@ that the whole layout above. In a project's `.namzu` (when it is not also the
 Namzu home), every name an earlier version wrote there counts as `legacy`:
 the names above, `cli.json`, `cli/`, `projects/`, `attachments/`,
 `index.sqlite` and its journal files, and the per-machine files that sat beside
-them (`config.yaml`, `credentials.json`, `identity.json`, `preferences.json`,
+them (`config.yaml`, `credentials.json`, `identity.json`, `user.json`, `preferences.json`,
 `plugin-settings/`, `trust.json`). What you author there (`agents`, `skills`,
 `commands`, `plugins`, `rules`, `MEMORY.md`) and the settings files are not;
 a name no version wrote is yours and is counted as `unknown`. The

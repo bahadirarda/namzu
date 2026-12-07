@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { beforeGlob } from './path-escalation.js'
 import { shellLineEscalation } from './shell-line-escalation.js'
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'namzu-line-escalation-')))
@@ -27,5 +28,23 @@ describe('what a shell line reaches past the working folders', () => {
 		expect(
 			await shellLineEscalation('echo x > /tmp/namzu-test-out', { ...host, sandboxed: true }),
 		).toBeUndefined()
+	})
+})
+
+describe('where a glob path stops being literal', () => {
+	it('cuts at the last separator before the glob, either spelling', () => {
+		expect(beforeGlob('/work/proj/*.txt')).toBe('/work/proj')
+		expect(beforeGlob('C:\\proj\\sub\\*.txt')).toBe('C:\\proj\\sub')
+		expect(beforeGlob('C:\\proj/sub/*.txt')).toBe('C:\\proj/sub')
+	})
+
+	it('keeps a drive root whole, never the drive-relative "C:"', () => {
+		expect(beforeGlob('C:\\*.txt')).toBe('C:\\')
+		expect(beforeGlob('C:/*.txt')).toBe('C:/')
+	})
+
+	it('returns a path without a glob unchanged and a bare root glob as the root', () => {
+		expect(beforeGlob('C:\\proj\\a.txt')).toBe('C:\\proj\\a.txt')
+		expect(beforeGlob('/*.txt')).toBe('/')
 	})
 })

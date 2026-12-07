@@ -839,6 +839,8 @@ smaller mechanism in `src/main/engine-updates.ts`: it finds out that one is behi
 person clicks **Update** it runs that program's own update command in a terminal tab they can
 watch. It never installs by itself.
 
+**A toast and the row.** A newly found version is announced once with a toast whose **Update…** opens Settings > Desktop app on that program's row under **Programs Namzu works with** and focuses its Update button, not the app's own version row. The announcement is held while any dialog is open (Settings shows the row already, and a toast over a dialog would cover its text) and comes once the dialog is gone.
+
 **What is checked.** For each program Namzu runs `<program> --version` directly (no shell, no
 PowerShell; an npm `.cmd` shim goes through Command Prompt on one fixed line, because Node will not
 start it otherwise; 8 seconds, hidden window) and asks the registry for the package's `latest`
@@ -1324,7 +1326,7 @@ Namzu with no third-party marks). The form, top to bottom:
   the same window chose that way.
 - an information line saying what a project is for, then **Create project** and **Cancel**.
 
-With no folder, main creates `Documents/Namzu/<name>`: the name made safe for any file
+With no folder, main creates `<projects folder>/<name>` (the projects folder is `Documents/Namzu` unless something below says otherwise): the name made safe for any file
 system (characters a file system refuses and control characters become `-`, runs of spaces
 collapse, trailing dots and spaces go, a Windows device name such as `CON` or `NUL` gets
 " project" after it, at most 60 characters, letters of any alphabet kept, "New project"
@@ -1536,7 +1538,13 @@ The host sends the facts on the retry status as `handoff` (`reason`, `tool`, `ca
 
 **A sign-in page that does not stop the turn.** A page with a password field and an ordinary status (for example HTTP 200) does not pause. In a Desktop conversation, where `ask_user_question` is mounted and the agent's browser has a window, the note the browser gives the model says to ask the person with that tool to sign in in the browser window and answer when done ("I signed in" or "Skip this step"), then open the page again, and never to name a terminal command (`askPersonToSignIn`, `signInNotice`). Without a window the older note, with the login command, stays. Scheduled and unattended runs are unchanged. The wait is the question card, so it has the same keys.
 
+### The default projects folder
+
+Where a new project's own folder is made is one answer (`resolveProjectsFolder` in `src/main/projects-folder.ts`), read in this order: the `NAMZU_PROJECTS_DIR` environment variable (a full path; an organisation or a script sets it for every window), the **Default projects folder** setting (Settings > Projects, `projectsFolder` in `desktop-settings.json`, a full folder path, empty keeps the default), a folder named `projects` inside the profile for a test copy (an instance on its own `--user-data-dir`, so a test or portable profile never reaches the real Documents), then `Documents/Namzu`. A relative path is ignored. The same answer feeds the check that Namzu made a folder, so renaming a project still renames a folder made in a custom place. The New project form shows the real path under **Source folders** ("No folder added. Namzu makes one in /path, or drop a folder here."), and nothing is made until **Create project**. There is no managed-config key for it: Desktop reads no managed settings file, so the variable is the administrator's knob.
+
 ### Status marks in the sidebar
+
+A project row also says what its conversations need, so the state shows with the project folded (`projectAttention` in `src/renderer/project-row-model.ts`). It reads the same projected state as the rows' own marks and shows one badge: a conversation waiting for an approval or a question wins ("Waiting", "2 waiting"), then running, then a failed turn, then a new reply. The badge carries an icon for waiting and running, the words always, and the full sentence as the row's accessible description and in the project's hover card ("A conversation is waiting for you"). With `statusMarks` off the project row has no badge either.
 
 Each conversation row carries at most one mark: a question or an approval waiting, a running turn, an error, or a new reply nobody has read (`conversationGlyph` in `src/shared/conversation-status.ts`). The mark is worked out from state the app already holds and never from a model call, so it uses none of your model usage. The config key `statusMarks` (default on, Settings > Appearance > Label conversations by status) turns the marks off: with it off the row shows no mark and no status words, and nothing else about the row changes. The window reads the key at start, when it takes focus and when the config file changes, so a change applies at once. The system notification and the taskbar count above are separate and do not follow it.
 
@@ -3286,6 +3294,10 @@ every window with no restart. It is kept in the renderer's own storage (`namzu.i
 its own token, `--font-terminal` (the shipped mono), so this setting leaves the terminal as it is.
 
 ### Appearance rows
+
+**System follows the device.** The window tells the main process the Appearance setting itself (`system`, `light` or `dark`), and main hands `system` to `nativeTheme.themeSource`; it never writes the colour the page resolved back as the source, which would pin `prefers-color-scheme` to the colour at launch. The title-bar buttons take their colours from `nativeTheme.shouldUseDarkColors` for every window, and repaint on the native theme's `updated` event, so a Windows light or dark change repaints the app without a restart.
+
+**Files by format.** A file wears its format wherever it is drawn: PDF, Word, Excel, PowerPoint and CSV each have their own glyph and a theme colour (`--file-pdf`, `--file-word`, `--file-excel`, `--file-powerpoint`), and an attachment's second line names it (`PDF · 18.2 kB`, `DOCX`, `XLSX`) so the type is not carried by colour alone. A long attachment name gives up its middle and keeps its extension.
 
 Each row below is one key in `desktop-settings.json` (`DesktopSettings`, described once in
 `shared/settings-catalogue.ts`, so Settings search and deep links find it). A file saved before a key

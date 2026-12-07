@@ -8931,7 +8931,29 @@ export class Operator {
 			this.persistDesktop(true)
 			return undefined
 		}
-		return { choice: last }
+		const { effort, ...choice } = last
+		return {
+			choice,
+			// The effort last chosen with this model. The composer drops it once it knows the model does not offer it.
+			...(effort !== undefined
+				? { options: { effort: effort as NonNullable<DraftSettings['options']>['effort'] } }
+				: {}),
+		}
+	}
+	/** Keeps the effort chosen with the model the next new conversation will start on. */
+	private rememberEffort(ownerId: string, next: DraftSettings): void {
+		const projectOwner = projectDraftOwner(ownerId)
+		const session = projectOwner ? undefined : this.conversations.get(ownerId)
+		const project = this.projects.get(projectOwner?.projectId ?? session?.view.projectId ?? '')
+		if (!project || project.view.palId || session?.view.palId) return
+		const engine = session?.view.harness ?? 'namzu'
+		const last = this.lastModels.get(engine)
+		const choice = next.choice ?? this.draftSettings(ownerId).choice
+		if (!last || !choice || choice.provider !== last.provider || choice.model !== last.model) return
+		const wanted = next.options?.effort
+		if (last.effort === wanted) return
+		const { effort: _old, ...rest } = last
+		this.lastModels.set(engine, wanted === undefined ? rest : { ...rest, effort: wanted })
 	}
 	private rememberModel(ownerId: string, choice: NonNullable<DraftSettings['choice']>): void {
 		const projectOwner = projectDraftOwner(ownerId)
@@ -8945,10 +8967,14 @@ export class Operator {
 			model: choice.model,
 			label: choice.label,
 		})
+		const before = this.lastModels.get(engine)
+		const same = before?.provider === choice.provider && before.model === choice.model
 		this.lastModels.set(engine, {
 			provider: choice.provider,
 			model: choice.model,
 			...(choice.label !== undefined ? { label: choice.label } : {}),
+			// The effort belongs to the model it was chosen with.
+			...(same && before.effort !== undefined ? { effort: before.effort } : {}),
 		})
 	}
 	/** A fixed choice can target a provider the new draft has never read before. */
@@ -8988,11 +9014,16 @@ export class Operator {
 			: this.startingModelSettings(ownerId, unavailableFixed)
 		const choice = value?.choice ?? starting?.choice
 		const autoRouting = value?.autoRouting ?? starting?.autoRouting
+		// A fresh draft starts with the effort last chosen for its model; one the person set stays.
+		const options =
+			value?.options?.effort === undefined && starting?.options?.effort !== undefined
+				? { ...value?.options, effort: starting.options.effort }
+				: value?.options
 		return value || choice
 			? {
 					...(choice ? { choice: { ...choice } } : {}),
 					...(value?.modelPending ? { modelPending: true as const } : {}),
-					...(value?.options ? { options: { ...value.options } } : {}),
+					...(options ? { options: { ...options } } : {}),
 					...(autoRouting !== undefined ? { autoRouting } : {}),
 				}
 			: {}
@@ -9088,6 +9119,7 @@ export class Operator {
 				...(options.permissionMode !== undefined ? { permissionMode: options.permissionMode } : {}),
 			}
 		}
+		if (value.options !== undefined) this.rememberEffort(ownerId, next)
 		const wanted = next.options?.permissionMode
 		const conversation = this.conversations.get(ownerId)
 		const before = owner.draftSettings?.options?.permissionMode

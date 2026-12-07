@@ -406,6 +406,9 @@ updateFlow(
 		// The toast's own action opens Settings ▸ Updates.
 		await w.page.getByRole("button", { name: "Update…" }).first().click();
 		await expect(w.page.getByRole("heading", { name: "Programs Namzu works with" })).toBeVisible({ timeout: T });
+		// It lands on the row that can run the update, with that row's button focused, not on the app's own version.
+		await expect(row(w, "codex-cli").getByRole("button", { name: "Update Codex CLI" })).toBeFocused({ timeout: T });
+		await shot(w, "updates-toast-lands-on-row");
 		// The updated program lists one more model than the old one did.
 		writeFileSync(
 			join(w.control, "models.next.json"),

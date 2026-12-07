@@ -7,7 +7,9 @@ import {
 	FileAudio,
 	FileCode,
 	FileJson,
+	FileSpreadsheet,
 	FileText,
+	FileType,
 	FileVideo,
 	FolderTree,
 	Globe,
@@ -16,15 +18,26 @@ import {
 	Table,
 } from 'lucide-react'
 import type { ComponentType, SVGProps } from 'react'
-import { type FileKind, fileKind } from './file-kind.js'
+import './file-icons.css'
+import { type FileFormat, type FileKind, fileFormat, fileKind } from './file-kind.js'
 
 type IconProps = SVGProps<SVGSVGElement>
 
 export const FileIcon = (props: IconProps) => <File aria-hidden="true" {...props} />
 /** A file's mark by its kind, so tabs of different files tell apart before their names are read. */
 export function FileTypeIcon({ path, ...props }: IconProps & { path: string }) {
-	const Mark = MARKS[fileKind(path)]
-	return <Mark aria-hidden="true" {...props} />
+	const format = fileFormat(path)
+	const Mark = format ? FORMAT_MARKS[format] : MARKS[fileKind(path)]
+	// The colour comes from `data-format` in file-icons.css, with theme tokens for both themes.
+	return <Mark aria-hidden="true" data-format={format} {...props} />
+}
+/** A glyph of its own for each office format, so a PDF and a Word file differ in shape as well as colour. */
+const FORMAT_MARKS: Record<FileFormat, ComponentType<IconProps>> = {
+	pdf: FileType,
+	word: FileText,
+	excel: FileSpreadsheet,
+	powerpoint: Presentation,
+	csv: Table,
 }
 const MARKS: Record<FileKind, ComponentType<IconProps>> = {
 	web: Globe,

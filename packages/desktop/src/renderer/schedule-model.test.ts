@@ -187,6 +187,15 @@ describe('lines', () => {
 		expect(serviceLine(undefined, active)).toBeUndefined()
 	})
 
+	it('keeps the switch on and says why nothing runs in the background yet when the service waits for the app', () => {
+		const line = serviceLine({ v: 1, status: 'running', installed: true, waiting: true }, [job()])
+		expect(line).toMatchObject({ tone: 'good', canTurnOff: true })
+		expect(line?.text).toBe(
+			'Background runs are set up. They start when Namzu is closed; until then tasks run here.',
+		)
+		expect(line?.action).toBeUndefined()
+	})
+
 	it('offers one action: turn on when it is off, repair when it is set up but not starting', () => {
 		const active = [job()]
 		expect(serviceLine({ v: 1, status: 'running', installed: true }, active)).toEqual({
@@ -231,6 +240,9 @@ describe('the manual form', () => {
 	it('turns frequency, time and day into the schedule the engine reads', () => {
 		const base = { time: '08:30', weekday: 5, custom: '' }
 		expect(cronFor({ ...base, frequency: 'hourly' })).toBe('0 * * * *')
+		expect(cronFor({ ...base, frequency: 'once', date: '2026-12-24' })).toBe('at 2026-12-24 08:30')
+		expect(cronFor({ ...base, frequency: 'once' })).toBeUndefined()
+		expect(cronFor({ ...base, frequency: 'once', date: 'tomorrow' })).toBeUndefined()
 		expect(cronFor({ ...base, frequency: 'daily' })).toBe('30 8 * * *')
 		expect(cronFor({ ...base, frequency: 'weekdays' })).toBe('30 8 * * 1-5')
 		expect(cronFor({ ...base, frequency: 'weekly' })).toBe('30 8 * * 5')

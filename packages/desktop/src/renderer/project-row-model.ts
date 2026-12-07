@@ -1,3 +1,5 @@
+import { conversationThreadGlyph } from '../shared/conversation-status.js'
+import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
 
 /** The keys a project menu item answers to while the menu is open, as the item shows them. */
@@ -36,18 +38,99 @@ export interface ProjectCardModel {
 	chats: string
 	path: string
 	pinned: boolean
+	/** What the conversations inside need from the person, in words; absent when nothing does. */
+	attention?: string
+}
+
+export type ProjectAttentionKind = 'waiting' | 'error' | 'running' | 'unread'
+
+/** What a project's conversations say together, raised to the project row. */
+export interface ProjectAttention {
+	kind: ProjectAttentionKind
+	/** How many conversations are in that state. */
+	count: number
+	/** The words on the badge: short, with the count once more than one is in that state. */
+	text: string
+	/** The sentence for the hover card and for screen readers. */
+	label: string
+}
+
+function plural(count: number, one: string, many: string): string {
+	return count === 1 ? one : `${count} ${many}`
+}
+
+/**
+ * The one state a project row shows for its conversations. A conversation waiting for the person (an
+ * approval or a question) wins over a running one, then a failed turn, then a new reply. It reads the
+ * same projected state as each conversation's own mark, so the two never disagree. With the marks
+ * turned off in Settings the project has none either.
+ */
+export function projectAttention(
+	rows: readonly ConversationView[],
+	threads: Readonly<Record<string, ThreadState>>,
+	unread: ReadonlySet<string> | undefined,
+	marksOn = true,
+): ProjectAttention | undefined {
+	if (!marksOn) return undefined
+	const counts = { waiting: 0, running: 0, error: 0, unread: 0 }
+	for (const row of rows) {
+		const kind = conversationThreadGlyph(threads[row.id], unread?.has(row.id) ?? false).kind
+		if (kind === 'permission' || kind === 'question') counts.waiting += 1
+		else if (kind === 'running') counts.running += 1
+		else if (kind === 'error') counts.error += 1
+		else if (kind === 'unread') counts.unread += 1
+	}
+	if (counts.waiting > 0)
+		return {
+			kind: 'waiting',
+			count: counts.waiting,
+			text: plural(counts.waiting, 'Waiting', 'waiting'),
+			label: plural(
+				counts.waiting,
+				'A conversation is waiting for you',
+				'conversations are waiting for you',
+			),
+		}
+	if (counts.running > 0)
+		return {
+			kind: 'running',
+			count: counts.running,
+			text: plural(counts.running, 'Running', 'running'),
+			label: plural(counts.running, 'A conversation is running', 'conversations are running'),
+		}
+	if (counts.error > 0)
+		return {
+			kind: 'error',
+			count: counts.error,
+			text: plural(counts.error, 'Needs attention', 'need attention'),
+			label: plural(counts.error, 'A conversation needs attention', 'conversations need attention'),
+		}
+	if (counts.unread > 0)
+		return {
+			kind: 'unread',
+			count: counts.unread,
+			text: plural(counts.unread, 'New reply', 'new replies'),
+			label: plural(
+				counts.unread,
+				'A conversation has a new reply',
+				'conversations have new replies',
+			),
+		}
+	return undefined
 }
 
 export function projectCardModel(input: {
 	project: Pick<ProjectView, 'name' | 'path'>
 	chatCount: number
 	pinned: boolean
+	attention?: ProjectAttention
 }): ProjectCardModel {
 	return {
 		name: input.project.name,
 		chats: chatCountLabel(input.chatCount),
 		path: middleEllipsis(input.project.path),
 		pinned: input.pinned,
+		...(input.attention ? { attention: input.attention.label } : {}),
 	}
 }
 

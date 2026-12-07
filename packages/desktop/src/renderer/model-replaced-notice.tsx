@@ -14,7 +14,7 @@ export function ModelReplacedNotice({
 	text: string
 	onSignIn: () => void
 	onSwitch: () => void
-	onDismiss: () => void
+	onDismiss?: () => void
 }) {
 	return (
 		<div className="connection-error">
@@ -30,9 +30,11 @@ export function ModelReplacedNotice({
 					<Button variant="outline" size="sm" onClick={onSwitch}>
 						Switch model
 					</Button>
-					<Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismiss}>
-						<XIcon />
-					</Button>
+					{onDismiss && (
+						<Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismiss}>
+							<XIcon />
+						</Button>
+					)}
 				</div>
 			</output>
 		</div>

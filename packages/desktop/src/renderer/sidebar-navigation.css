@@ -222,6 +222,40 @@
 	color: var(--sidebar-muted-foreground);
 }
 
+/*
+ * What the project's conversations need, said on the project row so it shows with the project folded.
+ * Waiting for the person wears the warning colour; the words stay so it never rests on colour alone.
+ */
+.sidebar-project-attention {
+	display: inline-flex;
+	max-width: 50%;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	margin-inline-start: 6px;
+	padding: 0 6px;
+	border-radius: var(--radius-chip);
+	background: color-mix(in srgb, var(--sidebar-muted-foreground) 14%, transparent);
+	color: var(--sidebar-muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	white-space: nowrap;
+}
+.sidebar-project-attention[data-kind="waiting"] {
+	background: color-mix(in srgb, var(--warning-foreground) 16%, transparent);
+	color: var(--warning-foreground);
+}
+.sidebar-project-attention svg {
+	width: 12px;
+	height: 12px;
+	flex: none;
+}
+.sidebar-project-attention-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 .sidebar-project-group > .sidebar-project-panel {
 	opacity: 1;
 	transition-property: height, opacity;

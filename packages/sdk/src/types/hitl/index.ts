@@ -1,6 +1,7 @@
 import type { CostInfo, TokenUsage } from '../common/index.js'
 import type { CheckpointId, PlanId, SessionId, TurnId } from '../ids/index.js'
 import type { Message } from '../message/index.js'
+import type { ActorRef } from '../session/actor.js'
 import type { ShellDialect } from '../tool/index.js'
 
 export type { CheckpointId }
@@ -17,6 +18,14 @@ export type HITLResumeDecision =
 	| { action: 'reject_plan'; feedback: string }
 	| {
 			action: 'approve_tools'
+			/**
+			 * The person who answered, when one did. The journal records the decision
+			 * as theirs (`decision_resolved.resolvedBy`) instead of as the approval
+			 * policy's; the field itself is taken off before the decision is written.
+			 * Only a `user` actor is read: a decision no person took stays the
+			 * policy's, whatever a handler puts here.
+			 */
+			answeredBy?: ActorRef
 			/**
 			 * Grant keys to remember, so calls covered by them are not asked
 			 * about again for the rest of the turn.
@@ -68,6 +77,14 @@ export type HITLResumeDecision =
 	  }
 	| {
 			action: 'modify_tools'
+			/**
+			 * The person who answered, when one did. The journal records the decision
+			 * as theirs (`decision_resolved.resolvedBy`) instead of as the approval
+			 * policy's; the field itself is taken off before the decision is written.
+			 * Only a `user` actor is read: a decision no person took stays the
+			 * policy's, whatever a handler puts here.
+			 */
+			answeredBy?: ActorRef
 			modifications: ToolModification[]
 			/** See the `approve_tools` field of the same name. */
 			confirmedEscalations?: readonly string[]
@@ -82,6 +99,14 @@ export type HITLResumeDecision =
 	  }
 	| {
 			action: 'reject_tools'
+			/**
+			 * The person who answered, when one did. The journal records the decision
+			 * as theirs (`decision_resolved.resolvedBy`) instead of as the approval
+			 * policy's; the field itself is taken off before the decision is written.
+			 * Only a `user` actor is read: a decision no person took stays the
+			 * policy's, whatever a handler puts here.
+			 */
+			answeredBy?: ActorRef
 			feedback: string
 			/**
 			 * Present only when a person answered No. `feedback` is what the
