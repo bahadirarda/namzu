@@ -48,6 +48,8 @@ export interface TurnState {
 	turnId?: string
 	/** The workflow run this turn was started to report: the turn opens with that run's end line. */
 	wakeRunId?: string
+	/** The app started this turn itself, for background work that ended: it has no message of the person's. */
+	wake?: true
 	stopReason?: string
 	error?: string
 	reason?: string
@@ -86,6 +88,8 @@ export type ProjectedToolCall = Extract<AcpSessionUpdate, { kind: 'tool_call' }>
 	readonly historicalStatus?: 'skipped'
 	/** A saved action whose view was never journaled: named from its tool, nothing to open. */
 	readonly detailUnavailable?: true
+	/** The person had asked to stop when this call ended badly: it was stopped while running and may have finished. */
+	readonly stoppedWhileRunning?: true
 	readonly startedTime?: TranscriptTime
 	readonly endedTime?: TranscriptTime
 }
@@ -759,6 +763,7 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 				[turn]: {
 					...(at === undefined ? {} : { startedAt: at }),
 					...(event.wakeRun ? { wakeRunId: event.wakeRun } : {}),
+					...(event.wake ? { wake: true as const } : {}),
 				},
 			},
 			error: undefined,
@@ -1134,8 +1139,17 @@ function applyEventCore(previous: ThreadState, event: DesktopEvent): ThreadState
 		const time = observedTime(event.at)
 		const startedTime = prior?.startedTime ?? (liveTool.status === 'pending' ? time : undefined)
 		const endedTime = prior?.endedTime ?? (liveTool.status !== 'pending' ? time : undefined)
+		const stoppedWhileRunning =
+			prior?.stoppedWhileRunning ??
+			(event.stopAsked === true &&
+			prior?.status === 'pending' &&
+			liveTool.status === 'failed' &&
+			!liveTool.progress
+				? true
+				: undefined)
 		const tool: ProjectedToolCall = {
 			...withEditDiff(liveTool, callView),
+			...(stoppedWhileRunning ? { stoppedWhileRunning } : {}),
 			...(prior?.childSessionId && !liveTool.childSessionId
 				? { childSessionId: prior.childSessionId }
 				: {}),

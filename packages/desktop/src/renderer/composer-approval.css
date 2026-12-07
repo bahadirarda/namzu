@@ -118,6 +118,33 @@
 	margin: 0;
 	color: var(--muted-foreground);
 }
+/* What the command is for, in the model's words: the first thing read under the question. */
+.approval-headline {
+	margin: 0;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	font-weight: var(--weight-control);
+	line-height: var(--leading-interface);
+	overflow-wrap: anywhere;
+}
+/* The script a command runs: the honest note and the way to read it, wrapping together. */
+.approval-script {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 12px;
+}
+.approval-script-open {
+	flex: none;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--foreground);
+	font: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
 .approval-entries {
 	display: grid;
 	gap: 4px;

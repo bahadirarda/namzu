@@ -69,13 +69,15 @@ describe('the step clock', () => {
 		expect(html).toContain('class="turn-activity-elapsed">· 32s<')
 	})
 
-	it('is left out while the first step is the whole turn, so the same seconds are not said twice', () => {
+	it('says no time on a line that has just begun: the clock shows after ten seconds', () => {
 		const thread = command(started(), 'a', 'pending', START)
 		vi.setSystemTime(START + 6_000)
 		const html = render(thread)
 		expect(plain(html)).toContain('Running run a')
 		expect(html).not.toContain('data-live-step-clock')
-		expect(plain(html).match(/6s/g)?.length).toBe(1)
+		expect(plain(html)).not.toMatch(/\d+s\b/)
+		vi.setSystemTime(START + 12_000)
+		expect(render(thread)).toContain('class="turn-activity-elapsed">· 12s<')
 	})
 
 	it('counts thinking from where the reasoning began', () => {
@@ -143,6 +145,65 @@ describe('engine activity', () => {
 		)
 		expect(liveStep(thread, thread.timeline)?.label).toBe('List windows')
 		expect(plain(render(thread))).not.toContain('Still waiting for the model reply')
+	})
+
+	it('names a running subagent by its title alone', () => {
+		const thread = update(
+			started(),
+			{
+				kind: 'tool_call',
+				toolCallId: 'agent',
+				title: 'Agent',
+				status: 'pending',
+				view: { kind: 'generic', label: 'Agent' },
+				facts: { kind: 'delegate', description: 'Test agent: search for README files' },
+			},
+			START + 2_000,
+		)
+		expect(liveStep(thread, thread.timeline)?.label).toBe('Test agent: search for README files')
+	})
+
+	it('keeps naming a subagent that is still working after the call that started it is done', () => {
+		const thread = update(
+			started(),
+			{
+				kind: 'tool_call',
+				toolCallId: 'agent',
+				title: 'Agent',
+				status: 'completed',
+				view: { kind: 'generic', label: 'Agent' },
+				facts: {
+					kind: 'delegate',
+					description: 'Test agent: list working directory',
+					childStatus: 'running',
+				},
+			},
+			START + 2_000,
+		)
+		expect(liveStep(thread, thread.timeline)).toEqual({
+			label: 'Test agent: list working directory',
+			state: 'running',
+		})
+	})
+
+	it('titles a running command with what the model said it is for, never its raw line', () => {
+		const thread = update(
+			started(),
+			{
+				kind: 'tool_call',
+				toolCallId: 'job',
+				title: 'bash',
+				status: 'pending',
+				view: { kind: 'terminal', command: 'while [ ! -f go ]; do sleep 1; done', output: '' },
+				facts: {
+					kind: 'command',
+					command: 'while [ ! -f go ]; do sleep 1; done',
+					description: 'Background command A',
+				},
+			},
+			START + 2_000,
+		)
+		expect(liveStep(thread, thread.timeline)?.label).toBe('Background command A')
 	})
 
 	it('says in plain words that the run is held for the person, even with an action open, and keeps it past a minute', () => {
@@ -223,12 +284,12 @@ describe('a wait for the person', () => {
 				} as AcpSessionUpdate,
 				START + 1_000,
 			),
-			{ kind: 'permission', request: request('r1'), at: START + 3_000 },
+			{ kind: 'permission', request: request('r1'), at: START + 13_000 },
 		)
 		vi.setSystemTime(START + 600_000)
 		const html = render(thread)
-		expect(html).toContain('aria-label="Waiting for you for 3s"')
-		expect(html).toContain('class="turn-activity-elapsed">· 3s<')
+		expect(html).toContain('aria-label="Waiting for you for 13s"')
+		expect(html).toContain('class="turn-activity-elapsed">· 13s<')
 	})
 
 	it('is said by the status line when no work header exists yet, also with the total held', () => {

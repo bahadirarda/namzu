@@ -30,6 +30,7 @@ export type ActionKind =
 	| 'skill'
 	| 'workflow'
 	| 'image'
+	| 'memory'
 	| 'other'
 
 export interface ActionFile {
@@ -99,6 +100,8 @@ export interface ToolTranscriptPresentation {
 	reason?: string
 	/** The rule's own wording behind `reason`, for a person who wants it; never the headline. */
 	reasonDetail?: string
+	/** The whole command a refused row was about, drawn in an expandable block with a copy button, never as a tooltip. */
+	blockedCommand?: string
 }
 
 const statusLabels: Record<ToolTranscriptState, string> = {
@@ -133,6 +136,9 @@ function caption(view?: ToolCallView): string | undefined {
 
 function toolState(thread: ThreadState, id: string, tool: ProjectedToolCall): ToolTranscriptState {
 	if (tool.historicalStatus === 'skipped') return 'skipped'
+	// A call that ended badly after the person pressed Stop is not a failure to count: it was
+	// stopped while it ran, and what it was doing may have finished.
+	if (tool.stoppedWhileRunning && tool.status === 'failed') return 'interrupted'
 	if (
 		tool.childStatus === 'canceled' ||
 		(tool.facts?.kind === 'delegate' && tool.facts.childStatus === 'canceled')
@@ -288,6 +294,42 @@ function searchLead(
 				declined: 'Declined listing files in',
 			}
 	return (kind === 'grep' ? grep : glob)[state]
+}
+
+/** The memory tools a conversation can call: what the person sees is a note kept, changed or removed. */
+const MEMORY_WRITES = new Set(['save_memory', 'update_memory', 'delete_memory'])
+
+/** "Saved a note: Budget limit", from the tool's own words; without a title, just "Saved a note". */
+export function memoryRowLabel(
+	title: string,
+	state: ToolTranscriptState,
+	noteTitle: string | undefined,
+): string {
+	const verbs: Record<string, [string, string, string]> = {
+		save_memory: ['Saved a note', 'Saving a note', 'Couldn’t save a note'],
+		update_memory: ['Updated a note', 'Updating a note', 'Couldn’t update a note'],
+		delete_memory: ['Removed a note', 'Removing a note', 'Couldn’t remove a note'],
+	}
+	const [done, doing, failed] = verbs[title] ?? verbs.save_memory!
+	const lead =
+		state === 'completed'
+			? done
+			: state === 'failed'
+				? failed
+				: state === 'running' || state === 'waiting'
+					? doing
+					: `Stopped: ${doing.toLowerCase()}`
+	return noteTitle ? `${lead}: ${clip(noteTitle, 80)}` : lead
+}
+
+/** The title a memory call carries, in the receipt's quotes (`Memory saved: id — "Title"`) or the call's own title. */
+function memoryNoteTitle(tool: ProjectedToolCall): string | undefined {
+	for (const view of [tool.view, tool.callView]) {
+		if (view?.kind !== 'generic') continue
+		const quoted = /"([^"\n]{1,120})"/.exec(view.label)
+		if (quoted?.[1]) return quoted[1]
+	}
+	return undefined
 }
 
 function observedActionLabel(
@@ -503,6 +545,7 @@ export interface FactsRow {
 	/** Why a refused action did not run; see `ToolTranscriptPresentation.reason`. */
 	reason?: string
 	reasonDetail?: string
+	blockedCommand?: string
 }
 
 /** The headline of a command from the command itself and how its call stands. */
@@ -512,10 +555,16 @@ function commandRow(
 	facts: CommandFacts | undefined,
 	/** What the model said the command is for; a finished step is titled with it, as a person would name it. */
 	description?: string,
+	/** The person pressed Stop while it ran: the headline names it, a note says it may have finished. */
+	stopped = false,
 ): FactsRow {
 	const shown = command ? shortCommand(command) : ''
 	const finished = state === 'completed' || state === 'failed'
-	const named = finished ? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120) : ''
+	// A step is titled with what the model said it is for, while it runs as well as after: the live
+	// line and the group's rows name it, never its raw command. A request waiting for an answer keeps
+	// the command, because that is what the person is deciding on.
+	const named =
+		finished || state === 'running' || stopped ? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120) : ''
 	const main = named || (shown ? `${commandVerb(state)} ${shown}` : commandLabel(state))
 	// A command that ran and failed says so beside its name; a refused or stopped one is its own state.
 	// With typed facts the cell under the row says how it ended, once; the headline does not repeat it.
@@ -534,8 +583,12 @@ function commandRow(
 		...(command?.trim() ? { tooltip: clip(command.trim(), 1000) } : {}),
 		...(body ? { body } : {}),
 		...(shell ? { shell } : {}),
+		...(stopped ? { reason: STOPPED_WHILE_RUNNING } : {}),
 	}
 }
+
+/** Said under a command the person stopped while it ran; it is not counted as a failure. */
+export const STOPPED_WHILE_RUNNING = 'Stopped while running. It may have finished.'
 
 function searchRow(
 	state: ToolTranscriptState,
@@ -606,7 +659,7 @@ function failureRow(
 			label: main,
 			main,
 			kind: command ? 'command' : 'other',
-			...(typed ? { tooltip: clip(typed.trim(), 1000) } : {}),
+			...(typed ? { blockedCommand: typed.trim() } : {}),
 			reason,
 			...(detail ? { reasonDetail: detail } : {}),
 		}
@@ -662,6 +715,7 @@ function factsRow(
 				facts,
 				nonBlank(facts.description) ||
 					(call?.kind === 'command' ? nonBlank(call.description) : undefined),
+				tool.stoppedWhileRunning === true && tool.status === 'failed',
 			)
 		}
 		case 'read': {
@@ -990,6 +1044,7 @@ export function toolTranscriptPresentation(
 	let stats: { added: number; removed: number } | undefined
 	let reason: string | undefined
 	let reasonDetail: string | undefined
+	let blockedCommand: string | undefined
 	const observed = observedActionLabel(tool, state)
 	const explored = exploration(tool)
 	const palName = palMessageName(tool)
@@ -1004,7 +1059,12 @@ export function toolTranscriptPresentation(
 		!palName && !skill && !asked && !observed && view.kind !== 'diff' && facts
 			? factsRow(tool, state, facts, call)
 			: undefined
-	if (workflow) {
+	if (MEMORY_WRITES.has(tool.title)) {
+		// A note kept for later is its own row, never "Ran a command": it says what was kept, and opens the notes.
+		kind = 'memory'
+		label = memoryRowLabel(tool.title, state, memoryNoteTitle(tool))
+		detailView = undefined
+	} else if (workflow) {
 		// The row says what happened to the workflow in two parts; its card, not a receipt, is the detail.
 		kind = 'workflow'
 		subagent = workflowRowParts(state, workflow.name ?? workflow.described)
@@ -1094,6 +1154,7 @@ export function toolTranscriptPresentation(
 		operation = typed.operation
 		reason = typed.reason
 		reasonDetail = typed.reasonDetail
+		blockedCommand = typed.blockedCommand
 		detailView = undefined
 	} else if (tool.title === IMAGE_TOOL) {
 		// A picture the agent made: its card carries the picture, so a finished row has nothing to
@@ -1128,9 +1189,16 @@ export function toolTranscriptPresentation(
 			(tool.callView?.kind === 'terminal' ? nonBlank(tool.callView.command) : undefined)
 		// Without a command the caption the call came with is the best name there is.
 		if (command) {
-			const row = commandRow(state, command, undefined)
+			const row = commandRow(
+				state,
+				command,
+				undefined,
+				undefined,
+				tool.stoppedWhileRunning === true && tool.status === 'failed',
+			)
 			label = row.label
 			tooltip = row.tooltip
+			reason = row.reason
 		}
 	} else {
 		// A hidden success suppresses its redundant receipt, never the action row.
@@ -1170,6 +1238,7 @@ export function toolTranscriptPresentation(
 		...(shell ? { shell } : {}),
 		...(reason ? { reason } : {}),
 		...(reasonDetail ? { reasonDetail } : {}),
+		...(blockedCommand ? { blockedCommand } : {}),
 		...(operation ? { operation } : {}),
 		...(tooltip ? { tooltip } : {}),
 		...(subagent ? { subagent } : {}),

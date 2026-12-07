@@ -88,10 +88,14 @@ it('bounds live previews across owners and strips every copy of a retried image 
 	)
 	await owner.cancel(first.id)
 	await cancelled
-	expect(owner.attachments(first.id)).toEqual(originalFiles)
+	// The engine took the message, so Stop does not hand its file back; the person attaches it again.
+	expect(owner.attachments(first.id)).toEqual([])
+	const retryFiles = owner.addAttachments(first.id, [{ name: 'original.png', bytes: original }])
+	const retryId = retryFiles[0]?.id
+	if (!retryId) throw new Error('Missing retry attachment')
 
 	const retryReview = permission()
-	owner.send(first.id, 'Retry same image', { attachmentIds: [originalId] })
+	owner.send(first.id, 'Retry same image', { attachmentIds: [retryId] })
 	const retryRequest = await retryReview
 	expect(retryRequest.calls[0]?.input).toMatchObject({
 		attachments: [{ type: 'image', mediaType: 'image/png', data: originalData }],
@@ -129,7 +133,9 @@ it('bounds live previews across owners and strips every copy of a retried image 
 	if (!firstThread || !secondThread) throw new Error('Missing owned projection')
 	expect(previewBytes(firstThread, secondThread)).toBeLessThanOrEqual(MAX_MESSAGE_PREVIEW_BYTES)
 	const repeated = firstThread.messages.flatMap((message) =>
-		(message.attachments ?? []).filter((attachment) => attachment.id === originalId),
+		(message.attachments ?? []).filter(
+			(attachment) => attachment.id === originalId || attachment.id === retryId,
+		),
 	)
 	expect(repeated).toHaveLength(2)
 	expect(repeated.every((attachment) => attachment.kind === 'image' && !attachment.preview)).toBe(

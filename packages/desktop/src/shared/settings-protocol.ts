@@ -50,6 +50,11 @@ export interface DesktopSettings {
 	restoreTerminals: boolean
 	/** The person agreed to voice input once: the microphone may be opened by Namzu's own windows. */
 	voiceInputAccepted: boolean
+	/**
+	 * Scheduled tasks run in the background, even when Namzu is closed. On by default: the first task
+	 * created turns it on by itself. Turning it off on the Schedule page keeps it off.
+	 */
+	scheduleBackground: boolean
 	/** Offer "Record your screen" under Customize, Skills, Add. Off removes the menu item. */
 	screenRecording: boolean
 	/** The last recording had voice narration on; the chooser starts with it. */

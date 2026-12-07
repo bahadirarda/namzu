@@ -214,6 +214,7 @@ export function Composer({
 	palNames,
 	palRunning,
 	onApproval,
+	onOpenScript,
 	onAnswerQuestion,
 	handoff,
 	onShowHandoffTab,
@@ -348,6 +349,8 @@ export function Composer({
 	palNames?: ReadonlyMap<string, string>
 	palRunning?: ReadonlySet<string>
 	onApproval: (permission: PermissionView, response: PermissionResponse) => unknown
+	/** Opens the script a command's approval card names; absent where the shell cannot show a file. */
+	onOpenScript?: (script: { name: string; path: string }) => void
 	/** Answers a question the agent put to the person; absent in a shell that cannot carry one. */
 	onAnswerQuestion?:
 		| ((permission: PermissionView, response: QuestionResponse) => unknown)
@@ -1130,6 +1133,7 @@ export function Composer({
 										!approvalDisabled &&
 										(permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
 									}
+									onOpenScript={onOpenScript}
 									onRespond={(permission, response) =>
 										approvalDisabled ? false : onApproval(permission, response)
 									}

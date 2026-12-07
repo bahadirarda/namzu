@@ -136,6 +136,15 @@ describe('the command a job-exit notice quotes', () => {
 	const job = (command: string) =>
 		({ id: 'b00000001', command, status: 'exited', exitCode: 0 }) as const
 
+	it('leads with the description the person sees as a title line', () => {
+		const text = formatJobExitNotice({
+			...job('sleep 5'),
+			description: 'Background command A: 5-second timed task',
+		})
+		expect(text.startsWith('title: Background command A: 5-second timed task\n')).toBe(true)
+		expect(formatJobExitNotice(job('sleep 5'))).not.toContain('title:')
+	})
+
 	it('is quoted whole when it fits', () => {
 		expect(formatJobExitNotice(job('pnpm -r build'))).toContain('(pnpm -r build)')
 	})

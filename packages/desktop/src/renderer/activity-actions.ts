@@ -45,6 +45,9 @@ export interface BackgroundJobs {
 	known: boolean
 	jobs: readonly JobView[]
 }
+/** Opens the Memory page of this conversation's project; absent where there is no such page. */
+export const OpenMemoryContext = createContext<(() => void) | null>(null)
+
 export const BackgroundJobsContext = createContext<BackgroundJobs | null>(null)
 
 export const ActivityActionsContext = createContext<ActivityActions | null>(null)

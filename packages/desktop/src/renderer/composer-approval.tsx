@@ -261,6 +261,7 @@ export function ComposerApproval({
 	projectName,
 	conversationAllowance,
 	ruleSaving,
+	onOpenScript,
 	onRespond,
 }: {
 	permission: PermissionView
@@ -279,6 +280,8 @@ export function ComposerApproval({
 	 */
 	conversationAllowance?: boolean | undefined
 	ruleSaving?: boolean | undefined
+	/** Opens the script a command runs, by the name the command gives it; absent where it cannot be shown. */
+	onOpenScript?: ((script: { name: string; path: string }) => void) | undefined
 	onRespond: (permission: PermissionView, response: PermissionResponse) => unknown
 }) {
 	const model = useMemo(() => buildApprovalCard(permission, palNames), [permission, palNames])
@@ -417,10 +420,13 @@ export function ComposerApproval({
 	const footTitle = approvalConsequenceTitle(model, folder)
 	const hasDiff = Boolean(model.diff) && !model.unchanged
 	const screenMoment = model.screenMoment
+	const detailGroups = useMemo(() => approvalDetails(permission.calls, palNames), [permission, palNames])
 	const showDetails =
 		!appAccess &&
 		!model.settingChange &&
-		((!screenMoment && !(model.diff && !model.diff.fragment)) || permission.calls.length > 1)
+		((!screenMoment && !(model.diff && !model.diff.fragment)) || permission.calls.length > 1) &&
+		// A command's line, label and time limit are on the card: nothing left to list is no list.
+		detailGroups.some((group) => group.entries.length > 0)
 	const diff = model.diff
 	const verdict = useMemo(
 		() =>
@@ -625,6 +631,7 @@ export function ComposerApproval({
 					{count > 1 && <span className="approval-count">1 of {count}</span>}
 					<span className="approval-head-more">{moreMenu}</span>
 				</header>
+				{model.headline && <p className="approval-headline">{model.headline}</p>}
 				{pathText !== undefined && (
 					<div
 						className="approval-path"
@@ -637,6 +644,23 @@ export function ComposerApproval({
 							onCut={setRowCut}
 						/>
 					</div>
+				)}
+				{model.script && (
+					<p className="approval-note approval-script">
+						<span>
+							This runs a script, {model.script.name}. What it will create or change can’t be shown
+							here.
+						</span>
+						{onOpenScript && model.script && (
+							<button
+								type="button"
+								className="approval-script-open"
+								onClick={() => model.script && onOpenScript(model.script)}
+							>
+								Open script
+							</button>
+						)}
+					</p>
 				)}
 				{flags.map((flag) => (
 					<p key={flag} className="approval-flag">
@@ -750,7 +774,7 @@ export function ComposerApproval({
 				{showDetails && (
 					<details className="approval-details">
 						<summary>Details</summary>
-						{approvalDetails(permission.calls, palNames).map((group, index) => (
+						{detailGroups.map((group, index) => (
 							// biome-ignore lint/suspicious/noArrayIndexKey: the groups follow the request's calls and never reorder
 							<div key={index} className="approval-detail-group">
 								{group.title && <p className="approval-detail-title">{group.title}</p>}

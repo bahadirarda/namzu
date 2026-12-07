@@ -148,6 +148,7 @@ export async function withPreviews(
 				...(options.askEveryCall === true || mustAskPerson(call)
 					? { alwaysAsk: true as const }
 					: {}),
+				...(call.authorization?.personOnly !== undefined ? { personOnly: true as const } : {}),
 			}
 		}),
 	)

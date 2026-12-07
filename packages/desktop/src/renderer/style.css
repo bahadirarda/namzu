@@ -958,7 +958,7 @@ pre {
 	line-height: var(--leading-caption);
 }
 .message.commentary {
-	margin-bottom: 16px;
+	margin-bottom: var(--turn-paragraph-gap);
 }
 .message.commentary .message-text {
 	color: var(--muted-foreground);
@@ -1008,7 +1008,7 @@ pre {
 }
 /* A subagent row: the verb muted, the task's name in the text colour, a chevron on hover when it opens the panel. */
 .tool-kind-delegate {
-	margin-block: 1rem;
+	margin-block: 0;
 }
 .tool-kind-delegate .tool-delegate-title {
 	color: var(--foreground);

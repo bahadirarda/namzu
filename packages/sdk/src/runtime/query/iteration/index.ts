@@ -2489,7 +2489,12 @@ export class IterationOrchestrator {
 							'namzu.runtime.tasks': unheard.map((h) => h.taskId),
 						})
 						recorder.pushMessage(
-							createRuntimeContextMessage(formatCompletionNotification(unheard), 'task-completion'),
+							createRuntimeContextMessage(
+								formatCompletionNotification(unheard, {
+									titleOf: this.ctx.completionInbox?.titleOf,
+								}),
+								'task-completion',
+							),
 						)
 					}
 

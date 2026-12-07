@@ -673,6 +673,30 @@ describe('the notification says which task and what it produced', () => {
 		)
 	})
 
+	it('carries the visible title and tells the model to name jobs by it', () => {
+		const inbox = new CompletionInbox()
+		inbox.launched('tsk_a' as TaskId, 'Test agent: list working directory')
+		inbox.launched('tsk_b' as TaskId, 'Test agent: search for README files')
+		const text = formatCompletionNotification(
+			[handleFor('tsk_a', 'one'), handleFor('tsk_b', 'two')],
+			{ titleOf: inbox.titleOf },
+		)
+		expect(text).toContain(
+			'task_id: tsk_a\ntitle: Test agent: list working directory\nagent: reviewer',
+		)
+		expect(text).toContain('title: Test agent: search for README files')
+		expect(text).toContain('never by order or id')
+		expect(text).toContain('and say which finished')
+		const single = formatCompletionNotification([handleFor('tsk_a', 'one')], {
+			titleOf: inbox.titleOf,
+		})
+		expect(single).toContain('Name it by its title as the person sees it')
+	})
+
+	it('omits the title line when no title was recorded', () => {
+		expect(formatCompletionNotification([handleFor('tsk_1', 'one')])).not.toContain('title:')
+	})
+
 	it('has the delegated-work entry ask for a check that each result was reported', () => {
 		const f = fakeGateway()
 		const inbox = new CompletionInbox()
@@ -694,9 +718,9 @@ describe('the notification says which task and what it produced', () => {
 		expect(text).toContain('wait_for_task with task_id "tsk_42"')
 		// 4 kB of output plus a fixed framing cost — the preamble, the metadata
 		// header, the untrusted envelope's opening tag and provenance, and the
-		// truncation notice. Fixed, so this bound still catches a runaway
+		// truncation notice (and the naming sentence). Fixed, so this bound still catches a runaway
 		// payload; it does not scale with the worker's output.
-		expect(text.length).toBeLessThan(5_000)
+		expect(text.length).toBeLessThan(5_200)
 	})
 
 	it('puts the truncation notice outside the envelope, where it is an instruction', () => {

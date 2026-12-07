@@ -701,7 +701,7 @@ it('bounds retained queued image bytes and releases their budget on queue remova
 	)
 })
 
-it('sends admitted image bytes unchanged and restores them to the draft after cancellation', async () => {
+it('sends admitted image bytes unchanged and does not hand them back to the draft after Stop, since the engine took the message', async () => {
 	const { owner, permission, wait } = harness()
 	const project = await owner.openProject(process.cwd())
 	const session = await owner.newConversation(project.id)
@@ -725,7 +725,7 @@ it('sends admitted image bytes unchanged and restores them to the draft after ca
 	)
 	await owner.cancel(session.id)
 	await stopped
-	expect(owner.attachments(session.id)).toEqual(files)
+	expect(owner.attachments(session.id)).toEqual([])
 })
 
 it('keeps image drafts when an older CLI cannot receive attachments', async () => {

@@ -179,7 +179,7 @@ const inputSchema = z.object({
 		.max(200)
 		.optional()
 		.describe(
-			'A short label in plain words (about 5 to 10) for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line.',
+			'A short label in plain words (about 5 to 10) for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file, such as "Create budget.xlsx from the CSV", because that is all the person has to go on when asked to approve it.',
 		),
 	run_in_background: z
 		.boolean()
