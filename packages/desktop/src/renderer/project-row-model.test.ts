@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView } from '../shared/protocol.js'
 import {
 	archivableChats,
@@ -6,6 +7,7 @@ import {
 	middleEllipsis,
 	openFolderLabel,
 	pinnedFirst,
+	projectAttention,
 	projectCardModel,
 	projectMenuEntries,
 	projectMenuKeyFor,
@@ -122,5 +124,58 @@ describe('projectMenuEntries', () => {
 	it('offers only what the row can do, and Remove alone has no rule above it', () => {
 		expect(projectMenuEntries({}).map((entry) => entry.id)).toEqual(['remove'])
 		expect(projectMenuEntries({}).at(0)?.separated).toBe(false)
+	})
+})
+
+describe('what a project says about its conversations', () => {
+	const view = (id: string) => ({ id, projectId: 'p' }) as ConversationView
+	const waiting = (name = 'run_command') =>
+		({
+			running: true,
+			permissions: [{ calls: [{ name }] }],
+			queued: [],
+		}) as unknown as ThreadState
+	const running = { running: true, permissions: [], queued: [] } as unknown as ThreadState
+
+	it('says nothing when no conversation needs anything', () => {
+		expect(projectAttention([view('a')], {}, undefined)).toBeUndefined()
+		expect(projectAttention([], {}, undefined)).toBeUndefined()
+	})
+	it('puts a waiting approval over running work and a new reply', () => {
+		const result = projectAttention(
+			[view('a'), view('b'), view('c')],
+			{ a: running, b: waiting() },
+			new Set(['c']),
+		)
+		expect(result).toMatchObject({ kind: 'waiting', count: 1, text: 'Waiting' })
+		expect(result?.label).toBe('A conversation is waiting for you')
+	})
+	it('counts approvals and questions together and puts the count on the badge', () => {
+		const result = projectAttention(
+			[view('a'), view('b')],
+			{ a: waiting(), b: waiting('ask_user_question') },
+			undefined,
+		)
+		expect(result).toMatchObject({ kind: 'waiting', count: 2, text: '2 waiting' })
+		expect(result?.label).toBe('2 conversations are waiting for you')
+	})
+	it('falls back to running, then a new reply', () => {
+		expect(projectAttention([view('a')], { a: running }, undefined)?.text).toBe('Running')
+		expect(projectAttention([view('a'), view('b')], {}, new Set(['a', 'b']))?.text).toBe(
+			'2 new replies',
+		)
+	})
+	it('shows nothing once the marks are turned off, like the rows', () => {
+		expect(projectAttention([view('a')], { a: waiting() }, undefined, false)).toBeUndefined()
+	})
+	it('reaches the hover card in words', () => {
+		const attention = projectAttention([view('a')], { a: waiting() }, undefined)
+		const card = projectCardModel({
+			project: { name: 'Docs', path: '/home/x/docs' },
+			chatCount: 1,
+			pinned: false,
+			attention,
+		})
+		expect(card.attention).toBe('A conversation is waiting for you')
 	})
 })
