@@ -58,6 +58,8 @@ async function resize(world, width) {
 		BrowserWindow.getAllWindows().forEach((win) => win.setSize(width, 820))
 	}, width)
 	await expect.poll(() => world.page.evaluate(() => window.outerWidth)).toBe(width)
+	// The pane lays itself out again on the next frames; a menu opened before they ran would be closed by it.
+	await world.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
 }
 
 test('Changes isolates conversation edits and restores the review after switching and restarting', { timeout: 280_000 }, async () => {

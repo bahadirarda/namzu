@@ -291,7 +291,7 @@ flow(
 			// The Plugins page lists the connectors; a connector's row opens the tool servers in Settings, Plugins
 			// (docs/cli/desktop-customize.md, "Settings, Plugins").
 			await w.page.locator("aside.sidebar").getByRole("button", { name: "Plugins", exact: true }).click();
-			await w.page.getByRole("button", { name: /^tickets\b/ }).first().click();
+			await w.page.getByRole("button", { name: "Open tickets", exact: true }).click();
 		};
 		await open();
 		const list = w.page.getByRole("list", { name: "Tool server list" });
@@ -305,6 +305,8 @@ flow(
 		assert.equal(await w.page.getByRole("button", { name: "Approve this server" }).count(), 0);
 		await shot(w, "servers-approved");
 		await w.page.getByRole("button", { name: "Close settings" }).click();
+		// Closing Settings returns to the Plugins page it was opened from; the conversation is one click away.
+		await w.page.locator("aside.sidebar").getByRole("button", { name: "New conversation", exact: true }).first().click();
 		await send(w, "say hi");
 		await expect(w.page.getByText("Hi there.")).toBeVisible({ timeout: T });
 		await open();

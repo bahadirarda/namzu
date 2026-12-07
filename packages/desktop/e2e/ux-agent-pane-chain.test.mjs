@@ -756,7 +756,7 @@ async function releaseFailedOpen(world) {
 }
 
 chain(
-	"one failed pane open can be retried on the next browser call",
+	"after a failed pane open the next browser call keeps using the browser Namzu opened itself",
 	(fixture) => ({
 		env: { NAMZU_E2E_AGENT_PANE: "1", NAMZU_NETWORK: "off" },
 		// An unavailable window engine makes the first browser call report the pane error.
@@ -785,8 +785,10 @@ chain(
 			.toMatch(/no-window/);
 		w.model.release("retry");
 		await expect(w.page.getByText("The pane recovered.", { exact: true })).toBeVisible({ timeout: T });
-		assert.equal(await w.app.evaluate(() => globalThis.__paneOpenCalls), 2);
-		assert.equal((await paneTabs(w, await conversationId(w))).filter((tab) => tab.owner === "agent").length, 1);
+		// The first call fell back to Namzu's own browser, and the engine keeps using it until it is released
+		// (docs/cli/desktop.md, "Fallback"): the next call does not ask the pane again, and no agent tab appears in it.
+		assert.equal(await w.app.evaluate(() => globalThis.__paneOpenCalls), 1);
+		assert.equal((await paneTabs(w, await conversationId(w))).filter((tab) => tab.owner === "agent").length, 0);
 	},
 );
 
