@@ -18,6 +18,7 @@
  * file tools' one declared argument to the paths a shell line names.
  */
 
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
 
@@ -32,6 +33,7 @@ import {
 } from '../../authorization/top-level-entries.js'
 import { resolveNamzuHome } from '../../session/home.js'
 import { canonicalize, expandHomePath, pathOutsideRoots } from '../../tools/paths.js'
+import { isEntityId } from '../../utils/id.js'
 
 /** What the escalation records carry. */
 export interface PathEscalations {
@@ -99,8 +101,14 @@ function isManagedWorktreeRoot(base: string): boolean {
  * in the workflow interpreter, not in the shell, and is no setting. The rest of
  * the home stays protected: the slug and session folders and everything below
  * `workflows` must hold no protected name, so `workflows/scripts/SKILL.md`, a
- * nested `.git` or a `.namzu` inside it still ask.
+ * nested `.git` or a `.namzu` inside it still ask. The project folder must be
+ * a project slug and the session folder a session id, so `projects/<slug>/memory`
+ * and `projects/<slug>/worktrees` are not read as sessions; the separators are
+ * the system's own, so a backslash is a name on a system where it is no separator.
  */
+/** The shape of a project folder's name (see `session/paths.ts`). */
+const PROJECT_SLUG = /^[A-Za-z0-9-]+$/
+
 function isSessionWorkflowFile(path: string): boolean {
 	let home: string
 	try {
@@ -108,12 +116,13 @@ function isSessionWorkflowFile(path: string): boolean {
 	} catch {
 		return false
 	}
-	const parts = path.split(/[\\/]+/)
+	const parts = path.split(sep === '\\' ? /[\\/]+/ : /\/+/)
 	for (let i = 1; i + 4 < parts.length; i += 1) {
 		if (parts[i] !== 'projects' || parts[i + 3] !== 'workflows') continue
 		const slug = parts[i + 1]
 		const session = parts[i + 2]
 		if (!slug || !session || !parts[i + 4]) continue
+		if (!PROJECT_SLUG.test(slug) || !isEntityId(session, 'session')) continue
 		if (isProtectedPath(`x/${slug}`) || isProtectedPath(`x/${session}`)) continue
 		if (resolve(parts.slice(0, i).join(sep) || sep) !== home) continue
 		if (isProtectedPath(dirname(home))) continue
@@ -162,6 +171,20 @@ export function protectedRoots(roots: readonly string[]): string[] {
 }
 
 /**
+ * Whether `path` is no file that has a second name (a link or a folder is judged elsewhere). A
+ * second name (a hard link) can be the person's startup file, and a name is all
+ * a protected-path check reads.
+ */
+async function isUnlinkedFileOrNothing(path: string): Promise<boolean> {
+	try {
+		const entry = await lstat(path)
+		return !entry.isFile() || entry.nlink === 1
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === 'ENOENT'
+	}
+}
+
+/**
  * The protected names a write reaches: the path as spelled when its spelling is
  * protected, and the place a link leads to when that is protected. A plain
  * name that leads into `~/.ssh` is reported by where it leads, because the
@@ -176,7 +199,10 @@ async function protectedWriteAt(
 	if (isSessionWorkflowFile(absolute)) {
 		// Ordinary working material, unless a link leads it somewhere that is protected.
 		const target = await canonicalize(absolute)
-		if (isSessionWorkflowFile(target) || !isProtectedPath(protectedScope(target, roots)))
+		if (
+			(isSessionWorkflowFile(target) || !isProtectedPath(protectedScope(target, roots))) &&
+			(await isUnlinkedFileOrNothing(absolute))
+		)
 			return found
 	}
 	if (
