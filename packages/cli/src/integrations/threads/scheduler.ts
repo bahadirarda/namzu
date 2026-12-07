@@ -50,6 +50,8 @@ export interface ThreadEntry {
 	worktree: boolean
 	/** What the project's helper setting was when this thread (which follows it) last started. */
 	helperKey?: string | undefined
+	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
+	launched?: boolean
 	status: ThreadStatus
 	/** Why a queued thread waits: threads it waits for, and which kind of wait. */
 	waitingOn: string[]
@@ -81,8 +83,8 @@ export interface SchedulerPorts {
 	isLive(name: string): boolean
 	/** Hand text to a live thread; it wakes if it was idle. */
 	wake(name: string, text: string): Promise<SchedulerDone>
-	/** Cut a working thread's turn short; the thread stays. */
-	interrupt(name: string): void
+	/** Cut a working thread's turn short; the thread stays. False when there was no turn to cut. */
+	interrupt(name: string): boolean
 	/** End a thread's conversation for good. */
 	stopLive(name: string, reason: string): boolean
 	/** True when the project's folder is a Git checkout. */
@@ -125,6 +127,8 @@ export interface TurnEnd {
 	readonly costUsd?: number
 	/** The provider's own retry-after, when the failure carried one. */
 	readonly retryAfterMs?: number
+	/** The person (or the Overview) stopped the conversation itself, outside the scheduler: the thread ends as stopped. */
+	readonly stopped?: boolean
 }
 
 export interface ThreadSubmission {
@@ -160,6 +164,8 @@ export class ThreadScheduler {
 	private chain: Promise<unknown> = Promise.resolve()
 	private closed = false
 	private readonly told = new Set<string>()
+	/** Turns this scheduler cut short on purpose, whose end must not read as the thread being interrupted. */
+	private readonly expectedCancels = new Map<string, number>()
 
 	constructor(private readonly ports: SchedulerPorts) {}
 
@@ -211,6 +217,12 @@ export class ThreadScheduler {
 		let count = 0
 		for (const entry of this.entries.values()) if (entry.status === 'running') count += 1
 		return count
+	}
+
+	/** Cut a working thread's turn short and remember that its end was asked for. */
+	private cut(name: string): void {
+		if (this.ports.interrupt(name))
+			this.expectedCancels.set(name, (this.expectedCancels.get(name) ?? 0) + 1)
 	}
 
 	private persist(): void {
@@ -369,6 +381,7 @@ export class ThreadScheduler {
 		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
 	): Promise<void> {
 		entry.worktree = entry.worktree || how.worktree
+		entry.launched = true
 		entry.status = 'running'
 		entry.waitingOn = []
 		entry.waitReason = undefined
@@ -416,6 +429,27 @@ export class ThreadScheduler {
 				turns: entry.usage.turns + 1,
 			}
 			this.touch(entry)
+			// A turn this scheduler cut short (pause, restart) ends as cancelled; that is not news.
+			const expected = this.expectedCancels.get(name) ?? 0
+			if (end.state === 'cancelled' && !end.stopped && expected > 0) {
+				if (expected > 1) this.expectedCancels.set(name, expected - 1)
+				else this.expectedCancels.delete(name)
+				this.persist()
+				await this.pump()
+				return
+			}
+			// The turn ended some other way: no cancel is coming for the interrupt that raced it.
+			this.expectedCancels.delete(name)
+			if (end.stopped && ACTIVE.has(entry.status)) {
+				entry.status = 'stopped'
+				entry.waitingOn = []
+				entry.waitReason = undefined
+				entry.resumeAt = undefined
+				entry.result = 'The thread was stopped.'
+				this.persist()
+				await this.pump()
+				return
+			}
 			// A turn the person or the Overview ended on purpose keeps the state they chose.
 			if (entry.status === 'paused' || entry.status === 'stopped') {
 				this.persist()
@@ -441,7 +475,9 @@ export class ThreadScheduler {
 
 	private hitLimit(entry: ThreadEntry, end: TurnEnd): void {
 		const now = this.ports.now()
-		const at = this.ports.limitResetAt?.() ?? limitResetAt(end.text, now, end.retryAfterMs)
+		// A feed time that has passed is stale, not an answer: the failure's own words are tried next.
+		const fed = this.ports.limitResetAt?.()
+		const at = fed !== undefined && fed > now ? fed : limitResetAt(end.text, now, end.retryAfterMs)
 		entry.status = 'waiting-limit'
 		entry.waitReason = 'limit'
 		entry.result = 'It stopped on the provider’s usage limit.'
@@ -610,6 +646,16 @@ export class ThreadScheduler {
 							? `"${name}" is already working.`
 							: `"${name}" is ${entry.status}, so there is nothing to resume.`,
 				}
+			// Held before it ever started: it goes back in line behind what it waits for, files and limit included.
+			if (entry.status === 'paused' && entry.launched !== true) {
+				entry.status = 'queued'
+				entry.waitReason = undefined
+				entry.waitingOn = []
+				this.touch(entry)
+				this.persist()
+				await this.pump()
+				return { ok: true as const }
+			}
 			if (entry.status === 'waiting-limit') {
 				this.limitUntil = undefined
 				this.limitUnknown = false
@@ -644,7 +690,7 @@ export class ThreadScheduler {
 			entry.waitReason = undefined
 			entry.resumeAt = undefined
 			this.touch(entry)
-			if (wasRunning) this.ports.interrupt(name)
+			if (wasRunning) this.cut(name)
 			this.persist()
 			this.armLimitTimer()
 			return { ok: true as const }
@@ -668,7 +714,7 @@ export class ThreadScheduler {
 				entry.waitReason = undefined
 				entry.resumeAt = undefined
 				this.touch(entry)
-				if (wasRunning) this.ports.interrupt(entry.name)
+				if (wasRunning) this.cut(entry.name)
 				paused.push(entry.name)
 			}
 			this.persist()
@@ -685,7 +731,7 @@ export class ThreadScheduler {
 			if (entry.status === 'queued')
 				return { ok: false as const, error: `"${name}" has not started yet.` }
 			const text = `The person asked to start this over. Begin again from the brief below. What you already changed is still in the files: look at it, keep what is right, and finish the piece of work.\n\n${entry.prompt}`
-			if (entry.status === 'running') this.ports.interrupt(name)
+			if (entry.status === 'running') this.cut(name)
 			await this.carryOn(entry, text)
 			this.persist()
 			return this.failed(entry)

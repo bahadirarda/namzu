@@ -3980,6 +3980,8 @@ export async function createSubagentRuntime(
 			...outcome,
 			tokens: handle.result?.usage?.totalTokens ?? 0,
 			costUsd: handle.result?.cost?.totalCost ?? 0,
+			// Stopped from the agents list or by the lead, outside the scheduler: the thread ends as stopped.
+			...(shown?.stoppedBy !== undefined ? { stopped: true } : {}),
 		})
 		teamRunner?.turnEnded(target.team, target.name, outcome)
 		void (async () => {
@@ -4544,9 +4546,8 @@ export async function createSubagentRuntime(
 				}
 				return { ok: true }
 			},
-			interrupt: (name) => {
-				if (leadSession !== undefined) teamRunner?.interrupt(leadSession, name)
-			},
+			interrupt: (name) =>
+				leadSession !== undefined ? (teamRunner?.interrupt(leadSession, name) ?? false) : false,
 			stopLive: (name, reason) =>
 				leadSession !== undefined && teamRunner
 					? teamRunner.stop(leadSession, name, reason)

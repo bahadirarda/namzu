@@ -61,6 +61,7 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 		paths: names(row.paths),
 		worktree: row.worktree === true,
 		...(text(row.helperKey, 500) ? { helperKey: text(row.helperKey, 500) as string } : {}),
+		...(row.launched === true ? { launched: true } : {}),
 		status: row.status as ThreadStatus,
 		waitingOn: names(row.waitingOn),
 		...(row.waitReason === 'inputs' ||

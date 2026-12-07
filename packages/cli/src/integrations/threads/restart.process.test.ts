@@ -41,7 +41,7 @@ const PORTS = `
 const launches = []
 const ports = (file) => ({
 	launch: async (entry, how) => { launches.push({ name: entry.name, resume: how.resume }); return { ok: true } },
-	isLive: () => false, wake: async () => ({ ok: true }), interrupt() {}, stopLive: () => true,
+	isLive: () => false, wake: async () => ({ ok: true }), interrupt: () => false, stopLive: () => true,
 	isGit: async () => true, now: () => Date.now(), setTimer: () => 0, clearTimer() {}, tell() {},
 	store: fileThreadStore(file),
 })`

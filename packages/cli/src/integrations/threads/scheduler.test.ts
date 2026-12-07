@@ -64,6 +64,7 @@ function harness(initial: ThreadEntry[] = []): Harness {
 		},
 		interrupt: (name) => {
 			h.interrupted.push(name)
+			return true
 		},
 		stopLive: (name) => {
 			h.stopped.push(name)
@@ -456,5 +457,75 @@ describe('a start that fails', () => {
 		const result = await h.scheduler.submit(spec('a'))
 		expect(result).toEqual({ ok: false, error: 'No such model' })
 		expect(h.scheduler.get('a')?.status).toBe('failed')
+	})
+})
+
+describe('attacks on the limit pause, interrupts, stops and paused starts', () => {
+	it('falls back to the time the failure names when the usage feed holds a time that has passed', async () => {
+		const h = harness()
+		await submitOk(h, spec('a'))
+		h.reset.at = h.clock.now - 60_000
+		await h.scheduler.settled('a', {
+			state: 'failed',
+			text: 'Usage limit reached. Try again in 2 hours.',
+		})
+		const a = h.scheduler.get('a') as ThreadEntry
+		expect(a.status).toBe('waiting-limit')
+		expect(a.resumeAt).toBe(h.clock.now + 2 * 3_600_000)
+	})
+
+	it('does not read the turn it cut short for a restart as the thread being interrupted', async () => {
+		const h = harness()
+		await submitOk(h, spec('a'))
+		expect((await h.scheduler.restart('a')).ok).toBe(true)
+		await h.scheduler.settled('a', { state: 'cancelled' })
+		expect(h.scheduler.get('a')?.status).toBe('running')
+		await h.scheduler.settled('a', { state: 'completed', text: 'done again' })
+		expect(h.scheduler.get('a')?.status).toBe('done')
+	})
+
+	it('does not swallow a later cut-short turn that nobody asked for', async () => {
+		const h = harness()
+		await submitOk(h, spec('a'))
+		await h.scheduler.restart('a')
+		await h.scheduler.settled('a', { state: 'completed' })
+		await h.scheduler.message('a', 'more')
+		await h.scheduler.settled('a', { state: 'cancelled' })
+		expect(h.scheduler.get('a')?.status).toBe('interrupted')
+	})
+
+	it('records a thread the person stopped from the app as stopped, so what waited for it never starts', async () => {
+		const h = harness()
+		await submitOk(h, spec('a'))
+		await submitOk(h, spec('b', { after: ['a'] }))
+		await h.scheduler.settled('a', { state: 'cancelled', stopped: true })
+		expect(h.scheduler.get('a')?.status).toBe('stopped')
+		expect(h.scheduler.get('b')?.status).toBe('stopped')
+		expect(h.launches.map((l) => l.name)).toEqual(['a'])
+	})
+
+	it('puts a paused thread that never started back in line, so Resume does not skip what it waits for', async () => {
+		const h = harness()
+		await submitOk(h, spec('a'))
+		await submitOk(h, spec('b', { after: ['a'] }))
+		await h.scheduler.pauseAll()
+		expect((await h.scheduler.resume('b')).ok).toBe(true)
+		expect(h.launches.map((l) => l.name)).toEqual(['a'])
+		expect(h.scheduler.get('b')?.status).toBe('queued')
+		await h.scheduler.resume('a')
+		await h.scheduler.settled('a', { state: 'completed' })
+		expect(h.launches.map((l) => l.name)).toEqual(['a', 'b'])
+	})
+
+	it('keeps files held for a paused thread that never started when its paths meet a running one', async () => {
+		const h = harness()
+		h.git.value = false
+		await submitOk(h, spec('a', { paths: ['src'] }))
+		await submitOk(h, spec('b', { paths: ['src/x'] }))
+		expect(h.scheduler.get('b')?.status).toBe('queued')
+		await h.scheduler.pause('b')
+		await h.scheduler.resume('b')
+		expect(h.scheduler.get('b')?.status).toBe('queued')
+		expect(h.launches.map((l) => l.name)).toEqual(['a'])
 	})
 })
