@@ -59,7 +59,7 @@ test("Project settings pages: one look, the gear opens them, the brief reaches a
 		await dialog.getByRole("textbox", { name: "Project name" }).click();
 		await expect.poll(async () => (await page.evaluate((p) => window.namzu.projectSettings(p), id)).brief).toBe(BRIEF);
 
-		for (const section of ["Memory", "Environment", "Usage", "Advanced"]) {
+		for (const section of ["Memory", "Environment", "Schedules", "Usage", "Advanced"]) {
 			await nav.getByRole("button", { name: section }).click();
 			await audit(section.toLowerCase());
 		}

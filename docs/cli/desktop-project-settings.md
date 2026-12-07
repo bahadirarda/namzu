@@ -42,7 +42,7 @@ set to `null` is cleared; an unknown key or a value of the wrong shape is refuse
 - **What do you want to work on?** A note of up to 8,000 characters (`brief`). A paste over the limit is
   cut, and the counter shows `n / 8,000`. It is stored with the project, and the app tells the engine
   (`namzu/project/context`) whenever it changes and before each new conversation. The engine adds it
-  to every request of a project conversation as request-only context under a "Project brief" heading:
+  to every request of a project conversation as request-only context as a short "Project goal:" block:
   the model reads it, it is not a message you sent, and it is not kept in the conversation's history.
   A change applies from the next turn. A Pal and a no-project chat never get one.
 - **Models.** **Main model** is the model a new conversation in this project starts on (`models.main`,
