@@ -50,9 +50,17 @@
  * own, `${PWD:-.}` decides its value at run time, and a `~` or a brace list
  * beside it is refused with every other expansion.
  *
+ * A line made only of `echo` and `printf` is read-only too, whatever it prints:
+ * literals, and the few plain variables a line may print (`$NAMZU_SCRATCH`,
+ * `$HOME`, `$USER`, ...). Printing runs nothing and writes nothing, so
+ * `printf '%s\n' "$NAMZU_SCRATCH"` needs no review. A substitution, any other
+ * expansion, any other variable (a secret can be called anything), a
+ * redirection to a file, `printf -v` and a variable in `printf`'s format are
+ * not that and keep the question.
+ *
  * Not ported, and so never read-only here: `ps`, `lsof`, `ss`, `date`,
- * `man`, `xargs`, `fd`, `docker logs|inspect`, `printf`, `[[`, `test`
- * and the shell builtins other than `cd`.
+ * `man`, `xargs`, `fd`, `docker logs|inspect`, `[[`, `test`
+ * and the shell builtins other than `cd`, `echo` and `printf`.
  *
  * A `git` or `gh` line is not read-only when the folder it starts in, or one
  * above it, holds `HEAD`, `objects/` and `refs/` outside a `.git` folder: git
@@ -980,6 +988,94 @@ function redirectionsAreHarmless(
 }
 
 // ---------------------------------------------------------------------------
+// a line that only prints
+// ---------------------------------------------------------------------------
+
+/** The programs a print-only line may use. */
+const PRINT_PROGRAMS: ReadonlySet<string> = new Set(['echo', 'printf'])
+
+/**
+ * The variables a print-only line may name. A name that is not on this list is
+ * not read as harmless: a secret can be called anything (`DATABASE_URL`,
+ * `GH_PAT`, `SENTRY_DSN`), so a list of names that look secret would miss
+ * some, and printing one puts it into the transcript the model provider reads.
+ */
+const PRINTABLE_VARIABLE =
+	/^(?:NAMZU_SCRATCH|HOME|USER|USERNAME|LOGNAME|SHELL|PWD|OLDPWD|PATH|TERM|COLORTERM|LANG|LANGUAGE|LC_(?:ALL|CTYPE|COLLATE|MESSAGES|MONETARY|NUMERIC|TIME|PAPER|NAME|ADDRESS|TELEPHONE|MEASUREMENT|IDENTIFICATION)|TZ|TMPDIR|HOSTNAME|OSTYPE|SHLVL|EDITOR|VISUAL|PAGER)$/
+
+/** Stands for a plain variable in the line the lexer reads; no line holds it by itself. */
+const VARIABLE_MARK = '\uE000'
+
+/**
+ * The line with every plain `$NAME` / `${NAME}` outside single quotes replaced
+ * by a mark, so what is left can be read like a line of literals. Undefined
+ * when a variable is not one of those a line may print. Every other `$` is left in place
+ * for the dynamic-syntax check to refuse.
+ */
+function withPlainVariablesSpelledOut(line: string): string | undefined {
+	let single = false
+	let double = false
+	let out = ''
+	for (let i = 0; i < line.length; i += 1) {
+		const c = line[i] as string
+		if (c === '\\' && !single) {
+			out += c + (line[i + 1] ?? '')
+			i += 1
+			continue
+		}
+		if (c === "'" && !double) single = !single
+		else if (c === '"' && !single) double = !double
+		if (c === '$' && !single) {
+			const named = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/.exec(
+				line.slice(i),
+			)
+			if (named !== null) {
+				if (!PRINTABLE_VARIABLE.test(named[1] ?? named[2] ?? '')) return undefined
+				out += VARIABLE_MARK
+				i += named[0].length - 1
+				continue
+			}
+		}
+		out += c
+	}
+	return out
+}
+
+/**
+ * Whether the line is only `echo` and `printf` of literals and plain
+ * variables: it prints, so it reads nothing and changes nothing.
+ */
+function isPrintOnlyLine(line: string, dialect: ShellDialect): boolean {
+	if (dialect === 'cmd') return false
+	const plain = withPlainVariablesSpelledOut(line)
+	if (plain === undefined || hasDynamicSyntax(plain)) return false
+	const lexed = lexShellCommandLine(plain, { dialect })
+	if (!lexed.complete || lexed.opaque || lexed.commands.length === 0) return false
+	if (lexed.compoundWords.length > 0) return false
+	if (!redirectionsAreHarmless(lexed.redirections)) return false
+	for (const command of lexed.commands) {
+		if (command.origin !== 'line' || command.assignments !== 0) return false
+		if (!redirectionsAreHarmless(command.redirections)) return false
+		const first = command.words[0]
+		if (first === undefined || first.expands || first.quoted) return false
+		if (!PRINT_PROGRAMS.has(first.value) || pluginSuppliesProgram(first.value)) return false
+		if (command.words.some((word) => word.expands || isDynamic(word))) return false
+		// `printf -v name` assigns a variable; the format is the first plain word.
+		// A variable there could hold `-v NAME` (split into words when unquoted)
+		// or the format itself, so the format is written out.
+		if (first.value === 'printf') {
+			const next = command.words[1]
+			if (next === undefined || next.value.startsWith('-') || next.value.includes(VARIABLE_MARK))
+				return false
+			// `%n` stores into a variable in some shells; `*` and a long width or
+			// precision make one line print gigabytes.
+			if (/%[^a-zA-Z%]*(?:n|\*)|\d{4,}/.test(next.value)) return false
+		}
+	}
+	return true
+}
+
+// ---------------------------------------------------------------------------
 // the entry point
 // ---------------------------------------------------------------------------
 
@@ -995,8 +1091,9 @@ export function isReadOnlyCommandLine(
 	if (dialect === 'cmd') return false
 	if (line.trim() === '' || line.length > MAX_LINE_LENGTH) return false
 	const spelled = spellOutWorkingDirectory(line)
-	if (hasDynamicSyntax(spelled)) return false
 	if (looksLikeNetworkPath(spelled.trim())) return false
+	if (isPrintOnlyLine(spelled, dialect)) return true
+	if (hasDynamicSyntax(spelled)) return false
 
 	const lexed = lexShellCommandLine(spelled, { dialect })
 	if (!lexed.complete || lexed.opaque || lexed.commands.length === 0) return false

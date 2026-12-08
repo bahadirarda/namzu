@@ -148,8 +148,8 @@ describe('lines that do not', () => {
 		['appends', 'echo x >> out.txt'],
 		['a redirection to a device other than null', 'echo x > /dev/tcp/host/80'],
 		['a here-document', 'cat <<EOF\nx\nEOF'],
-		['a variable', 'echo $HOME'],
-		['a variable in double quotes', 'echo "$HOME"'],
+		['a variable', 'cat $HOME'],
+		['a variable in double quotes', 'ls "$HOME"'],
 		['a substitution', 'echo $(whoami)'],
 		['a backtick', 'echo `whoami`'],
 		['a subshell', '(ls)'],
@@ -663,5 +663,45 @@ describe('a cd that stays, and git -C', () => {
 		expect(read(`git -C ${planted} status`, root)).toBe(false)
 		expect(read('git -C planted status', root)).toBe(false)
 		expect(read(`git -C ${root} status`, root)).toBe(true)
+	})
+})
+
+describe('a line that only prints', () => {
+	it.each([
+		'printf "hello\\n"',
+		"printf '%s\\n' hello world",
+		'printf "%s\\n" "$NAMZU_SCRATCH"',
+		'printf "%s\\n" "${NAMZU_SCRATCH}"',
+		'echo "$NAMZU_SCRATCH"',
+		'echo $HOME',
+		'echo "scratch is $NAMZU_SCRATCH" && printf "%s\\n" done',
+		'echo a | printf "%s" b',
+		'printf "%s\\n" "$NAMZU_SCRATCH" 2>&1',
+		'printf "%s\\n" "$NAMZU_SCRATCH" > /dev/null',
+		"echo '$(not run)'",
+	])('reads: %s', (line) => {
+		expect(allowed(line)).toBe(true)
+	})
+
+	it.each([
+		['a substitution', 'printf "%s\\n" "$(whoami)"'],
+		['a backtick substitution', 'echo `id`'],
+		['a redirection to a file', 'printf "x" > out.txt'],
+		['an append to a file', 'echo hi >> notes.txt'],
+		['printf into a variable', 'printf -v x "%s" hi'],
+		['printf into a variable, joined flag', 'printf -vx "%s" hi'],
+		['a variable named like a secret', 'echo "$OPENAI_API_KEY"'],
+		['a braced token variable', 'printf "%s" "${GITHUB_TOKEN}"'],
+		['a default-value expansion', 'echo "${HOME:-/tmp}"'],
+		['an arithmetic expansion', 'echo $((1+1))'],
+		['a positional parameter', 'echo "$1"'],
+		['a print followed by a program that is not on the list', 'echo hi; rm -rf x'],
+		['a print piped into a shell', 'echo "ls" | sh'],
+		['a here-document', 'printf "x" <<EOF\nhi\nEOF'],
+		['a background job', 'echo hi &'],
+		['a subshell', '(echo hi)'],
+		['a printf with no format', 'printf'],
+	])('does not read: %s', (_name, line) => {
+		expect(allowed(line)).toBe(false)
 	})
 })

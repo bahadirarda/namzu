@@ -202,7 +202,7 @@ describe('ordinary work in Auto asks nothing', () => {
 		})) {
 			it(`${name} (gate ${gate}) reaches no question`, async () => {
 				const { asked, judged } = await task(make, gate)
-				expect(judged.length).toBeGreaterThanOrEqual(name === 'reading' ? 0 : 5)
+				expect(judged.length).toBeGreaterThanOrEqual(name === 'reading' ? 0 : 3)
 				expect(asked).toEqual([])
 			}, 120_000)
 		}
