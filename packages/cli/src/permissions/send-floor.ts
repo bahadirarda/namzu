@@ -51,6 +51,7 @@
  * the account boundary holds (`docs/cli/peer-messaging.md`).
  */
 
+import { posix } from 'node:path'
 import {
 	type AuthorizationPredicateCall,
 	type AuthorizationRule,
@@ -1892,24 +1893,144 @@ function setsPositionalArguments(command: ShellCommand): boolean {
 }
 
 /**
- * The line without the here-document bodies a command writes to a file (`cat > make.py <<'PY' … PY`).
- * Such a body is the file's content, not a command the line runs: what a script mentions is for the person
- * who is asked about the script to read, not a reason to refuse the line as if it ran the CLI itself.
+ * Whether a command hands its standard input to git or gh as the text of a message: `git commit -F -`,
+ * `git tag -F -`, `gh pr create --body-file -`, `gh pr edit` and `gh issue create` the same. The program
+ * is `git` or `gh` spelled plainly; every other word of the command is still read as it always is.
+ */
+function readsMessageFromStdin(command: ShellCommand): boolean {
+	const own = command.words.slice(command.assignments)
+	const head = own[0]
+	if (!head || head.expands || (head.value !== 'git' && head.value !== 'gh')) return false
+	const rest = own.slice(1)
+	if (rest.some((word) => word.expands)) return false
+	const values = rest.map((word) => word.value)
+	const stdinFlag = (flags: readonly string[]) =>
+		values.some(
+			(value, index) =>
+				(flags.includes(value) && values[index + 1] === '-') ||
+				flags.some((flag) => value === `${flag}=-` || (flag.length === 2 && value === `${flag}-`)),
+		)
+	if (head.value === 'git') {
+		// `git -C dir -c key=value commit`: the options git takes before its verb.
+		let at = 0
+		while (values[at] === '-C' || values[at] === '-c') at += 2
+		if (values[at] !== 'commit' && values[at] !== 'tag') return false
+		return stdinFlag(['-F', '--file'])
+	}
+	const verb = `${values[0] ?? ''} ${values[1] ?? ''}`
+	if (verb !== 'pr create' && verb !== 'pr edit' && verb !== 'issue create') return false
+	return stdinFlag(['-F', '--body-file'])
+}
+
+/**
+ * The line without the here-document bodies that are only text: a body a command writes to a file
+ * (`cat > make.py <<'PY' … PY`), and a body in a quoted here-document that `git commit -F -` and its kin
+ * read as a message. Such a body is the file's or the message's content, not a command the line runs:
+ * what it mentions is for the person who is asked about the line to read, not a reason to refuse the
+ * line as if it ran the CLI itself. A quoted delimiter means nothing in the body is expanded; an
+ * unquoted one keeps its body in the reading. A message body that occurs twice in the line is left in, since
+ * the second copy might be a command and the text cannot say which was the here-document.
  */
 function withoutWrittenHeredocs(line: string, commands: readonly ShellCommand[]): string {
 	let text = line
-	for (const command of commands) {
+	for (const [index, command] of commands.entries()) {
+		// A body is a file's content only for a program that copies its input out: `cat > f`, `tee f`. A shell
+		// or interpreter with its output redirected (`sh > /dev/null <<'EOF'`) still runs what it reads.
+		const program = commandName(command.words[command.assignments]?.value ?? '')
+		const last = index === commands.length - 1 && command.origin === 'line'
 		const writes =
-			command.redirections.some((r) => /^(?:&?>>?|>\|)$/.test(r.operator)) ||
-			commandName(command.words[command.assignments]?.value ?? '') === 'tee'
-		if (!writes) continue
+			(program === 'cat' && catWritesToFile(command, commands, last, line)) ||
+			(program === 'tee' && teeEndsHere(command, last, line))
+		const message = readsMessageFromStdin(command)
+		if (!writes && !message) continue
 		for (const redirection of command.redirections) {
-			if (/^<<-?$/.test(redirection.operator) && redirection.body) {
-				text = text.replace(redirection.body, '')
-			}
+			if (!/^<<-?$/.test(redirection.operator) || !redirection.body) continue
+			// A message body is text only when nothing in it is expanded.
+			if (!writes && !redirection.target.quoted) continue
+			if (!writes && text.indexOf(redirection.body) !== text.lastIndexOf(redirection.body)) continue
+			text = text.replace(redirection.body, '')
 		}
 	}
 	return text
+}
+
+/** A word that is a process substitution (`>(sh)`, `<(x)`), which hands what it is given to another program. */
+function isProcessSubstitution(word: ShellWord): boolean {
+	return /^[<>]\(/.test(word.value)
+}
+
+/**
+ * A target that may name something other than the file it reads as: a substitution, a process
+ * substitution, or a variable the line itself sets (a variable the environment holds names a place the
+ * person chose, as `$SCRATCH/make.py` does).
+ */
+function mayNameAStream(word: ShellWord, line: string): boolean {
+	if (word.substitutes || isProcessSubstitution(word) || word.text.includes('`')) return true
+	return [...word.text.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)].some(([, name]) =>
+		new RegExp(
+			`(?:^|[^A-Za-z0-9_])${name}[+]?=|\\b(?:read|printf\\s+-v|declare|typeset|local|export)\\b[^\\n;&|]*\\b${name}\\b`,
+		).test(line),
+	)
+}
+
+/** A path that is a stream or a process's descriptor rather than a file: writing it hands the bytes on. */
+function isStreamPath(value: string): boolean {
+	const path = posix.normalize(value.replace(/\/{2,}/g, '/'))
+	return /^\/(?:dev|proc)(?:\/|$)/.test(path) || /^(?:\.\.\/)+(?:dev|proc)\//.test(path)
+}
+
+/** The redirections that send a command's standard output to a plain `>`, `>>` or `>|` target, and whether any other kind also moves it. */
+function standardOutputRedirections(command: ShellCommand): {
+	files: ShellCommand['redirections']
+	other: boolean
+} {
+	const outputs = command.redirections.filter(
+		(r) => (r.fd === undefined || r.fd === '1') && /^(?:&?>>?|>\||>&|<>)$/.test(r.operator),
+	)
+	const files = outputs.filter((r) => /^(?:&?>>?|>\|)$/.test(r.operator))
+	return { files, other: files.length !== outputs.length }
+}
+
+/**
+ * Whether `cat` here puts its input into a file nothing else reads off the line: every redirection of its
+ * standard output names a plain file, none is a stream (`/dev/stdout`, `/dev/fd/1`, `/proc/self/fd/1`), a
+ * duplicate of another descriptor or a process substitution, and a relative name is not read against a
+ * folder the line moved into. A `cat` that is the line's last command has no reader after it, so its
+ * output goes to the person whatever it names.
+ */
+function catWritesToFile(
+	command: ShellCommand,
+	commands: readonly ShellCommand[],
+	last: boolean,
+	line: string,
+): boolean {
+	const { files, other } = standardOutputRedirections(command)
+	if (files.length === 0 || other) return false
+	if (command.words.some(isProcessSubstitution)) return false
+	if (files.some((r) => mayNameAStream(r.target, line))) return false
+	if (last) return true
+	const moves = commands.some((other) =>
+		/^(?:cd|pushd|chdir|popd)$/.test(commandName(other.words[other.assignments]?.value ?? '')),
+	)
+	return files.every((r) => {
+		const value = r.target.value
+		if (isStreamPath(value)) return false
+		return !(moves && !/^[/~$]/.test(value))
+	})
+}
+
+/**
+ * Whether `tee` here ends what it reads: it also writes its input to its own standard output, so a body is
+ * only text when nothing on the line can take that output (a pipe, a group, a process substitution): the
+ * `tee` is the line's last command, or its output goes to a plain file.
+ */
+function teeEndsHere(command: ShellCommand, last: boolean, line: string): boolean {
+	if (command.words.some(isProcessSubstitution)) return false
+	const { files, other } = standardOutputRedirections(command)
+	if (other) return false
+	if (files.length > 0)
+		return files.every((r) => !mayNameAStream(r.target, line) && !isStreamPath(r.target.value))
+	return last
 }
 
 /**
