@@ -1,4 +1,5 @@
 import { type ReactNode, useContext, useState } from 'react'
+import { withScratchLabel } from '../shared/conversation-files.js'
 import type { ThreadState } from '../shared/projection.js'
 import {
 	ActivityActionsContext,
@@ -505,9 +506,16 @@ export function ToolTranscriptRow({
 				</div>
 				<CollapsiblePanel>
 					<div className="command-input" data-command-input data-blocked-command>
-						{/* biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard */}
-						<pre className="command-input-text" tabIndex={0} aria-label="Command">
-							<code>{blockedCommand}</code>
+						<pre
+							className="command-input-text"
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard
+							tabIndex={0}
+							aria-label="Command"
+							title={
+								withScratchLabel(blockedCommand) === blockedCommand ? undefined : blockedCommand
+							}
+						>
+							<code>{withScratchLabel(blockedCommand)}</code>
 						</pre>
 					</div>
 				</CollapsiblePanel>

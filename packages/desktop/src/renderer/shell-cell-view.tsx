@@ -1,4 +1,5 @@
 import { useContext, useId, useState } from 'react'
+import { withScratchLabel } from '../shared/conversation-files.js'
 import {
 	ActivityActionsContext,
 	BackgroundJobsContext,
@@ -28,15 +29,22 @@ const HIGHLIGHT_LIMIT = 4000
  */
 export function CommandInput({ command }: { command: string }) {
 	// A pasted script of many kilobytes stays plain text: colouring it would hold the renderer for nothing.
-	const coloured = useHighlightedCode(command, 'bash', command.length <= HIGHLIGHT_LIMIT)
+	// The conversation's own folder reads as `scratch`; the whole command is the tooltip and what Copy copies.
+	const shown = withScratchLabel(command)
+	const coloured = useHighlightedCode(shown, 'bash', shown.length <= HIGHLIGHT_LIMIT)
 	return (
 		<div className="command-input" data-command-input>
-			{/* biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard */}
-			<pre className="command-input-text" tabIndex={0} aria-label="Command">
+			<pre
+				className="command-input-text"
+				// biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard
+				tabIndex={0}
+				aria-label="Command"
+				title={shown === command ? undefined : command}
+			>
 				<span className="command-input-prompt" aria-hidden="true">
 					${' '}
 				</span>
-				<code>{coloured ?? command}</code>
+				<code>{coloured ?? shown}</code>
 			</pre>
 			<CopyButton className="command-input-copy" label="Copy command" text={command} />
 		</div>

@@ -15,6 +15,12 @@ import {
 	commandPressed,
 } from '../shared/commands.js'
 import { resolveComposerSendOptions } from '../shared/composer-send-options.js'
+import {
+	CONVERSATION_FILES_HEADING,
+	SCRATCH_LABEL,
+	conversationFilesId,
+	splitScratchPath,
+} from '../shared/conversation-files.js'
 import { applyOrdered, hasGap, rebase } from '../shared/event-order.js'
 import { unfinishedReply } from '../shared/history-work.js'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
@@ -164,6 +170,7 @@ import { ExtensionsLayer } from './extensions-layer.js'
 import { createFailingPoll } from './failing-poll.js'
 import { useFileEdits } from './file-panel/file-editor.js'
 import { FolderTreeIcon } from './file-panel/file-icons.js'
+import { FileTypeIcon } from './file-panel/file-icons.js'
 import { FilePanelBody } from './file-panel/file-panel.js'
 import {
 	type PanelTabsState,
@@ -1606,7 +1613,7 @@ export function App({
 	const detailsOpen = jobsOpen && !palConversation
 	// Files belong to a trusted, ready project the person opened, or a chat's own scratch folder;
 	// never the shared chat folder or a Pal's workspace.
-	const filesEnabled = Boolean(
+	const projectFilesEnabled = Boolean(
 		project?.trusted &&
 			project.status === 'ready' &&
 			(!project.isChat || project.scratch) &&
@@ -1615,6 +1622,21 @@ export function App({
 			api.readProjectFile &&
 			api.listProjectDirectory,
 	)
+	// A conversation in the shared chats folder has no project, but it has its own folder: the Files
+	// pane shows that folder, and the same Files calls take the conversation in place of a project.
+	const conversationFiles = Boolean(
+		!projectFilesEnabled &&
+			sessionId &&
+			project?.trusted &&
+			project.status === 'ready' &&
+			project.isChat &&
+			!project.scratch &&
+			!project.palId &&
+			!palConversation &&
+			api.readProjectFile &&
+			api.listProjectDirectory,
+	)
+	const filesEnabled = projectFilesEnabled || conversationFiles
 	const [panelTabsState, setPanelTabsState] = useState<{
 		sessionId: string
 		tabs: PanelTabsState
@@ -1762,23 +1784,31 @@ export function App({
 		[api, sessionId, announce],
 	)
 	const madeOutputs = useMemo(() => outputs.filter((file) => file.made), [outputs])
+	// Files this conversation wrote or shared that are not in its own folder, for the Files pane.
+	const elsewhereOutputs = useMemo(
+		() => (conversationFiles ? outputs.filter((file) => !splitScratchPath(file.path)) : []),
+		[conversationFiles, outputs],
+	)
 	// A document a card or a link names opens in the Files pane, which reads Markdown as a page.
 	const openOutputBeside = useCallback(
 		(path: string) => {
 			// The Files pane names files from the project folder; a handed-over file arrives absolute,
 			// and the host decides whether it may be read.
-			const inside = outputToProjectPath(
-				path,
-				project?.path ? [project.path] : [],
-				/^[A-Za-z]:|^[\\/]{2}/.test(project?.path ?? '') ? 'win32' : 'posix',
-			)
+			const ownFolder = conversationFiles ? splitScratchPath(path) : undefined
+			const inside =
+				ownFolder?.relative ||
+				outputToProjectPath(
+					path,
+					project?.path ? [project.path] : [],
+					/^[A-Za-z]:|^[\\/]{2}/.test(project?.path ?? '') ? 'win32' : 'posix',
+				)
 			const open = () => {
 				updatePanelTabs((state) => openFileTab(state, inside))
 				openPaneRef.current('files')
 			}
 			guardFile(projectIdForEdits, inside === activePath ? undefined : activePath, open)
 		},
-		[updatePanelTabs, project?.path, guardFile, projectIdForEdits, activePath],
+		[updatePanelTabs, project?.path, guardFile, projectIdForEdits, activePath, conversationFiles],
 	)
 	// A page or a picture opens in the Browser pane; a document or code opens in Files.
 	const openOutput = useCallback(
@@ -1889,7 +1919,7 @@ export function App({
 		[api],
 	)
 	// Keyed on the id: any other change to the project must not make every reply look its links up again.
-	const filesProjectId = project?.id
+	const filesProjectId = conversationFiles ? conversationFilesId(sessionId) : project?.id
 	const projectFiles = useMemo(
 		() =>
 			filesEnabled && filesProjectId && api.resolveProjectLinks
@@ -8704,16 +8734,16 @@ export function App({
 				/>
 			),
 			body:
-				project && filesEnabled ? (
+				project && filesEnabled && filesProjectId ? (
 					activePath ? (
 						<LineFeedback.Provider value={lineFeedback}>
 							<FilePanelBody
 								edits={fileEdits}
 								key={sessionId}
 								api={api}
-								projectId={project.id}
-								projectName={project.name}
-								projectFolder={project.path}
+								projectId={filesProjectId}
+								projectName={conversationFiles ? SCRATCH_LABEL : project.name}
+								projectFolder={conversationFiles ? undefined : project.path}
 								activePath={activePath}
 								line={panelTabs.line}
 								editors={editors}
@@ -8732,16 +8762,42 @@ export function App({
 						</LineFeedback.Provider>
 					) : (
 						<div className="file-panel" data-wide data-files-home>
+							{conversationFiles && (
+								<h3 className="conversation-files-heading" data-conversation-files-heading>
+									{CONVERSATION_FILES_HEADING}
+								</h3>
+							)}
 							<FileTree
 								key={sessionId}
 								api={api}
 								onExpandedFolders={setExpandedFileFolders}
-								projectId={project.id}
+								projectId={filesProjectId}
 								home
 								onOpen={(path) => openProjectFile(path)}
 								refreshToken={filesRefresh}
 								marks={fileMarks?.projectId === project.id ? fileMarks.marks : undefined}
 							/>
+							{conversationFiles && elsewhereOutputs.length > 0 && (
+								<section className="conversation-files-elsewhere" data-conversation-elsewhere>
+									<h3 className="conversation-files-heading">Saved somewhere else</h3>
+									<ul>
+										{elsewhereOutputs.map((file) => (
+											<li key={file.path}>
+												<button
+													type="button"
+													className="conversation-files-row"
+													title={file.path}
+													onClick={() => openOutputBeside(file.path)}
+												>
+													<FileTypeIcon path={file.name} />
+													<span className="conversation-files-name">{file.name}</span>
+													<span className="conversation-files-folder">{file.folder}</span>
+												</button>
+											</li>
+										))}
+									</ul>
+								</section>
+							)}
 						</div>
 					)
 				) : (

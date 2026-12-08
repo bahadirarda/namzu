@@ -1,3 +1,5 @@
+import { scratchLabelled, splitScratchPath } from '../shared/conversation-files.js'
+
 /**
  * Paths as a person reads them: inside the project, the part after the project's folder; elsewhere,
  * with the home folder written as `~` and a long middle replaced by an ellipsis. The full path
@@ -45,6 +47,9 @@ export function middleEllipsis(text: string, max = 48): string {
 
 /** A path for a sentence or a row: project-relative when it can be, else `~`-shortened, then cut. */
 export function displayPath(path: string, root?: string, max = 48): string {
+	// A conversation's own folder is `scratch`, whatever the long path to it is.
+	const own = splitScratchPath(path)
+	if (own) return middleEllipsis(scratchLabelled(path), max)
 	const relative = projectRelative(path, root)
 	if (relative !== undefined)
 		return middleEllipsis(relative === '.' ? 'the project folder' : relative, max)

@@ -65,6 +65,7 @@ import {
 	type ContextReport,
 	readContextReport,
 } from '../shared/context-protocol.js'
+import { conversationOfFilesId } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type {
 	CustomEndpointAction,
@@ -314,6 +315,7 @@ import {
 } from './attachments.js'
 import { type BackgroundWorkOwner, BackgroundWorkStatusTracker } from './background-work-status.js'
 import { ComputerGrants } from './computer-grants.js'
+import { findConversationScratch } from './conversation-scratch.js'
 import { ConversationUnread } from './conversation-unread.js'
 import type { ExportConversation, ExportProject } from './data-export.js'
 import {
@@ -946,6 +948,8 @@ export class Operator {
 			projectFolders?: ProjectFolderMover
 			/** The folders a project carries besides its own; the engine is told them for new conversations. */
 			extraFolders?: (path: string) => string[]
+			/** `NAMZU_HOME`: where a conversation with no project keeps its own folder. */
+			namzuHome?: () => string
 			/**
 			 * The folder, out of the ones the project was given, a conversation's next prompt is told
 			 * to work in: the one the person chose for it, or the project's default for its first.
@@ -6142,6 +6146,8 @@ export class Operator {
 	 * connection: these calls read the folder directly, so they work while it reconnects.
 	 */
 	private async projectRoots(projectId: unknown): Promise<string[]> {
+		const owner = conversationOfFilesId(projectId)
+		if (owner !== undefined) return [await this.conversationRoot(owner)]
 		const project = this.project(projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		// A chat's own scratch folder is its work folder; the shared chat folder is not one chat's.
@@ -6154,6 +6160,36 @@ export class Operator {
 			throw new ExpectedHostAnswer('This project folder is not available.')
 		}
 		return [real, ...(project.view.path === real ? [] : [project.view.path])]
+	}
+	/** True for a conversation in the shared chats folder: no project, its own folder made by the engine. */
+	private isSharedChat(project: Project): boolean {
+		return project.view.isChat === true && !project.view.scratch && !project.view.palId
+	}
+	/** The folder of a conversation's own files, or its project's folder when it has none. */
+	private conversationWorkFolder(session: Conversation, project: Project): string {
+		if (!this.isSharedChat(project)) return project.view.path
+		const known = this.conversationFolderCache.get(session.runtimeSessionId)
+		if (known) return known
+		const home = this.options.namzuHome?.()
+		const found = home ? findConversationScratch(home, session.runtimeSessionId) : undefined
+		if (found) this.conversationFolderCache.set(session.runtimeSessionId, found)
+		return found ?? project.view.path
+	}
+	private readonly conversationFolderCache = new Map<string, string>()
+	/** The real folder the Files pane shows for a conversation with no project. */
+	private async conversationRoot(sessionId: string): Promise<string> {
+		const session = this.session(sessionId)
+		const project = this.project(session.view.projectId)
+		if (!this.isSharedChat(project) || session.view.palId)
+			throw new ExpectedHostAnswer('Files are only available in a project folder.')
+		const folder = this.conversationWorkFolder(session, project)
+		if (folder === project.view.path)
+			throw new ExpectedHostAnswer('This conversation has no files yet.')
+		try {
+			return await realpath(folder)
+		} catch {
+			throw new ExpectedHostAnswer('This conversation has no files yet.')
+		}
 	}
 	async projectWatchRoot(projectId: string): Promise<string | undefined> {
 		const view = this.projects.get(projectId)?.view
@@ -6186,6 +6222,14 @@ export class Operator {
 	}
 	/** What each conversation of the project may show beside it. */
 	private projectOutputAccesses(projectId: string): OutputAccess[] {
+		const owner = conversationOfFilesId(projectId)
+		if (owner !== undefined) {
+			try {
+				return [this.outputAccess(owner)]
+			} catch {
+				return []
+			}
+		}
 		const found: OutputAccess[] = []
 		for (const [id, item] of this.conversations) {
 			if (item.view.projectId !== projectId || item.view.palId) continue
@@ -6253,10 +6297,10 @@ export class Operator {
 						? tool.view.path
 						: undefined
 			if (path && isAbsolute(path)) written.push(path)
-			else if (path) written.push(resolve(project.view.path, path))
+			else if (path) written.push(resolve(this.conversationWorkFolder(session, project), path))
 		}
 		for (const made of this.madeScans.get(sessionId)?.made ?? []) written.push(made.path)
-		return { root: project.view.path, written }
+		return { root: this.conversationWorkFolder(session, project), written }
 	}
 	/** The folder a conversation's Browser pane may open local files from; none for a Pal. */
 	browserWorkFolder(sessionId: unknown): string | undefined {
@@ -6274,7 +6318,7 @@ export class Operator {
 		if (project?.view.palId) return undefined
 		// A conversation's own scratch folder is Namzu's, so it needs no trust to be looked in.
 		if (!project?.view.trusted && !project?.view.scratch) return undefined
-		return project.view.path
+		return this.conversationWorkFolder(session, project)
 	}
 	private beginMadeScan(session: Conversation): void {
 		if (session.view.palId) return
@@ -6342,7 +6386,9 @@ export class Operator {
 		this.outputAccess(sessionId)
 		// A turn still ending has its scan under way; wait for it, so a pull right after sees it.
 		await this.madeScans.get(sessionId)?.settled
-		const work = this.projects.get(this.session(sessionId).view.projectId)?.view.path
+		const owned = this.session(sessionId)
+		const ownedProject = this.projects.get(owned.view.projectId)
+		const work = ownedProject ? this.conversationWorkFolder(owned, ownedProject) : undefined
 		return (this.madeScans.get(sessionId)?.made ?? []).map(({ path, turn }) => ({
 			path,
 			turn,
