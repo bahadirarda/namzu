@@ -86,6 +86,21 @@ describe.skipIf(process.platform === 'win32')(
 			expect(existsSync(spilledPath(result.output))).toBe(true)
 		})
 
+		it('keeps the true end of the stream when it passes the limit by only a little', async () => {
+			const tool = await bashWith({ NAMZU_BASH_MAX_BUFFER_BYTES: '20000' })
+			const { context } = scratch()
+			// About 24 KB: a few KB past the limit, less than the 12 KiB end that is kept.
+			const result = await tool.execute({ command: 'seq 1 5000', timeout: 60_000 }, context)
+			expect(result.success).toBe(true)
+			const whole = readFileSync(spilledPath(result.output), 'utf8')
+			expect(whole.length).toBeGreaterThan(20000)
+			// The last 12 KiB of the file, whole, sits in the result (the first cut line may be partial).
+			const end = whole.slice(-(12 * 1024 - 8))
+			expect(result.output).toContain(end)
+			// No line is shown twice.
+			expect(result.output.split('\n4999\n').length).toBe(2)
+		})
+
 		it('is not stopped, and says nothing about a file, while it stays under the limit', async () => {
 			const tool = await bashWith({ NAMZU_BASH_MAX_BUFFER_BYTES: '4096' })
 			const { context } = scratch()

@@ -102,6 +102,8 @@ interface SpilledStream {
 	bytes: number
 	/** The command printed past the file limit and was stopped. */
 	stopped: boolean
+	/** The command was handed to the job registry and still runs; the file holds what it printed until then. */
+	stillRunning?: boolean
 }
 
 interface SpillState {
@@ -116,6 +118,9 @@ interface SpillState {
 
 /** The one line that tells the model where the whole stream is. */
 export function spillNotice(spill: SpilledStream): string {
+	if (spill.stillRunning === true) {
+		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}]`
+	}
 	return spill.stopped
 		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}]`
 		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}]`
@@ -530,7 +535,15 @@ export function execHostShell(
 				const path = joinPath(folder, `bash-${randomUUID()}-${stream}.txt`)
 				const fd = openSync(path, 'wx', 0o600)
 				for (const chunk of head) writeSync(fd, chunk)
-				return { path, fd, written: head.reduce((n, c) => n + c.length, 0), tail: [], tailBytes: 0 }
+				// The end of what the command printed so far is in memory, not in `rest`.
+				const tail: Buffer[] = []
+				let tailBytes = 0
+				for (let i = head.length - 1; i >= 0 && tailBytes < SPILLED_TAIL_BYTES; i--) {
+					const chunk = head[i] as Buffer
+					tail.unshift(chunk)
+					tailBytes += chunk.length
+				}
+				return { path, fd, written: head.reduce((n, c) => n + c.length, 0), tail, tailBytes }
 			} catch {
 				// No place to write: the command is stopped at the limit, as it always was.
 				return undefined
@@ -583,8 +596,8 @@ export function execHostShell(
 						cancel('maxBuffer')
 					} else {
 						const rest = chunk.subarray(kept)
+						const room = Math.max(0, fileCap - spill.written)
 						try {
-							const room = Math.max(0, fileCap - spill.written)
 							if (room > 0) writeSync(spill.fd, rest.subarray(0, room))
 							spill.written += Math.min(room, rest.length)
 							if (rest.length > room) {
@@ -604,8 +617,10 @@ export function execHostShell(
 							})
 							cancel('maxBuffer')
 						}
-						spill.tail.push(Buffer.from(rest))
-						spill.tailBytes += rest.length
+						// Only what the file holds: the tail shown is the end of the file.
+						const stored = Buffer.from(rest.subarray(0, Math.min(room, rest.length)))
+						spill.tail.push(stored)
+						spill.tailBytes += stored.length
 						while (
 							spill.tail.length > 1 &&
 							spill.tailBytes - (spill.tail[0]?.length ?? 0) >= SPILLED_TAIL_BYTES
@@ -646,12 +661,20 @@ export function execHostShell(
 			if (state.spill !== undefined) {
 				// The start and the end of what it printed; the whole stream is in the file.
 				const head = Buffer.concat(state.chunks, state.bytes).subarray(0, SPILLED_HEAD_BYTES)
-				let tail = Buffer.concat(state.spill.tail).subarray(-SPILLED_TAIL_BYTES)
+				// Never repeat what the start already holds (a small in-memory limit).
+				const tailRoom = Math.min(
+					SPILLED_TAIL_BYTES,
+					Math.max(0, state.spill.written - head.length),
+				)
+				let tail = Buffer.concat(state.spill.tail).subarray(
+					tailRoom === 0 ? Number.POSITIVE_INFINITY : -tailRoom,
+				)
 				// Do not start on the middle of a character.
 				let skip = 0
 				while (skip < tail.length && skip < 4 && ((tail[skip] ?? 0) & 0xc0) === 0x80) skip++
 				tail = tail.subarray(skip)
-				return `${createHostOutputDecoder().write(head)}\n[... omitted ...]\n${createHostOutputDecoder().write(tail)}`
+				const contiguous = state.spill.written <= head.length + tail.length
+				return `${createHostOutputDecoder().write(head)}${contiguous ? '' : '\n[... omitted ...]\n'}${createHostOutputDecoder().write(tail)}`
 			}
 			const bytes = Buffer.concat(state.chunks, state.bytes)
 			// Do not flush an incomplete character cut by our byte cap.
@@ -806,6 +829,9 @@ export function execHostShell(
 				backgroundedBy: reason,
 				stdout: decodeCapture('stdout'),
 				stderr: decodeCapture('stderr'),
+				...(spilledStreams().length > 0
+					? { spilled: spilledStreams().map((one) => ({ ...one, stillRunning: true })) }
+					: {}),
 			})
 			return true
 		}
@@ -1364,6 +1390,7 @@ const BashToolBase = defineTool({
 					success: true,
 					output: [
 						formatShellOutput(stdout, stderr),
+						...(spilled ?? []).map(spillNotice),
 						timedOut || backgroundedBy === undefined
 							? movedToBackgroundMessage(backgroundedJobId, input.timeout)
 							: handedOffMessage(backgroundedJobId, backgroundedBy),
@@ -1376,6 +1403,9 @@ const BashToolBase = defineTool({
 						...(timedOut || backgroundedBy === undefined ? { timedOut: true } : {}),
 						movedToBackground: true,
 						...(backgroundedBy ? { backgroundedBy } : {}),
+						...(spilled !== undefined
+							? { outputFiles: spilled.map(({ stream, path }) => ({ stream, path })) }
+							: {}),
 					},
 					facts: {
 						kind: 'command',

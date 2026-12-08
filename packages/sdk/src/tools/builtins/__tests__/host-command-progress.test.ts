@@ -144,7 +144,7 @@ describe('a foreground command on the host', () => {
 		const result = await pending
 		expect(result.success).toBe(false)
 		expect(result.error).toContain('stdout output file limit exceeded')
-		expect(result.output).toContain('STDOUT:\n01234567\n[... omitted ...]\n89\n\nSTDERR:\nfailure')
+		expect(result.output).toContain('STDOUT:\n012345678\n\nSTDERR:\nfailure')
 		expect(result.output).toContain('The command printed more than 9 bytes and was stopped')
 		expect(result.output).not.toContain('0123456789')
 		expect(result.data).toMatchObject({ timedOut: false })
