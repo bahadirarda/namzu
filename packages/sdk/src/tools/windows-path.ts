@@ -75,3 +75,67 @@ export function isWithinWindows(
 ): boolean {
 	return windowsRelativeWithin(root, candidate, env) !== undefined
 }
+
+const DOS_DEVICE_NAME = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])$/iu
+
+/**
+ * Why a Windows path hides what it names, or undefined when it reads as it is.
+ *
+ * Deny rules and root checks match text, and Windows has spellings that reach the same place under a
+ * different text: device and `\\?\` forms, a network share, an alternate data stream (`:` after the
+ * drive), an 8.3 short name (`PROGRA~1`), a segment that ends in a dot or a space (Windows drops it),
+ * a DOS device name (`CON`, `NUL.txt`) and a run of three or more dots. A path in one of those forms
+ * is not passed as "inside": the person is asked. Pure text, so it runs under test on any host; callers
+ * apply it only to Windows-style paths.
+ */
+export function hiddenWindowsPathReason(path: string): string | undefined {
+	if (/^[\\/]{2}[?.][\\/]/u.test(path) || /^[\\/]\?\?[\\/]/u.test(path)) {
+		return 'a device path (\\\\?\\, \\\\.\\ or \\??\\)'
+	}
+	if (/^[\\/]{2}[^\\/]/u.test(path)) return 'a network (UNC) path'
+	const rest = path.replace(/^[A-Za-z]:/u, '')
+	if (rest.includes(':')) return 'a name with ":" after the drive (an alternate data stream)'
+	for (const segment of rest.split(/[\\/]/u)) {
+		if (segment === '' || segment === '.' || segment === '..') continue
+		if (/^\.{3,}$/u.test(segment)) return 'a segment of three or more dots'
+		if (/~\d/u.test(segment)) return 'an 8.3 short name (~ followed by a digit)'
+		if (/[. ]$/u.test(segment)) return 'a segment that ends in a dot or a space'
+		const stem = segment.split('.')[0] ?? segment
+		if (DOS_DEVICE_NAME.test(stem.replace(/ +$/u, ''))) return 'a DOS device name'
+	}
+	return undefined
+}
+
+/**
+ * The folder a Git Bash `pwd -PW` printed (`C:/Users/me/work`) as a Windows path, or undefined when
+ * it is not a drive path or hides what it names ({@link hiddenWindowsPathReason}). A folder the
+ * shell cannot report this way is not carried.
+ */
+export function windowsBashDirectory(
+	reported: string,
+	rules: typeof win32 = win32,
+): string | undefined {
+	if (!/^[A-Za-z]:[\\/]/u.test(reported)) return undefined
+	const native = rules.normalize(reported)
+	return hiddenWindowsPathReason(native) === undefined ? native : undefined
+}
+
+/**
+ * Why a path operand written in a shell line hides what it names, read by Windows rules, or
+ * undefined. Inside one of the roots only the part below the root is looked at (a root's own name,
+ * such as a profile folder with a short alias, is the person's choice); anywhere else the whole path.
+ * Pure text, so the shell readers run it under test on any host.
+ */
+export function hiddenWindowsOperand(
+	operand: string,
+	roots: readonly string[],
+): string | undefined {
+	if (win32.isAbsolute(operand) && !/^[\\/]{2}[?.]|^[\\/]\?\?/u.test(operand)) {
+		const absolute = win32.resolve(operand)
+		for (const root of roots) {
+			const rel = win32.relative(win32.resolve(root), absolute)
+			if (!rel.startsWith('..') && !win32.isAbsolute(rel)) return hiddenWindowsPathReason(rel)
+		}
+	}
+	return hiddenWindowsPathReason(operand)
+}

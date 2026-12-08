@@ -92,18 +92,20 @@ export function startingDirectory(sessionId: string, base: string): string {
 /**
  * The cwd used by bash execution and host authorization. Hosts must resolve it
  * for each call, not cache the session's initial directory. Sandboxed commands
- * (including sandbox escapes) and Windows never use the carried POSIX cwd.
+ * (including sandbox escapes) and a Windows shell that is not Git Bash never use the carried cwd;
+ * Git Bash reports it as a Windows path (`pwd -PW`) and carries it like a POSIX shell.
  */
 export function effectiveBashWorkingDirectory(
 	sessionId: string | undefined,
 	workingDirectory: string,
 	options: {
 		sandboxed?: boolean
-		shell?: Pick<CommandShell, 'path' | 'windows'>
+		shell?: Pick<CommandShell, 'path' | 'windows'> & Partial<Pick<CommandShell, 'dialect'>>
 	} = {},
 ): string {
 	const shell = options.shell ?? hostCommandShell()
-	if (options.sandboxed || sessionId === undefined || shell.windows || shell.path === undefined)
+	const unreadable = shell.windows === true && shell.dialect !== 'bash'
+	if (options.sandboxed || sessionId === undefined || unreadable || shell.path === undefined)
 		return workingDirectory
 	return startingDirectory(sessionId, workingDirectory)
 }

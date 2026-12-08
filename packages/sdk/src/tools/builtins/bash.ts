@@ -1365,13 +1365,13 @@ const BashToolBase = defineTool({
 		const offer = context.backgroundJobs?.registerForeground?.bind(context.backgroundJobs)
 
 		// The directory carries over between calls of a session on a POSIX host
-		// shell; the shell records where it ended, read back in `finally`.
+		// shell or Git Bash on Windows; the shell records where it ended, read back in `finally`.
 		const hostShell = hostCommandShell()
 		const carryDirectory =
 			context.sandbox === undefined &&
 			typeof context.sessionId === 'string' &&
 			hostShell.path !== undefined &&
-			hostShell.windows !== true
+			(hostShell.windows !== true || isWindowsBash(hostShell))
 		const cwdFile = carryDirectory && input.workdir === undefined ? newCwdFile() : undefined
 		let settled = false
 		const settle = async (): Promise<string | undefined> => {
@@ -1390,6 +1390,7 @@ const BashToolBase = defineTool({
 				cwdFile,
 				context,
 				context.workingDirectoryChanged,
+				{ windowsBash: isWindowsBash(hostShell) },
 			)
 			return [gone, reset].filter(Boolean).join('\n') || undefined
 		}
@@ -1422,7 +1423,9 @@ const BashToolBase = defineTool({
 				leftRunning,
 				spilled,
 			} = await execHostShell(
-				cwdFile === undefined ? input.command : withCwdCapture(input.command, cwdFile),
+				cwdFile === undefined
+					? input.command
+					: withCwdCapture(input.command, cwdFile, { windowsBash: isWindowsBash(hostShell) }),
 				{
 					cwd: startDirectory,
 					timeout: input.timeout,

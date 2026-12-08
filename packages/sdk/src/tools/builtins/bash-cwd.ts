@@ -10,8 +10,11 @@
  * directory has to lie inside the turn's roots (the working directory, the
  * directories added for the session, any path this call was approved for); a
  * command that leaves them is put back at the session's working directory and
- * the result says so. And a directory that no longer exists is dropped, and the next result says so. Nothing here applies to a sandboxed command or to Windows shells,
- * whose paths a host process cannot use as they are printed.
+ * the result says so. And a directory that no longer exists is dropped, and the next result says so. Nothing here applies to a sandboxed command or to a Windows shell
+ * other than Git Bash, whose paths a host process cannot use as they are printed.
+ * Git Bash is read back with `pwd -PW` (`C:/Users/me/work`), turned into a
+ * Windows path, and refused when its spelling hides what it names (a short
+ * name, a device form): the previous folder is kept then.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -32,7 +35,7 @@ import {
 } from '../carried-directory.js'
 import { checkoutOf } from '../checkout.js'
 import { pathOutsideRoots, toolRoots } from '../paths.js'
-import { isWithinWindows, usesWindowsPaths } from '../windows-path.js'
+import { isWithinWindows, usesWindowsPaths, windowsBashDirectory } from '../windows-path.js'
 import { readBoundedFile } from './bounded-file-read.js'
 
 /**
@@ -81,8 +84,16 @@ function shellQuote(text: string): string {
  * status is the command's own. A command that ends the shell itself (`exit`)
  * records nothing, so the directory stays as it was.
  */
-export function withCwdCapture(command: string, file: string): string {
-	return `eval ${shellQuote(command)}\n__namzu_status=$?\npwd -P >| ${shellQuote(file)} 2>/dev/null\nexit $__namzu_status`
+export function withCwdCapture(
+	command: string,
+	file: string,
+	options: { readonly windowsBash?: boolean } = {},
+): string {
+	// Git Bash prints the physical folder in its drive form with `-W`, and opens the file by the
+	// forward-slash spelling of its Windows path.
+	const pwd = options.windowsBash === true ? 'pwd -PW' : 'pwd -P'
+	const target = options.windowsBash === true ? file.replace(/\\/g, '/') : file
+	return `eval ${shellQuote(command)}\n__namzu_status=$?\n${pwd} >| ${shellQuote(target)} 2>/dev/null\nexit $__namzu_status`
 }
 
 export function newCwdFile(): string {
@@ -102,6 +113,8 @@ export async function recordDirectory(
 		readonly from: string
 		readonly to: string
 	}) => Promise<void> | void,
+	/** The shell is Git Bash on Windows: the file holds a `pwd -PW` folder. */
+	options: { readonly windowsBash?: boolean } = {},
 ): Promise<string | undefined> {
 	const previous = carried.get(sessionId)
 	const from =
@@ -117,6 +130,16 @@ export async function recordDirectory(
 		await rm(file, { force: true })
 	}
 	if (reported === '') return undefined
+	if (options.windowsBash === true) {
+		const native = windowsBashDirectory(reported)
+		// Not a drive path, or spelled so that it hides what it names: the previous folder stays.
+		if (native === undefined) {
+			return /^[A-Za-z]:[\\/]/u.test(reported)
+				? `Shell cwd stayed ${from}: ${reported} is spelled so that it hides what it names (a short name, a device form or a data stream), so it is not carried. Use its full path.`
+				: undefined
+		}
+		reported = native
+	}
 	rememberLastShellDirectory(sessionId, reported)
 	const base = context.workingDirectory
 	const outside = await pathOutsideRoots(toolRoots(context), reported)

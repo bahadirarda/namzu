@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { effectiveBashWorkingDirectory } from './carried-directory.js'
-import { isWithinWindows, usesWindowsPaths } from './windows-path.js'
+import { hiddenWindowsPathReason, isWithinWindows, usesWindowsPaths } from './windows-path.js'
 
 export function isHomeRelativePath(path: string | undefined): boolean {
 	return path === '~' || path?.startsWith('~/') === true
@@ -40,10 +40,23 @@ export function resolveWithin(root: string, candidate: string | undefined): stri
 	// different drive on Windows); a leading `..` means it climbed out.
 	if (rel.startsWith('..') || isAbsolute(rel)) {
 		// On Windows the same folder has more than one spelling (8.3 alias, case); only a path that
-		// is outside under its canonical spelling too is refused.
-		if (usesWindowsPaths() && isWithinWindows(resolvedRoot, resolved)) return resolved
+		// is outside under its canonical spelling too is refused. A spelling that hides what it names
+		// (device form, short name, data stream) is never passed as inside: it is refused, so a person
+		// is asked, because deny rules read text.
+		if (
+			usesWindowsPaths() &&
+			hiddenWindowsPathReason(resolved) === undefined &&
+			isWithinWindows(resolvedRoot, resolved)
+		)
+			return resolved
 		throw new Error(
 			`Path escapes the working directory: ${candidate}. ${OUTSIDE_ROOTS_GUIDANCE(`inside ${resolvedRoot}`)}`,
+		)
+	}
+	// Below the root by its text, but spelled so that it may name something else.
+	if (usesWindowsPaths() && hiddenWindowsPathReason(rel) !== undefined) {
+		throw new Error(
+			`Path escapes the working directory: ${candidate}. It is spelled so that it hides what it names (${hiddenWindowsPathReason(rel)}). ${OUTSIDE_ROOTS_GUIDANCE(`inside ${resolvedRoot}`)}`,
 		)
 	}
 	return resolved
