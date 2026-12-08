@@ -1,5 +1,29 @@
 # @namzu/cli
 
+## 68.10.0
+
+### Minor Changes
+
+- 67cd925: An approval for a command that is exactly one `sed -i` of plain `s/old/new/` commands over literal files now shows each file's changed lines as before and after, under the command, in the terminal box and on Desktop's approval card. The change is worked out in JavaScript from the file's text as it is now; `sed` is not run for it, and what runs and what is asked are unchanged. A command or file the reader does not fully understand (an address, a glob, a pipe, a pattern that cannot be translated exactly, a binary or oversized file) keeps the command line alone as before. `@namzu/sdk` adds `parseSedEdit`, `previewSedEdit`, `sedEditPreview` and the optional `sedEdit` field (`AcpSedEditPreview`) on a permission request's tool call; nothing existing changes, so a host that ignores the field behaves as before.
+
+### Patch Changes
+
+- 68cd6c2: Undo history in a folder that is not a Git checkout works under a non-English locale: the check for "not a git repository" now asks Git for its English message, so edits a command makes there are recorded instead of the snapshot failing.
+- 87d2764: The terminal no longer strips a `<sandbox_violations>` block from a failed tool's text; nothing produced one, and a tool whose own output contained that text is now shown as written.
+- 973e0e5: Hypermode no longer runs a simple request as a workflow. The text the model reads now says to work alone on conversational turns, questions and trivial mechanical edits, a one-scope task is no longer given a workflow with a second agent, and the reminder that followed the first edit of a turn is gone. The large-run warning now applies under hypermode as well, so the agent-count guideline holds. Nothing to change on your side.
+- 54447d3: A command that edits files in a project folder that is not a Git checkout (`sed -i`, a redirect, a script) is now recorded in the turn's undo history like one in a Git project, so `/restore` and Desktop's undo can put the files back. Before, such a turn only said that undo could not track the command. Folders over the scan limits, sandboxed calls, background jobs, overlapping commands and child work are still reported as not covered.
+- 133d0f3: `execHostShell` takes `spill?: boolean` (default `true`). `false` keeps the old limit: a stream past `maxBuffer` stops the command with `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` and nothing is written to a file. A scheduled job's gate and script and the terminal's `!` line pass `false`, so a gate that prints more than 10 MB is again skipped as ended instead of running on and leaving a file in the system temp folder. A host that calls `execHostShell` and wants the stop keeps it by passing `spill: false`.
+- e2aba2e: On Windows the model now gets shell guidance that matches the shell it really runs: the `sh` Desktop carries and cmd.exe each get their own text (they got none, or Git Bash's), every Windows shell is told how to stop a program and not to delete paths listed through another shell, and the bash tool no longer says the working directory persists between calls where it does not. A `NAMZU_BASH_SHELL` that is relative, missing or not a bash or sh program is ignored with a plain notice and the shell is looked up as usual, instead of the command failing. Additive: `@namzu/sdk` exports `WINDOWS_CMD_GUIDANCE`, `WINDOWS_SH_GUIDANCE`, `isWindowsPosixShell`, `isWindowsShell`, `windowsShellFact` and `windowsShellGuidance`; `WINDOWS_BASH_GUIDANCE` stays. Nothing to change on your side.
+- Updated dependencies [646476d]
+- Updated dependencies [133d0f3]
+- Updated dependencies [1cb1f04]
+- Updated dependencies [60a81f4]
+- Updated dependencies [87d2764]
+- Updated dependencies [e2aba2e]
+- Updated dependencies [67cd925]
+- Updated dependencies [f3539b1]
+  - @namzu/sdk@85.3.0
+
 ## 68.9.2
 
 ### Patch Changes

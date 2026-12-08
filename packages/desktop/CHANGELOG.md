@@ -1,5 +1,21 @@
 # @namzu/desktop
 
+## 0.8.86
+
+### Patch Changes
+
+- 147d01b: With a brand pack installed, the small working window shown while the agent uses another application, the Quick Entry box, the print window and a conversation tab's screen-reader label now say the brand's name instead of Namzu. Nothing changes without a pack.
+- 67cd925: An approval for a command that is exactly one `sed -i` of plain `s/old/new/` commands over literal files now shows each file's changed lines as before and after, under the command, in the terminal box and on Desktop's approval card. The change is worked out in JavaScript from the file's text as it is now; `sed` is not run for it, and what runs and what is asked are unchanged. A command or file the reader does not fully understand (an address, a glob, a pipe, a pattern that cannot be translated exactly, a binary or oversized file) keeps the command line alone as before. `@namzu/sdk` adds `parseSedEdit`, `previewSedEdit`, `sedEditPreview` and the optional `sedEdit` field (`AcpSedEditPreview`) on a permission request's tool call; nothing existing changes, so a host that ignores the field behaves as before.
+- Updated dependencies [646476d]
+- Updated dependencies [133d0f3]
+- Updated dependencies [1cb1f04]
+- Updated dependencies [60a81f4]
+- Updated dependencies [87d2764]
+- Updated dependencies [e2aba2e]
+- Updated dependencies [67cd925]
+- Updated dependencies [f3539b1]
+  - @namzu/sdk@85.3.0
+
 ## 0.8.85
 
 ### Patch Changes
