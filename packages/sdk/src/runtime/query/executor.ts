@@ -2963,6 +2963,9 @@ export class ToolExecutor {
 			dispatchTool: (name, input, options) =>
 				this.dispatchNested(name, input, context, recordObservation, undefined, options),
 			sandbox: this.config.sandbox,
+			...(this.outputDirectory() !== undefined && !this.sandboxed
+				? { toolOutputDirectory: this.outputDirectory() as string }
+				: {}),
 			fileReadTracker: this.fileReadTracker,
 			receiptVisible: this.receiptVisible,
 			...(this.historyView

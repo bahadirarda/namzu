@@ -838,6 +838,14 @@ export interface ToolContext {
 	backgroundJobs?: BackgroundJobRegistryRef
 
 	/**
+	 * Where a tool may keep output too large to hand the model whole (the
+	 * session's tool-output folder). `bash` writes a stream that outgrew its
+	 * in-memory limit here and names the file in its result. Absent, such a
+	 * stream goes to a folder of the system temp folder.
+	 */
+	toolOutputDirectory?: string
+
+	/**
 	 * Where the `skill` tool reads from.
 	 *
 	 * Absent means the turn has no skills, and the tool says so rather than

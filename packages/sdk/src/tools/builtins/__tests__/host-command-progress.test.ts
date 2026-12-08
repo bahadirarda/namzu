@@ -1,6 +1,11 @@
 import { EventEmitter } from 'node:events'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+
+import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
 
 import type { ToolContext } from '../../../types/tool/index.js'
 import { BashTool } from '../bash.js'
@@ -44,8 +49,16 @@ function command() {
 	}
 }
 
+// Where a stream that outgrows its in-memory limit is kept; removed after the file's tests.
+const spillDirectory = mkdtempSync(join(tmpdir(), 'namzu-progress-spill-'))
+afterAll(() => removeTempDir(spillDirectory))
+
 function context(report: ToolContext['report']): ToolContext {
-	return { workingDirectory: '/workspace', report } as ToolContext
+	return {
+		workingDirectory: '/workspace',
+		report,
+		toolOutputDirectory: spillDirectory,
+	} as ToolContext
 }
 
 describe('a foreground command on the host', () => {
@@ -117,6 +130,8 @@ describe('a foreground command on the host', () => {
 
 	it('keeps the per-stream output cap as a failure instead of silently truncating success', async () => {
 		vi.stubEnv('NAMZU_BASH_MAX_BUFFER_BYTES', '8')
+		// Past the in-memory limit the stream goes into a file; this is the far-off stop.
+		vi.stubEnv('NAMZU_BASH_MAX_OUTPUT_FILE_BYTES', '9')
 		vi.resetModules()
 		const { BashTool: boundedBash } = await import('../bash.js')
 		// A fresh module graph has not run the runtime file check yet; the shell tool would wait for it.
@@ -128,8 +143,9 @@ describe('a foreground command on the host', () => {
 		child.finish(null, 'SIGTERM')
 		const result = await pending
 		expect(result.success).toBe(false)
-		expect(result.error).toContain('stdout maxBuffer length exceeded')
-		expect(result.output).toContain('STDOUT:\n01234567\n\nSTDERR:\nfailure')
+		expect(result.error).toContain('stdout output file limit exceeded')
+		expect(result.output).toContain('STDOUT:\n01234567\n[... omitted ...]\n89\n\nSTDERR:\nfailure')
+		expect(result.output).toContain('The command printed more than 9 bytes and was stopped')
 		expect(result.output).not.toContain('0123456789')
 		expect(result.data).toMatchObject({ timedOut: false })
 		expect(stopTree.mock.calls.map(([, signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL'])
