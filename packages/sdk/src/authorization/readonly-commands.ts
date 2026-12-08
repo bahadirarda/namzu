@@ -51,11 +51,12 @@
  * beside it is refused with every other expansion.
  *
  * A line made only of `echo` and `printf` is read-only too, whatever it prints:
- * literals, and plain variables (`$NAME`, `${NAME}`) whose name does not say
- * credential. Printing runs nothing and writes nothing, so `printf '%s\n'
- * "$NAMZU_SCRATCH"` needs no review. A substitution, any other expansion, a
- * redirection to a file, `printf -v` and a variable named like a secret
- * (`*KEY*`, `*TOKEN*`, `*SECRET*`, ...) are not that and keep the question.
+ * literals, and the few plain variables a line may print (`$NAMZU_SCRATCH`,
+ * `$HOME`, `$USER`, ...). Printing runs nothing and writes nothing, so
+ * `printf '%s\n' "$NAMZU_SCRATCH"` needs no review. A substitution, any other
+ * expansion, any other variable (a secret can be called anything), a
+ * redirection to a file, `printf -v` and a variable in `printf`'s format are
+ * not that and keep the question.
  *
  * Not ported, and so never read-only here: `ps`, `lsof`, `ss`, `date`,
  * `man`, `xargs`, `fd`, `docker logs|inspect`, `[[`, `test`
@@ -993,13 +994,22 @@ function redirectionsAreHarmless(
 /** The programs a print-only line may use. */
 const PRINT_PROGRAMS: ReadonlySet<string> = new Set(['echo', 'printf'])
 
-/** A variable name that says it holds a credential: printing it would put the secret into the transcript. */
-const SECRET_LOOKING_NAME = /(?:KEY|TOKEN|SECRET|PASS|CRED|AUTH|COOKIE|PRIVATE|SIGN|CERT|SESSION)/i
+/**
+ * The variables a print-only line may name. A name that is not on this list is
+ * not read as harmless: a secret can be called anything (`DATABASE_URL`,
+ * `GH_PAT`, `SENTRY_DSN`), so a list of names that look secret would miss
+ * some, and printing one puts it into the transcript the model provider reads.
+ */
+const PRINTABLE_VARIABLE =
+	/^(?:NAMZU_SCRATCH|HOME|USER|USERNAME|LOGNAME|SHELL|PWD|OLDPWD|PATH|TERM|COLORTERM|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|HOSTNAME|OSTYPE|SHLVL|EDITOR|VISUAL|PAGER)$/
+
+/** Stands for a plain variable in the line the lexer reads; no line holds it by itself. */
+const VARIABLE_MARK = '\uE000'
 
 /**
  * The line with every plain `$NAME` / `${NAME}` outside single quotes replaced
- * by a letter, so what is left can be read like a line of literals. Undefined
- * when a variable is named like a credential. Every other `$` is left in place
+ * by a mark, so what is left can be read like a line of literals. Undefined
+ * when a variable is not one of those a line may print. Every other `$` is left in place
  * for the dynamic-syntax check to refuse.
  */
 function withPlainVariablesSpelledOut(line: string): string | undefined {
@@ -1020,8 +1030,8 @@ function withPlainVariablesSpelledOut(line: string): string | undefined {
 				line.slice(i),
 			)
 			if (named !== null) {
-				if (SECRET_LOOKING_NAME.test(named[1] ?? named[2] ?? '')) return undefined
-				out += 'V'
+				if (!PRINTABLE_VARIABLE.test(named[1] ?? named[2] ?? '')) return undefined
+				out += VARIABLE_MARK
 				i += named[0].length - 1
 				continue
 			}
@@ -1051,9 +1061,12 @@ function isPrintOnlyLine(line: string, dialect: ShellDialect): boolean {
 		if (!PRINT_PROGRAMS.has(first.value) || pluginSuppliesProgram(first.value)) return false
 		if (command.words.some((word) => word.expands || isDynamic(word))) return false
 		// `printf -v name` assigns a variable; the format is the first plain word.
+		// A variable there could hold `-v NAME` (split into words when unquoted)
+		// or the format itself, so the format is written out.
 		if (first.value === 'printf') {
 			const next = command.words[1]
-			if (next === undefined || next.value.startsWith('-')) return false
+			if (next === undefined || next.value.startsWith('-') || next.value.includes(VARIABLE_MARK))
+				return false
 		}
 	}
 	return true
