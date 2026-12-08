@@ -9,7 +9,7 @@ import {
 import { isBrandPackage } from '../brand/pack.js'
 import { ExtensionError } from './errors.js'
 import type { TrustedKey } from './keys.js'
-import { parseManifest } from './manifest.js'
+import { PLATFORMS, parseManifest } from './manifest.js'
 import { type PackageFile, openPackage } from './package.js'
 import type { Localized, ManifestIssue } from './types.js'
 import { checkHashes, checkPackageFiles, verifyPackage } from './verify.js'
@@ -27,14 +27,27 @@ export interface ValidationReport {
 	readonly warnings?: string[]
 }
 
-/** The convention for a package file: `<id>-<version>-<platform>.nzx`. Returns a sentence when it is not followed. */
+/**
+ * The convention for a package file: `<id>-<version>-<platform>.nzx`. A brand pack runs nothing, so it is
+ * `<id>-<version>.nzx`, and a build may tag it with one platform name the package format knows.
+ * Returns a sentence when it is not followed.
+ */
 export function packageNameWarning(
 	fileName: string,
 	id: string,
 	version: string,
 	platforms: readonly string[],
+	brand = false,
 ): string | undefined {
 	const base = fileName.split(/[\\/]/).pop() ?? fileName
+	if (brand) {
+		if (
+			base === `${id}-${version}.nzx` ||
+			PLATFORMS.some((p) => base === `${id}-${version}-${p}.nzx`)
+		)
+			return undefined
+		return `the package file is named ${base}; name it <id>-<version>.nzx, for example ${id}-${version}.nzx, so a person can tell which brand pack and version it is`
+	}
 	if (platforms.some((p) => base === `${id}-${version}-${p}.nzx`)) return undefined
 	const example = `${id}-${version}-${platforms[0] ?? 'win32-x64'}.nzx`
 	return `the package file is named ${base}; name it <id>-<version>-<platform>.nzx, for example ${example}, so a person can tell which extension, version and platform it is`
@@ -117,8 +130,11 @@ export function validatePackage(
 	if (fileName === undefined || !r.id || !r.version) return r
 	let platforms: readonly string[] = []
 	let nameWarnings: string[] = []
+	let brand = false
 	try {
-		const m = openPackage(bytes).get('namzu-extension.json')?.bytes
+		const files = openPackage(bytes)
+		brand = isBrandPackage(files)
+		const m = brand ? undefined : files.get('namzu-extension.json')?.bytes
 		const parsed = m ? parseManifest(m) : undefined
 		if (parsed?.ok) {
 			platforms = parsed.manifest.platforms
@@ -127,7 +143,7 @@ export function validatePackage(
 	} catch {
 		// a package that cannot be opened has already been refused above
 	}
-	const w = packageNameWarning(fileName, r.id, r.version, platforms)
+	const w = packageNameWarning(fileName, r.id, r.version, platforms, brand)
 	const all = [...(w ? [w] : []), ...nameWarnings]
 	return all.length ? { ...r, warnings: all } : r
 }

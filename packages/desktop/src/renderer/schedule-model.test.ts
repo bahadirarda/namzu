@@ -452,6 +452,39 @@ describe('the detail', () => {
 	})
 })
 
+describe('a run the scheduler lost', () => {
+	const lost = (reason: string) => ({
+		runId: 'r2',
+		status: 'failed',
+		endedAt: '2026-12-08T06:36:01.962Z',
+		reason,
+	})
+	const reasons = [
+		'Namzu was closed, restarted or updated before this run got going, so it never started. Run it again when you are ready.',
+		'Namzu was closed, restarted or updated while this run was working, so it stopped part way. Run it again to finish it.',
+		'This run ended without saying how it went. Namzu may have been closed, restarted or updated. Run it again.',
+		'This run never got going: its process started but did nothing, so Namzu stopped it. Run it again.',
+	]
+	it('offers the run again with its plain reason for every lost-run outcome', () => {
+		for (const reason of reasons) {
+			const j = job({ lastRun: lost(reason) })
+			expect(runButtonLabel(j)).toBe('Run again')
+			expect(metaLines(j, NOW).some((l) => l.text.endsWith(`, ${reason}`))).toBe(true)
+		}
+	})
+	it('keeps Run now for an ordinary failure and while a run is going', () => {
+		expect(runButtonLabel(job({ lastRun: lost('exit code 2') }))).toBe('Run now')
+		expect(
+			runButtonLabel(job({ lastRun: { ...lost(reasons[0] as string), status: 'failed' } })),
+		).toBe('Run again')
+		expect(
+			runButtonLabel(
+				job({ lastRun: lost(reasons[3] as string), activeRun: { status: 'running' } }),
+			),
+		).toBe('Run now')
+	})
+})
+
 describe('a run that was cut off', () => {
 	const cut = { runId: 'r1', status: 'interrupted', endedAt: '2026-12-08T06:36:01.962Z' }
 	it('offers the run again, in the words of the button and its name', () => {
