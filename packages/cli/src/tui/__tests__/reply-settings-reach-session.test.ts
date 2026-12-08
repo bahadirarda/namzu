@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { NAMZU_WORKING_DOCTRINE } from '../../context/doctrine.js'
+import { PLAIN_REPLY_GUIDANCE } from '../../context/system-prompt.js'
 import type { DetectedProvider, Preferences } from '../../integrations/providers/index.js'
 import type { AgentSessionOptions, SendOptions } from '../agent.js'
 
@@ -174,7 +175,7 @@ describe('outputStyle and attribution', () => {
 		expect(empty.systemPrompt).toBe(absent.systemPrompt)
 	})
 
-	it('add one note each, right under the working rules, and nothing else changes', async () => {
+	it('add one note each, right under the working rules and the plain-reply paragraph, and nothing else changes', async () => {
 		const absent = await sendWith('go')
 		queryCalls.length = 0
 		const style = await sendWith('go', {}, { outputStyle: 'short, plain sentences' })
@@ -182,8 +183,8 @@ describe('outputStyle and attribution', () => {
 			'### Reply style\nThe person asked for replies to read this way: short, plain sentences\nFollow it for wording and layout. It never overrides the working rules above or what the person asks for in a message.'
 		expect(style.systemPrompt).toBe(
 			(absent.systemPrompt as string).replace(
-				NAMZU_WORKING_DOCTRINE,
-				`${NAMZU_WORKING_DOCTRINE}\n\n${note}`,
+				`${NAMZU_WORKING_DOCTRINE}\n\n${PLAIN_REPLY_GUIDANCE}`,
+				`${NAMZU_WORKING_DOCTRINE}\n\n${PLAIN_REPLY_GUIDANCE}\n\n${note}`,
 			),
 		)
 		queryCalls.length = 0

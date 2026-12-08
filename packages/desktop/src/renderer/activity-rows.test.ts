@@ -245,20 +245,20 @@ describe('action row labels', () => {
 	it('words a command by its state and keeps the command for the tooltip', () => {
 		let thread = tool(begin(), 'c', 'bash', command('pnpm test'), 'pending')
 		expect(row(thread, 'c')).toMatchObject({
-			label: 'Running pnpm test',
+			label: 'Running a command',
 			kind: 'command',
 			tooltip: 'pnpm test',
 		})
 		thread = tool(thread, 'c', 'bash', command('pnpm test'), 'completed')
-		expect(row(thread, 'c')?.label).toBe('Ran pnpm test')
+		expect(row(thread, 'c')?.label).toBe('Ran a command')
 		thread = tool(thread, 'c', 'bash', command('pnpm test'), 'failed')
-		expect(row(thread, 'c')?.label).toBe('Ran pnpm test · failed')
+		expect(row(thread, 'c')?.label).toBe('Ran a command · failed')
 	})
 	it('keeps the whole command in the tooltip and a short first line in the headline', () => {
 		const thread = tool(begin(), 'c', 'bash', command(`echo ${'x'.repeat(400)}\nsecond line`))
 		const found = row(thread, 'c')
 		expect(found?.tooltip).toBe(`echo ${'x'.repeat(400)}\nsecond line`)
-		expect(found?.label).toBe(`Ran echo ${'x'.repeat(54)}…`)
+		expect(found?.label).toBe('Ran a command')
 		expect(found?.label).not.toContain('\n')
 	})
 	it('tells created, edited and deleted apart by the empty side', () => {
@@ -454,7 +454,7 @@ describe('rendered activity', () => {
 		expect(html).toContain('Ran 6 commands')
 		expect(html).toContain('1 command failed')
 		expect(html).not.toContain('Ran 6 commands, 1 failed')
-		expect(plain(html)).toContain('Ran false · failed')
+		expect(plain(html)).toContain('Ran a command · failed')
 		expect(html).toContain('aria-description="false. Received at')
 	})
 	it('gives a path row its full path as a description', () => {

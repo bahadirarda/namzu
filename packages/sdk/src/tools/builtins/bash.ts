@@ -122,14 +122,18 @@ interface SpillState {
 	stopped?: boolean
 }
 
+/** Said at the end of a result the model reads for itself, so ids and paths stay out of its reply. */
+const FOR_YOU_ALONE =
+	'This note is for you: do not repeat its ids, paths or folder names to the person unless they need them.'
+
 /** The one line that tells the model where the whole stream is. */
 export function spillNotice(spill: SpilledStream): string {
 	if (spill.stillRunning === true) {
-		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}]`
+		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}] ${FOR_YOU_ALONE}`
 	}
 	return spill.stopped
-		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}]`
-		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}]`
+		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}] ${FOR_YOU_ALONE}`
+		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}] ${FOR_YOU_ALONE}`
 }
 
 /**
@@ -191,9 +195,9 @@ export const COMMAND_HAS_NO_INPUT =
  */
 export function backgroundStartedMessage(jobId: string, outputFile: string | undefined): string {
 	if (outputFile === undefined) {
-		return `Command running in background with ID: ${jobId}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting.`
+		return `Command running in background with ID: ${jobId}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting. ${FOR_YOU_ALONE}`
 	}
-	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port: read shows a progress meter's redrawn line as its last version and, for a long log, its last lines. A program that buffers its output, or a pipe into one such as tail, can keep the file empty until the command finishes.`
+	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port: read shows a progress meter's redrawn line as its last version and, for a long log, its last lines. A program that buffers its output, or a pipe into one such as tail, can keep the file empty until the command finishes. ${FOR_YOU_ALONE}`
 }
 
 /**
@@ -211,7 +215,7 @@ export function killedBySignalMessage(signal: string): string {
 
 export function movedToBackgroundMessage(jobId: string, timeoutMs: number): string {
 	const seconds = Math.max(1, Math.round(timeoutMs / 1000))
-	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT} ${FOR_YOU_ALONE}`
 }
 
 /**
@@ -233,7 +237,7 @@ export function handedOffMessage(jobId: string, reason: 'user' | 'message' | 'in
 			: reason === 'message'
 				? 'so a message from the person could reach you'
 				: 'because the person interrupted the turn'
-	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT} ${FOR_YOU_ALONE}`
 }
 
 /** What the model reads when a command line holds a NUL byte; the line itself is not repeated. */

@@ -168,9 +168,9 @@ function toolState(thread: ThreadState, id: string, tool: ProjectedToolCall): To
 
 function commandLabel(state: ToolTranscriptState): string {
 	const labels: Record<ToolTranscriptState, string> = {
-		waiting: 'Waiting to run command',
-		running: 'Running command',
-		completed: 'Ran command',
+		waiting: 'Waiting to run a command',
+		running: 'Running a command',
+		completed: 'Ran a command',
 		failed: 'Command failed',
 		cancelled: 'Command cancelled',
 		interrupted: 'Command interrupted',
@@ -571,7 +571,13 @@ function commandRow(
 		finished || state === 'running' || stopped
 			? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120)
 			: ''
-	const main = named || (shown ? `${commandVerb(state)} ${shown}` : commandLabel(state))
+	// Without a name from the model the headline is a plain verb; the command itself is in the opened
+	// step and the tooltip. Only a request waiting for an answer shows it, because that is what is decided on.
+	const main =
+		named ||
+		(shown && state === 'waiting'
+			? `${commandVerb(state)} ${shown}`
+			: commandLabel(state === 'failed' ? 'completed' : state))
 	// A command that ran and failed says so beside its name; a refused or stopped one is its own state.
 	// With typed facts the cell under the row says how it ended, once; the headline does not repeat it.
 	const tail = state === 'failed' && !facts ? ' · failed' : ''
@@ -645,7 +651,7 @@ function failureRow(
 	const name = tool.title.toLowerCase()
 	const command = COMMAND_TOOLS.has(name) || call?.kind === 'command'
 	if (facts.reason === 'unknown_tool') {
-		const main = `Namzu couldn’t use that tool${facts.subject ? ` (${facts.subject})` : ''}`
+		const main = 'Namzu couldn’t use that tool'
 		return { label: main, main, kind: 'other' }
 	}
 	if (facts.reason === 'blocked' || facts.reason === 'needs_administrator') {
@@ -919,6 +925,69 @@ function questionRowLabel(state: ToolTranscriptState): string {
 }
 
 const FILE_TOOLS = new Set(['edit', 'write', 'multiedit'])
+type PlainTool = readonly [noun: string, doing: string, done: string]
+
+/** Tools the person never named, in the words a step title uses; an id is never shown. */
+const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
+	powershell: ['a command', 'Running a command', 'Ran a command'],
+	bash: ['a command', 'Running a command', 'Ran a command'],
+	shell: ['a command', 'Running a command', 'Ran a command'],
+	run_command: ['a command', 'Running a command', 'Ran a command'],
+	exec: ['a command', 'Running a command', 'Ran a command'],
+	read: ['reading a file', 'Reading a file', 'Read a file'],
+	glob: ['listing files', 'Listing files', 'Listed files'],
+	grep: ['a search', 'Searching files', 'Searched files'],
+	write: ['writing a file', 'Writing a file', 'Wrote a file'],
+	edit: ['editing a file', 'Editing a file', 'Edited a file'],
+	skill: ['using a skill', 'Using a skill', 'Used a skill'],
+	stop_task: [
+		'stopping a background task',
+		'Stopping a background task',
+		'Stopped a background task',
+	],
+	present_file: ['showing a file', 'Showing a file', 'Showed a file'],
+	wait_for_job: [
+		'waiting for a background task',
+		'Waiting for a background task',
+		'Waited for a background task',
+	],
+	job: ['checking a background task', 'Checking a background task', 'Checked a background task'],
+	web_fetch: ['fetching a page', 'Fetching a page', 'Fetched a page'],
+	web_search: ['a web search', 'Searching the web', 'Searched the web'],
+	search_conversation: [
+		'searching earlier messages',
+		'Searching earlier messages',
+		'Searched earlier messages',
+	],
+	read_conversation: [
+		'reading earlier messages',
+		'Reading earlier messages',
+		'Read earlier messages',
+	],
+	browser: ['using the browser', 'Using the browser', 'Used the browser'],
+	browser_act: ['using the browser', 'Using the browser', 'Used the browser'],
+}
+
+/** A title with a space or a capital is already words a person reads; only an id is replaced. */
+function isToolId(title: string): boolean {
+	return !/[\s\p{Lu}]/u.test(title)
+}
+
+function plainToolNoun(title: string): string {
+	if (!isToolId(title)) return title.trim().toLowerCase() || 'that action'
+	return PLAIN_TOOLS[title.trim().toLowerCase()]?.[0] ?? 'that action'
+}
+
+/** The headline of a call nothing else could name: a plain verb for its state, never the tool's id. */
+function plainToolLabel(title: string | undefined, state: ToolTranscriptState): string {
+	if (title === undefined) return 'Tool action'
+	const live = state === 'running' || state === 'waiting'
+	if (!isToolId(title)) return title
+	const known = PLAIN_TOOLS[title.trim().toLowerCase()]
+	if (known) return live ? known[1] : known[2]
+	return live ? 'Using a tool' : 'Used a tool'
+}
+
 const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'run_command', 'exec'])
 
 /**
@@ -934,7 +1003,7 @@ function declinedPresentation(tool: ProjectedToolCall): ToolTranscriptPresentati
 	const palName = palMessageName(tool)
 	let label = palName
 		? palMessageLabel(palName, 'declined')
-		: `Declined ${tool.title.replace(/[_-]+/g, ' ').trim().toLowerCase() || 'action'}`
+		: `Declined ${plainToolNoun(tool.title)}`
 	let kind: ActionKind = 'other'
 	let lead: string | undefined
 	let file: ActionFile | undefined
@@ -1029,7 +1098,7 @@ export function toolTranscriptPresentation(
 	const view = tool.view
 	const callCaption = caption(tool.callView)
 	const title = nonBlank(tool.title)
-	let label = callCaption || caption(view) || title || 'Tool action'
+	let label = callCaption || caption(view) || plainToolLabel(title, state)
 	if (title === 'search_tools' && state !== 'running' && state !== 'waiting')
 		label =
 			state === 'completed'

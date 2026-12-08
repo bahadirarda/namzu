@@ -57,7 +57,7 @@ export function unreadEditShownError(path: string, content: string): string | un
 
 /** What `edit` tells the agent when the file was never read and is too large to hand over. */
 export function unreadEditTooLargeError(path: string): string {
-	return `${path} has not been read in this session, so the edit was not applied. Read it with the read tool (one call, no range), then repeat the edit.`
+	return `${path} has not been read in this session, so the edit was not applied. Read the whole file first (one call, no range), then repeat the edit; this is for you, not the person.`
 }
 
 /**

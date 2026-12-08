@@ -12,6 +12,7 @@
  * |---------------------------|--------------|--------------|-----------|
  * | identity                  | yes          | yes          | no, own role |
  * | working doctrine          | yes          | yes          | yes (inside its role) |
+ * | plain-reply guidance      | yes (Desktop adds a line) | yes | no |
  * | browser/desktop routing   | yes          | yes          | no        |
  * | delegation doctrine       | if the Agent tool is not withheld | same | no, a child does not delegate |
  * | pal block                 | yes          | yes          | no        |
@@ -42,6 +43,18 @@ import {
 	NAMZU_WORKING_DOCTRINE_WITHOUT_CLOSING,
 } from './doctrine.js'
 import { AGENT_LAUNCH_TOOL, composeIdentity } from './identity.js'
+
+/**
+ * Who reads a reply, said to every session turn. The person sees the model's
+ * messages and, apart from them, a list of its steps; what they need from a
+ * message is the result, in their own words.
+ */
+export const PLAIN_REPLY_GUIDANCE =
+	'The person reads your messages and cannot see your tool calls or thinking; they see the steps you take in a separate list, so a message need not repeat that list. Before your first tool call, say in one sentence what you are about to do, and after that give a short update only at a key moment: when you find something, change direction or hit a blocker. Between tool calls write nothing else: a note that only announces the next read, edit or run is left out. Do not narrate your deliberation or say which tool you are trying; name the goal, not the instrument. Write complete sentences in plain words, without jargon, in the language the person writes in, progress notes included. Keep code and names out of prose. Do not name tools, ids, flags, error codes, background jobs or internal folders or variables (scratch, session, `$NAMZU_` names), and leave out line numbers and code unless asked; name a file only where the person has to open or find it, at most one per sentence, and say a change by what it did ("the sum counted one item too many"), not by file, function or line. Do not list what you searched or ran. Say a missing program or library in plain words ("the helper for Excel files is not installed"), without its name or an install command. Lead with the outcome, and say first what you could not check. Report results, not mechanics. End with one or two sentences: what changed and what comes next. When the person asks for a command, or has to run one, give it in a code block. When the request is clear enough to act on, act rather than offering a menu of options.'
+
+/** Added for the Desktop application, whose person is often not a developer. */
+export const PLAIN_REPLY_GUIDANCE_DESKTOP =
+	'The person using this application may not be a developer: leave out code, your own working files and technical terms unless they ask, and when one is needed, explain it in a few words.'
 
 /**
  * Said only where a person is typing at the session. They can run any line
@@ -271,6 +284,8 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 			input.agentName ?? activeAgentName(),
 		),
 		toolOffered ? filterFileToolGuidance(doctrine, toolOffered) : doctrine,
+		PLAIN_REPLY_GUIDANCE,
+		input.hostName?.endsWith(' Desktop') ? PLAIN_REPLY_GUIDANCE_DESKTOP : undefined,
 		replyStyleNote(input.outputStyle),
 		attributionNote(input.attribution),
 		input.browserDesktopRouting,

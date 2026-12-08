@@ -494,6 +494,10 @@ export const DESKTOP_PREVIEW_FACT =
 export const TEMPORARY_FOLDER_FACT =
 	'You are working in a temporary folder made for this chat. It is not a project and not a git repository. If the work is about an existing project or a folder the person names, work there instead (ask for the folder if you do not have it). Save a file the person asks for here, in this folder, not in the scratch folder, and give its full path. If what you make here is worth keeping, say so and offer to copy it into a folder the person chooses.'
 
+/** Leads the stable block, which holds the shell, sandbox and folder facts the model would otherwise retell. */
+const STABLE_FACTS_FRAMING =
+	'These facts are for you. Do not retell them to the person unless they ask or they need one to act.'
+
 const FACTS_FRAMING =
 	'These are facts about right now. Prefer them over any date or branch you would otherwise assume. Do not narrate them unless asked or relevant.'
 
@@ -608,6 +612,7 @@ export function composeEnvironmentPrompt(
 		lines.push(
 			`Computer use is switched on, so it is not off, but it could not start: ${facts.computerUseFailure} Tell the person that, not that it is off; it is tried again after they turn it off and on in ${desktopHost ? 'Settings, Tools' : '/config'}.`,
 		)
+	if (stable && lines.length > 0) lines.unshift(STABLE_FACTS_FRAMING)
 	return `## Environment\n\n${lines.join('\n')}`
 }
 

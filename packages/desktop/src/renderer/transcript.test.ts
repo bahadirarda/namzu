@@ -278,17 +278,17 @@ describe('single live transcript status', () => {
 		const thread = pendingCommand()
 		const before = structuredClone(thread)
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Running pwd', 'Working'])
+		expect(phaseLabels(html)).toEqual(['Running a command', 'Working'])
 		// The running row is the live element, so nothing is announced.
 		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
-		expect(html).toContain('aria-label="Running pwd for 47s"')
+		expect(html).toContain('aria-label="Running a command for 47s"')
 		// The work is behind the line, not open under it.
 		expect(html).toContain('aria-expanded="false"')
 		expect(html).toContain('class="working-mark live-mark" data-state="running"')
 		expect(html).toContain('class="turn-activity-elapsed">· 47s</span>')
 		expect(html).toContain('transcript-status-only')
 		expect(html).not.toContain('class="working-elapsed"')
-		expect(plain(html)).toContain('Running pwd')
+		expect(plain(html)).toContain('Running a command')
 		expect(thread).toEqual(before)
 	})
 
@@ -423,7 +423,7 @@ describe('single live transcript status', () => {
 		expect(html).toContain('data-transcript-phase="waiting"')
 		expect(html).not.toContain('stage-line')
 		expect(html).not.toContain('class="working-elapsed"')
-		expect(plain(html)).toContain('Running pwd')
+		expect(plain(html)).toContain('Running a command')
 		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
 	})
 
@@ -532,7 +532,7 @@ describe('single live transcript status', () => {
 		})
 		thread = pendingCommand(thread)
 		const html = render(thread)
-		expect(phaseLabels(html)).toEqual(['Worked for 5s', 'Running pwd', 'Working'])
+		expect(phaseLabels(html)).toEqual(['Worked for 5s', 'Running a command', 'Working'])
 		expect(html).toContain('data-activity-turn="1"')
 		expect(html).toContain('data-activity-turn="2"')
 		expect(html.match(/<output\b[^>]*aria-live="polite"/g)).toBeNull()
