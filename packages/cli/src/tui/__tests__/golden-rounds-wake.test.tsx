@@ -293,7 +293,7 @@ it('G4 wakes an idle session once when a background command exits', async () => 
 	expect(roundLog.lines()).toMatchInlineSnapshot(`
 		[
 		  "#0 typed rows=1 "first"",
-		  "#1 runtime-context:job-exit rows=2 "Background jobs that ended:"",
+		  "#1 runtime-context:job-exit rows=8 "Background jobs that ended:"",
 		  "#2 typed rows=1 "later"",
 		]
 	`)

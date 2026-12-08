@@ -114,7 +114,8 @@ import {
 	listedBackgroundRows,
 	listedJobs,
 	nextEvictionAt,
-	runningBackgroundCount,
+	runningBackgroundBreakdown,
+	totalRunning,
 } from './background-eviction.js'
 import { isRowRunning } from './background-view.js'
 import { DetailedScreen } from './fullscreen/DetailedScreen.js'
@@ -441,6 +442,7 @@ import {
 	ORPHAN_NOTICE_PREFIX,
 	WakeLedger,
 	type WakeSnapshot,
+	jobList,
 } from '../rounds/wake-ledger.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { localSkillOverrideKeys, saveSkillOverrides } from '../skills/overrides.js'
@@ -561,6 +563,7 @@ import {
 } from './account-flow.js'
 import { stopAllStep, stoppableBackgroundAgents } from './agent-stop-all.js'
 import {
+	type BackgroundRunningCounts,
 	childMessageNotice,
 	childMessageRow,
 	failureReason,
@@ -1068,6 +1071,7 @@ import { usePrStatus } from './use-pr-status.js'
 import { useSelectionIndex } from './use-selection-index.js'
 import { useNotifications } from './useNotifications.js'
 import { useReadSearchGroup } from './useReadSearchGroup.js'
+import { wakeSettleMs } from './wake-settle.js'
 import { workingFolderNotice } from './working-folder-notice.js'
 import { renderWorkspaceDiff, workspaceDiff } from './workspace-diff.js'
 import {
@@ -2581,16 +2585,8 @@ function AppBody({
 				return
 			}
 			// A job that ended on its own is told with the same facts the kernel's
-			// own notice carries (how long it ran, where its output is, its output
-			// when short), so the model does not read the job again to learn them.
-			let ranOutput: ReturnType<NonNullable<typeof session.readJob>> | undefined
-			if (job.status !== 'killed') {
-				try {
-					ranOutput = session.readJob?.(job.id)
-				} catch {
-					// The record is gone; the notice still stands without its output.
-				}
-			}
+			// own notice carries (how long it ran, where its output is), so the
+			// model does not look the job up to learn them.
 			const text =
 				job.status === 'killed'
 					? describeJobExit({
@@ -2600,7 +2596,7 @@ function AppBody({
 							...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
 							...(job.signal ? { signal: job.signal } : {}),
 						})
-					: formatJobExitNotice(job, ranOutput)
+					: formatJobExitNotice(job)
 			// SDK delivery can run before this listener on a host with different
 			// subscription order. The tombstone keeps that acknowledged exit out of
 			// the next turn even when its UI event arrives later.
@@ -3162,9 +3158,9 @@ function AppBody({
 		return () => clearTimeout(timer)
 	}, [jobSnapshot.jobs, subagents, bgNow])
 	/** Background work running now: commands, monitors, background agents and workflow runs. */
-	const runningBackgroundNow = useCallback((): number => {
+	const runningBackgroundNow = useCallback((): BackgroundRunningCounts => {
 		const jobs = idleStateRef.current.session?.jobs?.() ?? []
-		return runningBackgroundCount({
+		return runningBackgroundBreakdown({
 			jobs,
 			agents: subagentsRef.current.filter(
 				(agent) => agent.replayed !== true && !isWorkflowRunAgent(agent),
@@ -13022,7 +13018,7 @@ function AppBody({
 					...ended,
 					...(monitorNotice?.text ? [monitorNotice.text] : []),
 					...(jobLines.length > 0
-						? [`Background jobs that ended:\n${jobLines.map(([, line]) => `- ${line}`).join('\n')}`]
+						? [`Background jobs that ended:\n${jobList(jobLines.map(([, line]) => line))}`]
 						: []),
 				].join('\n\n')
 			}
@@ -18179,7 +18175,7 @@ function AppBody({
 						},
 						since,
 					),
-					runningBackgroundNow(),
+					totalRunning(runningBackgroundNow()),
 				),
 			loopScheduled: () => scheduleRef.current?.hasPending() ?? false,
 			rows: () => recapRows(messagesLiveRef.current),
@@ -19114,11 +19110,26 @@ function AppBody({
 			)
 		)
 			return
-		enqueueQueued({
-			kind: 'notice',
-			text: 'Something finished while you were idle.',
-			generation: conversationGenRef.current,
-		})
+		// Two commands that end a moment apart are one piece of news: the wake waits
+		// out a short settle, and every further end restarts it, so the model is
+		// told once and not once per command.
+		const generation = conversationGenRef.current
+		const start = () => {
+			if (conversationGenRef.current !== generation) return
+			if (admissionBlocked('notice', roundGateFacts()) !== null) return
+			enqueueQueued({
+				kind: 'notice',
+				text: 'Something finished while you were idle.',
+				generation,
+			})
+		}
+		const settle = wakeSettleMs()
+		if (settle <= 0) {
+			start()
+			return
+		}
+		const timer = setTimeout(start, settle)
+		return () => clearTimeout(timer)
 	}, [
 		shellRunning,
 		phase,

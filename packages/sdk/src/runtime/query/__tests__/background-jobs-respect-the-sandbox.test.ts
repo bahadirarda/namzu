@@ -162,7 +162,7 @@ describe('a sandbox and a host background registry are not one capability', () =
 			expect(spawn).not.toHaveBeenCalled()
 			expect(seen.find((event) => event.type === 'tool_completed')).toMatchObject({
 				isError: false,
-				result: expect.stringContaining('Started background job'),
+				result: expect.stringContaining('Command running in background with ID'),
 			})
 			expect(jobs.list(owner)).toHaveLength(1)
 			const job = jobs.list(owner)[0]

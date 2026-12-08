@@ -3441,7 +3441,7 @@ export async function createSubagentRuntime(
 				id: {
 					type: 'string',
 					description:
-						'What to stop: an agent task (its task ID from Agent or agent_task_list, or the name given to Agent) or a workflow run (its run ID, w followed by eight characters, as agent_task_list lists it).',
+						'What to stop: an agent task (its task ID from Agent or agent_task_list, or the name given to Agent), a workflow run (its run ID, w followed by eight characters, as agent_task_list lists it), or a background job or monitor (the ID bash or monitor returned).',
 				},
 				reason: {
 					type: 'string',
@@ -3486,6 +3486,38 @@ export async function createSubagentRuntime(
 					success: true,
 					output: `Stop requested for workflow run ${asked}: its running agents are being aborted and its queued agents will not start. Agents that already finished keep their saved results, so the run can be continued later with resumeFromRunId. Acceptance is not proof it has ended; check agent_task_list (run_id ${asked}) for the outcome.${why ? ` Reason noted: ${why}` : ''}`,
 					data: { run_id: asked, status: 'stop_requested', ...(why ? { reason: why } : {}) },
+				}
+			}
+			// A background job or monitor of this conversation: the one stop tool ends it too.
+			const jobs = context.backgroundJobs
+			if (jobs) {
+				let job: ReturnType<typeof jobs.get> | undefined
+				try {
+					job = jobs.get(asked)
+				} catch {
+					job = undefined
+				}
+				if (job) {
+					if (job.status !== 'running')
+						return {
+							success: true,
+							output: `Background job ${job.id} already ended. Nothing was stopped.`,
+							data: { job_id: job.id, status: 'already_ended' },
+						}
+					try {
+						const stopped = await jobs.kill(job.id)
+						return {
+							success: true,
+							output: `Background job ${stopped.id} is ${stopped.status}.${why ? ` Reason noted: ${why}` : ''}`,
+							data: { job_id: stopped.id, status: stopped.status },
+						}
+					} catch (error) {
+						return {
+							success: false,
+							output: '',
+							error: error instanceof Error ? error.message : String(error),
+						}
+					}
 				}
 			}
 			const taskId = await parseTaskId(asked, context.turnId)

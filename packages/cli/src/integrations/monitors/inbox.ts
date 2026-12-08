@@ -189,10 +189,10 @@ export function createMonitorInbox(): MonitorInbox {
 			})
 			changed()
 		},
-		addExit(job, output) {
+		addExit(job) {
 			if (delivered.has(job.id)) return
 			pending.set(job.id, {
-				text: formatJobExitNotice(job, output),
+				text: formatJobExitNotice(job),
 				jobId: job.id,
 				kind: 'job-exit',
 				// A stop is kept for the next turn but starts none: whoever stopped it knows.

@@ -703,7 +703,7 @@ function startTaskJob(params: {
 		content: [
 			{
 				type: 'text',
-				text: `MCP tool "${toolName}" on "${serverName}" is running as background job ${job.id} (task ${task.taskId}). Its result arrives as that job's exit: read it with job, or wait for it with wait_for_job.`,
+				text: `MCP tool "${toolName}" on "${serverName}" is running as background job ${job.id} (task ${task.taskId}). Its result is saved as that job's output, and you are notified when it completes; do not poll while waiting.`,
 			},
 		],
 	}

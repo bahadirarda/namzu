@@ -267,6 +267,22 @@ describe('the shell cell data', () => {
 		})
 	})
 
+	it('reads the current background start text the same way', () => {
+		const { shell } = tidyCommandOutput(
+			facts({ background: true }),
+			'Command running in background with ID: b00000001. Output is being written to: /tmp/x/b00000001.log. You will be notified when it completes; do not poll that file or sleep while waiting.',
+		)
+		expect(shell).toMatchObject({
+			stdout: [],
+			background: true,
+			note: 'Running in the background (↓ to manage)',
+		})
+		expect(
+			tidyTerminalOutput('Command running in background with ID: b2. You will be notified.').shell
+				?.note,
+		).toBe('Running in the background (↓ to manage)')
+	})
+
 	it('says a command that was already running continues in the background', () => {
 		const { shell } = tidyCommandOutput(
 			facts({ background: true, continued: true }),

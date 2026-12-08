@@ -45,8 +45,6 @@ const core = [
 	'edit',
 	'glob',
 	'grep',
-	'job',
-	'wait_for_job',
 	'read',
 	'write',
 	// Eager so the built-in skills are one call away.
@@ -142,6 +140,8 @@ async function open(options: AgentSessionOptions = {}) {
 		web: { search: 'live', fetch: true },
 		memory: { recall: false },
 		limits: { maxIterations: 4 },
+		// A host that hears a job's end, as the terminal does; a case that tests another host says so.
+		...waitOptionsFromHost(HOSTS.terminal),
 		...options,
 	})
 	expect(session.hasProvider, session.errorHint ?? undefined).toBe(true)
@@ -187,30 +187,33 @@ describe('explicit tool loading reaches the real session and query', () => {
 		}
 	})
 
-	// One real session and request per entry point, with the options its descriptor gives it.
-	// A host that a background job's end can wake loads `wait_for_job` behind a search (and names it
-	// in the deferred catalogue); a host that ends with its turn keeps it loaded.
+	// One real session and request per entry point, with the options its descriptor gives it. Every
+	// host saves a job's output to a file and offers `stop_task`, so none offers `job` or
+	// `wait_for_job`: the model reads the file with `read`, stops a job with `stop_task`, and ends its
+	// turn. Nothing names `wait_for_job` in the deferred catalogue either, so a search cannot bring it back.
 	for (const name of Object.keys(HOSTS) as (keyof typeof HOSTS)[]) {
-		const wakes = HOSTS[name].wakesOnJobEnd
-		it(`${name}: wait_for_job is ${wakes ? 'deferred' : 'loaded'}`, async () => {
+		// A host that is woken by an exit, or holds its run open for one, ends the turn on a job. A host
+		// that does neither (a scheduled run, a drain, a bare ACP client) has nothing to bring the exit
+		// back, so the model keeps the reader and the wait.
+		const hears = HOSTS[name].wakesOnJobEnd || HOSTS[name].waitsForJobsAtEnd
+		it(`${name}: job and wait_for_job are ${hears ? 'not offered' : 'kept'}, stop_task is`, async () => {
 			mockProvider(() => response())
-			const session = await open({ ...waitOptionsFromHost(HOSTS[name]) })
+			const session = await open({ wakesOnJobEnd: false, ...waitOptionsFromHost(HOSTS[name]) })
 			try {
 				for await (const _ of session.send([createUserMessage('Inspect the fixture')])) {
 					// Drain the real query through the fake provider transport.
 				}
 				const sent = names(requests[0])
 				const catalogue = JSON.stringify(requests[0].messages)
-				if (wakes) {
+				expect(sent).toContain('stop_task')
+				if (hears) {
+					expect(sent).not.toContain('job')
 					expect(sent).not.toContain('wait_for_job')
-					expect(catalogue).toContain('wait_for_job')
-					// The rest of the shell set is unchanged.
-					expect(sent).toEqual(
-						[...core.filter((tool) => tool !== 'wait_for_job'), 'search_tools'].sort(),
-					)
-				} else {
-					expect(sent).toContain('wait_for_job')
+					expect(catalogue).not.toContain('wait_for_job')
 					expect(sent).toEqual([...core, 'search_tools'].sort())
+				} else {
+					expect(sent).toContain('job')
+					expect(sent).toContain('wait_for_job')
 				}
 			} finally {
 				await session.close()
@@ -276,7 +279,7 @@ describe('explicit tool loading reaches the real session and query', () => {
 				]),
 			)
 			expect(names(requests[0])).not.toContain('search_tools')
-			expect(names(requests[0])).toHaveLength(28)
+			expect(names(requests[0])).toHaveLength(26)
 			expect(JSON.stringify(requests[0].messages)).not.toContain('Before using a tool listed under')
 		} finally {
 			await session.close()
@@ -318,7 +321,7 @@ describe('explicit tool loading reaches the real session and query', () => {
 			)
 			expect(names(requests[0])).toContain('monitor')
 			expect(names(requests[0])).not.toContain('search_tools')
-			expect(names(requests[0])).toHaveLength(29)
+			expect(names(requests[0])).toHaveLength(27)
 			expect(JSON.stringify(requests[0].messages)).not.toContain('Before using a tool listed under')
 		} finally {
 			await session.close()

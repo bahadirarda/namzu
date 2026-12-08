@@ -122,9 +122,22 @@ function startsWithSleep(command: string): boolean {
 export const COMMAND_HAS_NO_INPUT =
 	'Stdin is closed and there is no terminal, so a prompt for input or a password cannot be answered: use a non-interactive flag, put the answer in the command, or ask the person.'
 
+/**
+ * What the model reads when a command started as a background job. The job
+ * outlives the turn and its exit wakes the session, so the model is told to
+ * stop watching it; where an output file exists it is the ordinary `read`
+ * tool's, not a job reader's.
+ */
+export function backgroundStartedMessage(jobId: string, outputFile: string | undefined): string {
+	if (outputFile === undefined) {
+		return `Command running in background with ID: ${jobId}. You will be notified when it completes; do not poll while waiting.`
+	}
+	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`
+}
+
 export function movedToBackgroundMessage(jobId: string, timeoutMs: number): string {
 	const seconds = Math.max(1, Math.round(timeoutMs / 1000))
-	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. You will be told when it ends. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
 }
 
 /**
@@ -146,7 +159,7 @@ export function handedOffMessage(jobId: string, reason: 'user' | 'message' | 'in
 			: reason === 'message'
 				? 'so a message from the person could reach you'
 				: 'because the person interrupted the turn'
-	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. You will be told when it ends. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
 }
 
 const inputSchema = z.object({
@@ -185,7 +198,7 @@ const inputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			'Start the command as a background job and return its id at once. You are told when it exits: end your turn or keep working, and do not poll or wait for it. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. To wait for a condition, background an until-loop (`until <check>; do sleep 2; done`) and end your turn, or give it to `monitor`. For a persistent server, `wait_for_job` with output_contains observes its readiness marker; verify health separately. Use `job` action "read" for output. Background a command with this parameter, since `cmd &` is not a registered job: strict execution ownership can retire the allocation when the launcher exits with live descendants. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
+			'Start the command as a background job and return its id at once. You are told when it exits; do not poll. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. Use this parameter, not `cmd &`, which is not a registered job. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
 		),
 	dangerously_disable_sandbox: z
 		.boolean()
@@ -678,7 +691,7 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
  */
 export const HELD_OUTPUT_GRACE_MS = 1500
 
-const BASH_DESCRIPTION = `Executes a command line using the execution shell disclosed in the system context and returns stdout/stderr output. The working directory persists between calls, but shell state does not. Prefer absolute paths to \`cd\`; a \`cd\` is reported in the result and the file tools follow it. Command timeout is configurable. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops: a file read through the shell earns no read credit, so its next edit is refused once. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+const BASH_DESCRIPTION = `Executes a command line using the execution shell disclosed in the system context and returns stdout/stderr output. The working directory persists between calls, but shell state does not. Prefer absolute paths to \`cd\`; a \`cd\` is reported in the result and the file tools follow it. Command timeout is configurable. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops: a file read through the shell earns no read credit, so its next edit is refused once. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BashToolBase = defineTool({
 	name: 'bash',
@@ -872,11 +885,7 @@ const BashToolBase = defineTool({
 				}
 				return {
 					success: true,
-					output: `Started background job ${job.id}; state: running.${
-						job.outputFile === undefined
-							? ''
-							: ` Its output is saved to ${job.outputFile}; do not redirect it into a file of your own. You will be notified when it exits: end your turn or keep working, do not poll or wait for it. Read it with job.`
-					}`,
+					output: backgroundStartedMessage(job.id, job.outputFile),
 					data: {
 						jobId: job.id,
 						background: true,

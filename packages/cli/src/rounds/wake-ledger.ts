@@ -71,6 +71,17 @@ export interface WakeTake {
 /** The prefix of a notice about runs a previous process left unfinished: told with the next turn, never waking an idle model. */
 export const ORPHAN_NOTICE_PREFIX = 'orphan:'
 
+/**
+ * Ended jobs as the model reads them: a one-line note is a bullet, and a
+ * system-event block stands as it is, with a blank line between blocks, so its
+ * opening tag still starts a line.
+ */
+export function jobList(lines: readonly string[]): string {
+	return lines
+		.map((line) => (line.startsWith('<system-event') ? line : `- ${line}`))
+		.join(lines.some((line) => line.startsWith('<system-event')) ? '\n\n' : '\n')
+}
+
 export class WakeLedger<Owner = unknown> {
 	#jobs: JobNotices<Owner> = {
 		ownerSession: null,
@@ -233,7 +244,7 @@ export class WakeLedger<Owner = unknown> {
 			const lines = [...jobs.pending.values()]
 			idleJobs = {
 				ids: [...jobs.pending.keys()],
-				text: `Background jobs that ended since your last turn:\n${lines.map((l) => `- ${l}`).join('\n')}`,
+				text: `Background jobs that ended since your last turn:\n${jobList(lines)}`,
 			}
 		}
 		return {

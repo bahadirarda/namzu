@@ -29,6 +29,7 @@ import {
 	hypermodeRefusal,
 	sessionOptionsFromConfig,
 	turnOptionsFromConfig,
+	waitOptionsFromHost,
 } from '../config/session-options.js'
 import { unattendedTeams } from '../integrations/teams/unattended.js'
 import { plainRunLines } from '../tui/computer-run-row.js'
@@ -560,6 +561,7 @@ async function execPrint(
 			: { sessionId, ephemeral: true }),
 		monitorTimeoutCapMs: EXEC_BACKGROUND_WAIT_CEILING_MS,
 		jobExitsInInbox: true,
+		...waitOptionsFromHost(HOSTS.exec),
 		rules: browserRun ? browserRun.rules : permissions.rules,
 		...(browserRun ? { browser: browserRun.browser } : {}),
 		...(refusedTools.length > 0 ? { withheldTools: refusedTools } : {}),

@@ -106,6 +106,12 @@ export interface SystemEvent {
 	/** Omit for an event with nothing to show; renders as `(no output)`. */
 	readonly body?: SystemEventBody
 	/**
+	 * Leave the body out of the rendering altogether, for an event whose payload
+	 * is a file the `more` line names rather than text: `(no output)` would say
+	 * the work printed nothing.
+	 */
+	readonly omitBody?: boolean
+	/**
 	 * When it happened (epoch ms). Rendered as an `at` attribute in ISO form so
 	 * the model can tell a fresh event from one that waited in a queue.
 	 */
@@ -249,7 +255,7 @@ export function formatSystemEvent(
 	options: FormatSystemEventOptions = {},
 ): string {
 	const usageLine = formatUsageLine(event.usage)
-	const renderedBody = renderBody(event.body, options)
+	const renderedBody = event.omitBody === true ? '' : renderBody(event.body, options)
 	const summary = neutralizeSystemEventDelimiter(event.summary)
 	const source = neutralizeSystemEventDelimiter(event.source)
 	const more = neutralizeSystemEventDelimiter(event.more ?? 'none')
@@ -269,8 +275,7 @@ export function formatSystemEvent(
 		`source: ${source}`,
 		...(usageLine !== undefined ? [`usage: ${usageLine}`] : []),
 		`more: ${more}`,
-		'',
-		renderedBody,
+		...(event.omitBody === true ? [] : ['', renderedBody]),
 		closingTag,
 	]
 	return lines.join('\n')

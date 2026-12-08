@@ -340,7 +340,7 @@ describe('the words', () => {
 		)
 		expect(
 			expiryNotice(300_000, 0, { stderrJobId: 'job-1', outputFile: '/o/job-1.log' }),
-		).toContain('"id":"job-1"} or see /o/job-1.log.')
+		).toContain('may mean it failed: read /o/job-1.log.')
 		expect(expiryNotice(300_000, 0)).not.toContain('stderr')
 		expect(expiryNotice(300_000, 2, { stderrJobId: 'job-1' })).toBe(expiryNotice(300_000, 2))
 	})

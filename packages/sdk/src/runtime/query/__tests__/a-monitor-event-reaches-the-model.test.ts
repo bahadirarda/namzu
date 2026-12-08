@@ -230,7 +230,7 @@ describe('a monitor’s event reaches the model right after its next tool result
 		expect(toolResults(turn.messages).some((text) => text.includes('step 1 complete'))).toBe(true)
 		expect(carrying[0]).toContain('Monitor event: "deploy"')
 		expect(carrying[0]).toContain(`monitor ${JOB}: tail -f deploy.log`)
-		expect(carrying[0]).toContain('job {"action":"kill","id":"b00000001"} stops it')
+		expect(carrying[0]).toContain('stop_task with id b00000001 stops it')
 		expect(carrying[0]).toContain('ERROR: deploy failed')
 		// The process’s words are inside the untrusted envelope, not beside it.
 		const envelopeAt = carrying[0]?.indexOf('<namzu-untrusted-') ?? -1

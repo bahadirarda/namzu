@@ -314,6 +314,12 @@ export interface HostDescriptor {
 	 */
 	readonly wakesOnJobEnd: boolean
 	/**
+	 * The run stays open after its last turn for a background command that is still going and
+	 * reports its exit in one more turn (`exec`, `exec --json`, `-p`). A host that neither wakes
+	 * nor waits has nothing to bring an exit back, so its model keeps `job` and `wait_for_job`.
+	 */
+	readonly waitsForJobsAtEnd: boolean
+	/**
 	 * The model is given `schedule_self`: leave a note for its own job's next run, pause that job,
 	 * or file a proposed change a person accepts later. Only a scheduled run has it, bound to its
 	 * own job; it is never mounted beside `schedule`, in an interactive session, or in a sub-agent.
@@ -333,6 +339,7 @@ export const HOSTS = {
 		opensPages: true,
 		mountsScheduleTool: true,
 		wakesOnJobEnd: true,
+		waitsForJobsAtEnd: false,
 		mountsScheduleSelfTool: false,
 	},
 	/** `namzu acp --desktop`: the desktop app draws the cards. */
@@ -345,6 +352,7 @@ export const HOSTS = {
 		opensPages: true,
 		mountsScheduleTool: true,
 		wakesOnJobEnd: true,
+		waitsForJobsAtEnd: false,
 		mountsScheduleSelfTool: false,
 	},
 	/** `namzu acp` for any other client: no card to ask on. */
@@ -357,6 +365,7 @@ export const HOSTS = {
 		opensPages: false,
 		mountsScheduleTool: false,
 		wakesOnJobEnd: false,
+		waitsForJobsAtEnd: false,
 		mountsScheduleSelfTool: false,
 	},
 	/** A Pal conversation over ACP: its own computer behind the same tool name. */
@@ -369,6 +378,7 @@ export const HOSTS = {
 		opensPages: false,
 		mountsScheduleTool: false,
 		wakesOnJobEnd: false,
+		waitsForJobsAtEnd: false,
 		mountsScheduleSelfTool: false,
 	},
 	/** `namzu exec`, `namzu -p`. */
@@ -381,6 +391,7 @@ export const HOSTS = {
 		opensPages: false,
 		mountsScheduleTool: false,
 		wakesOnJobEnd: false,
+		waitsForJobsAtEnd: true,
 		mountsScheduleSelfTool: false,
 	},
 	/** `namzu exec --json`. */
@@ -393,6 +404,7 @@ export const HOSTS = {
 		opensPages: false,
 		mountsScheduleTool: false,
 		wakesOnJobEnd: false,
+		waitsForJobsAtEnd: true,
 		mountsScheduleSelfTool: false,
 	},
 	/** `namzu drain`: a durable background resume. */
@@ -405,6 +417,7 @@ export const HOSTS = {
 		opensPages: false,
 		mountsScheduleTool: false,
 		wakesOnJobEnd: false,
+		waitsForJobsAtEnd: false,
 		mountsScheduleSelfTool: false,
 	},
 	/** A scheduled run. */
@@ -417,6 +430,7 @@ export const HOSTS = {
 		opensPages: false,
 		mountsScheduleTool: false,
 		wakesOnJobEnd: false,
+		waitsForJobsAtEnd: false,
 		mountsScheduleSelfTool: true,
 	},
 } as const satisfies Record<string, HostDescriptor>
@@ -525,8 +539,11 @@ export function toolOptionsFromConfig(
  */
 export function waitOptionsFromHost(
 	host: HostDescriptor,
-): Pick<AgentSessionOptions, 'wakesOnJobEnd'> {
-	return host.wakesOnJobEnd ? { wakesOnJobEnd: true } : {}
+): Pick<AgentSessionOptions, 'wakesOnJobEnd' | 'waitsForJobsAtEnd'> {
+	return {
+		...(host.wakesOnJobEnd ? { wakesOnJobEnd: true } : {}),
+		...(host.waitsForJobsAtEnd ? { waitsForJobsAtEnd: true } : {}),
+	}
 }
 
 /**
