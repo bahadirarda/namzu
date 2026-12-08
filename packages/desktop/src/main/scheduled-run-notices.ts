@@ -43,7 +43,7 @@ export function runSentence(
 		case 'timed-out':
 			return { kind: 'failed', text: 'Ran out of time.' }
 		case 'interrupted':
-			return { kind: 'failed', text: 'Was interrupted before it finished.' }
+			return { kind: 'failed', text: 'Was cut off before it finished. You can run it again.' }
 		case 'check-failed':
 			return { kind: 'failed', text: 'Its check did not work.' }
 		case 'blocked-config':

@@ -19,6 +19,7 @@ import {
 	needsAttention,
 	pastTime,
 	railMark,
+	runButtonLabel,
 	runStatus,
 	scheduleLine,
 	serviceLine,
@@ -448,5 +449,31 @@ describe('the detail', () => {
 			historyRow({ kind: 'job', at: NOW.toISOString(), action: 'delivery-waived', by: 'cli' }, NOW)
 				.text,
 		).toBe('delivery waived by cli')
+	})
+})
+
+describe('a run that was cut off', () => {
+	const cut = { runId: 'r1', status: 'interrupted', endedAt: '2026-12-08T06:36:01.962Z' }
+	it('offers the run again, in the words of the button and its name', () => {
+		expect(runButtonLabel(job({ lastRun: cut }))).toBe('Run again')
+		expect(runButtonLabel(job({ lastRun: { ...cut, status: 'completed' } }))).toBe('Run now')
+		expect(runButtonLabel(job())).toBe('Run now')
+		expect(controlsFor(job({ lastRun: cut })).runNow.disabled).toBe(false)
+	})
+	it('shows the reason it was cut off on the history line', () => {
+		const reason = 'Namzu was closed, restarted or updated before this run got going.'
+		const row = historyRow(
+			{
+				kind: 'run',
+				runId: 'r1',
+				trigger: 'scheduled',
+				status: 'interrupted',
+				startedAt: '2026-12-08T06:00:00.000Z',
+				reason,
+			} as never,
+			NOW,
+		)
+		expect(row.chip.label).toBe('Interrupted')
+		expect(row.text).toBe(reason)
 	})
 })
