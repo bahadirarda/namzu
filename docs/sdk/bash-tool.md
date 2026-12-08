@@ -187,6 +187,10 @@ A foreground command gets no keyboard. `spawnHostShell` starts it with stdin on 
 
 The model is told the same thing: the tool description and the message that says a command moved to the background both carry `COMMAND_HAS_NO_INPUT` (`bash.ts`), which says a question or password prompt cannot be answered there and to use a non-interactive flag, pass the answer in the command, or ask the person. The sandbox path hands the command to the backend's `exec`, which supplies stdin only when a call gives it text, so it is unchanged.
 
+## An interactive git form that got no answer
+
+`git rebase -i` with no editor runs the default todo list unchanged and exits 0; `git add -p`, `git add -i`, `git commit -p`, `git commit --interactive`, `git checkout -p`, `git restore -p`, `git reset -p` and `git stash -p` read end of file and do little or nothing. None of them hangs or fails, so the result looked like success. The command still runs as written; `interactiveGitNote` (`tools/builtins/git-interactive.ts`) reads the line with the shell lexer the authorization code uses and adds one line to the result: for `rebase -i`, that the default list was used and that `GIT_SEQUENCE_EDITOR` set to a command (for example a sed script) reorders, squashes or drops; for the prompt forms, that they need answers typed at a prompt and got none, so stage by path instead. A line that sets `GIT_SEQUENCE_EDITOR` (inline, after `env`, or `-c sequence.editor=`) gets no line for `rebase -i`. Git aliases are not read. Proof: `git-interactive.test.ts`.
+
 ## Git Bash on Windows
 
 Reading cmd.exe lines is not possible for the permission rules, so with cmd every command line was "a program decided at runtime" and needed a person in every mode, and a model's POSIX syntax did not run. With Git Bash both go away. What differs from a POSIX host:

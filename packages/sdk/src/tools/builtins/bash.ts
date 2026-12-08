@@ -51,6 +51,7 @@ import {
 	withCwdCapture,
 } from './bash-cwd.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
+import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
 import { creditShellReads } from './shell-read-credit.js'
 import {
@@ -1043,6 +1044,7 @@ const BashToolBase = defineTool({
 				result.attribution ? `[${result.attribution.message}]` : '',
 				commandNotFoundHint(result.exitCode, result.stderr) ?? '',
 				bareRepositoryHint(result.stderr) ?? '',
+				interactiveGitNote(input.command) ?? '',
 			]
 				.filter(Boolean)
 				.join('\n\n')
@@ -1248,7 +1250,15 @@ const BashToolBase = defineTool({
 			return {
 				success: true,
 				output: withResetNotice(
-					withLeftRunningNotice(formatShellOutput(stdout, stderr) || '(no output)', leftRunning),
+					withLeftRunningNotice(
+						[
+							formatShellOutput(stdout, stderr) || '(no output)',
+							interactiveGitNote(input.command) ?? '',
+						]
+							.filter(Boolean)
+							.join('\n\n'),
+						leftRunning,
+					),
 					reset,
 				),
 				data: {
@@ -1309,6 +1319,7 @@ const BashToolBase = defineTool({
 				failure.leftRunning === true ? LEFT_RUNNING_NOTICE : '',
 				commandNotFoundHint(exitCode, failure.stderr ?? '') ?? '',
 				bareRepositoryHint(failure.stderr ?? '') ?? '',
+				interactiveGitNote(input.command) ?? '',
 			]
 				.filter(Boolean)
 				.join('\n\n')
