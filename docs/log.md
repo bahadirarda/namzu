@@ -1,5 +1,8 @@
 # Documentation update log
 
+## 2026-12-09
+- **Update** SDK coding-agent doctrine (`packages/sdk/src/prompt/coding-agent-doctrine.ts`, shared by the CLI): under "Working with git" the model is told to let hooks and signing run (skipping only when asked, fixing the cause and making a new commit when a hook fails), to stage files by name and leave out likely secrets (committing one if asked, with a warning), and to pass multi-line commit and pull request text through a quoted heredoc and avoid `-i` commands. Proof: `the-doctrine-fits-its-reader.test.ts`. `.changeset/sdk-cli-git-commit-steering.md`.
+
 ## 2026-12-08
 - **Update** [Permission layers](cli/permission-layers.md): the send floor's unread-text rule no longer asks about a line that writes a file and then type-checks it with `tsc`, or unpacks a package, copies it under `node_modules/@scope/name` and imports it by that scoped name. Proof: `send-floor.test.ts`, `send-floor-attack-b2-r1-unread-text.test.ts`, `send-floor-attack-b2-r2-unread-text.test.ts`. `.changeset/cli-send-floor-compiler-and-scoped-import.md`.
 - **Update** [Permission layers](cli/permission-layers.md): the send floor's check for a copy or link of the CLI no longer counts a path into another `@namzu/<package>` or a `NAMZU_*` variable that is only the folder ahead of a literal file name as naming the CLI. Proof: `send-floor-alias-check-names-the-cli.test.ts`. `.changeset/cli-send-floor-alias-check.md`.
