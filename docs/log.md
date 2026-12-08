@@ -1,11 +1,8 @@
 # Documentation update log
 
-## 2026-12-09
-
-- **Update** [The powershell tool](sdk/powershell-tool.md): attack round 3b closes a home folder spelled `~\` and a `..` after a wildcard in the outside-folder check, a path named on a line the strict reader does not read in full, `-FollowSymlink`, a trailing dot or space in the middle of a path, recursive removal through `$HOME`/`$env:USERPROFILE`/`$env:windir`, `..` or a `cmd /c` wrapper, a script launched by a name without its extension, and in the send floor `cmd /c` carets, `git rebase -x`/`rg --pre`, a verb held in a script block parameter, abbreviated `-EncodedCommand` and a script built from several writes.
-
 ## 2026-12-08
 
+- **Update** [The powershell tool](sdk/powershell-tool.md): attack round 3b closes a home folder spelled `~\` and a `..` after a wildcard in the outside-folder check, a path named on a line the strict reader does not read in full, `-FollowSymlink`, a trailing dot or space in the middle of a path, recursive removal through `$HOME`/`$env:USERPROFILE`/`$env:windir`, `..` or a `cmd /c` wrapper, a script launched by a name without its extension, and in the send floor `cmd /c` carets, `git rebase -x`/`rg --pre`, a verb held in a script block parameter, abbreviated `-EncodedCommand` and a script built from several writes.
 - **Update** [The auto-review classifier](sdk/auto-review.md): the reasoned pass no longer asks for reasoning written out in the answer (some providers stop such an answer partway, and the call was blocked as unreadable); a refused or verdict-less reasoned pass is asked once more for the verdict alone, text from a refused answer is never read, and the refusal category is logged. Proof: `classifier.test.ts`. `.changeset/sdk-auto-review-refused-second-look.md`.
 - **Update** [Where files go](cli/where-files-go.md): in a shell line, `$NAMZU_SCRATCH` stands for the scratch folder only when nothing climbs out of it (`..`, another variable, a glob or brace) and the line makes no link; a path rule for a file now applies to `cat "$NAMZU_SCRATCH/../app/.env"` like any other path
 - **Update** [Desktop](cli/desktop.md): a command shows the temporary folder `$NAMZU_SCRATCH` as `temp`; the conversation's own folder stays `scratch`.
