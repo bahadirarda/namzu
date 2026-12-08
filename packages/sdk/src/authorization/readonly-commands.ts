@@ -1001,7 +1001,7 @@ const PRINT_PROGRAMS: ReadonlySet<string> = new Set(['echo', 'printf'])
  * some, and printing one puts it into the transcript the model provider reads.
  */
 const PRINTABLE_VARIABLE =
-	/^(?:NAMZU_SCRATCH|HOME|USER|USERNAME|LOGNAME|SHELL|PWD|OLDPWD|PATH|TERM|COLORTERM|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|HOSTNAME|OSTYPE|SHLVL|EDITOR|VISUAL|PAGER)$/
+	/^(?:NAMZU_SCRATCH|HOME|USER|USERNAME|LOGNAME|SHELL|PWD|OLDPWD|PATH|TERM|COLORTERM|LANG|LANGUAGE|LC_(?:ALL|CTYPE|COLLATE|MESSAGES|MONETARY|NUMERIC|TIME|PAPER|NAME|ADDRESS|TELEPHONE|MEASUREMENT|IDENTIFICATION)|TZ|TMPDIR|HOSTNAME|OSTYPE|SHLVL|EDITOR|VISUAL|PAGER)$/
 
 /** Stands for a plain variable in the line the lexer reads; no line holds it by itself. */
 const VARIABLE_MARK = '\uE000'
@@ -1067,6 +1067,9 @@ function isPrintOnlyLine(line: string, dialect: ShellDialect): boolean {
 			const next = command.words[1]
 			if (next === undefined || next.value.startsWith('-') || next.value.includes(VARIABLE_MARK))
 				return false
+			// `%n` stores into a variable in some shells; `*` and a long width or
+			// precision make one line print gigabytes.
+			if (/%[^a-zA-Z%]*(?:n|\*)|\d{4,}/.test(next.value)) return false
 		}
 	}
 	return true

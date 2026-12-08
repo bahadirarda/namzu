@@ -35,6 +35,7 @@ import {
 	shellPathAccess,
 } from '../../authorization/shell-paths.js'
 import { withShellSession } from '../../authorization/shell-session-state.js'
+import { isToolingTriggerFile } from '../../authorization/tooling-trigger-files.js'
 import { effectiveBashWorkingDirectory } from '../../tools/builtins/bash-cwd.js'
 import { BashTool } from '../../tools/builtins/bash.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
@@ -1416,6 +1417,15 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 			allowScope: tc.authorization?.allowScope,
 		})
 
+	/** Whether an edit or a write names a file that a tool loads and runs by itself. */
+	const writesToolingTrigger = (tc: ToolCallSummary): boolean => {
+		if (!ACCEPT_EDITS_TOOLS.has(tc.name)) return false
+		const input = tc.input as Record<string, unknown> | null
+		const key = toolOf(tc.name)?.pathArgument
+		const value = input?.[key ?? 'path'] ?? input?.file_path ?? input?.path ?? input?.notebook_path
+		return typeof value !== 'string' || isToolingTriggerFile(value)
+	}
+
 	/** Whether `classify` decides this call without the classifier: it would not be asked, or is plainly safe. */
 	const neverSent = async (tc: ToolCallSummary, sessionId?: string): Promise<boolean> => {
 		if (tc.authorization?.decision === 'allow' && !allowRuleTooWide(tc)) return true
@@ -1443,6 +1453,10 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		// and a replaced one are the same kind of edit there, so the `write` tool's
 		// destructive flag does not send it to the judge; a protected path, a path
 		// outside the roots or a rule's ask still does.
+		// A file some tool loads and runs by itself (a build or test config, a package's
+		// scripts, a CI workflow) is read by the judge: nothing reads it again when the
+		// command that runs it comes.
+		if (writesToolingTrigger(tc)) return false
 		return acceptEditsAllows(isFileWrite(tc.name) ? { ...tc, isDestructive: false } : tc, sessionId)
 	}
 

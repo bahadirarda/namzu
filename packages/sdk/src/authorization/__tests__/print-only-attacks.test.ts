@@ -16,6 +16,10 @@ describe('a print-only line cannot be turned into a way to read secrets or assig
 		['printf with a braced variable as its format', 'printf ${FMT} hi'],
 		['printf with a quoted variable as its format', 'printf "$FMT" hi'],
 		['printf with a variable in the flag position', 'printf $HOME -v PATH'],
+		['a locale name nobody listed', 'echo $LC_API_KEY'],
+		['printf storing with %n', 'printf "%n" x'],
+		['printf with a huge width', 'printf "%1000000000s" x'],
+		['printf with a width taken from an argument', 'printf "%*s" 5 x'],
 	])('does not read: %s', (_name, line) => {
 		expect(allowed(line)).toBe(false)
 	})
