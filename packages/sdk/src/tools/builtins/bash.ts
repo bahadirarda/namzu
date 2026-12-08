@@ -30,6 +30,7 @@ import {
 	bashToolDialect,
 	describeSpawnFailure,
 	hostCommandShell,
+	isWindowsBash,
 	isWindowsPosixShell,
 	isWindowsShell,
 	rewriteWindowsNullRedirect,

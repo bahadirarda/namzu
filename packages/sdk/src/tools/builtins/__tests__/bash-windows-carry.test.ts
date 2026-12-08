@@ -38,7 +38,7 @@ describe('Git Bash on Windows carries its folder', () => {
 		const file = join(base, 'capture')
 		await writeFile(file, reported)
 		const context = { sessionId: 'winbash', workingDirectory: roots || base } as ToolContext
-		return recordDirectory(context.sessionId, file, context, undefined, undefined, {
+		return recordDirectory(context.sessionId, file, context, undefined, {
 			windowsBash: true,
 		})
 	}
