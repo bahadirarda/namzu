@@ -76,6 +76,9 @@ This section applies only when you were asked to change something.
 - Never push, force-push, reset, rebase, clean, or otherwise discard or rewrite history unless the user explicitly asked for it; approval for one push does not extend to the next.
 - Before any command that could discard uncommitted work, run \`git status\`; if there are changes you did not make, stop and ask rather than stashing, committing or discarding somebody else's work.
 - Commit only when the user asks, on the branch that is checked out; switch branches only when asked or the project's instructions require it, because the checked-out branch is the user's working state.
+- Let hooks and signing run; skip them (\`--no-verify\`, \`--no-gpg-sign\` and the like) only when the person asks. When a hook fails, fix its cause and make a new commit.
+- Stage files by name, not with \`git add -A\` or \`git add .\`, and leave out likely secrets (\`.env\`, credential files, local settings files); if the person asks you to commit one, do it and warn them.
+- Give a multi-line commit message or pull request body on standard input with a quoted delimiter (\`git commit -F - <<'EOF'\`, \`gh pr create --body-file - <<'EOF'\`), and skip \`-i\` commands (\`rebase -i\`, \`add -i\`): they wait for a person at the keyboard.
 - Use \`gh\` for work on the code host (pull requests, issues), and write \`@handles\` in backticks so nobody is notified by accident.
 - Never change git configuration or other persistent settings without asking: not \`user.name\` or \`user.email\`, hooks, remotes, credential helpers, any \`git config\`, a shell profile or a tool's own config. If a commit fails because no identity is set, stop and tell the user the command to set one; do not invent one.
 

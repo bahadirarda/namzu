@@ -58,6 +58,7 @@ import { delimiter, isAbsolute, join, win32 } from 'node:path'
 import { MSYS_TAG_VARIABLE, registerMsysShell, registerProcessTag } from '../process/kill-tree.js'
 import { withSessionChildMarker } from '../process/session-child.js'
 import type { ShellDialect } from '../types/tool/index.js'
+import { withNonInteractiveEnv } from './git-config-env.js'
 
 /** The shell a host-side command runs in. */
 export interface CommandShell {
@@ -568,10 +569,14 @@ export function hostShellSpawn(
 	readonly args: readonly string[]
 	readonly env: NodeJS.ProcessEnv
 } {
-	if (shell.path === undefined) return { file: undefined, args: [command], env }
-	if (shell.powershell === true) return { file: shell.path, args: powershellArgs(command), env }
-	if (shell.dialect !== 'bash') return { file: shell.path, args: ['-c', command], env }
-	const clean = withoutBashStartup(env)
+	// Every command a model starts has no keyboard: git, the credential manager,
+	// ssh and gh must fail rather than wait for an answer (a name the person set stays).
+	const quiet = withNonInteractiveEnv(env)
+	if (shell.path === undefined) return { file: undefined, args: [command], env: quiet }
+	if (shell.powershell === true)
+		return { file: shell.path, args: powershellArgs(command), env: quiet }
+	if (shell.dialect !== 'bash') return { file: shell.path, args: ['-c', command], env: quiet }
+	const clean = withoutBashStartup(quiet)
 	// Git for Windows: the line is read as bash, so `>nul` must already have
 	// become `/dev/null` (the tool's input does that before the rules read it;
 	// this covers a caller that did not), and git must never open an editor.

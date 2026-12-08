@@ -1,5 +1,16 @@
 # Changelog
 
+## 85.1.0
+
+### Minor Changes
+
+- 6e4e56b: A call the review phase asks about now carries `authorization.askReason` on its `ToolCallSummary`: one short sentence saying why (a command built from another command's output, a program that cannot be read, `sudo`, a download piped into a shell, a hook that asked, a `cd` or a `workdir` joined to `git`, a pipe whose parts cannot be checked one by one). It is absent when no cause is known. Nothing changes for a host that ignores it; a host that draws an approval prompt can show it under the command, and shows nothing when it is absent.
+- 6ba1a62: Commands the bash tool runs no longer wait for a password prompt, and they find the tools your shell sets up. Every host command now gets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `SSH_ASKPASS_REQUIRE=never` and `GH_PROMPT_DISABLED=1` unless your environment already sets them, so a `git push` that needs a login fails at once with git's own message instead of hanging until the timeout; a `GIT_ASKPASS` you set is left alone, and an `SSH_ASKPASS` you set keeps working (`SSH_ASKPASS_REQUIRE=never` is not forced over it). On macOS and Linux, when Namzu was started from a launcher or the Desktop app, the tool also reads your login shell's PATH once per process (about a second at most on the first command, never longer than 3 seconds) and adds the folders a command lacks after the ones it has, so nvm, pyenv, asdf and Homebrew tools resolve. Only absolute folders are added (a relative one such as `.` or `bin` is ignored), the shell starts in your home folder, and nothing else is taken from your shell. To turn the PATH read off, set `NAMZU_DISABLE_LOGIN_PATH=1` in the environment Namzu starts in.
+
+### Patch Changes
+
+- e1fe953: The working rules now tell the model three habits for git. It lets hooks and signing run and skips them (`--no-verify`, `--no-gpg-sign`) only when you ask, fixing the cause and making a new commit when a hook fails. It stages files by name instead of `git add -A` or `git add .` and leaves out files likely to hold secrets (`.env`, credential files, local settings files), but commits one if you ask and warns you. It passes a long commit message or pull request body through a quoted heredoc and avoids interactive `-i` commands. Nothing to change on your side; ask the model plainly if you want a hook skipped or a secret-looking file committed.
+
 ## 85.0.0
 
 ### Major Changes

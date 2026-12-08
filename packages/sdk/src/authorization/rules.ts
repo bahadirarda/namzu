@@ -43,7 +43,7 @@ export interface EvaluateRuleOptions {
  *   running it, and a delegated child's own shell calls are floored when they
  *   run. A call with no definition to ask is read whole, as it always was.
  */
-function executedText(
+export function executedText(
 	toolDef: ToolDefinition | undefined,
 	toolInput: unknown,
 ): { readonly text: string; readonly serialized: boolean } | undefined {

@@ -195,3 +195,25 @@ describe('the preview of a pending file change', () => {
 		expect(calls[0]?.alwaysAsk).toBe(true)
 	})
 })
+
+describe('the cause for asking, sent with the call', () => {
+	it('carries the cause the kernel gave, and nothing when it gave none', async () => {
+		const base = { name: 'bash', isDestructive: false }
+		const [given, none, blank] = await withPreviews(
+			[
+				{
+					...base,
+					id: 'a',
+					input: { command: 'sudo ls' },
+					authorization: { askReason: 'It runs with elevated privileges (sudo).' },
+				},
+				{ ...base, id: 'b', input: { command: 'npm test' }, authorization: {} },
+				{ ...base, id: 'c', input: { command: 'npm test' }, authorization: { askReason: '' } },
+			],
+			[dir],
+		)
+		expect(given?.askReason).toBe('It runs with elevated privileges (sudo).')
+		expect(none).not.toHaveProperty('askReason')
+		expect(blank).not.toHaveProperty('askReason')
+	})
+})

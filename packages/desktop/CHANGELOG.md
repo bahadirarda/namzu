@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.83
+
+### Patch Changes
+
+- 6e4e56b: The approval card for a command now says why Namzu is asking, in one quiet line under the command, when the engine knows the cause. Nothing is shown when it does not. Nothing to change on your side.
+- 44d729a: The buttons in the conversation top bar no longer flicker between folded and unfolded at some window widths: they now fold into View options in the same frame the bar narrows.
+- Updated dependencies [6e4e56b]
+- Updated dependencies [e1fe953]
+- Updated dependencies [6ba1a62]
+  - @namzu/sdk@85.1.0
+
 ## 0.8.82
 
 ### Patch Changes

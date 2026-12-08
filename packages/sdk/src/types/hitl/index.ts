@@ -367,6 +367,18 @@ export interface ToolCallSummary {
 		 */
 		personOnly?: string
 		/**
+		 * Why this call is asked about, as one short sentence in a person's words
+		 * ("It runs a command built from another command's output, so it can't be
+		 * checked ahead."), for a host to show under the call. Present only on a
+		 * `review` whose cause the kernel knows: a command built from a
+		 * substitution, a program it cannot read, `sudo`, a download piped into a
+		 * shell, a hook that asked, a `cd` joined to `git`, a pipe whose parts
+		 * cannot be checked one by one. Absent when no cause is known; a host
+		 * shows nothing then. It sits here, not on {@link ToolCallSummary.escalation},
+		 * because an `escalation` makes a call "always ask" and a cause must not.
+		 */
+		askReason?: string
+		/**
 		 * How wide the `allow` rule that settled this call is. `tool` means the
 		 * rule names the whole tool, a category, a tier or a source, or its
 		 * pattern matches every input; `pattern` means it matches some inputs

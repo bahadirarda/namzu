@@ -4,10 +4,17 @@ import { test } from 'node:test'
 
 const yml = readFileSync(new URL('../../.github/workflows/desktop-release.yml', import.meta.url), 'utf8')
 
-test('the rolling feed gets the installer and blockmap before latest.yml, and latest.yml is replaced last', () => {
-	const installer = yml.indexOf('gh release upload "$FEED_TAG" "Namzu-Setup-$VERSION.exe" "Namzu-Setup-$VERSION.exe.blockmap"')
-	const feedFile = yml.indexOf('gh release upload "$FEED_TAG" --clobber latest.yml')
-	assert.ok(installer > 0 && feedFile > installer, 'installer first, latest.yml after')
-	assert.equal(yml.indexOf('latest.yml', feedFile + 10) === -1 || !/delete-asset[^\n]*latest\.yml/.test(yml), true)
-	assert.ok(!/delete-asset "\$FEED_TAG" "?latest\.yml/.test(yml), 'latest.yml is never deleted before the new one is uploaded')
+// Every file latest.yml or latest.json names is uploaded before either feed file, and the feed
+// files are replaced last, so an updater never reads a feed that names a file not yet there.
+test('the rolling feed gets the archive, installer and blockmap before latest.json and latest.yml, which are replaced last', () => {
+	const archive = yml.indexOf('gh release upload "$FEED_TAG" "layout/Namzu-app-$VERSION.zip"')
+	const installer = yml.indexOf(
+		'gh release upload "$FEED_TAG" "installer/Namzu-Setup-$VERSION.exe" "installer/Namzu-Setup-$VERSION.exe.blockmap"',
+	)
+	const feedJson = yml.indexOf('gh release upload "$FEED_TAG" --clobber layout/latest.json')
+	const feedYml = yml.indexOf('gh release upload "$FEED_TAG" --clobber installer/latest.yml')
+	assert.ok(archive > 0 && installer > 0 && feedJson > 0 && feedYml > 0, 'every upload command is present')
+	assert.ok(installer < feedYml && installer < feedJson, 'installer first, latest.yml and latest.json after')
+	assert.ok(archive < feedYml && archive < feedJson, 'app archive first, latest.yml and latest.json after')
+	assert.ok(!/delete-asset[^\n]*latest\.(yml|json)/.test(yml), 'a feed file is never deleted before the new one is uploaded')
 })

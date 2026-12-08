@@ -452,3 +452,41 @@ flow("a project deny still wins over an allow saved in user settings", {
 	await expect(card(w)).toHaveCount(0);
 	assert.equal(existsSync(join(w.project, "reviewed.txt")), false);
 });
+
+flow(
+	"A command the agent cannot check ahead says why it asks, in one quiet line under the command",
+	{
+		rules: [
+			{
+				match: /run the built one/i,
+				steps: [
+					{ tool: "bash", args: { command: "echo $(printf done) > built.txt" } },
+					{ text: "Ran the built one." },
+				],
+			},
+			{
+				match: /run the plain one/i,
+				steps: [
+					{ tool: "bash", args: { command: "echo done > plain.txt" } },
+					{ text: "Ran the plain one." },
+				],
+			},
+		],
+	},
+	async (w) => {
+		await send(w, "Please run the built one");
+		await expect(card(w)).toBeVisible({ timeout: T });
+		const cause = card(w).getByTestId("approval-cause");
+		await expect(cause).toHaveText(
+			"It runs a command built from another command's output, so it can't be checked ahead.",
+		);
+		await shot(w, "ask-reason");
+		await accept(w).click();
+		await expect(w.page.getByText("Ran the built one.").first()).toBeVisible({ timeout: T });
+		await send(w, "Please run the plain one");
+		await expect(card(w)).toBeVisible({ timeout: T });
+		await expect(card(w).getByTestId("approval-cause")).toHaveCount(0);
+		await accept(w).click();
+		await expect(w.page.getByText("Ran the plain one.").first()).toBeVisible({ timeout: T });
+	},
+);
