@@ -26,13 +26,13 @@
 
 import { readdirSync } from 'node:fs'
 
-import { isReadOnlyCommandLine } from './readonly-commands.js'
 import {
 	type LexedPowerShellCommand,
 	type LexedWord,
 	type PowerShellEdition,
 	lexPowerShellLine,
 } from './powershell-lexer.js'
+import { isReadOnlyCommandLine } from './readonly-commands.js'
 
 type PositionKind = 'path' | 'value'
 
@@ -353,7 +353,8 @@ const CMDLETS: Readonly<Record<string, Cmdlet>> = {
 	},
 	'start-sleep': {
 		switches: [],
-		valued: ['seconds', 'milliseconds', 'duration'],
+		// `-Duration` is left out: PowerShell 7 reads `-Duration 5` as five days.
+		valued: ['seconds', 'milliseconds'],
 		positional: ['value'],
 	},
 }
@@ -396,6 +397,9 @@ const WINDOWS_ALIASES: Readonly<Record<string, string>> = {
 	rvpa: 'resolve-path',
 }
 
+/** Cmdlets that pass the objects they get on without making new paths out of them. */
+const PIPE_FILTERS = new Set(['where-object', 'sort-object', 'select-object'])
+
 /** Programs read through the same list `bash` uses, with their arguments written as bash words. */
 const SHARED_PROGRAMS = new Set(['git', 'gh', 'rg'])
 
@@ -416,7 +420,8 @@ const CWD_FIRST_EXTENSIONS = ['.exe', '.cmd', '.bat', '.com', '.ps1']
 /** The longest `Start-Sleep` a read-only line may hold, in milliseconds. */
 const MAX_READ_ONLY_SLEEP_MS = 10_000
 
-const RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu
+const RESERVED_DEVICE =
+	/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])$/iu
 
 export interface PowerShellReadOptions {
 	readonly edition: PowerShellEdition
@@ -433,7 +438,9 @@ export interface PowerShellReadOptions {
 /** What a path operand may not be, or `undefined`. */
 export function powershellPathProblem(raw: string, glob: boolean): string | undefined {
 	if (raw === '') return 'an empty path'
-	if (/^(?:\\\\|\/\/)/u.test(raw)) return 'a network or device path'
+	// Either slash starts a network or device path when it is doubled: `\\`, `//`, `/\`, `\/`, and the NT
+	// spellings `\??\` and `\\?\`.
+	if (/^[\\/][\\/?]/u.test(raw)) return 'a network or device path'
 	if (/^~[^\\/]/u.test(raw)) return 'a path in another account'
 	if (/^[A-Za-z][A-Za-z0-9_.]+:/u.test(raw)) return 'a provider path'
 	if (/^[A-Za-z]:(?![\\/])/u.test(raw)) return 'a drive-relative path'
@@ -453,10 +460,6 @@ export function powershellPathProblem(raw: string, glob: boolean): string | unde
 	return undefined
 }
 
-function windowsHost(options: PowerShellReadOptions): boolean {
-	return options.windows ?? process.platform === 'win32'
-}
-
 /** The canonical cmdlet a command name stands for, or undefined. */
 export function resolveCmdlet(
 	name: LexedWord,
@@ -466,7 +469,8 @@ export function resolveCmdlet(
 	if (/[\\/.:]/u.test(name.value)) return undefined
 	const lower = name.value.toLowerCase()
 	if (CMDLETS[lower] !== undefined) return lower
-	const aliased = (options.windows ?? process.platform === 'win32') ? WINDOWS_ALIASES[lower] : undefined
+	const aliased =
+		(options.windows ?? process.platform === 'win32') ? WINDOWS_ALIASES[lower] : undefined
 	return aliased
 }
 
@@ -483,6 +487,16 @@ function operandsOf(spec: Cmdlet, words: readonly LexedWord[]): Operands {
 	const pathParams = new Set(spec.pathParams ?? [])
 	const paths: { path: string; glob: boolean }[] = []
 	const values: string[] = []
+	// Unnamed words fill the parameters that were not named, in order. `Select-String` is the one
+	// reader whose first positional is not a path: with `-Pattern` named, its first unnamed word is
+	// a file, so a word is read as a path whenever the pattern did not take the first place.
+	const named = new Set(
+		words.flatMap((word) => (word.kind === 'parameter' ? [word.value.slice(1).toLowerCase()] : [])),
+	)
+	const positional: readonly PositionKind[] =
+		spec.positional?.[0] === 'value' && spec.rest === 'path' && named.has('pattern')
+			? []
+			: (spec.positional ?? [])
 	let position = 0
 	for (let i = 1; i < words.length; i++) {
 		const word = words[i] as LexedWord
@@ -497,7 +511,7 @@ function operandsOf(spec: Cmdlet, words: readonly LexedWord[]): Operands {
 			else values.push(next.value)
 			continue
 		}
-		const kind = spec.positional?.[position] ?? spec.rest ?? undefined
+		const kind = positional[position] ?? spec.rest ?? undefined
 		if (kind === undefined) return { ok: false, paths, values }
 		position++
 		if (kind === 'path') paths.push({ path: word.value, glob: spec.glob === true })
@@ -506,14 +520,19 @@ function operandsOf(spec: Cmdlet, words: readonly LexedWord[]): Operands {
 	return { ok: true, paths, values }
 }
 
-function sleepMilliseconds(name: string, values: readonly string[], words: readonly LexedWord[]): number | undefined {
+function sleepMilliseconds(
+	name: string,
+	values: readonly string[],
+	words: readonly LexedWord[],
+): number | undefined {
 	void name
 	// A `-Milliseconds` value counts as milliseconds, anything else as seconds.
 	const asMilliseconds = words.some(
 		(word) => word.kind === 'parameter' && word.value.toLowerCase() === '-milliseconds',
 	)
 	const raw = values[0]
-	if (raw === undefined || !/^\d+$/u.test(raw)) return undefined
+	// One value only: a second one (`-Seconds 1 -Milliseconds 99999`) is a parameter-set error or a longer wait.
+	if (values.length !== 1 || raw === undefined || !/^\d+$/u.test(raw)) return undefined
 	return asMilliseconds ? Number(raw) : Number(raw) * 1000
 }
 
@@ -569,11 +588,15 @@ function commandIsReadOnly(
 	// stem there would run in place of the program.
 	if (options.edition === '5.1') {
 		if (options.directory === undefined) return { readOnly: false, program }
-		const list =
-			options.listDirectory ?? ((directory: string) => readdirSync(directory))
+		const list = options.listDirectory ?? ((directory: string) => readdirSync(directory))
 		if (directoryHasProgram(options.directory, program, list)) return { readOnly: false, program }
 	}
 	const args = command.words.slice(1)
+	// Windows PowerShell 5.1 (and 7 before 7.3) hands a program an argument with a double quote
+	// in it unescaped, so one word can split into several, flags included; and a trailing
+	// backslash before the closing quote swallows the next argument.
+	if (args.some((word) => word.value.includes('"') || /\\$/u.test(word.value)))
+		return { readOnly: false, program }
 	if (args.some((word) => word.kind === 'parameter' && word.text.includes(':')))
 		return { readOnly: false, program }
 	for (const word of args) {
@@ -607,9 +630,31 @@ export function isReadOnlyPowerShellLine(line: string, options: PowerShellReadOp
 	if (!lexed.complete || lexed.opaque || lexed.commands.length === 0) return false
 	let runsCd = false
 	let runsGit = false
+	// Whether everything piped into the command at hand came from a lister of this computer's
+	// own files (and filters of it): only then may a path cmdlet take its path from the pipeline.
+	let pipeIsClean = true
+	let lastPipeline = -1
 	for (const command of lexed.commands) {
+		if (command.pipeline !== lastPipeline) {
+			lastPipeline = command.pipeline
+			pipeIsClean = true
+		}
 		const verdict = commandIsReadOnly(command, options)
 		if (!verdict.readOnly) return false
+		const spec = verdict.cmdlet === undefined ? undefined : CMDLETS[verdict.cmdlet]
+		// `'\\\\server\\share' | Get-Content` names a path through the pipeline, past the path check.
+		if (
+			command.position > 0 &&
+			spec?.pathParams !== undefined &&
+			verdict.cmdlet !== 'select-string' &&
+			!pipeIsClean
+		)
+			return false
+		if (command.position === 0) {
+			pipeIsClean = verdict.cmdlet === 'get-childitem' || verdict.cmdlet === 'get-item'
+		} else if (!(verdict.cmdlet !== undefined && PIPE_FILTERS.has(verdict.cmdlet))) {
+			pipeIsClean = false
+		}
 		if (verdict.cmdlet === 'set-location') runsCd = true
 		if (verdict.program === 'git' || verdict.program === 'gh') runsGit = true
 	}

@@ -200,11 +200,8 @@ type ProbeRunner = (path: string, args: readonly string[], timeoutMs: number) =>
 const defaultProbeRunner: ProbeRunner = (path, args, timeoutMs) =>
 	new Promise((resolve) => {
 		try {
-			const child = execFile(
-				path,
-				[...args],
-				{ windowsHide: true, timeout: timeoutMs },
-				(error) => resolve(error === null),
+			const child = execFile(path, [...args], { windowsHide: true, timeout: timeoutMs }, (error) =>
+				resolve(error === null),
 			)
 			child.stdin?.end()
 		} catch {
@@ -260,7 +257,8 @@ export function powershellCommandProblem(command: string): string | undefined {
 	}
 	// Leading comments and blank lines do not count as the first statement.
 	const head = command.replace(/^(?:\s+|#[^\n]*(?:\n|$)|<#[\s\S]*?#>)+/u, '')
-	if (/^(?:using\s|param\s*\(|#requires\b)/iu.test(head)) {
+	// `#Requires` is a comment to the strip above, so it is looked for on its own line first.
+	if (/^\s*#requires\b/imu.test(command) || /^(?:using\s|param\s*\(|#requires\b)/iu.test(head)) {
 		return '`using`, `param(` and `#Requires` cannot start a command here: put the part that needs them in a function with a Verb-Noun name, or run it from a .ps1 file with `.\\file.ps1`.'
 	}
 	if (/^(?:begin|process|end|dynamicparam|clean)\s*\{/iu.test(head)) {

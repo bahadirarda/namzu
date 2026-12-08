@@ -57,12 +57,12 @@ export interface PowerShellLex {
 
 // Quote look-alikes (U+2018 to U+201F) and dash look-alikes (U+2013 to U+2015): PowerShell
 // reads them as the real thing, a person reading the line does not.
-const LOOKALIKE = /[–-―‘-‟]/u
+const LOOKALIKE = /[\u2013-\u2015\u2018-\u201f]/u
 // Control characters other than tab and the line ends; NUL included.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to find them
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u
 // Unicode space that PowerShell reads as a space and a person does not see.
-const ODD_SPACE = /[   -​    　﻿]/u
+const ODD_SPACE = /[\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]/u
 
 const NUMBER_LIKE =
 	/^[-+]?(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|(?:\d[\d_]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(?:[kKmMgGtTpP][bB])?(?:[dDlLuU][lLuUyYsS]?)?$/u
@@ -142,13 +142,20 @@ export function lexPowerShellLine(
 	}
 
 	let words: LexedWord[] = []
+	// A `|` at the end of a line continues on the next one: the next command is still piped.
+	let afterPipe = false
 	let pipeline = 0
 	let position = 0
+	const addWord = (word: LexedWord): void => {
+		afterPipe = false
+		words.push(word)
+	}
 	const endCommand = (): void => {
 		if (words.length > 0) commands.push({ words, pipeline, position })
 		words = []
 	}
 	const endStatement = (): void => {
+		afterPipe = false
 		endCommand()
 		pipeline++
 		position = 0
@@ -174,7 +181,7 @@ export function lexPowerShellLine(
 			continue
 		}
 		if (isLineEnd(ch)) {
-			endStatement()
+			if (!afterPipe) endStatement()
 			i++
 			continue
 		}
@@ -195,6 +202,7 @@ export function lexPowerShellLine(
 				continue
 			}
 			pipe()
+			afterPipe = true
 			i++
 			continue
 		}
@@ -266,7 +274,7 @@ export function lexPowerShellLine(
 				refuse('a quoted string is glued to another element')
 				return result()
 			}
-			words.push({ text: line.slice(i, j + 1), value, kind: 'single', quoted: true })
+			addWord({ text: line.slice(i, j + 1), value, kind: 'single', quoted: true })
 			i = j + 1
 			continue
 		}
@@ -304,7 +312,7 @@ export function lexPowerShellLine(
 				refuse('a quoted string is glued to another element')
 				return result()
 			}
-			words.push({ text: line.slice(i, j + 1), value, kind: 'double', quoted: true })
+			addWord({ text: line.slice(i, j + 1), value, kind: 'double', quoted: true })
 			i = j + 1
 			continue
 		}
@@ -361,18 +369,18 @@ export function lexPowerShellLine(
 				return result()
 			}
 			if (/^-[A-Za-z?][A-Za-z0-9_?]*$/u.test(text)) {
-				words.push({ text, value: text, kind: 'parameter', quoted: false })
+				addWord({ text, value: text, kind: 'parameter', quoted: false })
 				continue
 			}
 			// `--flag=value`, `-x=y`: one literal word.
-			words.push({ text, value: text, kind: 'bare', quoted: false })
+			addWord({ text, value: text, kind: 'bare', quoted: false })
 			continue
 		}
 		if (/^[-+]?\.?\d/u.test(text) && NUMBER_LIKE.test(text) && !CANONICAL_INTEGER.test(text)) {
 			refuse('a number PowerShell would read in another form')
 			return result()
 		}
-		words.push({ text, value: text, kind: 'bare', quoted: false })
+		addWord({ text, value: text, kind: 'bare', quoted: false })
 	}
 	endStatement()
 	return result()

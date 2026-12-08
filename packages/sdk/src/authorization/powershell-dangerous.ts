@@ -85,7 +85,12 @@ function programName(word: string): string {
 
 function normalize(text: string, windows: boolean): string {
 	let value = strip(text).replace(/[\\/]+$/u, '')
-	if (windows) value = value.replace(/\//gu, '\\').replace(/\\+$/u, '')
+	// `C:\\Windows`, `C:\Windows\.` and `C:\x\..\Windows` are the same folder.
+	if (windows) {
+		value = value.replace(/\//gu, '\\')
+		if (value !== '' && !/^[A-Za-z]:$/u.test(value)) value = nodePath.win32.normalize(value)
+		value = value.replace(/\\+$/u, '')
+	}
 	value = value.replace(/[\\/]\*$/u, '')
 	return windows ? value.toLowerCase() : value
 }
@@ -109,16 +114,20 @@ function removalReason(
 		if (windows && WINDOWS_PROTECTED.has(bare)) return 'it removes a Windows system folder'
 		if (!windows && POSIX_PROTECTED.has(bare === '' ? '/' : bare))
 			return 'it removes a system folder'
-		if (bare === '~' || (home !== undefined && bare === home))
-			return 'it removes the home folder'
+		if (bare === '~' || (home !== undefined && bare === home)) return 'it removes the home folder'
 		if (options.directory !== undefined) {
 			const resolved = normalize(path.resolve(options.directory, target), windows)
 			const here = normalize(options.directory, windows)
-			if (target === '*' || target === '.' || target === '.\\*' || target === './*' || resolved === here)
+			if (
+				target === '*' ||
+				target === '.' ||
+				target === '.\\*' ||
+				target === './*' ||
+				resolved === here
+			)
 				return 'it removes the folder this session works in'
 			for (const guarded of ['.git', '.claude']) {
-				if (exists(path.join(resolved, guarded)))
-					return `it removes a folder that holds ${guarded}`
+				if (exists(path.join(resolved, guarded))) return `it removes a folder that holds ${guarded}`
 			}
 		}
 	}
