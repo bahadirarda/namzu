@@ -1115,6 +1115,17 @@ export interface ReviewPolicyOptions {
 	 * `reason` names the class of failure.
 	 */
 	readonly onClassifierFellBack?: (event: { readonly reason: string }) => void
+	/**
+	 * Called on every check that could not be completed (or whose answer was no
+	 * verdict), before the call is refused or put to a person. A host with no
+	 * screen of its own for a held-back call (a headless run) says here, in one
+	 * plain line, that the review could not run and why. `reason` is the
+	 * block's; `asking` is true when a person can be asked about the call.
+	 */
+	readonly onClassifierCheckFailed?: (event: {
+		readonly reason: string
+		readonly asking: boolean
+	}) => void
 }
 
 /**
@@ -1650,6 +1661,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					// can say the check is down.
 					if (decision.cause === 'unavailable' || decision.cause === 'unreadable') {
 						outageRun += 1
+						options.onClassifierCheckFailed?.({ reason: decision.reason, asking: Boolean(prompt) })
 						if (prompt) {
 							// Fail closed first, as the reference does: one answer with no verdict holds
 							// the call back with words that tell the model to try again, and the person

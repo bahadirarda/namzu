@@ -257,6 +257,24 @@ describe('namzu exec when auto mode could not get a verdict', () => {
 		expect(errors.join('')).toContain('auto mode could not get a safety decision three times')
 	})
 
+	it('says in one plain line that the review could not run and why, once per reason', async () => {
+		const reason =
+			'provider returned 400 (gpt-5-nano): unsupported parameter, so the action was not run'
+		sessionStub.send = ((_messages: unknown, opts?: Parameters<AgentSession['send']>[1]) =>
+			(async function* () {
+				opts?.onAutoModeLimit?.({ limit: 'failed', reason })
+				opts?.onAutoModeLimit?.({ limit: 'failed', reason })
+				yield { kind: 'done', stopReason: 'end_turn' }
+			})()) as AgentSession['send']
+		const { ctx } = contextCapturing()
+		const said: string[] = []
+		;(ctx.formatter as { info: (m: string) => void }).info = (m) => said.push(m)
+		await execCommand.handler({ rawArgs: ['hello'], ctx } as never)
+		expect(said.filter((line) => line.startsWith('auto mode could not run'))).toEqual([
+			`auto mode could not run its safety review: ${reason}`,
+		])
+	})
+
 	it('reads a cancelled turn as before when auto mode did not stop it', async () => {
 		const { code, errors } = await runWith([{ kind: 'done', stopReason: 'cancelled' }])
 		expect(code).toBe(1)
