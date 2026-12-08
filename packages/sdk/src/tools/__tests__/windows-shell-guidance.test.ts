@@ -109,6 +109,7 @@ describe('the tool description by host', () => {
 		expect(text).not.toContain('Git Bash')
 		expect(text).not.toContain('/dev/null')
 		expect(text).not.toContain('`$!`')
+		expect(text).not.toContain('until <check>')
 		expect(windowsShellGuidance(WIN_CMD)?.length).toBeLessThan(
 			(windowsShellGuidance(WIN_BASH) ?? '').length,
 		)

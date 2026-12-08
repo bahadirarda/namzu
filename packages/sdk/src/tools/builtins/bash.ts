@@ -737,8 +737,12 @@ const CWD_CARRIED =
 const CWD_NOT_CARRIED =
 	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. Never put `cd <folder> &&` before git: the compound asks for approval."
 
-const bashDescription = (cwd: string): string =>
-	`Runs a command line in the execution shell named in the system context and returns stdout/stderr. ${cwd} Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+const WAIT_POSIX = 'use monitor with an until-loop (`until <check>; do sleep 2; done`)'
+const WAIT_CMD =
+	'use monitor with a command that checks it and exits when it holds (cmd has no `until` or `sleep`)'
+
+const bashDescription = (cwd: string, wait: string = WAIT_POSIX): string =>
+	`Runs a command line in the execution shell named in the system context and returns stdout/stderr. ${cwd} Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BASH_DESCRIPTION = bashDescription(CWD_CARRIED)
 
@@ -1470,7 +1474,7 @@ export const BashTool: typeof BashToolBase = Object.defineProperty(
 		get: () => {
 			const shell = hostCommandShell()
 			return isWindowsShell(shell)
-				? `${bashDescription(CWD_NOT_CARRIED)} ${windowsShellGuidance(shell)}`
+				? `${bashDescription(CWD_NOT_CARRIED, shell.dialect === 'cmd' ? WAIT_CMD : WAIT_POSIX)} ${windowsShellGuidance(shell)}`
 				: BASH_DESCRIPTION
 		},
 	},
