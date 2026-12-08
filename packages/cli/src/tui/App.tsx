@@ -12171,7 +12171,10 @@ function AppBody({
 					if (event.fold)
 						readSearchGroup.start(`${event.turnId ?? ''}:${event.toolUseId}`, event.fold)
 					else if (
-						!((event.toolName === 'bash' || event.toolName === 'powershell') && event.command !== undefined)
+						!(
+							(event.toolName === 'bash' || event.toolName === 'powershell') &&
+							event.command !== undefined
+						)
 					)
 						readSearchGroup.close()
 					setThinking(null)

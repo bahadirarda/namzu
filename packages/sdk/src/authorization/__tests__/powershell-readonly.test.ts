@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { isReadOnlyPowerShellLine, powershellPathOperands, powershellPathProblem } from '../powershell-readonly.js'
+import {
+	isReadOnlyPowerShellLine,
+	powershellPathOperands,
+	powershellPathProblem,
+} from '../powershell-readonly.js'
 
 const WORK = '/work/app'
 
@@ -19,7 +23,9 @@ function readOnly(
 		windows: extra.windows ?? true,
 		directory: extra.directory ?? WORK,
 		listDirectory: () => extra.files ?? [],
-		...(extra.plugin === undefined ? {} : { isPluginProgram: (name: string) => name === extra.plugin }),
+		...(extra.plugin === undefined
+			? {}
+			: { isPluginProgram: (name: string) => name === extra.plugin }),
 	})
 }
 

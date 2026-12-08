@@ -26,24 +26,18 @@ const HIGHLIGHT_LIMIT = 4000
  * The input of a command step: the command line on a dark box behind a prompt, coloured when the
  * highlighter is ready, with its own scroll past about ten lines. The prompt is not part of the text.
  */
-export function CommandInput({
-	command,
-	shell,
-}: { command: string; shell?: 'powershell' }) {
+export function CommandInput({ command, shell }: { command: string; shell?: 'powershell' }) {
 	// A pasted script of many kilobytes stays plain text: colouring it would hold the renderer for nothing.
 	const coloured = useHighlightedCode(
 		command,
 		shell === 'powershell' ? 'powershell' : 'bash',
 		command.length <= HIGHLIGHT_LIMIT,
 	)
+	const label = shell === 'powershell' ? 'PowerShell command' : 'Command'
 	return (
 		<div className="command-input" data-command-input>
 			{/* biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard */}
-			<pre
-				className="command-input-text"
-				tabIndex={0}
-				aria-label={shell === 'powershell' ? 'PowerShell command' : 'Command'}
-			>
+			<pre className="command-input-text" tabIndex={0} aria-label={label}>
 				<span className="command-input-prompt" aria-hidden="true">
 					{shell === 'powershell' ? 'PS> ' : '$ '}
 				</span>

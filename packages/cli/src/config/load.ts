@@ -1915,9 +1915,18 @@ const CONFIG_READERS: ConfigReaders = {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
 		for (const key of Object.keys(v)) {
 			if (key !== 'powershell')
-				return invalidConfigValue(context, [key], 'is not a known key; the only one is `powershell`')
+				return invalidConfigValue(
+					context,
+					[key],
+					'is not a known key; the only one is `powershell`',
+				)
 		}
-		if (v.powershell !== undefined && v.powershell !== 'auto' && v.powershell !== 'on' && v.powershell !== 'off')
+		if (
+			v.powershell !== undefined &&
+			v.powershell !== 'auto' &&
+			v.powershell !== 'on' &&
+			v.powershell !== 'off'
+		)
 			return invalidConfigValue(context, ['powershell'], 'must be `auto`, `on` or `off`')
 		return v.powershell === undefined ? {} : { powershell: v.powershell }
 	},

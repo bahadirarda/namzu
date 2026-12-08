@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { type CommandShellProbe, setHostCommandShellForTesting, spawnHostShell } from '../command-shell.js'
+import {
+	type CommandShellProbe,
+	setHostCommandShellForTesting,
+	spawnHostShell,
+} from '../command-shell.js'
 import {
 	POWERSHELL_TOOL_MAX_COMMAND_CHARS,
 	type PowerShellShell,
@@ -42,7 +46,11 @@ function windows(options: {
 	}
 }
 
-function linux(options: { files?: readonly string[]; env?: NodeJS.ProcessEnv; cwd?: string }): CommandShellProbe {
+function linux(options: {
+	files?: readonly string[]
+	env?: NodeJS.ProcessEnv
+	cwd?: string
+}): CommandShellProbe {
 	const files = new Set(options.files ?? [])
 	return {
 		platform: 'linux',
@@ -70,9 +78,9 @@ describe('finding PowerShell on Windows', () => {
 			PWSH_PREVIEW,
 			PS51,
 		])
-		expect(findPowerShellTool(windows({ files: [STORE_PWSH, PS51], where: [STORE_PWSH] }))?.path).toBe(
-			STORE_PWSH,
-		)
+		expect(
+			findPowerShellTool(windows({ files: [STORE_PWSH, PS51], where: [STORE_PWSH] }))?.path,
+		).toBe(STORE_PWSH)
 		expect(findPowerShellTool(windows({ files: [PWSH_PREVIEW, PS51] }))?.path).toBe(PWSH_PREVIEW)
 		expect(findPowerShellTool(windows({ files: [PS51] }))?.path).toBe(PS51)
 	})
@@ -101,9 +109,9 @@ describe('finding PowerShell on Windows', () => {
 
 	it('skips where.exe hits that are not pwsh, and survives where.exe failing', () => {
 		expect(
-			findPowerShells(windows({ files: [PS51, 'C:\\x\\evil.exe'], where: ['C:\\x\\evil.exe'] })).map(
-				(s) => s.path,
-			),
+			findPowerShells(
+				windows({ files: [PS51, 'C:\\x\\evil.exe'], where: ['C:\\x\\evil.exe'] }),
+			).map((s) => s.path),
 		).toEqual([PS51])
 		expect(
 			findPowerShellTool(windows({ files: [PS51], where: new Error('no where.exe') }))?.path,
@@ -115,11 +123,16 @@ describe('finding PowerShell on Windows', () => {
 		expect(findPowerShellTool(windows({ files: ['D:\\tools\\pwsh.exe', PWSH7], env }))?.path).toBe(
 			'D:\\tools\\pwsh.exe',
 		)
-		expect(findPowerShellTool(windows({ files: ['D:\\tools\\pwsh.exe', PWSH7], env }))?.source).toBe(
-			'override',
-		)
-		const notPowerShell = { NAMZU_POWERSHELL: 'D:\\tools\\cmd.exe', ProgramFiles: 'C:\\Program Files' }
-		expect(findPowerShellTool(windows({ files: ['D:\\tools\\cmd.exe', PWSH7], env: notPowerShell }))).toBeUndefined()
+		expect(
+			findPowerShellTool(windows({ files: ['D:\\tools\\pwsh.exe', PWSH7], env }))?.source,
+		).toBe('override')
+		const notPowerShell = {
+			NAMZU_POWERSHELL: 'D:\\tools\\cmd.exe',
+			ProgramFiles: 'C:\\Program Files',
+		}
+		expect(
+			findPowerShellTool(windows({ files: ['D:\\tools\\cmd.exe', PWSH7], env: notPowerShell })),
+		).toBeUndefined()
 	})
 })
 
@@ -133,13 +146,19 @@ describe('finding PowerShell off Windows', () => {
 	it('never takes a program inside the working folder', () => {
 		expect(
 			findPowerShellTool(
-				linux({ files: ['/work/repo/bin/pwsh'], env: { PATH: '/work/repo/bin' }, cwd: '/work/repo' }),
+				linux({
+					files: ['/work/repo/bin/pwsh'],
+					env: { PATH: '/work/repo/bin' },
+					cwd: '/work/repo',
+				}),
 			),
 		).toBeUndefined()
 	})
 
 	it('ignores relative PATH entries', () => {
-		expect(findPowerShellTool(linux({ files: ['bin/pwsh'], env: { PATH: 'bin:.' } }))).toBeUndefined()
+		expect(
+			findPowerShellTool(linux({ files: ['bin/pwsh'], env: { PATH: 'bin:.' } })),
+		).toBeUndefined()
 	})
 })
 
@@ -149,7 +168,10 @@ describe('when the tool is offered', () => {
 	const posix = linux({ files: ['/usr/bin/pwsh'] })
 
 	it('is on by default on Windows wherever a PowerShell is found', () => {
-		expect(powershellToolOffering({ probe: win })).toEqual({ offered: true, why: 'windows-default' })
+		expect(powershellToolOffering({ probe: win })).toEqual({
+			offered: true,
+			why: 'windows-default',
+		})
 		expect(powershellToolOffering({ probe: noShell })).toEqual({ offered: false, why: 'not-found' })
 	})
 
@@ -162,13 +184,17 @@ describe('when the tool is offered', () => {
 
 	it('is switched on off Windows by the environment or the setting', () => {
 		expect(
-			powershellToolOffering({ probe: { ...posix, env: { PATH: '', NAMZU_POWERSHELL_TOOL: '1' } } }),
+			powershellToolOffering({
+				probe: { ...posix, env: { PATH: '', NAMZU_POWERSHELL_TOOL: '1' } },
+			}),
 		).toEqual({ offered: true, why: 'switched-on' })
 		expect(powershellToolOffering({ probe: posix, setting: 'on' })).toEqual({
 			offered: true,
 			why: 'switched-on',
 		})
-		expect(powershellToolOffering({ probe: linux({ files: [] }), setting: 'on' }).offered).toBe(false)
+		expect(powershellToolOffering({ probe: linux({ files: [] }), setting: 'on' }).offered).toBe(
+			false,
+		)
 	})
 
 	it('is switched off on Windows by the environment or the setting', () => {
@@ -198,7 +224,9 @@ describe('when the tool is offered', () => {
 			offered: false,
 			why: 'sandbox',
 		})
-		expect(powershellToolOffering({ probe: win, sandboxed: true, setting: 'on' }).offered).toBe(false)
+		expect(powershellToolOffering({ probe: win, sandboxed: true, setting: 'on' }).offered).toBe(
+			false,
+		)
 	})
 
 	it('reads the environment word', () => {
@@ -278,7 +306,11 @@ describe('the script a call runs', () => {
 				return {} as never
 			}) as never,
 		})
-		expect(seen).toMatchObject({ windowsHide: true, detached: false, stdio: ['ignore', 'pipe', 'pipe'] })
+		expect(seen).toMatchObject({
+			windowsHide: true,
+			detached: false,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		})
 	})
 })
 
@@ -299,7 +331,12 @@ describe('a command that cannot go after the prologue', () => {
 	})
 
 	it('lets the same words stand later in the command or inside a name', () => {
-		for (const command of ['Get-Date; using namespace x'.replace('; using namespace x', ''), 'Write-Output param', 'function Use-Thing { param($x) $x }', 'Get-Content beginfile']) {
+		for (const command of [
+			'Get-Date; using namespace x'.replace('; using namespace x', ''),
+			'Write-Output param',
+			'function Use-Thing { param($x) $x }',
+			'Get-Content beginfile',
+		]) {
 			expect(powershellCommandProblem(command), command).toBeUndefined()
 		}
 	})
@@ -311,7 +348,10 @@ describe('a command that cannot go after the prologue', () => {
 	})
 
 	it('keeps the longest accepted command under one command line', () => {
-		const wrapped = wrapPowerShellScript('a'.repeat(POWERSHELL_TOOL_MAX_COMMAND_CHARS), `C:\\${'x'.repeat(240)}`)
+		const wrapped = wrapPowerShellScript(
+			'a'.repeat(POWERSHELL_TOOL_MAX_COMMAND_CHARS),
+			`C:\\${'x'.repeat(240)}`,
+		)
 		// UTF-16 doubles it and base64 takes 4 bytes for every 3: Windows allows 32,767 characters.
 		expect(Math.ceil((wrapped.length + 400) * 2 * (4 / 3))).toBeLessThan(32_767)
 	})

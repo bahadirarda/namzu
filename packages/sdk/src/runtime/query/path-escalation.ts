@@ -22,11 +22,11 @@ import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
 
-import { isPersonOnlyProtectedPath, isProtectedPath } from '../../authorization/protected-paths.js'
 import {
 	powershellPathOperands,
 	powershellPathProblem,
 } from '../../authorization/powershell-readonly.js'
+import { isPersonOnlyProtectedPath, isProtectedPath } from '../../authorization/protected-paths.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
 import { dangerousRemoval } from '../../authorization/removal.js'
 import type { ShellDialect } from '../../authorization/shell-lexer.js'

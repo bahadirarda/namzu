@@ -78,6 +78,7 @@ const FULL = {
 	computerUse: { enabled: true, deniedApps: ['Banking'] },
 	additionalDirectories: ['extra'],
 	toolResultScreens: [],
+	tools: { powershell: 'on' },
 	disableMcpSkills: true,
 } as unknown as NamzuCliConfig
 
@@ -110,6 +111,7 @@ describe('every configuration key reaches a session, or says why not', () => {
 			costLimitUsd: 0.5,
 			doneGate: false,
 		})
+		expect(options.powershellTool).toBe('on')
 		expect(options.hooksSwitch).toBe('disabled')
 		expect(options.handBack).toBe(true)
 		expect(options.additionalDirectories).toEqual(['/work/extra'])

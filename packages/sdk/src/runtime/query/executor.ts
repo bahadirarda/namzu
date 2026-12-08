@@ -23,12 +23,12 @@ import {
 	pinBashWorkingDirectory,
 } from '../../tools/builtins/bash-cwd.js'
 import { BashTool } from '../../tools/builtins/bash.js'
-import { PowerShellTool } from '../../tools/builtins/powershell.js'
-import { effectivePowerShellWorkingDirectory } from '../../tools/carried-directory.js'
 import { fingerprintContent } from '../../tools/builtins/content-fingerprint.js'
 import { EditTool } from '../../tools/builtins/edit.js'
+import { PowerShellTool } from '../../tools/builtins/powershell.js'
 import { ReadFileTool } from '../../tools/builtins/read-file.js'
 import { WriteFileTool } from '../../tools/builtins/write-file.js'
+import { effectivePowerShellWorkingDirectory } from '../../tools/carried-directory.js'
 import { sandboxShellSpawn, withoutBashStartup } from '../../tools/command-shell.js'
 import { isAlwaysDestructive } from '../../tools/defineTool.js'
 import { createFileReadTracker } from '../../tools/file-read-tracker.js'
@@ -1779,7 +1779,12 @@ export class ToolExecutor {
 	private async pathEscalationsOf(
 		tool: Pick<
 			ToolDefinition,
-			'name' | 'pathArgument' | 'commandArgument' | 'commandDialect' | 'isReadOnly'
+			| 'name'
+			| 'pathArgument'
+			| 'commandArgument'
+			| 'commandDialect'
+			| 'commandLanguage'
+			| 'isReadOnly'
 		>,
 		input: Record<string, unknown>,
 		sandboxed: boolean,
@@ -1814,8 +1819,11 @@ export class ToolExecutor {
 				const dialect = tool.commandDialect?.({ sandboxed }) ?? 'sh'
 				const find =
 					tool.commandLanguage === 'powershell'
-						? (text: string, _dialect: ShellDialect, context: Parameters<typeof shellEscalations>[2]) =>
-								powershellEscalations(text, context)
+						? (
+								text: string,
+								_dialect: ShellDialect,
+								context: Parameters<typeof shellEscalations>[2],
+							) => powershellEscalations(text, context)
 						: shellEscalations
 				const found = await find(line, dialect, {
 					roots,

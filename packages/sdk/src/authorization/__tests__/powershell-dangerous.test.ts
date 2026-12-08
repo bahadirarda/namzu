@@ -2,8 +2,18 @@ import { describe, expect, it } from 'vitest'
 
 import { findDangerousPowerShell } from '../powershell-dangerous.js'
 
-const windows = { platform: 'win32' as const, directory: 'C:\\work\\app', home: 'C:\\Users\\me', exists: () => false }
-const posix = { platform: 'linux' as const, directory: '/work/app', home: '/home/me', exists: () => false }
+const windows = {
+	platform: 'win32' as const,
+	directory: 'C:\\work\\app',
+	home: 'C:\\Users\\me',
+	exists: () => false,
+}
+const posix = {
+	platform: 'linux' as const,
+	directory: '/work/app',
+	home: '/home/me',
+	exists: () => false,
+}
 
 const REFUSED_ON_WINDOWS = [
 	'Remove-Item -Recurse -Force C:\\',

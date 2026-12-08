@@ -1,5 +1,5 @@
-import { homedir } from 'node:os'
 import { rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { z } from 'zod'
 import { findDangerousPowerShell } from '../../authorization/powershell-dangerous.js'
 import { type PowerShellEdition, lexPowerShellLine } from '../../authorization/powershell-lexer.js'
@@ -7,12 +7,8 @@ import { isReadOnlyPowerShellLine } from '../../authorization/powershell-readonl
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
-import { readPositiveIntEnv } from '../../utils/env.js'
 import { withNodeOnPath } from '../../utils/node-on-path.js'
-import {
-	effectivePowerShellWorkingDirectory,
-	powershellCarryKey,
-} from '../carried-directory.js'
+import { effectivePowerShellWorkingDirectory, powershellCarryKey } from '../carried-directory.js'
 import { hostCommandShell, isWindowsBash } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
 import { scrubInheritedEnv } from '../env-scrub.js'
@@ -27,10 +23,14 @@ import {
 	runnablePowerShell,
 	wrapPowerShellScript,
 } from '../powershell-shell.js'
+import { newCwdFile, recordDirectory, reviewedShellWorkingDirectory } from './bash-cwd.js'
 import {
+	COMMAND_HAS_NO_INPUT,
 	DEFAULT_BASH_MAX_BUFFER_BYTES,
 	DEFAULT_BASH_TIMEOUT_MS,
+	DISABLE_BACKGROUND_TASKS_ENV,
 	FOREGROUND_HANDOFF_AFTER_MS,
+	LEFT_RUNNING_NOTICE,
 	MAX_BASH_TIMEOUT_MS,
 	backgroundStartedMessage,
 	backgroundTasksDisabled,
@@ -43,15 +43,7 @@ import {
 	shellProgress,
 	withLeftRunningNotice,
 	withResetNotice,
-	LEFT_RUNNING_NOTICE,
-	COMMAND_HAS_NO_INPUT,
-	DISABLE_BACKGROUND_TASKS_ENV,
 } from './bash.js'
-import {
-	newCwdFile,
-	recordDirectory,
-	reviewedShellWorkingDirectory,
-} from './bash-cwd.js'
 import { jsonStringEscapes } from './json-string-hint.js'
 import { LONG_SLEEP_SECONDS, longSleepRefusal } from './sleep-guard.js'
 
@@ -66,10 +58,7 @@ export const POWERSHELL_JOBS_UNSUPPORTED =
 	'This host cannot run PowerShell jobs. Run the command in the foreground, or raise `timeout` up to the tool maximum.'
 
 const inputSchema = z.object({
-	command: z
-		.string()
-		.min(1)
-		.describe('The PowerShell command to execute. Required, non-empty.'),
+	command: z.string().min(1).describe('The PowerShell command to execute. Required, non-empty.'),
 	timeout: z
 		.preprocess(
 			(v) => (typeof v === 'string' ? Number(v) : v),
@@ -201,7 +190,11 @@ export function powershellLongSleep(command: string): string | null {
 
 /** What the model reads when PowerShell says a name is not a command here. */
 export function powershellNotFoundHint(stderr: string): string | undefined {
-	if (!/is not recognized as (?:the name of )?a(?:n)? (?:cmdlet|internal or external command)/iu.test(stderr))
+	if (
+		!/is not recognized as (?:the name of )?a(?:n)? (?:cmdlet|internal or external command)/iu.test(
+			stderr,
+		)
+	)
 		return undefined
 	return '[A name in that command is not a PowerShell command or program on this computer. Check its spelling; call a program by its full path with & "C:\\path\\app.exe"; for a Unix tool, use the PowerShell cmdlet or run it through the other shell.]'
 }
@@ -237,7 +230,8 @@ const PowerShellToolBase = defineTool({
 		})
 		const floor = dangerReason(input.command, base)
 		if (floor !== undefined) return { error: powershellDangerousRefusal(input.command, floor) }
-		if (!context.backgroundJobs || backgroundTasksDisabled() || input.run_in_background) return undefined
+		if (!context.backgroundJobs || backgroundTasksDisabled() || input.run_in_background)
+			return undefined
 		const longSleep = powershellLongSleep(input.command)
 		return longSleep === null ? undefined : { error: powershellSleepRefusal(longSleep) }
 	},

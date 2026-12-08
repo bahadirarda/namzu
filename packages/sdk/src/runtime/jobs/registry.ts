@@ -6,13 +6,10 @@ import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { isSignalablePid, killTree } from '../../process/kill-tree.js'
 import { describeSpawnFailure, spawnHostShell } from '../../tools/command-shell.js'
-import {
-	currentPowerShell,
-	wrapPowerShellScript,
-} from '../../tools/powershell-shell.js'
 import { scrubInheritedEnv } from '../../tools/env-scrub.js'
 import { withSafeGitConfig } from '../../tools/git-config-env.js'
 import { createHostOutputDecoder } from '../../tools/host-output.js'
+import { currentPowerShell, wrapPowerShellScript } from '../../tools/powershell-shell.js'
 import type {
 	BackgroundJobOutputWaitOptions,
 	BackgroundJobOutputWaitResult,

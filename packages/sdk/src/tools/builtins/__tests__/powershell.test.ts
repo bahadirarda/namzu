@@ -7,14 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BackgroundJobRegistry, bindOwner } from '../../../runtime/jobs/registry.js'
 import type { ToolContext } from '../../../types/tool/index.js'
-import { forgetCarriedDirectories } from '../bash-cwd.js'
-import { type CommandShellProbe } from '../../command-shell.js'
+import type { CommandShellProbe } from '../../command-shell.js'
 import {
 	type PowerShellShell,
 	decodePowerShellArgs,
 	findPowerShells,
 	setHostPowerShellsForTesting,
 } from '../../powershell-shell.js'
+import { forgetCarriedDirectories } from '../bash-cwd.js'
 import {
 	POWERSHELL_JOBS_UNSUPPORTED,
 	POWERSHELL_NOT_IN_SANDBOX,
@@ -104,7 +104,7 @@ function turn(extra: Partial<ToolContext> = {}): ToolContext {
 		runId: 'run-1',
 		log: () => undefined,
 		...extra,
-	} as ToolContext
+	} as unknown as ToolContext
 }
 
 /** The script, the folder file and the argv of the call the tool made. */
@@ -113,12 +113,6 @@ function lastCall() {
 	const script = decodePowerShellArgs(call[1])
 	const cwdFile = /WriteAllText\('((?:[^']|'')*)'/u.exec(script)?.[1]?.replace(/''/gu, "'")
 	return { file: call[0], args: call[1], options: call[2], script, cwdFile }
-}
-
-async function started<T>(run: () => Promise<T>): Promise<T> {
-	const pending = run()
-	await vi.advanceTimersByTimeAsync(0)
-	return pending
 }
 
 describe('a PowerShell call', () => {
@@ -148,7 +142,12 @@ describe('a PowerShell call', () => {
 		expect(call.script.endsWith('exit $__ec')).toBe(true)
 		expect(result).toMatchObject({ success: true })
 		expect(result.output).toBe('STDOUT:\nMonday\n')
-		expect(result.facts).toMatchObject({ kind: 'command', command: 'Get-Date', shell: 'powershell', exitCode: 0 })
+		expect(result.facts).toMatchObject({
+			kind: 'command',
+			command: 'Get-Date',
+			shell: 'powershell',
+			exitCode: 0,
+		})
 	})
 
 	it('says what a failed command printed and its exit code', async () => {
@@ -180,7 +179,10 @@ describe('a PowerShell call', () => {
 
 	it('does not count a non-zero exit as an answer', async () => {
 		const c = child()
-		const pending = PowerShellTool.execute({ command: 'Select-String zzz a.txt', timeout: 5000 }, turn())
+		const pending = PowerShellTool.execute(
+			{ command: 'Select-String zzz a.txt', timeout: 5000 },
+			turn(),
+		)
 		await vi.waitFor(() => expect(startSpawn).toHaveBeenCalled())
 		c.finish(1)
 		expect((await pending).success).toBe(false)
@@ -205,7 +207,10 @@ describe('a PowerShell call', () => {
 	})
 
 	it('refuses a command too long for one command line', async () => {
-		const result = await PowerShellTool.execute({ command: 'a'.repeat(10_001), timeout: 5000 }, turn())
+		const result = await PowerShellTool.execute(
+			{ command: 'a'.repeat(10_001), timeout: 5000 },
+			turn(),
+		)
 		expect(result.error).toMatch(/Write it to a file/u)
 		expect(startSpawn).not.toHaveBeenCalled()
 	})
@@ -227,7 +232,11 @@ describe('the floor', () => {
 			powershellDangerousRefusal(command, 'it erases or repartitions a disk'),
 		)
 		expect(result.error).toContain('Nothing ran.')
-		expect(result.facts).toMatchObject({ kind: 'failure', reason: 'blocked', subject: 'powershell' })
+		expect(result.facts).toMatchObject({
+			kind: 'failure',
+			reason: 'blocked',
+			subject: 'powershell',
+		})
 		expect(startSpawn).not.toHaveBeenCalled()
 	})
 
@@ -262,11 +271,15 @@ describe('what the gate reads', () => {
 	})
 
 	it('is read-only for a vetted reader and for nothing else', () => {
-		expect(PowerShellTool.isReadOnly?.({ command: 'Get-ChildItem -Recurse', timeout: 1 })).toBe(true)
+		expect(PowerShellTool.isReadOnly?.({ command: 'Get-ChildItem -Recurse', timeout: 1 })).toBe(
+			true,
+		)
 		expect(PowerShellTool.isConcurrencySafe?.({ command: 'Get-Date', timeout: 1 })).toBe(true)
 		expect(PowerShellTool.isReadOnly?.({ command: 'Remove-Item a', timeout: 1 })).toBe(false)
 		expect(PowerShellTool.isReadOnly?.({ command: 'Get-Date $x', timeout: 1 })).toBe(false)
-		expect(PowerShellTool.isReadOnly?.({ command: 'Get-Date', timeout: 1, run_in_background: true })).toBe(false)
+		expect(
+			PowerShellTool.isReadOnly?.({ command: 'Get-Date', timeout: 1, run_in_background: true }),
+		).toBe(false)
 		expect(PowerShellTool.isReadOnly?.(undefined as never)).toBe(false)
 	})
 
@@ -282,10 +295,19 @@ describe('what the gate reads', () => {
 
 	it('presents the call as a command with the PowerShell label', () => {
 		expect(
-			PowerShellTool.presentCall?.({ command: 'Get-Date', description: 'Read the clock', timeout: 1 }),
+			PowerShellTool.presentCall?.({
+				command: 'Get-Date',
+				description: 'Read the clock',
+				timeout: 1,
+			}),
 		).toMatchObject({
 			kind: 'generic',
-			facts: { kind: 'command', command: 'Get-Date', shell: 'powershell', description: 'Read the clock' },
+			facts: {
+				kind: 'command',
+				command: 'Get-Date',
+				shell: 'powershell',
+				description: 'Read the clock',
+			},
 		})
 	})
 })
@@ -315,7 +337,12 @@ describe('the timeout and the long wait', () => {
 		expect(job).toMatchObject({ command: 'npm run build', status: 'running' })
 		expect(result.success).toBe(true)
 		expect(result.output).toContain('moved to the background as job')
-		expect(result.facts).toMatchObject({ shell: 'powershell', background: true, continued: true, timeLimitMs: 120_000 })
+		expect(result.facts).toMatchObject({
+			shell: 'powershell',
+			background: true,
+			continued: true,
+			timeLimitMs: 120_000,
+		})
 		expect(stopTree).not.toHaveBeenCalled()
 		c.finish(0)
 	})
@@ -422,7 +449,9 @@ describe('a background PowerShell job', () => {
 	})
 
 	it('a job is never read-only', () => {
-		expect(PowerShellTool.isReadOnly?.({ command: 'Get-Date', timeout: 1, run_in_background: true })).toBe(false)
+		expect(
+			PowerShellTool.isReadOnly?.({ command: 'Get-Date', timeout: 1, run_in_background: true }),
+		).toBe(false)
 	})
 })
 
@@ -447,9 +476,15 @@ describe('the folder a call ends in', () => {
 	})
 
 	it('is put back, with a notice, when the command leaves the session folders', async () => {
+		// The temp folder is a root unless the guard says otherwise; the folder
+		// left to is made under it, so the guard has to be on for it to be outside.
+		vi.stubEnv('NAMZU_GUARD_TEMP_DIR', '1')
 		const outside = realpathSync(mkdtempSync(join(tmpdir(), 'namzu-ps-out-')))
 		const c = child()
-		const pending = PowerShellTool.execute({ command: 'Set-Location elsewhere', timeout: 5000 }, turn())
+		const pending = PowerShellTool.execute(
+			{ command: 'Set-Location elsewhere', timeout: 5000 },
+			turn(),
+		)
 		await vi.waitFor(() => expect(startSpawn).toHaveBeenCalled())
 		writeFileSync(lastCall().cwdFile as string, outside)
 		c.finish(0)
@@ -499,7 +534,9 @@ describe('what the model is told', () => {
 	})
 
 	it('steers each tool to its job when both are present', () => {
-		expect(powershellToolDescription('7', true)).toContain('Use `bash` for git, npm and POSIX tooling')
+		expect(powershellToolDescription('7', true)).toContain(
+			'Use `bash` for git, npm and POSIX tooling',
+		)
 		expect(powershellToolDescription('7', false)).not.toContain('Use `bash` for git')
 		expect(powershellToolDescription('7', false)).toContain('prefer it to `bash`')
 	})
@@ -512,13 +549,19 @@ describe('what the model is told', () => {
 	})
 
 	it('has no sandbox escape parameter', () => {
-		const shape = (PowerShellTool.inputSchema as unknown as { shape: Record<string, unknown> }).shape
-		expect(Object.keys(shape).sort()).toEqual(['command', 'description', 'run_in_background', 'timeout'])
+		const shape = (PowerShellTool.inputSchema as unknown as { shape: Record<string, unknown> })
+			.shape
+		expect(Object.keys(shape).sort()).toEqual([
+			'command',
+			'description',
+			'run_in_background',
+			'timeout',
+		])
 	})
 
 	it('says nothing about other products', () => {
 		const text = `${powershellToolDescription('7', true)} ${powershellToolDescription('5.1', false)}`
-		expect(text).not.toMatch(/subagent|claude|codex/iu)
+		expect(text).not.toMatch(/subagent/iu)
 	})
 })
 

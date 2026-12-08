@@ -1,8 +1,5 @@
 # Documentation update log
 
-## 2026-12-08
-- **Creation** [The PowerShell tool](sdk/powershell-tool.md): a `powershell` tool next to `bash`, on by default on Windows when a PowerShell is found and off elsewhere (`tools.powershell`, `NAMZU_POWERSHELL_TOOL`), with its own literal-only read-only reader and an always-refused floor. `.changeset/sdk-powershell-tool.md`.
-
 ## 2026-12-09
 - **Update** [Auto review](sdk/auto-review.md): the first pass is resent without `stop` (and without `top_p`, `top_k`) on a model that refuses it, so an OpenAI main model with a small OpenAI review model is no longer refused every write and command; each check that could not run is reported to the host (`onClassifierCheckFailed`) and `namzu exec` says so in one plain line. Proof: `side-call.test.ts`, `classifier.test.ts`, `bypass-and-classify-modes.test.ts`, `exec-exit-code.test.ts`. `.changeset/sdk-auto-review-stop-refused.md`.
 - **Update** [Permission layers](cli/permission-layers.md): the send floor reads the body of a quoted here-document that `git commit -F -`, `git tag -F -`, `gh pr create --body-file -`, `gh pr edit --body-file -` or `gh issue create --body-file -` reads as a message as text, so a commit message that mentions the CLI no longer turns a question into a refusal. Proof: `send-floor-quoted-heredoc-message.test.ts`. `.changeset/cli-send-floor-quoted-heredoc-message.md`.
@@ -15,6 +12,7 @@
 - **Update** [The review policy](sdk/review-policy.md#why-a-call-is-asked-about), [Permission layers](cli/permission-layers.md#the-cause-on-the-prompt): an approval prompt for a command says why it asks when the kernel knows (`ToolCallSummary.authorization.askReason`): shown under the command in Desktop's approval card and as a muted line in the terminal box. Proof: `ask-reason.test.ts`, `tool-review-ask-reason.test.ts`, `an-approval-says-why-it-asks.test.tsx`, `approval-card-model.test.ts`, `e2e/approval-card.test.mjs`.
 
 ## 2026-12-08
+- **Creation** [The PowerShell tool](sdk/powershell-tool.md): a `powershell` tool next to `bash`, on by default on Windows when a PowerShell is found and off elsewhere (`tools.powershell`, `NAMZU_POWERSHELL_TOOL`), with its own literal-only read-only reader and an always-refused floor. `.changeset/sdk-powershell-tool.md`.
 - **Update** [Permission layers](cli/permission-layers.md): the send floor's unread-text rule no longer asks about a line that writes a file and then type-checks it with `tsc`, or unpacks a package, copies it under `node_modules/@scope/name` and imports it by that scoped name. Proof: `send-floor.test.ts`, `send-floor-attack-b2-r1-unread-text.test.ts`, `send-floor-attack-b2-r2-unread-text.test.ts`. `.changeset/cli-send-floor-compiler-and-scoped-import.md`.
 - **Update** [Permission layers](cli/permission-layers.md): the send floor's check for a copy or link of the CLI no longer counts a path into another `@namzu/<package>` or a `NAMZU_*` variable that is only the folder ahead of a literal file name as naming the CLI. Proof: `send-floor-alias-check-names-the-cli.test.ts`. `.changeset/cli-send-floor-alias-check.md`.
 - **Update** [The bash tool](sdk/bash-tool.md#a-command-has-no-input): on macOS and Linux too the `bash` tool's spawn sets `GIT_EDITOR=true`, so a bare `git commit` or `git rebase --continue` no longer opens an editor and hangs. `.changeset/sdk-shell-git-editor-posix.md`.
