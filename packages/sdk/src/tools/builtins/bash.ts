@@ -44,6 +44,7 @@ import {
 	bashWorkingDirectoryForExecution,
 	newCwdFile,
 	recordDirectory,
+	resolveWorkdir,
 	withCwdCapture,
 } from './bash-cwd.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
@@ -173,7 +174,7 @@ const inputSchema = z.object({
 			isWindowsBash(hostCommandShell()) ? rewriteWindowsNullRedirect(command) : command,
 		)
 		.describe(
-			'The bash command to execute. Required, non-empty. Single command per call (use `&&` / `;` chaining for compound commands). Large file content belongs in `write` (see its description), not in a heredoc.',
+			'The bash command to execute. Chain steps with `&&` / `;`, with no echo labels between them. Large file content belongs in `write`, not in a heredoc.',
 		),
 	timeout: z
 		.preprocess(
@@ -192,7 +193,14 @@ const inputSchema = z.object({
 		.max(200)
 		.optional()
 		.describe(
-			'A short label in plain words (about 5 to 10) for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file, such as "Create budget.xlsx from the CSV", because that is all the person has to go on when asked to approve it.',
+			'A short plain-words label for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file, such as "Create budget.xlsx from the CSV", because that is all the person has to go on when asked to approve it.',
+		),
+	workdir: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Folder to run this call in, for this call only: absolute, or relative to the session folder. One outside the session folders asks like a `cd` does. Use it instead of `cd`.',
 		),
 	run_in_background: z
 		.boolean()
@@ -204,7 +212,7 @@ const inputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			'Run this one command on the host, outside the sandbox. Only meaningful when commands are sandboxed, and only for a command that cannot work inside it (it needs the network, a path the sandbox does not mount, a host tool). The user is asked to approve it every time, whatever else is approved (plan and strict modes refuse it); with nobody to ask it is refused. Never set it to get around a permission refusal, and never with run_in_background.',
+			'Run this one command on the host, outside the sandbox. Only for a command that cannot work inside a sandbox (it needs the network, a path the sandbox does not mount, a host tool). The user is asked to approve it every time, whatever else is approved (plan and strict modes refuse it); with nobody to ask it is refused. Never set it to get around a permission refusal, and never with run_in_background.',
 		),
 })
 
@@ -219,7 +227,13 @@ function bashInputIsReadOnly(input: BashInput | undefined): boolean {
 	if (typeof input?.command !== 'string') return false
 	if (input.run_in_background === true || input.dangerously_disable_sandbox === true) return false
 	try {
-		return isReadOnlyCommandLine(input.command, hostCommandShell().dialect)
+		// A `workdir` is read as the `cd` it stands for, so a git command started in another folder
+		// is not read-only, exactly as `cd <folder> && git ...` is not: that folder may be a planted repository.
+		const line =
+			input.workdir === undefined
+				? input.command
+				: `cd '${(input.workdir.startsWith('-') ? `./${input.workdir}` : input.workdir).replace(/'/g, `'\\''`)}' && ${input.command}`
+		return isReadOnlyCommandLine(line, hostCommandShell().dialect)
 	} catch {
 		return false
 	}
@@ -691,7 +705,7 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
  */
 export const HELD_OUTPUT_GRACE_MS = 1500
 
-const BASH_DESCRIPTION = `Executes a command line using the execution shell disclosed in the system context and returns stdout/stderr output. The working directory persists between calls, but shell state does not. Prefer absolute paths to \`cd\`; a \`cd\` is reported in the result and the file tools follow it. Command timeout is configurable. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops: a file read through the shell earns no read credit, so its next edit is refused once. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+const BASH_DESCRIPTION = `Runs a command line in the execution shell named in the system context and returns stdout/stderr. The working directory persists between calls, but shell state does not. Keep your working directory by using absolute paths, \`workdir\` or a folder flag (\`git -C\`, \`--filter\`), not \`cd\`; use \`cd\` only when the user asks. A call starts where the last \`cd\` left the shell, so never \`cd\` to the folder you are in, and never put \`cd <folder> &&\` before git: the compound asks for approval. Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BashToolBase = defineTool({
 	name: 'bash',
@@ -722,6 +736,14 @@ const BashToolBase = defineTool({
 	// ways to wait. The same answer is given here, before a person is asked to
 	// approve a command that would be blocked the moment they said yes.
 	refuseBeforeReview: async (input: BashInput, context) => {
+		if (input.workdir !== undefined) {
+			const found = await resolveWorkdir(
+				input.workdir,
+				context,
+				input.dangerously_disable_sandbox === true,
+			)
+			if ('error' in found) return { error: found.error }
+		}
 		if (!context.backgroundJobs || backgroundTasksDisabled()) return undefined
 		if (input.run_in_background) {
 			const cappedBg = cappedSignIn(input.command)
@@ -764,7 +786,16 @@ const BashToolBase = defineTool({
 	},
 
 	async execute(input, context) {
-		const startDirectory = bashWorkingDirectoryForExecution(context)
+		let startDirectory = bashWorkingDirectoryForExecution(context)
+		if (input.workdir !== undefined) {
+			const found = await resolveWorkdir(
+				input.workdir,
+				context,
+				input.dangerously_disable_sandbox === true,
+			)
+			if ('error' in found) return { success: false, output: '', error: found.error }
+			startDirectory = found.dir
+		}
 		// Names this line gives the integer attribute to are remembered for the
 		// session: a later line that stores a subscript into one is arithmetic.
 		recordShellCommand(
@@ -1044,12 +1075,18 @@ const BashToolBase = defineTool({
 			typeof context.sessionId === 'string' &&
 			hostShell.path !== undefined &&
 			hostShell.windows !== true
-		const cwdFile = carryDirectory ? newCwdFile() : undefined
+		const cwdFile = carryDirectory && input.workdir === undefined ? newCwdFile() : undefined
 		let settled = false
 		const settle = async (): Promise<string | undefined> => {
 			if (cwdFile === undefined) return undefined
 			settled = true
-			return recordDirectory(context.sessionId, cwdFile, context, context.workingDirectoryChanged)
+			return recordDirectory(
+				context.sessionId,
+				cwdFile,
+				context,
+				context.workingDirectoryChanged,
+				input.command,
+			)
 		}
 
 		// Found once per process by a file check (a valid runtime.json and the interpreter file), no
