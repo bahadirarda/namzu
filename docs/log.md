@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-09
+
+- **Update** [The bash tool](sdk/bash-tool.md#the-working-directory-between-calls): a leading `cd` to the folder the call already runs in is dropped before the line is reviewed and run, and the result says so; the powershell tool description steers away from `Set-Location`. Proof: `bash-leading-cd.test.ts`. `.changeset/sdk-drop-redundant-cd.md`.
+
 ## 2026-12-08
 
 - **Update** [The powershell tool](sdk/powershell-tool.md): attack round 3b closes a home folder spelled `~\` and a `..` after a wildcard in the outside-folder check, a path named on a line the strict reader does not read in full, `-FollowSymlink`, a trailing dot or space in the middle of a path, recursive removal through `$HOME`/`$env:USERPROFILE`/`$env:windir`, `..` or a `cmd /c` wrapper, a script launched by a name without its extension, and in the send floor `cmd /c` carets, `git rebase -x`/`rg --pre`, a verb held in a script block parameter, abbreviated `-EncodedCommand` and a script built from several writes.

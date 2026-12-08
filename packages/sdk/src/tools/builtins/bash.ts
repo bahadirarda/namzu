@@ -60,6 +60,7 @@ import { dataImageResult } from './data-image-output.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
+import { DROPPED_CD_NOTICE, withoutCdToCurrent } from './leading-cd.js'
 import { bundledToolDirectories } from './ripgrep.js'
 import { broadSearchNote } from './search-root-note.js'
 import { modelShellText } from './shell-model-text.js'
@@ -1027,24 +1028,24 @@ const BashToolBase = defineTool({
 		}
 	},
 
-	async execute(input, context) {
-		if (input.command.includes('\0')) {
+	async execute(call, context) {
+		if (call.command.includes('\0')) {
 			return { success: false, output: '', error: NUL_BYTE_REFUSAL }
 		}
 		let startDirectory = bashWorkingDirectoryForExecution(context)
 		// A folder the last call ended in that has since been removed: this call starts at the base.
 		const goneDirectory =
 			typeof context.sessionId === 'string' ? takeGoneDirectory(context.sessionId) : undefined
-		if (input.workdir !== undefined) {
+		if (call.workdir !== undefined) {
 			const found = await resolveWorkdir(
-				input.workdir,
+				call.workdir,
 				context,
-				input.dangerously_disable_sandbox === true,
+				call.dangerously_disable_sandbox === true,
 			)
 			if ('error' in found) return { success: false, output: '', error: found.error }
 			// Run where the folder leads now, and only if that is where it led when the call was
 			// reviewed: a link moved while the question was open must not be followed.
-			const physical = physicalWorkdir(context.workingDirectory, input.workdir)
+			const physical = physicalWorkdir(context.workingDirectory, call.workdir)
 			const reviewed = reviewedBashWorkdir(context)
 			if (physical === null || (reviewed !== undefined && reviewed !== physical)) {
 				return {
@@ -1055,6 +1056,10 @@ const BashToolBase = defineTool({
 			}
 			startDirectory = physical
 		}
+		// A leading `cd` to the folder this call starts in is dropped; the result says so.
+		const stripped =
+			context.sandbox === undefined ? withoutCdToCurrent(call.command, startDirectory) : undefined
+		const input = stripped?.dropped === true ? { ...call, command: stripped.command } : call
 		// Names this line gives the integer attribute to are remembered for the
 		// session: a later line that stores a subscript into one is arithmetic.
 		recordShellCommand(
@@ -1388,7 +1393,8 @@ const BashToolBase = defineTool({
 							goneDirectory.directory,
 							goneDirectory.redirected,
 						)
-			if (cwdFile === undefined) return gone
+			const dropped = stripped?.dropped === true ? DROPPED_CD_NOTICE : undefined
+			if (cwdFile === undefined) return [gone, dropped].filter(Boolean).join('\n') || undefined
 			settled = true
 			const reset = await recordDirectory(
 				context.sessionId,
@@ -1397,7 +1403,7 @@ const BashToolBase = defineTool({
 				context.workingDirectoryChanged,
 				{ windowsBash: isWindowsBash(hostShell) },
 			)
-			return [gone, reset].filter(Boolean).join('\n') || undefined
+			return [gone, dropped, reset].filter(Boolean).join('\n') || undefined
 		}
 
 		// The person's login PATH (version managers, Homebrew) is read once per process by a short

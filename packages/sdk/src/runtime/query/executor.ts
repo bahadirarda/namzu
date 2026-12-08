@@ -26,6 +26,7 @@ import {
 import { BashTool } from '../../tools/builtins/bash.js'
 import { fingerprintContent } from '../../tools/builtins/content-fingerprint.js'
 import { EditTool } from '../../tools/builtins/edit.js'
+import { withoutCdToCurrent } from '../../tools/builtins/leading-cd.js'
 import { PowerShellTool } from '../../tools/builtins/powershell.js'
 import { ReadFileTool } from '../../tools/builtins/read-file.js'
 import { WriteFileTool } from '../../tools/builtins/write-file.js'
@@ -1785,13 +1786,25 @@ export class ToolExecutor {
 			toolName !== 'bash' ||
 			asRecord === null ||
 			typeof asRecord !== 'object' ||
-			typeof asRecord.workdir !== 'string' ||
 			typeof asRecord.command !== 'string'
 		) {
 			return input
 		}
-		const folder = resolve(this.config.workingDirectory, asRecord.workdir).replace(/'/g, `'\\''`)
-		return { ...asRecord, command: `cd -- '${folder}' && ${asRecord.command}` }
+		// A leading `cd` to the folder the call runs in is dropped when it runs, so it is read
+		// without it here too: the compound it would make is not one.
+		const named =
+			typeof asRecord.workdir === 'string'
+				? resolve(this.config.workingDirectory, asRecord.workdir)
+				: undefined
+		const bare = withoutCdToCurrent(
+			asRecord.command,
+			this.sandboxed ? undefined : (named ?? this.shellDirectory()),
+		)
+		if (named === undefined) return bare.dropped ? { ...asRecord, command: bare.command } : input
+		return {
+			...asRecord,
+			command: `cd -- '${named.replace(/'/g, `'\\''`)}' && ${bare.command}`,
+		}
 	}
 
 	/** Evaluate the turn's operator policy against one already-prepared value. */
