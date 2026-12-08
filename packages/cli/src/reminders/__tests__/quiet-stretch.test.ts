@@ -195,7 +195,7 @@ describe('what the nudge asks for', () => {
 		stretch.remind(history)
 		advance(QUIET_STRETCH_MS)
 		const said = stretch.remind(history)[0] as string
-		expect(said).toContain('one plain sentence about what the person wants')
+		expect(said).toContain('one plain sentence, in the language the person writes in, about what the person wants')
 		expect(said).toContain('without naming a tool, command or file')
 		expect(said).toContain('It is for you alone.')
 	})

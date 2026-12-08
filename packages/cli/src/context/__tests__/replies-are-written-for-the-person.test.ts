@@ -16,7 +16,7 @@ describe('the audience of a reply', () => {
 	it('tells every host that steps are listed apart, and to keep tool names, ids and folders out of messages', () => {
 		for (const hostName of [undefined, 'Namzu Desktop']) {
 			const prompt = compose({ hostName })
-			expect(prompt).toContain('sees the steps you take in a separate list')
+			expect(prompt).toContain('see the steps you take in a separate list')
 			expect(prompt).toContain(
 				'Do not name tools, ids, flags, error codes, background jobs or internal folders',
 			)

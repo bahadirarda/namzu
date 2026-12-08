@@ -16,19 +16,21 @@ A person reads two things: the model's messages, and a separate list of the step
 
 Every session turn carries one paragraph after the working rules (`PLAIN_REPLY_GUIDANCE` in `packages/cli/src/context/system-prompt.ts`):
 
-- the person sees the model's messages and, apart from them, the steps it takes, so a message need not repeat the steps;
-- say what was found or made in plain words about the person's goal;
-- do not name tools, ids, flags, error codes, background jobs, internal folders or variables (scratch, session, `$NAMZU_` names), and name a file only where the person has to open or find it;
-- a progress note is one short sentence, written only when it helps;
-- report results, not mechanics;
-- when the person asks for a command, or has to run one, give it in a code block.
+- the person cannot see the model's tool calls or thinking, only its messages, and sees the steps in a separate list, so a message need not repeat that list;
+- before the first tool call, one sentence on what is about to happen; after that a short update only when something is found, the direction changes or a blocker appears, and nothing else between calls;
+- no narration of deliberation, and no saying which tool is being tried: name the goal, not the instrument;
+- complete sentences in plain words, in the language the person writes in, progress notes included;
+- no tool names, ids, flags, error codes, background jobs, internal folders or variables, no line numbers or code unless asked; a file is named only where the person has to open or find it, at most one per sentence; a change is said by what it did, not by file, function or line; a missing program is said in plain words without its name or an install command;
+- lead with the outcome, say first what could not be checked, and end with one or two sentences: what changed and what comes next;
+- when the person asks for a command, or has to run one, give it in a code block;
+- when the request is clear enough, act rather than offering a menu of options.
 
 Desktop (a host named `<product> Desktop`) adds one line: the person may not be a developer, so leave out code, the model's own working files and technical terms unless asked, and explain a needed one in a few words. The terminal does not get that line.
 
 Three other texts changed with it:
 
 - The working rules' "Keeping the user informed" section asks for progress lines that name the goal, not the tool, and lists command lines and job ids with the things to leave out.
-- The quiet-stretch nudge ([Notes the model reads as a turn goes](turn-notes.md)) asks for one plain sentence about what the person wants, with no tool, command or file named.
+- The quiet-stretch nudge ([Notes the model reads as a turn goes](turn-notes.md)) asks for one plain sentence, in the language the person writes in, about what the person wants, with no tool, command or file named.
 - The stable environment block (shell, sandbox, scratch and Windows facts) opens with "These facts are for you. Do not retell them to the person unless they ask or they need one to act."
 
 A `--system-prompt` override replaces all of it, as it replaces the rest of the prompt.
@@ -51,4 +53,4 @@ A step row is titled with what the model said the step is for. When it gave noth
 
 A command that waits for an answer keeps the command in its title, because that is what is being decided. The command is in the opened step (`$ command`, the output and the exit code) and in the row's tooltip.
 
-Proof: `replies-are-written-for-the-person.test.ts`, `quiet-stretch.test.ts`, `environment.test.ts`, `the-doctrine-fits-its-reader.test.ts`, `bash-model-text-for-you.test.ts`, `tool-transcript-presentation.test.ts`.
+The header over a turn's steps names them by category and count ("Read 3 files, searched, ran 2 commands", "Reading a file, running a command" while they run, "Used 3 tools" as the last fallback); the raw command stays in the opened step and in the approval request. Proof: `step-group-header.test.ts`, `replies-are-written-for-the-person.test.ts`, `quiet-stretch.test.ts`, `environment.test.ts`, `the-doctrine-fits-its-reader.test.ts`, `bash-model-text-for-you.test.ts`, `tool-transcript-presentation.test.ts`.
