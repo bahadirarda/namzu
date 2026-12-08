@@ -13,6 +13,7 @@
 
 import type { BackgroundJob, SessionTimer } from '@namzu/sdk'
 import type { SubagentActivity } from '../integrations/subagents/activity.js'
+import type { BackgroundRunningCounts } from './agent-transcript-rows.js'
 import { isRunning } from './background-agents.js'
 import { type BackgroundRow, backgroundRows } from './background-view.js'
 
@@ -93,13 +94,26 @@ export interface BackgroundWork {
 	readonly runningWorkflows?: number
 }
 
+/** What runs now, by kind; ended work never counts. */
+export function runningBackgroundBreakdown(work: BackgroundWork): BackgroundRunningCounts {
+	const running = work.jobs.filter((job) => job.status === 'running')
+	const monitors = running.filter((job) => job.kind === 'monitor').length
+	return {
+		shells: running.length - monitors,
+		monitors,
+		agents: work.agents.filter(isRunning).length,
+		workflows: work.runningWorkflows ?? 0,
+	}
+}
+
 /** How many pieces of background work are running now; ended ones never count. */
 export function runningBackgroundCount(work: BackgroundWork): number {
-	return (
-		work.jobs.filter((job) => job.status === 'running').length +
-		work.agents.filter(isRunning).length +
-		(work.runningWorkflows ?? 0)
-	)
+	return totalRunning(runningBackgroundBreakdown(work))
+}
+
+/** The sum of a breakdown. */
+export function totalRunning(counts: BackgroundRunningCounts): number {
+	return counts.shells + counts.monitors + counts.agents + counts.workflows
 }
 
 function clip(text: string, max: number): string {

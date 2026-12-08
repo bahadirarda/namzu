@@ -105,13 +105,27 @@ describe('background list eviction', () => {
 })
 
 describe('the line after a turn', () => {
-	it('mentions background work only when some runs', () => {
+	it('mentions background work only when some runs, counted by kind', () => {
 		const at = new Date(0)
 		expect(settleLine(60_000, [], at, undefined, true, 2)).toMatch(
-			/Worked for .* · 2 running in the background$/,
+			/Worked for .* · 2 still running$/,
 		)
-		expect(settleLine(60_000, [], at, undefined, true, 0)).not.toMatch(/background/)
-		expect(settleLine(1_000, [], at, undefined, true, 1)).toBe('1 running in the background')
+		expect(settleLine(60_000, [], at, undefined, true, 0)).not.toMatch(/still running/)
+		expect(settleLine(1_000, [], at, undefined, true, 1)).toBe('1 still running')
 		expect(settleLine(1_000, [], at, undefined, true, 0)).toBeUndefined()
+		const counts = (shells: number, monitors: number, agents = 0, workflows = 0) => ({
+			shells,
+			monitors,
+			agents,
+			workflows,
+		})
+		expect(settleLine(1_000, [], at, undefined, true, counts(1, 1))).toBe(
+			'1 shell, 1 monitor still running',
+		)
+		expect(settleLine(1_000, [], at, undefined, true, counts(2, 0))).toBe('2 shells still running')
+		expect(settleLine(1_000, [], at, undefined, true, counts(0, 3, 1, 1))).toBe(
+			'3 monitors, 1 agent, 1 workflow still running',
+		)
+		expect(settleLine(1_000, [], at, undefined, true, counts(0, 0))).toBeUndefined()
 	})
 })

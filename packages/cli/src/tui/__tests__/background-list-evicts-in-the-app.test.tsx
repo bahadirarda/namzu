@@ -238,7 +238,7 @@ it('closes a turn with how many tasks still run in the background', async () => 
 	end('b1')
 	await submit(screen, 'carry on')
 	await advance(screen, 100)
-	expect(screen.scrollback().join('\n')).toContain('1 running in the background')
+	expect(screen.scrollback().join('\n')).toContain('1 shell still running')
 })
 
 it('says in the away recap what finished while away and what still runs, after the row has left the list', async () => {

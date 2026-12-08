@@ -114,7 +114,8 @@ import {
 	listedBackgroundRows,
 	listedJobs,
 	nextEvictionAt,
-	runningBackgroundCount,
+	runningBackgroundBreakdown,
+	totalRunning,
 } from './background-eviction.js'
 import { isRowRunning } from './background-view.js'
 import { DetailedScreen } from './fullscreen/DetailedScreen.js'
@@ -559,6 +560,7 @@ import {
 } from './account-flow.js'
 import { stopAllStep, stoppableBackgroundAgents } from './agent-stop-all.js'
 import {
+	type BackgroundRunningCounts,
 	childMessageNotice,
 	childMessageRow,
 	failureReason,
@@ -3152,9 +3154,9 @@ function AppBody({
 		return () => clearTimeout(timer)
 	}, [jobSnapshot.jobs, subagents, bgNow])
 	/** Background work running now: commands, monitors, background agents and workflow runs. */
-	const runningBackgroundNow = useCallback((): number => {
+	const runningBackgroundNow = useCallback((): BackgroundRunningCounts => {
 		const jobs = idleStateRef.current.session?.jobs?.() ?? []
-		return runningBackgroundCount({
+		return runningBackgroundBreakdown({
 			jobs,
 			agents: subagentsRef.current.filter(
 				(agent) => agent.replayed !== true && !isWorkflowRunAgent(agent),
@@ -18159,7 +18161,7 @@ function AppBody({
 						},
 						since,
 					),
-					runningBackgroundNow(),
+					totalRunning(runningBackgroundNow()),
 				),
 			loopScheduled: () => scheduleRef.current?.hasPending() ?? false,
 			rows: () => recapRows(messagesLiveRef.current),
