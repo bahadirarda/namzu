@@ -86,6 +86,31 @@ describe('observed execution environment', () => {
 		expect(composeEnvironmentPrompt(elsewhere, { stable: true })).not.toContain('Git Bash')
 	})
 
+	it('names Git sh and cmd on Windows with a line each, and keeps Git Bash wording off both', async () => {
+		const withShell = (executionShell: CommandShell) =>
+			readEnvironmentFacts('/repo', now, {
+				...probe([null, null, null, null]),
+				executionShell: () => executionShell,
+			})
+		const sh = composeEnvironmentPrompt(
+			await withShell({
+				path: 'C:\\Git\\usr\\bin\\sh.exe',
+				dialect: 'sh',
+				source: 'sh',
+				windows: true,
+			}),
+			{ stable: true },
+		)
+		expect(sh).toContain("This is Git's sh on Windows.")
+		expect(sh).not.toContain('Git Bash')
+		const cmd = composeEnvironmentPrompt(
+			await withShell({ path: undefined, dialect: 'cmd', source: 'platform' }),
+			{ stable: true },
+		)
+		expect(cmd).toContain('This is cmd.exe on Windows, not a POSIX shell')
+		expect(cmd).not.toContain('Git Bash')
+	})
+
 	it('names the platform shell without inventing an executable path', async () => {
 		const facts = await readEnvironmentFacts('/repo', now, {
 			...probe([null, null, null, null]),

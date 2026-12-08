@@ -25,14 +25,15 @@ import { withNodeOnPath } from '../../utils/node-on-path.js'
 import { withPythonRuntime } from '../../utils/python-on-path.js'
 import {
 	type CommandShell,
-	WINDOWS_BASH_GUIDANCE,
 	bashToolDialect,
 	describeSpawnFailure,
 	hostCommandShell,
-	isWindowsBash,
+	isWindowsPosixShell,
+	isWindowsShell,
 	rewriteWindowsNullRedirect,
 	sandboxShellSpawn,
 	spawnHostShell,
+	windowsShellGuidance,
 	withoutBashStartup,
 } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
@@ -187,7 +188,7 @@ const inputSchema = z.object({
 		// Rewritten here, before the permission rules read the line and before
 		// it runs, so the two see the same text.
 		.transform((command) =>
-			isWindowsBash(hostCommandShell()) ? rewriteWindowsNullRedirect(command) : command,
+			isWindowsPosixShell(hostCommandShell()) ? rewriteWindowsNullRedirect(command) : command,
 		)
 		.describe(
 			'The bash command to execute. Chain steps with `&&` / `;`, with no echo labels between them. Large file content belongs in `write`, not in a heredoc.',
@@ -727,7 +728,19 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
  */
 export const HELD_OUTPUT_GRACE_MS = 1500
 
-const BASH_DESCRIPTION = `Runs a command line in the execution shell named in the system context and returns stdout/stderr. The working directory persists between calls, but shell state does not. Keep your working directory by using absolute paths, \`workdir\` or a folder flag (\`git -C\`, \`--filter\`), not \`cd\`; use \`cd\` only when the user asks. A call starts where the last \`cd\` left the shell, so never \`cd\` to the folder you are in, and never put \`cd <folder> &&\` before git: the compound asks for approval. Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+// A Windows host does not carry the folder from one call to the next (the shell reports a
+// path in its own spelling, and turning that back into a Windows one is not done), so the
+// description does not promise it there: each call starts in the session folder.
+const CWD_CARRIED =
+	'The working directory persists between calls, but shell state does not. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. A call starts where the last `cd` left the shell, so never `cd` to the folder you are in, and never put `cd <folder> &&` before git: the compound asks for approval.'
+
+const CWD_NOT_CARRIED =
+	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. Never put `cd <folder> &&` before git: the compound asks for approval."
+
+const bashDescription = (cwd: string): string =>
+	`Runs a command line in the execution shell named in the system context and returns stdout/stderr. ${cwd} Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+
+const BASH_DESCRIPTION = bashDescription(CWD_CARRIED)
 
 const BashToolBase = defineTool({
 	name: 'bash',
@@ -1454,9 +1467,11 @@ export const BashTool: typeof BashToolBase = Object.defineProperty(
 	{
 		enumerable: true,
 		configurable: true,
-		get: () =>
-			isWindowsBash(hostCommandShell())
-				? `${BASH_DESCRIPTION} ${WINDOWS_BASH_GUIDANCE}`
-				: BASH_DESCRIPTION,
+		get: () => {
+			const shell = hostCommandShell()
+			return isWindowsShell(shell)
+				? `${bashDescription(CWD_NOT_CARRIED)} ${windowsShellGuidance(shell)}`
+				: BASH_DESCRIPTION
+		},
 	},
 )

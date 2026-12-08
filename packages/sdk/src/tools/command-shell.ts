@@ -76,6 +76,12 @@ export interface CommandShell {
 	 * and `dialect` is `cmd`: the shell lexer cannot read PowerShell.
 	 */
 	readonly powershell?: true
+	/**
+	 * Windows only: why `NAMZU_BASH_SHELL` was not used (a plain sentence), when it was set and
+	 * did not name an existing absolute path to a bash or sh program. The shell above came from
+	 * discovery instead; {@link windowsShellNotice} says so once.
+	 */
+	readonly overrideIgnored?: string
 }
 
 /** What resolution looks at. Injected by tests to simulate a host without bash. */
@@ -197,7 +203,38 @@ export function findGitSh(probe: CommandShellProbe): string | undefined {
 	return undefined
 }
 
+/** The sentence for a Windows `NAMZU_BASH_SHELL` that cannot be used, or undefined when it can. */
+function windowsOverrideProblem(override: string, probe: CommandShellProbe): string | undefined {
+	const name = override
+		.split(/[\\/]/)
+		.at(-1)
+		?.toLowerCase()
+		.replace(/\.exe$/, '')
+	// cmd is a deliberate choice, not a POSIX shell, and needs no file.
+	if (name === 'cmd') return undefined
+	const ignored = 'so it was ignored and the shell was looked for instead.'
+	if (name !== 'bash' && name !== 'sh')
+		return `NAMZU_BASH_SHELL is "${override}", which is not a bash or sh program, ${ignored}`
+	if (!win32.isAbsolute(override))
+		return `NAMZU_BASH_SHELL is "${override}", which is not a full path, ${ignored}`
+	if (!probe.isExecutable(override))
+		return `NAMZU_BASH_SHELL is "${override}", which does not exist, ${ignored}`
+	return undefined
+}
+
 export function findCommandShell(probe: CommandShellProbe): CommandShell {
+	const override = probe.env.NAMZU_BASH_SHELL
+	if (probe.platform === 'win32' && override !== undefined && override !== '') {
+		const problem = windowsOverrideProblem(override, probe)
+		if (problem !== undefined) {
+			const { NAMZU_BASH_SHELL: _unused, ...env } = probe.env
+			return { ...resolveCommandShell({ ...probe, env }), overrideIgnored: problem }
+		}
+	}
+	return resolveCommandShell(probe)
+}
+
+function resolveCommandShell(probe: CommandShellProbe): CommandShell {
 	const override = probe.env.NAMZU_BASH_SHELL
 	if (override !== undefined && override !== '') {
 		// Read as bash only when it is bash; anything else gets the reading
@@ -254,9 +291,12 @@ export const WINDOWS_CMD_FALLBACK_NOTICE =
 	'Git for Windows not found — shell commands run in cmd.exe and each one asks for approval. Install Git for Windows for full support.'
 
 export function windowsShellNotice(shell: CommandShell = hostCommandShell()): string | undefined {
-	return shell.source === 'platform' && shell.path === undefined && shell.dialect === 'cmd'
-		? WINDOWS_CMD_FALLBACK_NOTICE
-		: undefined
+	const fallback =
+		shell.source === 'platform' && shell.path === undefined && shell.dialect === 'cmd'
+			? WINDOWS_CMD_FALLBACK_NOTICE
+			: undefined
+	if (shell.overrideIgnored === undefined) return fallback
+	return fallback === undefined ? shell.overrideIgnored : `${shell.overrideIgnored} ${fallback}`
 }
 
 /**
@@ -267,9 +307,71 @@ export function isWindowsBash(shell: CommandShell = hostCommandShell()): boolean
 	return shell.windows === true && shell.dialect === 'bash'
 }
 
+/** Is the host `bash` tool any Windows shell: Git Bash, Git's sh (MinGit) or cmd.exe? A scheduled PowerShell job is not the `bash` tool's. */
+export function isWindowsShell(shell: CommandShell = hostCommandShell()): boolean {
+	if (shell.powershell === true) return false
+	return shell.windows === true || shell.dialect === 'cmd'
+}
+
+/** A POSIX shell (Git Bash or Git's sh) on Windows: the `NUL` redirect and path rules below apply. */
+export function isWindowsPosixShell(shell: CommandShell = hostCommandShell()): boolean {
+	return shell.windows === true && shell.dialect !== 'cmd'
+}
+
+/** The rules that hold for a POSIX shell on Windows, after the sentence that names it. */
+const WINDOWS_POSIX_RULES =
+	"Use Unix shell syntax: `/dev/null` not `NUL`, forward slashes, `$VAR` not `%VAR%` or `$env:VAR`. PowerShell is a program you start, and @@ reads the line first: in double quotes @@ replaces every `$name` before PowerShell sees it, so never put a script in double quotes. A short script goes in single quotes, `powershell -NoProfile -Command '$x = 1; $x + 1'` (a single quote inside it is written `'\\''`); a longer one, or one with quotes, goes through a quoted heredoc, `powershell -NoProfile -Command - <<'PS'` then the script as written, then `PS`. To open a program or a file, `powershell -NoProfile -Command 'Start-Process program.exe'`; @@ reads a lone `/c` as a path, so a `cmd.exe` line needs `//c`. Do not run a script with non-ASCII text by `-File`: Windows PowerShell 5 reads a .ps1 without a BOM as ANSI. To write a text file use `[System.IO.File]::WriteAllText($path, $text)`, which is UTF-8 without a BOM; `Set-Content -Encoding utf8`, `Out-File` and `[System.Text.Encoding]::UTF8` add a BOM in Windows PowerShell 5 (PowerShell 7, `pwsh`, does not)."
+
+function windowsPosixRules(reader: 'bash' | 'sh'): string {
+	return WINDOWS_POSIX_RULES.replaceAll('@@', reader)
+}
+
 /** What a model needs to know when the `bash` tool is Git Bash on Windows, appended to the tool's description. */
-export const WINDOWS_BASH_GUIDANCE =
-	"This tool runs Git Bash (POSIX sh), not cmd.exe or PowerShell. Use Unix shell syntax: `/dev/null` not `NUL`, forward slashes, `$VAR` not `%VAR%` or `$env:VAR`. PowerShell is a program you start, and bash reads the line first: in double quotes bash replaces every `$name` before PowerShell sees it, so never put a script in double quotes. A short script goes in single quotes, `powershell -NoProfile -Command '$x = 1; $x + 1'` (a single quote inside it is written `'\\''`); a longer one, or one with quotes, goes through a quoted heredoc, `powershell -NoProfile -Command - <<'PS'` then the script as written, then `PS`. To open a program or a file, `powershell -NoProfile -Command 'Start-Process program.exe'`; bash reads a lone `/c` as a path, so a `cmd.exe` line needs `//c`. Do not run a script with non-ASCII text by `-File`: Windows PowerShell 5 reads a .ps1 without a BOM as ANSI. To write a text file use `[System.IO.File]::WriteAllText($path, $text)`, which is UTF-8 without a BOM; `Set-Content -Encoding utf8`, `Out-File` and `[System.Text.Encoding]::UTF8` add a BOM in Windows PowerShell 5 (PowerShell 7, `pwsh`, does not)."
+export const WINDOWS_BASH_GUIDANCE = `This tool runs Git Bash (POSIX sh), not cmd.exe or PowerShell. ${windowsPosixRules('bash')}`
+
+/** The same for the `sh` of Git for Windows that Desktop carries (MinGit has no bash). */
+export const WINDOWS_SH_GUIDANCE = `This tool runs sh from Git for Windows (POSIX sh, no bash), not cmd.exe or PowerShell. ${windowsPosixRules('sh')}`
+
+/** The same for cmd.exe, which runs the line when Git for Windows is not found. */
+export const WINDOWS_CMD_GUIDANCE =
+	'This tool runs cmd.exe, not a POSIX shell or PowerShell. Use `%VAR%`, backslash paths and `NUL`; only double quotes quote an argument; chain with `&&`. PowerShell is a program you start: `powershell -NoProfile -Command "..."`.'
+
+/** The Windows process and delete rules, for every Windows shell. */
+const WINDOWS_PROCESS_GUIDANCE =
+	'To stop a program, `tasklist` lists what is running and `taskkill -PID 1234 -T -F` ends the process it lists as 1234 and its children; end only a program this session started, since a name alone does not show who started it.'
+
+/** What differs for a POSIX shell: its process numbers are not Windows ones. */
+const WINDOWS_POSIX_PID_GUIDANCE =
+	'The numbers Git gives (`$!`, `ps`) are not Windows process IDs: take the ID from `tasklist`.'
+
+const WINDOWS_SAFETY_GUIDANCE =
+	'Do not list paths in one shell and delete them through another, since each spells paths its own way. Before a recursive delete, print the resolved full path and check it is the folder you mean.'
+
+/**
+ * Everything the `bash` tool's description adds on a Windows host, or
+ * undefined elsewhere: the shell's own syntax, how to stop a program, and
+ * the delete rules.
+ */
+export function windowsShellGuidance(shell: CommandShell = hostCommandShell()): string | undefined {
+	if (!isWindowsShell(shell)) return undefined
+	if (shell.dialect === 'cmd')
+		return [WINDOWS_CMD_GUIDANCE, WINDOWS_PROCESS_GUIDANCE, WINDOWS_SAFETY_GUIDANCE].join(' ')
+	return [
+		shell.dialect === 'bash' ? WINDOWS_BASH_GUIDANCE : WINDOWS_SH_GUIDANCE,
+		WINDOWS_PROCESS_GUIDANCE,
+		WINDOWS_POSIX_PID_GUIDANCE,
+		WINDOWS_SAFETY_GUIDANCE,
+	].join(' ')
+}
+
+/** The one short line the environment facts carry for a Windows shell, or undefined elsewhere. */
+export function windowsShellFact(shell: CommandShell = hostCommandShell()): string | undefined {
+	if (!isWindowsShell(shell)) return undefined
+	if (shell.dialect === 'cmd')
+		return 'This is cmd.exe on Windows, not a POSIX shell: `%VAR%`, backslash paths, double quotes only. Start PowerShell as a program with `powershell -NoProfile -Command`. The bash tool description has the details.'
+	const [name, reader] = shell.dialect === 'bash' ? ['Git Bash', 'bash'] : ["Git's sh", 'sh']
+	return `This is ${name} on Windows. Start PowerShell as a program and keep ${reader} from reading its script: single quotes, or a quoted heredoc into \`powershell -NoProfile -Command -\`, never double quotes, where ${reader} expands \`$name\` first. The bash tool description has the details. Write text files as UTF-8 without a BOM (\`[System.IO.File]::WriteAllText($path, $text)\`).`
+}
 
 /**
  * Rewrite a redirect to Windows' `NUL` device (`>nul`, `2>NUL`, `&>nul`) to
