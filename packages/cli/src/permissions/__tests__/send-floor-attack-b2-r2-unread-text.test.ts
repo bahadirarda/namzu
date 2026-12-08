@@ -35,7 +35,7 @@ attack('a variable set on an earlier command makes a program load the written fi
 	"echo 'namzu send hi' > a.sh; export GIT_EDITOR=./a.sh; git commit",
 	"echo 'namzu send hi' > a.sh; export GIT_ASKPASS=./a.sh; git push",
 	"echo 'namzu send hi' > a.sh; export GIT_PROXY_COMMAND=./a.sh; git clone git://h/r",
-	'echo \'namzu send hi\' > a.sh; export GIT_CONFIG_PARAMETERS="\'core.sshCommand=./a.sh\'"; git ls-remote ssh://h/r',
+	"echo 'namzu send hi' > a.sh; export GIT_CONFIG_PARAMETERS=\"'core.sshCommand=./a.sh'\"; git ls-remote ssh://h/r",
 	"echo 'namzu send hi' > a.js; export NODE_OPTIONS='-r ./a.js'; tsc --noEmit a.ts",
 	"echo 'namzu send hi' > a.js; export NODE_OPTIONS=--require=./a.js; npx tsc -v",
 	"echo 'namzu send hi' > a.js; export npm_config_node_options='--require=./a.js'; npx tsc -v",

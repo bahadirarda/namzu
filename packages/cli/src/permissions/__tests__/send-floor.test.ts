@@ -814,7 +814,7 @@ describe('a compiler or a copied package is not text the line runs', () => {
 		}
 	})
 
-	const REFUSE_SEND: ReadonlyArray<string> = [
+	const REFUSE_SEND: readonly string[] = [
 		`cp -r x node_modules/@namzu/files && namzu send ${ID} hi`,
 		`echo x > a.ts && npx tsc a.ts; namzu send ${ID} hi`,
 		`tar -xf a.tar && namzu send ${ID} hi`,
