@@ -108,6 +108,7 @@ import {
 	generateSummaryId,
 	generateTaskId,
 	generateTurnId,
+	hostGitEnv,
 	isTerminalAgentTaskState,
 	mcpJsonSchemaToZod,
 	openSessionTokenBudget,
@@ -4516,7 +4517,7 @@ export async function createSubagentRuntime(
 				execFile(
 					'git',
 					['-C', opts.cwd, 'rev-parse', '--is-inside-work-tree'],
-					{ timeout: 10_000, windowsHide: true },
+					{ timeout: 10_000, windowsHide: true, env: hostGitEnv() },
 					(error, stdout) => resolve(!error && stdout.trim() === 'true'),
 				)
 			})
