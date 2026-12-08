@@ -35,6 +35,13 @@ const PREFS: Preferences = {
 let tools: readonly ToolDefinition[] = []
 
 vi.mock('../../integrations/trust/store.js', () => ({ isTrusted: () => true, trustDir: () => {} }))
+// The review names where the model's credential comes from. Finding that asks the real machine
+// (on WSL, a round trip into Windows), which is not what this test is about and takes as long
+// as the host takes; the answer is fixed here so the screen appears when the code reaches it.
+vi.mock('../../integrations/providers/discover.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../integrations/providers/discover.js')>()),
+	discoverProviders: async () => [],
+}))
 vi.mock('../../integrations/updates.js', () => ({ checkUpdates: async () => [] }))
 vi.mock('../../integrations/sessions/store.js', () => ({
 	activeConversationTurn: async () => undefined,
