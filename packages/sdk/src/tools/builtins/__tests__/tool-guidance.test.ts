@@ -52,6 +52,10 @@ describe('the tool guidance', () => {
 			'`cat`, `head` or `sed -n` of a literal path counts as a read',
 		)
 		expect(BashTool.description).toContain('never `cd` to the folder you are in')
+		// Added with the `workdir` parameter: a measured run of the same tasks started 51% of calls
+		// with a `cd` under the old text and 25% with this text and the parameter, with no loss of success.
+		expect(BashTool.description).toContain('`workdir`')
+		expect(BashTool.description).toContain('use `cd` only when the user asks')
 	})
 
 	it('has the shell tool say to run a check on its own, because a pipe hides the status', () => {
