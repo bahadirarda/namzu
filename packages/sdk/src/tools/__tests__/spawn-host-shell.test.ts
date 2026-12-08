@@ -95,6 +95,10 @@ describe('spawnHostShell', () => {
 				cwd: 'C:\\work',
 				env: {
 					A: '1',
+					GCM_INTERACTIVE: 'never',
+					GH_PROMPT_DISABLED: '1',
+					GIT_TERMINAL_PROMPT: '0',
+					SSH_ASKPASS_REQUIRE: 'never',
 					ComSpec: 'C:\\Windows\\System32\\cmd.exe',
 					NAMZU_STARTED_BY_SESSION: '1',
 					PYTHONIOENCODING: 'utf-8:surrogateescape',
@@ -157,6 +161,10 @@ describe('spawnHostShell', () => {
 			cwd: '/w',
 			env: {
 				GIT_EDITOR: 'true',
+				GCM_INTERACTIVE: 'never',
+				GH_PROMPT_DISABLED: '1',
+				GIT_TERMINAL_PROMPT: '0',
+				SSH_ASKPASS_REQUIRE: 'never',
 				KEEP: '1',
 				NAMZU_STARTED_BY_SESSION: '1',
 				PYTHONIOENCODING: 'utf-8:surrogateescape',
@@ -182,6 +190,10 @@ describe('spawnHostShell', () => {
 			cwd: '/w',
 			env: {
 				GIT_EDITOR: 'true',
+				GCM_INTERACTIVE: 'never',
+				GH_PROMPT_DISABLED: '1',
+				GIT_TERMINAL_PROMPT: '0',
+				SSH_ASKPASS_REQUIRE: 'never',
 				KEEP: '1',
 				NAMZU_STARTED_BY_SESSION: '1',
 				PYTHONIOENCODING: 'utf-8:surrogateescape',
