@@ -76,3 +76,18 @@ export function visibleChordTabs({
 	const blank = new Set(blankConversationTabs(tabs, conversations))
 	return tabs.filter((id) => id === front || id === behind || terminals.has(id) || blank.has(id))
 }
+
+/**
+ * Which top of the conversation shows. The strip of tabs is the person's choice and nothing else
+ * forces it on: a Pal's conversation gets the same bar as any other, carrying the Pal's own
+ * actions, profile and computer.
+ */
+export function conversationTop(input: {
+	showTabs: boolean
+	palWorkspace: boolean
+	pageOpen: boolean
+	palsPage: boolean
+}): 'strip' | 'pal-bar' | 'bar' {
+	if (input.showTabs) return 'strip'
+	return input.palWorkspace && !input.pageOpen && !input.palsPage ? 'pal-bar' : 'bar'
+}

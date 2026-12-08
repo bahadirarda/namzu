@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-09
+
+- **Update** [Desktop](cli/desktop.md#the-top-of-a-conversation-window): a Pal's conversation no longer forces the strip of conversation tabs on; with the switch off it has the same slim bar as any conversation, carrying the Pal's face, name and state, its actions menu (Rename, Pause, Reboot computer, Delete), the profile button and the computer button with its chat controls. Before, going to a Pal showed the strip and going back to a conversation took it away. Proof: `pal-bar.test.ts`, `e2e/ux-pal-bar.test.mjs`. `.changeset/desktop-pal-view-no-tabs.md`.
+
 ## 2026-12-08
 
 - **Update** [The powershell tool](sdk/powershell-tool.md): attack round 3b closes a home folder spelled `~\` and a `..` after a wildcard in the outside-folder check, a path named on a line the strict reader does not read in full, `-FollowSymlink`, a trailing dot or space in the middle of a path, recursive removal through `$HOME`/`$env:USERPROFILE`/`$env:windir`, `..` or a `cmd /c` wrapper, a script launched by a name without its extension, and in the send floor `cmd /c` carets, `git rebase -x`/`rg --pre`, a verb held in a script block parameter, abbreviated `-EncodedCommand` and a script built from several writes.

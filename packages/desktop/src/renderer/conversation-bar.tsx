@@ -55,6 +55,8 @@ export interface ConversationBarProps {
 	drafts?: readonly ConversationBarDraft[]
 	onSelectDraft?: (id: string) => void
 	title: string
+	/** Drawn before the title, such as a Pal's face. */
+	leading?: ReactNode
 	project?: string
 	disabled?: boolean
 	/** Saves a new name; an empty one asks for the automatic title. Absent: the title is not editable. */
@@ -205,6 +207,7 @@ function DraftsControl({
  */
 export function ConversationBar({
 	title,
+	leading,
 	project,
 	drafts,
 	onSelectDraft,
@@ -215,6 +218,7 @@ export function ConversationBar({
 }: ConversationBarProps) {
 	return (
 		<div className="conversation-bar">
+			{leading}
 			<EditableTitle title={title} onRename={onRename} disabled={disabled} />
 			{actions}
 			{project && (
