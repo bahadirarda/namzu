@@ -727,6 +727,12 @@ export interface ToolContext {
 	 */
 	retainedOutputDirectory?: string
 	/**
+	 * Absolute path of the folder holding THIS session's background job output
+	 * files. `read` may open a job's own `.log` file there by its exact path,
+	 * whatever the working roots are; nothing else in or beside the folder.
+	 */
+	jobOutputDirectory?: string
+	/**
 	 * Absolute paths outside the working directory and the added directories
 	 * that THIS call was approved to reach.
 	 *

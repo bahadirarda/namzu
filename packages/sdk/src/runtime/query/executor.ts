@@ -36,7 +36,7 @@ import {
 	resolveWithinAnyReal,
 	toolRoots,
 } from '../../tools/paths.js'
-import { resolveRetainedOutput } from '../../tools/retained-output.js'
+import { resolveJobOutput, resolveRetainedOutput } from '../../tools/retained-output.js'
 import { toolImageReferences, toolShowsImages } from '../../tools/tool-images.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
 import type { ToolManager } from '../../toolsets/manager.js'
@@ -875,6 +875,13 @@ export class ToolExecutor {
 		}
 	}
 
+	/** Where this session's background jobs write their output files, the way the job registry is bound below. */
+	private jobOutputDirectory(): string | undefined {
+		return this.config.scratchpadDirectory !== undefined && !this.sandboxed
+			? join(this.config.scratchpadDirectory, 'jobs')
+			: undefined
+	}
+
 	private outputDirectory(): string | undefined {
 		return typeof this.config.toolOutputDir === 'function'
 			? this.config.toolOutputDir()
@@ -1615,7 +1622,9 @@ export class ToolExecutor {
 		if (typeof value !== 'string') return call
 		try {
 			const retained =
-				tool.name === 'read' && (await resolveRetainedOutput(this.outputDirectory(), value))
+				tool.name === 'read' &&
+				((await resolveRetainedOutput(this.outputDirectory(), value)) ||
+					(await resolveJobOutput(this.jobOutputDirectory(), value)))
 			if (retained || this.isAllowedToolFile(tool, value)) return call
 			const outside = await pathOutsideRoots(this.fileRootsNow(), value)
 			if (outside === undefined) return call
@@ -1747,7 +1756,9 @@ export class ToolExecutor {
 				// This session's own retained output is not "outside": it is where the
 				// result that was cut told the model to look.
 				const retained =
-					tool.name === 'read' && (await resolveRetainedOutput(this.outputDirectory(), value))
+					tool.name === 'read' &&
+					((await resolveRetainedOutput(this.outputDirectory(), value)) ||
+						(await resolveJobOutput(this.jobOutputDirectory(), value)))
 				const outside =
 					retained || this.isAllowedToolFile(tool, value)
 						? undefined
@@ -2948,6 +2959,9 @@ export class ToolExecutor {
 				: {}),
 			...(this.outputDirectory()
 				? { retainedOutputDirectory: this.outputDirectory() as string }
+				: {}),
+			...(this.jobOutputDirectory()
+				? { jobOutputDirectory: this.jobOutputDirectory() as string }
 				: {}),
 			abortSignal: this.config.abortSignal,
 			env: this.config.env,

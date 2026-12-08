@@ -6,12 +6,13 @@ import type { ToolFacts } from '../../types/tool/presentation.js'
 import { defineTool } from '../defineTool.js'
 import { resolveAllowedFile, resolveWithinAnyReal, toolRoots } from '../paths.js'
 import { refuseSandboxHomePath } from '../posix-path.js'
-import { resolveRetainedOutput } from '../retained-output.js'
+import { isJobLogName, resolveJobOutput, resolveRetainedOutput } from '../retained-output.js'
 import { looksBinary } from '../text-window.js'
 import { toolIsAvailable } from '../tool-is-available.js'
 import { TEXT_MAX_INPUT_BYTES, readBoundedChunks, readBoundedFile } from './bounded-file-read.js'
 import { fingerprintContent } from './content-fingerprint.js'
 import { decodeFileText } from './file-text.js'
+import { readLogTail, renderJobLogRead } from './job-log-read.js'
 import {
 	type MediaRead,
 	NOTEBOOK_MAX_BYTES,
@@ -90,7 +91,8 @@ export const ReadFileTool = defineTool({
 		if (typeof input.path !== 'string') return undefined
 		return {
 			kind: 'generic',
-			label: `Read ${input.path}`,
+			// A job's output file is named by an id nobody typed; say what it is.
+			label: isJobLogName(input.path) ? 'Read background job output' : `Read ${input.path}`,
 			presentation: 'activity',
 			activity: 'exploration',
 			facts: { kind: 'read', path: input.path },
@@ -103,6 +105,13 @@ export const ReadFileTool = defineTool({
 		// roots and outside any sandbox. It is read here, as a plain window of text,
 		// because the result that named it told the model to.
 		const retained = await resolveRetainedOutput(context.retainedOutputDirectory, input.path)
+		// A background job's own output file is read the same way, and is shown as the
+		// terminal would show it (see job-log-read.ts).
+		const jobLog =
+			retained === undefined
+				? await resolveJobOutput(context.jobOutputDirectory, input.path)
+				: undefined
+		if (jobLog !== undefined) return readJobLogFile(jobLog, input, context)
 		const allowed =
 			retained === undefined ? await resolveAllowedFile(context, input.path) : undefined
 		if (context.sandbox && retained === undefined && allowed === undefined) {
@@ -219,6 +228,43 @@ export const ReadFileTool = defineTool({
 		}
 	},
 })
+
+async function readJobLogFile(
+	filePath: string,
+	input: Parameters<typeof renderJobLogRead>[1] & { path: string },
+	context: ToolContext,
+): Promise<ToolResult> {
+	const log = await readLogTail(filePath)
+	const tokens = Number(context.env?.NAMZU_FILE_READ_MAX_OUTPUT_TOKENS)
+	const shown = renderJobLogRead(
+		log,
+		input,
+		filePath,
+		Number.isFinite(tokens) && tokens > 0 ? tokens : undefined,
+	)
+	if (!shown.ok) return refusedRead(filePath, log.size, shown.message, false)
+	const rendered = shown.rendered
+	// Never recorded and never "unchanged": a job's log grows while it is read.
+	return {
+		success: true,
+		output: rendered.output,
+		data: {
+			totalLines: rendered.totalLines,
+			returnedLines: rendered.returnedLines,
+			truncated: rendered.partial,
+			path: filePath,
+			...(log.redrawn > 0 ? { redrawn: log.redrawn } : {}),
+		},
+		facts: {
+			kind: 'read',
+			path: filePath,
+			bytes: log.size,
+			totalLines: rendered.totalLines,
+			returnedLines: rendered.returnedLines,
+			...(rendered.partial ? { partial: true } : {}),
+		},
+	}
+}
 
 type MediaKind = 'image' | 'pdf' | 'notebook' | 'office'
 

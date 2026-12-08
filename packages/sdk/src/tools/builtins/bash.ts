@@ -190,7 +190,7 @@ export function backgroundStartedMessage(jobId: string, outputFile: string | und
 	if (outputFile === undefined) {
 		return `Command running in background with ID: ${jobId}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting.`
 	}
-	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`
+	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port: read shows a progress meter's redrawn line as its last version and, for a long log, its last lines. A program that buffers its output, or a pipe into one such as tail, can keep the file empty until the command finishes.`
 }
 
 /**
