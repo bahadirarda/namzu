@@ -259,7 +259,9 @@ test("View options keeps pane controls reachable at the minimum window width", {
 		// (19c4dce96, project settings), not a pane button.
 		await expect(panes.getByRole("button")).toHaveCount(2);
 		await expect(panes.getByRole("button", { name: "Project settings" })).toHaveCount(1);
-		await expect(panes.locator("[data-pane-button]")).toHaveCount(0);
+		// The pane buttons fold in CSS now: they stay in the page but have no box, so none may be visible.
+		const paneBoxes = await panes.locator("[data-pane-button]").evaluateAll((buttons) => buttons.map((b) => b.getBoundingClientRect().width));
+		assert.ok(paneBoxes.every((width) => width === 0), `no pane button is drawn at the minimum width: ${paneBoxes.join(",")}`);
 		await view.click();
 		const menu = w.page.getByRole("menu", { name: "View options" });
 		for (const name of ["Session", "Terminal", "Changes", "Browser", "Files"]) {
