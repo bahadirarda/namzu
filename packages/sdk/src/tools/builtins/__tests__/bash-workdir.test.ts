@@ -34,6 +34,11 @@ async function project() {
 	return { base, context }
 }
 
+/** The tool's own parse, so the defaults the schema fills in are there. */
+const input = (value: { command: string; workdir?: string }) => BashTool.inputSchema.parse(value)
+const call = (value: { command: string; workdir?: string }, context: ToolContext) =>
+	BashTool.execute(input(value), context)
+
 describe('the shell tool workdir', () => {
 	it('is optional and must not be empty', () => {
 		expect(BashTool.inputSchema.safeParse({ command: 'true' }).success).toBe(true)
@@ -42,36 +47,36 @@ describe('the shell tool workdir', () => {
 
 	it('starts the call in a relative folder, resolved against the session folder', async () => {
 		const { base, context } = await project()
-		const result = await BashTool.execute({ command: 'pwd', workdir: 'sub' }, context)
+		const result = await call({ command: 'pwd', workdir: 'sub' }, context)
 		expect(result.success).toBe(true)
 		expect(result.output).toContain(join(base, 'sub'))
 	})
 
 	it('starts the call in an absolute folder', async () => {
 		const { base, context } = await project()
-		const result = await BashTool.execute({ command: 'pwd', workdir: join(base, 'sub') }, context)
+		const result = await call({ command: 'pwd', workdir: join(base, 'sub') }, context)
 		expect(result.output).toContain(join(base, 'sub'))
 	})
 
 	it('does not move the shell the next call continues from', async () => {
 		const { base, context } = await project()
-		await BashTool.execute({ command: 'cd .. && pwd', workdir: 'sub' }, context)
-		const next = await BashTool.execute({ command: 'pwd' }, context)
+		await call({ command: 'cd .. && pwd', workdir: 'sub' }, context)
+		const next = await call({ command: 'pwd' }, context)
 		expect(next.output).toContain(base)
 		expect(next.output).not.toContain(join(base, 'sub'))
 	})
 
 	it('says so and runs nothing when the folder is not there or is a file', async () => {
 		const { base, context } = await project()
-		const missing = await BashTool.execute({ command: 'touch ran', workdir: 'nowhere' }, context)
+		const missing = await call({ command: 'touch ran', workdir: 'nowhere' }, context)
 		expect(missing.success).toBe(false)
 		expect(missing.error).toContain('does not exist. Nothing ran.')
-		const file = await BashTool.execute({ command: 'touch ran', workdir: 'file.txt' }, context)
+		const file = await call({ command: 'touch ran', workdir: 'file.txt' }, context)
 		expect(file.error).toContain('is not a folder. Nothing ran.')
-		const check = await BashTool.execute({ command: 'ls' }, context)
+		const check = await call({ command: 'ls' }, context)
 		expect(check.output).not.toContain('ran')
 		expect(
-			await BashTool.refuseBeforeReview?.({ command: 'ls', workdir: 'nowhere' }, context),
+			await BashTool.refuseBeforeReview?.(input({ command: 'ls', workdir: 'nowhere' }), context),
 		).toEqual({
 			error: `workdir ${join(base, 'nowhere')} does not exist. Nothing ran.`,
 		})
