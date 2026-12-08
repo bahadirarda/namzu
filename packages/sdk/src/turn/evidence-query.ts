@@ -448,6 +448,18 @@ export function referentIsInView(
  */
 export const EVIDENCE_PLAN_TIMEOUT_MS = 1_500
 
+/**
+ * Thrown by the resolver when the time limit ended the planning request, so the
+ * recall step searches by the words of the question and tells the model, as it
+ * does for any plan that did not come back, instead of dropping the lookup.
+ */
+export class EvidencePlanTimeout extends Error {
+	constructor() {
+		super('The history lookup plan ran out of time.')
+		this.name = 'EvidencePlanTimeout'
+	}
+}
+
 export interface EvidenceQueryResolverOptions {
 	/**
 	 * The model the planning request runs on, when the host keeps a small fast
@@ -542,7 +554,7 @@ export function createEvidenceQueryResolver(options: EvidenceQueryResolverOption
 			} catch (error) {
 				if (!timedOut || context.signal?.aborted) throw error
 				options.onTimeout?.({ timeoutMs, elapsedMs: Date.now() - started, model: chosen })
-				return null
+				throw new EvidencePlanTimeout()
 			} finally {
 				clearTimeout(timer)
 			}

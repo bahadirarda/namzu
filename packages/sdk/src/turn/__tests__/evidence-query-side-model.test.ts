@@ -14,10 +14,12 @@ import {
 import type { Logger } from '../../utils/logger.js'
 import {
 	EVIDENCE_PLAN_TIMEOUT_MS,
+	EvidencePlanTimeout,
 	buildEvidenceQueryInput,
 	createEvidenceQueryResolver,
 } from '../evidence-query.js'
 import { type EvidenceRecallRequest, createEvidenceRecallStep } from '../evidence-recall.js'
+import { PreparationContextError } from '../preparation-context-error.js'
 
 // A follow-up that shares no word with the history it points at: the lookup is needed.
 const question = 'Az önce baktığın kaydın iki kimliğini aynen yazar mısın?'
@@ -124,12 +126,13 @@ describe('the planning request has a time limit', () => {
 			context(generateText),
 			question,
 		)
+		// A rejection the recall step turns into a search by the question's own words.
+		const rejected = expect(pending).rejects.toBeInstanceOf(EvidencePlanTimeout)
 		await vi.advanceTimersByTimeAsync(EVIDENCE_PLAN_TIMEOUT_MS - 1)
 		expect(seen?.aborted).toBe(false)
 		expect(onTimeout).not.toHaveBeenCalled()
 		await vi.advanceTimersByTimeAsync(1)
-		// null: the lookup adds nothing this turn, and the request goes out without it.
-		await expect(pending).resolves.toBeNull()
+		await rejected
 		expect(seen?.aborted).toBe(true)
 		// The ledger closes an abort like this on an estimate rather than leaving it unresolved.
 		expect(seen?.reason).toBeInstanceOf(StepStopped)
@@ -152,8 +155,9 @@ describe('the planning request has a time limit', () => {
 					signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
 				),
 		})(context(generateText), question)
+		const rejected = expect(pending).rejects.toBeInstanceOf(EvidencePlanTimeout)
 		await vi.advanceTimersByTimeAsync(200)
-		await expect(pending).resolves.toBeNull()
+		await rejected
 		expect(generateText).not.toHaveBeenCalled()
 		expect(onTimeout).toHaveBeenCalledTimes(1)
 	})
@@ -181,9 +185,10 @@ describe('the planning request has a time limit', () => {
 		const resolver = createEvidenceQueryResolver()
 		const ctx = context(generateText)
 		const first = resolver(ctx, question)
+		const rejected = expect(first).rejects.toBeInstanceOf(EvidencePlanTimeout)
 		await vi.advanceTimersByTimeAsync(EVIDENCE_PLAN_TIMEOUT_MS)
-		await expect(first).resolves.toBeNull()
-		await expect(resolver(ctx, question)).resolves.toBeNull()
+		await rejected
+		await expect(resolver(ctx, question)).rejects.toBeInstanceOf(EvidencePlanTimeout)
 		expect(generateText).toHaveBeenCalledTimes(1)
 	})
 
@@ -211,7 +216,7 @@ describe('the planning request has a time limit', () => {
 })
 
 describe('a recall step whose planning request ran out of time', () => {
-	it('sends the turn on with no evidence, retrieves nothing, and records a plain event', async () => {
+	it('searches by the words of the question, tells the model, and records one plain event', async () => {
 		vi.useFakeTimers()
 		const info = vi.fn()
 		const log: Logger = { debug: vi.fn(), info, warn: vi.fn(), error: vi.fn(), child: () => log }
@@ -240,9 +245,17 @@ describe('a recall step whose planning request ran out of time', () => {
 			log,
 		})
 		const pending = recall(context(generateText))
+		const failure = Promise.resolve(pending).then(
+			() => undefined,
+			(error: unknown) => error,
+		)
 		await vi.advanceTimersByTimeAsync(EVIDENCE_PLAN_TIMEOUT_MS)
-		await expect(pending).resolves.toBeUndefined()
-		expect(retrieve).not.toHaveBeenCalled()
+		// The runtime bridge turns this error into the model's note, as for any failed plan.
+		const error = await failure
+		expect(error).toBeInstanceOf(PreparationContextError)
+		expect((error as PreparationContextError).context).toContain('ran out of time')
+		expect(retrieve).toHaveBeenCalledTimes(1)
+		expect(info).not.toHaveBeenCalledWith('History lookup did not run', expect.anything())
 		expect(info).toHaveBeenCalledWith('History lookup planning timed out', {
 			'namzu.evidence.stage': 'query_planning',
 			'namzu.evidence.reason': 'planning_timeout',

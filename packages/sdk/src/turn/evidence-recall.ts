@@ -15,7 +15,11 @@ import { evidenceRecordedAt } from '../utils/evidence-time.js'
 import { evidenceTokenKey, evidenceTokens, isEvidenceToken } from '../utils/evidence-tokens.js'
 import { isEntityId } from '../utils/id.js'
 import { type Logger, resolveLogger } from '../utils/logger.js'
-import { EVIDENCE_PLAN_TIMEOUT_MS, createEvidenceQueryResolver } from './evidence-query.js'
+import {
+	EVIDENCE_PLAN_TIMEOUT_MS,
+	EvidencePlanTimeout,
+	createEvidenceQueryResolver,
+} from './evidence-query.js'
 import { ANSWER_FROM_VISIBLE_HISTORY, historyContentShed } from './history-shed.js'
 import { PreparationContextError } from './preparation-context-error.js'
 
@@ -723,10 +727,13 @@ export function createScopedEvidenceRecallStep(
 			resolution = options.resolveQuery ? await resolveQuery(context, query) : undefined
 		} catch (error) {
 			signal?.throwIfAborted()
-			reportRejected('query_planning', error)
-			const note = availabilityNote('query_planning', 'failed', true, boundary.kind, shed)
+			// The time limit already wrote its own line (with the model and the time taken).
+			const timedOut = error instanceof EvidencePlanTimeout
+			if (!timedOut) reportRejected('query_planning', error)
+			const reason = timedOut ? 'timeout' : 'failed'
+			const note = availabilityNote('query_planning', reason, true, boundary.kind, shed)
 			if (charBudget <= note.length + 2 + headerText.length + 200)
-				throw unavailable(error, 'query_planning', 'failed', charBudget, boundary.kind, shed)
+				throw unavailable(error, 'query_planning', reason, charBudget, boundary.kind, shed)
 			// A rejected optional interpretation does not invalidate the original
 			// query. Keep its literal tokens and spend the existing retrieval budget.
 			planningFailure = { cause: error, note }

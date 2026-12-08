@@ -255,8 +255,9 @@ revalidated on the first call of each turn (see below for the later calls). This
 The planning call permits at most 512 output tokens (plus the reasoning headroom a driver that cannot switch reasoning off needs), sharing the
 turn's provider chain, token ledger and cancellation. It also has a time limit,
 `EVIDENCE_PLAN_TIMEOUT_MS` (1,500 ms; `planningTimeoutMs` sets another, at most
-10,000): past it the request is ended, the turn's own request goes out without
-recalled evidence, and the log gets one `History lookup planning timed out` line
+10,000): past it the request is ended and the search runs on the words of the
+question alone, as for any plan that failed (the model reads the fixed note that
+earlier references were not resolved), and the log gets one `History lookup planning timed out` line
 (`namzu.evidence.reason` `planning_timeout`, with the limit, the time taken and the
 model) so the cost can be measured. `resolveQueryModel` lets a host run the plan
 on a small fast model of the turn's own provider instead of the turn's model (the
