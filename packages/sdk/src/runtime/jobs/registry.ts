@@ -98,6 +98,13 @@ export interface BackgroundJob {
 	 */
 	readonly stopReason?: 'expired' | 'too_much_output' | 'stopped'
 	/**
+	 * Why the registry stopped a command on its own, in the words its exit
+	 * notice quotes: it printed past the output file cap, or it outlived the
+	 * wall-clock limit. Absent when the job ended by itself or was stopped by a
+	 * request.
+	 */
+	readonly stoppedBecause?: string
+	/**
 	 * What the monitor's source is, when it is not a command: `websocket` for a
 	 * monitor of a WebSocket connection, whose `command` is then
 	 * `websocket <url>` and which has no exit code of a process.
@@ -115,8 +122,35 @@ export interface BackgroundJob {
 	readonly outputFile?: string
 }
 
-/** The most one job writes to its output file; the file says so when it stops. */
+/** The most one job writes to its output file; past it the job is stopped and the file says so. */
 export const JOB_OUTPUT_FILE_MAX_BYTES = 256 * 1024 * 1024
+
+/**
+ * Wall-clock limit, in milliseconds, for a background command. Absent, empty,
+ * zero or not a positive number: no limit (the default). Read when a job
+ * starts, so a host can change it between jobs.
+ */
+export const BACKGROUND_TIMEOUT_ENV = 'NAMZU_BASH_BACKGROUND_TIMEOUT_MS'
+
+export function backgroundTimeoutFromEnv(
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): number | undefined {
+	const raw = env[BACKGROUND_TIMEOUT_ENV]?.trim()
+	if (!raw) return undefined
+	const value = Number(raw)
+	return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
+}
+
+function describeBytes(bytes: number): string {
+	const mib = 1024 * 1024
+	return bytes >= mib && bytes % mib === 0 ? `${bytes / mib} MiB` : `${bytes} bytes`
+}
+
+function describeLimit(ms: number): string {
+	if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000} min`
+	if (ms >= 1000 && ms % 1000 === 0) return `${ms / 1000} s`
+	return `${ms} ms`
+}
 
 /**
  * One thing a monitor has to say: a batch of its stdout lines, or a notice
@@ -280,6 +314,13 @@ export interface StartJobParams {
 	 */
 	readonly outputDirectory?: string
 	/**
+	 * Stop the command after this many milliseconds of wall-clock time, and say
+	 * so in its exit notice. Absent: the limit named by
+	 * {@link BACKGROUND_TIMEOUT_ENV}, which is off unless set. Not for a monitor,
+	 * which has its own deadline.
+	 */
+	readonly timeoutMs?: number
+	/**
 	 * Run the command as a monitor: stdout is split into lines and delivered
 	 * to `onMonitorEvent` listeners in batches, and the job is stopped at
 	 * `timeoutMs`. Both streams stay in the retained buffer, so `read` still
@@ -303,6 +344,8 @@ export interface BackgroundJobRegistryConfig {
 	readonly maxJobsPerOwner?: number
 	/** Retained output per job. Oldest bytes go first, and are counted. */
 	readonly maxOutputBytesPerJob?: number
+	/** Bytes one job may write to its output file before it is stopped; default {@link JOB_OUTPUT_FILE_MAX_BYTES}. */
+	readonly maxOutputFileBytesPerJob?: number
 	/** Concurrent output observers per owner; default 32. Refused rather than queued. */
 	readonly maxOutputWaitersPerOwner?: number
 	/** Concurrent output observers across the registry; default 256. */
@@ -841,6 +884,7 @@ export class BackgroundJobRegistry {
 		let outputFile: string | undefined
 		let outputFd: number | undefined
 		let outputWritten = 0
+		const outputCap = this.config.maxOutputFileBytesPerJob ?? JOB_OUTPUT_FILE_MAX_BYTES
 		if (params.outputDirectory !== undefined) {
 			try {
 				mkdirSync(params.outputDirectory, { recursive: true, mode: 0o700 })
@@ -947,6 +991,7 @@ export class BackgroundJobRegistry {
 		const startedAt = Date.now()
 
 		let finalizeEntry!: (code: number | null, signal: NodeJS.Signals | null) => void
+		let limitTimer: ReturnType<typeof setTimeout> | undefined
 		const entry: JobEntry = {
 			record: {
 				id,
@@ -984,6 +1029,7 @@ export class BackgroundJobRegistry {
 					if (finalized) return
 					finalized = true
 					closeOutputFile()
+					if (limitTimer !== undefined) clearTimeout(limitTimer)
 					untrackAtHostExit()
 					entry.record = {
 						...entry.record,
@@ -1081,15 +1127,14 @@ export class BackgroundJobRegistry {
 			entry.produced += chunk.bytes.length
 			if (outputFd !== undefined) {
 				try {
-					if (outputWritten + chunk.bytes.length <= JOB_OUTPUT_FILE_MAX_BYTES) {
+					if (outputWritten + chunk.bytes.length <= outputCap) {
 						writeSync(outputFd, chunk.bytes)
 						outputWritten += chunk.bytes.length
 					} else {
-						writeSync(
-							outputFd,
-							`\n[the output file stopped at ${JOB_OUTPUT_FILE_MAX_BYTES} bytes; the job kept running]\n`,
-						)
+						const because = `it printed more than ${describeBytes(outputCap)}`
+						writeSync(outputFd, `\n[stopped: ${because}]\n`)
 						closeOutputFile()
+						if (entry.monitor === undefined) this.stopForLimit(entry, because)
 					}
 				} catch {
 					// A full disk must not take the job's live output with it.
@@ -1140,6 +1185,18 @@ export class BackgroundJobRegistry {
 		child.stderr?.on('data', onData('stderr'))
 
 		this.jobs.set(id, entry)
+		const limitMs = monitor ? undefined : (params.timeoutMs ?? backgroundTimeoutFromEnv())
+		if (limitMs !== undefined && limitMs > 0) {
+			limitTimer = setTimeout(
+				() =>
+					this.stopForLimit(
+						entry,
+						`it ran longer than its ${describeLimit(limitMs)} limit (${BACKGROUND_TIMEOUT_ENV})`,
+					),
+				limitMs,
+			)
+			limitTimer.unref?.()
+		}
 		if (monitor) {
 			// A monitor has a life. Without a deadline a watch the model forgot
 			// would run, and bill its events, until the session ended.
@@ -1147,6 +1204,15 @@ export class BackgroundJobRegistry {
 			monitor.expiryTimer.unref?.()
 		}
 		return entry.record
+	}
+
+	/** Stop a command that broke a limit, recording why for its exit notice. */
+	private stopForLimit(entry: JobEntry, because: string): void {
+		if (entry.record.status !== 'running') return
+		entry.record = { ...entry.record, stoppedBecause: because }
+		void this.kill(entry.record.id).catch(() => {
+			// The retained record carries the failure (recoveryRequired).
+		})
 	}
 
 	/** The deadline: the last batch, then the notice, then the same kill every stop uses. */
