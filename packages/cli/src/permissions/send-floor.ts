@@ -1402,6 +1402,51 @@ function onlyLocates(text: string): boolean {
 	})
 }
 
+/**
+ * A path word whose last part is a pattern or built from expansions (`./w.lo?`, `$f.sh`, `$a$b`) can end up
+ * naming the file: it counts as naming it when that part, with every expansion read as "anything", matches.
+ */
+function couldNameFile(word: string, base: string): boolean {
+	const last = word.replace(/["']/g, '').split('/').pop() ?? ''
+	if (last === '' || !/^[\w.$*?[\]{},@%+=~!^:()`-]+$/.test(last)) return false
+	if (!/[*?[{$`]/.test(last)) return false
+	const pattern = last
+		.replace(/\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!$-]/g, '*')
+		.toLowerCase()
+	let source = ''
+	let depth = 0
+	for (let i = 0; i < pattern.length; i++) {
+		const ch = pattern[i] ?? ''
+		if (ch === '*') source += '.*'
+		else if (ch === '?') source += '.'
+		else if (ch === '[') {
+			const end = pattern.indexOf(']', i + 2)
+			if (end < 0) source += '\\['
+			else {
+				const set = pattern
+					.slice(i + 1, end)
+					.replace(/^[!^]/, '^')
+					.replace(/\\/g, '\\\\')
+				source += `[${set}]`
+				i = end
+			}
+		} else if (ch === '{') {
+			depth++
+			source += '(?:'
+		} else if (ch === '}' && depth > 0) {
+			depth--
+			source += ')'
+		} else if (ch === ',' && depth > 0) source += '|'
+		else source += ch.replace(/[.+^$()|\\\]]/g, '\\$&')
+	}
+	source += ')'.repeat(depth)
+	try {
+		return new RegExp(`^${source}$`).test(base)
+	} catch {
+		return true
+	}
+}
+
 /** Git subcommands that read or record files and run nothing a file holds, unless a hook or filter is set. */
 const GIT_RECORDING = new Set(['add', 'rm', 'mv', 'diff', 'status', 'commit', 'log', 'show'])
 
@@ -2475,7 +2520,9 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 				// A log nothing on the line names, runs or reads at start is only a log: the line writes it and stops.
 				const base = commandName(name)
 				const named = reading.commands.some((command) =>
-					command.words.some((word) => lower(word.value).includes(base)),
+					command.words.some(
+						(word) => lower(word.value).includes(base) || couldNameFile(word.value, base),
+					),
 				)
 				const special =
 					STARTUP_FILES.test(base) ||
