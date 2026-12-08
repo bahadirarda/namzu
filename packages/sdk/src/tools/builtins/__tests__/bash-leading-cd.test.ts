@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ToolContext } from '../../../types/tool/index.js'
 import { forgetCarriedDirectories } from '../bash-cwd.js'
 import { BashTool } from '../bash.js'
-import { DROPPED_CD_NOTICE, withoutCdToCurrent } from '../leading-cd.js'
+import {
+	CD_ELSEWHERE_NOTICE,
+	DROPPED_CD_NOTICE,
+	usesCd,
+	withoutCdToCurrent,
+} from '../leading-cd.js'
 
 /**
  * A line that begins with a `cd` to the folder the call already runs in loses
@@ -65,6 +70,22 @@ describe('withoutCdToCurrent', () => {
 	})
 })
 
+describe('usesCd', () => {
+	it('sees a cd in command position and nothing else', () => {
+		for (const line of [
+			'cd a && ls',
+			'ls; cd a',
+			'ls && cd a',
+			'ls\ncd a',
+			'(cd a && ls)',
+			'x | cd a',
+		])
+			expect(usesCd(line), line).toBe(true)
+		for (const line of ['echo cd a', 'git -C a status', 'ls abcd x', 'cd', 'echo "x" # cd a'])
+			expect(usesCd(line), line).toBe(false)
+	})
+})
+
 describe.skipIf(process.platform === 'win32')(
 	'the shell tool and a cd to the current folder',
 	() => {
@@ -86,6 +107,22 @@ describe.skipIf(process.platform === 'win32')(
 			const next = await run(`cd ${join(base, 'sub')} && pwd`, context)
 			expect(next.output).toContain(DROPPED_CD_NOTICE)
 			expect(next.output).toContain(join(base, 'sub'))
+		})
+
+		it('says a cd that stays points at workdir, and says nothing for a line without one', async () => {
+			const { base, context } = await project()
+			const moved = await run(`cd ${join(base, 'sub')} && pwd`, context)
+			expect(moved.success).toBe(true)
+			expect(moved.output).toContain(CD_ELSEWHERE_NOTICE)
+			expect(CD_ELSEWHERE_NOTICE).toContain('workdir')
+			const plain = await run('echo plain', context)
+			expect(plain.output).not.toContain(CD_ELSEWHERE_NOTICE)
+		})
+
+		it('does not ask for more or refuse anything because of the note: the line runs as before', async () => {
+			const { base, context } = await project()
+			const moved = await run(`cd ${join(base, 'sub')} && echo here`, context)
+			expect(moved.output).toContain('here')
 		})
 	},
 )

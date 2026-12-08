@@ -74,7 +74,7 @@ ${config.sandboxed ? 'Host platform' : 'Platform'}: ${process.platform}`,
 
 	lines.push(`</env>
 
-Resolve relative paths against the working directory above; use supplied absolute paths as given.`)
+Resolve relative paths against the working directory above; for another folder use its absolute path, not \`cd\`; use supplied absolute paths as given.`)
 
 	if (hasFilesystemTools(tools, allowedTools)) {
 		lines.push(

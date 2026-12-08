@@ -549,7 +549,7 @@ export function composeEnvironmentPrompt(
 	const lines = stable ? [] : [FACTS_FRAMING, ...environmentFactLines(facts)]
 	if ((filesOffered || shellOffered) && facts.additionalDirectories?.length) {
 		lines.push(
-			`Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${facts.additionalDirectories.map((d) => `\`${d}\``).join(', ')}. Relative paths resolve against the shell's current directory, which is the working directory until a \`cd\` moves it.`,
+			`Besides the working directory, ${filesOffered ? 'the file tools' : 'shell commands'} may reach these directories, by absolute path: ${facts.additionalDirectories.map((d) => `\`${d}\``).join(', ')}. Relative paths resolve against the shell's current directory, which is the working directory; do not \`cd\` to reach them.`,
 		)
 	}
 	if (facts.scratchpadDirectory && !facts.boundary?.sandbox && (shellOffered || fileWriter)) {
