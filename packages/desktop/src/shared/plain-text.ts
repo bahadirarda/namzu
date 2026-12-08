@@ -16,12 +16,17 @@ export function plainText(markdown: string): string {
 		if (/^\s*(?:```|~~~)/.test(line)) continue
 		// Horizontal rules and table separator rows carry no words.
 		if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) continue
-		if (/^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line) && line.includes('|')) continue
+		if (/^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line) && line.includes('|'))
+			continue
 		line = line
 			.replace(/^\s*(?:>\s*)+/, '')
 			.replace(/^\s*#{1,6}\s+/, '')
 			.replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/, '')
-		if (/^\s*\|.*\|\s*$/.test(line)) line = line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').replace(/\|/g, ' ')
+		if (/^\s*\|.*\|\s*$/.test(line))
+			line = line
+				.replace(/^\s*\|/, '')
+				.replace(/\|\s*$/, '')
+				.replace(/\|/g, ' ')
 		kept.push(line)
 	}
 	return kept

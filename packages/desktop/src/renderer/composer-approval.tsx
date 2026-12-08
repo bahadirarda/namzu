@@ -420,7 +420,10 @@ export function ComposerApproval({
 	const footTitle = approvalConsequenceTitle(model, folder)
 	const hasDiff = Boolean(model.diff) && !model.unchanged
 	const screenMoment = model.screenMoment
-	const detailGroups = useMemo(() => approvalDetails(permission.calls, palNames), [permission, palNames])
+	const detailGroups = useMemo(
+		() => approvalDetails(permission.calls, palNames),
+		[permission, palNames],
+	)
 	const showDetails =
 		!appAccess &&
 		!model.settingChange &&

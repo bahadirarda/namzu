@@ -493,7 +493,12 @@ export function scriptOfCommand(command: string): { name: string; path: string }
  * own `$NAMZU_SCRATCH/x.py` cannot be opened as written; the write that made it knows the real path.
  */
 export function scriptFilePath(
-	tools: Readonly<Record<string, { view: { kind: string; path?: string }; facts?: { kind: string; path?: string } }>>,
+	tools: Readonly<
+		Record<
+			string,
+			{ view: { kind: string; path?: string }; facts?: { kind: string; path?: string } }
+		>
+	>,
 	script: { name: string; path: string },
 ): string | undefined {
 	const written = Object.values(tools)
