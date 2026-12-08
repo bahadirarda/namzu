@@ -44,6 +44,7 @@ import {
 	bashWorkingDirectoryForExecution,
 	newCwdFile,
 	recordDirectory,
+	resolveWorkdir,
 	withCwdCapture,
 } from './bash-cwd.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
@@ -160,7 +161,7 @@ const inputSchema = z.object({
 			isWindowsBash(hostCommandShell()) ? rewriteWindowsNullRedirect(command) : command,
 		)
 		.describe(
-			'The bash command to execute. Required, non-empty. Chain steps with `&&` / `;`, with no echo labels between them. Large file content belongs in `write` (see its description), not in a heredoc.',
+			'The bash command to execute. Chain steps with `&&` / `;`, with no echo labels between them. Large file content belongs in `write`, not in a heredoc.',
 		),
 	timeout: z
 		.preprocess(
@@ -180,6 +181,13 @@ const inputSchema = z.object({
 		.optional()
 		.describe(
 			'A short plain-words label for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file, such as "Create budget.xlsx from the CSV", because that is all the person has to go on when asked to approve it.',
+		),
+	workdir: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Folder to run this call in, for this call only: absolute, or relative to the session folder. One outside the session folders asks like a `cd` does. Use it instead of `cd`.',
 		),
 	run_in_background: z
 		.boolean()
@@ -678,7 +686,7 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
  */
 export const HELD_OUTPUT_GRACE_MS = 1500
 
-const BASH_DESCRIPTION = `Runs a command line in the execution shell named in the system context and returns stdout/stderr. The working directory persists between calls, but shell state does not: a call starts where the last \`cd\` left the shell, so never \`cd\` to the folder you are in; use an absolute path or a folder flag (\`git -C\`, \`--filter\`) instead of \`cd <folder> &&\`. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+const BASH_DESCRIPTION = `Runs a command line in the execution shell named in the system context and returns stdout/stderr. Keep your working directory by using absolute paths, \`workdir\` or a folder flag (\`git -C\`, \`--filter\`), not \`cd\`; use \`cd\` only when the user asks. A call starts where the last \`cd\` left the shell, so never \`cd\` to the folder you are in, and never put \`cd <folder> &&\` before git: the compound asks for approval. Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BashToolBase = defineTool({
 	name: 'bash',
@@ -709,6 +717,10 @@ const BashToolBase = defineTool({
 	// ways to wait. The same answer is given here, before a person is asked to
 	// approve a command that would be blocked the moment they said yes.
 	refuseBeforeReview: async (input: BashInput, context) => {
+		if (input.workdir !== undefined) {
+			const found = await resolveWorkdir(input.workdir, context)
+			if ('error' in found) return { error: found.error }
+		}
 		if (!context.backgroundJobs || backgroundTasksDisabled()) return undefined
 		if (input.run_in_background) {
 			const cappedBg = cappedSignIn(input.command)
@@ -751,7 +763,12 @@ const BashToolBase = defineTool({
 	},
 
 	async execute(input, context) {
-		const startDirectory = bashWorkingDirectoryForExecution(context)
+		let startDirectory = bashWorkingDirectoryForExecution(context)
+		if (input.workdir !== undefined) {
+			const found = await resolveWorkdir(input.workdir, context)
+			if ('error' in found) return { success: false, output: '', error: found.error }
+			startDirectory = found.dir
+		}
 		// Names this line gives the integer attribute to are remembered for the
 		// session: a later line that stores a subscript into one is arithmetic.
 		recordShellCommand(
@@ -1035,7 +1052,7 @@ const BashToolBase = defineTool({
 			typeof context.sessionId === 'string' &&
 			hostShell.path !== undefined &&
 			hostShell.windows !== true
-		const cwdFile = carryDirectory ? newCwdFile() : undefined
+		const cwdFile = carryDirectory && input.workdir === undefined ? newCwdFile() : undefined
 		let settled = false
 		const settle = async (): Promise<string | undefined> => {
 			if (cwdFile === undefined) return undefined

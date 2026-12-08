@@ -16,7 +16,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
@@ -88,7 +88,7 @@ async function checkoutMoveSentence(from: string, to: string): Promise<string | 
 	if (now.commonDir !== join(now.toplevel, '.git')) {
 		return `This is a linked worktree of the same repository, with its own files and branch: run commands from here and do not cd back to ${was.toplevel}.`
 	}
-	return `This is the main checkout of the repository, left from a linked worktree.`
+	return 'This is the main checkout of the repository, left from a linked worktree.'
 }
 
 /** Single-quote `text` for a POSIX shell. */
@@ -163,6 +163,26 @@ export async function recordDirectory(
 		return checkout === undefined ? notice : `${notice} ${checkout}`
 	}
 	return command === undefined ? undefined : wastedCdNotice(command, from)
+}
+
+/**
+ * The folder a call's `workdir` names: resolved against the session folder and an
+ * existing directory. Inside the roots it just runs there; outside them the gate
+ * has already read the call as the `cd <folder> &&` line it stands for, so a person
+ * is asked the same question as for a cd.
+ */
+export async function resolveWorkdir(
+	workdir: string,
+	context: Parameters<typeof toolRoots>[0],
+): Promise<{ readonly dir: string } | { readonly error: string }> {
+	const dir = resolve(context.workingDirectory, workdir)
+	let error: string | undefined
+	try {
+		if (!statSync(dir).isDirectory()) error = `workdir ${dir} is not a folder. Nothing ran.`
+	} catch {
+		error = `workdir ${dir} does not exist. Nothing ran.`
+	}
+	return error === undefined ? { dir } : { error }
 }
 
 /** Whether two paths are one folder: the shell reports its physical path, a session may hold a link. */

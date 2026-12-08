@@ -1445,11 +1445,32 @@ export class ToolExecutor {
 		return mode === undefined ? {} : { reviewMode: mode }
 	}
 
+	/**
+	 * A shell call that names a `workdir` is read as the `cd <folder> &&` line it
+	 * stands for, so every rule that reads a leading cd (the path check, the
+	 * read-only allow, the git -C rules) reads this call the same way and a
+	 * folder outside the roots is asked about exactly as a cd to it would be.
+	 */
+	private foldWorkdir(toolName: string, input: unknown): unknown {
+		const asRecord = input as Record<string, unknown> | null
+		if (
+			toolName !== 'bash' ||
+			asRecord === null ||
+			typeof asRecord !== 'object' ||
+			typeof asRecord.workdir !== 'string' ||
+			typeof asRecord.command !== 'string'
+		) {
+			return input
+		}
+		const folder = resolve(this.config.workingDirectory, asRecord.workdir).replace(/'/g, `'\\''`)
+		return { ...asRecord, command: `cd -- '${folder}' && ${asRecord.command}` }
+	}
+
 	/** Evaluate the turn's operator policy against one already-prepared value. */
 	private evaluatePreparedAuthorizationIn(toolName: string, input: unknown) {
 		return this.config.authorizationGate?.evaluate({
 			toolName,
-			toolInput: input,
+			toolInput: this.foldWorkdir(toolName, input),
 			toolDef: this.config.tools.get(toolName),
 			commandDialect: this.commandDialect(toolName),
 			toolSource: this.toolSource(toolName),
@@ -1755,7 +1776,10 @@ export class ToolExecutor {
 			}
 		}
 		if (tool.commandArgument !== undefined) {
-			const line = input[tool.commandArgument]
+			// A `workdir` is read as the `cd` it stands for, so a folder outside the roots is asked about.
+			const line = (this.foldWorkdir(tool.name, input) as Record<string, unknown>)[
+				tool.commandArgument
+			]
 			if (typeof line === 'string') {
 				const dialect = tool.commandDialect?.({ sandboxed }) ?? 'sh'
 				const found = await shellEscalations(line, dialect, {
@@ -2477,7 +2501,7 @@ export class ToolExecutor {
 
 		const gateResult = this.config.authorizationGate?.evaluate({
 			toolName: name,
-			toolInput: preparedInput,
+			toolInput: this.foldWorkdir(name, preparedInput),
 			toolDef: this.config.tools.get(name),
 			commandDialect: this.commandDialect(name),
 			toolSource: this.toolSource(name),
