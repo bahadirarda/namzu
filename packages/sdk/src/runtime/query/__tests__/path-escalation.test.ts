@@ -2,7 +2,7 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { generateSessionId } from '../../../utils/id.js'
 
@@ -778,4 +778,69 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 		linkSync(join(base, '.zshrc'), join(dir, 'zrc'))
 		expect(await declaredWriteEscalation(roots, join(dir, 'zrc'), false, id)).toBeDefined()
 	})
+})
+
+describe('a .. after a wildcard in a shell line', () => {
+	const found = (line: string) =>
+		shellEscalations(line, 'bash', { roots: [worktree], cwd: worktree, reviewOutside: true })
+
+	it.each([
+		'ls ./*/../../x',
+		'cat src/*/../../../etc/passwd',
+		'find ./*/../..',
+		'ls src/?/../../..',
+		'ls src/[ab]/../../..',
+		'ls src/*/../..',
+		'ls {src,..}/../x',
+		'ls {a,..}/x',
+		'cat ../*',
+		'ls .*/x',
+		'ls .?/x',
+		'ls .[.]/x',
+	])('is outside: %s', async (line) => {
+		expect((await found(line)).outsidePaths.length).toBeGreaterThan(0)
+	})
+
+	it.each(['ls src/*/x.ts', 'ls src/*.ts', 'ls ./src/*', 'cat src/../src/*.ts', 'ls src/*/*/x.ts'])(
+		'is inside: %s',
+		async (line) => {
+			expect((await found(line)).outsidePaths).toEqual([])
+		},
+	)
+})
+
+describe('links met by a wildcard or by .. in a shell line', () => {
+	beforeAll(() => {
+		try {
+			symlinkSync(elsewhere, join(worktree, 'lnk-out'))
+		} catch {
+			// Another case of this file made the link already.
+		}
+	})
+	const found = (line: string) =>
+		shellEscalations(line, 'bash', { roots: [worktree], cwd: worktree, reviewOutside: true })
+
+	it.each([
+		'ls lnk-out/..',
+		'cat lnk-out/../x',
+		'ls ./lnk-out/../../x',
+		'cat lnk*/x',
+		'cat l?k-out/x',
+		'cat l[n]k-out/x',
+		'ls *',
+		'cat */x',
+		'tree /etc',
+		'du -a /etc',
+		'tree lnk-out',
+		'realpath /etc/passwd',
+	])('is outside: %s', async (line) => {
+		expect((await found(line)).outsidePaths.length).toBeGreaterThan(0)
+	})
+
+	it.each(['cat src/../x', 'ls src/..', 'tree src', 'du -a src', 'cat src/*'])(
+		'is inside: %s',
+		async (line) => {
+			expect((await found(line)).outsidePaths).toEqual([])
+		},
+	)
 })

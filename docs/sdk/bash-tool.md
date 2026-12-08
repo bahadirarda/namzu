@@ -71,6 +71,8 @@ A read-only line is still subject to the path floor: `cat /etc/hosts` outside th
 
 The path floor reads a glob word up to the last separator, `/` or `\`, before its first glob character, and compares that folder with the roots: `mv -n -- *.txt txt/` in `C:\proj` reaches `C:\proj`, inside the roots, and `C:\other\*.txt` is reported as `C:\other`. A glob with no separator before it falls back to the path's own root, never to a guess.
 
+A path that climbs with `..` after a wildcard segment (`ls ./*/../../x`, `cat src/?/../../etc/passwd`, `{a,..}` after expansion) is read as outside the working folders: a wildcard can match a link, so the `..` cannot be folded away before the wildcard is expanded. A glob segment that may itself match `..` (`.*`, `.?`, `.[.]`) is read the same way. Git and ripgrep lines that hand a program a command (`git rebase -x`, `git bisect run`, `git submodule foreach`, `git -c alias.x=…`, `rg --pre`) are never read-only, and the send floor reads the words they hold as the line they spell; when such a word is only known at run time the line asks. Links are read the same cautious way: a `..` after a path part that is a link (`lnk/..`) is outside, because the shell takes `..` from the folder the link leads to; a wildcard that matches a link leading out of the roots (`cat l*/passwd`, `ls *`) is outside, found by listing the folder; `tree`, `du`, `realpath` and `readlink` operands go through the path floor like `cat`'s; and the options that make a reader walk through links (`find -L`/`-follow`, `grep -R`, `rg -L`/`--follow`, `tree -l`, `ls -LR`) are not read-only.
+
 ## Job-exit delivery to a host
 
 A host can pass a session-owned `BackgroundJobRegistry` as

@@ -999,6 +999,33 @@ function argumentsRunOperation(
 	return null
 }
 
+/** Options that make git or ripgrep run a program out of the word that goes with them. */
+const RUN_OPTION =
+	/^(?:--exec|--extcmd|--pre|--hostname-bin|--pager|--upload-pack|--receive-pack|--(?:tree|index|msg|env|commit|parent|tag-name)-filter)(?:=|$)/
+/** Subcommands of git that run the program that follows them. */
+const RUN_SUBCOMMANDS = new Set(['run', 'foreach'])
+
+/**
+ * Whether the words of a `git`, `rg` or `ag` line hand it a command and some word of the line expands at
+ * run time: the command cannot be read, so it is not left to run. `-x` is git's (`rebase -x`, `difftool
+ * -x`), and `-c` is its configuration option only before the subcommand (after it, `-c` is a diff mode).
+ */
+function handsUnknownCommand(head: string, args: readonly ShellWord[]): boolean {
+	if (!args.some((word) => word.expands)) return false
+	let before = true
+	return args.some((word, index) => {
+		if (RUN_OPTION.test(word.value)) return true
+		if (word.expands) return false
+		const leading = before
+		const valueOfOption = GIT_VALUE_OPTIONS.has(args[index - 1]?.value ?? '')
+		if (!word.value.startsWith('-') && !valueOfOption) before = false
+		if (head !== 'git') return false
+		if (/^-x/.test(word.value) && !word.value.startsWith('--')) return true
+		if (leading && (/^-c/.test(word.value) || word.value.startsWith('--config-env'))) return true
+		return index > 0 && RUN_SUBCOMMANDS.has(word.value) && !args[index - 1]?.expands
+	})
+}
+
 /** Options of `git` before its subcommand that take the next word as their value. */
 const GIT_VALUE_OPTIONS = new Set([
 	'-c',
@@ -2679,6 +2706,13 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 				)
 				if (handed !== null) report(handed)
 			}
+			// A command handed to git or ripgrep through a word whose value is only known at run time
+			// (`git rebase -x $RUN`, `rg --pre "$P"`) cannot be read: it is asked about.
+			if (
+				(headName === 'git' || headName === 'rg' || headName === 'ag') &&
+				handsUnknownCommand(headName, own.slice(1))
+			)
+				report('it hands a program a command that is only known at run time')
 			if (runsUnreadText(command, shell, written, context)) unaccounted = true
 		}
 		if (reading.opaque) unaccounted = true

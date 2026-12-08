@@ -155,25 +155,25 @@ export const FLAG_TABLES: Readonly<Record<string, FlagTable>> = {
 		doubleDash: false,
 	}),
 	grep: table({
-		none: '-F --fixed-strings -G --basic-regexp -E --extended-regexp -P --perl-regexp -i --ignore-case --no-ignore-case -v --invert-match -w --word-regexp -x --line-regexp -c --count -L --files-without-match -l --files-with-matches -o --only-matching -q --quiet --silent -s --no-messages -b --byte-offset -H --with-filename -h --no-filename -n --line-number -T --initial-tab -u --unix-byte-offsets -Z --null -z --null-data --no-group-separator -a --text -I -r --recursive -R --dereference-recursive --line-buffered -U --binary --help -V --version',
+		none: '-F --fixed-strings -G --basic-regexp -E --extended-regexp -P --perl-regexp -i --ignore-case --no-ignore-case -v --invert-match -w --word-regexp -x --line-regexp -c --count -L --files-without-match -l --files-with-matches -o --only-matching -q --quiet --silent -s --no-messages -b --byte-offset -H --with-filename -h --no-filename -n --line-number -T --initial-tab -u --unix-byte-offsets -Z --null -z --null-data --no-group-separator -a --text -I -r --recursive   --line-buffered -U --binary --help -V --version',
 		string:
 			'-e --regexp -f --file --color --colour --label --group-separator --binary-files -D --devices -d --directories --exclude --exclude-from --exclude-dir --include',
 		number: '-m --max-count -A --after-context -B --before-context -C --context',
 	}),
 	egrep: table({
-		none: '-F --fixed-strings -G --basic-regexp -E --extended-regexp -P --perl-regexp -i --ignore-case --no-ignore-case -v --invert-match -w --word-regexp -x --line-regexp -c --count -L --files-without-match -l --files-with-matches -o --only-matching -q --quiet --silent -s --no-messages -b --byte-offset -H --with-filename -h --no-filename -n --line-number -T --initial-tab -u --unix-byte-offsets -Z --null -z --null-data --no-group-separator -a --text -I -r --recursive -R --dereference-recursive --line-buffered -U --binary --help -V --version',
+		none: '-F --fixed-strings -G --basic-regexp -E --extended-regexp -P --perl-regexp -i --ignore-case --no-ignore-case -v --invert-match -w --word-regexp -x --line-regexp -c --count -L --files-without-match -l --files-with-matches -o --only-matching -q --quiet --silent -s --no-messages -b --byte-offset -H --with-filename -h --no-filename -n --line-number -T --initial-tab -u --unix-byte-offsets -Z --null -z --null-data --no-group-separator -a --text -I -r --recursive   --line-buffered -U --binary --help -V --version',
 		string:
 			'-e --regexp -f --file --color --colour --label --group-separator --binary-files -D --devices -d --directories --exclude --exclude-from --exclude-dir --include',
 		number: '-m --max-count -A --after-context -B --before-context -C --context',
 	}),
 	fgrep: table({
-		none: '-F --fixed-strings -G --basic-regexp -E --extended-regexp -P --perl-regexp -i --ignore-case --no-ignore-case -v --invert-match -w --word-regexp -x --line-regexp -c --count -L --files-without-match -l --files-with-matches -o --only-matching -q --quiet --silent -s --no-messages -b --byte-offset -H --with-filename -h --no-filename -n --line-number -T --initial-tab -u --unix-byte-offsets -Z --null -z --null-data --no-group-separator -a --text -I -r --recursive -R --dereference-recursive --line-buffered -U --binary --help -V --version',
+		none: '-F --fixed-strings -G --basic-regexp -E --extended-regexp -P --perl-regexp -i --ignore-case --no-ignore-case -v --invert-match -w --word-regexp -x --line-regexp -c --count -L --files-without-match -l --files-with-matches -o --only-matching -q --quiet --silent -s --no-messages -b --byte-offset -H --with-filename -h --no-filename -n --line-number -T --initial-tab -u --unix-byte-offsets -Z --null -z --null-data --no-group-separator -a --text -I -r --recursive   --line-buffered -U --binary --help -V --version',
 		string:
 			'-e --regexp -f --file --color --colour --label --group-separator --binary-files -D --devices -d --directories --exclude --exclude-from --exclude-dir --include',
 		number: '-m --max-count -A --after-context -B --before-context -C --context',
 	}),
 	rg: table({
-		none: '-i --ignore-case -S --smart-case -F --fixed-strings -w --word-regexp -v --invert-match -c --count -l --files-with-matches --files-without-match -n --line-number -o --only-matching -H -h --heading --no-heading -q --quiet --column --type-list --hidden --no-ignore -u -a --text -L --follow --json --stats --help --version --debug --',
+		none: '-i --ignore-case -S --smart-case -F --fixed-strings -w --word-regexp -v --invert-match -c --count -l --files-with-matches --files-without-match -n --line-number -o --only-matching -H -h --heading --no-heading -q --quiet --column --type-list --hidden --no-ignore -u -a --text --json --stats --help --version --debug --',
 		string: '-e --regexp -f -g --glob -t --type -T --type-not --color',
 		number: '-A --after-context -B --before-context -C --context -m --max-count -d --max-depth',
 	}),
@@ -187,7 +187,7 @@ export const FLAG_TABLES: Readonly<Record<string, FlagTable>> = {
 		none: '-b --binary -t --text -c --check --ignore-missing --quiet --status --strict -w --warn --tag -z --zero --help --version',
 	}),
 	tree: table({
-		none: '-a -d -l -f -x --gitignore --ignore-case --matchdirs --metafirst --prune --info --noreport -q -N -Q -p -u -g -s -h --si --du -D -F --inodes --device -v -t -c -U -r --dirsfirst --filesfirst -i -A -S -n -C -X -J --nolinks --hyperlink --fromfile --fromtabfile --fflinks --help --version',
+		none: '-a -d -f -x --gitignore --ignore-case --matchdirs --metafirst --prune --info --noreport -q -N -Q -p -u -g -s -h --si --du -D -F --inodes --device -v -t -c -U -r --dirsfirst --filesfirst -i -A -S -n -C -X -J --nolinks --hyperlink --fromfile --fromtabfile --fflinks --help --version',
 		string:
 			'-P -I --gitfile --infofile --charset --timefmt --sort -H --hintro --houtro -T --scheme --authority',
 		number: '-L --filelimit',
