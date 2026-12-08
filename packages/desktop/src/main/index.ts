@@ -1449,6 +1449,7 @@ const operator = new Operator(
 			return settingsStore.get().newConversationModel
 		},
 		projectNames: projectNameStore,
+		namzuHome: () => namzuHome(),
 		projectRecords: { folderlessAt: (path) => projectRecords.byFilesFolder(path) },
 		extraFolders: (path) => {
 			const record = projectRecords.byRoot(path)

@@ -2,6 +2,7 @@ import type { ReviewMode } from '@namzu/sdk'
 import {
 	type ReactNode,
 	type RefObject,
+	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useMemo,
@@ -713,14 +714,19 @@ export function Composer({
 	useLayoutEffect(() => {
 		hostRef.current = inputRef.current?.closest<HTMLElement>('[data-slot="composer-host"]') ?? null
 	})
-	// The layer behind the box takes the box's type, padding and size, and follows its scroll.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: it is redrawn with every change of the text it paints.
-	useLayoutEffect(() => {
+	// The layer behind the box takes the box's type, padding and size, and follows its scroll. It is
+	// laid out again whenever the box's own width changes (a side pane opening, a window resized), not
+	// only when the text does, so a long suggestion never runs past the composer.
+	const layMirror = useCallback(() => {
 		const box = inputRef.current
 		const layer = mirrorRef.current
 		const stack = stackRef.current
 		if (!box || !layer || !stack) return
 		copyBoxText(box, layer)
+		// A suggestion alone is one line that ends in an ellipsis; typed text wraps as the box does.
+		const ghostOnly = layer.hasAttribute('data-ghost-only')
+		layer.style.whiteSpace = ghostOnly ? 'nowrap' : 'pre-wrap'
+		layer.style.textOverflow = ghostOnly ? 'ellipsis' : ''
 		const boxRect = box.getBoundingClientRect()
 		const stackRect = stack.getBoundingClientRect()
 		layer.style.top = `${boxRect.top - stackRect.top + box.clientTop}px`
@@ -728,7 +734,23 @@ export function Composer({
 		layer.style.width = `${box.clientWidth}px`
 		layer.style.height = `${box.clientHeight}px`
 		layer.scrollTop = box.scrollTop
-	}, [mirror?.command, mirror?.rest, mirror?.ghost, draft, inputRef, livePicked.length])
+	}, [inputRef])
+	// biome-ignore lint/correctness/useExhaustiveDependencies: it is redrawn with every change of the text it paints.
+	useLayoutEffect(layMirror, [
+		layMirror,
+		mirror?.command,
+		mirror?.rest,
+		mirror?.ghost,
+		draft,
+		livePicked.length,
+	])
+	useEffect(() => {
+		const stack = stackRef.current
+		if (!stack || typeof ResizeObserver === 'undefined') return
+		const watch = new ResizeObserver(() => layMirror())
+		watch.observe(stack)
+		return () => watch.disconnect()
+	}, [layMirror])
 	// Where the "/" list sits: flush on the box's top edge, its left 16 before the text.
 	const placeSlash = () => {
 		const box = inputRef.current
@@ -1503,6 +1525,7 @@ export function Composer({
 										<div
 											ref={mirrorRef}
 											className="composer-mirror"
+											data-ghost-only={mirror && !mirror.command && !mirror.rest ? '' : undefined}
 											aria-hidden="true"
 											hidden={!mirror}
 										>

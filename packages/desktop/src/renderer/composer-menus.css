@@ -204,3 +204,9 @@
 		transition: none;
 	}
 }
+
+/* A suggestion alone is one line that ends in an ellipsis, inside the box. */
+.composer-mirror[data-ghost-only] {
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
