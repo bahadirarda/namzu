@@ -1290,6 +1290,14 @@ const NO_CONTEXT: LineContext = {
 const RUNNER_VARIABLE =
 	/^(?:GIT_|EDITOR$|VISUAL$|PAGER$|PATH$|HOME$|XDG_|BASH_ENV$|ENV$|SHELL$|IFS$|PS4$|PROMPT_COMMAND$|LD_|SSH_|[A-Z_]*(?:EDITOR|PAGER|ASKPASS|PROXY|CONFIG)[A-Z_]*$)/
 
+/** A path that is, or sits in, a hook folder, a git folder or a git config file. */
+const HOOK_OR_GIT_PATH =
+	/(?:^|\/)(?:hooks|\.husky|\.githooks)(?:\/|$)|(?:^|\/)\.git(?:\/|$|config$|attributes$|modules$)|\.config\/git(?:\/|$)|^--(?:git-dir|work-tree|namespace)\b/i
+
+/** Names git runs by themselves when they sit in a hook folder, and the config files it reads. */
+const HOOK_FILE_NAME =
+	/^path:(?:.*\/)?(?:applypatch-msg|pre-applypatch|post-applypatch|pre-commit|pre-merge-commit|prepare-commit-msg|commit-msg|post-commit|pre-rebase|post-checkout|post-merge|pre-push|pre-receive|post-receive|post-update|reference-transaction|push-to-checkout|pre-auto-gc|post-rewrite|post-index-change|fsmonitor-watchman|sendemail-validate|config|attributes|gitconfig|gitattributes|gitmodules)$/
+
 function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineContext {
 	const env: ShellWord[] = []
 	let hooksMoved = false
@@ -1303,6 +1311,23 @@ function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineCo
 			if (named?.[1] && RUNNER_VARIABLE.test(named[1])) setsRunnerVariable = true
 		}
 		const head = own[0] ? commandName(own[0].value) : ''
+		for (const word of own.slice(1)) {
+			// A variable git reads, named without a value (`read GIT_PAGER`, `printf -v GIT_PAGER`, `for v in GIT_PAGER`).
+			if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(word.value) && RUNNER_VARIABLE.test(word.value))
+				setsRunnerVariable = true
+		}
+		// A command that redefines how a name is found, or moves a file by a path built at run time.
+		if (/^(?:hash|enable|alias|unalias|builtin|trap|shopt|set)$/.test(head))
+			setsRunnerVariable = true
+		if (
+			/^(?:cp|mv|ln|install|rsync|tee|dd|ditto|chmod|cd|pushd|mkdir|touch|cat|sed|awk|tar|unzip|curl|wget)$/.test(
+				head,
+			) &&
+			own.slice(1).some((word) => word.expands)
+		)
+			setsRunnerVariable = true
+		// A word that names a hook folder, a git folder or a git config file, whatever command it is handed to.
+		if (own.some((word) => HOOK_OR_GIT_PATH.test(word.value))) setsRunnerVariable = true
 		const sets =
 			own.length === 0
 				? command.words.slice(0, command.assignments)
@@ -1310,6 +1335,10 @@ function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineCo
 					? own.slice(1)
 					: []
 		for (const word of sets) {
+			// `export $v=./a`, `export "$name"`: the name itself is built, so it may be one git reads.
+			if (own.length > 0 && word.expands) setsRunnerVariable = true
+			if (own.length > 0 && RUNNER_VARIABLE.test(word.value.replace(/=.*$/s, '')))
+				setsRunnerVariable = true
 			const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(word.value)
 			if (match?.[1] && RUNNER_VARIABLE.test(match[1])) setsRunnerVariable = true
 			if (match?.[1] && LOADER_VARIABLE.test(match[1])) {
@@ -1375,10 +1404,12 @@ function runsUnreadText(
 			!context.setsRunnerVariable &&
 			recordsOnly(words)
 		) {
-			const hooks = [...written].some((entry) =>
-				/^path:.*(?:\.git\/|\.husky|\.gitconfig|\.gitattributes|\/hooks\/|\.config\/git)/.test(
-					entry,
-				),
+			const hooks = [...written].some(
+				(entry) =>
+					HOOK_FILE_NAME.test(entry) ||
+					/^path:.*(?:\.git\/|\.husky|\.githooks|\.gitconfig|\.gitattributes|(?:^path:|\/)hooks\/|\.config\/git)/.test(
+						entry,
+					),
 			)
 			if (!hooks && !context.hooksMoved) return finishUnreadText(command, dialect, words, written)
 		}
@@ -2520,6 +2551,21 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 			runsUnreadText(command, shell, written, context)
 		if (reading.commands.some(runner))
 			obscured ??= obscuredText(reading.commands, written, narrow && !piped)
+		// A command word that is itself a substitution, or a variable the line filled from one, runs text the line
+		// does not spell (`$(echo "$x")`, `c=$(echo "$x"); $c hi`).
+		const filled = new Set<string>()
+		for (const command of reading.commands)
+			for (const word of command.words.slice(0, command.assignments)) {
+				const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=.*(?:\$\(|`)/s.exec(word.value)
+				if (match?.[1]) filled.add(match[1])
+			}
+		const headBuilt = reading.commands.some((command) => {
+			const head = command.words[command.assignments]?.value ?? ''
+			if (/^(?:\$\(|`)/.test(head)) return true
+			const named = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(head)
+			return named?.[1] !== undefined && filled.has(named[1])
+		})
+		if (headBuilt) report('it runs text that a decoder, an editor, an escape or a variable builds')
 		const building = inlineCodeBuildsCommand(reading.commands)
 		if (building !== null) report(building)
 	}
