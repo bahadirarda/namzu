@@ -90,6 +90,7 @@ function noteFor(command: ShellCommand): string | undefined {
 	const sub = words[i]
 	if (sub === undefined) return undefined
 	const flags: string[] = []
+	const positionals: string[] = []
 	for (let j = i + 1; j < words.length; j++) {
 		const w = words[j] as string
 		if (w === '--') break
@@ -98,6 +99,7 @@ function noteFor(command: ShellCommand): string | undefined {
 			continue
 		}
 		if (w.startsWith('-')) flags.push(w)
+		else positionals.push(w)
 	}
 	const has = (...names: string[]): boolean => flags.some((f) => names.includes(f))
 	const cluster = (letter: string): boolean =>
@@ -111,6 +113,14 @@ function noteFor(command: ShellCommand): string | undefined {
 		return has('--patch', '--interactive') || cluster('p') || cluster('i')
 			? PROMPT_FORM_NOTE
 			: undefined
+	}
+	// `git stash show -p` and `git stash list -p` print a diff; only save/push (or bare) prompt.
+	if (
+		sub === 'stash' &&
+		positionals.length > 0 &&
+		!['push', 'save'].includes(positionals[0] as string)
+	) {
+		return undefined
 	}
 	if (PATCH_SUBCOMMANDS.has(sub)) {
 		return has('--patch') || (sub === 'commit' && has('--interactive')) || cluster('p')

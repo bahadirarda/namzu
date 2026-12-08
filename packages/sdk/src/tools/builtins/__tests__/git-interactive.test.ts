@@ -68,6 +68,8 @@ describe('interactiveGitNote', () => {
 		'git reset --hard HEAD',
 		'git log -p',
 		'git diff -p',
+		'git stash show -p',
+		'git stash list -p',
 		'echo "git rebase -i"',
 		'ls',
 	])('stays quiet for a plain command: %s', (line) => {
