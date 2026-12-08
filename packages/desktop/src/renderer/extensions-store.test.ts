@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { callExtensions, debounced, listPollInterval } from './extensions-store.js'
+import {
+	callExtensions,
+	debounced,
+	listPollInterval,
+	requestAddExtension,
+	takeAddExtension,
+} from './extensions-store.js'
 
 describe('callExtensions: the language of a call', () => {
 	afterEach(() => vi.unstubAllGlobals())
@@ -134,5 +140,26 @@ describe('debounced state-event refreshes', () => {
 		d.cancel()
 		vi.advanceTimersByTime(1000)
 		expect(fn).not.toHaveBeenCalled()
+	})
+})
+
+describe('a request to add an extension from outside the page', () => {
+	afterEach(() => vi.unstubAllGlobals())
+
+	it('waits for the page and is taken once', () => {
+		const dispatchEvent = vi.fn()
+		vi.stubGlobal('window', { dispatchEvent })
+		expect(takeAddExtension()).toBeUndefined()
+		requestAddExtension('opened')
+		expect(dispatchEvent).toHaveBeenCalledOnce()
+		expect(takeAddExtension()).toBe('opened')
+		expect(takeAddExtension()).toBeUndefined()
+	})
+
+	it('the latest request wins', () => {
+		vi.stubGlobal('window', { dispatchEvent: vi.fn() })
+		requestAddExtension('pick')
+		requestAddExtension('opened')
+		expect(takeAddExtension()).toBe('opened')
 	})
 })

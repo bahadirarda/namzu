@@ -226,6 +226,18 @@ it('uses the last focused window and skips a pending transfer destination', () =
 	expect(pending.show).not.toHaveBeenCalled()
 })
 
+it('tells the file handler the arguments of a second launch before it opens the window', () => {
+	const order: string[] = []
+	secondInstance(
+		['app', '/x/pack.nzx'],
+		'--setup',
+		vi.fn(),
+		() => order.push('open'),
+		(argv) => order.push(`opened:${argv[1]}`),
+	)
+	expect(order).toEqual(['opened:/x/pack.nzx', 'open'])
+})
+
 it('continues setup and opens the window for a setup relaunch', () => {
 	const continueSetup = vi.fn()
 	const open = vi.fn()

@@ -20,7 +20,7 @@ the name of the developer platform: you build an extension with a manifest, with
 changing Namzu.
 Namzu ships only the platform that adds, checks, runs and stops extensions. No
 extension is inside Namzu's packages or installer; a person adds one from a
-`.nzx` file with `namzu extension add <file>` or from Desktop (**Add from file**).
+`.nzx` file with `namzu extension add <file>` or from Desktop (**Add from file…**, or by opening the file with Namzu).
 
 This version only **collects**. There is no organisation management, no analysis and no
 model call; the only traffic an extension can have through Namzu is the licence check its

@@ -243,3 +243,33 @@
 .extension-admin-set {
 	margin-top: 12px;
 }
+.extension-install-facts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 10px;
+	margin: 4px 0 8px;
+	font-size: var(--text-small);
+}
+.extension-kind-tag {
+	padding: 1px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
+	color: var(--muted-foreground);
+}
+.extension-install-version {
+	color: var(--muted-foreground);
+}
+.extension-install-trust,
+.extension-install-dev {
+	flex-basis: 100%;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.extension-install-trust {
+	color: var(--muted-foreground);
+}
+.extension-install-dev {
+	color: var(--destructive, currentColor);
+	font-weight: 500;
+}

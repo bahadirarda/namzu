@@ -14,6 +14,7 @@ import {
 	auditWords,
 	failureWords,
 	formatWhen,
+	installFacts,
 	keptWords,
 	languageName,
 	licenceLines,
@@ -25,7 +26,10 @@ import { ask, refreshExtensions, useAudit } from './extensions-store.js'
 import { Button } from './ui/button.js'
 import './extension-dialogs.css'
 
-export type Api = Pick<DesktopApi, 'extensionsCall' | 'extensionsAddFromFile' | 'onEvent'>
+export type Api = Pick<
+	DesktopApi,
+	'extensionsCall' | 'extensionsAddFromFile' | 'extensionsHasOpenedFile' | 'restartApp' | 'onEvent'
+>
 
 /** The dialogs one extension's screen can open; one at a time. */
 export type Panel =
@@ -33,6 +37,8 @@ export type Panel =
 			kind: 'install'
 			id: string
 			disclosure: ExtensionDisclosure
+			/** The extension's row as the engine answered the add; says brand pack or extension and who signed it. */
+			row?: ExtensionRow
 			update?: { waiting: boolean; reasons: string[] }
 	  }
 	| { kind: 'notice'; id: string; staged: boolean }
@@ -273,6 +279,35 @@ function Disclosure({ d }: { d: ExtensionDisclosure }) {
 	)
 }
 
+/** A file that could not be added, said where the person is looking: the add button can be far from the page's own messages. */
+export function AddFailureDialog({
+	failure,
+	onClose,
+}: {
+	failure: ExtensionFailure | string | undefined
+	onClose: () => void
+}) {
+	if (!failure) return null
+	return (
+		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+			<Dialog.Portal>
+				<Dialog.Backdrop className="dialog-scrim" />
+				<Dialog.Viewport className="dialog-viewport">
+					<Dialog.Popup className="dialog-popup" data-dialog-size="confirm" role="alertdialog">
+						<Dialog.Title className="dialog-title">This file was not added</Dialog.Title>
+						<Dialog.Description className="dialog-body" role="alert">
+							{typeof failure === 'string' ? failure : failureWords(failure)}
+						</Dialog.Description>
+						<div className="dialog-actions">
+							<Button onClick={onClose}>OK</Button>
+						</div>
+					</Dialog.Popup>
+				</Dialog.Viewport>
+			</Dialog.Portal>
+		</Dialog.Root>
+	)
+}
+
 export function InstallDialog({
 	api,
 	panel,
@@ -285,6 +320,9 @@ export function InstallDialog({
 	onNext: (p: Panel) => void
 }) {
 	const [busy, setBusy] = useState(false)
+	// A brand pack is in force at the next start: once kept, the dialog offers the restart.
+	const [kept, setKept] = useState(false)
+	const facts = installFacts(panel.row, panel.disclosure)
 	const cancel = async () => {
 		setBusy(true)
 		// Cancel removes what was just added; an update that was staged stays staged only if it was an update.
@@ -293,17 +331,40 @@ export function InstallDialog({
 		onClose()
 	}
 	return (
-		<Dialog.Root open onOpenChange={(open) => !open && !busy && void cancel()}>
+		<Dialog.Root open onOpenChange={(open) => !open && !busy && void (kept ? onClose() : cancel())}>
 			<Dialog.Portal>
 				<Dialog.Backdrop className="dialog-scrim" />
 				<Dialog.Viewport className="dialog-viewport">
 					<Dialog.Popup className="dialog-popup extension-dialog" data-extension-dialog="install">
 						<Dialog.Title className="dialog-title">{panel.disclosure.name}</Dialog.Title>
 						<Dialog.Description className="dialog-body">
-							This is everything it asks for, taken from the file itself. Nothing is running yet.
+							{kept
+								? `${panel.disclosure.name} is added. It takes effect the next time Namzu starts.`
+								: facts.lead}
 						</Dialog.Description>
+						<div className="extension-install-facts" data-install-kind={facts.kindLabel}>
+							<span className="extension-kind-tag">{facts.kindLabel}</span>
+							<span className="extension-install-version">Version {panel.disclosure.version}</span>
+							<p className="extension-install-trust">{facts.trustLine}</p>
+							{facts.devWarning && <p className="extension-install-dev">{facts.devWarning}</p>}
+						</div>
 						<div className="extension-dialog-scroll">
-							<Disclosure d={panel.disclosure} />
+							{facts.needsRestart ? (
+								<>
+									{panel.disclosure.doesNotDo.length > 0 && (
+										<>
+											<h3>It does not</h3>
+											<ul>
+												{panel.disclosure.doesNotDo.map((t) => (
+													<li key={t}>{t}</li>
+												))}
+											</ul>
+										</>
+									)}
+								</>
+							) : (
+								<Disclosure d={panel.disclosure} />
+							)}
 							{panel.update?.waiting && (
 								<>
 									<h3>This update asks for more</h3>
@@ -316,18 +377,34 @@ export function InstallDialog({
 							)}
 						</div>
 						<div className="dialog-actions">
-							<Button variant="outline" disabled={busy} onClick={() => void cancel()}>
-								Cancel
-							</Button>
-							<Button
-								disabled={busy}
-								onClick={() => {
-									onClose()
-									if (panel.update?.waiting) onNext({ kind: 'notice', id: panel.id, staged: true })
-								}}
-							>
-								Continue
-							</Button>
+							{kept ? (
+								<>
+									<Button variant="outline" onClick={onClose}>
+										Later
+									</Button>
+									<Button onClick={() => void api.restartApp?.()}>Restart now</Button>
+								</>
+							) : (
+								<>
+									<Button variant="outline" disabled={busy} onClick={() => void cancel()}>
+										Cancel
+									</Button>
+									<Button
+										disabled={busy}
+										onClick={() => {
+											if (facts.needsRestart && api.restartApp) {
+												setKept(true)
+												return
+											}
+											onClose()
+											if (panel.update?.waiting)
+												onNext({ kind: 'notice', id: panel.id, staged: true })
+										}}
+									>
+										{facts.needsRestart ? 'Keep it' : 'Continue'}
+									</Button>
+								</>
+							)}
 						</div>
 					</Dialog.Popup>
 				</Dialog.Viewport>

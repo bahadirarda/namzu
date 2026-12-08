@@ -1,7 +1,11 @@
 import { type RefObject, useEffect, useRef } from 'react'
 import type { DesktopApi } from '../shared/protocol.js'
 import { ExtensionPagePane } from './extension-page-pane.js'
-import { useExtensionsSnapshot, useExtensionsSync } from './extensions-store.js'
+import {
+	requestAddExtension,
+	useExtensionsSnapshot,
+	useExtensionsSync,
+} from './extensions-store.js'
 
 /** What the layer needs of the window: Settings opening and closing, and where a page is drawn. */
 export interface ExtensionsLayerProps {
@@ -9,6 +13,7 @@ export interface ExtensionsLayerProps {
 		DesktopApi,
 		| 'extensionsCall'
 		| 'extensionsAddFromFile'
+		| 'extensionsHasOpenedFile'
 		| 'onEvent'
 		| 'extensionPageShow'
 		| 'extensionPageBounds'
@@ -40,6 +45,26 @@ export function ExtensionsLayer({ api, pane, openSettings, closeSettings }: Exte
 		if (settingsRequest !== was.settingsRequest || settingsReturn !== was.settingsReturn)
 			open.current()
 	}, [settingsRequest, settingsReturn])
+	// A `.nzx` the system opened with the app (a double-click): Plugins opens with the add dialog for it.
+	// A file that arrived before this window was up is asked for once.
+	const { extensionsHasOpenedFile, onEvent } = api
+	useEffect(() => {
+		const show = () => {
+			requestAddExtension('opened')
+			open.current()
+		}
+		let live = true
+		void extensionsHasOpenedFile?.().then((has) => {
+			if (live && has) show()
+		})
+		const stop = onEvent?.((event) => {
+			if (event.kind === 'extension-file-opened') show()
+		})
+		return () => {
+			live = false
+			stop?.()
+		}
+	}, [extensionsHasOpenedFile, onEvent])
 	// A page opened from Settings takes the window: Settings steps aside until it is left.
 	const close = useRef(closeSettings)
 	close.current = closeSettings
