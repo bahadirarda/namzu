@@ -1,5 +1,14 @@
 # @namzu/cli
 
+## 68.7.1
+
+### Patch Changes
+
+- dbb18fc: A command that copies, links, installs or hashes a file next to a second command is no longer refused by the send floor only because a word holds `$NAMZU_SCRATCH/...` or a path into another `@namzu/<package>` such as `node_modules/@namzu/files`. Copies and links of the CLI itself, then run, are still refused. Nothing to change on your side.
+- cfb8ab0: A command that writes a file and then type-checks it with `tsc` (bare, through `npx` or `pnpm exec`), or that unpacks a package, copies it under `node_modules/@scope/name` and imports it by that scoped name, is no longer asked about by the send floor's unread-text rule. A written file that is run, a written script given to an interpreter, and code built from a variable, a decoder or an escape are still refused. Nothing to change on your side.
+- Updated dependencies [1360730]
+  - @namzu/sdk@84.0.1
+
 ## 68.7.0
 
 ### Minor Changes

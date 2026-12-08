@@ -158,7 +158,7 @@ describe('the spawn', () => {
 		)
 		expect(spawned.file).toBe('/usr/bin/bash')
 		expect(spawned.args).toEqual(['-c', 'git status'])
-		expect(spawned.env).toEqual({ PATH: '/usr/bin', KEEP: '1' })
+		expect(spawned.env).toEqual({ PATH: '/usr/bin', KEEP: '1', GIT_EDITOR: 'true' })
 	})
 
 	it('runs /bin/sh -c with the environment untouched where there is no bash', () => {

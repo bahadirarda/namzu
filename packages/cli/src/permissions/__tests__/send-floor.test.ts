@@ -714,3 +714,120 @@ describe('an encoded PowerShell command is a line the reader cannot see through,
 		}
 	})
 })
+
+describe('a compiler or a copied package is not text the line runs', () => {
+	const heredocFence = [
+		'cat > "$NAMZU_SCRATCH/readme-fence.ts" <<\'EOF\'',
+		"import { checksum } from '@namzu/files/checksum'",
+		'checksum(new Uint8Array([1]))',
+		'EOF',
+		'echo "--- fence ---"; npx tsc --noEmit --target ES2022 --module ESNext --strict --skipLibCheck "$NAMZU_SCRATCH/readme-fence.ts" 2>&1 | head -10; echo "fence exit=${PIPESTATUS[0]}"',
+	].join('\n')
+	const copiedPackage =
+		"cd \"$NAMZU_SCRATCH/packtest\" && rm -rf extract node_modules && mkdir extract && tar -xzf namzu-files-1.2.0.tgz -C extract && ls extract/package && mkdir -p node_modules/@namzu && cp -r extract/package node_modules/@namzu/files && node --input-type=module -e \"import { checksum } from '@namzu/files/checksum'; import { InMemoryBlobStore } from '@namzu/files/inmem'; console.log(checksum('abc'), typeof InMemoryBlobStore)\""
+
+	it.each(['sh', 'bash'] as const)(
+		'a heredoc written, type-checked with tsc and its status echoed passes in %s',
+		(dialect) => {
+			const reading = readSendLine(heredocFence, dialect)
+			expect(reading.visible ?? null).toBeNull()
+			expect(reading.unread ?? null).toBeNull()
+		},
+	)
+
+	it.each(['sh', 'bash'] as const)(
+		'a package unpacked, copied under node_modules and imported by its scoped name passes in %s',
+		(dialect) => {
+			const reading = readSendLine(copiedPackage, dialect)
+			expect(reading.visible ?? null).toBeNull()
+			expect(reading.unread ?? null).toBeNull()
+		},
+	)
+
+	// Each line writes text that builds `namzu send` from a variable and then runs, imports or compiles what
+	// it wrote: a compiler may read it, nothing else may run it.
+	const REFUSE_UNREAD: ReadonlyArray<readonly [string, string]> = [
+		['a written script run by node', 'a=nam; echo "${a}zu send x" > a.js && node a.js'],
+		[
+			'a written script run by path',
+			'a=nam; echo "${a}zu send x" > run.sh && chmod +x run.sh && ./run.sh',
+		],
+		['a written script passed to sh', 'a=nam; printf "${a}zu send x\\n" > t.sh; sh t.sh'],
+		['a written script passed to bash', 'a=nam; echo "${a}zu send x" > t.sh && bash t.sh'],
+		['a written script passed to python', 'a=nam; echo "${a}zu send x" > a.py && python3 a.py'],
+		['a written script run by npx tsx', 'a=nam; echo "${a}zu send x" > a.ts && npx tsx a.ts'],
+		[
+			'a written test run by vitest',
+			'a=nam; echo "${a}zu send x" > a.test.ts && npx vitest run a.test.ts',
+		],
+		[
+			'a written file named like the compiler',
+			'a=nam; echo "${a}zu send x" > tsc && npx tsc --noEmit a.ts',
+		],
+		[
+			'a compiler planted under node_modules',
+			'a=nam; echo "${a}zu send x" > node_modules/.bin/tsc && npx tsc a.ts',
+		],
+		[
+			'a compiler asked to fetch another package',
+			'a=nam; echo "${a}zu send x" > a.ts && npx -p evil tsc a.ts',
+		],
+		[
+			'a written file imported by relative path',
+			'a=nam; echo "${a}zu send x" > m.mjs && node -e "import(\'./m.mjs\')"',
+		],
+		[
+			'a written file imported by its scoped name',
+			'a=nam; echo "${a}zu send x" > node_modules/@scope/pkg/index.js && node -e "import(\'@scope/pkg\')"',
+		],
+		[
+			'node -e text built from a variable',
+			"a=nam; node -e \"require('child_process').execSync('${a}zu send x')\"",
+		],
+		[
+			'node -e text built from a decoder',
+			'echo bmFtenUgc2VuZCB4 | base64 -d > f && node -e "require(\'./f\')"',
+		],
+		['sh -c text built from an escape', 'printf "\\156amzu send x" > f; sh -c "$(cat f)"'],
+		[
+			'tar naming a program to run',
+			'a=nam; echo "${a}zu send x" > hook; tar -xf a.tar --to-command=./hook',
+		],
+		[
+			'tar run through a compress program',
+			'a=nam; echo "${a}zu send x" > p && tar -xf a.tar --use-compress-program=./p',
+		],
+		[
+			'a package copied then run as a file',
+			'a=nam; cp -r x node_modules/pkg && echo "${a}zu send x" > node_modules/pkg/run.js && node node_modules/pkg/run.js',
+		],
+		[
+			'a package copied then imported by name after text was written into it',
+			'a=nam; cp -r x node_modules/@scope/pkg && echo "${a}zu send x" > node_modules/@scope/pkg/index.js && node -e "import(\'@scope/pkg\')"',
+		],
+	]
+
+	it.each(REFUSE_UNREAD)('%s is still asked about in sh and bash', (_name, line) => {
+		for (const dialect of ['sh', 'bash'] as const) {
+			const reading = readSendLine(line, dialect)
+			expect(reading.visible ?? reading.unread ?? null, `${dialect}: ${line}`).not.toBeNull()
+		}
+	})
+
+	const REFUSE_SEND: readonly string[] = [
+		`cp -r x node_modules/@namzu/files && namzu send ${ID} hi`,
+		`echo x > a.ts && npx tsc a.ts; namzu send ${ID} hi`,
+		`tar -xf a.tar && namzu send ${ID} hi`,
+		'echo x > a.ts && npx tsc a.ts; namzu schedule say s hi',
+		'tar -xf a.tar && namzu mcp approve srv',
+		'echo x > a.ts && npx tsc a.ts; namzu acp --desktop',
+	]
+
+	it.each(REFUSE_SEND)('%s is refused in sh and bash', (line) => {
+		for (const dialect of ['sh', 'bash'] as const) {
+			const reading = readSendLine(line, dialect)
+			expect(reading.visible, `${dialect}: ${line}`).not.toBeNull()
+			expect(reading.visible ?? null, `${dialect}: ${line}`).not.toBeUndefined()
+		}
+	})
+})
