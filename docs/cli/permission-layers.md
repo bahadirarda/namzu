@@ -36,6 +36,7 @@ Before this, a layer that wrote a `permissions` table replaced the whole table o
 | `enabled` | turn it on | turn it off |
 | `allowEscape` | set `false` | set `true` over a user `false` |
 | `allowUnattendedEscape` | set `false` | set `true` |
+| `excludedCommands` | nothing | set it: which commands run outside the sandbox is the operator's choice |
 | `requireIsolation` | add controls | remove one a lower layer required |
 | `workspace` | ask for `ephemeral` (it confines more) | set `working-directory` over a user `ephemeral` |
 | `teardownTimeoutMs` | nothing | set it: a short wait can abandon a sandbox still running, and `0` waits forever |

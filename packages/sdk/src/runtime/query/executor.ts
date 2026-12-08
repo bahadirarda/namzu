@@ -15,6 +15,7 @@ import { ProbeVetoError } from '../../probe/errors.js'
 import { probe as defaultProbeRegistry } from '../../probe/registry.js'
 import type { ProbeEnforcement } from '../../probe/registry.js'
 import { ToolResultHalted } from '../../registry/tool/screen.js'
+import { isExcludedCommandLine } from '../../sandbox/excluded-commands.js'
 import type { ActivityStore } from '../../store/activity/memory.js'
 import {
 	effectiveBashWorkingDirectory,
@@ -449,6 +450,8 @@ export interface ToolExecutorConfig {
 	outsideRootAccess?: 'refuse' | 'review'
 	/** See `QueryParams.sandboxEscape`. Default `'refuse'`. */
 	sandboxEscape?: 'refuse' | 'review'
+	/** See `QueryParams.sandboxExcludedCommands`. */
+	sandboxExcludedCommands?: readonly string[]
 	/** See `QueryParams.outsideRootRefusal`. */
 	outsideRootRefusal?: string
 	/**
@@ -1878,13 +1881,13 @@ export class ToolExecutor {
 		earlierPaths: string[],
 		repair: boolean,
 	): Promise<EarlyPrepared> {
-		const prepared = await this.prepareCall(toolCall, repair)
+		const prepared = await this.prepareCall(this.withExcludedEscape(toolCall), repair)
 		const beforeReview = await this.refusedBeforeReview(prepared, earlierPaths)
 		const path = inputPathOf(prepared)
 		if (path !== undefined) earlierPaths.push(path)
 		this.admitScratchpad(beforeReview)
 		const call = await this.refusedOutsideRoot(beforeReview)
-		const escalation = await this.escalationOrUnfinished(call)
+		const escalation = this.withRetryOffer(toolCall, await this.escalationOrUnfinished(call))
 		const scratchpadWrite = await this.writesScratchpad(call, escalation)
 		return { toolCall, call, ...(escalation ? { escalation } : {}), scratchpadWrite }
 	}
@@ -1948,6 +1951,128 @@ export class ToolExecutor {
 			}
 		}
 		return prepared
+	}
+
+	/**
+	 * The offer's wording belongs to the one call it was made for: the same id
+	 * AND the same arguments. A later call that borrows the id (the model picks
+	 * ids) is an ordinary request and is worded as one.
+	 */
+	private withRetryOffer(
+		toolCall: ToolCall,
+		escalation: ToolCallEscalation | undefined,
+	): ToolCallEscalation | undefined {
+		const offer = this.retryOffers.get(toolCall.id)
+		if (
+			offer === undefined ||
+			offer.arguments !== toolCall.function.arguments ||
+			escalation?.sandboxEscape !== true
+		) {
+			return escalation
+		}
+		return { ...escalation, afterSandboxFailure: offer.kind }
+	}
+
+	/** Calls that failed inside the sandbox for a sandbox reason, by call id, with the arguments that failed. */
+	private readonly sandboxViolations = new Map<
+		string,
+		{ kind: 'network-cut' | 'denial'; arguments: string }
+	>()
+	/** Calls being re-offered outside the sandbox after such a failure, by the new call id. */
+	private readonly retryOffers = new Map<
+		string,
+		{ kind: 'network-cut' | 'denial'; arguments: string }
+	>()
+
+	private noteSandboxViolation(
+		id: string,
+		toolName: string,
+		input: unknown,
+		data: unknown,
+		sent: string,
+	): void {
+		if (this.config.sandboxEscape !== 'review' || !this.sandboxed) return
+		const argument = this.config.tools.get(toolName)?.sandboxEscapeArgument
+		if (argument === undefined || input === null || typeof input !== 'object') return
+		const given = input as Record<string, unknown>
+		if (given[argument] === true || given.run_in_background === true) return
+		const kind = (data as { sandboxAttribution?: unknown } | null | undefined)?.sandboxAttribution
+		if (kind === 'network-cut' || kind === 'denial') {
+			this.sandboxViolations.set(id, { kind, arguments: sent })
+		}
+	}
+
+	/**
+	 * The call that failed on a sandbox boundary, as the same call asking to run
+	 * outside it. `undefined` when the failure was not the sandbox's, or the call
+	 * already asked. Reading it forgets it: one offer per failed call.
+	 */
+	takeSandboxRetry(
+		toolCall: ToolCall,
+	): { toolCall: ToolCall; kind: 'network-cut' | 'denial' } | undefined {
+		const failed = this.sandboxViolations.get(toolCall.id)
+		if (failed === undefined) return undefined
+		this.sandboxViolations.delete(toolCall.id)
+		// Only the call that failed is offered: a different call under the same
+		// id is not what the failure was about.
+		if (failed.arguments !== toolCall.function.arguments) return undefined
+		const kind = failed.kind
+		const argument = this.config.tools.get(toolCall.function.name)?.sandboxEscapeArgument
+		if (argument === undefined) return undefined
+		let input: unknown
+		try {
+			input = JSON.parse(toolCall.function.arguments || '{}')
+		} catch {
+			return undefined
+		}
+		if (input === null || typeof input !== 'object' || Array.isArray(input)) return undefined
+		const id = `${toolCall.id}-outside`
+		const asked = JSON.stringify({ ...(input as Record<string, unknown>), [argument]: true })
+		this.retryOffers.set(id, { kind, arguments: asked })
+		return {
+			kind,
+			toolCall: {
+				...toolCall,
+				id,
+				function: { ...toolCall.function, arguments: asked },
+			},
+		}
+	}
+
+	/**
+	 * A sandboxed shell call whose whole line is named in
+	 * `sandbox.excludedCommands`, as the same call asking to leave the sandbox:
+	 * its arguments carry the tool's escape argument before the call is
+	 * prepared, so the preparation, the review, the confirmation by id and the
+	 * audit record are the ones an explicit request gets. The setting only
+	 * chooses where an approved call runs; it approves nothing.
+	 */
+	private withExcludedEscape(toolCall: ToolCall): ToolCall {
+		const entries = this.config.sandboxExcludedCommands
+		if (!entries?.length) return toolCall
+		if (this.config.sandboxEscape !== 'review' || !this.sandboxed) return toolCall
+		const tool = this.config.tools.get(toolCall.function.name)
+		const argument = tool?.sandboxEscapeArgument
+		if (tool === undefined || argument === undefined || tool.name !== 'bash') return toolCall
+		let input: unknown
+		try {
+			input = JSON.parse(toolCall.function.arguments || '{}')
+		} catch {
+			return toolCall
+		}
+		if (input === null || typeof input !== 'object' || Array.isArray(input)) return toolCall
+		const given = input as Record<string, unknown>
+		if (given[argument] === true || given.run_in_background === true) return toolCall
+		if (typeof given.command !== 'string' || !isExcludedCommandLine(given.command, entries)) {
+			return toolCall
+		}
+		return {
+			...toolCall,
+			function: {
+				...toolCall.function,
+				arguments: JSON.stringify({ ...given, [argument]: true }),
+			},
+		}
 	}
 
 	private async refusedOutsideRoot(call: PreparedDirectCall): Promise<PreparedDirectCall> {
@@ -2263,7 +2388,7 @@ export class ToolExecutor {
 		for (const toolCall of response.message.toolCalls ?? []) {
 			if (changedCallIds.has(toolCall.id)) {
 				const beforeReview = await this.refusedBeforeReview(
-					await this.prepareCall(toolCall, false),
+					await this.prepareCall(this.withExcludedEscape(toolCall), false),
 					earlierPaths,
 				)
 				this.admitScratchpad(beforeReview)
@@ -3901,6 +4026,14 @@ export class ToolExecutor {
 				'exception.message': postOverride ? output : (result.error ?? 'unknown'),
 			})
 		}
+
+		this.noteSandboxViolation(
+			toolCall.id,
+			toolName,
+			input,
+			result.data,
+			toolCall.function.arguments,
+		)
 
 		if (activity) {
 			if (effectiveIsError) {

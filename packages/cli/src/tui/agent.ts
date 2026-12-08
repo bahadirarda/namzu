@@ -4331,17 +4331,25 @@ export async function createAgentSession(
 	// `permissions.outsideRoot: refuse` turns the first question into a refusal
 	// that names the setting; no permission mode lifts it.
 	const outsideRootRefused = options.permissionSettings?.outsideRoot === 'refuse'
+	// Command starts the operator named as always running on the host. They
+	// only choose where an approved call runs; each is still asked about.
+	const excludedCommands =
+		sandboxEscape === 'review' && (options.sandbox?.excludedCommands?.length ?? 0) > 0
+			? { sandboxExcludedCommands: options.sandbox?.excludedCommands }
+			: {}
 	const escalation: {
 		readonly outsideRootAccess: 'refuse' | 'review'
 		readonly outsideRootRefusal?: string
 		readonly sandboxEscape: 'refuse' | 'review'
+		readonly sandboxExcludedCommands?: readonly string[]
 	} = outsideRootRefused
 		? {
 				outsideRootAccess: 'refuse',
 				outsideRootRefusal: OUTSIDE_ROOT_REFUSAL,
 				sandboxEscape,
+				...excludedCommands,
 			}
-		: { outsideRootAccess: 'review', sandboxEscape }
+		: { outsideRootAccess: 'review', sandboxEscape, ...excludedCommands }
 	const unattendedSandboxEscape: 'refuse' | 'allow' =
 		options.sandbox?.allowUnattendedEscape === true ? 'allow' : 'refuse'
 	// Read once: whether this is WSL does not change inside a session.
@@ -10436,6 +10444,8 @@ interface TurnParams {
 		/** See `QueryParams.outsideRootRefusal`. */
 		readonly outsideRootRefusal?: string
 		readonly sandboxEscape: 'refuse' | 'review'
+		/** See `QueryParams.sandboxExcludedCommands`. */
+		readonly sandboxExcludedCommands?: readonly string[]
 	}
 	/** See `NamzuCliConfig.limits`. */
 	readonly limits?: TurnLimitsConfig

@@ -73,6 +73,30 @@ A sandboxed `bash` call can set `dangerously_disable_sandbox: true` to run that 
 | `sandbox.enabled` | `false` (see above) | Confine commands in the OS sandbox. |
 | `sandbox.allowEscape` | `true` | Allow a sandboxed `bash` call to ask to leave the sandbox. `false` refuses every such request. |
 | `sandbox.allowUnattendedEscape` | `false` | Grant that request without a prompt when nobody can be asked. |
+| `sandbox.excludedCommands` | `[]` | Command starts that always run on the host (below). |
+
+### Commands that always run outside the sandbox
+
+Some programs cannot work inside the sandbox: `git fetch`, `npm install` and `pip install` need a network the sandbox cuts. List their starts and every call of them runs on the host, with no `dangerously_disable_sandbox` from the model:
+
+```yaml
+sandbox:
+  excludedCommands:
+    - git fetch
+    - npm install
+```
+
+The entries are command starts, read word by word. `git fetch`, `git fetch *` and `git fetch:*` mean the same; `git fetch origin main` is covered and `git fetcher` is not. The shell lexer reads the whole line and covers it only when **every** command in it begins with a listed start:
+
+- `git fetch && npm install` is covered; `git fetch; rm -rf x` and `git fetch | tee out` are not, and run in the sandbox.
+- A line with a substitution (`$(...)`, backticks, `<(...)`), a line that does not parse, `eval`, a leading assignment (`FOO=1 git fetch`), a nested `sh -c` / `bash -c` payload, and a wrapper in front of the program (`env`, `xargs`, `sudo`, `command`, `time`) are never covered. A program path (`/usr/bin/git fetch`) is not `git fetch`.
+- A call that asks for a background job is never covered.
+
+The setting chooses where an approved call runs. It approves nothing: a covered call is asked about exactly as a call that set `dangerously_disable_sandbox` is (above): a person's yes in the default mode, the reviewer in `auto` mode, refused in `plan` and `strict`, refused with nobody to ask, and recorded as a `sandbox_escape`. On a turn that refuses escapes (`sandbox.allowEscape: false`) the setting does nothing and the command runs in the sandbox. Only your own config file (or the managed file) sets it; a project file's list is ignored with a notice.
+
+### Run it outside the sandbox after a failure
+
+When a sandboxed command fails for a sandbox reason (the sandbox has no network, or it refused a path or action), the same call is offered again outside the sandbox. The question says `Run outside the sandbox` and what the error text looks like; that text is the command's own output, so the question says so and does not state the cause as a fact. A yes runs that one command once on the host and its result replaces the failed one; a no keeps the failed result. It goes through the same review as any escape: asked every time, the reviewer in `auto` mode, never run unasked, refused where escapes are refused (`sandbox.allowEscape: false`, `plan`, `strict`, nobody to ask). A call that already left the sandbox, or runs in the background, is not offered again.
 
 ## The browser
 

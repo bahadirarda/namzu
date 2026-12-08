@@ -2840,6 +2840,7 @@ const CONFIG_READERS: ConfigReaders = {
 			'enabled',
 			'allowEscape',
 			'allowUnattendedEscape',
+			'excludedCommands',
 			'requireIsolation',
 			'workspace',
 			'teardownTimeoutMs',
@@ -2848,6 +2849,7 @@ const CONFIG_READERS: ConfigReaders = {
 			enabled?: unknown
 			allowEscape?: unknown
 			allowUnattendedEscape?: unknown
+			excludedCommands?: unknown
 			requireIsolation?: unknown
 			workspace?: unknown
 			teardownTimeoutMs?: unknown
@@ -2855,6 +2857,21 @@ const CONFIG_READERS: ConfigReaders = {
 		for (const key of ['enabled', 'allowEscape', 'allowUnattendedEscape'] as const) {
 			if (raw[key] !== undefined && typeof raw[key] !== 'boolean') {
 				return invalidConfigValue(context, [key], 'must be a boolean')
+			}
+		}
+		if (raw.excludedCommands !== undefined) {
+			if (!Array.isArray(raw.excludedCommands)) {
+				return invalidConfigValue(context, ['excludedCommands'], 'must be a list')
+			}
+			const badEntry = raw.excludedCommands.findIndex(
+				(value) => typeof value !== 'string' || value.trim().length === 0,
+			)
+			if (badEntry >= 0) {
+				return invalidConfigValue(
+					context,
+					['excludedCommands', badEntry],
+					'must be a non-empty command start such as "git fetch"',
+				)
 			}
 		}
 		if (raw.requireIsolation !== undefined && !Array.isArray(raw.requireIsolation)) {
@@ -2899,6 +2916,9 @@ const CONFIG_READERS: ConfigReaders = {
 			...(raw.allowEscape !== undefined ? { allowEscape: raw.allowEscape as boolean } : {}),
 			...(raw.allowUnattendedEscape !== undefined
 				? { allowUnattendedEscape: raw.allowUnattendedEscape as boolean }
+				: {}),
+			...(raw.excludedCommands !== undefined
+				? { excludedCommands: raw.excludedCommands as readonly string[] }
 				: {}),
 			...(requireIsolation !== undefined
 				? {
@@ -4933,6 +4953,8 @@ export function projectLayerHolds(path: string, value: unknown): boolean {
 				case 'allowEscape':
 				case 'allowUnattendedEscape':
 					return value === false
+				case 'excludedCommands':
+					return false
 				case 'requireIsolation':
 					return Array.isArray(value) && value.length > 0
 				case 'workspace':
@@ -5010,6 +5032,8 @@ export function mergeSandboxConfig(
 	if (layer.allowUnattendedEscape === false) out.allowUnattendedEscape = false
 	else if (layer.allowUnattendedEscape === true && below?.allowUnattendedEscape !== true)
 		note('allowUnattendedEscape', 'true', 'leaving the sandbox without asking')
+	if (layer.excludedCommands !== undefined && layer.excludedCommands.length > 0)
+		note('excludedCommands', 'a list', 'which commands run outside the sandbox')
 	if (layer.requireIsolation !== undefined) {
 		out.requireIsolation = [
 			...new Set([...(below?.requireIsolation ?? []), ...layer.requireIsolation]),

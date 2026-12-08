@@ -1659,6 +1659,18 @@ export interface SandboxConfig {
 	 */
 	readonly allowUnattendedEscape?: boolean
 	/**
+	 * Command prefixes that always run on this computer instead of in the
+	 * sandbox (`git fetch`, `npm install`). A line is covered only when every
+	 * command in it starts with one of them, read by the shell lexer: no
+	 * substitutions, no leading assignments, and no wrapper (`env`, `xargs`,
+	 * `sudo`, `sh -c`) in front. A covered call is never run unasked: it goes
+	 * through the same approval as a call that asks to leave the sandbox (a
+	 * person's yes in the default mode, the reviewer in auto mode, a refusal
+	 * where escapes are refused or nobody can be asked). Only your own config
+	 * file sets it; a project's file is ignored.
+	 */
+	readonly excludedCommands?: readonly string[]
+	/**
 	 * Controls this machine must actually enforce, or the CLI refuses to
 	 * start.
 	 *
