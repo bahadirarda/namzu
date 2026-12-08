@@ -752,6 +752,8 @@ export interface MustAskCall {
 		readonly defaultAsk?: boolean
 		readonly installs?: boolean
 		readonly personOnly?: string
+		/** Why the call is asked about, in one sentence; see `ToolCallSummary.authorization.askReason`. */
+		readonly askReason?: string
 	}
 	readonly hookPermission?: { readonly decision?: string }
 }

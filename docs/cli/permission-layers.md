@@ -187,6 +187,10 @@ An answer never covers a call that is asked every time: a sandbox escape, a path
 
 A command whose first word runs what follows it (an interpreter such as `python`, `node`, `perl`, a launcher such as `npx`, `uvx`, `start`, `msiexec`) and a program named by a path other than a project wrapper in the folder (`./gradlew`) is remembered as the exact command, never as a prefix, so `python build` cannot become a rule for `python <anything>`.
 
+## The cause on the prompt
+
+When the agent knows why it asks about a command (a command built from another command's output, a program it cannot read, `sudo`, a download piped into a shell, a hook that asked, a `cd` joined to a `git` command, a pipe whose parts cannot be checked one by one), the prompt says so in one quiet sentence: in Desktop under the command on the approval card, in the terminal as a muted line in the box. When no cause is known the prompt shows nothing new. Every earlier note (outside the working folder, outside the sandbox, a protected path, a removal) stays and is shown as before. See [The review policy](../sdk/review-policy.md#why-a-call-is-asked-about).
+
 ## Software that installs and downloads that run
 
 In `prompt` and `accept-edits`, a command that brings software onto the machine and runs it is asked about every time, and the card shows the whole command. No answer covers it: not "Allow for this conversation", not a remembered rule (`pip install *`, `npm install *`, `powershell ...`), not a whole-shell allow such as the sandbox's, not a skill's `allowed-tools`. The question belongs to the dangerous-command floor, which is read before every rule, so a rule cannot allow it. It is asked about as:
