@@ -130,6 +130,39 @@ export interface AcpFileChangePreview {
 	readonly truncated?: boolean
 }
 
+/** One changed line of a `sed -i` preview: the line as it is now (`remove`) and as it would be (`add`). */
+export interface AcpSedEditRow {
+	readonly kind: 'remove' | 'add'
+	/** The line number in the file, counted from 1. */
+	readonly line: number
+	/** The line's text, cut at a bounded length. */
+	readonly text: string
+}
+
+/**
+ * What a `bash` call that is exactly one `sed -i` of plain substitutions would
+ * change, worked out from the files as they are now without running `sed`.
+ *
+ * Preview only: the command runs as written and is asked as before. Absent for
+ * every other call and whenever the command or a file is not fully understood
+ * (a glob, a pipe, an address, a pattern the translation cannot make exact, a
+ * binary or oversized file).
+ */
+export interface AcpSedEditPreview {
+	readonly files: readonly {
+		/** The file as the command names it. */
+		readonly path: string
+		/** How many lines differ. */
+		readonly changedLines: number
+		/** The first changed lines, a remove row then an add row each. */
+		readonly rows: readonly AcpSedEditRow[]
+		/** Changed lines beyond those in `rows`. */
+		readonly moreLines?: number
+	}[]
+	/** The suffix of the copy the command keeps (`-i.bak`), when it keeps one. */
+	readonly backupSuffix?: string
+}
+
 /** What the agent asks the client before running a tool batch. */
 export interface AcpRequestPermissionParams {
 	readonly sessionId: string
@@ -145,6 +178,8 @@ export interface AcpRequestPermissionParams {
 		readonly isDestructive: boolean
 		/** For `edit` and `write` calls, when the agent could compute it. */
 		readonly preview?: AcpFileChangePreview
+		/** For a `bash` call that is one `sed -i` of plain substitutions, when the agent could compute it. */
+		readonly sedEdit?: AcpSedEditPreview
 		/**
 		 * True on a call the agent asks about every time, whatever the person
 		 * said before. An `approve_all` given to a request holding one approves
