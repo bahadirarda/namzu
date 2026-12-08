@@ -109,21 +109,28 @@ describe('a claim that never becomes Ready', () => {
 	})
 
 	it('polls the claim rather than watching it', async () => {
+		// The claim is "not yet" for its first two reads and then names no
+		// sandbox, which ends the acquire at once. The number of GETs is therefore
+		// decided by the server, not by how many polls a short budget happened to
+		// fit on a slow machine.
+		let polls = 0
 		server = await startFakeApiServer((req) => {
 			if (req.method === 'POST') return { status: 201, body: {} }
 			if (req.method === 'GET' && req.path.includes('/sandboxclaims/')) {
-				return { status: 200, body: { status: { conditions: [readyCondition('Unknown')] } } }
+				polls += 1
+				const condition = polls < 3 ? readyCondition('Unknown') : readyCondition()
+				return { status: 200, body: { status: { conditions: [condition] } } }
 			}
 			if (req.method === 'DELETE') return { status: 200, body: {} }
 			return { status: 404, body: {} }
 		})
 
-		await expect(backend(60).create({ workingDirectory: '/workspace' })).rejects.toThrow(
-			/never became Ready/,
+		await expect(backend(30_000).create({ workingDirectory: '/workspace' })).rejects.toThrow(
+			/named no sandbox in status\.sandbox\.name/,
 		)
 		// More than one GET, and no `?watch=` anywhere: v1 deliberately has no
 		// resourceVersion tracking, bookmarks or relist to get wrong.
-		expect(server.matching('GET', '/sandboxclaims/').length).toBeGreaterThan(1)
+		expect(server.matching('GET', '/sandboxclaims/')).toHaveLength(3)
 		expect(server.requests.some((r) => r.path.includes('watch'))).toBe(false)
 	})
 

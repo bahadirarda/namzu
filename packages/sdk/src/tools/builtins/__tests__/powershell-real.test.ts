@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { BackgroundJobRegistry, bindOwner } from '../../../runtime/jobs/registry.js'
 import type { ToolContext } from '../../../types/tool/index.js'
 import { runnablePowerShell } from '../../powershell-shell.js'
+import { canonicalWindowsPath } from '../../windows-path.js'
 import { forgetCarriedDirectories } from '../bash-cwd.js'
 import { PowerShellTool } from '../powershell.js'
 
@@ -61,7 +62,9 @@ async function run(command: string, sessionId = session(), timeout = 60_000) {
 
 /** The folder a path names, compared the way the platform compares them. */
 const same = (a: string, b: string): boolean =>
-	process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+	process.platform === 'win32'
+		? canonicalWindowsPath(a).toLowerCase() === canonicalWindowsPath(b).toLowerCase()
+		: a === b
 
 // The nightly Windows leg sets this: a runner without the PowerShell it was told to use is a failure,
 // not a skip.
