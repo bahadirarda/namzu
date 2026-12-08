@@ -30,12 +30,105 @@ pub trait Host {
     fn wait_idle(&mut self, _install: &str, _max_ms: u64) -> bool {
         true
     }
+    /// Who keeps the install busy: one entry per running app of this install, by process number and
+    /// role only (never a command line or a path). Read when the idle wait ran out, for the note
+    /// the app shows. A host that cannot tell answers nothing.
+    fn holders(&self, _install: &str) -> Vec<Holder> {
+        Vec::new()
+    }
     /// Starts a program detached, with this working folder and these arguments.
     fn spawn(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<(), String>;
     /// Starts a program attached, waits for it to end and returns its exit code.
     fn run_attached(&mut self, exe: &str, cwd: &str, args: &[String]) -> Result<i32, String>;
     /// Appends one line to the launcher's log.
     fn log(&mut self, line: &str);
+}
+
+/// What kind of process keeps a switch from happening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HolderRole {
+    /// Started by the launcher itself and kept attached: the background schedule service.
+    Service,
+    /// Any other app process of the install.
+    App,
+}
+
+impl HolderRole {
+    pub fn word(self) -> &'static str {
+        match self {
+            HolderRole::Service => "service",
+            HolderRole::App => "app",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: u32,
+    pub role: HolderRole,
+}
+
+/// The note the app reads to say who kept the switch from happening, under the install's `logs`.
+pub const BLOCKED_NAME: &str = "update-blocked.json";
+
+fn blocked_path(install: &str) -> String {
+    join(&join(install, "logs"), BLOCKED_NAME)
+}
+
+/// The note the app writes while it hands over to a new version: the background service of this
+/// install waits (starts nothing) until it ends or runs out, so it cannot slip in between the
+/// app's own clean-up and the launcher's idle check.
+pub const HANDOVER_NAME: &str = "update-handover.json";
+/// A note that ends further than this from now is not believed.
+const HANDOVER_MAX_MS: u64 = 10 * 60 * 1000;
+
+fn handover_path(install: &str) -> String {
+    join(&join(install, "logs"), HANDOVER_NAME)
+}
+
+struct Handover {
+    until: u64,
+    service: bool,
+    home: Option<String>,
+}
+
+fn read_handover(fs: &dyn Fs, install: &str) -> Option<Handover> {
+    let text = fs.read_to_string(&handover_path(install))?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    Some(Handover {
+        until: value.get("until")?.as_u64()?,
+        service: value.get("service").and_then(Value::as_bool) == Some(true),
+        home: value
+            .get("home")
+            .and_then(Value::as_str)
+            .filter(|h| !h.is_empty())
+            .map(str::to_string),
+    })
+}
+
+fn handover_fresh(note: &Handover, now: u64) -> bool {
+    now < note.until && note.until - now <= HANDOVER_MAX_MS
+}
+
+/// After the app started again (switched or not): the note ends, and a background service that
+/// was on when the hand-over began is started again beside it.
+fn finish_handover(fs: &mut dyn Fs, host: &mut dyn Host, install: &str) {
+    let Some(note) = read_handover(fs, install) else {
+        return;
+    };
+    let _ = fs.remove_file(&handover_path(install));
+    // A note that ran out (the app was ended mid-update) is only removed: the Windows task has
+    // started the service since, and a second one beside it would run every job twice.
+    if !note.service || !handover_fresh(&note, host.now_ms()) {
+        return;
+    }
+    let Some(home) = note.home else { return };
+    let launcher = join(install, "Namzu.exe");
+    let args = vec!["--schedule-daemon".to_string(), "--home".to_string(), home];
+    match host.spawn(&launcher, install, &args) {
+        Ok(()) => event(host, "service-restarted", json!({})),
+        Err(reason) => event(host, "service-restart-failed", json!({ "reason": reason })),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,11 +202,18 @@ pub fn run(
     pass: &[String],
     policy: &Policy,
 ) -> Outcome {
+    let mut blocked: Option<Vec<Holder>> = None;
     if let Some(pid) = wait_pid {
         let gone = host.wait_exit(pid, WAIT_MS);
         event(host, "waited", json!({ "pid": pid, "gone": gone }));
         let idle = host.wait_idle(install, WAIT_MS);
         event(host, "idle", json!({ "idle": idle }));
+        if !idle {
+            blocked = Some(host.holders(install));
+        } else {
+            // Nothing keeps the switch from happening: an earlier note is out of date.
+            let _ = fs.remove_file(&blocked_path(install));
+        }
     }
 
     let present = present_versions(fs, install);
@@ -165,6 +265,14 @@ pub fn run(
         }),
     );
     let mut decision = decision;
+    if let Some(holders) = &blocked {
+        // The wait ran out and the staged version was not switched to: leave the app a note.
+        // Nothing is ended here; the app, which owns its own processes, decides what to do.
+        let staged = seen.ready.iter().find(|v| **v != file.current).cloned();
+        if staged.is_some() && decision.why != Why::Promoted {
+            write_blocked(fs, install, host.now_ms(), staged.as_deref(), holders);
+        }
+    }
     if rebuilt || decision.file != file {
         write_file(fs, host, install, &decision.file);
     }
@@ -210,6 +318,12 @@ pub fn run(
         }
     };
 
+    if code == 0 && decision.why == Why::Promoted {
+        let _ = fs.remove_file(&blocked_path(install));
+    }
+    if code == 0 {
+        finish_handover(fs, host, install);
+    }
     if code == 0 {
         tidy(fs, host, install, &decision.file, !seen.running.is_empty());
     }
@@ -217,6 +331,22 @@ pub fn run(
         code,
         started: (code == 0).then_some(decision.start),
     }
+}
+
+fn write_blocked(
+    fs: &mut dyn Fs,
+    install: &str,
+    at: u64,
+    staged: Option<&str>,
+    holders: &[Holder],
+) {
+    let list: Vec<Value> = holders
+        .iter()
+        .map(|h| json!({ "pid": h.pid, "role": h.role.word() }))
+        .collect();
+    let note = json!({ "version": staged, "at": at, "holders": list });
+    let _ = fs.create_dir_all(&join(install, "logs"));
+    let _ = fs.write(&blocked_path(install), &format!("{note}\n"));
 }
 
 fn spawn(host: &mut dyn Host, install: &str, version: &str, args: &[String]) -> Result<(), String> {
@@ -342,6 +472,12 @@ pub fn quit_clean(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, version: 
 /// bookkeeping, no cleanup. A trial version is run as it is; its trial is the window's business.
 /// The code is 1 when no app can be started.
 pub fn daemon(fs: &mut dyn Fs, host: &mut dyn Host, install: &str, pass: &[String]) -> i32 {
+    // An update is being handed over: the service starts nothing now. It is not a failure, and the
+    // launcher that finishes the hand-over starts it again when it was on.
+    if read_handover(fs, install).is_some_and(|n| handover_fresh(&n, host.now_ms())) {
+        event(host, "daemon-held", json!({}));
+        return 0;
+    }
     let present = present_versions(fs, install);
     let named = match current::read(fs, install) {
         Some(Ok(file)) => Some(file.current),

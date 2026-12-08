@@ -38,10 +38,46 @@ describe('the attempt marker', () => {
 	it('judges the outcome by the version that is running', () => {
 		const attempt = { from: '0.8.19', to: '0.8.23', at: 1 }
 		expect(judgeUpdateAttempt(undefined, '0.8.19')).toBe('none')
-		expect(judgeUpdateAttempt(attempt, '0.8.19')).toBe('failed')
+		expect(judgeUpdateAttempt(attempt, '0.8.19', 2)).toBe('failed')
 		expect(judgeUpdateAttempt(attempt, '0.8.23')).toBe('done')
 		expect(judgeUpdateAttempt(attempt, '0.9.0')).toBe('done')
 		expect(compareVersions('0.8.9', '0.8.10')).toBeLessThan(0)
+	})
+})
+
+describe('the attempt marker over time', () => {
+	const day = 24 * 60 * 60 * 1000
+
+	it('tells a failure from the last day, and clears an older one instead of telling it at every start', () => {
+		const attempt = { from: '0.8.74', to: '0.8.77', at: 1_000 }
+		expect(judgeUpdateAttempt(attempt, '0.8.74', 1_000 + day)).toBe('failed')
+		expect(judgeUpdateAttempt(attempt, '0.8.74', 1_000 + day + 1)).toBe('stale')
+		// A version that reached the target is done however old the record is.
+		expect(judgeUpdateAttempt(attempt, '0.8.77', 1_000 + 9 * day)).toBe('done')
+	})
+
+	it('keeps who held the switch, a number and a role each, and drops anything else', () => {
+		writeUpdateAttempt(dir, {
+			from: '0.8.74',
+			to: '0.8.77',
+			at: 5,
+			holders: [{ pid: 7264, role: 'service' }],
+		})
+		expect(readUpdateAttempt(dir)?.holders).toEqual([{ pid: 7264, role: 'service' }])
+		writeFileSync(
+			join(dir, updateAttemptFile),
+			JSON.stringify({
+				from: 'a',
+				to: 'b',
+				at: 1,
+				holders: [
+					{ pid: 'x', role: 'service' },
+					{ pid: 4, role: 'other' },
+					{ pid: 9, role: 'app', cmd: 'secret' },
+				],
+			}),
+		)
+		expect(readUpdateAttempt(dir)?.holders).toEqual([{ pid: 9, role: 'app' }])
 	})
 })
 

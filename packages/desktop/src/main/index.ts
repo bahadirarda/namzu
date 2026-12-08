@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -279,6 +279,7 @@ import {
 } from './single-instance.js'
 import { createSkillPathRegistry } from './skill-paths.js'
 import { SleepGuard } from './sleep-guard.js'
+import { createSmokeUpdateRequest } from './smoke-update-request.js'
 import { SnapshotFileStore } from './snapshot-file-store.js'
 import { nodeStateFs } from './state-store/node-fs.js'
 import { StateStore } from './state-store/store.js'
@@ -324,6 +325,16 @@ import { LayoutRuntime, isSelfCheck, selfCheckText } from './update-layout-runti
 import { detectLayout, launcherPath } from './update-layout.js'
 import { probeLock, updateLockPath, waitWhileUpdating } from './update-lock.js'
 import { showUpdateNotice } from './update-notice-window.js'
+import {
+	type Holder,
+	blockedMessage,
+	clearHandoverNote,
+	quiesceInstall,
+	readBlockedNote,
+	restartService,
+	windowsProcessTable,
+	writeHandoverNote,
+} from './update-quiesce.js'
 import { consumeUpdateResult } from './update-result.js'
 import { watchNetwork } from './update-schedule.js'
 import { runStage } from './update-stage.js'
@@ -4517,6 +4528,12 @@ const layoutRuntime =
 		: undefined
 // A normal quit before the trial ended is not a failed start (a crash never reaches this event).
 if (layoutRuntime) app.on('will-quit', () => layoutRuntime.onQuit())
+// Who kept the last switch from happening: the app's own finding, or the launcher's note.
+const lastHolders: Holder[] =
+	lastUpdateAttempt?.holders ??
+	(layoutRuntime && lastUpdateAttempt
+		? readBlockedNote(layoutRuntime.layout.root, lastUpdateAttempt.at)
+		: [])
 let layoutNotice: string | undefined
 for (const note of layoutRuntime?.takeNotes() ?? []) {
 	diagnostics.record('update_result', {
@@ -4553,6 +4570,7 @@ const appCanUpdate =
 					: 'built-in feed (app-update.yml names none)',
 		})
 }
+let handoverServiceWasOn = false
 const updates = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
@@ -4621,12 +4639,60 @@ const updates = new UpdateController({
 		lastUpdateOutcome === 'failed' && lastUpdateAttempt
 			? {
 					to: lastUpdateAttempt.to,
-					// The helper's line says why, and what was kept.
+					// The helper's line says why, and what was kept; failing that, who held the switch.
 					...(lastSwapResult && lastSwapResult.kind !== 'finished'
 						? { message: lastSwapResult.message }
-						: {}),
+						: lastHolders.length > 0
+							? { message: blockedMessage(lastHolders) }
+							: {}),
 				}
 			: undefined,
+	quiesce: layoutRuntime
+		? async () => {
+				const began = Date.now()
+				const installRoot = layoutRuntime.layout.root
+				// From here until the launcher has started the app again, the background service of
+				// this install starts nothing: it could slip in between this clean-up and the
+				// launcher's idle check.
+				writeHandoverNote(installRoot, { now: began, service: false, home: namzuHome() })
+				const result = await quiesceInstall({
+					root: layoutRuntime.layout.root,
+					ownPid: process.pid,
+					table: windowsProcessTable(),
+					kill: windowsKill,
+					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+					record: (line) => diagnostics.record('update_handover', { detail: line }),
+					// Before anything is ended: an app ended mid-step must still leave a note that
+					// says the service was on.
+					onServiceSeen: () =>
+						writeHandoverNote(installRoot, { now: Date.now(), service: true, home: namzuHome() }),
+				})
+				diagnostics.record('update_handover', {
+					survivors: result.holders.length,
+					killed: result.killed,
+					elapsedMs: Date.now() - began,
+				})
+				handoverServiceWasOn = result.serviceEnded
+				// The note's bound starts again from the switch itself, and says whether the
+				// launcher starts the service once the new version is up.
+				writeHandoverNote(installRoot, {
+					now: Date.now(),
+					service: result.serviceEnded,
+					home: namzuHome(),
+				})
+				return result
+			}
+		: undefined,
+	endHandover: () => {
+		if (!layoutRuntime) return
+		clearHandoverNote(layoutRuntime.layout.root)
+		// The service was ended for a switch that did not happen: background runs go on.
+		if (handoverServiceWasOn) restartService(layoutRuntime.layout.root, namzuHome())
+		handoverServiceWasOn = false
+	},
+	onBlocked: async (to, holders) => {
+		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), holders })
+	},
 	beforeHandover: async (to) => {
 		const sessions = countSessions(namzuHome())
 		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), sessions })
@@ -4677,6 +4743,7 @@ const updates = new UpdateController({
 						details?.stage === 'shutdown' ||
 						details?.stage === 'install' ||
 						details?.stage === 'handover' ||
+						details?.stage === 'quiesce' ||
 						details?.stage === 'stage' ||
 						details?.stage === 'install-after-quit'
 							? 'installUpdate'
@@ -4701,6 +4768,7 @@ const updates = new UpdateController({
  * a conversation count that dropped is said out loud (the data is never touched by the updater).
  */
 function settleUpdateAttempt(): void {
+	if (lastUpdateOutcome === 'stale') clearUpdateAttempt(updateAttemptDir)
 	if (lastUpdateOutcome !== 'done' || !lastUpdateAttempt) return
 	clearUpdateAttempt(updateAttemptDir)
 	if (lastUpdateAttempt.sessions === undefined) return
@@ -5235,6 +5303,19 @@ void app
 		register()
 		updates.start()
 		settleUpdateAttempt()
+		// Install smoke only: a file at this path asks for "Restart to update" the way the button does,
+		// so the check runs the app's own hand-over and not a script's imitation of it.
+		const smokeRestart = process.env.NAMZU_SMOKE_UPDATE_RESTART
+		const smokeUpdateRequest = createSmokeUpdateRequest({
+			file: smokeRestart ?? '',
+			exists: existsSync,
+			remove: (path) => rmSync(path, { force: true }),
+			install: () => updates.install(),
+		})
+		if (smokeRestart && layoutRuntime)
+			setInterval(() => {
+				void smokeUpdateRequest.poll()
+			}, 500).unref()
 		// A release is noticed soon after the window is looked at, the machine wakes or the network
 		// returns; the schedule checks only when the last check is older than five minutes.
 		const nudgeUpdateChecks = (trigger: 'focus' | 'resume' | 'online'): void => {
