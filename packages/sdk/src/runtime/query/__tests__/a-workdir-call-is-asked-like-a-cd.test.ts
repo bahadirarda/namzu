@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -44,6 +44,7 @@ const ids = {
 async function run(input: {
 	readonly command: string
 	readonly workdir?: (where: { cwd: string; elsewhere: string }) => string
+	readonly link?: boolean
 	readonly commandFor?: (where: { cwd: string; elsewhere: string }) => string
 }) {
 	const home = await mkdtemp(join(tmpdir(), 'namzu-workdir-home-'))
@@ -51,6 +52,7 @@ async function run(input: {
 	dirs.push(home, elsewhere)
 	const cwd = join(home, 'project')
 	await mkdir(join(cwd, 'sub'), { recursive: true })
+	if (input.link) await symlink(elsewhere, join(cwd, 'link'))
 	const tools = testToolset(BashTool)
 	const registry = new ToolManager({ toolsets: [tools], messages: () => [] })
 	const prompt = vi.fn<ToolReviewPrompt>(async () => ({ kind: 'reject', feedback: 'no' }))
@@ -126,5 +128,13 @@ describe('a shell call with a workdir', () => {
 		const { prompt, texts } = await run({ command: 'pwd', workdir: () => 'nowhere' })
 		expect(prompt).not.toHaveBeenCalled()
 		expect(texts).toContain('does not exist. Nothing ran.')
+	})
+
+	// A link inside the folders that points out of them: the check must see where it leads, as it does for a cd.
+	it('a link inside the session folders that leads outside is asked about like the same cd', async () => {
+		const viaCd = await run({ command: '', link: true, commandFor: () => 'cd link && pwd' })
+		const viaWorkdir = await run({ command: 'pwd', link: true, workdir: () => 'link' })
+		expect(viaWorkdir.prompt.mock.calls.length).toBe(viaCd.prompt.mock.calls.length)
+		expect(viaWorkdir.texts).not.toContain(viaWorkdir.elsewhere)
 	})
 })
