@@ -181,7 +181,7 @@ export async function resolveWorkdir(
 	if (context.sandbox !== undefined && !leavesSandbox) {
 		return {
 			error:
-				'workdir is not available in a sandbox: its folders are not the host\'s. Use absolute paths, or a folder flag such as `git -C`. Nothing ran.',
+				"workdir is not available in a sandbox: its folders are not the host's. Use absolute paths, or a folder flag such as `git -C`. Nothing ran.",
 		}
 	}
 	const dir = resolve(context.workingDirectory, workdir)

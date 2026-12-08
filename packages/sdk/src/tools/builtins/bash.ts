@@ -214,7 +214,13 @@ function bashInputIsReadOnly(input: BashInput | undefined): boolean {
 	if (typeof input?.command !== 'string') return false
 	if (input.run_in_background === true || input.dangerously_disable_sandbox === true) return false
 	try {
-		return isReadOnlyCommandLine(input.command, hostCommandShell().dialect)
+		// A `workdir` is read as the `cd` it stands for, so a git command started in another folder
+		// is not read-only, exactly as `cd <folder> && git ...` is not: that folder may be a planted repository.
+		const line =
+			input.workdir === undefined
+				? input.command
+				: `cd '${(input.workdir.startsWith('-') ? `./${input.workdir}` : input.workdir).replace(/'/g, `'\\''`)}' && ${input.command}`
+		return isReadOnlyCommandLine(line, hostCommandShell().dialect)
 	} catch {
 		return false
 	}

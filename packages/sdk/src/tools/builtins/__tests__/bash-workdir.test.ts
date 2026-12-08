@@ -102,4 +102,12 @@ describe('the shell tool workdir', () => {
 		).toEqual({ error: expect.stringContaining('Nothing ran.') })
 		expect(base).toBeTruthy()
 	})
+
+	// `cd <folder> && git status` is not read-only (the folder may be a planted repository); neither is the same through workdir.
+	it('is read-only for a plain read, and not for git, exactly as the cd it stands for', () => {
+		expect(BashTool.isReadOnly?.(input({ command: 'ls', workdir: 'sub' }))).toBe(true)
+		expect(BashTool.isReadOnly?.(input({ command: 'git status', workdir: 'sub' }))).toBe(false)
+		expect(BashTool.isReadOnly?.(input({ command: 'git status' }))).toBe(true)
+		expect(BashTool.isReadOnly?.(input({ command: 'ls', workdir: '-odd' }))).toBe(true)
+	})
 })
