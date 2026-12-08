@@ -779,3 +779,32 @@ describe('the workflow-folder excuse is only for a real session folder of a real
 		expect(await declaredWriteEscalation(roots, join(dir, 'zrc'), false, id)).toBeDefined()
 	})
 })
+
+describe('a .. after a wildcard in a shell line', () => {
+	const found = (line: string) =>
+		shellEscalations(line, 'bash', { roots: [worktree], cwd: worktree, reviewOutside: true })
+
+	it.each([
+		'ls ./*/../../x',
+		'cat src/*/../../../etc/passwd',
+		'find ./*/../..',
+		'ls src/?/../../..',
+		'ls src/[ab]/../../..',
+		'ls src/*/../..',
+		'ls {src,..}/../x',
+		'ls {a,..}/x',
+		'cat ../*',
+		'ls .*/x',
+		'ls .?/x',
+		'ls .[.]/x',
+	])('is outside: %s', async (line) => {
+		expect((await found(line)).outsidePaths.length).toBeGreaterThan(0)
+	})
+
+	it.each(['ls src/*/x.ts', 'ls src/*.ts', 'ls ./*', 'cat src/../src/*.ts', 'ls src/*/*/x.ts'])(
+		'is inside: %s',
+		async (line) => {
+			expect((await found(line)).outsidePaths).toEqual([])
+		},
+	)
+})

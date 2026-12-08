@@ -344,6 +344,47 @@ function settle(
 	return spelledOut ? { path: spelled, resolved: true } : { path: spelled }
 }
 
+/** Whether a path segment holds a glob character (`*`, `?`, a class, or an extglob group). */
+function holdsGlob(segment: string): boolean {
+	return /[*?[]|[@+!]\(/.test(segment)
+}
+
+/** Whether a glob segment can match the name `..` (`.*`, `..?`, `.[.]`): older shells let a leading dot match it. */
+function globCanMatchParent(segment: string): boolean {
+	if (!segment.startsWith('.') || !holdsGlob(segment)) return false
+	let source = ''
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i] as string
+		if (c === '*') source += '.*'
+		else if (c === '?') source += '.'
+		else if (c === '[') {
+			const end = segment.indexOf(']', i + 2)
+			if (end < 0) return true
+			const body = segment.slice(i + 1, end)
+			source += `[${body.startsWith('!') ? `^${body.slice(1)}` : body}]`
+			i = end
+		} else if (/[@+!]/.test(c) && segment[i + 1] === '(') return true
+		else source += c.replace(/[\\^$.|+(){}]/g, '\\$&')
+	}
+	try {
+		return new RegExp(`^${source}$`).test('..')
+	} catch {
+		return true
+	}
+}
+
+/**
+ * Whether a path climbs with `..` after a segment that holds a glob character, or holds a glob segment
+ * that may match `..` itself. A wildcard can match a link, so `src/*\/..` is not the folder `src`: folding the
+ * `..` away before the wildcard is expanded says nothing about where the path leads. Read as outside.
+ */
+export function climbsAfterGlob(path: string): boolean {
+	const segments = path.split('/')
+	const at = segments.findIndex(holdsGlob)
+	if (at < 0) return false
+	return segments.some((segment, i) => (i > at && segment === '..') || globCanMatchParent(segment))
+}
+
 /** The part of a glob path before the first segment that holds a glob character. */
 export function beforeGlob(path: string): string {
 	const at = path.search(/[*?[]/)
@@ -543,6 +584,10 @@ export async function shellEscalations(
 					}
 				}
 				if (!context.reviewOutside) continue
+				if (climbsAfterGlob(spelled)) {
+					outside.add(spelled)
+					continue
+				}
 				if (unresolved) {
 					// A write whose target is decided at runtime cannot be checked; a
 					// read of one is left alone. The exception is a read through
