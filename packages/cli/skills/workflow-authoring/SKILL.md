@@ -22,9 +22,9 @@ The goal is the most exhaustive, correct answer you can produce; token cost is n
 multi-phase work (understand, design, implement, review) that often means several workflows in sequence,
 one per phase, so you stay in the loop between them. The quality patterns below are the tools; pick what
 fits the task. Lean toward orchestrating and adversarially verifying your findings, unless the work is
-trivial or already verified. Work alone only on a conversational turn or a trivial mechanical edit.
+trivial or already verified. Work alone on a conversational turn, a question or a trivial mechanical edit.
 Delegate only independent scopes you will not read yourself, and do not repeat delegated work; if a result arrives late, say in the answer what you
-applied and what you dropped. The agent count you are advised to stay under is a guide: a wide task may go past it. When a note says
+applied and what you dropped. The agent count you are advised to stay under still applies. When a note says
 hypermode is off, the opt-in rule in the tool description applies again.
 
 ## Decide the shape first
@@ -33,8 +33,7 @@ hypermode is off, the opt-in rule in the tool description applies again.
   thoroughly" or "be comprehensive" is a larger finder pool, three to five independent refuters per
   finding and a synthesis stage. When unsure on research, review or audit, lean toward thoroughness.
 - **Two parallel units at least.** A workflow runs independent units side by side. With fewer than two (one
-  scope, one small fix, one file) do the work inline and say so in a sentence. Under hypermode a
-  substantive one-scope task gets a second unit instead: an independent check of its result.
+  scope, one small fix, one file) do the work inline and say so in a sentence.
 - **Hybrid: scout inline first.** When the work-list is not known (which files, which channels, what the
   diff touches), list it yourself with one cheap shell or search call, then write the script over the
   discovered list. Size the split from the counts: split a heavy area further, merge the empty ones. Do

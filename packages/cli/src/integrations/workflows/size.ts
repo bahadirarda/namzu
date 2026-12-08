@@ -4,7 +4,7 @@
  *
  * The guideline is advice, never a limit; the target is a ceiling that
  * `budget.total` carries into the script; the warning fires above the session's guideline (25
- * agents when it is `unrestricted`) or 1.5M tokens unless the standing hypermode is on.
+ * agents when it is `unrestricted`) or 1.5M tokens.
  */
 
 export const WORKFLOW_SIZE_GUIDELINES = ['unrestricted', 'small', 'medium', 'large'] as const
@@ -98,7 +98,7 @@ export interface LargeRunInput {
 	/** Agents that started. */
 	readonly startedAgents: number
 	readonly totalTokens: number
-	/** The standing hypermode is on: the person already asked for scale. */
+	/** The standing hypermode is on; it does not lift the warning. */
 	readonly hypermode: boolean
 	/** The guideline the person configured, if any; the default never moves the cap. */
 	readonly guideline?: WorkflowSizeGuideline
@@ -120,7 +120,6 @@ export type LargeRunReason =
 
 /** What makes a running workflow big enough to warn about, or undefined when nothing does. */
 export function largeRunReason(input: LargeRunInput): LargeRunReason | undefined {
-	if (input.hypermode) return undefined
 	const env = input.env ?? {}
 	// Only a guideline the person set moves the cap; without one it is 25.
 	const guided = input.guideline === undefined ? undefined : guidelineAgents(input.guideline)

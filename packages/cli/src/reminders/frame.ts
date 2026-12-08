@@ -18,7 +18,6 @@ export type ReminderKind =
 	| 'quiet-stretch'
 	| 'hypermode-on'
 	| 'hypermode-exit'
-	| 'hypermode-workflow'
 	| 'environment'
 	| 'model'
 	| 'skill-listing'
@@ -41,7 +40,6 @@ const KINDS: ReadonlySet<string> = new Set<ReminderKind>([
 	'quiet-stretch',
 	'hypermode-on',
 	'hypermode-exit',
-	'hypermode-workflow',
 	'environment',
 	'model',
 	'skill-listing',
