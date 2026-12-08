@@ -54,6 +54,16 @@ const NEVER_EARLY: ReadonlySet<string> = new Set([
 	'monitor',
 	'computer_use',
 	'browser',
+	// Tools that read what the session has recorded. The reply that asks for
+	// them is recorded (its usage, its message) only when it ends, so a read
+	// that began earlier would answer without it.
+	'session_cost',
+	'search_conversation',
+	'search_past_conversations',
+	'read_conversation',
+	'list_sessions',
+	'list_threads',
+	'read_thread',
 ])
 
 /** A shell line that changes what a later line means. */

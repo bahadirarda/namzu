@@ -28,6 +28,7 @@ import { NOOP_LOGGER } from '@namzu/sdk'
 import { createParser } from 'eventsource-parser'
 import { eventStreamResponse } from './event-stream-check.js'
 import { parseKeyLimits } from './limits.js'
+import { ToolCallEnds } from './tool-call-ends.js'
 import type { OpenRouterConfig } from './types.js'
 
 /**
@@ -1107,6 +1108,7 @@ export class OpenRouterProvider implements LLMProvider {
 		// Reasoning blocks this stream has opened and not yet closed, in the
 		// order the wire reported them.
 		const openReasoning = new Set<number>()
+		const toolEnds = new ToolCallEnds()
 		// The reasoning entries as the wire sent them, kept for replay.
 		const replay = new ReasoningDetailsAccumulator()
 		const route = routeOf(params)
@@ -1232,6 +1234,14 @@ export class OpenRouterProvider implements LLMProvider {
 								...mapFinishReason(choice.finish_reason, choice.native_finish_reason),
 								usage: parsed.usage ? parseUsage(parsed.usage) : undefined,
 							}
+						}
+						// A call is complete once the next one has begun: close it now, so
+						// the consumer can act on it while the reply goes on.
+						for (const end of toolEnds.after(
+							toolCalls,
+							mapFinishReason(choice.finish_reason, choice.native_finish_reason).finishReason,
+						)) {
+							yield { id: parsed.id, delta: { toolCallEnd: end } }
 						}
 
 						// The delta shape carries one reasoning object per chunk, so a

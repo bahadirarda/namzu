@@ -256,3 +256,31 @@ describe('streaming starts: the design', () => {
 		expect(executor.beginStreamingStarts(() => true)).toBeUndefined()
 	})
 })
+
+describe('streaming starts: tools that read the session record', () => {
+	it.each(['session_cost', 'search_conversation', 'read_conversation'])(
+		'%s waits for the end of the reply',
+		async (name) => {
+			const tool = defineTool({
+				name,
+				description: 'reads what the session recorded',
+				inputSchema: z.object({}),
+				category: 'filesystem',
+				permissions: ['file_read'],
+				readOnly: true,
+				destructive: false,
+				concurrencySafe: true,
+				async execute() {
+					return { success: true, output: 'x' }
+				},
+			}) as unknown as ToolDefinition
+			const executor = fixture(tool)
+			const batch = executor.beginStreamingStarts(() => true)
+			batch?.offer({ index: 0, id: 'c1', name, arguments: '{}' })
+			await new Promise<void>((resolve) => setImmediate(resolve))
+			await new Promise<void>((resolve) => setImmediate(resolve))
+			// Nothing was started for it: no run is waiting to be claimed by the batch.
+			expect((executor as unknown as { earlyRuns: Map<string, unknown> }).earlyRuns.size).toBe(0)
+		},
+	)
+})

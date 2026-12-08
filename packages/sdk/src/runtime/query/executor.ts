@@ -809,6 +809,8 @@ interface EarlySettled {
 /** A call started while its reply streamed: the run, its own stop, and what it was started with. */
 interface EarlyRun {
 	readonly run: Promise<EarlySettled>
+	/** Settles once the budget has answered the run's admission: true when it holds a slot. */
+	readonly admission: Promise<boolean>
 	readonly abort: AbortController
 	readonly name: string
 	readonly arguments: string
@@ -816,6 +818,8 @@ interface EarlyRun {
 
 /** Marks a run that belongs to a reply still streaming. */
 interface EarlyOrigin {
+	/** Told once, with whether the budget admitted the call. */
+	readonly admitted: (paid: boolean) => void
 	readonly signal: AbortSignal
 	readonly firstCallId: string
 }
@@ -1392,6 +1396,10 @@ export class ToolExecutor {
 	private streaming?: StreamingState
 	private readonly earlyPrepared = new Map<string, EarlyPrepared>()
 	private readonly earlyRuns = new Map<string, EarlyRun>()
+	/** Calls whose early run was admitted by the budget: the batch does not charge them a second time. */
+	private readonly earlyPaid = new Set<string>()
+	/** Calls started while their reply streamed: each already has its own start and finish on the log. */
+	private readonly earlyStarted = new Set<string>()
 	private toolGate?: Semaphore
 
 	/**
@@ -1598,6 +1606,8 @@ export class ToolExecutor {
 		const state = this.streaming
 		this.streaming = undefined
 		this.earlyPrepared.clear()
+		this.earlyPaid.clear()
+		this.earlyStarted.clear()
 		this.abandonStreamingStarts()
 		if (state === undefined) return
 		state.closed = true
@@ -1628,9 +1638,10 @@ export class ToolExecutor {
 	private reconcileEarlyRuns(
 		toolCalls: readonly ToolCall[],
 		denials: ToolCallDenials | undefined,
-	): void {
+	): readonly EarlyRun[] {
 		const reason = new DOMException('The reply that started this call was changed.', 'AbortError')
 		const mine = new Map(toolCalls.map((call) => [call.id, call]))
+		const dropped: EarlyRun[] = []
 		for (const [id, early] of [...this.earlyRuns]) {
 			const call = mine.get(id)
 			const keep =
@@ -1641,7 +1652,9 @@ export class ToolExecutor {
 			if (keep) continue
 			early.abort.abort(reason)
 			this.earlyRuns.delete(id)
+			dropped.push(early)
 		}
+		return dropped
 	}
 
 	private async considerStartingEarly(state: StreamingState, toolCall: ToolCall): Promise<void> {
@@ -1701,7 +1714,18 @@ export class ToolExecutor {
 		const stopWithReply = () => own.abort(state.abort.signal.reason)
 		if (state.abort.signal.aborted) stopWithReply()
 		else state.abort.signal.addEventListener('abort', stopWithReply, { once: true })
+		let settleAdmission!: (paid: boolean) => void
+		const admission = new Promise<boolean>((resolve) => {
+			settleAdmission = resolve
+		})
+		let admissionReported = false
 		const origin: EarlyOrigin = {
+			admitted: (paid) => {
+				if (admissionReported) return
+				admissionReported = true
+				if (paid) this.earlyPaid.add(toolCall.id)
+				settleAdmission(paid)
+			},
 			signal: own.signal,
 			firstCallId: state.firstId ?? toolCall.id,
 		}
@@ -1715,11 +1739,19 @@ export class ToolExecutor {
 			undefined,
 			origin,
 		).then(
-			(batch): EarlySettled => ({ outcome: batch.results[0], observations: batch.observations }),
-			(): EarlySettled => ({ outcome: undefined, observations: [] }),
+			(batch): EarlySettled => {
+				origin.admitted(false)
+				return { outcome: batch.results[0], observations: batch.observations }
+			},
+			(): EarlySettled => {
+				origin.admitted(false)
+				return { outcome: undefined, observations: [] }
+			},
 		)
+		this.earlyStarted.add(toolCall.id)
 		this.earlyRuns.set(toolCall.id, {
 			run,
+			admission,
 			abort: own,
 			name: toolCall.function.name,
 			arguments: toolCall.function.arguments,
@@ -2304,7 +2336,12 @@ export class ToolExecutor {
 		// `permissionMode` in the config type.
 		if (this.batchModeDepth++ === 0) this.batchMode = this.resolvePermissionMode()
 		try {
-			if (origin === undefined) this.reconcileEarlyRuns(toolCalls, denials)
+			if (origin === undefined) {
+				// A dropped run's call is charged once: by the slot the run took, if
+				// the budget gave it one, else here. So its admission is awaited.
+				const dropped = this.reconcileEarlyRuns(toolCalls, denials)
+				if (dropped.length > 0) await Promise.all(dropped.map((early) => early.admission))
+			}
 			const owned = preparedBatch as OwnedPreparedToolBatch | undefined
 			if (owned && !this.preparedBatches.has(owned)) {
 				throw new Error('Prepared tool batch is not owned by this executor.')
@@ -2314,12 +2351,16 @@ export class ToolExecutor {
 						toolCalls.filter(
 							(call) =>
 								prior?.get(call.id) === undefined &&
-								!(origin === undefined && this.earlyRuns.has(call.id)),
+								!(
+									origin === undefined &&
+									(this.earlyRuns.has(call.id) || this.earlyPaid.delete(call.id))
+								),
 						).length,
 						'batch',
 						this.config.abortSignal,
 					)
 				: undefined
+			origin?.admitted(refusal === undefined)
 			if (refusal) {
 				const refused = new Map(denials)
 				for (const call of toolCalls) if (!refused.has(call.id)) refused.set(call.id, refusal)
@@ -2339,6 +2380,8 @@ export class ToolExecutor {
 			// Cleared so a later single execution outside a batch resolves
 			// live rather than inheriting the last batch's sample.
 			if (--this.batchModeDepth === 0) this.batchMode = undefined
+			// A run that never reached the budget holds no slot.
+			origin?.admitted(false)
 		}
 	}
 
@@ -4490,27 +4533,31 @@ export class ToolExecutor {
 			this.activityStore.fail(activity.id, output)
 		}
 
-		await this.emitEvent({
-			type: 'tool_executing',
-			turnId: this.config.turnId,
-			toolUseId: toolCall.id,
-			toolName,
-			input,
-		})
-		await this.emitEvent({
-			type: 'tool_completed',
-			turnId: this.config.turnId,
-			toolUseId: toolCall.id,
-			toolName,
-			result: output,
-			// Recorded only for a person's No. Every other refusal keeps the
-			// shape it always had: no presentation at all.
-			...(declined ? { presentation: this.declinedPresentation(toolName, input, declined) } : {}),
-			// A refusal by policy says what kind it was; the person's own No is
-			// already carried by the presentation above.
-			...(declined ? {} : { facts: refusalFacts(toolName, input, reason) }),
-			isError: true,
-		})
+		// A call that started while its reply streamed already has its start and
+		// its finish on the log; one pair per call id, so the refusal adds none.
+		if (!this.earlyStarted.has(toolCall.id)) {
+			await this.emitEvent({
+				type: 'tool_executing',
+				turnId: this.config.turnId,
+				toolUseId: toolCall.id,
+				toolName,
+				input,
+			})
+			await this.emitEvent({
+				type: 'tool_completed',
+				turnId: this.config.turnId,
+				toolUseId: toolCall.id,
+				toolName,
+				result: output,
+				// Recorded only for a person's No. Every other refusal keeps the
+				// shape it always had: no presentation at all.
+				...(declined ? { presentation: this.declinedPresentation(toolName, input, declined) } : {}),
+				// A refusal by policy says what kind it was; the person's own No is
+				// already carried by the presentation above.
+				...(declined ? {} : { facts: refusalFacts(toolName, input, reason) }),
+				isError: true,
+			})
+		}
 
 		return {
 			toolCallId: toolCall.id,

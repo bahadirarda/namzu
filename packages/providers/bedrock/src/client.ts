@@ -694,7 +694,14 @@ export class BedrockProvider implements LLMProvider {
 						}
 					}
 
-					if ('contentBlockStop' in event) {
+					if ('contentBlockStop' in event && event.contentBlockStop) {
+						// The wire closes each tool block itself: its arguments are whole.
+						const idx = event.contentBlockStop.contentBlockIndex
+						const active = idx === undefined ? undefined : activeToolCalls.get(idx)
+						if (idx !== undefined && active) {
+							activeToolCalls.delete(idx)
+							yield { id: requestId, delta: { toolCallEnd: { index: idx, id: active.id } } }
+						}
 					}
 
 					if ('messageStop' in event && event.messageStop) {
