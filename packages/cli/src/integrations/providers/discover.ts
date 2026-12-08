@@ -41,6 +41,7 @@ import {
 	readOpenCodeApiCredentialCandidates,
 } from './harness-credentials.js'
 import { KEYCHAIN_SERVICE, readAgentKeychainCredential } from './keychain.js'
+import { M365_KEY_ENV, resolveProxy } from './m365-proxy.js'
 import type { CredentialOrigin } from './oauth.js'
 import {
 	PROVIDER_REGISTRY,
@@ -320,6 +321,21 @@ export async function discoverProviders(
 
 	// Local servers are asked at the same moment, so a machine with none costs one deadline
 	// rather than one per server. Each answer is only read for a provider with no other source.
+	// Read once, early: the proxy address in settings is needed beside the probes, and the
+	// custom endpoints at the end of this function come from the same read.
+	const { config } = readEndpointSettings({
+		env,
+		...(opts.home === undefined ? {} : { home: opts.home }),
+	})
+	const m365 = resolveProxy({
+		env,
+		...(config.providers?.m365copilot?.baseUrl === undefined
+			? {}
+			: { configBaseUrl: config.providers.m365copilot.baseUrl }),
+		...(opts.fetch ? { fetch: opts.fetch } : {}),
+		...(opts.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: opts.probeTimeoutMs }),
+		skipProbes: opts.skipProbes === true,
+	})
 	const probes = new Map<ProviderId, Promise<boolean>>()
 	if (!opts.skipProbes) {
 		for (const probed of Object.values(PROVIDER_REGISTRY)) {
@@ -455,6 +471,26 @@ export async function discoverProviders(
 				)
 			}
 		}
+		if (id === 'm365copilot') {
+			// Found means a proxy answered on this computer, never that anyone is signed in.
+			// The optional proxy key only rides along; on its own it finds nothing.
+			const proxy = await m365
+			if (proxy.kind === 'found') {
+				const key =
+					env[M365_KEY_ENV]?.trim() ||
+					(!opts.skipStored && Object.hasOwn(storedApiKeys, id) ? storedApiKeys[id] : undefined)
+				if (key) apiKey = key
+				sources.push({ kind: 'probe', url: proxy.baseUrl })
+				detected.push({
+					entry,
+					source: sources[0] as DetectionSource,
+					apiKey,
+					baseUrl: proxy.baseUrl,
+					alternatives: [],
+				})
+			}
+			continue
+		}
 		if (!opts.skipStored && id !== 'google' && entry.acceptsTypedCredential) {
 			const saved = Object.hasOwn(storedApiKeys, id) ? (storedApiKeys[id] ?? null) : null
 			if (saved && hasApiCredential(entry, saved)) {
@@ -517,10 +553,6 @@ export async function discoverProviders(
 	// With nothing saved the first entry is the default: a sign-in already on this computer, then
 	// an API key, then a local server. The sort is stable, so the registry order still decides
 	// between two of the same kind.
-	const { config } = readEndpointSettings({
-		env,
-		...(opts.home === undefined ? {} : { home: opts.home }),
-	})
 	const custom = (config.customEndpoints ?? []).map((endpoint) =>
 		detectCustomEndpoint(endpoint, storedApiKeys[endpointCredentialId(endpoint)]),
 	)

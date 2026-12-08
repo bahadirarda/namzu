@@ -13,8 +13,16 @@ import { createImageAccess } from '../integrations/images/image-access.js'
 import { type LimitsKind, rememberLimitsSource } from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
-import { endpointDriverConfig } from '../integrations/providers/custom-endpoints.js'
+import {
+	endpointDriverConfig,
+	readEndpointSettings,
+} from '../integrations/providers/custom-endpoints.js'
 import { TextOnlyModels } from '../integrations/providers/image-input.js'
+import {
+	M365_CONTEXT_WINDOW_TOKENS,
+	M365_DEFAULT_BASE_URL,
+	withM365Profile,
+} from '../integrations/providers/m365-proxy.js'
 import { promptCacheTtl, setPromptCacheTtl } from '../integrations/providers/prompt-cache-ttl.js'
 import { createOpenUrlTool } from '../integrations/web/open-url.js'
 import {
@@ -9613,7 +9621,7 @@ export function constructProvider(
 /** How the credential behind a provider was obtained, or undefined where nothing about limits can be said. */
 function limitsKindOf(id: ProviderId, det: DetectedProvider | null): LimitsKind | undefined {
 	if (det?.customEndpoint) return undefined
-	if (id === 'ollama' || id === 'lmstudio') return 'local'
+	if (id === 'ollama' || id === 'lmstudio' || id === 'm365copilot') return 'local'
 	if (id === 'codex') return 'sign-in'
 	if (id === 'anthropic') {
 		const endpoint = resolveAnthropicEndpoint().endpoint
@@ -9748,6 +9756,23 @@ function constructBareProvider(
 				...(context.sessionId ? { sessionId: context.sessionId } : {}),
 			})
 			return provider
+		}
+		case 'm365copilot': {
+			// The proxy is on this computer and the person's own: its error details may be
+			// read, because the codes name what to do (the service's limits, the key).
+			const { provider } = ProviderRegistry.create({
+				type: 'http',
+				baseURL: det?.baseUrl ?? M365_DEFAULT_BASE_URL,
+				dialect: 'openai',
+				allowRedirects: false,
+				streamUsage: false,
+				contextWindow: M365_CONTEXT_WINDOW_TOKENS,
+				...(det?.apiKey ? { apiKey: det.apiKey } : {}),
+				model,
+			})
+			return withM365Profile(provider, {
+				leanTools: readEndpointSettings().config.providers?.m365copilot?.leanTools !== false,
+			})
 		}
 		case 'ollama': {
 			const { provider } = ProviderRegistry.create({

@@ -459,9 +459,11 @@ const isWireValueDoc = (path) =>
  *
  * Source comments get no such licence, and neither do the product names
  * around these APIs. A comment explains why namzu's own code has its
- * shape, and a vendor is never that reason; `claude`, `chatgpt`, `gemini`
- * and `copilot` are assistants namzu does not drive, so naming one is
- * positioning wherever it appears.
+ * shape, and a vendor is never that reason; `claude`, `chatgpt` and `gemini`
+ * are assistants namzu does not drive, so naming one is positioning wherever
+ * it appears. `copilot` is allowed in published prose only because the
+ * Microsoft 365 provider row (a proxy on this computer, reached through the
+ * HTTP driver) is named in its own page and settings text.
  */
 const DRIVEN_SERVICES = new Set([
 	'anthropic',
@@ -471,6 +473,7 @@ const DRIVEN_SERVICES = new Set([
 	'ollama',
 	'mistral',
 	'cohere',
+	'copilot',
 ])
 
 // Commissioned source comparisons must attribute the implementation examined.

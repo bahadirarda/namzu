@@ -277,6 +277,17 @@ export interface UpdatesConfig {
 	readonly check?: boolean
 }
 
+/** See `NamzuCliConfig.providers`. */
+export interface ProvidersConfig {
+	/** The Microsoft 365 proxy on this computer. */
+	readonly m365copilot?: {
+		/** Address of the proxy, on this computer only. Absent means Namzu looks for it. */
+		readonly baseUrl?: string
+		/** Offer at most eight tools to this provider. Absent means on. */
+		readonly leanTools?: boolean
+	}
+}
+
 /** Where the CLI may discover executable plugin bundles. */
 export type PluginScope = 'project' | 'user'
 
@@ -825,6 +836,11 @@ export interface PluginConfig {
 export interface NamzuCliConfig {
 	/** Named endpoints from operator-owned or managed settings. */
 	readonly customEndpoints?: readonly import('./custom-endpoints.js').CustomEndpoint[]
+	/**
+	 * Settings of one built-in provider. Today only `m365copilot` (`baseUrl`,
+	 * `leanTools`). Your own files only: a project file cannot point Namzu at a proxy.
+	 */
+	readonly providers?: ProvidersConfig
 	/** Default output format when not overridden by --format. */
 	readonly format?: FormatName
 	/** Default quiet mode. */
