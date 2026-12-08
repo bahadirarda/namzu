@@ -1219,6 +1219,8 @@ export type DesktopEvent = (
 	| { kind: 'open-settings'; section?: SettingsSection }
 	/** The Help menu asked for the keyboard shortcuts sheet; only the focused window gets it. */
 	| { kind: 'open-shortcuts' }
+	/** The system opened a `.nzx` with this app: Plugins shows the add dialog for it. */
+	| { kind: 'extension-file-opened' }
 	/** A File menu tab entry (Close tab, Next tab, Previous tab); only the focused window gets it. */
 	| { kind: 'tab-command'; command: TabCommand }
 	/** A system notification was clicked: show this conversation; only the focused window gets it. */
@@ -2063,7 +2065,11 @@ export interface DesktopApi {
 	/** The tokens the pages may use, measured from the app's own page; sent again on every theme change. */
 	extensionPageTheme?(theme: { dark: boolean; tokens: Record<string, string> }): Promise<void>
 	/** Opens the file dialog for a `.nzx` package and adds the chosen file; null when cancelled or unsupported. */
-	extensionsAddFromFile?(locale?: string): Promise<unknown>
+	extensionsAddFromFile?(locale?: string, opened?: boolean): Promise<unknown>
+	/** True while the system has handed the app a `.nzx` (a double-click) that the page has not taken yet. */
+	extensionsHasOpenedFile?(): Promise<boolean>
+	/** Quits and starts the app again, for a change that takes effect at the next start. */
+	restartApp?(): Promise<void>
 	/** Approves the project's waiting tool servers, as listed; returns the list afterwards. */
 	approveMcpServers?(
 		projectId: string,

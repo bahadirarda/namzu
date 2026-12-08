@@ -46,6 +46,8 @@ namzu extension add dt-harness.nzx            # for this person: <Namzu home>/br
 namzu extension validate dt-harness.nzx       # check without installing
 ```
 
+In Desktop, open the file with Namzu (double-click) or use Plugins, **Add from file…**: the dialog says it is a brand pack, who signed it and that it takes effect at the next start, and offers **Restart now**. See [Extensions in Desktop](desktop-extensions.md#the-list).
+
 For a machine-wide brand an administrator controls, put the unpacked pack (`pack/`) or a `brand.json` in `NAMZU_BRAND_POLICY_DIR`, else `%ProgramData%\Namzu\brand` (Windows), `/Library/Application Support/Namzu/brand` (macOS) or `/etc/namzu/brand`. The machine-wide folder wins over the person's pack. Desktop verifies the pack at every start; a pack that fails is not used, and Plugins says why. `NAMZU_BRAND=off` ignores brands.
 
 An unsigned file is `<Namzu home>/brand/brand.json`: the manifest without `id`, `version`, `publisher` and `signing`; image paths are relative to its folder.

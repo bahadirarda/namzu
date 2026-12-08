@@ -3443,7 +3443,8 @@ export function App({
 			if (event.kind === 'op-progress') return
 			// The Extensions page and the window mark listen for their own event.
 			if (event.kind === 'extensions-state') return
-			// A page of an extension speaks to its own host, not to a conversation.
+			// The Extensions layer takes a file the system opened; a page of an extension speaks to its own host.
+			if (event.kind === 'extension-file-opened') return
 			if (event.kind === 'extension-page') return
 			if (event.kind === 'project-settings') return
 			if (event.kind === 'providers-changed') {

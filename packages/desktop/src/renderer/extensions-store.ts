@@ -68,6 +68,21 @@ const subscribe = (l: () => void) => {
 export const openExtensionsPage = (): void => set({ settingsRequest: snapshot.settingsRequest + 1 })
 /** Asked of the window by the Plugins list's Add menu: the extension screen picks a file. */
 export const ADD_EXTENSION_EVENT = 'namzu:add-extension'
+/** An add dialog was asked for from outside the Plugins page: by the system opening a `.nzx`, or by a menu. */
+export const ADD_REQUEST_EVENT = 'namzu:add-extension-request'
+export type AddRequest = 'pick' | 'opened'
+let addWaiting: AddRequest | undefined
+/** Marks an add as waiting and tells a mounted Plugins page; one that mounts later reads the mark. */
+export function requestAddExtension(kind: AddRequest): void {
+	addWaiting = kind
+	if (typeof window !== 'undefined') window.dispatchEvent(new Event(ADD_REQUEST_EVENT))
+}
+/** The waiting request, once. */
+export function takeAddExtension(): AddRequest | undefined {
+	const was = addWaiting
+	addWaiting = undefined
+	return was
+}
 /** Settings' own list and back arrow. */
 export const selectExtension = (id: string | undefined): void => set({ selected: id })
 export const openExtensionPage = (
