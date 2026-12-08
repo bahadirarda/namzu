@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-09
+
+- **Update** [Terminal design](cli/terminal-design.md) and [Desktop](cli/desktop.md): a command that starts with `cd <folder> &&` (or `;`, or PowerShell `Set-Location X;`) is shown as the rest of the line with the folder named beside it (`npm test · in packages/b`) in the terminal rows and the Desktop step rows; the approval box and card, the opened step, the tooltip and Copy keep the exact line, and what runs is unchanged. Proof: `shell-display.test.ts`, `a-command-row-names-its-folder.test.tsx`, `shell-folder-label.test.ts`, `e2e/ux-command-folder-rows.test.mjs`. `.changeset/cli-command-row-names-folder.md`, `.changeset/desktop-command-row-names-folder.md`.
+
 ## 2026-12-08
 
 - **Update** [The powershell tool](sdk/powershell-tool.md): attack round 3b closes a home folder spelled `~\` and a `..` after a wildcard in the outside-folder check, a path named on a line the strict reader does not read in full, `-FollowSymlink`, a trailing dot or space in the middle of a path, recursive removal through `$HOME`/`$env:USERPROFILE`/`$env:windir`, `..` or a `cmd /c` wrapper, a script launched by a name without its extension, and in the send floor `cmd /c` carets, `git rebase -x`/`rg --pre`, a verb held in a script block parameter, abbreviated `-EncodedCommand` and a script built from several writes.

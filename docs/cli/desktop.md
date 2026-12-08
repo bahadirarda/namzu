@@ -4849,6 +4849,8 @@ A conversation in the shared chats folder has no project folder, but the engine 
 
 Steps and commands do not print the long path: the folder reads as `scratch` (`scratch/Report.xlsx`), `$NAMZU_SCRATCH` (the temporary folder) in a command reads as `temp`, and the whole text is the tooltip and what Copy copies. A path is never wrapped over several lines.
 
+A command the model starts by moving into a folder (`cd packages/b && npm test`, `cd /srv/data; ls`, `Set-Location X; …`) is headed with what it runs and the folder named beside it, `Ran npm test · in packages/b`; a far folder shows its last two names (`…/deep/logs`) and a folder under home reads `~/…`. A bare `cd`, `cd -`, a folder spelled with a variable, a `cd` later in the line and a line that is only the move stay as written. The opened step, the tooltip, Copy and the approval card keep the whole line as written; what runs does not change. Proof: `shell-folder-label.test.ts`, `tool-transcript-presentation.test.ts`, `e2e/ux-command-folder-rows.test.mjs`.
+
 ## Outputs beside a conversation
 
 The Outputs tab described here was replaced by the pane grid (see [The pane grid](#the-pane-grid)): a page a turn writes opens in the Browser pane and other files in the Files pane. What follows about reading and previewing a file still holds for those panes.

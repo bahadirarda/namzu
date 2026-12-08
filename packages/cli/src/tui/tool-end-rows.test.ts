@@ -95,6 +95,21 @@ describe('a shell command folds into the line only when it ended well', () => {
 		return built.kind === 'rows' ? built.rows[0] : undefined
 	}
 
+	it('a line that starts by moving into a folder is headed with what it runs, the folder beside it', () => {
+		const typed = 'cd packages/b && npm test 2>&1 | tail -40'
+		const built = toolEndRows(
+			end({ toolName: 'bash', summary: 'all good', output: 'all good', shell }),
+			{ label: `Bash(${typed})`, command: typed },
+			{ hasPlan: false, cwd: '/work/app' },
+		)
+		const first = built.kind === 'rows' ? built.rows[0] : undefined
+		expect(first?.content).toBe('Bash(npm test 2>&1 | tail -40 · in packages/b)')
+		// The opened step keeps the line as the model wrote it.
+		expect(first?.shell?.fullHeader).toBe(`Bash(${typed})`)
+		expect(first?.detail?.[0]).toBe(`Bash(${typed})`)
+		expect(first?.group?.commands).toEqual([typed])
+	})
+
 	it('a command that worked is one row that is a group of that command, drawn as its own cell', () => {
 		const first = row({})
 		expect(first?.group?.commands).toEqual(['npm test'])

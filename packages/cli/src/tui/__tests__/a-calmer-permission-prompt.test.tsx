@@ -108,12 +108,15 @@ it('draws the box with the relative title and the bare command', async () => {
 	}
 })
 
-it('leaves the cd out of the waiting row of the call as well, and keeps one that goes elsewhere', () => {
+it('leaves the cd out of the waiting row of the call as well, and names the folder of one that goes elsewhere', () => {
 	const row = (command: string) =>
 		queuedToolRow(shell(command), 't', presenter, CWD, 0)?.label ?? ''
 	expect(row('cd /work/app && npm test')).toContain('npm test')
 	expect(row('cd /work/app && npm test')).not.toContain('cd /work/app')
-	expect(row('cd /work/other && npm test')).toContain('cd /work/other && npm test')
+	// A move into another folder reads as the command with the folder beside it; the box that
+	// asks keeps the whole line.
+	expect(row('cd /work/other && npm test')).toContain('npm test · in /work/other')
+	expect(row('cd /work/other && npm test')).not.toContain('cd /work/other')
 	const started = toAgentEvent(
 		{
 			type: 'tool_executing',
@@ -179,7 +182,7 @@ it('leaves the cd out of the row of a shell call the tool describes only by its 
 	}
 	expect(started('cd /work/app && npm test')?.summary).toBe('npm test')
 	expect(started('cd /work/app && npm test')?.command).toBe('npm test')
-	expect(started('cd /work/other && npm test')?.summary).toContain('cd /work/other && npm test')
+	expect(started('cd /work/other && npm test')?.summary).toBe('npm test · in /work/other')
 })
 
 it('words the remembered answer without the cd to the working folder', async () => {

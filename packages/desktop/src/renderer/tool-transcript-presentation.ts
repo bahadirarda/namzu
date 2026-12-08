@@ -2,6 +2,7 @@ import type { ToolCallView, ToolFacts, ToolFailureReason } from '@namzu/sdk'
 import { withScratchLabel } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type { ProjectedToolCall, ThreadState } from '../shared/projection.js'
+import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
 import type { ShellCellData } from './shell-cell.js'
 import { humanBytes } from './tool-output.js'
@@ -562,7 +563,14 @@ function commandRow(
 	/** The person pressed Stop while it ran: the headline names it, a note says it may have finished. */
 	stopped = false,
 ): FactsRow {
-	const shown = command ? shortCommand(command) : ''
+	// A line that starts by moving into a folder is headed with what it runs, the folder named
+	// beside it; the whole line stays in the tooltip and in the opened step.
+	const moved = command ? leadingMove(command) : undefined
+	const shown = command
+		? moved?.folder !== undefined
+			? withFolderBeside(shortCommand(moved.rest), moved.folder)
+			: shortCommand(command)
+		: ''
 	const finished = state === 'completed' || state === 'failed'
 	// A step is titled with what the model said it is for, while it runs as well as after: the live
 	// line and the group's rows name it, never its raw command. A request waiting for an answer keeps
