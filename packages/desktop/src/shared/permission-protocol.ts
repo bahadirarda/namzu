@@ -151,6 +151,53 @@ function readAskReason(value: unknown): string | undefined {
 		: line
 }
 
+const SED_FILES_MAX = 8
+const SED_ROWS_MAX = 40
+const SED_TEXT_MAX = 400
+
+/** The preview of a `sed -i` as the card draws it: bounded in every part, or nothing. */
+function readSedEdit(value: unknown): PermissionView['calls'][number]['sedEdit'] {
+	if (!record(value) || !Array.isArray(value.files) || value.files.length === 0) return undefined
+	if (value.files.length > SED_FILES_MAX) return undefined
+	const files: NonNullable<PermissionView['calls'][number]['sedEdit']>['files'] = []
+	for (const raw of value.files) {
+		if (
+			!record(raw) ||
+			typeof raw.path !== 'string' ||
+			raw.path === '' ||
+			raw.path.length > 4096 ||
+			lineCount(raw.changedLines) === undefined ||
+			!Array.isArray(raw.rows) ||
+			raw.rows.length > SED_ROWS_MAX
+		)
+			return undefined
+		const rows: (typeof files)[number]['rows'] = []
+		for (const row of raw.rows) {
+			if (
+				!record(row) ||
+				(row.kind !== 'add' && row.kind !== 'remove') ||
+				lineCount(row.line) === undefined ||
+				typeof row.text !== 'string' ||
+				row.text.length > SED_TEXT_MAX
+			)
+				return undefined
+			rows.push({ kind: row.kind, line: row.line as number, text: row.text })
+		}
+		const more = lineCount(raw.moreLines)
+		files.push({
+			path: raw.path,
+			changedLines: raw.changedLines as number,
+			rows,
+			...(more ? { moreLines: more } : {}),
+		})
+	}
+	const suffix =
+		typeof value.backupSuffix === 'string' && /^[A-Za-z0-9._~-]{1,16}$/.test(value.backupSuffix)
+			? value.backupSuffix
+			: undefined
+	return { files, ...(suffix ? { backupSuffix: suffix } : {}) }
+}
+
 /** The calls of a permission request, with a malformed or oversized preview dropped rather than shown. */
 export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 	if (!Array.isArray(value)) return []
@@ -173,6 +220,8 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 		if (settingChange) call.settingChange = settingChange
 		const workflow = readWorkflowReview(raw.workflow)
 		if (workflow) call.workflow = workflow
+		const sedEdit = readSedEdit(raw.sedEdit)
+		if (sedEdit) call.sedEdit = sedEdit
 		const preview = raw.preview
 		if (
 			record(preview) &&

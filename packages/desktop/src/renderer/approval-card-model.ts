@@ -1,5 +1,10 @@
 import { PERMISSION_FEEDBACK_MAX } from '../shared/permission-protocol.js'
-import type { PermissionPreview, PermissionView, WorkflowReviewView } from '../shared/protocol.js'
+import type {
+	PermissionPreview,
+	PermissionView,
+	SedEditView,
+	WorkflowReviewView,
+} from '../shared/protocol.js'
 import { fullPath } from './activity-actions.js'
 import { changeTotals } from './changes-totals.js'
 import { displayPath, projectRelative } from './path-display.js'
@@ -29,6 +34,8 @@ export interface ApprovalCardModel {
 	/** A write to a path that already holds a file. Unknown without a preview. */
 	overwrites?: boolean
 	command?: string
+	/** For a command that is one `sed -i` of plain substitutions: what it changes in each file. Preview only. */
+	sedEdit?: SedEditView
 	/** What the command is for, in the model's own words: the card's headline. Absent when it said nothing useful. */
 	headline?: string
 	/** The agent could not read what the command will run; only the person can answer. */
@@ -439,6 +446,7 @@ export function buildApprovalCard(
 			command,
 			...(headline ? { headline } : {}),
 			...(script ? { script } : {}),
+			...(first.sedEdit ? { sedEdit: first.sedEdit } : {}),
 			...(first.personOnly === true ? { unread: true as const } : {}),
 			...(first.askReason ? { askReason: first.askReason } : {}),
 			previewMissing: false,

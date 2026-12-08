@@ -1,9 +1,12 @@
 import { readFile, stat } from 'node:fs/promises'
 import {
 	type AcpFileChangePreview,
+	type AcpSedEditPreview,
 	type MustAskCall,
 	dryRunEdit,
 	mustAskPerson,
+	parseSedEdit,
+	previewSedEdit,
 	resolveWithinAnyReal,
 } from '@namzu/sdk'
 
@@ -67,6 +70,40 @@ export async function buildFilePreview(
 	}
 }
 
+/**
+ * What a `bash` call that is exactly one `sed -i` of plain substitutions would
+ * change, worked out in JavaScript from the files as they are now. Nothing is
+ * run, and the call is asked and run as before: this is only what the card
+ * shows under the command.
+ *
+ * `undefined` for every other call and whenever any part is not fully
+ * understood, any file is missing, outside the roots, binary or too big. Reads
+ * the host disk, like {@link buildFilePreview}.
+ */
+export async function buildSedPreview(
+	call: { readonly name: string; readonly input: unknown },
+	roots: readonly string[],
+): Promise<AcpSedEditPreview | undefined> {
+	if (call.name !== 'bash') return undefined
+	const input = call.input
+	if (typeof input !== 'object' || input === null) return undefined
+	const command = (input as { command?: unknown }).command
+	if (typeof command !== 'string' || !/\bsed\b/.test(command)) return undefined
+	try {
+		const plan = parseSedEdit(command)
+		if (!plan) return undefined
+		const texts = new Map<string, string>()
+		for (const file of plan.files) {
+			const text = await readCurrent(await resolveWithinAnyReal(roots, file))
+			if (typeof text !== 'string') return undefined
+			texts.set(file, text)
+		}
+		return previewSedEdit(plan, (file) => texts.get(file))
+	} catch {
+		return undefined
+	}
+}
+
 /** The body, `null` when the file does not exist, `undefined` when it is too big or not text. */
 async function readCurrent(path: string): Promise<string | null | undefined> {
 	let size: number
@@ -121,6 +158,7 @@ export async function withPreviews(
 	return Promise.all(
 		calls.map(async (call) => {
 			const preview = await buildFilePreview(call, roots)
+			const sedEdit = await buildSedPreview(call, roots)
 			const computer = await options.computer?.(call).catch(() => undefined)
 			const settingChange = (() => {
 				try {
@@ -145,6 +183,7 @@ export async function withPreviews(
 				input: call.input,
 				isDestructive: call.isDestructive,
 				...(preview ? { preview } : {}),
+				...(sedEdit ? { sedEdit } : {}),
 				...(options.askEveryCall === true || mustAskPerson(call)
 					? { alwaysAsk: true as const }
 					: {}),

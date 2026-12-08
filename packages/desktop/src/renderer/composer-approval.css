@@ -402,6 +402,53 @@
 	font-size: var(--font-size-code);
 	line-height: var(--leading-code);
 }
+/* A `sed -i` shown as what it changes: a note, then per file its name and count over the same framed rows. */
+.approval-sed {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 6px;
+}
+.approval-sed-file {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 4px;
+}
+.approval-sed-head {
+	display: flex;
+	min-width: 0;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin: 0;
+}
+.approval-sed-path {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--foreground);
+	font-family: var(--font-mono);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.approval-sed-count {
+	flex: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-variant-numeric: tabular-nums;
+}
+.approval-sed .approval-box {
+	position: relative;
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: var(--ask-preview-radius);
+	background: var(--code-background);
+	color: var(--code-foreground);
+	font-family: var(--font-mono);
+	font-size: var(--font-size-code);
+	line-height: var(--leading-code);
+}
 .approval-box[data-prose] {
 	font-family: inherit;
 	font-size: var(--text-small);
